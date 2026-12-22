@@ -7,13 +7,10 @@
 //! at the ph1 fall of the same period. The operating point holds both
 //! capacitors at the input's 0.5 V (both switches open, ROFF to the input).
 
-use std::collections::BTreeMap;
-
 use num_complex::Complex64;
 
 use super::{Context, Registry, complex, points, values};
 use crate::suites::mixed::compare::Expected;
-use crate::suites::mixed::events::Trace;
 use crate::suites::mixed::measure::{Measured, integrated_density};
 
 pub const REGISTRY: Registry = &[
@@ -21,7 +18,6 @@ pub const REGISTRY: Registry = &[
     ("pac", pac),
     ("fft", fft),
     ("pn", pn),
-    ("proc", proc),
     ("held", held),
     ("held_dc", held_dc),
     ("track", track),
@@ -56,36 +52,6 @@ const BOLTZMANN: f64 = 1.380_649e-23;
 /// The corpus runs at 27 °C.
 const KELVIN: f64 = 300.15;
 const C2: f64 = 9e-12;
-
-/// Variant `proc`: the `d_process` toggle peer, clocked by ph1, answers every
-/// ph1 rise with the complement of its last answer (1 first), and `d` takes
-/// each answer `clk_delay` = 1 ns later. Before the first rise `d` is the
-/// unknown, high-impedance value the code model starts its outputs at.
-fn proc(context: &Context<'_>) -> Result<Expected, String> {
-    const CLK_DELAY: f64 = 1e-9;
-    let [start, stop] = context
-        .quantity
-        .measure
-        .window
-        .ok_or("c11::proc needs the quantity's window")?;
-    let mut trace: Trace = Vec::new();
-    if start <= 0.0 {
-        trace.push((0.0, "z".to_owned()));
-    }
-    for edge in 0u32.. {
-        let time = f64::from(edge) * PERIOD + PH1_RISE + CLK_DELAY;
-        if time > stop {
-            break;
-        }
-        if time >= start {
-            trace.push((time, if edge % 2 == 0 { "1" } else { "0" }.to_owned()));
-        }
-    }
-    Ok(Expected::Measured(Measured::Events(BTreeMap::from([(
-        "d".to_owned(),
-        trace,
-    )]))))
-}
 
 fn input(time: f64) -> f64 {
     INPUT_OFFSET + INPUT_AMPLITUDE * (2.0 * std::f64::consts::PI * INPUT_FREQUENCY * time).sin()

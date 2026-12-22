@@ -872,10 +872,14 @@ fn map_build_parse_error(context: &str, error: ParseWithAbortError) -> Simulatio
         ParseWithAbortError::Parse(ParseError::UnsupportedCapability {
             origin,
             capability,
+            instance,
             detail,
-        }) => crate::engine::UnsupportedCapabilityError::new(capability, detail)
-            .at(origin)
-            .into(),
+        }) => {
+            let mut refusal =
+                crate::engine::UnsupportedCapabilityError::new(capability, detail).at(origin);
+            refusal.instance = instance;
+            refusal.into()
+        }
         ParseWithAbortError::Parse(error) => {
             SimulationError::Netlist(format!("{context} error: {error}"))
         }

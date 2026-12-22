@@ -6975,6 +6975,7 @@ fn lower_xyce_ydevice(
         XyceYDeviceOwnership::AnalogModelProgramMissing => Err(ParseError::UnsupportedCapability {
             origin: NetlistSourceLocation::in_memory(line_num),
             capability: "netlist.xyce.ydevice.no_model_program",
+            instance: None,
             detail: format!(
                 "the Xyce Y-device keyword '{keyword}' names the \
                  {description} family ({canonical}), which has no native RSpice model program; \
@@ -6984,6 +6985,7 @@ fn lower_xyce_ydevice(
         XyceYDeviceOwnership::ExternallyDriven => Err(ParseError::UnsupportedCapability {
             origin: NetlistSourceLocation::in_memory(line_num),
             capability: "netlist.xyce.ydevice.externally_driven",
+            instance: None,
             detail: format!(
                 "the Xyce Y-device keyword '{keyword}' names the {description} family \
                  ({canonical}). In Xyce this device takes its output voltages from an outside \
@@ -6995,6 +6997,7 @@ fn lower_xyce_ydevice(
             Err(ParseError::UnsupportedCapability {
                 origin: NetlistSourceLocation::in_memory(line_num),
                 capability: "netlist.xyce.ydevice.external_coupling_separate_effort",
+                instance: None,
                 detail: format!(
                     "the Xyce Y-device keyword '{keyword}' names the \
                  {description} family ({canonical}), which is owned by the separate \
@@ -7007,6 +7010,7 @@ fn lower_xyce_ydevice(
             Err(ParseError::UnsupportedCapability {
                 origin: NetlistSourceLocation::in_memory(line_num),
                 capability: "netlist.xyce.ydevice.internal_rewrite_of_native_element",
+                instance: None,
                 detail: format!(
                     "the Xyce Y-device keyword '{keyword}' names the \
                      {description} family ({canonical}), which Xyce synthesizes internally from \

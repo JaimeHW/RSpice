@@ -310,9 +310,6 @@ fn headless_case(request: &CaseRequest<'_>, kind: &str, origin: &Path, source: &
     };
     input.veriloga_runtimes = sealed.runtimes;
     input.included_hdl_lines = sealed.included;
-    if request.worker.is_some() {
-        input.starts_programs = false;
-    }
     let snapshot = match prepare_headless_run(input, &abort) {
         Ok(snapshot) => snapshot,
         Err(error) => return result.failed(preparation_error(error)),
@@ -1178,12 +1175,14 @@ fn preparation_error(error: HeadlessPreparationError) -> ErrorRecord {
             rspice_core::netlist::ParseError::UnsupportedCapability {
                 origin,
                 capability,
+                instance,
                 detail,
             } => ErrorRecord {
                 category: "parse".into(),
                 token: Some((*capability).to_owned()),
                 token_form: Some("structured".into()),
-                location: Some(origin.to_string()),
+                instance: instance.clone(),
+                location: Some(file_and_line(origin)),
                 stage: Some("preparation".into()),
                 detail: detail.clone(),
                 display: parse.to_string(),
@@ -1206,15 +1205,18 @@ fn preparation_error(error: HeadlessPreparationError) -> ErrorRecord {
             ..Default::default()
         },
         // A refusal the preparation names structurally: the capability, the
-        // instances needing it, and the deck line naming them.
+        // instance needing it, and the place naming that instance.
         HeadlessPreparationError::Preparation(error) if error.refusal().is_some() => {
             let refusal = error.refusal().expect("a refusal");
             ErrorRecord {
                 category: "parse".into(),
                 token: Some(refusal.capability.to_owned()),
                 token_form: Some("structured".into()),
-                instance: refusal.instances.first().cloned(),
-                location: error.line().map(|line| format!("line {line}")),
+                instance: refusal.instance.clone(),
+                location: error
+                    .source_location()
+                    .map(file_and_line)
+                    .or_else(|| error.line().map(|line| format!("line {line}"))),
                 stage: Some("preparation".into()),
                 detail: error.message().to_owned(),
                 display: error.to_string(),
@@ -1232,6 +1234,14 @@ fn preparation_error(error: HeadlessPreparationError) -> ErrorRecord {
             }
         }
         other => from_prose("preparation", other.to_string(), "preparation"),
+    }
+}
+
+/// A place in a deck by its file's name and line, the same on every machine.
+fn file_and_line(place: &rspice_core::netlist::NetlistSourceLocation) -> String {
+    match place.path.as_deref().and_then(Path::file_name) {
+        Some(file) => format!("{}:{}", file.to_string_lossy(), place.line),
+        None => format!("line {}", place.line),
     }
 }
 

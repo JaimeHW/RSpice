@@ -1,12 +1,11 @@
 //! Which lines of an executable deck still open something outside it.
 //!
 //! A prepared run executes sealed sources only, so preparation refuses a line
-//! that would read a file, a library or a co-simulation runtime at solve time.
+//! that would read a file or a library at solve time.
 //! The judgment is lexical and owns no state, except that a line the parser
 //! never reads, such as one in a false `.if` branch, opens nothing and is
 //! skipped as the run skips it ([`UnreadLines`]).
 
-use super::process_programs;
 use crate::preparation::{PreparationError, PreparationStage};
 use crate::project_veriloga::preparation::project_veriloga_directive_matches_exact_identity;
 use rspice_core::netlist::{parse_include_directive, parse_lib_directive};
@@ -22,12 +21,6 @@ pub fn contains_external_include_directive(source: &str) -> bool {
 /// the engine's parameter resolution, defaults included; a source nothing
 /// seals them from, such as a corner's model cards, is refused for them.
 const CODE_MODEL_DATA_FILE: &str = "code-model data file";
-
-/// The reason a `d_process` program gives. Preparation writes a relative
-/// program path as the root deck's directory resolves it, as the CLI does,
-/// so a run starts a program it names by an absolute path; a host that
-/// cannot start programs refuses each instance by name.
-const PROCESS_PROGRAM: &str = "program a d_process instance starts";
 
 pub fn deferred_external_source_reason(line: &str) -> Option<&'static str> {
     let line = executable_source_portion(line);
@@ -60,9 +53,6 @@ pub fn deferred_external_source_reason(line: &str) -> Option<&'static str> {
     // File/provider assignments belong to code-model declarations or instances;
     // identically named numeric parameters do not open external resources.
     let code_model = directive == ".model" || directive.starts_with('a');
-    if code_model && contains_parameter_assignment(&lower, "process_file") {
-        return Some(PROCESS_PROGRAM);
-    }
     if code_model
         && ["file", "input_file", "state_file"]
             .iter()
@@ -76,11 +66,6 @@ pub fn deferred_external_source_reason(line: &str) -> Option<&'static str> {
         .collect::<Vec<_>>();
     if matches!(directive, ".measure" | ".meas") && tokens.contains(&"file") {
         return Some("file-backed measurement reference");
-    }
-    // `simulation` is the d_cosim shared-library/provider selector and may be
-    // supplied either on its model or as an instance override.
-    if code_model && contains_parameter_assignment(&lower, "simulation") {
-        return Some("external co-simulation runtime");
     }
     const FILE_LOOKUPS: [&str; 16] = [
         "table",
@@ -134,9 +119,7 @@ fn contains_parameter_assignment(line: &str, parameter: &str) -> bool {
 
 /// Refuse a deck line that would open something outside the prepared run.
 /// The project's sealed Verilog-A and measurement tables pass; so do code-model
-/// data files, which the prepared snapshot seals and checks deck by deck, and
-/// a `d_process` program named by an absolute path on a host that can start
-/// it.
+/// data files, which the prepared snapshot seals and checks deck by deck.
 ///
 /// The measurement tables are bound to the deck read under `limits`, the
 /// limits its run executes under.
@@ -146,12 +129,14 @@ pub fn reject_deferred_external_sources_with_project_runtimes(
     measurement_references: &crate::measurement_references::PreparedMeasurementReferences,
     limits: rspice_core::ResourceLimits,
 ) -> Result<(), PreparationError> {
-    reject_deferred_external_sources_for_host(
+    check_deferred_external_sources(
         netlist,
+        None,
+        &UnreadLines::new(netlist, limits),
         project_runtimes,
         measurement_references,
-        process_programs::STARTS_PROGRAMS,
         limits,
+        &rspice_core::NoAbort,
     )
 }
 
@@ -167,52 +152,26 @@ pub fn reject_deferred_external_sources_with_abort(
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<(), PreparationError> {
-    reject_deferred_external_sources_for_host_with_abort(
+    check_deferred_external_sources(
         netlist,
         Some(parsed),
         &UnreadLines::of_parsed(parsed),
         project_runtimes,
         measurement_references,
-        process_programs::STARTS_PROGRAMS,
         limits,
         abort,
     )
 }
 
-/// [`reject_deferred_external_sources_with_project_runtimes`] for a run
-/// prepared here for a host that starts programs or not: a run prepared for
-/// the browser worker refuses every `d_process` instance's program, as the
-/// browser itself does.
-pub(crate) fn reject_deferred_external_sources_for_host(
-    netlist: &str,
-    project_runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
-    measurement_references: &crate::measurement_references::PreparedMeasurementReferences,
-    starts_programs: bool,
-    limits: rspice_core::ResourceLimits,
-) -> Result<(), PreparationError> {
-    reject_deferred_external_sources_for_host_with_abort(
-        netlist,
-        None,
-        &UnreadLines::new(netlist, limits),
-        project_runtimes,
-        measurement_references,
-        starts_programs,
-        limits,
-        &rspice_core::NoAbort,
-    )
-}
-
-/// [`reject_deferred_external_sources_for_host`], stopped once `abort` is
-/// raised, with `unread` naming the lines the parser skips, for a deck its
-/// run's preparation parsed as `parsed`, where it did.
-#[allow(clippy::too_many_arguments)]
-fn reject_deferred_external_sources_for_host_with_abort(
+/// The check both entry points above make, stopped once `abort` is raised,
+/// with `unread` naming the lines the parser skips, for a deck its run's
+/// preparation parsed as `parsed`, where it did.
+fn check_deferred_external_sources(
     netlist: &str,
     parsed: Option<&rspice_core::Netlist>,
     unread: &UnreadLines<'_>,
     project_runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
     measurement_references: &crate::measurement_references::PreparedMeasurementReferences,
-    starts_programs: bool,
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<(), PreparationError> {
@@ -227,37 +186,7 @@ fn reject_deferred_external_sources_for_host_with_abort(
         )
     })?;
     PreparationError::check_abort(abort)?;
-    scan_deferred_external_sources(
-        netlist,
-        project_runtimes,
-        starts_programs,
-        std::env::var_os("PATH").as_deref(),
-        unread,
-        abort,
-    )
-}
-
-/// The capability a host that cannot start a program lacks for a
-/// `d_process` instance.
-pub(crate) const PROCESS_PROGRAM_CAPABILITY: &str = "xspice.d_process.program";
-
-/// [`reject_deferred_external_sources_with_project_runtimes`] on a host that
-/// starts programs or not, looking a bare program name up on `search_path`.
-#[cfg(test)]
-fn reject_deferred_external_sources_on(
-    netlist: &str,
-    project_runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
-    starts_programs: bool,
-    search_path: Option<&std::ffi::OsStr>,
-) -> Result<(), PreparationError> {
-    scan_deferred_external_sources(
-        netlist,
-        project_runtimes,
-        starts_programs,
-        search_path,
-        &UnreadLines::new(netlist, rspice_core::ResourceLimits::default()),
-        &rspice_core::NoAbort,
-    )
+    scan_deferred_external_sources(netlist, project_runtimes, unread, abort)
 }
 
 /// How many of a deck's records are read between two polls of the abort
@@ -275,20 +204,14 @@ fn may_name_an_external_source(record: &str) -> bool {
         || record.bytes().any(|byte| byte == b'"' || byte == b'\'')
 }
 
-/// [`reject_deferred_external_sources_with_project_runtimes`] on a host that
-/// starts programs or not, looking a bare program name up on `search_path`,
+/// Read `netlist`'s records for one that opens something outside the run,
 /// stopped once `abort` is raised. `unread` names the lines the parser skips.
 fn scan_deferred_external_sources(
     netlist: &str,
     project_runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
-    starts_programs: bool,
-    search_path: Option<&std::ffi::OsStr>,
     unread: &UnreadLines<'_>,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<(), PreparationError> {
-    // The deck's records are listed whole only for a `d_process` program,
-    // whose instances are looked for among them.
-    let records = std::cell::OnceCell::new();
     let mut read = 0usize;
     PreparationError::check_abort(abort)?;
     for_each_logical_line(netlist, |line_number, logical_line| {
@@ -314,18 +237,6 @@ fn scan_deferred_external_sources(
         if reason == "file-backed measurement reference" || reason == CODE_MODEL_DATA_FILE {
             return Ok(());
         }
-        if reason == PROCESS_PROGRAM {
-            return match admit_process_programs(
-                records.get_or_init(|| executable_logical_lines(netlist)),
-                line_number,
-                logical_line,
-                starts_programs,
-                search_path,
-            ) {
-                Err(refusal) if !unread.contains(line_number) => Err(refusal),
-                _ => Ok(()),
-            };
-        }
         if unread.contains(line_number) {
             return Ok(());
         }
@@ -337,69 +248,6 @@ fn scan_deferred_external_sources(
             ),
         ))
     })
-}
-
-/// Admit a record's `d_process` programs when this host starts each where
-/// the CLI starts it: by an absolute path, or by a bare name `search_path`
-/// finds. Otherwise refuse, naming the program, or naming the instances when
-/// the host cannot start programs at all. A model no instance names starts
-/// nothing and passes.
-fn admit_process_programs(
-    records: &[(usize, String)],
-    line_number: usize,
-    record: &str,
-    starts_programs: bool,
-    search_path: Option<&std::ffi::OsStr>,
-) -> Result<(), PreparationError> {
-    let instances = process_programs::process_instances(records, record);
-    if instances.is_empty() {
-        // A model no instance names starts nothing.
-        return Ok(());
-    }
-    let programs = process_programs::process_programs(record);
-    if !starts_programs {
-        let named = instances
-            .iter()
-            .map(|instance| format!("'{instance}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(PreparationError::new(
-            PreparationStage::SourceChecks,
-            format!(
-                "d_process instance {named} starts the program '{}' (line {line_number}: {record}), \
-                 and a run in the browser cannot start a program; run the deck in the desktop \
-                 application or the CLI",
-                programs.first().copied().unwrap_or_default()
-            ),
-        )
-        .at_line(Some(line_number))
-        .refusing(
-            PROCESS_PROGRAM_CAPABILITY,
-            instances.into_iter().map(str::to_owned).collect(),
-        ));
-    }
-    match programs.iter().find(|program| {
-        !process_programs::names_its_program_absolutely(program)
-            && process_programs::program_on_path(program, search_path).is_none()
-    }) {
-        None => Ok(()),
-        Some(program) if process_programs::is_bare_program(program) => Err(PreparationError::new(
-            PreparationStage::SourceChecks,
-            format!(
-                "Line {line_number} names a program that is not kept with the run \
-                 ({PROCESS_PROGRAM}): {record}; no file beside the deck and no folder on PATH \
-                 holds the program '{program}'"
-            ),
-        )),
-        Some(program) => Err(PreparationError::new(
-            PreparationStage::SourceChecks,
-            format!(
-                "Line {line_number} names a program that is not kept with the run \
-                 ({PROCESS_PROGRAM}): {record}; the program '{program}' is named relative to no \
-                 deck folder, so name it by an absolute path"
-            ),
-        )),
-    }
 }
 
 /// The lines of a deck the parser skips without reading them: an untaken

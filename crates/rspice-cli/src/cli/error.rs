@@ -910,13 +910,15 @@ impl From<rspice_core::error::ParseError> for CliError {
         if let rspice_core::error::ParseError::UnsupportedCapability {
             origin,
             capability,
+            instance,
             detail,
         } = err
         {
+            let mut refusal =
+                rspice_core::UnsupportedCapabilityError::new(capability, detail).at(origin);
+            refusal.instance = instance;
             return CliError::CoreSimulationError {
-                source: rspice_core::UnsupportedCapabilityError::new(capability, detail)
-                    .at(origin)
-                    .into(),
+                source: refusal.into(),
                 analysis: None,
             };
         }
@@ -1167,6 +1169,7 @@ mod tests {
         let error = CliError::from(rspice_core::error::ParseError::UnsupportedCapability {
             origin: rspice_core::netlist::NetlistSourceLocation::in_memory(7),
             capability: "netlist.xyce.ydevice.externally_driven",
+            instance: Some("ydac!1".to_string()),
             detail: "an outside program drives it".to_string(),
         });
         assert_eq!(error.exit_code(), ExitCode::Capability);
@@ -1175,6 +1178,7 @@ mod tests {
             details.capability,
             Some("netlist.xyce.ydevice.externally_driven")
         );
+        assert_eq!(details.instance_name.as_deref(), Some("ydac!1"));
         assert_eq!(details.line, Some(7));
     }
 

@@ -16,27 +16,12 @@ expect = "c11::rec"
 abs = 5e-5
 why = "y[k] = 0.1·x[k] + 0.9·y[k−1] from the 0.5 V operating point, x at the ph1 fall; Ron·C ≈ 1 ns ≪ the 460 ns phases, input tracking lag ≤ 13 uV"
 
-# The d_process toggle peer clocked by ph1: one exchange per ph1 rise.
-[[q]]
-id = "proc"
-analysis = "tran"
-variants = ["proc"]
-kind = "events"
-nets = ["d"]
-window = [0.0, 2e-5]
-oracle = "O6"
-expect = "c11::proc"
-edge_abs = 1e-12
-why = "the peer answers each ph1 rise (20 ns + k us) with the complement of its last answer, taken clk_delay = 1 ns later; a replayed or repeated exchange would flip the sequence"
-
-# The filter beside the peer: the value C2 holds after each ph2, as for mx,
-# over the deck's 20 periods (n = 1..19). The peer reads the switches' clock
-# nets, so a split that left the switches open holds v(out) at its 0.5 V
-# operating point and misses the first held value, y[1], by 2.4e-3 V.
+# The analog-clock twin: the value C2 holds after each ph2, as for mx, over
+# the first 20 periods (n = 1..19).
 [[q]]
 id = "filter"
 analysis = "tran"
-variants = ["proc", "pulse"]
+variants = ["pulse"]
 kind = "held_at"
 signal = "v(out)"
 times = { start = 1.99e-6, step = 1e-6, count = 19 }

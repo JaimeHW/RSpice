@@ -1,7 +1,5 @@
 //! Existing preparation checks over sealed runtimes and executable source.
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::netlist_preparation::validated_executable_hierarchy;
 
@@ -37,10 +35,6 @@ fn every_runtime_external_input_category_fails_closed() {
         ".load prior.raw",
         "Vstim in 0 PWL FILE \"wave.csv\"",
         ".measure tran fit ERROR V(out) FILE reference.prn DEPVARCOL 2",
-        ".model process d_process (process_file = worker)\nAproc [in] [out] null process",
-        "Aproc [in] [out] null process process_file = worker",
-        ".model cosim d_cosim (simulation = \"payload.dll\")",
-        "Aco [in] [out] null cosim simulation = provider",
     ];
 
     for line in cases {
@@ -61,8 +55,6 @@ fn a_runtime_input_on_a_line_the_parser_skips_passes() {
         ".hdl compact_model.va",
         ".VERILOGA \"compact_model.va\" amp",
         "Vstim in 0 PWL FILE \"wave.csv\"",
-        ".model cosim d_cosim (simulation = \"payload.dll\")\nAco [in] [out] null cosim",
-        ".model process d_process (process_file = 'workers/absent')\nAproc [in] [out] null process",
     ] {
         for skipped in [
             format!("deck\n.param mode=0\n.if (mode == 1)\n{line}\n.endif\nR1 a 0 1k\n.end\n"),
@@ -76,7 +68,7 @@ fn a_runtime_input_on_a_line_the_parser_skips_passes() {
             .err()
             .unwrap_or_else(|| panic!("a line in the branch taken is read: {taken}"));
         assert!(
-            error.message().contains("not kept with the run") || error.message().contains("PATH"),
+            error.message().contains("not kept with the run"),
             "{taken}: {error}"
         );
     }
@@ -126,8 +118,7 @@ fn continuation_folding_cannot_hide_external_dependencies() {
     for source in [
         "deck\nBlookup out 0 V=table\n+ (\"C:/curves/transfer.tbl\")\n.end\n",
         "deck\nVstim in 0 PWL(\n+ FILE = \"C:/stimulus/wave.csv\"\n+ )\n.end\n",
-        "deck\n.model cosim d_cosim (simulation\n* comment between continued records\n+ = \"C:/plugins/payload.dll\")\n.end\n",
-        "deck\n.model process d_process (process_file\n+ = 'workers/stimulus.exe')\nAproc [in] [out] null process\n.end\n",
+        "deck\n.measure tran fit ERROR V(out)\n* comment between continued records\n+ FILE reference.prn DEPVARCOL 2\n.end\n",
     ] {
         let error = reject_deferred_external_sources(source)
             .expect_err("continued external dependency must fail closed");
@@ -199,7 +190,7 @@ fn external_input_audit_ignores_comments_and_inline_data() {
     }
 
     for line in [
-        "Aco $G_DPWR [in] [out] null cosim simulation=provider",
+        "Asrc $G_DPWR [d] source input_file=stimulus.txt",
         ".model source d_source (input_file='stimulus;production.txt')",
         ".model source d_source (input_file=\"C:\\stimuli\\a;b.txt\")",
     ] {
@@ -237,121 +228,24 @@ fn code_model_data_files_are_left_to_preparation_to_seal() {
     }
 }
 
-fn process_deck(program: &str) -> String {
-    format!(
-        "deck\n.model peer d_process (process_file = \"{program}\")\n\
-         Aone [clk] clk null [q] peer\nAtwo [clk] clk null [r] peer\n.end\n"
-    )
-}
-
+/// A deck that places a model that runs an outside program is refused where
+/// its hierarchy is read, by the engine's words, on every host: the refusal
+/// keeps the capability it names and the A-card's line.
 #[test]
-fn a_d_process_program_named_absolutely_passes_where_programs_start() {
-    let program = std::env::temp_dir().join("toggle");
-    let program = program.to_string_lossy();
-    reject_deferred_external_sources_on(&process_deck(&program), &Default::default(), true, None)
-        .unwrap_or_else(|error| {
-            panic!("an absolute program is started as the CLI starts it: {error}")
-        });
-    let error = reject_deferred_external_sources_on(
-        &process_deck("peers/toggle"),
-        &Default::default(),
-        true,
-        None,
-    )
-    .expect_err("a relative program no deck directory resolved is refused");
-    assert_eq!(error.stage(), PreparationStage::SourceChecks);
-    assert!(
-        error
-            .message()
-            .contains("'peers/toggle' is named relative to no deck folder")
-            && error.message().contains("Line 2"),
-        "{error}"
-    );
-}
-
-/// A directory holding one program, `name`, for a search path.
-fn search_path_holding(name: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("rspice-search-path-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(name), "").unwrap();
-    directory
-}
-
-#[test]
-fn a_bare_d_process_program_on_the_search_path_passes_and_one_found_nowhere_is_refused() {
-    let directory = search_path_holding("rspice-peer");
-    let search_path = std::env::join_paths([std::env::temp_dir(), directory.clone()]).unwrap();
-    reject_deferred_external_sources_on(
-        &process_deck("rspice-peer"),
-        &Default::default(),
-        true,
-        Some(&search_path),
-    )
-    .unwrap_or_else(|error| panic!("a bare program on PATH starts from there: {error}"));
-    let error = reject_deferred_external_sources_on(
-        &process_deck("rspice-absent-peer"),
-        &Default::default(),
-        true,
-        Some(&search_path),
-    )
-    .expect_err("a bare program found nowhere is refused");
-    assert_eq!(error.stage(), PreparationStage::SourceChecks);
-    assert!(
-        error.message().contains(
-            "no file beside the deck and no folder on PATH holds the program \
-             'rspice-absent-peer'"
-        ) && error.message().contains("Line 2"),
-        "{error}"
-    );
-    // A FIFO pair names files, never a program to look up.
-    let error = reject_deferred_external_sources_on(
-        &process_deck("rspice-peer|"),
-        &Default::default(),
-        true,
-        Some(&search_path),
-    )
-    .expect_err("a FIFO pair no deck folder resolved is refused");
-    assert!(
-        error.message().contains("named relative to no deck folder"),
-        "{error}"
-    );
-    std::fs::remove_dir_all(&directory).unwrap();
-}
-
-#[test]
-fn a_host_that_cannot_start_programs_refuses_each_d_process_instance_by_name() {
-    let program = std::env::temp_dir().join("toggle");
-    let program = program.to_string_lossy();
-    let error = reject_deferred_external_sources_on(
-        &process_deck(&program),
-        &Default::default(),
-        false,
-        None,
-    )
-    .expect_err("a browser run cannot start a program");
-    assert_eq!(error.stage(), PreparationStage::SourceChecks);
-    let message = error.message();
-    assert!(
-        message.contains("d_process instance 'Aone', 'Atwo' starts the program")
-            && message.contains(&*program)
-            && message.contains("line 2")
-            && message.contains("cannot start a program"),
-        "{message}"
-    );
-    // The refusal is structured: the capability, the instances needing it,
-    // and the line naming their program.
-    let refusal = error.refusal().expect("a refusal, not a defect");
-    assert_eq!(refusal.capability, PROCESS_PROGRAM_CAPABILITY);
-    assert_eq!(refusal.instances, ["Aone", "Atwo"]);
-    assert_eq!(error.line(), Some(2));
-}
-
-#[test]
-fn a_d_process_model_no_instance_names_starts_nothing() {
-    let deck = "deck\n.model peer d_process (process_file = \"toggle\")\n.end\n";
-    for starts_programs in [true, false] {
-        reject_deferred_external_sources_on(deck, &Default::default(), starts_programs, None)
-            .unwrap_or_else(|error| panic!("an unused model starts nothing: {error}"));
+fn a_model_that_runs_an_outside_program_is_refused_as_a_missing_capability() {
+    for card in [
+        ".model m d_process (process_file = \"worker\")\nAone [clk] clk null [q] m",
+        ".model m d_cosim (simulation = \"payload.dll\")\nAone [clk] [q] null m",
+    ] {
+        let error = reject_deferred_external_sources(&format!("deck\n{card}\n.end\n"))
+            .expect_err("no host runs an outside program");
+        let refusal = error.refusal().expect("a refusal");
+        assert_eq!(refusal.capability, "netlist.code_model.outside_program");
+        assert_eq!(refusal.instance.as_deref(), Some("AONE"), "{error}");
+        assert_eq!(error.line(), Some(3), "{error}");
+        assert!(
+            error.message().contains("RSpice runs no outside program"),
+            "{error}"
+        );
     }
 }

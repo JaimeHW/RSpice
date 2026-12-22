@@ -18,9 +18,8 @@ pub mod measurements;
 
 mod external_sources;
 mod hdl_sources;
-mod process_programs;
 pub mod wave_files;
-pub(crate) use external_sources::{UnreadLines, reject_deferred_external_sources_for_host};
+pub(crate) use external_sources::UnreadLines;
 pub use external_sources::{
     contains_external_include_directive, deferred_external_source_reason, executable_logical_lines,
     reject_deferred_external_sources_with_abort,
@@ -32,7 +31,6 @@ pub use hdl_sources::{
     DeckHdlRefusal, SealedDeckHdl, deck_source_key, seal_deck_hdl_sources,
     seal_deck_hdl_sources_with_preprocessing_limits,
 };
-pub(crate) use process_programs::{STARTS_PROGRAMS, resolve_process_programs};
 
 mod parsing;
 pub use parsing::ExecutableHierarchy;

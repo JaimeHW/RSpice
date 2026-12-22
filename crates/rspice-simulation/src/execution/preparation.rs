@@ -1049,12 +1049,6 @@ fn expand_manual_deck<R, A>(
         dependencies: deck_hdl_dependencies,
         ..
     } = sealed_hdl;
-    // A `d_process` program starts from the deck's directory, as the CLI
-    // starts it, though the run solves with no source path.
-    let expanded = crate::netlist_preparation::resolve_process_programs(
-        expanded,
-        origin.and_then(Path::parent),
-    );
     Ok(ExpandedManualDeck {
         expanded,
         canonical_origin,
@@ -1187,7 +1181,14 @@ fn prepare_manual_deck_reading<R, A>(
             }
         })
         .collect();
-    let hierarchy = inputs.flattened(parsed, abort)?;
+    let hierarchy = inputs.flattened(parsed, abort).map_err(|refusal| {
+        // What only the flattening finds names its card as a parse does.
+        match &lines {
+            Some(lines) => refusal
+                .reworded(|message| super::source_lines::located_parse_message(message, lines)),
+            None => refusal,
+        }
+    })?;
     // A `.WAVE` file lands beside the deck, which a run in the browser does not have.
     crate::netlist_preparation::wave_files::refuse_unwritable(
         &hierarchy.parsed,

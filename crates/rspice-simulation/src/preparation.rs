@@ -46,7 +46,6 @@ pub struct PreparationError {
     /// than the engine's. A flag beside the stage rather than a variant of
     /// its own, so a failure stays as small as a `Result` should carry.
     sized_limit: bool,
-    refusal: Option<PreparationRefusal>,
     /// What few failures say beside their message, in one box so a failure
     /// stays as small as a `Result` should carry.
     asides: Option<Box<PreparationAsides>>,
@@ -70,6 +69,18 @@ struct PreparationAsides {
     /// The source a periodic analysis refused for not repeating over its
     /// period.
     unrepeated: Option<UnrepeatedSource>,
+    /// What the deck needs and RSpice lacks, where the failure refuses the
+    /// deck rather than finding it wrong.
+    refusal: Option<PreparationRefusal>,
+}
+
+/// What a failure that refuses a deck, rather than finding it wrong, says
+/// RSpice cannot do: the capability by its token, and the instance that needs
+/// it, where one does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparationRefusal {
+    pub capability: &'static str,
+    pub instance: Option<String>,
 }
 
 /// A source a periodic analysis cannot solve over, because it does not
@@ -113,15 +124,6 @@ pub enum PreparationSubject {
     Outputs,
 }
 
-/// What a failure that refuses a deck, rather than finding it wrong, says
-/// the host cannot do: the capability by its token, and the instances that
-/// need it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparationRefusal {
-    pub capability: &'static str,
-    pub instances: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PreparationInterruption {
     Aborted,
@@ -137,7 +139,6 @@ impl PreparationError {
             finding_from: 0,
             interruption: None,
             sized_limit: false,
-            refusal: None,
             asides: None,
         }
     }
@@ -224,20 +225,12 @@ impl PreparationError {
             .and_then(|asides| asides.source.as_ref())
     }
 
-    /// The same failure, as a refusal: the host lacks `capability`, which
-    /// `instances` need.
-    pub fn refusing(mut self, capability: &'static str, instances: Vec<String>) -> Self {
-        self.refusal = Some(PreparationRefusal {
-            capability,
-            instances,
-        });
-        self
-    }
-
-    /// The capability this failure says the host lacks, when it refuses the
-    /// deck for one.
+    /// What the deck needs and RSpice lacks, when the failure refuses the deck
+    /// rather than finding it wrong.
     pub fn refusal(&self) -> Option<&PreparationRefusal> {
-        self.refusal.as_ref()
+        self.asides
+            .as_ref()
+            .and_then(|asides| asides.refusal.as_ref())
     }
 
     /// The same failure, as the refusal of a run that needs more memory
@@ -289,6 +282,21 @@ impl PreparationError {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// The same failure, its message put through `words`, which leaves the
+    /// [`finding`](Self::finding) it ends with as it is.
+    pub(crate) fn reworded(mut self, words: impl FnOnce(String) -> String) -> Self {
+        let finding = (self.finding_from != 0).then(|| {
+            self.message
+                .len()
+                .saturating_sub(self.finding_from as usize)
+        });
+        self.message = words(std::mem::take(&mut self.message));
+        self.finding_from = finding
+            .and_then(|length| u32::try_from(self.message.len().checked_sub(length)?).ok())
+            .unwrap_or(0);
+        self
     }
 
     pub const fn line(&self) -> Option<usize> {
@@ -363,8 +371,24 @@ impl PreparationError {
             // words say what and where, once, with no step of the
             // preparation in front of them.
             ParseWithAbortError::Parse(error) => {
-                let failure = Self::new(stage, error.to_string())
+                let mut failure = Self::new(stage, error.to_string())
                     .at_line(crate::execution::parse_error_line(&error));
+                if let ParseError::UnsupportedCapability {
+                    origin,
+                    capability,
+                    instance,
+                    ..
+                } = &error
+                {
+                    failure.asides.get_or_insert_with(Box::default).refusal =
+                        Some(PreparationRefusal {
+                            capability,
+                            instance: instance.clone(),
+                        });
+                    if origin.path.is_some() {
+                        failure = failure.written_at(origin.clone());
+                    }
+                }
                 match &error {
                     ParseError::Syntax { message, .. } => failure.finding_ending(message),
                     _ => failure,

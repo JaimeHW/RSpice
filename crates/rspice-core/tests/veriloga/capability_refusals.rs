@@ -204,6 +204,7 @@ fn xyce_y_device_families_are_refused_by_the_grammar_with_their_span() {
         origin,
         capability,
         detail,
+        ..
     } = &error
     else {
         panic!("Y-device refusals must be capability refusals, got {error}");

@@ -143,6 +143,36 @@ pub const BUILTIN_CODEMODEL_LIBRARY_NAMES: &[&str] = &[
     "xtraevt.cm",
 ];
 
+/// The code models of ngspice's that take their outputs from a program outside
+/// the simulator, each with why a deck that places one is refused. Their names
+/// stay known, so such a deck is told this and not that the model is missing.
+const OUTSIDE_PROGRAM_MODELS: &[(&str, &str)] = &[
+    (
+        "d_cosim",
+        "in ngspice, the code model d_cosim takes its outputs from an outside Verilog simulator \
+         while the simulation runs. RSpice runs no outside program, so nothing would drive them. RSpice \
+         can simulate the Verilog itself: load the source with .hdl \"<file>.v\" and place its \
+         module with an X-card",
+    ),
+    (
+        "d_process",
+        "in ngspice, the code model d_process takes its outputs from an outside program while \
+         the simulation runs. RSpice runs no outside program, so nothing would drive them. A Verilog module \
+         can do the same work inside the simulation: load its source with .hdl \"<file>.v\" and \
+         place it with an X-card",
+    ),
+];
+
+/// Why RSpice refuses an instance of the code model `name`, when the model
+/// takes its outputs from an outside program.
+#[doc(hidden)]
+pub fn outside_program_refusal(name: &str) -> Option<&'static str> {
+    OUTSIDE_PROGRAM_MODELS
+        .iter()
+        .find(|(model, _)| model.eq_ignore_ascii_case(name))
+        .map(|(_, reason)| *reason)
+}
+
 /// Check whether a name belongs to a built-in code model.
 #[doc(hidden)]
 pub fn is_builtin_model_name(name: &str) -> bool {

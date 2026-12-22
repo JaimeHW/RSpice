@@ -253,6 +253,7 @@ pub(in crate::netlist::parser) fn parse_assert_command(
                 return Err(ParseError::UnsupportedCapability {
                     origin: origin.clone(),
                     capability: "netlist.assert.modelparam",
+                    instance: None,
                     detail: format!(
                         ".ASSERT {name}: MODELPARAM= range checks on model-card parameters are \
                          not supported; check an operating-point quantity with PARAM= instead"
@@ -341,6 +342,7 @@ fn level_value(
         "FATAL" => Err(ParseError::UnsupportedCapability {
             origin: origin.clone(),
             capability: "netlist.assert.level_fatal",
+            instance: None,
             detail: format!(
                 "{card}: LEVEL=FATAL would stop the run at the violation, but an assertion is \
                  evaluated after the run; use LEVEL=ERROR, which fails the run's verdict and \

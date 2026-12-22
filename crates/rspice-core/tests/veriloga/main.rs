@@ -15,9 +15,6 @@ mod log_capture;
 #[path = "../common/model_outcome.rs"]
 mod model_outcome;
 #[cfg(feature = "veriloga")]
-#[path = "../common/toggle_peer.rs"]
-mod toggle_peer;
-#[cfg(feature = "veriloga")]
 #[path = "../common/veriloga_source_fixture.rs"]
 mod veriloga_source_fixture;
 
@@ -40,8 +37,6 @@ mod connect_module_insertion;
 #[cfg(feature = "veriloga")]
 mod connect_rule_parameters;
 #[cfg(feature = "veriloga")]
-mod d_process_coupled;
-#[cfg(feature = "veriloga")]
 mod deck_connect_rules;
 mod device_engine_roundtrip;
 mod diode_native;
@@ -49,6 +44,8 @@ mod diode_native;
 mod driver_access;
 #[cfg(feature = "veriloga")]
 mod driver_receiver_segregation;
+#[cfg(feature = "veriloga")]
+mod event_net_observers;
 #[cfg(feature = "veriloga")]
 mod execution_backends;
 mod expression_stack_safety;

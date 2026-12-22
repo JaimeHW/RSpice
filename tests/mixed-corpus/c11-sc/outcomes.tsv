@@ -2,9 +2,9 @@
 mx	tran	interp	pass	rec (O6) [156] |a−e|=1.076e-5 allowed 5.000e-5 (a=5.063464e-1, e=5.063356e-1)
 mx	tran	native	pass	rec (O6) [156] |a−e|=1.076e-5 allowed 5.000e-5 (a=5.063464e-1, e=5.063356e-1)
 mx	tran	worker	pass	rec (O6) [156] |a−e|=1.076e-5 allowed 5.000e-5 (a=5.063464e-1, e=5.063356e-1)
-proc	tran	interp	pass	filter (O6) [12] |a−e|=8.015e-6 allowed 5.000e-5 (a=5.774946e-1, e=5.775027e-1)
-proc	tran	native	pass	filter (O6) [12] |a−e|=8.015e-6 allowed 5.000e-5 (a=5.774946e-1, e=5.775027e-1)
-proc	tran	worker	refused	xspice.d_process.program; label="line 22"; instance=aproc form=structured; token-form=structured; analysis-form=location; site=line 22
+proc	tran	interp	refused	netlist.code_model.outside_program; label="proc.tran.cir:7"; instance=APROC form=structured; token-form=structured; analysis-form=location; site=proc.tran.cir:7
+proc	tran	native	refused	netlist.code_model.outside_program; label="proc.tran.cir:7"; instance=APROC form=structured; token-form=structured; analysis-form=location; site=proc.tran.cir:7
+proc	tran	worker	refused	netlist.code_model.outside_program; label="proc.tran.cir:7"; instance=APROC form=structured; token-form=structured; analysis-form=location; site=proc.tran.cir:7
 pulse	tran	interp	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)
 pulse	tran	native	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)
 pulse	tran	worker	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)

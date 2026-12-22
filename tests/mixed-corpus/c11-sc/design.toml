@@ -8,7 +8,8 @@ features = []
 name = "mx"
 families = ["spice", "vams-digital"]
 
-# mx with a d_process peer clocked by ph1 beside the module, over 20 periods.
+# mx with a d_process instance beside the module. The model runs an outside
+# program, so the deck is refused at that card before anything is solved.
 [[variant]]
 name = "proc"
 families = ["spice", "xspice", "vams-digital"]

@@ -838,10 +838,16 @@ pub enum ParseError {
     /// boundary, and a frontend reports it as a gap rather than as an
     /// authoring mistake. `capability` is the same stable dotted token the
     /// engine's `UnsupportedCapabilityError` publishes.
-    #[error("{origin}: unsupported capability [{capability}]: {detail}")]
+    #[error(
+        "{origin}: unsupported capability [{capability}]{}: {detail}",
+        for_instance(.instance)
+    )]
     UnsupportedCapability {
         origin: NetlistSourceLocation,
         capability: &'static str,
+        /// The instance that needs the capability, as the deck's hierarchy
+        /// names it, where an instance does.
+        instance: Option<String>,
         detail: String,
     },
 
@@ -1015,6 +1021,13 @@ fn located(origin: &Option<NetlistSourceLocation>) -> String {
     origin
         .as_ref()
         .map_or_else(String::new, |origin| format!("{origin}: "))
+}
+
+/// The instance a refusal is about, in the engine's own rendering.
+fn for_instance(instance: &Option<String>) -> String {
+    instance
+        .as_ref()
+        .map_or_else(String::new, |instance| format!(" for '{instance}'"))
 }
 
 /// Several failures, each on its own line.
@@ -1628,6 +1641,7 @@ impl Netlist {
                     .clone()
                     .unwrap_or_else(|| NetlistSourceLocation::in_memory(card.line)),
                 capability: "analysis.unrun_card",
+                instance: None,
                 detail: card.message.clone(),
             });
         }

@@ -24,7 +24,7 @@ use crate::measurement_references::PreparedMeasurementReferences;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::netlist_preparation::IncludeSearchChain;
 use crate::netlist_preparation::{
-    STARTS_PROGRAMS, reject_deferred_external_sources_for_host,
+    reject_deferred_external_sources_with_project_runtimes,
     validated_parsed_hierarchy_with_limits_and_abort,
 };
 use crate::preparation::{PreparationError, PreparationStage};
@@ -62,11 +62,6 @@ pub struct HeadlessRunInput<'a> {
     /// expansion writes each in place of its line, as the prepared
     /// manual-deck route does, so the line names its sealed runtime.
     pub included_hdl_lines: BTreeMap<(PathBuf, usize), String>,
-    /// Whether the host the run is prepared for starts the program a
-    /// `d_process` instance names. The browser worker does not, so a run
-    /// prepared here for it refuses each such instance by name, as the
-    /// browser does; by default, whether this host does.
-    pub starts_programs: bool,
     pub measurement_references: PreparedMeasurementReferences,
     pub saved_outputs: Vec<SavedOutput>,
     pub save_policy: SavePolicy,
@@ -91,7 +86,6 @@ impl<'a> HeadlessRunInput<'a> {
             reference_temperature_celsius: 27.0,
             veriloga_runtimes: PreparedVerilogARuntimeSet::default(),
             included_hdl_lines: BTreeMap::new(),
-            starts_programs: STARTS_PROGRAMS,
             measurement_references: PreparedMeasurementReferences::default(),
             saved_outputs: Vec::new(),
             save_policy: SavePolicy::RetainEngineProducedResults,
@@ -226,12 +220,6 @@ pub fn prepare_headless_run_with_circuit(
     let source_lines =
         super::included_line_map(source_lines).map(|lines| (lines, expanded.clone()));
     let sealed_source_dependencies = processor.resolved_dependencies().to_vec();
-    // A `d_process` program starts from the root deck's directory, as the
-    // CLI starts it. A sealed bundle has no directory to start one from.
-    let expanded = crate::netlist_preparation::resolve_process_programs(
-        expanded,
-        if reads_files { origin.parent() } else { None },
-    );
     check_abort(abort)?;
     // Root admission happened before expansion. The captured closure is now
     // an executable deck governed by the expanded-source budget.
@@ -288,11 +276,10 @@ pub fn prepare_headless_run_with_circuit(
     ) {
         return Err(refusal.into());
     }
-    reject_deferred_external_sources_for_host(
+    reject_deferred_external_sources_with_project_runtimes(
         &expanded,
         &input.veriloga_runtimes,
         &input.measurement_references,
-        input.starts_programs,
         expanded_limits,
     )?;
     // The files the deck's code models read, from beside the root deck. A

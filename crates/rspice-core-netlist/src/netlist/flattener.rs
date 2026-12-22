@@ -1063,6 +1063,21 @@ impl<'a> Flattener<'a> {
             _ => {
                 // Regular element - remap nodes and add to output
                 let new_element = self.remap_element(element, prefix, node_map);
+                if let ElementKind::Xspice { model, .. } = &new_element.kind {
+                    let model_type = self.xspice_model_type(model);
+                    if let Some(reason) = crate::codemodels::outside_program_refusal(&model_type) {
+                        return Err(ParseError::UnsupportedCapability {
+                            origin: origins
+                                .get(&super::element_origin_key(holder, &element.name))
+                                .cloned()
+                                .unwrap_or_else(|| super::NetlistSourceLocation::in_memory(0)),
+                            capability: "netlist.code_model.outside_program",
+                            instance: Some(new_element.name.clone()),
+                            detail: reason.to_owned(),
+                        }
+                        .into());
+                    }
+                }
                 self.record_xspice_auto_bridge_node_hints(&new_element, scope, depth);
                 self.push_flattened_element(output, new_element)?;
             }
@@ -4768,6 +4783,32 @@ impl<'a> Flattener<'a> {
         )
     }
 
+    /// Where the deck's first card named `name` is among its models.
+    fn deck_model(&mut self, name: &str) -> Option<usize> {
+        let models = self.models;
+        let names = self.deck_model_names.get_or_insert_with(|| {
+            let mut names = HashMap::with_capacity(models.len());
+            for (index, model) in models.iter().enumerate() {
+                names
+                    .entry(model.name.to_ascii_uppercase())
+                    .or_insert(index);
+            }
+            names
+        });
+        names.get(&name.to_ascii_uppercase()).copied()
+    }
+
+    /// The code model a flattened A-card runs that names `model`: the type of
+    /// the card it names, or the name itself where no card has it.
+    fn xspice_model_type(&mut self, model: &str) -> String {
+        if let Some(index) = self.deck_model(model) {
+            return self.models[index].model_type.clone();
+        }
+        self.xspice_model_definition(model)
+            .map_or(model, |card| &card.model_type)
+            .to_owned()
+    }
+
     /// The card, or bin family, `model_name` is in an instance's scope.
     /// `transistor` is the MOS instance that names it, which a family's cards
     /// are chosen for.
@@ -4783,18 +4824,9 @@ impl<'a> Flattener<'a> {
         abort: &dyn AbortSignal,
     ) -> Result<String, ParseWithAbortError> {
         let models = self.models;
-        let deck_model_names = self.deck_model_names.get_or_insert_with(|| {
-            let mut names = HashMap::with_capacity(models.len());
-            for (index, model) in models.iter().enumerate() {
-                names
-                    .entry(model.name.to_ascii_uppercase())
-                    .or_insert(index);
-            }
-            names
-        });
-        let Some((source_model_index, model_def)) = deck_model_names
-            .get(&model_name.to_ascii_uppercase())
-            .map(|&index| (Some(index), &models[index]))
+        let Some((source_model_index, model_def)) = self
+            .deck_model(model_name)
+            .map(|index| (Some(index), &models[index]))
             .or_else(|| {
                 self.library
                     .models()

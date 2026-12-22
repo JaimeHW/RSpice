@@ -12,10 +12,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::toggle_peer::{
-    ProcessExchangeLog, ProcessFactoryGuard, TOGGLE_PEER_DECK, assert_toggle_peer_matches_ngspice,
-};
-
 /// Unregisters one virtual data file when the test ends. Every XSPICE test shares this
 /// executable's registry, so a test removes only the file it registered.
 struct RegisteredDataFile(&'static str);
@@ -5554,43 +5550,81 @@ fn a_newton_failure_on_a_dac_ramp_names_the_edge_and_the_converter() {
     );
 }
 
-/// A `d_cosim` instance is refused when its circuit is built, not when its
-/// first evaluation finds no co-simulation runtime: the refusal names the
-/// instance, its model and its `simulation=` value, and says how to run the
-/// Verilog natively.
+/// ngspice's two models that take their outputs from an outside program are
+/// known by name and refused where the deck places one, before anything is
+/// solved: at the card's own line, saying why and what to write instead. A
+/// model card nothing places is no reason to refuse a deck.
 #[test]
-fn d_cosim_without_a_runtime_provider_is_refused_at_elaboration() {
-    let netlist = Netlist::parse(
-        "* d_cosim with no runtime provider\n\
-         .model dut d_cosim simulation=\"ivlng\" sim_args=[\"adc\"]\n\
-         adut [din] [dout] dut\n\
-         .model up d_pullup\n\
-         aup din up\n\
-         .end\n",
-    )
-    .expect("deck parses");
-    let error = match Engine::default().build_circuit(&netlist) {
-        Ok(_) => panic!("a d_cosim deck without a runtime provider must be refused"),
-        Err(error) => error,
+fn a_model_that_runs_an_outside_program_is_refused_at_its_card() {
+    let refusal = |deck: &str| {
+        let netlist = Netlist::parse(deck).expect("the deck parses");
+        match Engine::default().build_circuit(&netlist) {
+            Err(rspice_core::SimulationError::UnsupportedCapability(refusal)) => refusal,
+            Err(error) => panic!("a refusal by capability, got {error}"),
+            Ok(_) => panic!("the deck must be refused:\n{deck}"),
+        }
     };
-    let rspice_core::SimulationError::Elaboration(refusal) = &error else {
-        panic!("an elaboration refusal, got {error}");
-    };
-    assert_eq!(
-        refusal.kind,
-        rspice_core::ElaborationErrorKind::ParameterValue
-    );
-    assert_eq!(refusal.instance.as_deref(), Some("ADUT"), "{error}");
-    let text = error.to_string();
-    for expected in [
-        "'ADUT'",
-        "'DUT'",
-        "simulation=\"ivlng\"",
-        ".hdl \"<file>.v\"",
-        "X-card",
+    for (deck, line, instance, model) in [
+        (
+            "* a model card, and an A-card three lines on\n\
+             .model dut d_cosim simulation=\"ivlng\" sim_args=[\"adc\"]\n\
+             .model up d_pullup\n\
+             aup din up\n\
+             adut [din] [dout] dut\n.end\n",
+            5,
+            "ADUT",
+            "d_cosim",
+        ),
+        (
+            "* in a subcircuit\n\
+             .subckt peer clk q delay=1n\n\
+             aproc [clk] clk null [q] worker\n\
+             .model worker d_process(process_file=\"worker|\" clk_delay={delay})\n\
+             .ends\n\
+             x1 a b peer\n.end\n",
+            3,
+            "x1.APROC",
+            "d_process",
+        ),
+        (
+            "* the model's own name\naproc [clk] clk null [q] D_PROCESS\n.end\n",
+            2,
+            "APROC",
+            "d_process",
+        ),
     ] {
-        assert!(text.contains(expected), "missing {expected:?} in {text}");
+        let refusal = refusal(deck);
+        assert_eq!(refusal.capability, "netlist.code_model.outside_program");
+        assert_eq!(
+            refusal.location.as_ref().map(|location| location.line),
+            Some(line),
+            "{refusal}"
+        );
+        assert_eq!(refusal.instance.as_deref(), Some(instance), "{refusal}");
+        for said in [
+            format!("in ngspice, the code model {model} takes its outputs from an outside"),
+            "RSpice runs no outside program".to_owned(),
+            "load".to_owned(),
+            ".hdl \"<file>.v\"".to_owned(),
+            "with an X-card".to_owned(),
+        ] {
+            assert!(
+                refusal.detail.contains(&said),
+                "missing {said:?}: {refusal}"
+            );
+        }
     }
+
+    let unused = Netlist::parse(
+        "* nothing places either model\n\
+         .model dut d_cosim simulation=\"ivlng\"\n\
+         .model worker d_process(process_file=\"worker\")\n\
+         r1 a 0 1k\nv1 a 0 1\n.end\n",
+    )
+    .expect("the deck parses");
+    Engine::default()
+        .run_dc_op(&unused)
+        .expect("a model card alone runs nothing");
 }
 
 /// A 2 kHz nco (`mult_factor` makes the half period `5e-4` exactly) behind a
@@ -5784,31 +5818,6 @@ fn a_transient_operating_point_leaves_no_output_transition_pending() {
             "t = {time:e}: V(Q_OUT) = {q}, V(QBAR_OUT) = {qbar}"
         );
     }
-}
-
-/// A clocked `d_process` through a transient, against ngspice-46 running the
-/// same deck with the C toggle peer: `d` matches at every event, though the
-/// stepper rejects steps around the clock edges, and the peer sees exactly
-/// one exchange per rising edge, so no rejected or rolled-back step replays
-/// one. The transient used to stop at the first edge with "I/O scratch is not
-/// initialized or is not uniquely owned".
-#[test]
-fn d_process_toggle_peer_matches_ngspice_across_rejected_steps() {
-    let exchanges = ProcessExchangeLog::default();
-    let _factory = ProcessFactoryGuard::toggle_peer(&exchanges);
-    let netlist = Netlist::parse(&format!("d_process toggle peer\n{TOGGLE_PEER_DECK}.end\n"))
-        .expect("d_process deck parses");
-    let engine = Engine::default();
-    let result = engine
-        .run_tran(&netlist, 20.0e-6, 400.0e-9)
-        .expect("d_process transient runs to its stop time");
-
-    let quality = engine.convergence_quality();
-    assert!(
-        quality.timestep_reductions > 0,
-        "the deck must exercise a rejected step: {quality:?}"
-    );
-    assert_toggle_peer_matches_ngspice(&result, &exchanges, |_| vec![1]);
 }
 
 /// v(out) of 1 kOhm into 1 pF driven through a 1 ns ramp from the most recent
