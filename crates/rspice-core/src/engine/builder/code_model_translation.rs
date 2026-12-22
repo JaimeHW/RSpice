@@ -209,6 +209,12 @@ fn translatable_model_type<'a>(
     };
     let model_type = find_model_def(netlist, model)
         .map_or(model.as_str(), |definition| definition.model_type.as_str());
+    translated_name(model_type)
+}
+
+/// The translated model that `model_type`, a code model's registered name,
+/// is or is another name of.
+fn translated_name(model_type: &str) -> Option<&'static str> {
     TRANSLATED_MODELS
         .iter()
         .copied()
@@ -221,9 +227,14 @@ fn translatable_model_type<'a>(
         })
 }
 
-/// ngspice's xtradev registers its reactive models under a second name, and
-/// its POLY sources' model under an `icm_` one.
+/// The other names translated models are registered under: ngspice's xtradev
+/// registers its reactive models under a second name and its POLY sources'
+/// model under an `icm_` one, and RSpice registers `divide`, `int` and
+/// `d_dt` under their long names too.
 const TRANSLATED_ALIASES: &[(&str, &str)] = &[
+    ("divider", "divide"),
+    ("integrator", "int"),
+    ("differentiator", "d_dt"),
     ("capacitor", "capacitoric"),
     ("inductor", "inductoric"),
     ("icm_spice2poly", "spice2poly"),
@@ -1672,4 +1683,76 @@ fn translate_tline(
         CodeModelTranslationRole::Principal,
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xspice::CodeModel;
+
+    /// A code model registered under a second name runs on the code-model
+    /// host when only its first name translates, and the periodic analyses
+    /// then refuse it. So every registered model that declares the ports and
+    /// parameters of a translated one translates too.
+    #[test]
+    fn every_name_of_a_translated_model_translates() {
+        let registry = CodeModelRegistry::with_builtins();
+        // The interface by name and type: a second name may lack the limits
+        // the metadata overlay adds under the first.
+        let interface = |model: &dyn CodeModel| {
+            let ports: Vec<_> = model
+                .ports()
+                .iter()
+                .map(|port| (port.name.clone(), port.direction, port.default_type))
+                .collect();
+            let parameters: Vec<_> = model
+                .parameters()
+                .iter()
+                .map(|parameter| {
+                    (
+                        parameter.name.clone(),
+                        format!("{:?}", parameter.param_type),
+                    )
+                })
+                .collect();
+            format!("{ports:?} {parameters:?}")
+        };
+        let mut second_names = Vec::new();
+        for name in registry.model_names() {
+            let model = registry.get(name).expect("a listed model is registered");
+            let shares = TRANSLATED_MODELS.iter().copied().find(|translated| {
+                let translated = registry.get(translated).expect("a translated model");
+                interface(model.as_ref()) == interface(translated.as_ref())
+            });
+            if let Some(translated) = shares {
+                assert!(
+                    translated_name(name).is_some(),
+                    "'{name}' declares the interface of '{translated}' and does not translate"
+                );
+                if !TRANSLATED_MODELS.contains(&name) {
+                    second_names.push(name);
+                }
+            }
+        }
+        second_names.sort_unstable();
+        assert_eq!(
+            second_names,
+            [
+                "capacitor",
+                "differentiator",
+                "divider",
+                "file_source",
+                "icm_spice2poly",
+                "inductor",
+                "integrator",
+            ]
+        );
+        for (alias, name) in TRANSLATED_ALIASES {
+            assert!(registry.contains(alias), "{alias} is not registered");
+            assert!(
+                TRANSLATED_MODELS.contains(name),
+                "{name} does not translate"
+            );
+        }
+    }
 }

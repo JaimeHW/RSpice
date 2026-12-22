@@ -75,6 +75,90 @@ rw w 0 1meg
     }
 }
 
+/// `divider`, `integrator` and `differentiator` are RSpice's long names of
+/// `divide`, `int` and `d_dt`. A deck gives the same bits under both names in
+/// every analysis, and runs the periodic ones under either: the long names
+/// used to stay on the code-model host, which harmonic balance and periodic
+/// steady state refuse.
+#[test]
+fn a_long_name_gives_the_bits_of_its_ngspice_name() {
+    let cases = [
+        (
+            "divider",
+            "divide",
+            "in b out",
+            "num_offset=0.1 den_gain=2 out_gain=3",
+        ),
+        (
+            "integrator",
+            "int",
+            "e out",
+            "gain=-1e3 out_ic=0.1 out_lower_limit=-10 out_upper_limit=10 limit_range=1e-3",
+        ),
+        (
+            "differentiator",
+            "d_dt",
+            "in out",
+            "gain=1e-4 out_offset=0.2 out_lower_limit=-10 out_upper_limit=10 limit_range=1e-3",
+        ),
+    ];
+    let engine = Engine::default();
+    for (long, short, ports, settings) in cases {
+        // The integrator closes its loop through `e`, so it has a period.
+        let deck = |model: &str| {
+            parse(&format!(
+                "* {long}\nvin in 0 dc 0.5 ac 1 sin(0.5 1 1k)\nvb b 0 2\nr1 in e 1k\n\
+                 r2 out e 1k\na1 {ports} law\n.model law {model}({settings})\nrout out 0 1k\n.end\n"
+            ))
+        };
+        let (long_deck, short_deck) = (deck(long), deck(short));
+        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+
+        let op = |netlist| engine.run_dc_op(netlist).expect("operating point");
+        let (left, right) = (op(&long_deck), op(&short_deck));
+        assert_eq!(
+            left.try_voltage_named("out").unwrap().to_bits(),
+            right.try_voltage_named("out").unwrap().to_bits(),
+            "{long} at the operating point"
+        );
+
+        let (left, right) = (
+            ac_out(&engine, &long_deck, 1e3),
+            ac_out(&engine, &short_deck, 1e3),
+        );
+        assert_eq!(
+            [left.re.to_bits(), left.im.to_bits()],
+            [right.re.to_bits(), right.im.to_bits()],
+            "{long} in AC"
+        );
+
+        let tran = |netlist| engine.run_tran(netlist, 3e-3, 1e-5).expect("transient");
+        let (left, right) = (tran(&long_deck), tran(&short_deck));
+        assert_eq!(bits(&left.time), bits(&right.time), "{long}'s time grid");
+        assert_eq!(left.node_names, right.node_names);
+        for (left, right) in left.voltages.iter().zip(&right.voltages) {
+            assert_eq!(bits(left), bits(right), "{long} in a transient");
+        }
+
+        // A `d_dt` is refused there, under either name.
+        let pss = |netlist| {
+            let result = engine
+                .run_pss(netlist, PssConfig::new(1e3).with_harmonics(10))
+                .map_err(|error| error.to_string())?
+                .result;
+            let out = 1 + node(&result.node_names, "out");
+            Ok::<_, String>(bits(&result.waveform(out).expect("V(out)").values))
+        };
+        let periodic = pss(&long_deck);
+        assert_eq!(
+            periodic,
+            pss(&short_deck),
+            "{long} in periodic steady state"
+        );
+        assert_eq!(periodic.is_err(), short == "d_dt", "{long}: {periodic:?}");
+    }
+}
+
 /// A translated `s_xfer` is its rational transfer in harmonic balance too:
 /// the fundamental of a second-order Butterworth low-pass at 1 kHz equals the
 /// same deck's AC answer, both from the same native elements.
