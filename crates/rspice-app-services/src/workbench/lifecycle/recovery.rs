@@ -1304,7 +1304,7 @@ pub fn unique_temp_dir(label: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
+    let path = rspice_app_state::fixture_root::canonical_temp_dir().join(format!(
         "rspice-{label}-{}-{nonce}-{taken}",
         std::process::id()
     ));
