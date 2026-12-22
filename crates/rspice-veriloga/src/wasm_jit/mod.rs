@@ -1795,11 +1795,12 @@ mod tests {
         calls
     }
 
-    /// A two-argument integral carries a derivative column for periodic
-    /// analysis. Its ABI 24 slice holds the primal, input and initial
-    /// condition tangents, then the column. ABI 25 adds the wrapped
-    /// integral with a modulus, offset and modulus tangent. A direct
-    /// charge contribution still uses the scalar time derivative.
+    /// An integral's derivative carries its column for periodic analysis, and
+    /// a charge's so that the instance can record it. The ABI 24 slice of a
+    /// two-argument integral holds the primal, input and initial condition
+    /// tangents, then the column. ABI 25 adds the wrapped integral with a
+    /// modulus, offset and modulus tangent. A time derivative's slice holds
+    /// its primal and input tangents, then the column.
     #[test]
     fn integration_tangents_reach_the_site_aware_helpers() {
         use IntegrationHelper::{Framed, Scalar};
@@ -1822,7 +1823,15 @@ mod tests {
                     operands: 7,
                 },
             ),
-            ("wasm_ddt_tangent", "ddt(V(p, n))", 440, Scalar(482)),
+            (
+                "wasm_ddt_tangent",
+                "ddt(V(p, n))",
+                440,
+                Framed {
+                    operator: 0,
+                    operands: 3,
+                },
+            ),
         ] {
             let source = format!(
                 r#"
