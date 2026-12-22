@@ -36,6 +36,16 @@ use crate::workbench::app::schematic::instance_catalog::{
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
+/// A part the instance can be replaced with, as the list shows it.
+#[derive(Debug, Clone)]
+pub struct ReplacementCandidate {
+    pub identity: String,
+    /// Its name, with how many pins it has once it is in the place.
+    pub(crate) display: String,
+    /// The library it comes from, the heading it is listed under.
+    pub(crate) library: String,
+}
+
 /// Isolated authority and draft for the Replace instance form. Current is a
 /// resolved fact; the new part is picked from `candidates`, and the pins its
 /// names do not settle from its free ones. The selected component's stable
@@ -45,12 +55,10 @@ pub struct ReplaceInstanceDialogState {
     pub open: bool,
     pub source_component_id: u64,
     pub(crate) current: String,
+    /// The identity of the part chosen among `candidates`.
     pub replacement: String,
-    /// The masters the instance can be replaced with, the likeliest first.
-    pub candidates: Vec<String>,
-    /// The library each candidate comes from, the heading it is listed
-    /// under.
-    pub(crate) candidate_libraries: Vec<String>,
+    /// The parts the instance can be replaced with, the likeliest first.
+    pub candidates: Vec<ReplacementCandidate>,
     /// What the reader typed to narrow the list.
     pub(crate) query: String,
     /// The new part's pin for each wired pin it has none of that name for,
@@ -66,7 +74,6 @@ pub struct ReplaceInstanceDialogState {
     pub(crate) replacement_authority: Option<crate::state::SchematicReplacementAuthority>,
     pub(crate) initial_target_identity: String,
     pub(crate) initial_target_spec: Option<crate::state::SchematicReplacementTargetSpec>,
-    pub(crate) initial_replacement: String,
     pub(crate) preview_error: Option<String>,
     pub(crate) dirty: bool,
 }
@@ -76,23 +83,19 @@ pub struct ReplaceInstanceOpen {
     pub replacement_authority: crate::state::SchematicReplacementAuthority,
     pub source_component_id: u64,
     pub current: String,
-    pub replacement: String,
     pub initial_target_identity: String,
     pub initial_target_spec: crate::state::SchematicReplacementTargetSpec,
-    pub candidates: Vec<String>,
-    pub candidate_libraries: Vec<String>,
+    pub candidates: Vec<ReplacementCandidate>,
 }
 
 impl ReplaceInstanceDialogState {
     pub fn open(&mut self, request: ReplaceInstanceOpen) {
-        let initial_replacement = request.replacement.clone();
         *self = Self {
             open: true,
             source_component_id: request.source_component_id,
             current: request.current,
-            replacement: request.replacement,
+            replacement: request.initial_target_identity.clone(),
             candidates: request.candidates,
-            candidate_libraries: request.candidate_libraries,
             query: String::new(),
             pins: Vec::new(),
             table: TableState::default(),
@@ -102,7 +105,6 @@ impl ReplaceInstanceDialogState {
             replacement_authority: Some(request.replacement_authority),
             initial_target_identity: request.initial_target_identity,
             initial_target_spec: Some(request.initial_target_spec),
-            initial_replacement,
             preview_error: None,
             dirty: false,
         };
@@ -117,12 +119,12 @@ impl ReplaceInstanceDialogState {
             || !self
                 .replacement
                 .trim()
-                .eq_ignore_ascii_case(self.initial_replacement.trim());
+                .eq_ignore_ascii_case(self.initial_target_identity.trim());
         self.preview_error = None;
     }
 
-    /// Replace the instance with `replacement`, whose pins are its own to
-    /// choose.
+    /// Replace the instance with the part of the identity `replacement`,
+    /// whose pins are its own to choose.
     fn choose_part(&mut self, replacement: String) {
         self.replacement = replacement;
         self.pins.clear();
@@ -546,26 +548,32 @@ pub fn open_replace_instance_dialog(
     };
     let current = current_display(replacement_authority.source_component());
     // The proposed part leads the picks; the rest follow in rank order.
-    let (candidates, candidate_libraries) = std::iter::once(&best)
+    let candidates = std::iter::once(&best)
         .chain(&ranked)
-        .map(|candidate| {
-            (
-                candidate.entry.display.clone(),
-                catalog_library(&candidate.entry),
-            )
+        .map(|candidate| ReplacementCandidate {
+            identity: candidate.entry.identity.clone(),
+            display: reviewed_display(&candidate.entry, &candidate.review),
+            library: catalog_library(&candidate.entry),
         })
-        .unzip();
+        .collect();
     dialog.open(ReplaceInstanceOpen {
         authority: SchematicEditAuthority::capture(model),
         source_component_id: replacement_authority.component_id(),
         replacement_authority,
         current,
-        replacement: best.entry.display,
         initial_target_identity: best.entry.identity,
         initial_target_spec: best.review.target.with_pin_choices(Vec::new()),
         candidates,
-        candidate_libraries,
     });
+}
+
+/// What the list calls `entry`, with the pins it has in the place of the
+/// selected part as `review` reads it.
+fn reviewed_display(entry: &InstanceCatalogEntry, review: &SchematicReplacementReview) -> String {
+    let pins = (review.parts.first()).map_or(entry.terminal_names.len(), |part| {
+        part.target_terminal_count
+    });
+    entry.display(pins)
 }
 
 /// The heading a catalog entry is listed under: its library, RSpice's own as
@@ -582,9 +590,9 @@ fn catalog_library(entry: &InstanceCatalogEntry) -> String {
 /// The candidates grouped by library, in the order each library first
 /// appears in the ranking, each group in rank order: the indices into
 /// `candidates` under each heading.
-fn candidate_groups(libraries: &[String]) -> Vec<(&str, Vec<usize>)> {
+fn candidate_groups(candidates: &[ReplacementCandidate]) -> Vec<(&str, Vec<usize>)> {
     let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
-    for (index, library) in libraries.iter().enumerate() {
+    for (index, library) in (candidates.iter().map(|candidate| &candidate.library)).enumerate() {
         match groups.iter_mut().find(|(heading, _)| *heading == library) {
             Some((_, members)) => members.push(index),
             None => groups.push((library, vec![index])),
@@ -626,14 +634,17 @@ impl ReplaceInstance<'_> {
             .map(|source| format!("All {} instances of {}", others + 1, master_name(source)))
             .unwrap_or_default();
         let dialog = &mut *self.dialog;
-        let groups = candidate_groups(&dialog.candidate_libraries);
+        let groups = candidate_groups(&dialog.candidates);
+        let chosen_part = (dialog.candidates.iter())
+            .find(|candidate| candidate.identity == dialog.replacement)
+            .map_or("", |candidate| candidate.display.as_str());
         let select_groups = groups
             .iter()
             .map(|(heading, members)| SelectGroup {
                 heading,
                 options: members
                     .iter()
-                    .map(|index| (dialog.candidates[*index].clone(), ""))
+                    .map(|index| (dialog.candidates[*index].display.clone(), ""))
                     .collect(),
             })
             .collect::<Vec<_>>();
@@ -666,7 +677,7 @@ impl ReplaceInstance<'_> {
                     picked = rows.searchable_select(
                         "Replace with",
                         "replace-instance-master",
-                        &dialog.replacement,
+                        chosen_part,
                         &select_groups,
                         &mut dialog.query,
                     );
@@ -681,8 +692,8 @@ impl ReplaceInstance<'_> {
         let picked = picked.and_then(|(group, option)| groups.get(group)?.1.get(option).copied());
         if let Some(index) = picked {
             let dialog = &mut *self.dialog;
-            if let Some(display) = dialog.candidates.get(index).cloned() {
-                dialog.choose_part(display);
+            if let Some(part) = dialog.candidates.get(index) {
+                dialog.choose_part(part.identity.clone());
             }
         } else if let (Some((pin, to)), Some(resolved)) = (chosen, resolved) {
             self.dialog
@@ -934,7 +945,7 @@ fn resolve_replacement(
         rows,
         lost_values,
         identity: entry.identity.clone(),
-        display: entry.display.clone(),
+        display: reviewed_display(entry, &review),
         review,
         refusal,
     }))
@@ -1967,12 +1978,7 @@ pub(crate) mod tests {
             &state.model,
             &mut state.workbench,
         );
-        let replacement = state.design.replace_instance.replacement.clone();
-        assert_eq!(
-            state.design.replace_instance.candidate_libraries.len(),
-            state.design.replace_instance.candidates.len(),
-            "every pick is listed under its library"
-        );
+        let replacement = state.design.replace_instance.candidates[0].display.clone();
         ReplaceInstance {
             dialog: &mut state.design.replace_instance,
             registry: &state.design.property_registry,
@@ -2024,7 +2030,7 @@ pub(crate) mod tests {
             1
         );
         state.design.replace_instance.every_instance = true;
-        let replacement = state.design.replace_instance.replacement.clone();
+        let replacement = state.design.replace_instance.candidates[0].display.clone();
         ReplaceInstance {
             dialog: &mut state.design.replace_instance,
             registry: &state.design.property_registry,
@@ -2302,6 +2308,34 @@ pub(crate) mod tests {
             lost_values_note(2).as_deref(),
             Some("2 values are not kept.")
         );
+    }
+
+    /// A converter is named with the pins it has once it takes over the old
+    /// one's width, in the list and where it is chosen.
+    #[test]
+    fn a_part_is_named_with_the_pins_it_will_have() {
+        let mut state = DesignTestHost::default();
+        let catalog = instance_catalog(&state.design.property_registry, &state.model);
+        let mut converter = (catalog.iter())
+            .find(|entry| entry.identity == "rspice.converter.adc")
+            .expect("a converter")
+            .template
+            .clone();
+        converter.id = 1;
+        converter.name = "U1".to_owned();
+        converter.params = "bits=12".to_owned();
+        rspice_design::schematic::converter_catalog::conform_converter(&mut converter)
+            .expect("a width it takes");
+        rspice_design::schematic::redrawn_pins::draw(&mut converter);
+        (state.model.schematic.document_mut_for_test().components).push(converter);
+        (state.model.schematic.session.editor.selection).select_only_component(1);
+        open_with(&mut state, "rspice.converter.dac");
+        let named = "Digital-to-Analog Converter \u{00b7} 13 pins";
+        assert_eq!(resolved(&state).display, named);
+        let listed = (state.design.replace_instance.candidates.iter())
+            .find(|part| part.identity == "rspice.converter.dac")
+            .expect("it is offered");
+        assert_eq!(listed.display, named);
     }
 
     /// What is lost is listed first, then the pins to choose, then the new

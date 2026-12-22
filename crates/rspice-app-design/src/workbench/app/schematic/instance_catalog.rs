@@ -20,7 +20,8 @@ use crate::workbench::app_state::Model;
 #[derive(Debug, Clone)]
 pub(crate) struct InstanceCatalogEntry {
     pub(crate) identity: String,
-    pub(crate) display: String,
+    /// What a list calls it, before how many pins it has.
+    title: String,
     pub(crate) template: Component,
     pub(crate) terminal_names: Vec<String>,
     pub(crate) parameters: Vec<SchematicReplacementParameter>,
@@ -28,6 +29,18 @@ pub(crate) struct InstanceCatalogEntry {
 }
 
 impl InstanceCatalogEntry {
+    /// What a list calls it where it has `count` pins: a converter has as
+    /// many as its settings ask for.
+    pub(crate) fn display(&self, count: usize) -> String {
+        let pins = crate::ui::accessibility::counted(count, "pin", "pins");
+        format!("{} \u{00b7} {pins}", self.title)
+    }
+
+    /// What it is called as it is placed from the shelf.
+    fn display_as_placed(&self) -> String {
+        self.display(self.terminal_names.len())
+    }
+
     pub(crate) fn is_same_master(&self, component: &Component) -> bool {
         // A converter is one master whatever pins its settings draw.
         let converter = |part: &Component| {
@@ -45,13 +58,13 @@ impl InstanceCatalogEntry {
 
     fn matches_exact(&self, query: &str) -> bool {
         normalize(&self.identity) == query
-            || normalize(&self.display) == query
+            || normalize(&self.display_as_placed()) == query
             || self.aliases.iter().any(|alias| normalize(alias) == query)
     }
 
     fn matches_partial(&self, query: &str) -> bool {
         normalize(&self.identity).contains(query)
-            || normalize(&self.display).contains(query)
+            || normalize(&self.display_as_placed()).contains(query)
             || self
                 .aliases
                 .iter()
@@ -131,9 +144,9 @@ pub(crate) fn instance_catalog(
     entries.extend(generated_veriloga_entries());
     entries.extend(library_entries(model));
     entries.sort_by(|left, right| {
-        left.display
+        left.display_as_placed()
             .to_ascii_lowercase()
-            .cmp(&right.display.to_ascii_lowercase())
+            .cmp(&right.display_as_placed().to_ascii_lowercase())
             .then_with(|| left.identity.cmp(&right.identity))
     });
     disambiguate_duplicate_displays(&mut entries);
@@ -171,11 +184,7 @@ fn generated_veriloga_entries() -> Vec<InstanceCatalogEntry> {
             template.value = descriptor.model_name.to_owned();
             Some(InstanceCatalogEntry {
                 identity,
-                display: format!(
-                    "{} · built-in Verilog-A · {}",
-                    descriptor.model_name,
-                    pins(&terminal_names)
-                ),
+                title: format!("{} · built-in Verilog-A", descriptor.model_name),
                 template,
                 terminal_names,
                 parameters,
@@ -200,7 +209,7 @@ fn functional_entries() -> Vec<InstanceCatalogEntry> {
             template.value = descriptor.display_name.to_owned();
             InstanceCatalogEntry {
                 identity: descriptor.stable_id.to_owned(),
-                display: format!("{} · {}", descriptor.display_name, pins(&terminal_names)),
+                title: descriptor.display_name.to_owned(),
                 template,
                 terminal_names,
                 parameters: descriptor
@@ -234,7 +243,7 @@ fn converter_entries() -> Vec<InstanceCatalogEntry> {
             rspice_design::schematic::redrawn_pins::draw(&mut template);
             InstanceCatalogEntry {
                 identity: descriptor.stable_id.to_owned(),
-                display: format!("{} · {}", descriptor.display_name, pins(&terminal_names)),
+                title: descriptor.display_name.to_owned(),
                 template,
                 terminal_names,
                 parameters: converter_settings(descriptor.kind)
@@ -328,10 +337,9 @@ fn primitive_entries(registry: &PropertyEditorSchema) -> Vec<InstanceCatalogEntr
             let mut template = Component::new(0, entry.kind, Point::origin());
             template.value = entry.kind.default_value().to_owned();
             let identity = format!("primitive/{}", enum_key(entry.kind));
-            let display = format!("{} \u{00b7} {}", entry.label, pins(&terminal_names));
             InstanceCatalogEntry {
                 identity,
-                display,
+                title: entry.label.to_owned(),
                 template,
                 terminal_names,
                 parameters,
@@ -358,18 +366,13 @@ fn library_entries(model: &Model) -> Vec<InstanceCatalogEntry> {
             "{}/{}/{}",
             candidate.library, candidate.cell, candidate.view
         );
-        let display = format!(
-            "{} \u{00b7} {}",
-            candidate.cell,
-            pins(&candidate.binding.terminal_order)
-        );
         let terminal_names = candidate.binding.terminal_order.clone();
         let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
             .with_library_cell(candidate.binding);
         template.value.clone_from(&candidate.cell);
         entries.push(InstanceCatalogEntry {
             identity: identity.clone(),
-            display,
+            title: candidate.cell.clone(),
             template,
             terminal_names,
             parameters: candidate
@@ -488,31 +491,28 @@ fn replacement_property_default(value: &PropertyValue) -> Option<String> {
 fn disambiguate_duplicate_displays(entries: &mut [InstanceCatalogEntry]) {
     let mut counts = display_counts(entries);
     for entry in entries.iter_mut() {
-        if counts.get(&normalize(&entry.display)).copied().unwrap_or(0) > 1
+        if counts
+            .get(&normalize(&entry.display_as_placed()))
+            .copied()
+            .unwrap_or(0)
+            > 1
             && entry.template.kind == ComponentType::CellInstance
             && let Some(binding) = entry.template.library_cell.as_ref()
         {
-            entry.display = format!(
-                "{}/{} \u{00b7} {}",
-                binding.library,
-                binding.cell,
-                pins(&entry.terminal_names)
-            );
+            entry.title = format!("{}/{}", binding.library, binding.cell);
         }
     }
     counts = display_counts(entries);
     for entry in entries.iter_mut() {
-        if counts.get(&normalize(&entry.display)).copied().unwrap_or(0) > 1
+        if counts
+            .get(&normalize(&entry.display_as_placed()))
+            .copied()
+            .unwrap_or(0)
+            > 1
             && entry.template.kind == ComponentType::CellInstance
             && let Some(binding) = entry.template.library_cell.as_ref()
         {
-            entry.display = format!(
-                "{}/{}/{} \u{00b7} {}",
-                binding.library,
-                binding.cell,
-                binding.view,
-                pins(&entry.terminal_names)
-            );
+            entry.title = format!("{}/{}/{}", binding.library, binding.cell, binding.view);
         }
     }
 }
@@ -520,7 +520,9 @@ fn disambiguate_duplicate_displays(entries: &mut [InstanceCatalogEntry]) {
 fn display_counts(entries: &[InstanceCatalogEntry]) -> HashMap<String, usize> {
     let mut counts = HashMap::<String, usize>::new();
     for entry in entries {
-        *counts.entry(normalize(&entry.display)).or_default() += 1;
+        *counts
+            .entry(normalize(&entry.display_as_placed()))
+            .or_default() += 1;
     }
     counts
 }
@@ -539,10 +541,6 @@ fn ambiguous_message(authored: &str, entries: &[&InstanceCatalogEntry]) -> Strin
 }
 
 /// How many pins a part has, as its name in the list ends.
-fn pins(names: &[String]) -> String {
-    crate::ui::accessibility::counted(names.len(), "pin", "pins")
-}
-
 fn normalize(value: &str) -> String {
     value.trim().to_ascii_lowercase()
 }

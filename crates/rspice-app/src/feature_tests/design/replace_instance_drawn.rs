@@ -25,12 +25,8 @@ fn replace_instance_is_a_command_form_with_a_pick_list_and_a_mapping_table() {
     );
     assert!(app.state.design.replace_instance.open);
     let candidates = &app.state.design.replace_instance.candidates;
-    assert!(
-        candidates.contains(&app.state.design.replace_instance.replacement),
-        "the opening choice is one of the picks"
-    );
     assert_eq!(
-        candidates.first(),
+        candidates.first().map(|part| &part.identity),
         Some(&app.state.design.replace_instance.replacement),
         "the proposed master leads the picks"
     );
