@@ -12,18 +12,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::cfg::{CfgBinaryOp, CfgFunction, CfgInstruction, CfgValue, CfgValueKind, CfgValueType};
 use super::{ExprId, ValueId};
 
+/// The operator sites whose primal reads the output an evaluation's periodic
+/// frame supplies, each with its index among the frame's sites, so noise
+/// sampled over a periodic orbit sees the orbit's value there. A site no map
+/// holds, and every site with no frame, reads its DC value.
+#[derive(Clone, Copy)]
+pub(crate) struct SuppliedOutputs<'a> {
+    pub(crate) ddt: &'a HashMap<ExprId, usize>,
+    pub(crate) idt: &'a HashMap<ExprId, usize>,
+    pub(crate) idtmod: &'a HashMap<ExprId, usize>,
+}
+
 /// Freeze noise metadata and routing gains at their DC primal values, retaining
 /// input validation. Existing value IDs stay valid; no transient history is read.
 ///
-/// `carried_ddt` and `carried_idt` give each operator site a periodic solver
-/// carries as an unknown of its own its index among the model's carried
-/// sites. Such a site's primal reads the output the evaluation's periodic
-/// frame supplies, so noise sampled over a periodic orbit sees the orbit's
-/// value there, and falls back to the DC value with no frame.
+/// `supplied` gives the sites a periodic frame may supply. With `None` every
+/// `ddt`, `idt` and `idtmod` primal stays the operator itself, for a backend
+/// whose operators read the frame and the DC value on their own; only their
+/// derivatives freeze.
 pub(crate) fn freeze_noise_primal(
     function: &mut CfgFunction,
-    carried_ddt: &HashMap<ExprId, usize>,
-    carried_idt: &HashMap<ExprId, usize>,
+    supplied: Option<SuppliedOutputs<'_>>,
 ) {
     if !function.values.iter().any(|value| {
         matches!(
@@ -37,6 +46,9 @@ pub(crate) fn freeze_noise_primal(
         )
     }) {
         return;
+    }
+    if let Some(supplied) = supplied {
+        supply_circular_integrals(function, supplied.idtmod);
     }
     let circular_initials = function
         .values
@@ -109,23 +121,30 @@ pub(crate) fn freeze_noise_primal(
     }
     for value in &mut function.values {
         value.kind = match value.kind {
-            CfgValueKind::Ddt { operator, input } => match carried_ddt.get(&operator) {
-                Some(&site) => CfgValueKind::PeriodicSiteOutput {
-                    site: carried_site(site),
-                    input,
-                    fallback: zero,
-                },
-                None => CfgValueKind::Binary {
-                    op: CfgBinaryOp::CheckedValue,
-                    left: input,
-                    right: zero,
-                },
-            },
+            CfgValueKind::Ddt { .. } | CfgValueKind::Idt { .. } | CfgValueKind::IdtMod { .. }
+                if supplied.is_none() =>
+            {
+                continue;
+            }
+            CfgValueKind::Ddt { operator, input } => {
+                match supplied.and_then(|supplied| supplied.ddt.get(&operator)) {
+                    Some(&site) => CfgValueKind::PeriodicSiteOutput {
+                        site: carried_site(site),
+                        input,
+                        fallback: zero,
+                    },
+                    None => CfgValueKind::Binary {
+                        op: CfgBinaryOp::CheckedValue,
+                        left: input,
+                        right: zero,
+                    },
+                }
+            }
             CfgValueKind::Idt {
                 operator,
                 input,
                 ic,
-            } => match carried_idt.get(&operator) {
+            } => match supplied.and_then(|supplied| supplied.idt.get(&operator)) {
                 Some(&site) => CfgValueKind::PeriodicSiteOutput {
                     site: carried_site(site),
                     input,
@@ -188,7 +207,54 @@ pub(crate) fn freeze_noise_primal(
     }
 }
 
-/// A carried site's index as the frame addresses it.
+/// Give each `idtmod` of `sites` the integral a periodic frame supplies in
+/// place of its initial condition, so the site wraps the supplied integral as
+/// it wraps the condition at the operating point.
+fn supply_circular_integrals(function: &mut CfgFunction, sites: &HashMap<ExprId, usize>) {
+    let mut supplied = BTreeMap::new();
+    for index in 0..function.values.len() {
+        let CfgValueKind::IdtMod {
+            operator,
+            input,
+            ic: fallback,
+            ..
+        } = function.values[index].kind
+        else {
+            continue;
+        };
+        let Some(&site) = sites.get(&operator) else {
+            continue;
+        };
+        let integral = ValueId::from(function.values.len());
+        function.values.push(CfgValue {
+            id: integral,
+            value_type: CfgValueType::Real,
+            kind: CfgValueKind::PeriodicSiteOutput {
+                site: carried_site(site),
+                input,
+                fallback,
+            },
+        });
+        if let CfgValueKind::IdtMod { ic, .. } = &mut function.values[index].kind {
+            *ic = integral;
+        }
+        supplied.insert(ValueId::from(index), integral);
+    }
+    for block in &mut function.blocks {
+        block.instructions = std::mem::take(&mut block.instructions)
+            .into_iter()
+            .flat_map(|instruction| {
+                supplied
+                    .remove(&instruction.result)
+                    .map(|result| CfgInstruction { result })
+                    .into_iter()
+                    .chain(std::iter::once(instruction))
+            })
+            .collect();
+    }
+}
+
+/// A site's index as the frame addresses it.
 fn carried_site(site: usize) -> u32 {
     u32::try_from(site).expect("a model carries fewer than 2^32 operator sites")
 }

@@ -261,6 +261,22 @@ impl HbSolver {
         Ok(())
     }
 
+    /// The outputs of the operator sites runtime instance `instance` has the
+    /// solver carry as unknowns of its own, over the orbit it solved, in the
+    /// order of
+    /// [`rspice_veriloga::device::VerilogADevice::periodic_operator_sites`];
+    /// `None` when the solver does not sample the instance.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn runtime_orbit_outputs(
+        &self,
+        instance: &str,
+    ) -> Option<Vec<super::RuntimeOrbitOutput>> {
+        self.veriloga_nonlinear_devices
+            .iter()
+            .find(|device| device.name() == instance)
+            .map(|device| device.orbit_outputs().collect())
+    }
+
     /// The row of each operator site of generated instance `instance` that
     /// the solver carries as an unknown of its own, its output's, in the
     /// model's site order; `None` when the solver does not sample the

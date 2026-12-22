@@ -525,6 +525,26 @@ pub struct NoiseOperatorSite {
     pub routing: bool,
 }
 
+impl NoiseOperatorSite {
+    /// The site a periodic solver supplies the output of, for an operator it
+    /// can carry.
+    pub fn periodic_site(&self) -> Option<crate::vm::PeriodicOperatorSite> {
+        use crate::vm::PeriodicOperatorKind as Kind;
+        let kind = match self.operator.as_str() {
+            "ddt" => Kind::Derivative,
+            "idt" => Kind::Integral,
+            "idtmod" => Kind::WrappedIntegral,
+            "laplace" => Kind::Laplace,
+            "absdelay" => Kind::Delay,
+            _ => return None,
+        };
+        Some(crate::vm::PeriodicOperatorSite {
+            kind,
+            slot: self.slot as usize,
+        })
+    }
+}
+
 /// Where one analog operator with state was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalogOperatorOrigin {

@@ -566,24 +566,48 @@ impl Engine {
         else {
             return Ok(());
         };
-        let mut failure = None;
-        let visited = solver.visit_quasi_periodic_samples_with_abort(
-            grid.clone(),
-            point.complete_spectra(),
-            &catalog.remaining(self),
-            abort,
-            |_, phase, count, solution, _| {
-                sampler.sample(phase, count, solution).map_err(|error| {
-                    let message = error.to_string();
-                    failure = Some(error);
-                    QuasiPeriodicError::InvalidCircuit(message)
-                })
-            },
-        );
-        if let Some(error) = failure {
-            return Err(error);
+        loop {
+            let resolved = sampler.resolved();
+            let mut failure = None;
+            let visited = solver.visit_quasi_periodic_samples_with_abort(
+                grid.clone(),
+                point.complete_spectra(),
+                &catalog.remaining(self),
+                abort,
+                |_, phase, count, solution, _| {
+                    let sampled = if resolved {
+                        sampler.sample(phase, count, solution)
+                    } else {
+                        sampler.record_derivatives(phase, count, solution)
+                    };
+                    sampled.map_err(|error| {
+                        let message = error.to_string();
+                        failure = Some(error);
+                        QuasiPeriodicError::InvalidCircuit(message)
+                    })
+                },
+            );
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            visited.map_err(numerical_error)?;
+            if resolved {
+                break;
+            }
+            let mut transform = QuasiPeriodicTransform::new_with_abort(grid.clone(), abort)
+                .map_err(numerical_error)?;
+            sampler.differentiate(|samples| {
+                let samples: Vec<_> = samples
+                    .iter()
+                    .map(|&sample| Complex64::new(sample, 0.0))
+                    .collect();
+                transform
+                    .to_spectrum_with_abort(&samples, abort)
+                    .and_then(|spectrum| grid.differentiate_with_abort(&spectrum, abort))
+                    .and_then(|spectrum| transform.to_real_samples_with_abort(&spectrum, abort))
+                    .map_err(numerical_error)
+            })?;
         }
-        visited.map_err(numerical_error)?;
         let mut waveforms = sampler.finish();
         distinguish_repeated_labels(&mut waveforms);
         self.push_quasi_periodic_waveforms(waveforms, 0, point, &grid, catalog, abort)

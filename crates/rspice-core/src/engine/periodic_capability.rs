@@ -361,10 +361,12 @@ const RUNTIME_VERILOGA_PSS_STATE: &str = "an analog body of memoryless equations
 /// The condition behind a runtime module's periodic noise, which
 /// [`cyclostationary_noise_gaps`] decides per instance from its artifact and
 /// the folding decides per process from its evaluation.
-const RUNTIME_VERILOGA_NOISE: &str = "every `white_noise` and `flicker_noise` process, sampled over the orbit, that \
-     reaches its node and branch rows through real, frequency-independent gains in one \
-     proportion over the orbit, in a module with no operator harmonic balance carries as an \
-     unknown and no `$abstime`; no noise table";
+const RUNTIME_VERILOGA_NOISE: &str = "every `white_noise` and `flicker_noise` process, sampled over the orbit at the \
+     orbit's value of every `ddt`, `idt` and `idtmod` its power and gain read, that reaches \
+     its node and branch rows through real, frequency-independent gains in one proportion \
+     over the orbit, in a module with no `$abstime`; no noise inside the input of an operator \
+     harmonic balance carries as an unknown, no power that reads a Laplace filter or a delay \
+     and no noise table";
 /// The condition behind a generated model's periodic noise, decided as for a
 /// runtime module.
 const GENERATED_VERILOGA_NOISE: &str = "every `white_noise` and `flicker_noise` process of a model built with its noise \
@@ -1999,22 +2001,47 @@ fn carried_site_noise_refusal(model: &str) -> Option<&'static str> {
     )
 }
 
+/// Why the periodic folding cannot sample the noise of a runtime module for
+/// the operators with state that noise depends on, or `None` when it can.
+#[cfg(feature = "veriloga")]
+fn runtime_noise_operator_refusal(
+    device: &crate::device::veriloga::VerilogADevice,
+) -> Option<&'static str> {
+    use rspice_veriloga::vm::PeriodicOperatorKind as Kind;
+    let carried = device.periodic_operator_sites();
+    device
+        .noise_operators()
+        .iter()
+        .filter_map(|operator| Some((operator, operator.periodic_site()?)))
+        .find_map(|(operator, site)| {
+            if operator.routing && carried.contains(&site) {
+                Some("noise inside the input of an operator harmonic balance carries as an unknown")
+            } else if operator.power && matches!(site.kind, Kind::Laplace | Kind::Delay) {
+                Some("a noise power that reads a Laplace filter or a delay")
+            } else {
+                None
+            }
+        })
+}
+
 /// The Verilog-A instances whose noise the periodic folding cannot sample,
 /// before it evaluates any: a runtime artifact compiled before noise calls
 /// were grouped into processes, a generated catalog built without its noise
-/// schedules or without processes, a noisy runtime module with an operator
-/// harmonic balance carries as an unknown of its own (its noise evaluation
-/// does not see that unknown) or that reads `$abstime` (its noise evaluation
-/// does not set each sample's instant), and a noisy generated model with a
-/// carried operator that no reference has checked.
+/// schedules or without processes, a runtime module's noise that reaches the
+/// circuit through an operator harmonic balance carries as an unknown of its
+/// own (the operator shapes it with frequency) or whose power reads a Laplace
+/// filter or a delay (its evaluation holds neither), a noisy runtime module
+/// that reads `$abstime` (its noise evaluation does not set each sample's
+/// instant), and a noisy generated model with a carried operator that no
+/// reference has checked.
 fn veriloga_noise_gaps(circuit: &CircuitData, gaps: &mut Vec<CapabilityGap>) {
     #[cfg(feature = "veriloga")]
     for device in circuit.veriloga_devices().iter() {
         let noisy = !device.grouped_noise_process_catalog().is_empty();
         let reason = if !device.uses_grouped_noise_processes() {
             Some("an artifact compiled before noise calls were grouped into processes")
-        } else if noisy && !device.periodic_operator_sites().is_empty() {
-            Some("noise in a module with an operator harmonic balance carries as an unknown")
+        } else if let Some(reason) = runtime_noise_operator_refusal(device).filter(|_| noisy) {
+            Some(reason)
         } else if noisy && device.analog_operator_inventory().contains(&"$abstime") {
             Some("noise in a module that reads `$abstime`")
         } else {

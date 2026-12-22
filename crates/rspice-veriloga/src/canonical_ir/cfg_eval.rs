@@ -503,10 +503,34 @@ pub fn evaluate_with_limit<S: CfgScalar>(
     inputs: &CfgEvalInputs<S>,
     step_limit: usize,
 ) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
+    evaluate_with_outputs(function, inputs, &[], step_limit)
+}
+
+/// [`evaluate`] with the outputs a periodic frame supplies, by the index
+/// [`CfgValueKind::PeriodicSiteOutput`] names its site by. A site with none
+/// reads its operating-point value.
+#[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+#[cfg_attr(feature = "vm-census", track_caller)]
+pub(crate) fn evaluate_with_periodic_outputs<S: CfgScalar>(
+    function: &CfgFunction,
+    inputs: &CfgEvalInputs<S>,
+    periodic_outputs: &[Option<S>],
+) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
+    evaluate_with_outputs(function, inputs, periodic_outputs, DEFAULT_STEP_LIMIT)
+}
+
+#[cfg_attr(feature = "vm-census", track_caller)]
+fn evaluate_with_outputs<S: CfgScalar>(
+    function: &CfgFunction,
+    inputs: &CfgEvalInputs<S>,
+    periodic_outputs: &[Option<S>],
+    step_limit: usize,
+) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
     rspice_veriloga_runtime::vm_census!("Verilog-A canonical IR interpreter");
     let mut evaluator = Evaluator {
         function,
         inputs,
+        periodic_outputs,
         values: vec![None; function.values.len()],
         lanes: vec![None; function.values.len()],
     };
@@ -520,6 +544,7 @@ pub fn evaluate_with_limit<S: CfgScalar>(
 struct Evaluator<'a, S> {
     function: &'a CfgFunction,
     inputs: &'a CfgEvalInputs<S>,
+    periodic_outputs: &'a [Option<S>],
     values: Vec<Option<S>>,
     lanes: Vec<Option<Vec<S>>>,
 }
@@ -1111,16 +1136,22 @@ impl<S: CfgScalar> Evaluator<'_, S> {
                 self.inputs.idt
             }
             CfgValueKind::IdtScale => self.inputs.idt_scale,
-            // The interpreter evaluates with no periodic frame, so a carried
-            // site's output is its operating-point value.
             CfgValueKind::PeriodicSiteOutput {
-                input, fallback, ..
+                site,
+                input,
+                fallback,
             } => {
                 let input = self.read(input)?;
                 let fallback = self.read(fallback)?;
-                rspice_veriloga_runtime::checked_derivative_value(input.real(), fallback.real())
+                let output = self
+                    .periodic_outputs
+                    .get(site as usize)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(fallback);
+                rspice_veriloga_runtime::checked_derivative_value(input.real(), output.real())
                     .map_err(|reason| CfgEvalError::InvalidDerivative { reason })?;
-                fallback
+                output
             }
             // These are real coefficients introduced only after differentiation;
             // the operating point is held fixed during frequency evaluation.

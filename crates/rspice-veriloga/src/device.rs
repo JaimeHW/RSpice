@@ -2091,6 +2091,8 @@ struct CanonicalNoiseRuntimePlan {
 struct CanonicalNoiseEvaluator {
     function: crate::canonical_ir::CfgFunction,
     outputs: Vec<crate::canonical_ir::ValueId>,
+    /// See [`GroupedNoiseMetadata::sites`].
+    sites: Vec<crate::vm::PeriodicOperatorSite>,
     branch_endpoints: Vec<(Option<usize>, Option<usize>)>,
     used_branch_flows: std::collections::HashSet<usize>,
 }
@@ -2102,6 +2104,31 @@ pub(crate) struct GroupedNoiseMetadata {
     pub(crate) function: crate::canonical_ir::CfgFunction,
     /// Output `i` is position `i` of [`CanonicalNoiseProcessValues::layout`].
     pub(crate) outputs: Vec<crate::canonical_ir::ValueId>,
+    /// The operator sites whose outputs a periodic frame may supply, by the
+    /// index the function names each by. Empty for a backend whose operators
+    /// read the frame on their own ([`NoisePrimals::Evaluated`]).
+    #[cfg_attr(
+        any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")),
+        allow(dead_code)
+    )]
+    pub(crate) sites: Vec<crate::vm::PeriodicOperatorSite>,
+}
+
+/// How the grouped-noise metadata reads a `ddt`, an `idt` or an `idtmod`: at
+/// its operating-point value, or at the output a periodic frame supplies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoisePrimals {
+    /// As the operator itself, which compiled code evaluates: outside a frame
+    /// a small-signal analysis holds it at the operating-point value.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    Evaluated,
+    /// As a value the evaluation is handed, for the interpreter, which keeps
+    /// no operator's state.
+    #[cfg_attr(
+        any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")),
+        allow(dead_code)
+    )]
+    Supplied,
 }
 
 /// Why a grouped-noise runtime plan could not be built.
@@ -2359,7 +2386,7 @@ impl CanonicalNoiseRuntimePlan {
         artifact: &CanonicalIrArtifact,
         model: &CompiledModel,
     ) -> Result<Self, NoisePlanFailure> {
-        let metadata = GroupedNoiseMetadata::build(artifact, model)?;
+        let metadata = GroupedNoiseMetadata::build(artifact, model, NoisePrimals::Supplied)?;
         let used_branch_flows = metadata
             .function
             .values
@@ -2385,6 +2412,7 @@ impl CanonicalNoiseRuntimePlan {
             evaluator: CanonicalNoiseEvaluator {
                 function: metadata.function,
                 outputs: metadata.outputs,
+                sites: metadata.sites,
                 branch_endpoints,
                 used_branch_flows,
             },
@@ -2453,6 +2481,7 @@ impl GroupedNoiseMetadata {
     pub(crate) fn build(
         artifact: &CanonicalIrArtifact,
         model: &CompiledModel,
+        primals: NoisePrimals,
     ) -> Result<Self, NoisePlanFailure> {
         Self::check_artifact(artifact, model)?;
         let cfg =
@@ -2533,19 +2562,12 @@ impl GroupedNoiseMetadata {
                     "grouped-noise PSD/exponent metadata derivative failed: {error}"
                 )))
             })?;
-        // Periodic noise refuses a runtime module with a carried operator
-        // site before it evaluates any noise, so every site freezes.
-        crate::canonical_ir::frequency::freeze_noise_primal(
-            &mut function,
-            &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
-        );
+        let sites = Self::freeze_operators(artifact, &mut function, primals)?;
         for value in &function.values {
             use crate::canonical_ir::CfgValueKind;
             if matches!(
                 value.kind,
-                CfgValueKind::IdtMod { .. }
-                    | CfgValueKind::AbsDelay { .. }
+                CfgValueKind::AbsDelay { .. }
                     | CfgValueKind::AbsDelayDerivative { .. }
                     | CfgValueKind::Slew { .. }
                     | CfgValueKind::SlewDerivative { .. }
@@ -2569,7 +2591,69 @@ impl GroupedNoiseMetadata {
                 "canonical grouped-noise metadata is not laid out as the compiled processes".into(),
             )));
         }
-        Ok(Self { function, outputs })
+        Ok(Self {
+            function,
+            outputs,
+            sites,
+        })
+    }
+
+    /// Hold every `ddt`, `idt` and `idtmod` of `function` at the value
+    /// `primals` reads it at, and their derivatives at zero. Returns the
+    /// sites the function reads as [`NoisePrimals::Supplied`] ones.
+    fn freeze_operators(
+        artifact: &CanonicalIrArtifact,
+        function: &mut crate::canonical_ir::CfgFunction,
+        primals: NoisePrimals,
+    ) -> Result<Vec<crate::vm::PeriodicOperatorSite>, NoisePlanFailure> {
+        use crate::canonical_ir::CfgValueKind;
+        use crate::canonical_ir::frequency::{SuppliedOutputs, freeze_noise_primal};
+        use crate::vm::{PeriodicOperatorKind as Kind, PeriodicOperatorSite};
+        use std::collections::HashMap;
+
+        if primals != NoisePrimals::Supplied {
+            freeze_noise_primal(function, None);
+            return Ok(Vec::new());
+        }
+        let state = crate::canonical_ir::CfgStateAllocation::build(&artifact.hir, function)
+            .map_err(|errors| {
+                NoisePlanFailure::Unlowerable(VmError::InvalidModel(format!(
+                    "grouped-noise metadata state could not be allocated: {errors:?}"
+                )))
+            })?;
+        let mut sites = Vec::new();
+        let (mut ddt, mut idt, mut idtmod) = (HashMap::new(), HashMap::new(), HashMap::new());
+        for value in &function.values {
+            let (operator, kind, index) = match value.kind {
+                CfgValueKind::Ddt { operator, .. } => (operator, Kind::Derivative, &mut ddt),
+                CfgValueKind::Idt { operator, .. } => (operator, Kind::Integral, &mut idt),
+                CfgValueKind::IdtMod { operator, .. } => {
+                    (operator, Kind::WrappedIntegral, &mut idtmod)
+                }
+                _ => continue,
+            };
+            let Some(slot) = state.slot(operator) else {
+                return Err(NoisePlanFailure::Unlowerable(VmError::InvalidModel(
+                    format!("grouped-noise metadata reads operator {operator} without a record"),
+                )));
+            };
+            index.entry(operator).or_insert_with(|| {
+                sites.push(PeriodicOperatorSite {
+                    kind,
+                    slot: slot as usize,
+                });
+                sites.len() - 1
+            });
+        }
+        freeze_noise_primal(
+            function,
+            Some(SuppliedOutputs {
+                ddt: &ddt,
+                idt: &idt,
+                idtmod: &idtmod,
+            }),
+        );
+        Ok(sites)
     }
 
     fn validate_compiled_injections(
@@ -2755,12 +2839,29 @@ impl GroupedNoiseMetadata {
 #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
 impl CanonicalNoiseRuntimePlan {
     /// The metadata at the operating point `context` holds, on the
-    /// interpreter: the build has no backend to compile it with.
+    /// interpreter: the build has no backend to compile it with. Under a
+    /// periodic frame each site the frame lists reads its supplied output,
+    /// and the frame records the site's input.
     fn evaluate(
         &self,
-        context: &VmContext,
+        context: &mut VmContext,
     ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
         let evaluator = &self.evaluator;
+        let framed: Vec<Option<usize>> = evaluator
+            .sites
+            .iter()
+            .map(|site| {
+                let frame = context.periodic_frame.as_deref()?;
+                frame.site(site.kind, site.slot)
+            })
+            .collect();
+        let supplied: Vec<Option<f64>> = framed
+            .iter()
+            .map(|site| {
+                let frame = context.periodic_frame.as_deref()?;
+                site.map(|site| frame.output(site))
+            })
+            .collect();
         let mut node_potentials = context.voltages.clone();
         node_potentials.extend_from_slice(&context.internal_voltages);
         let mut branch_flows = vec![0.0; evaluator.branch_endpoints.len()];
@@ -2816,12 +2917,28 @@ impl CanonicalNoiseRuntimePlan {
             event_controls: Default::default(),
             staged: Vec::new(),
         };
-        let snapshot =
-            crate::canonical_ir::evaluate_cfg(&evaluator.function, &inputs).map_err(|error| {
-                VmError::InvalidNumericResult(format!(
-                    "canonical grouped-noise metadata evaluation failed: {error}"
-                ))
-            })?;
+        let snapshot = crate::canonical_ir::cfg_eval::evaluate_with_periodic_outputs(
+            &evaluator.function,
+            &inputs,
+            &supplied,
+        )
+        .map_err(|error| {
+            VmError::InvalidNumericResult(format!(
+                "canonical grouped-noise metadata evaluation failed: {error}"
+            ))
+        })?;
+        if let Some(frame) = context.periodic_frame.as_deref_mut() {
+            for value in &evaluator.function.values {
+                if let crate::canonical_ir::CfgValueKind::PeriodicSiteOutput { site, input, .. } =
+                    value.kind
+                    && snapshot.value(value.id).is_some()
+                    && let Some(site) = framed.get(site as usize).copied().flatten()
+                    && let Some(input) = snapshot.value(input)
+                {
+                    frame.primal(site, input, None, None);
+                }
+            }
+        }
         self.processes_from(|position| {
             evaluator
                 .outputs
@@ -5692,14 +5809,23 @@ impl VerilogADevice {
     /// bytecode on the interpreter, whatever route compiled it, and each
     /// listed site pushes the output [`Self::set_periodic_operator_outputs`]
     /// supplied, records its input, and leaves its own state untouched; see
-    /// [`crate::vm::PeriodicOperatorRecord`]. Refuses a site the analog body
-    /// does not use.
+    /// [`crate::vm::PeriodicOperatorRecord`]. Refuses a site that is neither
+    /// one of [`Self::periodic_operator_sites`] nor one the noise depends on.
     pub fn try_install_periodic_operator_frame(
         &mut self,
         sites: &[crate::vm::PeriodicOperatorSite],
     ) -> Result<(), VmError> {
         let used = self.periodic_operator_sites();
-        if let Some(site) = sites.iter().find(|site| !used.contains(site)) {
+        let noise: Vec<_> = self
+            .model
+            .noise_operators
+            .iter()
+            .filter_map(crate::codegen::NoiseOperatorSite::periodic_site)
+            .collect();
+        if let Some(site) = sites
+            .iter()
+            .find(|site| !used.contains(site) && !noise.contains(site))
+        {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
                 "periodic operator site {site:?} is not used by module '{}'",
                 self.model.name
@@ -11403,7 +11529,7 @@ impl VerilogADevice {
         &mut self,
         plan: &CanonicalNoiseRuntimePlan,
     ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
-        plan.evaluate(&self.context)
+        plan.evaluate(&mut self.context)
     }
 
     /// Refuse to measure this module's noise, before anything is measured,

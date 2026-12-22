@@ -47,8 +47,6 @@ pub use result::{
 pub(crate) use solver::DC_SHORT_CONDUCTANCE;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(crate) use solver::generated_site_row_name;
-#[cfg(feature = "veriloga")]
-pub(crate) use solver::runtime_site_row_name;
 #[cfg(test)]
 pub(crate) use solver::small_signal_spectra_builds;
 pub use solver::{
@@ -61,4 +59,6 @@ pub(crate) use solver::{
     PeriodicObservation, PeriodicSidebandWindow,
 };
 pub(crate) use solver::{NativeNoiseDevices, ScaledNonnegative, normalize_scaled_noise_waveform};
+#[cfg(feature = "veriloga")]
+pub(crate) use solver::{RuntimeOrbitOutput, runtime_site_row_name};
 pub(crate) use switching::{SwitchingReason, instead_card, switching_refusal};

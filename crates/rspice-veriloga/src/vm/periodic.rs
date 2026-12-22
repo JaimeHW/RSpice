@@ -223,6 +223,12 @@ impl PeriodicOperatorFrame {
             .position(|site| site.kind == kind && site.slot == slot)
     }
 
+    /// The output supplied for `site`.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    pub(crate) fn output(&self, site: usize) -> f64 {
+        self.outputs[site]
+    }
+
     /// Record a primal evaluation of `site` and return its supplied output.
     pub(crate) fn primal(
         &mut self,

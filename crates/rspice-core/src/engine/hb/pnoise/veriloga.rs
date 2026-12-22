@@ -23,11 +23,14 @@ use super::bjt::{NativeNoiseWaveform, sampled_noise_sources};
 use super::*;
 use crate::engine::UnsupportedCapabilityError;
 use crate::engine::transient::device_noise::processes::{
-    CollectedNoiseProcess, GeneratedOrbitSample, NoiseProcessKey, NoiseProcessSpectrum,
+    CollectedNoiseProcess, NoiseOrbitSample, NoiseProcessKey, NoiseProcessSpectrum,
     collect_noise_processes_on_orbit, has_structural_noise_processes,
 };
 use rspice_veriloga_runtime::GeneratedPeriodicFrame;
 use std::collections::BTreeMap;
+
+#[cfg(feature = "veriloga")]
+mod runtime;
 
 /// `process` refused by instance, module and mechanism, for `analysis`
 /// (`"pnoise"`, `"qpnoise"` or `"qpsp"`), under the token its structural
@@ -182,7 +185,7 @@ fn sampled(
 
 /// Each generated instance as one sample of the orbit holds it, in the
 /// circuit's order: harmonic balance's sampled copy of an instance with noise
-/// processes (see [`GeneratedOrbitSample`]), the periodic state's row of each
+/// processes (see [`NoiseOrbitSample`]), the periodic state's row of each
 /// carried operator site's output, and the frame that supplies those outputs
 /// to the instance's noise evaluation. An instance with no carried site has
 /// no rows and no frame.
@@ -255,15 +258,6 @@ impl GeneratedNoiseSamples {
         Ok(samples)
     }
 
-    /// The orbit sample [`Self::prepare`] last supplied.
-    fn orbit(&self) -> GeneratedOrbitSample<'_> {
-        GeneratedOrbitSample {
-            #[cfg(feature = "veriloga-builtins-base")]
-            instances: &self.instances,
-            frames: &self.frames,
-        }
-    }
-
     /// Supply each frame its sites' outputs at `solution`, one sample.
     fn prepare(&mut self, solution: &[Value]) {
         for (rows, frame) in self.rows.iter().zip(&mut self.frames) {
@@ -281,9 +275,9 @@ impl GeneratedNoiseSamples {
 
 /// Every runtime and generated Verilog-A noise process, sampled over one
 /// orbit sample by sample, each tracked as one waveform. A generated model's
-/// noise is evaluated on the orbit sampler's own copy of the instance, at the
-/// orbit's value of every operator site it carries as an unknown of its own,
-/// at each sample, as the sampler of the model is. Periodic noise feeds it
+/// noise is evaluated on the orbit sampler's own copy of the instance, and
+/// either model's at the orbit's value of every operator with state its noise
+/// reads, at each sample, as the sampler of the model is. Periodic noise feeds it
 /// harmonic balance's or shooting's collocation samples; quasi-periodic
 /// noise the points of its lattice of independent tone phases.
 pub(in crate::engine::hb) struct VerilogANoiseSampler<'a> {
@@ -293,6 +287,8 @@ pub(in crate::engine::hb) struct VerilogANoiseSampler<'a> {
     frequency: Value,
     waveforms: BTreeMap<NoiseProcessKey, NativeNoiseWaveform>,
     generated: GeneratedNoiseSamples,
+    #[cfg(feature = "veriloga")]
+    runtime: runtime::RuntimeNoiseSamples,
 }
 
 impl<'a> VerilogANoiseSampler<'a> {
@@ -316,7 +312,48 @@ impl<'a> VerilogANoiseSampler<'a> {
             frequency,
             waveforms: BTreeMap::new(),
             generated: GeneratedNoiseSamples::new(circuit, solver)?,
+            #[cfg(feature = "veriloga")]
+            runtime: runtime::RuntimeNoiseSamples::new(circuit, solver)?,
         }))
+    }
+
+    /// Whether [`Self::sample`] can be called: every operator output the
+    /// noise reads is known over the orbit. Until then the caller visits the
+    /// orbit's samples with [`Self::record_derivatives`] and then calls
+    /// [`Self::differentiate`].
+    pub(in crate::engine::hb) fn resolved(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        return self.runtime.resolved();
+        #[cfg(not(feature = "veriloga"))]
+        true
+    }
+
+    /// Record, at one sample, the input of each `ddt` the noise reads and the
+    /// solver does not carry.
+    pub(in crate::engine::hb) fn record_derivatives(
+        &mut self,
+        time: usize,
+        count: usize,
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        #[cfg(feature = "veriloga")]
+        self.runtime.record(time, count, solution, self.frequency)?;
+        #[cfg(not(feature = "veriloga"))]
+        let _ = (time, count, solution);
+        Ok(())
+    }
+
+    /// Take the recorded inputs' derivatives, `derivative_of` a waveform's
+    /// samples being its time derivative's.
+    pub(in crate::engine::hb) fn differentiate(
+        &mut self,
+        derivative_of: impl FnMut(&[Value]) -> Result<Vec<Value>, SimulationError>,
+    ) -> Result<(), SimulationError> {
+        #[cfg(feature = "veriloga")]
+        self.runtime.differentiate(derivative_of)?;
+        #[cfg(not(feature = "veriloga"))]
+        let _ = derivative_of;
+        Ok(())
     }
 
     /// Sample `time` of `count`, at `solution` over the orbit's unknowns:
@@ -332,7 +369,13 @@ impl<'a> VerilogANoiseSampler<'a> {
         // reactive or filtered part.
         let frequency = self.frequency;
         self.generated.prepare(solution);
-        let orbit = self.generated.orbit();
+        let orbit = NoiseOrbitSample {
+            #[cfg(feature = "veriloga")]
+            runtime: Some(self.runtime.measure(time, count, solution, frequency)?),
+            #[cfg(feature = "veriloga-builtins-base")]
+            instances: &self.generated.instances,
+            frames: &self.generated.frames,
+        };
         let processes = collect_noise_processes_on_orbit(self.circuit, solution, frequency, orbit)?;
         let shifted =
             collect_noise_processes_on_orbit(self.circuit, solution, 2.5 * frequency, orbit)?;
@@ -405,23 +448,42 @@ impl Engine {
         else {
             return Ok(Vec::new());
         };
-        let mut failure = None;
-        let visited = solver.visit_periodic_samples(state, abort, |time, count, solution| {
-            sampler.sample(time, count, solution).map_err(|error| {
-                let message = error.to_string();
-                failure = Some(error);
-                crate::analysis::HbError::InvalidCircuit(message)
-            })
-        });
-        if let Some(error) = failure {
-            return Err(error);
+        if !sampler.resolved() {
+            visit_noise_samples(solver, state, abort, |time, count, solution| {
+                sampler.record_derivatives(time, count, solution)
+            })?;
+            sampler.differentiate(|samples| Ok(solver.differentiate_samples(samples)))?;
         }
-        visited.map_err(|error| match error {
-            crate::analysis::HbError::Aborted => SimulationError::Aborted,
-            error => SimulationError::Circuit(format!(
-                "Verilog-A periodic-noise sampling failed: {error}"
-            )),
+        visit_noise_samples(solver, state, abort, |time, count, solution| {
+            sampler.sample(time, count, solution)
         })?;
         sampled_noise_sources(solver, sampler.finish(), abort)
     }
+}
+
+/// Visit each collocation sample of the retained orbit, `visit`'s own error
+/// taking precedence.
+fn visit_noise_samples(
+    solver: &mut HbSolver,
+    state: &HbSolverState,
+    abort: &dyn AbortSignal,
+    mut visit: impl FnMut(usize, usize, &[Value]) -> Result<(), SimulationError>,
+) -> Result<(), SimulationError> {
+    let mut failure = None;
+    let visited = solver.visit_periodic_samples(state, abort, |time, count, solution| {
+        visit(time, count, solution).map_err(|error| {
+            let message = error.to_string();
+            failure = Some(error);
+            crate::analysis::HbError::InvalidCircuit(message)
+        })
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    visited.map_err(|error| match error {
+        crate::analysis::HbError::Aborted => SimulationError::Aborted,
+        error => {
+            SimulationError::Circuit(format!("Verilog-A periodic-noise sampling failed: {error}"))
+        }
+    })
 }

@@ -64,6 +64,8 @@ use generated_veriloga::HbGeneratedDevice;
 pub(crate) use generated_veriloga::generated_site_row_name;
 #[cfg(feature = "veriloga")]
 use veriloga::HbVerilogADevice;
+#[cfg(feature = "veriloga")]
+pub(crate) use veriloga::RuntimeOrbitOutput;
 
 #[cfg(feature = "veriloga")]
 pub(crate) fn runtime_site_row_name(

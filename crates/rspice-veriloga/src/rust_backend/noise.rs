@@ -1146,8 +1146,11 @@ fn plan_grouped_noise(
     // transient companion only after AD has recovered the reactive lane.
     frequency::freeze_noise_primal(
         &mut differentiated.function,
-        periodic_sites.ddt,
-        periodic_sites.idt,
+        Some(frequency::SuppliedOutputs {
+            ddt: periodic_sites.ddt,
+            idt: periodic_sites.idt,
+            idtmod: &HashMap::new(),
+        }),
     );
 
     let mut wanted = Vec::new();

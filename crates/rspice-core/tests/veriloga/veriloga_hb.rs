@@ -1775,9 +1775,10 @@ fn periodic_noise_folds_one_train_shared_by_two_branches() {
 
 /// Periodic noise refuses, by instance and module, the Verilog-A noise it
 /// cannot fold: a noise table, which has no cyclostationary form, refused as
-/// the folding evaluates it; and noise in a module with an operator harmonic
-/// balance carries as an unknown of its own, whose noise evaluation does not
-/// see that unknown, refused before any evaluation.
+/// the folding evaluates it; and, refused before any evaluation, a noise
+/// power that reads a delay, which its evaluation does not hold, and noise
+/// inside the input of an operator harmonic balance carries as an unknown,
+/// which the operator shapes with frequency.
 #[test]
 fn periodic_noise_refuses_verilog_a_noise_it_cannot_fold_by_name() {
     use rspice_core::NoAbort;
@@ -1791,9 +1792,15 @@ fn periodic_noise_refuses_verilog_a_noise_it_cannot_fold_by_name() {
         ),
         (
             "va_delayed_noise",
-            "analog I(p, n) <+ V(p, n) / 10.0e3 + 1.0e-5 * absdelay(V(p, n), 1.0e-8) \
-             + white_noise(1.0e-24, \"white\");",
-            "noise in a module with an operator harmonic balance carries as an unknown",
+            "analog I(p, n) <+ V(p, n) / 10.0e3 \
+             + white_noise(1.0e-24 * (2.0 + tanh(absdelay(V(p, n), 1.0e-8))), \"white\");",
+            "a noise power that reads a Laplace filter or a delay",
+        ),
+        (
+            "va_filtered_noise",
+            "analog I(p, n) <+ V(p, n) / 10.0e3 + 1.0e-5 * laplace_nd(V(p, n) \
+             + white_noise(1.0e-24, \"white\"), '{1.0}, '{1.0, 1.0e-7});",
+            "noise inside the input of an operator harmonic balance carries as an unknown",
         ),
     ] {
         let (model, card) = two_terminal("pnoise_refusal", (module, body));
@@ -2329,4 +2336,5 @@ fn a_carried_non_quasi_static_charge_gives_its_closed_form_in_periodic_small_sig
 
 mod envelope;
 mod idtmod;
+mod noise_operators;
 mod quasi_periodic;

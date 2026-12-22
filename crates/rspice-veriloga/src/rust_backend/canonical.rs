@@ -2813,7 +2813,15 @@ fn plan_noise(
     let (mut function, outputs, mapped) = optimize_with_tracking(function, &wanted, &tracked);
     // The source-wise slice serves the operating-point analyses alone; periodic
     // noise reads the grouped processes.
-    frequency::freeze_noise_primal(&mut function, &HashMap::new(), &HashMap::new());
+    let none = HashMap::new();
+    frequency::freeze_noise_primal(
+        &mut function,
+        Some(frequency::SuppliedOutputs {
+            ddt: &none,
+            idt: &none,
+            idtmod: &none,
+        }),
+    );
     let mut origins = vec![None; function.values.len()];
     for (original, mapped) in tracked.into_iter().zip(mapped) {
         if let Some(mapped) = mapped {

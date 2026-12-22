@@ -1269,6 +1269,18 @@ impl HbSolver {
         self.config.fundamental_freq
     }
 
+    /// The time derivative, at each collocation sample, of the waveform with
+    /// these samples, over the harmonics the solver keeps: what it holds a
+    /// `ddt` of that waveform to.
+    pub(crate) fn differentiate_samples(&mut self, samples: &[Value]) -> Vec<Value> {
+        let omega = std::f64::consts::TAU * self.config.fundamental_freq;
+        let mut spectrum = self.fft.to_frequency_domain(samples);
+        for (harmonic, value) in spectrum.iter_mut().enumerate() {
+            *value *= Complex64::new(0.0, omega * harmonic as Value);
+        }
+        self.fft.to_time_domain(&spectrum)
+    }
+
     /// Visit each collocation sample of the retained periodic state as one
     /// solution over the periodic unknowns: every node voltage, then every
     /// periodic MNA branch current, as the device samplers read them.

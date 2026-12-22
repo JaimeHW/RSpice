@@ -17,7 +17,7 @@ use crate::canonical_ir::{
 };
 use crate::codegen::CompiledModel;
 use crate::codegen::state_renumbering::StateSlotMapping;
-use crate::device::GroupedNoiseMetadata;
+use crate::device::{GroupedNoiseMetadata, NoisePrimals};
 
 /// `model`'s grouped-noise metadata as a compiled program, or why it cannot
 /// be one, and what that program reads.
@@ -51,8 +51,8 @@ fn lower(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
 ) -> Result<(PlanProgram, usize), String> {
-    let mut metadata =
-        GroupedNoiseMetadata::build(artifact, model).map_err(|error| error.detail())?;
+    let mut metadata = GroupedNoiseMetadata::build(artifact, model, NoisePrimals::Evaluated)
+        .map_err(|error| error.detail())?;
     read_limited_values_as_proposed(&mut metadata.function);
     let scalarized = scalarize_lanes(&metadata.function).map_err(|error| {
         format!("canonical grouped-noise metadata could not be compiled: {error}")

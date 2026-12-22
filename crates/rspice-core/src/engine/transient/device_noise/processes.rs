@@ -223,11 +223,14 @@ pub(in crate::engine) fn has_structural_noise_processes(circuit: &CircuitData) -
     false
 }
 
-/// What a periodic orbit's sampler holds of the circuit's generated devices,
+/// What a periodic orbit's sampler holds of the circuit's Verilog-A devices,
 /// each slice in the circuit's order (empty, or `None` at a device, where it
 /// holds nothing of it).
 ///
-/// `instances` gives the instance the sampler evaluates, whose analysis's
+/// `runtime` gives the noise of every runtime device, measured at the sample
+/// with the orbit's value of each operator with state it reads; without it a
+/// runtime device is measured at the solution alone. `instances` gives the
+/// instance the sampler evaluates, whose analysis's
 /// initial step it evaluated and accepted when it was built: a variable the
 /// generator proved set only there (VBIC 1.3 keeps its model constants in an
 /// `@(initial_step)` block) holds in it the value every sample reads, where
@@ -236,7 +239,10 @@ pub(in crate::engine) fn has_structural_noise_processes(circuit: &CircuitData) -
 /// sites' outputs at the sample, for a device that carries any.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(not(feature = "veriloga-builtins-base"), allow(dead_code))]
-pub(in crate::engine) struct GeneratedOrbitSample<'a> {
+pub(in crate::engine) struct NoiseOrbitSample<'a> {
+    #[cfg(feature = "veriloga")]
+    pub(in crate::engine) runtime:
+        Option<&'a [Option<rspice_veriloga::small_signal::SmallSignalNoise>]>,
     #[cfg(feature = "veriloga-builtins-base")]
     pub(in crate::engine) instances:
         &'a [Option<crate::device::veriloga_builtins::BuiltinVerilogAInstance>],
@@ -256,35 +262,38 @@ pub(in crate::engine) fn collect_noise_processes(
     solution: &[Value],
     frequency: Value,
 ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
-    collect_noise_processes_on_orbit(
-        circuit,
-        solution,
-        frequency,
-        GeneratedOrbitSample::default(),
-    )
+    collect_noise_processes_on_orbit(circuit, solution, frequency, NoiseOrbitSample::default())
 }
 
 /// [`collect_noise_processes`] at one sample of a periodic orbit, each
-/// generated device evaluated as `orbit` holds it, so a process that depends
+/// Verilog-A device evaluated as `orbit` holds it, so a process that depends
 /// on a carried operator site, or on a value set at the analysis's initial
 /// step, is evaluated at the orbit's value there.
 pub(in crate::engine) fn collect_noise_processes_on_orbit(
     circuit: &CircuitData,
     solution: &[Value],
     frequency: Value,
-    orbit: GeneratedOrbitSample<'_>,
+    orbit: NoiseOrbitSample<'_>,
 ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
     let mut processes = Vec::new();
     #[cfg(feature = "veriloga")]
     {
         let devices = circuit.veriloga_devices();
-        let measured = devices.noise_models(solution, |device| {
-            if !device.has_grouped_noise_processes() {
-                return Ok(None);
+        let kept;
+        let measured = match orbit.runtime {
+            Some(measured) => measured,
+            None => {
+                kept = devices.noise_models(solution, |device| {
+                    if !device.has_grouped_noise_processes() {
+                        return Ok(None);
+                    }
+                    measure_runtime_device(device, device.name.as_str(), solution, frequency)
+                        .map(Some)
+                })?;
+                &kept
             }
-            measure_runtime_device(device, device.name.as_str(), solution, frequency).map(Some)
-        })?;
-        for (device, noise) in devices.iter().zip(measured.iter()) {
+        };
+        for (device, noise) in devices.iter().zip(measured) {
             if let Some(noise) = noise {
                 collect_runtime_device(
                     device,
@@ -330,7 +339,7 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
     }
     #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
     let _ = (circuit, solution, frequency, &mut processes);
-    #[cfg(not(feature = "veriloga-builtins-base"))]
+    #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
     let _ = orbit;
     Ok(processes)
 }
@@ -517,12 +526,34 @@ fn measure_runtime_device(
     solution: &[Value],
     frequency: Value,
 ) -> Result<rspice_veriloga::small_signal::SmallSignalNoise, SimulationError> {
+    let mut probe = prepared_runtime_probe(device, instance)?;
+    measure_prepared_runtime_device(&mut probe, instance, solution, frequency)
+}
+
+/// A copy of `device` set up to measure its noise.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn prepared_runtime_probe(
+    device: &rspice_veriloga::device::VerilogADevice,
+    instance: &str,
+) -> Result<rspice_veriloga::device::VerilogADevice, SimulationError> {
     let mut probe = device.clone();
     probe.try_prepare_transient_noise_probe().map_err(|err| {
         SimulationError::Circuit(format!(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))
     })?;
+    Ok(probe)
+}
+
+/// [`measure_runtime_device`] on a disposable copy
+/// [`prepared_runtime_probe`] set up.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn measure_prepared_runtime_device(
+    probe: &mut rspice_veriloga::device::VerilogADevice,
+    instance: &str,
+    solution: &[Value],
+    frequency: Value,
+) -> Result<rspice_veriloga::small_signal::SmallSignalNoise, SimulationError> {
     crate::device::veriloga::record_small_signal();
     probe
         .try_small_signal_noise(solution)

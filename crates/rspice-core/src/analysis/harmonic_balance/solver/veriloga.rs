@@ -127,6 +127,16 @@ pub(super) struct WrappedPhase {
     pub(super) instance: String,
 }
 
+/// One operator site's output over a solved orbit: the zero-based row that
+/// holds it, and the rate of an `idtmod`'s whole turns, which the row leaves
+/// out, so the output at `t` is `row + turn_rate·t`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RuntimeOrbitOutput {
+    pub(crate) site: PeriodicOperatorSite,
+    pub(crate) row: usize,
+    pub(crate) turn_rate: Value,
+}
+
 /// One operator site the solver registers: its unknowns' rows, as a network
 /// names them, and its transfer.
 pub(super) struct HbOperatorNetwork {
@@ -474,6 +484,15 @@ impl HbVerilogADevice {
                 rate: wrap.rate,
                 instance: self.name().to_owned(),
             })
+        })
+    }
+
+    /// Where the solved orbit holds each operator site's output.
+    pub(super) fn orbit_outputs(&self) -> impl Iterator<Item = RuntimeOrbitOutput> + '_ {
+        self.operators.iter().map(|ports| RuntimeOrbitOutput {
+            site: ports.site,
+            row: ports.output,
+            turn_rate: ports.wrap.map_or(0.0, |wrap| wrap.rate),
         })
     }
 
