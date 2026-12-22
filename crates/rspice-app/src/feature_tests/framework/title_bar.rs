@@ -1300,19 +1300,25 @@ fn a_grey_run_row_says_the_last_run_is_still_starting() {
     );
 }
 
-/// A build with no cloud endpoints can never host a live session or publish,
-/// so the File menu leaves both rows out instead of showing them grey for
-/// good, and the rule that framed them goes with them.
+/// A build with no cloud endpoints can never host a live session, publish or
+/// sign in, so the File menu leaves the first two out instead of showing them
+/// grey for good, and the rule that framed them goes with them. No keys are
+/// issued yet, so there is no license to enter either.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_build_without_cloud_endpoints_leaves_out_live_session_and_publish() {
+fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
     let app = title_test_app();
     assert_eq!(
         app.cloud.account.availability(),
         rspice_app_cloud::services::cloud_account::CloudAccountAvailability::UnconfiguredBuild,
         "the test build pins no cloud endpoints"
     );
-    for command in [CloudCommand::LiveSession, CloudCommand::PublishToWeb] {
+    for command in [
+        CloudCommand::LiveSession,
+        CloudCommand::PublishToWeb,
+        CloudCommand::AccountOrganization,
+        CloudCommand::License,
+    ] {
         assert_eq!(
             app.command_availability(command.key()),
             CommandAvailability::Hidden
@@ -1827,12 +1833,7 @@ fn every_menu_is_reachable_on_the_bar_at_every_desktop_width() {
         let cluster_left = nodes
             .iter()
             .filter(|(label, _, _)| {
-                [
-                    "Search and run a command",
-                    "Open preferences",
-                    "Open account, organization, and licensing",
-                ]
-                .contains(&label.as_str())
+                ["Search and run a command", "Open preferences"].contains(&label.as_str())
             })
             .map(|(_, _, rect)| rect.left())
             .fold(f32::INFINITY, f32::min);

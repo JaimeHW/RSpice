@@ -7,7 +7,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Mode;
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::chrome::toolbar::drawer_owner;
-use crate::workbench::framework::command_registry::ids;
+use crate::workbench::framework::command_registry::{CommandAvailability, ids};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 
 use super::super::layout::LayoutSpec;
@@ -314,7 +314,7 @@ pub const TOOL_ACTIONS: [MobileNavigationAction; 4] = [
     MobileNavigationAction {
         command: ids::ACCOUNT_ORGANIZATION,
         icon: WorkbenchIcon::User,
-        label: "Organization & licensing",
+        label: "Account",
     },
 ];
 
@@ -322,10 +322,24 @@ pub const TOOL_ACTIONS: [MobileNavigationAction; 4] = [
 pub const MOBILE_NAV_GROUPS: [(&str, &[MobileNavigationAction]); 2] =
     [("Workspaces", &WORKSPACE_ACTIONS), ("Tools", &TOOL_ACTIONS)];
 
-pub fn mobile_navigation_natural_height(columns: usize) -> f32 {
-    let card_rows = MOBILE_NAV_GROUPS
+/// The entries of a group this build offers: one with no cloud has no
+/// account to list.
+fn offered_actions(
+    app: &impl WorkbenchHost,
+    actions: &[MobileNavigationAction],
+) -> Vec<MobileNavigationAction> {
+    actions
         .iter()
-        .map(|(_, actions)| actions.len().div_ceil(columns))
+        .filter(|action| app.availability(action.command) != CommandAvailability::Hidden)
+        .copied()
+        .collect()
+}
+
+/// The sheet's height with `cards` entries in each group.
+fn mobile_navigation_natural_height(cards: [usize; 2], columns: usize) -> f32 {
+    let card_rows = cards
+        .iter()
+        .map(|count| count.div_ceil(columns))
         .sum::<usize>();
     let rows = card_rows + MOBILE_NAV_GROUPS.len();
     MOBILE_NAV_HEADER_HEIGHT
@@ -347,7 +361,9 @@ fn mobile_navigation_dialog(
 ) {
     let width = mobile_navigation_width(screen.width());
     let columns = if width <= MOBILE_NAV_BREAKPOINT { 1 } else { 2 };
-    let natural_height = mobile_navigation_natural_height(columns);
+    let groups = MOBILE_NAV_GROUPS.map(|(label, actions)| (label, offered_actions(app, actions)));
+    let cards = groups.each_ref().map(|(_, actions)| actions.len());
+    let natural_height = mobile_navigation_natural_height(cards, columns);
     let height = natural_height
         .min((screen.height() - MOBILE_NAV_GUTTER * 2.0).max(MOBILE_NAV_HEADER_HEIGHT));
     let position = egui::pos2(
@@ -406,7 +422,7 @@ fn mobile_navigation_dialog(
                                         focus_ids: &mut focus_ids,
                                         first_card_id: &mut first_card_id,
                                     };
-                                    for (label, actions) in MOBILE_NAV_GROUPS {
+                                    for (label, actions) in &groups {
                                         mobile_navigation_group(
                                             ui,
                                             app,

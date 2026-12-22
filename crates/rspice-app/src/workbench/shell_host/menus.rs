@@ -1076,7 +1076,8 @@ const LAYOUT_MENU: &[MenuEntry] = &[
 ];
 
 /// Help: reading about RSpice and learning it from examples, getting help
-/// with a problem, the licence and updates, then the legal texts and the version.
+/// with a problem, the license key once keys are issued and updates, then the
+/// legal texts and the version.
 const HELP_MENU: &[MenuEntry] = &[
     command(ShellCommand::HelpCenter).access('H'),
     command(ShellCommand::KeyboardShortcuts).access('K'),

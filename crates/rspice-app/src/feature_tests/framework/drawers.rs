@@ -85,10 +85,10 @@ fn run_modal_focus_fixture(
 }
 
 #[test]
-fn mobile_organization_entry_opens_the_canonical_account_manager() {
+fn the_phone_sheets_account_entry_opens_the_account() {
     let action = TOOL_ACTIONS
         .iter()
-        .find(|action| action.label == "Organization & licensing")
+        .find(|action| action.label == "Account")
         .expect("the account entry");
     assert_eq!(action.command, CloudCommand::AccountOrganization.key());
 }

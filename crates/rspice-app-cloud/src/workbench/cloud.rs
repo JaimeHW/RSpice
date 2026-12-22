@@ -1,4 +1,4 @@
-//! The cloud feature: live sessions and web publication, the account console,
+//! The cloud feature: live sessions and web publication, the account window,
 //! the license and the update check.
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
@@ -12,6 +12,7 @@ pub mod commands;
 use crate::services::cloud_account::{
     CLOUD_PUBLISHING_FEATURE, CloudAccountAvailability, LIVE_COLLABORATION_FEATURE,
 };
+use crate::services::license::keys_are_issued;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
 use crate::workbench::app::dialogs::license::{
     LicenseParts, open_license_dialog, render_license_dialog,
@@ -219,22 +220,15 @@ fn unpublish_web_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> UnpublishWebPart
     }
 }
 
-/// Draw the account console while its route is current, then run the
-/// command the reader asked of it once this step returns.
+/// Draw the account window while its route is current.
 fn render_account_console(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
-    let cloud = &mut *cx.state;
-    let command = account_organization::show(
+    account_organization::show(
         ctx,
         &mut AccountConsoleParts {
-            license_dialog: &mut cloud.license_dialog,
-            license: cloud.license.as_ref(),
             account: &mut cx.own.account,
             workbench: cx.wb,
         },
     );
-    if let Some(key) = command {
-        cx.execute(key);
-    }
 }
 
 impl CommandSet for CloudCommand {
@@ -245,23 +239,24 @@ impl CommandSet for CloudCommand {
         self.declared_spec()
     }
 
-    /// A build with no cloud endpoints can never host a session or publish,
-    /// whatever the reader does, so it offers neither rather than showing
-    /// two rows that are grey for good. Only the desktop application checks
-    /// for updates.
+    /// A build with no cloud endpoints can never host a session, publish or
+    /// sign in, whatever the reader does, so it offers none of them rather
+    /// than showing rows that are grey for good. The license dialog enters a
+    /// key, so it waits until there are keys to enter. Only the desktop
+    /// application checks for updates.
     fn offered(self, reads: &Reads<'_, CloudFeature>) -> bool {
         match self {
-            Self::LiveSession | Self::PublishToWeb => {
+            Self::LiveSession | Self::PublishToWeb | Self::AccountOrganization => {
                 reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild
             }
-            Self::AccountOrganization | Self::License => true,
+            Self::License => keys_are_issued(),
             Self::CheckForUpdates => checks_for_updates(),
         }
     }
 
     /// Publishing needs the desktop application and a plan that includes it;
     /// a live session needs a seat licensed for live collaboration, from the
-    /// desktop or the browser. The account console and the license open from
+    /// desktop or the browser. The account window and the license open from
     /// anywhere.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let account = &reads.own.account;
@@ -285,9 +280,9 @@ impl CommandSet for CloudCommand {
                         "the signed-in plan does not include cloud publishing",
                     )
                 }
-                CloudAccountAvailability::Native => CommandAvailability::Disabled(
-                    "sign in to RSpice Cloud from the Account console",
-                ),
+                CloudAccountAvailability::Native => {
+                    CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
+                }
             },
             Self::LiveSession => match account.availability() {
                 CloudAccountAvailability::UnconfiguredBuild => {
@@ -308,9 +303,7 @@ impl CommandSet for CloudCommand {
                     )
                 }
                 CloudAccountAvailability::Native | CloudAccountAvailability::Browser => {
-                    CommandAvailability::Disabled(
-                        "sign in to RSpice Cloud from the Account console",
-                    )
+                    CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
                 }
             },
             Self::AccountOrganization | Self::License | Self::CheckForUpdates => {

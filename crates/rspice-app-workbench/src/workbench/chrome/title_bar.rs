@@ -118,7 +118,11 @@ pub fn show(
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add_space(if viewport_width <= 820.0 { 5.0 } else { 7.0 });
                     if viewport_width > 560.0 {
-                        if account_action(ui, account_initials.as_deref(), large_targets) {
+                        // A build with no cloud has no account to open.
+                        if app.availability(ids::ACCOUNT_ORGANIZATION)
+                            != CommandAvailability::Hidden
+                            && account_action(ui, account_initials.as_deref(), large_targets)
+                        {
                             app.execute(ids::ACCOUNT_ORGANIZATION);
                         }
                         if icon_action(
@@ -1035,7 +1039,7 @@ pub fn account_action(ui: &mut Ui, initials: Option<&str>, large_target: bool) -
         Vec2::new(28.0, 27.0)
     };
     let (target_rect, response) = ui.allocate_exact_size(target_size, Sense::click());
-    let label = "Open account, organization, and licensing";
+    let label = "Open account";
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });

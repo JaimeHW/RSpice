@@ -1,5 +1,5 @@
 //! The commands the cloud feature declares, as the registry lists them: the
-//! live session and web publication, the account console, the license and
+//! live session and web publication, the account window, the license and
 //! the update check.
 //!
 //! What each command does is the feature's own; what it declares here is all
@@ -51,16 +51,8 @@ impl CloudCommand {
                 "File",
                 CommandFlags::PALETTE_VISIBLE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true),
             ),
-            Self::AccountOrganization => (
-                "Account and administration…",
-                "Account",
-                CommandFlags::PALETTE_VISIBLE,
-            ),
-            Self::License => (
-                "License and activation…",
-                "Help",
-                CommandFlags::PALETTE_VISIBLE,
-            ),
+            Self::AccountOrganization => ("Account…", "Account", CommandFlags::PALETTE_VISIBLE),
+            Self::License => ("License…", "Help", CommandFlags::PALETTE_VISIBLE),
             Self::CheckForUpdates => ("Check for updates…", "Help", CommandFlags::PALETTE_VISIBLE),
         };
         CommandSpec {

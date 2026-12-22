@@ -1,22 +1,16 @@
-//! Account and administration.
+//! The account this installation is signed in with, in a build with RSpice
+//! Cloud: who is signed in, and the devices holding a license lease.
 //!
-//! One narrow column read top to bottom — who is signed in, the license this
-//! installation runs under, what it unlocks, the devices holding a lease,
-//! what leaves this machine, and the build — with every section stating only
-//! facts the application can prove. Provable sources are exactly three: the
-//! verified local license file, the cloud account session (server-verified
-//! principal, entitlements, and license leases from `services::cloud_account`),
-//! and this build/process. Anything without a backing authority is left out
-//! rather than rendered as an inert or simulated control, and every exposed
-//! action routes to a real executor.
+//! Every fact comes from the server-verified session of
+//! `services::cloud_account`, and every action goes to it. A build with no
+//! cloud endpoints has no account, so it offers no way here and its route
+//! closes at once.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use crate::services::cloud_account::{
     CloudAccountAvailability, CloudAccountService, CloudSessionPhase, CloudSessionSnapshot,
 };
-use crate::services::license::LicenseInfo;
-use crate::state::command_catalog::CommandKey;
 use crate::ui::{
     theme::{self, FontWeight},
     tokens::{self, Tokens},
@@ -25,14 +19,14 @@ use crate::ui::{
         paint_problem_mark,
     },
 };
-use crate::workbench::app::dialogs::license::LicenseDialogState;
 use crate::workbench::state::WorkbenchSession;
 
 use super::design_system::elide_text;
 use super::{RouteTransitionSource, SurfaceId, SurfaceRoute};
 
-const ACCOUNT_TITLE: &str = "Account and administration";
-const ACCOUNT_DESCRIPTION: &str = "The account this installation is signed in with, the license it runs under, and what leaves this machine.";
+const ACCOUNT_TITLE: &str = "Account";
+const ACCOUNT_DESCRIPTION: &str =
+    "The account this installation is signed in with, and the devices licensed under it.";
 /// Side inset of every section: the title's and the footer's, so the dialog
 /// has one left edge.
 const SECTION_INSET: f32 = 12.0;
@@ -63,14 +57,6 @@ struct IdentityModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FeatureRow {
-    name: String,
-    detail: String,
-    licensed: bool,
-    term: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct DeviceRow {
     name: String,
     detail: String,
@@ -81,125 +67,84 @@ struct DeviceRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AccountConsoleModel {
     identity: IdentityModel,
-    license_rows: Vec<(String, String)>,
-    license_status: String,
-    license_action: AccountAction,
-    features: Vec<FeatureRow>,
     devices: Vec<DeviceRow>,
-    privacy_rows: Vec<(String, String)>,
-    boundary: String,
 }
 
 impl AccountConsoleModel {
-    fn project(
-        license: Option<&LicenseInfo>,
-        cloud: &CloudSessionSnapshot,
-        availability: CloudAccountAvailability,
-    ) -> Self {
+    fn project(cloud: &CloudSessionSnapshot) -> Self {
         Self {
-            identity: identity_model(cloud, availability),
-            license_rows: license_rows(license, cloud),
-            license_status: license_status(license),
-            license_action: if license.is_some() {
-                AccountAction::ManageLicense
-            } else {
-                AccountAction::ActivateLicense
-            },
-            features: feature_rows(license, cloud),
+            identity: identity_model(cloud),
             devices: device_rows(cloud),
-            privacy_rows: privacy_rows(availability),
-            boundary: boundary_statement(license, cloud),
         }
     }
 }
 
-fn identity_model(
-    cloud: &CloudSessionSnapshot,
-    availability: CloudAccountAvailability,
-) -> IdentityModel {
-    let signed_out = |detail: &str, note: &str, error, actions| IdentityModel {
-        title: "Not signed in".to_owned(),
-        detail: detail.to_owned(),
-        note: note.to_owned(),
-        initials: None,
-        status: ("Local only", None),
-        error,
-        actions,
-    };
-    match availability {
-        CloudAccountAvailability::UnconfiguredBuild => signed_out(
-            "This build can't connect to RSpice Cloud.",
-            "Cloud licensing, web publishing, and live collaboration are unavailable.",
-            None,
-            Vec::new(),
-        ),
-        CloudAccountAvailability::Native | CloudAccountAvailability::Browser => {
-            match &cloud.phase {
-                CloudSessionPhase::SignedOut { last_error } => signed_out(
-                    "Sign in to use cloud licensing, web publishing, and live collaboration.",
-                    "Signing in opens your browser; RSpice never sees your password.",
-                    last_error.clone(),
-                    vec![AccountAction::SignIn],
-                ),
-                CloudSessionPhase::WaitingForBrowser => IdentityModel {
-                    title: "Finish signing in".to_owned(),
-                    detail: "Complete sign-in in the browser window RSpice opened.".to_owned(),
-                    note: "Nothing changes here until the browser hands the sign-in back."
-                        .to_owned(),
-                    initials: None,
-                    status: ("Signing in", None),
-                    error: None,
-                    actions: vec![AccountAction::ReopenSignInPage, AccountAction::CancelSignIn],
-                },
-                CloudSessionPhase::ExchangingTokens | CloudSessionPhase::Bootstrapping => {
-                    IdentityModel {
-                        title: "Signing in\u{2026}".to_owned(),
-                        detail: "Setting up your account session.".to_owned(),
-                        note: String::new(),
-                        initials: None,
-                        status: ("Signing in", None),
-                        error: None,
-                        actions: Vec::new(),
-                    }
-                }
-                CloudSessionPhase::Active => {
-                    let (title, detail) = identity_lines(cloud);
-                    IdentityModel {
-                        initials: initials(&title),
-                        note: cloud
-                            .verified_at
-                            .as_deref()
-                            .map(|stamp| format!("Account verified {}", humanize_stamp(stamp)))
-                            .unwrap_or_default(),
-                        title,
-                        detail,
-                        status: ("Signed in", None),
-                        error: None,
-                        actions: vec![AccountAction::RefreshSession, AccountAction::SignOut],
-                    }
-                }
-                CloudSessionPhase::OfflineLicensed => {
-                    let (title, detail) = identity_lines(cloud);
-                    let note = cloud
-                        .native_license
-                        .as_ref()
-                        .map(|license| {
-                            format!(
-                                "Offline. This device stays licensed through {}.",
-                                unix_date(license.expires_at_unix_seconds)
-                            )
-                        })
-                        .unwrap_or_default();
-                    IdentityModel {
-                        initials: initials(&title),
-                        title,
-                        detail,
-                        note,
-                        status: ("Offline", Some(Problem::Warning)),
-                        error: None,
-                        actions: vec![AccountAction::RefreshSession, AccountAction::SignOut],
-                    }
-                }
+fn identity_model(cloud: &CloudSessionSnapshot) -> IdentityModel {
+    match &cloud.phase {
+        CloudSessionPhase::SignedOut { last_error } => IdentityModel {
+            title: "Not signed in".to_owned(),
+            detail: "Sign in to use cloud licensing, web publishing, and live collaboration."
+                .to_owned(),
+            note: "Signing in opens your browser; RSpice never sees your password.".to_owned(),
+            initials: None,
+            status: ("Local only", None),
+            error: last_error.clone(),
+            actions: vec![AccountAction::SignIn],
+        },
+        CloudSessionPhase::WaitingForBrowser => IdentityModel {
+            title: "Finish signing in".to_owned(),
+            detail: "Complete sign-in in the browser window RSpice opened.".to_owned(),
+            note: "Nothing changes here until the browser hands the sign-in back.".to_owned(),
+            initials: None,
+            status: ("Signing in", None),
+            error: None,
+            actions: vec![AccountAction::ReopenSignInPage, AccountAction::CancelSignIn],
+        },
+        CloudSessionPhase::ExchangingTokens | CloudSessionPhase::Bootstrapping => IdentityModel {
+            title: "Signing in\u{2026}".to_owned(),
+            detail: "Setting up your account session.".to_owned(),
+            note: String::new(),
+            initials: None,
+            status: ("Signing in", None),
+            error: None,
+            actions: Vec::new(),
+        },
+        CloudSessionPhase::Active => {
+            let (title, detail) = identity_lines(cloud);
+            IdentityModel {
+                initials: initials(&title),
+                note: cloud
+                    .verified_at
+                    .as_deref()
+                    .map(|stamp| format!("Account verified {}", humanize_stamp(stamp)))
+                    .unwrap_or_default(),
+                title,
+                detail,
+                status: ("Signed in", None),
+                error: None,
+                actions: vec![AccountAction::RefreshSession, AccountAction::SignOut],
+            }
+        }
+        CloudSessionPhase::OfflineLicensed => {
+            let (title, detail) = identity_lines(cloud);
+            let note = cloud
+                .native_license
+                .as_ref()
+                .map(|license| {
+                    format!(
+                        "Offline. This device stays licensed through {}.",
+                        unix_date(license.expires_at_unix_seconds)
+                    )
+                })
+                .unwrap_or_default();
+            IdentityModel {
+                initials: initials(&title),
+                title,
+                detail,
+                note,
+                status: ("Offline", Some(Problem::Warning)),
+                error: None,
+                actions: vec![AccountAction::RefreshSession, AccountAction::SignOut],
             }
         }
     }
@@ -215,143 +160,6 @@ fn identity_lines(cloud: &CloudSessionSnapshot) -> (String, String) {
         (None, Some(email)) => (email, String::new()),
         (None, None) => ("Signed in".to_owned(), String::new()),
     }
-}
-
-/// What the License heading trails with.
-///
-/// No tone travels with it: the one state worth acting on says so in words,
-/// and "updates ended" is not clearer for being amber.
-fn license_status(license: Option<&LicenseInfo>) -> String {
-    match license {
-        Some(info) if info.updates_expired => "Active \u{b7} updates ended".to_owned(),
-        Some(_) => "Active".to_owned(),
-        None => "Not activated".to_owned(),
-    }
-}
-
-fn license_rows(
-    license: Option<&LicenseInfo>,
-    cloud: &CloudSessionSnapshot,
-) -> Vec<(String, String)> {
-    let mut rows = match license {
-        Some(info) => vec![
-            (
-                "Status".to_owned(),
-                if info.updates_expired {
-                    "Verified \u{b7} perpetual use kept \u{b7} updates window ended".to_owned()
-                } else {
-                    "Verified on this device".to_owned()
-                },
-            ),
-            ("Licensed to".to_owned(), info.licensee_label().to_owned()),
-            ("Edition".to_owned(), info.tier.clone()),
-            ("Updates until".to_owned(), info.updates_until.clone()),
-            ("License ID".to_owned(), info.license_id.clone()),
-        ],
-        None => vec![("Status".to_owned(), "No license on this device".to_owned())],
-    };
-    if let Some(native) = &cloud.native_license {
-        rows.push((
-            "Cloud plan".to_owned(),
-            format!("{} \u{b7} {}", native.product, native.plan),
-        ));
-        rows.push((
-            "Offline until".to_owned(),
-            unix_date(native.expires_at_unix_seconds),
-        ));
-    }
-    rows.push(("License file".to_owned(), license_storage_description()));
-    rows
-}
-
-/// Cloud entitlement feature keys mapped to the product language, so the
-/// feature list names shipped capabilities rather than wire identifiers.
-fn cloud_feature_display(key: &str) -> (String, String) {
-    match key {
-        "cloud_publishing" => (
-            "Web publishing".to_owned(),
-            "Published circuit pages on RSpice Cloud".to_owned(),
-        ),
-        "live_collaboration" => (
-            "Live collaboration".to_owned(),
-            "Live sessions on RSpice Cloud".to_owned(),
-        ),
-        "cloud_simulation" => (
-            "Cloud simulation".to_owned(),
-            "Runs queued to RSpice Cloud workers".to_owned(),
-        ),
-        "native_license" => (
-            "Offline desktop license".to_owned(),
-            "A verified lease keeps this device licensed offline".to_owned(),
-        ),
-        other => (other.to_owned(), "Account entitlement".to_owned()),
-    }
-}
-
-fn feature_rows(license: Option<&LicenseInfo>, cloud: &CloudSessionSnapshot) -> Vec<FeatureRow> {
-    let mut rows = vec![FeatureRow {
-        name: "Schematic capture & simulation".to_owned(),
-        detail: "DC \u{b7} AC \u{b7} transient \u{b7} noise \u{b7} S-parameter".to_owned(),
-        licensed: true,
-        term: "Included".to_owned(),
-    }];
-
-    // The local license's feature catalog: every label the signer can grant,
-    // with this license's actual grants marked.
-    for label in crate::services::license::FEATURE_LABELS
-        .iter()
-        .map(|(_, label)| *label)
-    {
-        let granted = license.is_some_and(|info| info.features.iter().any(|f| f == label));
-        // A label is the grant's identity, so it is matched whole; shown, a
-        // dash-joined list of analyses is the name's detail line, the way
-        // the included capture row states its analyses.
-        let (name, detail) = label
-            .split_once(" \u{2014} ")
-            .map_or((label, ""), |(name, detail)| (name, detail));
-        rows.push(FeatureRow {
-            name: name.to_owned(),
-            detail: detail.to_owned(),
-            licensed: granted,
-            term: if granted { "Perpetual" } else { "Not licensed" }.to_owned(),
-        });
-    }
-
-    // Cloud grants appear only when the signed-in account actually holds
-    // them: they are server-verified facts, never a catalog of hopes.
-    if cloud.signed_in() {
-        let mut granted: Vec<(String, Option<String>)> = Vec::new();
-        for entitlement in &cloud.entitlements {
-            if entitlement.status == "active" || entitlement.status == "grace_period" {
-                for key in &entitlement.granted_features {
-                    if !granted.iter().any(|(existing, _)| existing == key) {
-                        granted.push((key.clone(), entitlement.valid_until.clone()));
-                    }
-                }
-            }
-        }
-        if let Some(native) = &cloud.native_license {
-            for key in &native.granted_features {
-                if !granted.iter().any(|(existing, _)| existing == key) {
-                    granted.push((key.clone(), None));
-                }
-            }
-        }
-        granted.sort_by(|a, b| a.0.cmp(&b.0));
-        for (key, valid_until) in granted {
-            let (name, detail) = cloud_feature_display(&key);
-            rows.push(FeatureRow {
-                name,
-                detail,
-                licensed: true,
-                term: match valid_until {
-                    Some(stamp) => format!("Through {}", humanize_stamp(&stamp)),
-                    None => "With subscription".to_owned(),
-                },
-            });
-        }
-    }
-    rows
 }
 
 fn device_rows(cloud: &CloudSessionSnapshot) -> Vec<DeviceRow> {
@@ -378,37 +186,6 @@ fn device_rows(cloud: &CloudSessionSnapshot) -> Vec<DeviceRow> {
             },
         })
         .collect()
-}
-
-fn privacy_rows(availability: CloudAccountAvailability) -> Vec<(String, String)> {
-    let network = match availability {
-        CloudAccountAvailability::Native => "Sign-in, licensing, and RSpice Cloud only",
-        CloudAccountAvailability::Browser => "Sign-in and live collaboration only",
-        CloudAccountAvailability::UnconfiguredBuild => "None",
-    };
-    vec![
-        ("Usage data".to_owned(), "Nothing is sent".to_owned()),
-        ("Network access".to_owned(), network.to_owned()),
-        ("Project files".to_owned(), "Stay on this device".to_owned()),
-    ]
-}
-
-fn boundary_statement(license: Option<&LicenseInfo>, cloud: &CloudSessionSnapshot) -> String {
-    if let Some(native) = &cloud.native_license {
-        return format!(
-            "Without the licensing service this device stays licensed through {}. Projects, \
-             results, and reports stay readable after that; a license gates new work, never \
-             your existing files.",
-            unix_date(native.expires_at_unix_seconds)
-        );
-    }
-    if license.is_some() {
-        return "The license is verified on this device; nothing about your projects is sent \
-                to check it."
-            .to_owned();
-    }
-    "Projects, results, and reports on this device stay readable without a license or account."
-        .to_owned()
 }
 
 fn short_id(id: &str) -> String {
@@ -444,141 +221,88 @@ fn unix_date(unix_seconds: i64) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountAction {
-    PersonalPreferences,
-    ActivateLicense,
-    ManageLicense,
     SignIn,
     ReopenSignInPage,
     CancelSignIn,
     SignOut,
     RefreshSession,
     RevokeLease(String),
-    LegalPrivacy,
 }
 
 impl AccountAction {
     fn label(&self) -> &'static str {
         match self {
-            Self::PersonalPreferences => "Preferences\u{2026}",
-            Self::ActivateLicense => "Activate license\u{2026}",
-            Self::ManageLicense => "Manage license\u{2026}",
             Self::SignIn => "Sign in\u{2026}",
             Self::ReopenSignInPage => "Open sign-in page again",
             Self::CancelSignIn => "Cancel",
             Self::SignOut => "Sign out",
             Self::RefreshSession => "Refresh",
             Self::RevokeLease(_) => "Revoke",
-            Self::LegalPrivacy => "Legal and privacy\u{2026}",
         }
     }
 
     /// The one action a section leads with.
     const fn is_primary(&self) -> bool {
-        matches!(self, Self::SignIn | Self::ActivateLicense)
+        matches!(self, Self::SignIn)
     }
 }
 
-/// What the account console reads and writes: the license dialog it opens
-/// over itself, the license this machine holds, the account service, and the
+/// What the account window reads and writes: the account service, and the
 /// session whose route it is drawn on.
 pub struct AccountConsoleParts<'a> {
-    pub license_dialog: &'a mut LicenseDialogState,
-    pub license: Option<&'a LicenseInfo>,
     pub account: &'a mut CloudAccountService,
     pub workbench: &'a mut WorkbenchSession,
 }
 
-/// Carry out `action`; the command it runs, for the caller to run once the
-/// console has drawn.
-pub fn execute_action(
-    parts: &mut AccountConsoleParts<'_>,
-    action: AccountAction,
-) -> Option<CommandKey> {
-    use crate::workbench::framework::command_registry::ids;
+/// Carry out `action`.
+pub fn execute_action(account: &mut CloudAccountService, action: AccountAction) {
     match action {
-        AccountAction::PersonalPreferences => {
-            if parts
-                .workbench
-                .previous_route()
-                .is_some_and(|route| route.surface_id() == SurfaceId::Preferences)
-            {
-                parts.workbench.navigate_back(RouteTransitionSource::User);
-                return None;
-            }
-            parts.workbench.navigate(
-                SurfaceRoute::surface(SurfaceId::Preferences),
-                RouteTransitionSource::User,
-            );
-        }
-        AccountAction::ActivateLicense | AccountAction::ManageLicense => {
-            crate::workbench::app::dialogs::license::open_license_dialog(
-                parts.license_dialog,
-                parts.license,
-            );
-        }
-        AccountAction::SignIn => parts.account.sign_in(),
-        AccountAction::ReopenSignInPage => parts.account.reopen_sign_in_page(),
-        AccountAction::CancelSignIn => parts.account.cancel_sign_in(),
-        AccountAction::SignOut => parts.account.sign_out(),
-        AccountAction::RefreshSession => parts.account.refresh(),
-        AccountAction::RevokeLease(lease_id) => parts.account.revoke_lease(lease_id),
-        AccountAction::LegalPrivacy => return Some(ids::LEGAL_PRIVACY),
+        AccountAction::SignIn => account.sign_in(),
+        AccountAction::ReopenSignInPage => account.reopen_sign_in_page(),
+        AccountAction::CancelSignIn => account.cancel_sign_in(),
+        AccountAction::SignOut => account.sign_out(),
+        AccountAction::RefreshSession => account.refresh(),
+        AccountAction::RevokeLease(lease_id) => account.revoke_lease(lease_id),
     }
-    None
 }
 
 // ---------------------------------------------------------------------------
 // Routing
 // ---------------------------------------------------------------------------
 
-/// Render the route owner. The local license dialog is rendered earlier in
-/// the application pass; temporarily yielding this parent keeps that child
-/// transaction visually and interactively on top. Returns the command the
-/// reader asked of the console, for the caller to run once it has drawn.
-pub fn show(ctx: &egui::Context, parts: &mut AccountConsoleParts<'_>) -> Option<CommandKey> {
-    if parts.workbench.current_route().surface_id() != SurfaceId::AccountOrganization
-        || parts.license_dialog.open
-    {
-        return None;
+/// Draw the window while its route is current. A link can name the route in
+/// a build with no cloud, which has no account to show: it goes back to the
+/// workspace instead.
+pub fn show(ctx: &egui::Context, parts: &mut AccountConsoleParts<'_>) {
+    if parts.workbench.current_route().surface_id() != SurfaceId::AccountOrganization {
+        return;
+    }
+    if parts.account.availability() == CloudAccountAvailability::UnconfiguredBuild {
+        close_to_source(parts.workbench);
+        return;
     }
 
-    let model = AccountConsoleModel::project(
-        parts.license,
-        parts.account.snapshot(),
-        parts.account.availability(),
-    );
+    let model = AccountConsoleModel::project(parts.account.snapshot());
     let mut requested_action = None;
     let choice = Dialog::new(ACCOUNT_TITLE, "Close")
         .description(ACCOUNT_DESCRIPTION)
         .size(DialogSize::AccountManager)
-        .secondary(AccountAction::PersonalPreferences.label())
-        .secondary_leading()
         .flush_body()
         // The sections end where the footer's buttons do, not a bar's width in.
         .overlay_scrollbar()
         .show(ctx, |ui| {
             identity_section(ui, &model.identity, &mut requested_action);
-            section_rule(ui);
-            license_section(ui, &model, &mut requested_action);
-            section_rule(ui);
-            features_section(ui, &model.features);
             if !model.devices.is_empty() {
                 section_rule(ui);
                 devices_section(ui, &model.devices, &mut requested_action);
             }
-            section_rule(ui);
-            privacy_section(ui, &model.privacy_rows, &mut requested_action);
         });
 
-    match choice {
-        DialogChoice::Primary | DialogChoice::Cancelled | DialogChoice::Ghost => {
-            close_to_source(parts.workbench);
-            return None;
-        }
-        DialogChoice::Secondary => requested_action = Some(AccountAction::PersonalPreferences),
-        _ => {}
+    if choice != DialogChoice::None {
+        close_to_source(parts.workbench);
+    } else if let Some(action) = requested_action {
+        execute_action(parts.account, action);
     }
-    requested_action.and_then(|action| execute_action(parts, action))
 }
 
 pub fn close_to_source(workbench: &mut WorkbenchSession) {
@@ -631,70 +355,36 @@ fn section<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui, f32) -> R) -> R {
     output
 }
 
-/// A section's heading: its name, and on the right either a short state or
-/// the one action the section offers.
-fn section_heading(
-    ui: &mut Ui,
-    title: &str,
-    trailing: Option<(&str, Color32)>,
-    action: Option<&AccountAction>,
-    requested: &mut Option<AccountAction>,
-) {
+/// A section's heading: its name, and a short state on the right.
+fn section_heading(ui: &mut Ui, title: &str, state: &str) {
     let tokens = Tokens::get(ui.ctx());
-    let width = ui.available_width();
-    let button = action.map(|action| {
-        let button = Button::new(action.label());
-        if action.is_primary() {
-            button.accent()
-        } else {
-            button
-        }
-    });
-    let button_width = button
-        .as_ref()
-        .map_or(0.0, |button| button.measured_width(ui));
-    let height = if button.is_some() && tokens.metrics.is_touch() {
-        tokens.metrics.ctl_h.max(tokens::TOUCH_TARGET)
-    } else {
-        tokens.metrics.ctl_h
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let title_font = theme::sans(tokens::FS_2, FontWeight::SemiBold);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), tokens.metrics.ctl_h),
+        Sense::hover(),
+    );
     let title_rect = ui.painter().text(
         rect.left_center(),
         Align2::LEFT_CENTER,
         title,
-        title_font,
+        theme::sans(tokens::FS_2, FontWeight::SemiBold),
         tokens.color.text,
     );
-    if let Some((text, color)) = trailing {
-        let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-        let right = rect.right() - button_width - if button.is_some() { 12.0 } else { 0.0 };
-        let text = elide_text(
-            ui,
-            text,
-            &font,
-            (right - title_rect.right() - 16.0).max(1.0),
-        );
-        ui.painter().text(
-            pos2(right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            text,
-            font,
-            color,
-        );
-    }
+    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let state = elide_text(
+        ui,
+        state,
+        &font,
+        (rect.right() - title_rect.right() - 16.0).max(1.0),
+    );
+    ui.painter().text(
+        rect.right_center(),
+        Align2::RIGHT_CENTER,
+        state,
+        font,
+        tokens.color.text_faint,
+    );
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), title));
-    if let (Some(button), Some(action)) = (button, action) {
-        let slot = Rect::from_min_size(
-            pos2(rect.right() - button_width, rect.top()),
-            vec2(button_width, rect.height()),
-        );
-        if button_in(ui, slot, button) {
-            *requested = Some(action.clone());
-        }
-    }
 }
 
 /// Show `button` centred in `slot`, a part of a row the caller has already
@@ -877,89 +567,10 @@ fn identity_section(ui: &mut Ui, identity: &IdentityModel, requested: &mut Optio
     });
 }
 
-fn license_section(
-    ui: &mut Ui,
-    model: &AccountConsoleModel,
-    requested: &mut Option<AccountAction>,
-) {
-    let tokens = Tokens::get(ui.ctx());
-    section(ui, |ui, _| {
-        section_heading(
-            ui,
-            "License",
-            Some((model.license_status.as_str(), tokens.color.text_faint)),
-            Some(&model.license_action),
-            requested,
-        );
-        ui.add_space(6.0);
-        for (label, value) in &model.license_rows {
-            fact_row(ui, label, value);
-        }
-        ui.add_space(8.0);
-        wrapped_text(
-            ui,
-            &model.boundary,
-            theme::sans(tokens::FS_1, FontWeight::Regular),
-            tokens.color.text_faint,
-        );
-    });
-}
-
-fn features_section(ui: &mut Ui, features: &[FeatureRow]) {
-    let tokens = Tokens::get(ui.ctx());
-    let licensed = features.iter().filter(|row| row.licensed).count();
-    section(ui, |ui, width| {
-        section_heading(
-            ui,
-            "Features",
-            Some((
-                &format!("{licensed} of {} licensed", features.len()),
-                tokens.color.text_faint,
-            )),
-            None,
-            &mut None,
-        );
-        ui.add_space(4.0);
-        for feature in features {
-            // No dot: the row already says this twice, in the weight of the
-            // name and in the term on the right. A green one for "yes" was a
-            // third copy, and the only one a reader has to learn.
-            let term_color = if feature.licensed {
-                tokens.color.text_dim
-            } else {
-                tokens.color.text_faint
-            };
-            list_row(
-                ui,
-                width,
-                ListRow {
-                    name: &feature.name,
-                    name_color: if feature.licensed {
-                        tokens.color.text
-                    } else {
-                        tokens.color.text_dim
-                    },
-                    detail: &feature.detail,
-                    trailing: Trailing::Text(&feature.term, term_color),
-                },
-            );
-        }
-    });
-}
-
 fn devices_section(ui: &mut Ui, devices: &[DeviceRow], requested: &mut Option<AccountAction>) {
     let tokens = Tokens::get(ui.ctx());
     section(ui, |ui, width| {
-        section_heading(
-            ui,
-            "Devices",
-            Some((
-                &format!("{} signed in", devices.len()),
-                tokens.color.text_faint,
-            )),
-            None,
-            &mut None,
-        );
+        section_heading(ui, "Devices", &format!("{} signed in", devices.len()));
         ui.add_space(4.0);
         for device in devices {
             let trailing = match &device.revoke {
@@ -981,57 +592,6 @@ fn devices_section(ui: &mut Ui, devices: &[DeviceRow], requested: &mut Option<Ac
             }
         }
     });
-}
-
-fn privacy_section(ui: &mut Ui, rows: &[(String, String)], requested: &mut Option<AccountAction>) {
-    section(ui, |ui, _| {
-        section_heading(
-            ui,
-            "Privacy",
-            None,
-            Some(&AccountAction::LegalPrivacy),
-            requested,
-        );
-        ui.add_space(6.0);
-        for (label, value) in rows {
-            fact_row(ui, label, value);
-        }
-    });
-}
-
-/// A label and its value on one line, in the section's own two columns.
-fn fact_row(ui: &mut Ui, label: &str, value: &str) {
-    let tokens = Tokens::get(ui.ctx());
-    let width = ui.available_width();
-    let height = 24.0;
-    let label_width = (width * 0.34).clamp(96.0, 132.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let label_font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    let value_font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    ui.painter().text(
-        rect.left_center(),
-        Align2::LEFT_CENTER,
-        elide_text(ui, label, &label_font, label_width - 12.0),
-        label_font,
-        tokens.color.text_faint,
-    );
-    let value_width = (width - label_width).max(1.0);
-    let shown = elide_text(ui, value, &value_font, value_width);
-    let elided = shown != value;
-    ui.painter().text(
-        pos2(rect.left() + label_width, rect.center().y),
-        Align2::LEFT_CENTER,
-        shown,
-        value_font,
-        tokens.color.text,
-    );
-    let announced = format!("{label}: {value}");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
-    });
-    if elided {
-        response.on_hover_text(value);
-    }
 }
 
 enum Trailing<'a> {
@@ -1217,19 +777,6 @@ fn initials(value: &str) -> Option<String> {
     (!letters.is_empty()).then_some(letters)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn license_storage_description() -> String {
-    "Browser session storage".to_owned()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn license_storage_description() -> String {
-    crate::services::license::license_file_path().map_or_else(
-        || "Configuration folder unavailable".to_owned(),
-        |path| path.display().to_string(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1291,45 +838,9 @@ mod tests {
         }
     }
 
-    fn sample_license() -> LicenseInfo {
-        crate::services::license::parse_and_verify(crate::services::license::SAMPLE_KEY)
-            .expect("signed sample license")
-    }
-
     #[test]
-    fn unconfigured_model_never_invents_identity_or_authority() {
-        let model = AccountConsoleModel::project(
-            None,
-            &CloudSessionSnapshot::default(),
-            CloudAccountAvailability::UnconfiguredBuild,
-        );
-        assert_eq!(model.identity.title, "Not signed in");
-        assert!(
-            model.identity.actions.is_empty(),
-            "no endpoints, no sign-in"
-        );
-        assert!(model.identity.initials.is_none());
-        assert!(model.devices.is_empty());
-        assert!(
-            model
-                .features
-                .iter()
-                .all(|row| row.detail != "Account entitlement")
-        );
-        assert_eq!(model.license_action, AccountAction::ActivateLicense);
-        let disclosed = format!("{model:?}");
-        for fixture in ["James Whitfield", "Acme Engineering", "Chicago", "SAML"] {
-            assert!(!disclosed.contains(fixture));
-        }
-    }
-
-    #[test]
-    fn signed_out_native_build_offers_exactly_sign_in() {
-        let model = AccountConsoleModel::project(
-            None,
-            &CloudSessionSnapshot::default(),
-            CloudAccountAvailability::Native,
-        );
+    fn signed_out_offers_exactly_sign_in() {
+        let model = AccountConsoleModel::project(&CloudSessionSnapshot::default());
         assert_eq!(model.identity.actions, vec![AccountAction::SignIn]);
         assert_eq!(model.identity.status, ("Local only", None));
     }
@@ -1337,71 +848,16 @@ mod tests {
     #[test]
     fn active_session_projects_server_facts_only() {
         let cloud = active_cloud_snapshot();
-        let model = AccountConsoleModel::project(None, &cloud, CloudAccountAvailability::Native);
+        let model = AccountConsoleModel::project(&cloud);
         assert_eq!(model.identity.title, "Example Engineer");
         assert_eq!(model.identity.detail, "engineer@example.com");
         assert_eq!(model.identity.initials.as_deref(), Some("EE"));
         assert_eq!(model.identity.status, ("Signed in", None));
-        assert!(model.features.iter().any(|row| row.name == "Web publishing"
-            && row.licensed
-            && row.term == "Through 2027-07-01"));
         // Revoked leases never render; the foreign lease is revocable.
         assert_eq!(model.devices.len(), 2);
         assert_eq!(model.devices[0].name, "This device");
         assert_eq!(model.devices[0].revoke, None);
         assert_eq!(model.devices[1].revoke, Some("lease-b".to_owned()));
-        assert!(model.boundary.contains("stays licensed through"));
-    }
-
-    #[test]
-    fn expired_entitlements_grant_no_feature_rows() {
-        let mut cloud = active_cloud_snapshot();
-        cloud.entitlements[0].status = "expired".to_owned();
-        cloud.native_license = None;
-        let model = AccountConsoleModel::project(None, &cloud, CloudAccountAvailability::Native);
-        assert!(
-            !model
-                .features
-                .iter()
-                .any(|row| row.name == "Web publishing")
-        );
-    }
-
-    #[test]
-    fn local_license_rows_project_exact_verified_data() {
-        let info = sample_license();
-        let model = AccountConsoleModel::project(
-            Some(&info),
-            &CloudSessionSnapshot::default(),
-            CloudAccountAvailability::UnconfiguredBuild,
-        );
-        let row = |label: &str| {
-            model
-                .license_rows
-                .iter()
-                .find(|(name, _)| name == label)
-                .map(|(_, value)| value.clone())
-                .expect(label)
-        };
-        assert_eq!(row("Licensed to"), info.licensed_to);
-        assert_eq!(row("Edition"), info.tier);
-        assert_eq!(row("Updates until"), info.updates_until);
-        assert_eq!(row("License ID"), info.license_id);
-        assert_eq!(model.license_action, AccountAction::ManageLicense);
-        for feature in &info.features {
-            assert!(
-                model
-                    .features
-                    .iter()
-                    // A row is named for the label up to its dash; the
-                    // analyses after it are the row's detail line.
-                    .any(
-                        |row| feature.split(" \u{2014} ").next() == Some(row.name.as_str())
-                            && row.licensed
-                    ),
-                "granted local feature must appear licensed: {feature}"
-            );
-        }
     }
 
     #[test]

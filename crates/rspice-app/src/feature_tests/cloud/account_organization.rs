@@ -1,6 +1,6 @@
-//! The account console over a whole application: the route it opens on
-//! and closes back from, the actions it offers, and what a signed-in
-//! console paints.
+//! The account window over a whole application: the route it opens on
+//! and closes back from, the actions it offers, and what it paints for a
+//! signed-in account.
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_cloud::services::cloud_account::{
@@ -18,34 +18,16 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// The console's parts in `app`.
 fn console_parts(app: &mut RSpiceApp) -> AccountConsoleParts<'_> {
-    let cloud = &mut *app.state.cloud;
     AccountConsoleParts {
-        license_dialog: &mut cloud.license_dialog,
-        license: cloud.license.as_ref(),
         account: &mut app.cloud.account,
         workbench: &mut app.state.workbench,
     }
 }
 
-/// Draw the console over `app`'s parts and run the command the reader
-/// asked of it, as the cloud feature's dialog step does.
+/// Draw the window over `app`'s parts, as the cloud feature's dialog step
+/// does.
 fn show(ctx: &egui::Context, app: &mut RSpiceApp) {
-    if let Some(key) =
-        rspice_app_cloud::workbench::account_organization::show(ctx, &mut console_parts(app))
-    {
-        app.execute_command_key(key);
-    }
-}
-
-/// Carry out `action` over `app`'s parts and run the command it asks
-/// for, as the cloud feature's dialog step does.
-fn execute_action(app: &mut RSpiceApp, action: AccountAction) {
-    if let Some(key) = rspice_app_cloud::workbench::account_organization::execute_action(
-        &mut console_parts(app),
-        action,
-    ) {
-        app.execute_command_key(key);
-    }
+    rspice_app_cloud::workbench::account_organization::show(ctx, &mut console_parts(app));
 }
 
 fn account_route() -> SurfaceRoute {
@@ -146,23 +128,6 @@ fn direct_deep_link_close_replaces_with_retained_workspace() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn every_exposed_action_has_a_real_executor() {
-    let mut preferences_app = RSpiceApp::test_instance();
-    preferences_app
-        .state
-        .workbench
-        .navigate(account_route(), RouteTransitionSource::BrowserPop);
-    execute_action(&mut preferences_app, AccountAction::PersonalPreferences);
-    assert_eq!(
-        preferences_app.state.workbench.current_route().surface_id(),
-        SurfaceId::Preferences
-    );
-
-    for action in [AccountAction::ActivateLicense, AccountAction::ManageLicense] {
-        let mut license_app = RSpiceApp::test_instance();
-        execute_action(&mut license_app, action);
-        assert!(license_app.state.cloud.license_dialog.open);
-    }
-
     // Cloud session actions delegate to the account service; on an
     // unconfigured test instance they must be accepted no-ops.
     let mut cloud_app = RSpiceApp::test_instance();
@@ -174,7 +139,7 @@ fn every_exposed_action_has_a_real_executor() {
         AccountAction::RevokeLease("lease".to_owned()),
         AccountAction::SignOut,
     ] {
-        execute_action(&mut cloud_app, action);
+        execute_action(&mut cloud_app.cloud.account, action);
     }
     assert!(!cloud_app.cloud.account.snapshot().signed_in());
 }
@@ -243,53 +208,32 @@ fn signed_in_app_with(snapshot: CloudSessionSnapshot) -> RSpiceApp {
             CloudAccountAvailability::Native,
             snapshot,
         );
-    app.state.cloud.license = Some(super::display_license());
     app.state
         .workbench
         .navigate(account_route(), RouteTransitionSource::User);
     app
 }
 
-/// Every section reaches the reader. The right-aligned action row that
-/// used to follow the license facts took all the height left below it,
-/// which pushed every later section out of the dialog.
-///
-/// A phone sheet as tall as the whole console shows every control; on the
-/// desktop the body scrolls, and a button scrolled out of view is not
-/// drawn, so there only the sections themselves are required.
+/// Every section reaches the reader, on the desktop and on a phone.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn every_section_of_a_signed_in_console_is_painted() {
-    const BELOW_THE_DESKTOP_FOLD: [&str; 1] = ["Revoke"];
     for size in [egui::vec2(1_440.0, 1_400.0), egui::vec2(390.0, 2_400.0)] {
         let mut app = signed_in_app();
         let text = painted_console(&mut app, size);
-        let scrolls = size.x > 560.0;
         for expected in [
-            "Account and administration",
+            "Account",
             "Example Engineer",
             "engineer@example.com",
             "Signed in",
             "Refresh",
             "Sign out",
-            "License",
-            "Manage license\u{2026}",
-            "Licensed to",
-            "Features",
-            "Web publishing",
-            "Through 2027-07-01",
             "Devices",
             "This device",
             "Device lease-b",
             "Revoke",
-            "Privacy",
-            "Legal and privacy\u{2026}",
-            "Preferences\u{2026}",
             "Close",
-        ]
-        .into_iter()
-        .filter(|expected| !(scrolls && BELOW_THE_DESKTOP_FOLD.contains(expected)))
-        {
+        ] {
             assert!(
                 text.contains(expected),
                 "{expected:?} missing at {}x{}:\n{text}",
@@ -297,84 +241,19 @@ fn every_section_of_a_signed_in_console_is_painted() {
                 size.y
             );
         }
-        for retired in [
-            "ACCOUNT \u{b7} LICENSE \u{b7} DATA",
-            "LOCAL / OFFLINE",
-            "SIGNED IN",
-            "Personal preferences\u{2026}",
-            "License & activation\u{2026}",
-            "Location not collected",
-            "FEATURE",
-        ] {
-            assert!(
-                !text.contains(retired),
-                "{retired:?} is still painted at {}x{}:\n{text}",
-                size.x,
-                size.y
-            );
-        }
     }
 }
 
+/// A build with no cloud has no account to show. A link can still name the
+/// route, and it leads back to the workspace instead of to an empty window.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn typed_command_and_rendered_surface_disclose_the_same_offline_boundary() {
-    use crate::workbench::commands::vocabulary::command_registry;
-    use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
-
-    let key = CloudCommand::AccountOrganization.key();
-    assert!(command_registry().order().contains(&key));
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
+fn a_build_without_a_cloud_closes_the_account_route() {
     let mut app = RSpiceApp::test_instance();
-    app.execute_command_key(key);
-    assert_eq!(
-        app.state.workbench.current_route().surface_id(),
-        SurfaceId::AccountOrganization
-    );
-
-    let output = ctx.run_headless(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1_100.0, 800.0),
-            )),
-            ..Default::default()
-        },
-        |ctx| show(ctx, &mut app),
-    );
-    let nodes = output
-        .platform_output
-        .accesskit_update
-        .expect("account manager accessibility tree")
-        .nodes;
-    // Controls carry their text as a name; static text carries it as a
-    // value.
-    let labels = nodes
-        .iter()
-        .flat_map(|(_, node)| [node.label(), node.value()])
-        .flatten()
-        .collect::<Vec<_>>();
-    for expected in [
-        "Account and administration",
-        "Preferences\u{2026}",
-        "Activate license\u{2026}",
-    ] {
-        assert!(
-            labels.contains(&expected),
-            "missing rendered label: {expected}; labels: {labels:?}"
-        );
-    }
-    assert!(
-        labels.iter().any(|label| label.contains("Not signed in")
-            && label.contains("This build can't connect to RSpice Cloud.")),
-        "the identity block must state the offline boundary; labels: {labels:?}"
-    );
-    for fixture in ["James Whitfield", "Acme Engineering", "Chicago", "SAML"] {
-        assert!(
-            !labels.iter().any(|label| label.contains(fixture)),
-            "fixture leaked into account UI"
-        );
-    }
+    app.state
+        .workbench
+        .navigate(account_route(), RouteTransitionSource::BrowserPop);
+    let text = painted_console(&mut app, egui::vec2(1_100.0, 800.0));
+    assert!(text.is_empty(), "{text}");
+    assert_ne!(app.state.workbench.current_route(), account_route());
 }

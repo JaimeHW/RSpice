@@ -80,7 +80,7 @@ const DENYLIST: &[u64] = &[];
 pub const SAMPLE_KEY: &str = "RSPICE-K1.040MW2YJEZ0NGEMZ040011TG000F6M80003G0000047MMRB9DNJJ0NV8D5T6CTB5DHJ0.12FX61MG7FWYV6CJSBQFTGHG954N0K1FE2EQ93FG33HM6R9CPEF35VT55XFX6VYZ2SJ3WW2K34P97SRS8QPPCHM474C0M3DCNW6VW30";
 
 /// Feature bitfield labels, LSB first (spec §payload).
-pub(crate) const FEATURE_LABELS: &[(u32, &str)] = &[
+const FEATURE_LABELS: &[(u32, &str)] = &[
     (1, "RF suite: HB, PSS, PNoise, PAC"),
     (2, "Python API"),
     (4, "Encrypted models"),
@@ -362,6 +362,13 @@ const fn build_verification_policy() -> VerificationPolicy {
     {
         VerificationPolicy::Production
     }
+}
+
+/// Whether keys are issued for this product yet: they are once a release
+/// holds a public key to verify one against. Until then nobody has a key to
+/// enter, so no build offers the license dialog.
+pub(crate) const fn keys_are_issued() -> bool {
+    !PRODUCTION_VERIFYING_KEYS.is_empty()
 }
 
 fn verifying_key_bytes(key_id: u8, policy: VerificationPolicy) -> Option<&'static [u8; 32]> {

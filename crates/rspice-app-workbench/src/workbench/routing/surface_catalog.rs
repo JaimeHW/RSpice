@@ -160,7 +160,7 @@ define_surface_catalog! {
     Netlist => { id: "netlist", label: "Netlist", archetype: PrimaryWorkspace, deep_link: "?view=netlist" },
     ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, deep_link: "?surface=project-launcher" },
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },
-    AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, deep_link: "?surface=account-organization" },
+    AccountOrganization => { id: "account-organization", label: "Account", archetype: Manager, deep_link: "?surface=account-organization" },
     CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, deep_link: "?surface=command-palette" },
     HelpCenter => { id: "help-center", label: "Legal and privacy", archetype: Manager, deep_link: "?surface=help-center" },
 }
