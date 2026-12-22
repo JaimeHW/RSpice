@@ -97,8 +97,9 @@ pub enum EngineNotice {
         /// The devices among them that name no I/O model.
         unnamed: Vec<String>,
     },
-    /// The rational model an N-port runs in a time-domain analysis is
-    /// further from its file than the fit tolerance.
+    /// How near its file the rational model an N-port runs in a time-domain
+    /// analysis is. A model past the fit tolerance is worth a reader's
+    /// attention; one within it is for whoever asks what the last run fitted.
     NPortFit {
         /// The block, as the engine names it.
         element: String,
@@ -122,6 +123,26 @@ pub enum EngineNotice {
         /// Its file, as the deck names it.
         file: String,
         outcome: NPortPassivity,
+    },
+    /// An N-port's file does not reach down to DC, and what its operating
+    /// point and lower frequencies use.
+    NPortBelowData {
+        /// The block, as the engine names it.
+        element: String,
+        /// Its file, as the deck names it.
+        file: String,
+        /// The file's lowest frequency, in hertz.
+        lowest_hz: f64,
+        /// Whether the block carries the phase down to DC.
+        unwrapped: bool,
+    },
+    /// An N-port with gain whose file has no noise data, which adds no
+    /// noise.
+    NPortNoNoise {
+        /// The block, as the engine names it.
+        element: String,
+        /// Its file, as the deck names it.
+        file: String,
     },
 }
 
@@ -185,7 +206,27 @@ pub fn frequency_text(hz: f64) -> String {
     format!("{trimmed} {unit}")
 }
 
-/// What [`EngineNotice::NPortFit`] says of the block it names.
+/// What [`EngineNotice::NPortBelowData`] says of the block it names.
+pub fn nport_below_data_message(file: &str, lowest_hz: f64, unwrapped: bool) -> String {
+    let lowest = frequency_text(lowest_hz);
+    if unwrapped {
+        format!(
+            "'{file}' starts at {lowest}. DC and lower frequencies use its {lowest} values, \
+             with their phase carried down to DC."
+        )
+    } else {
+        format!("'{file}' starts at {lowest}. DC and lower frequencies use its {lowest} values.")
+    }
+}
+
+/// What [`EngineNotice::NPortNoNoise`] says of `block`, as its reader names
+/// it.
+pub fn nport_no_noise_message(file: &str, block: &str) -> String {
+    format!("'{file}' has gain and no noise data, so {block} adds no noise.")
+}
+
+/// What [`EngineNotice::NPortFit`] says of the block it names, when its model
+/// is past the tolerance.
 pub fn nport_fit_message(
     file: &str,
     poles: usize,
@@ -206,6 +247,21 @@ pub fn nport_fit_message(
         } else {
             "The file may hold more delay than the fit follows, or data that is not causal."
         },
+    )
+}
+
+/// What the last run's fit of a block came to, for the reader of its
+/// settings.
+pub fn nport_fitted_message(poles: usize, difference: f64, frequency_hz: f64) -> String {
+    let model = match poles {
+        0 => "a constant".to_owned(),
+        1 => "1 pole".to_owned(),
+        poles => format!("{poles} poles"),
+    };
+    format!(
+        "The last run fitted {model}; the worst error was {} at {}.",
+        percent(difference),
+        frequency_text(frequency_hz)
     )
 }
 
@@ -429,8 +485,15 @@ enum NoticeKey {
     },
     NPortFit {
         element: String,
+        missed: bool,
     },
     NPortPassive {
+        element: String,
+    },
+    NPortBelowData {
+        element: String,
+    },
+    NPortNoNoise {
         element: String,
     },
 }
@@ -479,10 +542,22 @@ impl EngineNotice {
                     .map(|name| name.to_ascii_uppercase())
                     .collect(),
             },
-            Self::NPortFit { element, .. } => NoticeKey::NPortFit {
+            Self::NPortFit {
+                element,
+                difference,
+                tolerance,
+                ..
+            } => NoticeKey::NPortFit {
                 element: element.to_ascii_uppercase(),
+                missed: difference > tolerance,
             },
             Self::NPortPassive { element, .. } => NoticeKey::NPortPassive {
+                element: element.to_ascii_uppercase(),
+            },
+            Self::NPortBelowData { element, .. } => NoticeKey::NPortBelowData {
+                element: element.to_ascii_uppercase(),
+            },
+            Self::NPortNoNoise { element, .. } => NoticeKey::NPortNoNoise {
                 element: element.to_ascii_uppercase(),
             },
         }

@@ -11,7 +11,8 @@ use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
 };
 use crate::notice::{
-    EngineNotice, NPortPassivity, frequency_text, nport_fit_message, nport_passive_message,
+    EngineNotice, NPortPassivity, frequency_text, nport_below_data_message, nport_fit_message,
+    nport_no_noise_message, nport_passive_message,
 };
 use crate::resource::ResourceLimits;
 use crate::{CircuitData, Netlist, Value};
@@ -304,14 +305,19 @@ pub(crate) fn build_nport(
             );
         }
     } else {
-        log::warn!(
-            "{name}: '{shown}' starts at {}. DC and lower frequencies use {}.",
-            frequency_text(low),
-            match settings.dcextrap {
-                DcExtrapolation::Constant => format!("its {} values", frequency_text(low)),
-                DcExtrapolation::Unwrap =>
-                    "its lowest values, with the phase carried down to DC".into(),
-            }
+        let unwrapped = settings.dcextrap == DcExtrapolation::Unwrap;
+        log::info!(
+            "{name}: {}",
+            nport_below_data_message(&shown, low, unwrapped)
+        );
+        crate::notice::record(
+            EngineNotice::NPortBelowData {
+                element: name.clone(),
+                file: shown.clone(),
+                lowest_hz: low,
+                unwrapped,
+            },
+            crate::log_scope::LogLine::NONE,
         );
     }
     let data_passivity = data.passivity(settings.pabstol);
@@ -361,7 +367,14 @@ pub(crate) fn build_nport(
     } else if !file_noise.is_empty() && settings.noise_from_file != Some(false) {
         NPortNoise::Parameters(file_noise)
     } else if has_gain {
-        log::warn!("{name}: '{shown}' has gain and no noise data, so {name} adds no noise.");
+        log::info!("{name}: {}", nport_no_noise_message(&shown, name));
+        crate::notice::record(
+            EngineNotice::NPortNoNoise {
+                element: name.clone(),
+                file: shown.clone(),
+            },
+            crate::log_scope::LogLine::NONE,
+        );
         NPortNoise::Off
     } else {
         NPortNoise::Thermal {
@@ -533,18 +546,24 @@ fn say_fit(name: &str, shown: &str, report: &FitReport, settings: &NPortSettings
             frequency_hz,
         }),
     };
-    if report.worst_error > 1.0 && !matches!(outcome, Some(NPortPassivity::Made { .. })) {
-        let stated = crate::log_scope::warn_line!(
-            "{name}: {}",
-            nport_fit_message(
-                shown,
-                report.order,
-                settings.ratorder.is_some(),
-                difference,
-                tolerance,
-                report.worst_frequency_hz
+    let missed = report.worst_error > 1.0;
+    // A model passivity took past the tolerance is told of below.
+    if !missed || !matches!(outcome, Some(NPortPassivity::Made { .. })) {
+        let stated = if missed {
+            crate::log_scope::warn_line!(
+                "{name}: {}",
+                nport_fit_message(
+                    shown,
+                    report.order,
+                    settings.ratorder.is_some(),
+                    difference,
+                    tolerance,
+                    report.worst_frequency_hz
+                )
             )
-        );
+        } else {
+            crate::log_scope::LogLine::NONE
+        };
         crate::notice::record(
             EngineNotice::NPortFit {
                 element: name.to_owned(),

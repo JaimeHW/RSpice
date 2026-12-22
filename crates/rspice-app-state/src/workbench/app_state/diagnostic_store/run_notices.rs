@@ -19,7 +19,8 @@ use std::hash::Hash;
 use rspice_core::ContinuationAid;
 use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
-    held_capacitors_message, nport_fit_message, nport_passive_message, overlapping_corners_message,
+    held_capacitors_message, nport_below_data_message, nport_fit_message, nport_no_noise_message,
+    nport_passive_message, overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
 
@@ -69,10 +70,12 @@ pub const CONVERTER_REFERENCE_CODE: &str = "RUN-CONVERTER-REFERENCE";
 const DEFAULT_INTERFACES_CODE: &str = "RUN-PSPICE-DEFAULT-INTERFACES";
 pub const NPORT_FIT_CODE: &str = "RUN-NPORT-FIT";
 pub const NPORT_PASSIVE_CODE: &str = "RUN-NPORT-PASSIVE";
+pub const NPORT_BELOW_DATA_CODE: &str = "MODEL-NPORT-BELOW-DATA";
+pub const NPORT_NO_NOISE_CODE: &str = "MODEL-NPORT-NO-NOISE";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 18] = [
+const NOTICE_CODES: [&str; 20] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -91,6 +94,8 @@ const NOTICE_CODES: [&str; 18] = [
     DEFAULT_INTERFACES_CODE,
     NPORT_FIT_CODE,
     NPORT_PASSIVE_CODE,
+    NPORT_BELOW_DATA_CODE,
+    NPORT_NO_NOISE_CODE,
 ];
 
 /// The analyses, or the sweep points, one record names. Past this many, it
@@ -308,6 +313,43 @@ impl Model {
             None,
         )];
         self.raise_run_notices(analysis, raised, run_sequence, facts);
+    }
+
+    /// What the last run that fitted `component`'s Touchstone file made of
+    /// it: its model's poles, its largest difference from the file as a share
+    /// of the file's value, and where that is, in hertz. A block placed in
+    /// several occurrences gives the first one's.
+    #[must_use]
+    pub fn last_nport_fit(
+        &self,
+        component: &rspice_design::schematic::component::Component,
+    ) -> Option<(usize, f64, f64)> {
+        let name = component.engine_element_name();
+        self.diagnostics
+            .run_notices
+            .iter()
+            .max_by_key(|(run, _)| **run)
+            .and_then(|(_, facts)| {
+                facts.iter().rev().find_map(|fact| match &fact.notice {
+                    RunNotice::Engine(recorded) => match &recorded.notice {
+                        EngineNotice::NPortFit {
+                            element,
+                            poles,
+                            difference,
+                            frequency_hz,
+                            ..
+                        } if element
+                            .rsplit('.')
+                            .next()
+                            .is_some_and(|last| last.eq_ignore_ascii_case(&name)) =>
+                        {
+                            Some((*poles, *difference, *frequency_hz))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
     }
 
     fn raise_run_notices(
@@ -624,6 +666,29 @@ impl Model {
                         fallback,
                     )
                 }
+                EngineNotice::NPortBelowData {
+                    element,
+                    file,
+                    lowest_hz,
+                    unwrapped,
+                } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = nport_below_data_message(file, *lowest_hz, *unwrapped);
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Info, object, located, message, fallback)
+                }
+                EngineNotice::NPortNoNoise { element, file } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = nport_no_noise_message(file, &object);
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Info, object, located, message, fallback)
+                }
             },
             RunNotice::TruncationExceeded { first_time, .. } => (
                 DiagnosticLevel::Warning,
@@ -756,6 +821,18 @@ fn gather<'a>(facts: &'a [RunNoticeFact], scope: &str) -> Vec<Gathered<'a>> {
         line,
     } in facts
     {
+        // A fit within its tolerance is what the reader asked for; the
+        // block's sheet says how it came out.
+        if let RunNotice::Engine(recorded) = notice
+            && let EngineNotice::NPortFit {
+                difference,
+                tolerance,
+                ..
+            } = &recorded.notice
+            && difference <= tolerance
+        {
+            continue;
+        }
         let key = notice_key(notice, scope);
         let (occurrences, points, identities) = match notice {
             RunNotice::Engine(recorded) => (
@@ -870,6 +947,16 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
             EngineNotice::NPortPassive { element, .. } => (
                 MODEL_PRODUCER,
                 NPORT_PASSIVE_CODE,
+                element.to_ascii_uppercase(),
+            ),
+            EngineNotice::NPortBelowData { element, .. } => (
+                MODEL_PRODUCER,
+                NPORT_BELOW_DATA_CODE,
+                element.to_ascii_uppercase(),
+            ),
+            EngineNotice::NPortNoNoise { element, .. } => (
+                MODEL_PRODUCER,
+                NPORT_NO_NOISE_CODE,
                 element.to_ascii_uppercase(),
             ),
         },
