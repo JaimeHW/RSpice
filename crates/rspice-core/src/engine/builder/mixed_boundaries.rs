@@ -301,7 +301,7 @@ pub(super) fn plan_conversions(
         bridge.event_node = Some(event_node);
         bridges.push(bridge);
     }
-    template_cards.leave_unserved(circuit, &mut bridges);
+    template_cards.leave_unserved(circuit, &mut bridges, true)?;
     Ok(bridges)
 }
 

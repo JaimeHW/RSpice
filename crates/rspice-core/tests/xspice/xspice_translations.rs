@@ -255,6 +255,48 @@ fn a_template_subcircuit_gives_the_bits_of_the_same_card_in_the_deck() {
     std::fs::remove_dir_all(&directory).expect("remove the include file");
 }
 
+/// Templates that bridge a net the deck reads and a net it drives, each with a
+/// card that translates, give the bits of both subcircuits placed by hand.
+#[test]
+fn templates_for_both_directions_give_the_bits_of_their_cards_in_the_deck() {
+    let directory =
+        std::env::temp_dir().join(format!("rspice-template-directions-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory for the include file");
+    std::fs::write(
+        directory.join("bridge.sub"),
+        ".subckt inward a d\nagain a m law\n.model law gain(gain=2)\naadc [m] [d] am\n\
+         .model am adc_bridge(in_low=4 in_high=6)\n.ends\n\
+         .subckt outward d a\nadac [d] [m] dm\n\
+         .model dm dac_bridge(out_low=0 out_high=5 t_rise=10n t_fall=10n)\n\
+         acard m a law\n.model law s_xfer(gain=1 num_coeff=[1] den_coeff=[1e-6 1] \
+         int_ic=[0])\n.ends\n",
+    )
+    .expect("the include file");
+    let wave = |label: &str, bridges: &str| {
+        let deck = format!(
+            "* bridges each way\nvin a 0 pulse(0 5 2u 10n 10n 5u 10u)\nabuf a mix buf\n\
+             .model buf d_buffer(rise_delay=1n fall_delay=1n)\nrload mix 0 1k\n\
+             cload mix 0 100p\n{bridges}\n.end\n"
+        );
+        let netlist = Netlist::parse_with_path(&deck, &directory.join("main.cir"))
+            .unwrap_or_else(|error| panic!("{label}: {error}\n{deck}"));
+        mix_wave(&netlist, label)
+    };
+    let template = wave(
+        "templates",
+        ".control\nset auto_bridge_d_in = ( \".include bridge.sub\" \
+         \"xin%d %s %s inward\" 1 )\nset auto_bridge_d_out = ( \".include bridge.sub\" \
+         \"xout%d %s %s outward\" 1 )\n.endc",
+    );
+    let by_hand = wave(
+        "by hand",
+        ".include bridge.sub\nxin a a inward\nxout mix mix outward",
+    );
+    assert!(by_hand.iter().any(|&(_, v)| v > 0.5), "the net is driven");
+    assert_same_wave("both directions", &template, &by_hand);
+    std::fs::remove_dir_all(&directory).expect("remove the include file");
+}
+
 /// A template of one card alone gives the bits of that card in the deck, too.
 /// The card's output is the net its input reads, so each holds itself: the
 /// deck by hand keeps the digital net apart, where no bridge is wanted.

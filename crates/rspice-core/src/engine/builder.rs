@@ -3854,9 +3854,9 @@ fn plan_xspice_auto_bridges(
     supplies: &boundary_supply::BoundarySupplies,
     module_nodes: &BTreeSet<usize>,
     template_cards: &TemplateCards,
-) -> Vec<PlannedXspiceAutoBridge> {
+) -> Result<Vec<PlannedXspiceAutoBridge>, SimulationError> {
     if circuit.xspice_instances.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut analog_nodes = BTreeSet::new();
     let mut digital_nodes = BTreeMap::new();
@@ -4001,8 +4001,8 @@ fn plan_xspice_auto_bridges(
             bridge.port = owners.get(&bridge.node).cloned();
         }
     }
-    template_cards.leave_unserved(circuit, &mut planned);
-    planned
+    template_cards.leave_unserved(circuit, &mut planned, false)?;
+    Ok(planned)
 }
 
 /// The XSPICE instance and port that made each node discrete: the first one
@@ -12374,7 +12374,7 @@ impl Engine {
             &boundary_supplies,
             &shared_segments,
             template_cards,
-        );
+        )?;
         template_cards.record_converters(&mut circuit);
         let mut new_cards = TemplateCards::default();
         // Clause 7 runs over the boundaries the one planner found, never
@@ -15646,6 +15646,119 @@ r1 p n 1k
                 (mix1.clone(), second.clone())
             ]
         );
+
+        std::fs::remove_dir_all(directory).expect("remove temp dir");
+    }
+
+    /// The builds a deck takes before its circuit is built: the cards each
+    /// one keeps, by name, for the next.
+    fn template_builds(netlist: &Netlist) -> (Vec<Vec<String>>, Box<BuiltRfCircuit>) {
+        let engine = Engine::default();
+        let mut settled = Settled::default();
+        let mut kept = Vec::new();
+        loop {
+            assert!(kept.len() < 4, "the deck is built without end: {kept:?}");
+            match engine
+                .elaborate_circuit(netlist, &[], None, &settled, false, None, None, &NoAbort)
+                .expect("the deck builds")
+            {
+                Elaborated::Circuit(built) => return (kept, built),
+                Elaborated::Reference(reference) => settled.reference = Some(reference),
+                Elaborated::TemplateCards(cards) => {
+                    kept.push(cards.names());
+                    settled.template_cards.append(cards);
+                }
+            }
+        }
+    }
+
+    /// Templates that write cards which translate, one for a net the deck
+    /// drives and one for a net it reads, take one further build together. A
+    /// card that reads another digital net of the deck makes that net need a
+    /// bridge, which takes one more.
+    #[test]
+    fn auto_bridge_template_cards_take_one_build_for_each_set_of_new_bridges() {
+        let directory =
+            std::env::temp_dir().join(format!("rspice-auto-bridge-builds-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        std::fs::write(
+            directory.join("both.sub"),
+            "\
+.subckt outward d a
+adac [d] [m] dm
+.model dm dac_bridge(out_low=0 out_high=5)
+again m a law
+.model law gain(gain=0.5)
+.ends
+.subckt inward a d
+again a m law
+.model law gain(gain=2)
+aadc [m] [d] am
+.model am adc_bridge(in_low=2 in_high=3)
+.ends
+.global other
+.subckt reads d a
+adac [d] [m] dm
+.model dm dac_bridge(out_low=0 out_high=5)
+asum [m other] a law
+.model law summer(in_gain=[1 0.25])
+.ends
+",
+        )
+        .expect("write include file");
+        let builds = |cards: &str, templates: &str| {
+            let netlist = Netlist::parse_with_path(
+                &format!(
+                    "\
+* templates that write cards which translate
+vin a 0 pulse(0 5 1u 10n 10n 5u 10u)
+.model buf d_buffer
+rload out 0 1k
+{cards}
+.control
+{templates}
+.endc
+.end
+"
+                ),
+                &directory.join("main.cir"),
+            )
+            .expect("deck parses");
+            template_builds(&netlist)
+        };
+
+        let (kept, both) = builds(
+            "abuf a out buf",
+            "set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )
+set auto_bridge_d_in = ( \".include both.sub\" \"xb%d %s %s inward\" 1 )",
+        );
+        let [cards] = &kept[..] else {
+            panic!("one further build: {kept:?}");
+        };
+        assert_eq!(cards.len(), 4, "{cards:?}");
+        assert_eq!(xspice_model_count(&both.circuit, "gain"), 0);
+        assert_eq!(xspice_model_count(&both.circuit, "dac_bridge"), 1);
+        assert_eq!(xspice_model_count(&both.circuit, "adc_bridge"), 1);
+
+        let (kept, read) = builds(
+            "aadc [a] [gate] adc
+.model adc adc_bridge(in_low=2 in_high=3)
+abuf gate out buf
+aother gate other fam
+.model fam d_buffer(family=\"74HCT\")",
+            "set auto_bridge_d_out = ( \".include both.sub\" \"xb%d %s %s reads\" 1 )
+set auto_bridge_74HCT_d_out = ( \".include both.sub\" \"xb%d %s %s outward\" 1 )",
+        );
+        let [first, second] = &kept[..] else {
+            panic!("two further builds: {kept:?}");
+        };
+        assert!(first.iter().any(|name| name.ends_with(".ASUM")), "{kept:?}");
+        assert!(
+            second.iter().any(|name| name.ends_with(".AGAIN")),
+            "{kept:?}"
+        );
+        assert_eq!(xspice_model_count(&read.circuit, "dac_bridge"), 2);
+        assert_eq!(read.circuit.converter_insertions().len(), 2);
 
         std::fs::remove_dir_all(directory).expect("remove temp dir");
     }

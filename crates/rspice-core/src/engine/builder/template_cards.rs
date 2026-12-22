@@ -36,23 +36,50 @@ pub(super) enum Elaborated {
     TemplateCards(TemplateCards),
 }
 
-/// A bridge a kept card makes, by the names its nodes have in every build.
+/// Where a bridge is, by the names its nodes have in every build.
 #[derive(PartialEq, Eq)]
-struct ServedBridge {
+struct BridgePlace {
     node: String,
     event_node: Option<String>,
-    kind: XspiceAutoBridgeKind,
 }
 
-impl ServedBridge {
+impl BridgePlace {
     fn of(node_names: &[String], bridge: &PlannedXspiceAutoBridge) -> Self {
         let name =
             |node| xspice_auto_bridge_node_label(Some(node_names), node).to_ascii_uppercase();
         Self {
             node: name(bridge.node),
             event_node: bridge.event_node.map(name),
-            kind: bridge.kind,
         }
+    }
+}
+
+/// A bridge a kept card makes.
+struct ServedBridge {
+    place: BridgePlace,
+    kind: XspiceAutoBridgeKind,
+    /// The template that wrote the card.
+    template: String,
+}
+
+impl ServedBridge {
+    fn makes(&self, place: &BridgePlace, bridge: &PlannedXspiceAutoBridge) -> bool {
+        self.place == *place && self.kind == bridge.kind
+    }
+
+    /// The refusal of a deck that, built with this bridge's card, does not
+    /// ask for the bridge the card makes.
+    fn unsettled(&self) -> SimulationError {
+        let event_node = match &self.place.event_node {
+            Some(event_node) => format!(" and event node '{event_node}'"),
+            None => String::new(),
+        };
+        SimulationError::Circuit(format!(
+            "auto-bridge template '{}' wrote the card that bridges net '{}'{event_node}, but the \
+             circuit built with that card needs a different bridge there. RSpice cannot settle \
+             which bridge the net takes; place the bridge in the deck instead of in the template",
+            self.template, self.place.node
+        ))
     }
 }
 
@@ -77,6 +104,15 @@ pub(super) struct TemplateCards {
 impl TemplateCards {
     pub(super) fn is_empty(&self) -> bool {
         self.elements.is_empty()
+    }
+
+    /// What each card is called.
+    #[cfg(test)]
+    pub(super) fn names(&self) -> Vec<String> {
+        self.elements
+            .iter()
+            .map(|element| element.name.to_ascii_uppercase())
+            .collect()
     }
 
     pub(super) fn append(&mut self, mut later: Self) {
@@ -142,21 +178,58 @@ impl TemplateCards {
     pub(super) fn event_nodes(&self) -> HashSet<String> {
         self.served
             .iter()
-            .filter_map(|bridge| bridge.event_node.clone())
+            .filter_map(|bridge| bridge.place.event_node.clone())
             .collect()
     }
 
-    /// Leave in `bridges` the ones no card makes.
+    /// Leave in `bridges`, all that one route plans, the ones no card makes.
+    /// `module_ports` says which route: the one that gives a mixed module's
+    /// ports event nodes of their own, or the one that bridges a net itself.
+    ///
+    /// A card may bring a bridge no build before planned: one that names a
+    /// digital net of the deck makes that net analog too. So the deck can be
+    /// built again more than once. It ends because a build plans every bridge
+    /// the cards make again, just as it was: no card changes what the deck's
+    /// own event ports need. Each further build then has a card for one more
+    /// of the deck's event ports. Where a build plans a served bridge
+    /// otherwise, its template would write the card again in every build, so
+    /// that is refused.
     pub(super) fn leave_unserved(
         &self,
         circuit: &CircuitData,
         bridges: &mut Vec<PlannedXspiceAutoBridge>,
-    ) {
-        if self.is_empty() || bridges.is_empty() {
-            return;
+        module_ports: bool,
+    ) -> Result<(), SimulationError> {
+        let mut served = self
+            .served
+            .iter()
+            .filter(|served| served.place.event_node.is_some() == module_ports)
+            .peekable();
+        if served.peek().is_none() {
+            return Ok(());
         }
         let node_names = circuit.node_names_sorted();
-        bridges.retain(|bridge| !self.served.contains(&ServedBridge::of(&node_names, bridge)));
+        let places: Vec<_> = bridges
+            .iter()
+            .map(|bridge| BridgePlace::of(&node_names, bridge))
+            .collect();
+        let mut made = vec![false; bridges.len()];
+        for served in served {
+            let again = places
+                .iter()
+                .zip(&*bridges)
+                .position(|(place, bridge)| served.makes(place, bridge))
+                .ok_or_else(|| served.unsettled())?;
+            made[again] = true;
+        }
+        for (place, _) in places.iter().zip(&made).filter(|(_, made)| !**made) {
+            if let Some(served) = self.served.iter().find(|served| served.place == *place) {
+                return Err(served.unsettled());
+            }
+        }
+        let mut made = made.into_iter();
+        bridges.retain(|_| !made.next().expect("one flag for each bridge"));
+        Ok(())
     }
 
     /// Record the converters the cards are, on the circuit they are built in.
@@ -178,11 +251,12 @@ impl TemplateCards {
         converters: Vec<ConverterInsertion>,
     ) -> Result<(), SimulationError> {
         let node_names = circuit.node_names_sorted();
-        self.served.extend(
-            bridges
-                .iter()
-                .map(|bridge| ServedBridge::of(&node_names, bridge)),
-        );
+        self.served
+            .extend(bridges.iter().map(|bridge| ServedBridge {
+                place: BridgePlace::of(&node_names, bridge),
+                kind: bridge.kind,
+                template: template.key.to_owned(),
+            }));
         self.converters.push(converters);
         for mut element in elements {
             let model = settle(&mut element, circuit, generated, template)?;
@@ -309,4 +383,100 @@ fn settle(
     card.name = format!("{}__{name}", definition.name);
     *model = Some(card.name.clone());
     Ok(Some(card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bridge(
+        node: usize,
+        event_node: Option<usize>,
+        kind: XspiceAutoBridgeKind,
+    ) -> PlannedXspiceAutoBridge {
+        PlannedXspiceAutoBridge {
+            node,
+            event_node,
+            kind,
+            vcc: 5.0,
+            supply: None,
+            family: None,
+            port: None,
+            #[cfg(feature = "veriloga")]
+            connect_module: None,
+        }
+    }
+
+    /// The build with a template's cards plans the bridges they make once
+    /// more, and only those are left out. A bridge that comes back changed, by
+    /// its kind or by either node, is refused by its net and its template:
+    /// the template would write its card again in every further build.
+    #[test]
+    fn a_served_bridge_that_a_later_build_plans_otherwise_is_refused() {
+        use XspiceAutoBridgeKind::{Adc, Dac};
+
+        let mut circuit = CircuitData::new();
+        let [bus, port, other, renamed] = ["bus", "xm.d__event", "other", "xm.d__event__1"]
+            .map(|name| circuit.get_or_create_node(name));
+        let left = |served: &[PlannedXspiceAutoBridge],
+                    mut planned: Vec<PlannedXspiceAutoBridge>,
+                    module_ports: bool| {
+            let names = circuit.node_names_sorted();
+            let cards = TemplateCards {
+                served: served
+                    .iter()
+                    .map(|bridge| ServedBridge {
+                        place: BridgePlace::of(&names, bridge),
+                        kind: bridge.kind,
+                        template: "auto_bridge_d_out".to_owned(),
+                    })
+                    .collect(),
+                ..TemplateCards::default()
+            };
+            cards
+                .leave_unserved(&circuit, &mut planned, module_ports)
+                .map(|()| planned.iter().map(|bridge| bridge.node).collect::<Vec<_>>())
+                .map_err(|error| error.to_string())
+        };
+
+        let on_net = [bridge(bus, None, Dac)];
+        let on_port = [bridge(bus, Some(port), Dac)];
+        assert_eq!(
+            left(
+                &on_net,
+                vec![bridge(bus, None, Dac), bridge(other, None, Dac)],
+                false
+            ),
+            Ok(vec![other])
+        );
+        assert_eq!(
+            left(&on_port, vec![bridge(bus, Some(port), Dac)], true),
+            Ok(Vec::new())
+        );
+        // The other route's bridges are not this one's to find.
+        assert_eq!(
+            left(&on_port, vec![bridge(other, None, Dac)], false),
+            Ok(vec![other])
+        );
+
+        for (served, planned, module_ports) in [
+            (&on_net, vec![bridge(bus, None, Adc)], false),
+            (
+                &on_net,
+                vec![bridge(bus, None, Dac), bridge(bus, None, Adc)],
+                false,
+            ),
+            (&on_net, vec![bridge(other, None, Dac)], false),
+            (&on_net, Vec::new(), false),
+            (&on_port, vec![bridge(bus, Some(port), Adc)], true),
+            (&on_port, vec![bridge(bus, Some(renamed), Dac)], true),
+        ] {
+            let refusal = left(served, planned, module_ports).expect_err("a changed bridge");
+            assert!(
+                refusal.contains("template 'auto_bridge_d_out'") && refusal.contains("net 'BUS'"),
+                "{refusal}"
+            );
+            assert_eq!(refusal.contains("event node 'XM.D__EVENT'"), module_ports);
+        }
+    }
 }
