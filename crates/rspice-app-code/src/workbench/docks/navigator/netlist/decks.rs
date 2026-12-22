@@ -582,6 +582,9 @@ fn rename_row(
             rename.claim = false;
         }
     }
+    // Escape drops text focus before the row sees the key. Keep the
+    // workspace shortcut from consuming it as an ordinary blur.
+    rspice_app_workbench::workbench::app_state::session::shortcuts::report_escape_owner(&response);
     let refusal = rename.refusal().map(str::to_owned);
     if let Some(reason) = &refusal {
         ui.painter().rect_stroke(

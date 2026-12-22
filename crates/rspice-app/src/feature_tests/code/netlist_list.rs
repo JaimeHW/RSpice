@@ -384,6 +384,16 @@ fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
     folder.write("taken.cir", DECK);
 
     choose_on_row(&mut replay, "a.cir", "Rename");
+    replay.type_text("cancelled.cir");
+    assert!(
+        folder.0.join("a.cir").exists(),
+        "name changed before Escape"
+    );
+    assert!(!folder.0.join("cancelled.cir").exists());
+    replay.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(folder.0.join("a.cir").exists());
+    assert!(!folder.0.join("cancelled.cir").exists());
+    choose_on_row(&mut replay, "a.cir", "Rename");
     replay.type_text("b.cir\n");
     assert!(!folder.0.join("a.cir").exists());
     assert_eq!(
@@ -432,6 +442,36 @@ fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
         Err("A file named taken.cir is already in that folder.".to_owned())
     );
     assert!(folder.0.join("b.cir").exists());
+
+    // The original file can move away before a rename. Its replacement
+    // path must not become the place the pending edit is saved.
+    let path = folder.0.join("two/kept.cir");
+    let moved = folder.0.join("two/elsewhere.cir");
+    std::fs::rename(&path, &moved).unwrap();
+    assert!(
+        deck_files::rename_deck(
+            &mut state.model,
+            &mut state.code.netlist,
+            two,
+            "failed.cir",
+            messages
+        )
+        .is_err()
+    );
+    let root = &state.code.netlist.decks.get(two).unwrap().root;
+    assert_eq!(root.path, path);
+    assert!(root.dirty);
+    let metadata = state
+        .model
+        .workspace
+        .content
+        .decks
+        .iter()
+        .find(|d| d.id == two)
+        .unwrap();
+    assert_eq!(metadata.name(), "kept.cir");
+    assert_eq!(std::fs::read_to_string(moved).unwrap(), DECK);
+    assert!(!folder.0.join("two/failed.cir").exists());
 }
 
 /// An open deck renamed, its case alone among the renames, saves its next
@@ -491,6 +531,16 @@ fn a_renamed_deck_saves_its_next_edit_under_the_new_name() {
             text,
             "{name}"
         );
+        let root = &app.state.code.netlist.decks.get(id).unwrap().root;
+        assert_eq!(root.name(), name);
+        let project = folder.0.join("decks.rspiceproj");
+        assert!(app.state.save_project_to_path(&project));
+        let saved = rspice_app_services::io::load_project_file(&project).unwrap();
+        let [deck] = &saved.file.workspace.decks[..] else {
+            panic!("one deck")
+        };
+        assert_eq!((deck.id, deck.name()), (id, name.to_owned()));
+        assert_eq!(deck.file_path(Some(&folder.0)), Some(folder.0.join(name)));
     }
 }
 
