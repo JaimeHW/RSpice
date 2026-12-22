@@ -1083,6 +1083,11 @@ fn model_param_accepts_contextual_bare_string(name: &str, model_type: Option<&st
             && model_type.eq_ignore_ascii_case("print_param_types")
         || (name.eq_ignore_ascii_case("fxpdata") || name.eq_ignore_ascii_case("fxmdata"))
             && model_type.eq_ignore_ascii_case("memristor")
+        || super::is_nport_model_type(model_type)
+            && matches!(
+                super::nport_parameter(name),
+                Ok((_, super::NPortParameterKind::Word(_)))
+            )
 }
 
 fn push_model_string_value(

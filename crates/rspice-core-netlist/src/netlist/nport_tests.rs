@@ -103,6 +103,38 @@ fn the_three_forms_read_as_one_element() {
     }
 }
 
+/// The words a card's settings take are read bare or in quotes, on the card
+/// as on the element's line.
+#[test]
+fn a_model_card_takes_its_words_bare_or_quoted() {
+    let root = fixture("words");
+    std::fs::write(root.join("amp.s2p"), TWO_PORT).unwrap();
+    let path = root.join("words.cir");
+    std::fs::write(
+        &path,
+        "words\nYLIN Y1 a 0 b 0 amp\n\
+         .model amp LIN TSTONEFILE=amp.s2p passivity=enforce noisemodel=\"internal\"\n\
+         + isnoisy=no ratorder=4\n.end\n",
+    )
+    .unwrap();
+    let netlist = Netlist::parse_file(&path).expect("the card reads");
+    let card = &netlist.models[0];
+    let word = |name: &str| {
+        card.string_params
+            .iter()
+            .find(|(held, _)| held.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.to_ascii_lowercase())
+    };
+    assert_eq!(word("passivity").as_deref(), Some("enforce"));
+    assert_eq!(word("noisemodel").as_deref(), Some("internal"));
+    assert_eq!(word("isnoisy").as_deref(), Some("no"));
+    assert!(
+        card.params
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("ratorder") && *value == 4.0)
+    );
+}
+
 #[test]
 fn an_s_line_on_a_switch_model_stays_a_switch() {
     let netlist =
