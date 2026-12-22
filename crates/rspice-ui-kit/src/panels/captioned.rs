@@ -370,7 +370,7 @@ pub enum ParameterNote<'a> {
 /// range, what the module says it is, and its default.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParameterCard<'a> {
-    /// `real, (0:inf)`.
+    /// `real model parameter, (0:inf)`.
     pub kind: &'a str,
     /// The module's own description of the parameter.
     pub description: Option<&'a str>,

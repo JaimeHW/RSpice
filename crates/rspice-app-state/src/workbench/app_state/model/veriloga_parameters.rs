@@ -12,8 +12,8 @@
 //! to the compiled module, which checks it once a run binds the values.
 
 use rspice_design::library::metadata::{
-    CellParameter, ParameterDeclaration, ParameterScope, ParameterValueType, RangeBound,
-    RangeValue, cell_parameter_contract, declares_parameter_contract,
+    CellParameter, ParameterDeclaration, ParameterRange, ParameterScope, ParameterValueType,
+    RangeBound, RangeValue, cell_parameter_contract, declares_parameter_contract,
 };
 
 use super::Model;
@@ -315,9 +315,12 @@ pub struct ModuleParameterFacts {
     pub default_number: Option<f64>,
     /// The units the module states, if any.
     pub units: Option<String>,
-    /// Its type and declared range as the module writes them: `real,
-    /// (0:inf)`.
+    /// Its type, whether a model card or the instance holds it, and its
+    /// declared range: `real model parameter, (0:inf)`.
     pub kind: String,
+    /// What else a reader must know to set it, a sentence each: a range that
+    /// depends on other parameters, and the other names it answers to.
+    pub notes: Vec<String>,
     /// What the module says the parameter is.
     pub description: Option<String>,
     /// It takes one number, a real or an integer, not a string or a list.
@@ -333,15 +336,33 @@ impl ModuleParameterFacts {
                 ParameterValueType::Integer => "integer",
                 ParameterValueType::String => "string",
             };
+            let scope = match declaration.scope {
+                ParameterScope::Instance => "instance",
+                ParameterScope::Model => "model",
+            };
+            let value_type = format!("{value_type} {scope} parameter");
             match declaration.range.as_ref() {
+                Some(range) if !range.intervals.is_empty() => {
+                    format!("{value_type}, {}", range.summary())
+                }
                 Some(range) => {
                     let range = range.source_text();
                     let range = range.strip_prefix("from ").unwrap_or(&range);
                     format!("{value_type}, {range}")
                 }
-                None => value_type.to_owned(),
+                None => value_type,
             }
         });
+        let depends = declaration
+            .and_then(|declaration| declaration.range.as_ref())
+            .is_some_and(ParameterRange::has_dependent_terms);
+        let mut notes = Vec::new();
+        if depends {
+            notes.push(DEPENDENT_RANGE.to_owned());
+        }
+        if !parameter.aliases.is_empty() {
+            notes.push(format!("Aliases: {}.", parameter.aliases.join(", ")));
+        }
         let text = |value: Option<&String>| {
             value
                 .map(|text| text.trim().to_owned())
@@ -358,6 +379,7 @@ impl ModuleParameterFacts {
                 .filter(|value| value.is_finite()),
             units: text(declaration.and_then(|declaration| declaration.units.as_ref())),
             kind,
+            notes,
             description: text(declaration.and_then(|declaration| declaration.description.as_ref())),
             numeric: declaration.is_none_or(|declaration| {
                 declaration.value_type != ParameterValueType::String && !declaration.is_array
@@ -550,6 +572,9 @@ fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefiniti
     definition
 }
 
+/// What a parameter whose range names other parameters says of it.
+const DEPENDENT_RANGE: &str = "Terms that name other parameters are checked by the compiled module when a run binds their values.";
+
 /// The module's own description, then what the field cannot show: the
 /// parameter's type and scope, its default, and its declared range, with the
 /// terms only the compiled module can check called out as such.
@@ -589,9 +614,8 @@ fn parameter_description(parameter: &CellParameter, declaration: &ParameterDecla
             text.push_str(&format!(" Choose a value in {}.", range.summary()));
         }
         if range.has_dependent_terms() {
-            text.push_str(
-                " Terms that name other parameters are checked by the compiled module when a run binds their values.",
-            );
+            text.push(' ');
+            text.push_str(DEPENDENT_RANGE);
         }
     }
     if !parameter.aliases.is_empty() {
