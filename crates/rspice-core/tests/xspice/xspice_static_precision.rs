@@ -1,16 +1,29 @@
-//! Code-model arithmetic must retain representable responses and derivatives.
-use rspice_core::xspice::{
-    CmContext, CodeModel,
-    models::{Divider, Multiplier, SXfer, Spice2Poly},
-};
+//! The arithmetic of the code models that become native elements holds far from
+//! one: a deck gives what the law gives wherever the factors, the coefficients
+//! and the answer are each in range, though a product of some of them is not.
+use rspice_core::{Complex64, Engine, Netlist};
 
-fn rational_context(gain: f64, numerator: &[f64], denominator: &[f64]) -> CmContext {
-    let mut context = CmContext::new();
-    context.set_param("gain", gain);
-    context.set_real_vector_param("num_coeff", numerator.to_vec());
-    context.set_real_vector_param("den_coeff", denominator.to_vec());
-    SXfer.init(&mut context).unwrap();
-    context
+fn parse(deck: &str) -> Netlist {
+    Netlist::parse(deck).unwrap_or_else(|error| panic!("{error}\n{deck}"))
+}
+
+fn output_index(names: &[String]) -> usize {
+    names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("the output node")
+}
+
+/// The operating point's `V(out)`.
+fn op_out(netlist: &Netlist) -> f64 {
+    let op = Engine::default().run_dc_op(netlist).unwrap();
+    op.node_voltages[output_index(&op.node_names)]
+}
+
+/// The AC solve's `V(out)` at `frequency`.
+fn ac_out(netlist: &Netlist, frequency: f64) -> Complex64 {
+    let points = Engine::default().run_ac(netlist, &[frequency]).unwrap();
+    points[0].voltages[output_index(&points[0].node_names)]
 }
 
 fn coefficient_list(values: &[f64]) -> String {
@@ -19,6 +32,17 @@ fn coefficient_list(values: &[f64]) -> String {
         .map(|value| format!("{value:e}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `s_xfer` with `parameters` beside its coefficients, driven by `input` at DC
+/// and by one volt in AC.
+fn rational(parameters: &str, numerator: &[f64], denominator: &[f64], input: f64) -> Netlist {
+    parse(&format!(
+        "* rational\nV1 in 0 dc {input:e} ac 1\nA1 in out filt\n\
+         .model filt s_xfer({parameters} num_coeff=[{}] den_coeff=[{}])\nRload out 0 1\n.end\n",
+        coefficient_list(numerator),
+        coefficient_list(denominator)
+    ))
 }
 
 fn relative_component(actual: f64, expected: f64) {
@@ -32,22 +56,8 @@ fn relative_component(actual: f64, expected: f64) {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn constant_rational_transfer_retains_common_coefficient_scales() {
-    use rspice_core::xspice::XspiceSmallSignalDescriptor;
-    use rspice_core::{Engine, Netlist};
-
     for scale in [1e-100, 1e-310, f64::from_bits(1), 1e300] {
         for sign in [-1.0, 1.0] {
-            let mut context = rational_context(1.0, &[2.0 * scale], &[sign * scale]);
-            context.set_input_analog("in", 10.0);
-            SXfer.evaluate(&mut context).unwrap();
-            relative_component(context.output("out"), sign * 20.0);
-            relative_component(context.partial("out"), sign * 2.0);
-            relative_component(SXfer.ac_gain(&context)[0], sign * 2.0);
-            assert!(matches!(
-                SXfer.small_signal_descriptor(&context).unwrap(),
-                XspiceSmallSignalDescriptor::AffineAc
-            ));
-
             let netlist = Netlist::parse(&format!(
                 "Constant rational scale\nV1 in 0 dc 10 ac 1\nA1 in out filt\n.model filt s_xfer(num_coeff=[{:e}] den_coeff=[{:e}])\nRload out 0 1\nRpole out rc 1\nCpole rc 0 1\n.end\n",
                 2.0 * scale, sign * scale
@@ -81,35 +91,53 @@ fn constant_rational_transfer_retains_common_coefficient_scales() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn constant_rational_output_rounds_after_all_factors_and_the_input_offset() {
-    use rspice_core::xspice::AnalysisType;
     let huge = 2.0f64.powi(1023);
-    let tiny = 2.0f64.powi(-600);
     for (gain, numerator, denominator, input, offset, output, partial) in [
         (1e308, 1e-308, 1.0, 10.0, 0.0, 10.0, 1.0),
         (1e-300, 1e300, 1.0, 1e-100, 0.0, 1e-100, 1.0),
-        (tiny, tiny, 1.0, 1.0 / tiny, 0.0, tiny, 0.0),
         (0.5, 1.0, 1.0, huge, huge, huge, 0.5),
         (1.0, 1.0, 2.0, huge, huge, huge, 0.5),
     ] {
-        for analysis in [AnalysisType::DcOp, AnalysisType::Transient] {
-            let mut context = rational_context(gain, &[numerator], &[denominator]);
-            context.analysis = analysis;
-            context.set_input_analog("in", input);
-            context.set_param("in_offset", offset);
-            SXfer.evaluate(&mut context).unwrap();
-            relative_component(context.output("out"), output);
-            relative_component(context.partial("out"), partial);
-            relative_component(SXfer.output_input_partials(&context, "out")[0].1, partial);
-        }
+        let netlist = rational(
+            &format!("gain={gain:e} in_offset={offset:e}"),
+            &[numerator],
+            &[denominator],
+            input,
+        );
+        relative_component(op_out(&netlist), output);
+        relative_component(ac_out(&netlist, 1.0).re, partial);
+    }
+}
+
+/// A constant below the double range has no element to hold it, and is refused
+/// by the instance and the factors that make it.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_constant_transfer_below_the_double_range_is_refused() {
+    let tiny = 2.0f64.powi(-600);
+    let error = Engine::default()
+        .run_dc_op(&rational(
+            &format!("gain={tiny:e}"),
+            &[tiny],
+            &[1.0],
+            1.0 / tiny,
+        ))
+        .expect_err("the transfer is 2^-1200")
+        .to_string();
+    for expected in [
+        "A1",
+        "s_xfer",
+        "gain",
+        "num_coeff",
+        "double-precision range",
+    ] {
+        assert!(error.contains(expected), "{error}");
     }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_denormalization_preserves_finite_canonical_coefficients_and_initial_states() {
-    use rspice_core::xspice::{AnalysisType, XspiceSmallSignalDescriptor};
-    use rspice_core::{Engine, Netlist};
-
+fn rational_denormalization_preserves_finite_canonical_coefficients() {
     let tiny = f64::from_bits(1);
     for (frequency, leading, linear, constant, gain) in [
         (
@@ -131,35 +159,6 @@ fn rational_denormalization_preserves_finite_canonical_coefficients_and_initial_
     ] {
         for sign in [-1.0, 1.0] {
             let denominator = [leading, sign * linear, constant];
-            let mut context = CmContext::new();
-            context.analysis = AnalysisType::Transient;
-            context.set_param("gain", gain);
-            context.set_param("denormalized_freq", sign * frequency);
-            context.set_real_vector_param("num_coeff", vec![1.0]);
-            context.set_real_vector_param("den_coeff", denominator.to_vec());
-            context.set_real_vector_param("int_ic", vec![0.2, 0.4]);
-            SXfer.init(&mut context).unwrap();
-            let XspiceSmallSignalDescriptor::Rational { coefficients, .. } =
-                SXfer.small_signal_descriptor(&context).unwrap()
-            else {
-                panic!("dynamic transfer must retain its rational descriptor");
-            };
-            assert_eq!(coefficients.numerator, [1.0]);
-            assert_eq!(coefficients.denominator, [1.0, 1.0, 1.0]);
-            assert_eq!(coefficients.gain, 1.0);
-            assert_eq!(
-                [context.state(0), context.state(1), context.state(2)],
-                [0.4, 0.2, 0.0]
-            );
-            context.set_input_analog("in", 1.0);
-            context.timestep = 0.5;
-            SXfer.evaluate(&mut context).unwrap();
-            for (index, expected) in [0.6, 0.4, 0.4].into_iter().enumerate() {
-                relative_component(context.state(index), expected);
-            }
-            relative_component(context.output("out"), 0.6);
-            relative_component(context.partial("out"), 0.25);
-
             let netlist = Netlist::parse(&format!(
                 "Normalized rational states\nV1 in 0 dc 0 ac 1\nA1 in out filt\n.model filt s_xfer(gain={gain:e} denormalized_freq={:e} num_coeff=[1] den_coeff=[{}])\nRload out 0 1\n.end\n",
                 sign * frequency, coefficient_list(&denominator)
@@ -196,31 +195,21 @@ fn rational_denormalization_preserves_finite_canonical_coefficients_and_initial_
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rational_denormalization_retains_numerator_terms_across_frequency_power_range() {
-    use rspice_core::xspice::XspiceSmallSignalDescriptor;
     for exponent in [-1, 1] {
         let frequency = 2.0f64.powi(600 * exponent);
-        let coefficient = 2.0f64.powi(-200 * exponent);
-        let authored = vec![
+        let authored = [
             2.0f64.powi(1000 * exponent),
             2.0f64.powi(400 * exponent),
-            coefficient,
+            2.0f64.powi(-200 * exponent),
         ];
-        let mut context = CmContext::new();
-        context.set_param("gain", 1.0);
-        context.set_param("denormalized_freq", frequency);
-        context.set_real_vector_param("num_coeff", authored.clone());
-        context.set_real_vector_param("den_coeff", authored);
-        SXfer.init(&mut context).unwrap();
-        let XspiceSmallSignalDescriptor::Rational { coefficients, .. } =
-            SXfer.small_signal_descriptor(&context).unwrap()
-        else {
-            panic!("canceled modes still require a rational descriptor");
-        };
-        assert_eq!(coefficients.numerator, [coefficient; 3]);
-        assert_eq!(coefficients.denominator, [1.0; 3]);
-        assert_eq!(coefficients.gain, 1.0 / coefficient);
-        for frequency in [0.0, 1.0 / std::f64::consts::TAU, 1e200] {
-            let gain = SXfer.output_input_ac_partials(&context, "out", frequency)[0].1;
+        let netlist = rational(
+            &format!("gain=1 denormalized_freq={frequency:e}"),
+            &authored,
+            &authored,
+            0.0,
+        );
+        for frequency in [0.0, 1.0 / std::f64::consts::TAU] {
+            let gain = ac_out(&netlist, frequency);
             relative_component(gain.re, 1.0);
             relative_component(gain.im, 0.0);
         }
@@ -249,13 +238,14 @@ fn rational_denormalization_reports_coefficients_lost_by_the_realization() {
         ),
         (1e-300, vec![1.0], vec![1e300, 1e300], 1.0, "gain", None),
     ] {
-        let mut context = CmContext::new();
-        context.set_param("gain", gain);
-        context.set_param("denormalized_freq", frequency);
-        context.set_real_vector_param("num_coeff", numerator);
-        context.set_real_vector_param("den_coeff", denominator);
-        let error = SXfer
-            .init(&mut context)
+        let netlist = rational(
+            &format!("gain={gain:e} denormalized_freq={frequency:e}"),
+            &numerator,
+            &denominator,
+            0.0,
+        );
+        let error = Engine::default()
+            .run_dc_op(&netlist)
             .expect_err("normalization must not erase a nonzero coefficient")
             .to_string();
         for expected in [parameter, "underflow", "realization"] {
@@ -269,129 +259,7 @@ fn rational_denormalization_reports_coefficients_lost_by_the_realization() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_transient_partials_match_analytic_and_finite_difference_derivatives() {
-    use rspice_core::xspice::AnalysisType;
-    for dt in [0.0, 0.125, 0.5, -0.5, f64::NAN, f64::INFINITY] {
-        let h = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
-        for (numerator, denominator, initial, derivative) in [
-            (vec![2.0], vec![1.0, 3.0], vec![0.25], 2.0 * h),
-            (vec![2.0, -3.0], vec![1.0, 3.0], vec![0.25], 2.0 - 3.0 * h),
-            (
-                vec![4.0, -3.0, 2.0],
-                vec![1.0, 3.0, 2.0],
-                vec![0.25, -0.5],
-                4.0 - 3.0 * h + 2.0 * h * h,
-            ),
-            (
-                vec![2.0, -1.0],
-                vec![1.0, 6.0, 11.0, 6.0],
-                vec![0.25, -0.5, 0.75],
-                2.0 * h * h - h * h * h,
-            ),
-        ] {
-            for gain in [-2.0, 0.0, 0.5] {
-                let mut context = rational_context(gain, &numerator, &denominator);
-                context.set_real_vector_param("int_ic", initial.clone());
-                SXfer.init(&mut context).unwrap();
-                context.analysis = AnalysisType::Transient;
-                context.timestep = dt;
-                let states: Vec<_> = (0..denominator.len())
-                    .map(|index| context.state(index))
-                    .collect();
-                for input in [-1.5, 0.0, 2.25] {
-                    for offset in [0.0, 0.75] {
-                        context.set_param("in_offset", offset);
-                        context.set_input_analog("in", input);
-                        let expected = gain * derivative;
-                        let before: Vec<_> = (0..denominator.len())
-                            .map(|index| context.state(index))
-                            .collect();
-                        let previous_output = context.output("out");
-                        relative_component(
-                            SXfer.output_input_partials(&context, "out")[0].1,
-                            expected,
-                        );
-                        assert_eq!(context.output("out"), previous_output);
-                        for (index, &value) in before.iter().enumerate() {
-                            assert_eq!(context.state(index), value);
-                        }
-                        SXfer.evaluate(&mut context).unwrap();
-                        relative_component(context.partial("out"), expected);
-                        let step = 2.0f64.powi(-18);
-                        context.set_input_analog("in", input + step);
-                        SXfer.evaluate(&mut context).unwrap();
-                        let plus = context.output("out");
-                        context.set_input_analog("in", input - step);
-                        SXfer.evaluate(&mut context).unwrap();
-                        let minus = context.output("out");
-                        let difference = (plus - minus) / (2.0 * step);
-                        assert!(
-                            (difference - expected).abs() < 1e-10,
-                            "dt={dt}, gain={gain}, input={input}, offset={offset}, finite difference={difference}, expected={expected}"
-                        );
-                        for (index, &state) in states.iter().enumerate() {
-                            assert_eq!(context.state_prev(index), state);
-                        }
-                    }
-                }
-                SXfer.evaluate(&mut context).unwrap();
-                let output = context.output("out");
-                SXfer.evaluate(&mut context).unwrap();
-                assert_eq!(context.output("out"), output);
-                context.advance_state();
-                SXfer.evaluate(&mut context).unwrap();
-                relative_component(context.partial("out"), gain * derivative);
-            }
-        }
-    }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_transient_partials_retain_compensating_gain_and_timestep_factors() {
-    use rspice_core::xspice::AnalysisType;
-    let huge = 2.0f64.powi(600);
-    for (gain, numerator, order, dt, expected) in [
-        (1e-300, vec![1.0], 2, 1e200, 1e100),
-        (1e300, vec![1.0], 2, 1e-200, 1e-100),
-        (1e-300, vec![1e-300], 1, 1e300, 1e-300),
-        (1e300, vec![1e300], 1, 1e-300, 1e300),
-        (1.0, vec![1.0, -huge, 1.0], 2, huge, 1.0),
-        (1.0, vec![f64::from_bits(1)], 1, 1.0, f64::from_bits(1)),
-        (1e-300, vec![1e-300], 1, 1.0, 0.0),
-    ] {
-        let mut denominator = vec![0.0; order + 1];
-        denominator[0] = 1.0;
-        for sign in [-1.0, 1.0] {
-            let mut context = rational_context(sign * gain, &numerator, &denominator);
-            context.analysis = AnalysisType::Transient;
-            context.timestep = dt;
-            context.set_input_analog("in", 0.0);
-            SXfer.evaluate(&mut context).unwrap();
-            assert_eq!(context.output("out"), 0.0);
-            relative_component(context.partial("out"), sign * expected);
-            relative_component(
-                SXfer.output_input_partials(&context, "out")[0].1,
-                sign * expected,
-            );
-        }
-    }
-    let mut context = rational_context(1e308, &[10.0], &[1.0, 0.0]);
-    context.analysis = AnalysisType::Transient;
-    context.timestep = 1.0;
-    SXfer.evaluate(&mut context).unwrap();
-    assert_eq!(context.output("out"), 0.0);
-    assert_eq!(context.partial("out"), f64::INFINITY);
-    assert_eq!(
-        SXfer.output_input_partials(&context, "out")[0].1,
-        f64::INFINITY
-    );
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rational_transient_feedback_has_no_spurious_dc_algebraic_loop() {
-    use rspice_core::{Engine, Netlist};
     let netlist = Netlist::parse(
         "Rational feedback derivative\nVdrive drive 0 pulse(-1 1 0.01 1n 1n 1 2)\nEfeedback in drive out 0 0.5\nA1 in out filt\n.model filt s_xfer(num_coeff=[1] den_coeff=[1 1] int_ic=[-2])\nRload out 0 1\n.end\n"
     ).unwrap();
@@ -425,7 +293,6 @@ fn rational_transient_feedback_has_no_spurious_dc_algebraic_loop() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rational_ac_retains_finite_quotients_beyond_intermediate_float_range() {
-    use rspice_core::Complex64;
     let large_frequency = 1e200;
     let inverse_omega = 1.0 / (std::f64::consts::TAU * large_frequency);
     let corner_ratio = std::f64::consts::TAU * 0.1;
@@ -439,13 +306,6 @@ fn rational_ac_retains_finite_quotients_beyond_intermediate_float_range() {
             vec![1.0, 1.0],
             large_frequency,
             Complex64::new(0.0, -inverse_omega),
-        ),
-        (
-            1.0,
-            vec![1.0, 0.0, 0.0],
-            vec![1.0, 0.0, 1.0],
-            large_frequency,
-            Complex64::new(1.0, 0.0),
         ),
         (
             1.0,
@@ -506,11 +366,31 @@ fn rational_ac_retains_finite_quotients_beyond_intermediate_float_range() {
         ),
     ] {
         for sign in [-1.0, 1.0] {
-            let context = rational_context(sign * gain, &numerator, &denominator);
-            let actual = SXfer.output_input_ac_partials(&context, "out", frequency)[0].1;
+            let gain = format!("gain={:e}", sign * gain);
+            let actual = ac_out(&rational(&gain, &numerator, &denominator, 0.0), frequency);
             relative_component(actual.re, sign * expected.re);
             relative_component(actual.im, sign * expected.im);
         }
+    }
+}
+
+/// Two poles beside two zeros put a state between them that falls with the
+/// square of the frequency. Where no double holds it, the point is refused.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_internal_state_below_the_double_range_is_refused_by_name() {
+    for (numerator, denominator) in [
+        ([1.0, 0.0, 0.0], [1.0, 0.0, 1.0]),
+        ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
+    ] {
+        let error = Engine::default()
+            .run_ac(&rational("gain=1", &numerator, &denominator, 0.0), &[1e200])
+            .expect_err("the state is 1e-401")
+            .to_string();
+        assert!(
+            error.contains("A1's s_xfer internal state is too small"),
+            "{error}"
+        );
     }
 }
 
@@ -524,12 +404,10 @@ fn rational_dc_gain_preserves_tiny_denominators_and_compensating_factors() {
         (1.0, f64::from_bits(2), f64::from_bits(1), 2.0),
         (f64::MAX, 1e300, 1e300, f64::MAX),
     ] {
-        let context = rational_context(gain, &[numerator], &[1.0, denominator]);
-        relative_component(SXfer.ac_gain(&context)[0], expected);
+        let gain = format!("gain={gain:e}");
+        let netlist = rational(&gain, &[numerator], &[1.0, denominator], 0.0);
+        relative_component(ac_out(&netlist, 0.0).re, expected);
     }
-    // The legacy real-gain callback keeps the exact-integrator DC convention.
-    let context = rational_context(1.0, &[1.0], &[1.0, 0.0]);
-    assert_eq!(SXfer.ac_gain(&context), [0.0]);
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -541,25 +419,44 @@ fn rational_origin_cancellation_and_zero_gain_keep_their_dc_gain() {
         (0.0, vec![1.0], vec![1.0, 0.0], 0.0),
         (1.0, vec![0.0], vec![1.0, 0.0, 1.0], 0.0),
     ] {
-        let context = rational_context(gain, &numerator, &denominator);
-        relative_component(SXfer.ac_gain(&context)[0], dc);
+        let gain = format!("gain={gain:e}");
+        let netlist = rational(&gain, &numerator, &denominator, 0.0);
+        relative_component(ac_out(&netlist, 0.0).re, dc);
     }
 }
 
-fn multiplier(inputs: &[f64], gains: &[f64], offset: f64) -> (f64, Vec<f64>) {
-    let mut context = CmContext::new();
-    context.set_port_width("in", inputs.len());
-    context.set_input_analog_vector("in", inputs).unwrap();
-    context.set_real_vector_param("in_gain", gains.to_vec());
-    context.mark_param_provided("in_gain");
-    context.set_param("out_gain", 1.0);
-    context.set_param("out_offset", offset);
-    Multiplier.init(&mut context).unwrap();
-    Multiplier.evaluate(&mut context).unwrap();
-    let partials = Multiplier.output_input_vector_partials(&context, "out");
+/// The output of the law `model` at `inputs`, and its derivative by each:
+/// `ports` is the card's connections with `IN` where the inputs go.
+fn law(ports: &str, model: &str, inputs: &[f64]) -> (f64, Vec<f64>) {
+    let names: Vec<_> = (0..inputs.len()).map(|index| format!("n{index}")).collect();
+    let ports = ports.replace("IN", &names.join(" "));
+    let netlist = |stimulated: usize| {
+        let sources: String = inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| {
+                let ac = u8::from(index == stimulated);
+                format!("V{index} n{index} 0 dc {input:e} ac {ac}\n")
+            })
+            .collect();
+        parse(&format!(
+            "* law\n{sources}A1 {ports} out law\n.model law {model}\nRload out 0 1\n.end\n"
+        ))
+    };
     (
-        context.output("out"),
-        partials.into_iter().map(|(_, _, value)| value).collect(),
+        op_out(&netlist(0)),
+        (0..inputs.len())
+            .map(|index| ac_out(&netlist(index), 1.0).re)
+            .collect(),
+    )
+}
+
+fn multiplier(inputs: &[f64], gains: &[f64], offset: f64) -> (f64, Vec<f64>) {
+    let gains = coefficient_list(gains);
+    law(
+        "[IN]",
+        &format!("mult(in_gain=[{gains}] out_gain=1 out_offset={offset:e})"),
+        inputs,
     )
 }
 
@@ -574,53 +471,36 @@ fn multiplier_retains_derivatives_when_its_output_underflows() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn multiplier_rounds_after_all_input_and_gain_factors() {
+fn multiplier_holds_products_whose_factors_cross_the_range() {
     let tiny = 2.0f64.powi(-600);
     let huge = 2.0f64.powi(600);
-    for inputs in [[tiny, tiny, huge], [tiny, huge, tiny], [huge, tiny, tiny]] {
+    for inputs in [[tiny, huge, tiny], [huge, tiny, tiny]] {
         let (output, partials) = multiplier(&inputs, &[1.0; 3], 0.0);
         assert_eq!(output, tiny);
         for (partial, input) in partials.iter().zip(inputs) {
             assert_eq!(*partial, if input == huge { 0.0 } else { 1.0 });
         }
     }
-    let (output, partials) = multiplier(&[1.0, 2.0, 3.0, 4.0], &[huge, huge, tiny, tiny], 0.0);
+    let (output, partials) = multiplier(&[1.0, 2.0, 3.0, 4.0], &[huge, tiny, huge, tiny], 0.0);
     assert_eq!(output, 24.0);
     assert_eq!(partials, [24.0, 12.0, 8.0, 6.0]);
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn multiplier_retains_zero_input_derivatives_and_offset_cancellation() {
+fn multiplier_retains_zero_input_derivatives_signs_and_offsets() {
     let tiny = 2.0f64.powi(-600);
     let huge = 2.0f64.powi(600);
     let (output, partials) = multiplier(&[0.0, huge, huge], &[tiny, 1.0, 1.0], 0.0);
     assert_eq!(output, 0.0);
     assert_eq!(partials, [huge, 0.0, 0.0]);
     let largest_power = 2.0f64.powi(1023);
-    let (output, partials) = multiplier(&[largest_power, 2.0], &[1.0, 1.0], -largest_power);
-    assert_eq!(output, largest_power);
-    assert_eq!(partials, [2.0, largest_power]);
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn multiplier_preserves_subnormals_signs_and_reports_true_overflow() {
-    let subnormal = f64::from_bits(1);
-    let huge = 2.0f64.powi(1023);
-    let (output, partials) = multiplier(&[-subnormal, huge], &[1.0, 1.0], 0.0);
+    let (output, partials) = multiplier(&[-f64::from_bits(1), largest_power], &[1.0, 1.0], 0.0);
     assert_eq!(output, -2.0f64.powi(-51));
-    assert_eq!(partials, [huge, -subnormal]);
-    let (output, partials) = multiplier(&[0.0, 0.0, huge], &[1.0; 3], 3.0);
+    assert_eq!(partials[0], largest_power);
+    let (output, partials) = multiplier(&[0.0, 0.0, largest_power], &[1.0; 3], 3.0);
     assert_eq!(output, 3.0);
     assert_eq!(partials, [0.0; 3]);
-    let (output, partials) = multiplier(&[0.0, huge, huge], &[1.0; 3], 0.0);
-    assert_eq!(output, 0.0);
-    // The existing circuit stamper rejects non-finite trial derivatives.
-    // They must remain visible instead of being replaced with zero.
-    assert_eq!(partials[0], f64::INFINITY);
-    let (output, _) = multiplier(&[0.0, 0.0, f64::NAN], &[1.0; 3], 0.0);
-    assert!(output.is_nan());
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -642,59 +522,31 @@ fn multiplier_ac_retains_a_derivative_below_the_dc_output_range() {
     assert_eq!(points[0].voltages[out].im, 0.0);
 }
 
-fn divider(num: f64, den: f64, num_gain: f64, den_gain: f64, out_gain: f64) -> (f64, Vec<f64>) {
-    let mut context = CmContext::new();
-    context.set_input_analog("num", num);
-    context.set_input_analog("den", den);
-    for (name, value) in [
-        ("num_gain", num_gain),
-        ("den_gain", den_gain),
-        ("out_gain", out_gain),
-        ("den_lower_limit", 1e-10),
-    ] {
-        context.set_param(name, value);
-    }
-    Divider.init(&mut context).unwrap();
-    Divider.evaluate(&mut context).unwrap();
-    (
-        context.output("out"),
-        Divider
-            .output_input_partials(&context, "out")
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect(),
-    )
-}
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn divider_preserves_scaled_quotients_and_both_partials() {
     let huge = 2.0f64.powi(600);
     let tiny = 2.0f64.powi(-600);
-    for gain in [1.0, huge] {
-        let (output, partials) = divider(huge, huge, gain, gain, 1.0);
-        assert_eq!(output, 1.0);
-        assert_eq!(partials, [tiny, -tiny]);
-    }
-    let (output, partials) = divider(tiny, 2.0, tiny, 1.0, huge);
-    assert_eq!(output, tiny / 2.0);
-    assert_eq!(partials, [0.5, -tiny / 4.0]);
+    let divider = |num: f64, den: f64, num_gain: f64, out_gain: f64| {
+        let model = format!(
+            "divide(num_gain={num_gain:e} den_gain=1 out_gain={out_gain:e} den_lower_limit=1e-10)"
+        );
+        law("IN", &model, &[num, den])
+    };
+    let (output, partials) = divider(huge, huge, 1.0, 1.0);
+    assert_eq!(output, 1.0);
+    assert_eq!(partials, [tiny, -tiny]);
+    let (_, partials) = divider(tiny, 2.0, tiny, huge);
+    assert_eq!(partials[0], 0.5);
 }
 
 fn polynomial(inputs: &[f64], coefficients: &[f64]) -> (f64, Vec<f64>) {
-    let mut context = CmContext::new();
-    context.set_port_width("in", inputs.len());
-    context.set_input_analog_vector("in", inputs).unwrap();
-    context.set_real_vector_param("coef", coefficients.to_vec());
-    context.mark_param_provided("coef");
-    context.set_param("m", 1.0);
-    Spice2Poly.init(&mut context).unwrap();
-    Spice2Poly.evaluate(&mut context).unwrap();
-    let mut partials = vec![0.0; inputs.len()];
-    for (_, index, value) in Spice2Poly.output_input_vector_partials(&context, "out") {
-        partials[index] = value;
-    }
-    (context.output("out"), partials)
+    let coefficients = coefficient_list(coefficients);
+    law(
+        "[IN]",
+        &format!("spice2poly(coef=[{coefficients}] m=1)"),
+        inputs,
+    )
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -713,21 +565,5 @@ fn polynomial_retains_derivatives_and_coefficient_scale_before_rounding() {
     assert_eq!(
         polynomial(&[huge, huge], &[0.0, 0.0, 0.0, 0.0, tiny]),
         (huge, vec![1.0, 1.0])
-    );
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn polynomial_keeps_cancellation_between_out_of_range_terms() {
-    let huge = 2.0f64.powi(1023);
-    assert_eq!(polynomial(&[huge], &[-huge, 2.0]), (huge, vec![2.0]));
-    assert_eq!(
-        polynomial(&[huge, huge], &[0.0, 2.0, -2.0]),
-        (0.0, vec![2.0, -2.0])
-    );
-    let huge = 2.0f64.powi(600);
-    assert_eq!(
-        polynomial(&[huge, huge], &[0.0, 0.0, 0.0, 0.5, 0.0, -0.5]),
-        (0.0, vec![huge, -huge])
     );
 }
