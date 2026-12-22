@@ -1,6 +1,6 @@
 use super::*;
 use crate::Value;
-use crate::xspice::{CmError, EvaluationPhase, PortDirection};
+use crate::xspice::{CmError, EvaluationPhase, PortDirection, XspiceCheckpointSupport};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -55,6 +55,16 @@ struct ControlTableSignature {
 struct ControlTableResource {
     signature: ControlTableSignature,
     result: CmResult<Option<Arc<ControlTableData>>>,
+}
+
+impl DigitalOscillator {
+    /// d_osc and d_pwm rebuild this table in init from parameters bound by
+    /// the checkpoint identity. Its cursor is just a lookup hint. Check the
+    /// private resource type too, since arbitrary models can choose this key.
+    pub(in crate::xspice) fn has_parameter_table(ctx: &CmContext) -> bool {
+        ctx.resource::<ControlTableResource>(CONTROL_TABLE_RESOURCE)
+            .is_some_and(|cache| cache.result.is_ok())
+    }
 }
 
 fn digital_oscillator_ports() -> &'static [PortSpec] {
@@ -685,6 +695,10 @@ fn evaluate_digital_oscillator(
 }
 
 impl CodeModel for NumericallyControlledOscillator {
+    fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
+        XspiceCheckpointSupport::Serializable
+    }
+
     fn name(&self) -> &str {
         "nco"
     }
@@ -750,6 +764,10 @@ impl CodeModel for NumericallyControlledOscillator {
 }
 
 impl CodeModel for DigitalOscillator {
+    fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
+        XspiceCheckpointSupport::Serializable
+    }
+
     fn name(&self) -> &str {
         "d_osc"
     }
@@ -807,6 +825,10 @@ impl CodeModel for DigitalOscillator {
 }
 
 impl CodeModel for DigitalPwmOscillator {
+    fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
+        XspiceCheckpointSupport::Serializable
+    }
+
     fn name(&self) -> &str {
         "d_pwm"
     }
@@ -999,6 +1021,13 @@ mod tests {
             pwm_message.contains("must increase monotonically"),
             "d_pwm error should explain non-monotonic control points, got {pwm_message}"
         );
+    }
+
+    #[test]
+    fn a_resource_using_the_oscillators_cache_key_still_blocks_checkpoints() {
+        let mut ctx = CmContext::new();
+        ctx.set_resource(CONTROL_TABLE_RESOURCE, Arc::new(42_u64));
+        assert!(ctx.has_checkpoint_host_resources());
     }
 
     #[test]

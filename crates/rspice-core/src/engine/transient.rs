@@ -6987,6 +6987,17 @@ impl Engine {
                 circuit.restore_nonlinear_state(origin_state);
                 return Err(error);
             }
+        } else if !resumed && circuit.has_xspice_event_driven_devices() {
+            // Independent clocks already ran at the operating point or UIC
+            // origin. Publish their first requested toggles before either
+            // checkpointing t=0 or choosing the first positive step.
+            Self::collect_xspice_runtime_breakpoints(
+                &mut circuit,
+                &mut breakpoints,
+                resume_time,
+                (tstop, max_step),
+                true,
+            )?;
         }
         if !resumed {
             circuit

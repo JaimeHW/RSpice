@@ -1,4 +1,4 @@
-//! Portable execution state of a resource-free code-model context.
+//! Portable execution state of a code-model context without live host state.
 //!
 //! The circuit must establish an accepted boundary and drain events/breakpoints
 //! before calling this codec. Model and instance identity, input signatures,
@@ -334,7 +334,12 @@ macro_rules! port_size {
 
 impl CmContext {
     pub(crate) fn has_checkpoint_host_resources(&self) -> bool {
-        !self.resources.values.is_empty() || !self.resources.transactional.is_empty()
+        !self.resources.transactional.is_empty()
+            || match self.resources.values.len() {
+                0 => false,
+                1 => !crate::xspice::models::DigitalOscillator::has_parameter_table(self),
+                _ => true,
+            }
     }
 
     pub(crate) fn has_owned_runtime_checkpoint_state(&self) -> bool {
@@ -344,10 +349,7 @@ impl CmContext {
     }
 
     fn portable_boundary(&self) -> Result<(), String> {
-        if self.resource_transaction.is_some()
-            || !self.resources.values.is_empty()
-            || !self.resources.transactional.is_empty()
-        {
+        if self.resource_transaction.is_some() || self.has_checkpoint_host_resources() {
             return Err("XSPICE context has live host resources or an open transaction".into());
         }
         if self.has_pending_events() || self.has_requested_breakpoints() {

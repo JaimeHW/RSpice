@@ -1039,6 +1039,63 @@ fn digital_oscillators_accept_and_clamp_table_values_outside_official_limits() {
 }
 
 #[test]
+fn oscillator_checkpoint_restores_phase_and_pending_toggles() {
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+
+    let netlist = Netlist::parse(
+        "* internal clocks
+vctrl ctrl 0 0.5
+aosc ctrl clk osc
+apwm ctrl duty pwm
+.model osc d_osc (cntl_array=[0 1] freq_array=[400meg 600meg] duty_cycle=0.25)
+.model pwm d_pwm (cntl_array=[0 1] dc_array=[0.2 0.8] frequency=500meg)
+vz z 0 0
+a0 [z z z z z z z] [n0 n1 n2 n3 n4 n5 n6] adc1
+.model adc1 adc_bridge(in_low=0.3 in_high=0.7)
+a1 [n0 n1 n2 n3 n4 n5 n6] midi nco1
+.model nco1 nco(delay=100p mult_factor=1e8)
+.end",
+    )
+    .unwrap();
+    let (stop, step) = (10e-9, 100e-12);
+    let engine = Engine::default();
+    let (whole, checkpoints) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[0.0, 3.7e-9],
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(checkpoints.len(), 2);
+    for entry in checkpoints {
+        let bytes = entry
+            .checkpoint
+            .to_bytes(TransientCheckpointEncoding::Packed)
+            .unwrap();
+        let image = TransientCheckpoint::from_bytes(&bytes).unwrap();
+        let (suffix, _) = engine
+            .run_tran_resume_with_abort(&netlist, &image, stop, step, &rspice_core::NoAbort)
+            .unwrap();
+        for node in ["clk", "duty", "midi"] {
+            let after = |result: &TransientResult| {
+                digital_tokens(result, node)
+                    .into_iter()
+                    .filter(|(time, _)| *time > image.time)
+                    .collect::<Vec<_>>()
+            };
+            let expected = after(&whole);
+            assert!(expected.len() >= 4, "{node}: {expected:?}");
+            assert_eq!(after(&suffix), expected, "{node}");
+        }
+    }
+}
+
+#[test]
 fn digital_oscillators_accept_and_clamp_initial_phase_outside_official_limits() {
     let registry = CodeModelRegistry::with_builtins();
 
