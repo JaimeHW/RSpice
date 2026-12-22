@@ -8,7 +8,7 @@
 pub(crate) mod assignment;
 #[path = "../native/cfg_lanes.rs"]
 pub(crate) mod cfg_lanes;
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", target_arch = "wasm32", test))]
 mod cfg_observation;
 pub(crate) mod cfg_plan_builder;
 pub(crate) mod cfg_prelude;

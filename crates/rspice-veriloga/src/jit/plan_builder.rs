@@ -12,7 +12,7 @@ use super::expr::{
     constant_dynamic_variable_slot, format_current_pair, native_op_stack_effect,
     pair_canonical_state_slots,
 };
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", target_arch = "wasm32", test))]
 use super::model_plan::NativeObservationPlan;
 use super::model_plan::{
     NativeAssignmentCoverage, NativeModelPlan, NativeNoisePlan, NativeNoiseReads, NativeSetupPlan,
@@ -128,7 +128,7 @@ pub(crate) fn build_model_plan_from_bytecode(model: &CompiledModel) -> JitResult
 /// The caller runs this after the numerical pass, with completed contribution
 /// currents and the same immutable procedural inputs. Equation values and
 /// readback values therefore share derivative semantics at every finite order.
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", target_arch = "wasm32", test))]
 pub(crate) fn build_observation_plan(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,

@@ -215,6 +215,10 @@ pub(crate) fn execute_zi_state_derivative(
 }
 
 impl<'a> Vm<'a> {
+    #[cfg(any(
+        feature = "native",
+        not(all(feature = "wasm-jit", target_arch = "wasm32"))
+    ))]
     #[cfg_attr(feature = "vm-census", track_caller)]
     pub(crate) fn execute_analog_task<S>(
         &mut self,
@@ -228,6 +232,10 @@ impl<'a> Vm<'a> {
         result
     }
 
+    #[cfg(any(
+        feature = "native",
+        not(all(feature = "wasm-jit", target_arch = "wasm32"))
+    ))]
     fn execute_analog_task_checked<S>(
         &mut self,
         task: &crate::analog_tasks::AnalogTaskCall<BytecodeProgram, S>,

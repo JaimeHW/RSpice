@@ -30,8 +30,10 @@ pub(crate) enum WasmJitExecutableEntry {
 ///
 /// Generated module bytes remain worker-cache state; the solver retains only
 /// authenticated cache/export identities and never reparses a module in its
-/// hot path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// hot path. Only the browser dispatches through it; a host build looks up
+/// exports in its tests.
+#[derive(Debug)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct WasmJitExecutable {
     one_step_dae_split_safe: bool,
     #[cfg_attr(
@@ -74,6 +76,10 @@ pub(crate) struct WasmJitExecutable {
     parameter_constraints: Vec<Vec<String>>,
     equation_abstols: Vec<Option<String>>,
     operator_operands: Vec<String>,
+    /// The module publishing the named variables, compiled when they are
+    /// first read back.
+    #[cfg(target_arch = "wasm32")]
+    observation: std::sync::OnceLock<Result<super::WasmJitObservation, String>>,
 }
 
 impl WasmJitExecutable {
@@ -152,6 +158,8 @@ impl WasmJitExecutable {
                 .collect(),
             equation_abstols: vec![None; model.branch_sources.len()],
             operator_operands: vec![String::new(); crate::device::parameter_operands(model).len()],
+            #[cfg(target_arch = "wasm32")]
+            observation: Default::default(),
         };
 
         for entry in artifact.entries() {
@@ -555,6 +563,29 @@ impl WasmJitExecutable {
             .map(|frame| frame.result)
     }
 
+    /// Publish every named variable of `model`, whose module this is, from
+    /// the inputs the last evaluation left in `context`.
+    pub(crate) fn observe(
+        &self,
+        model: &CompiledModel,
+        artifact: &crate::canonical_ir::CanonicalIrArtifact,
+        context: &mut crate::vm::VmContext,
+    ) -> Result<(), VmError> {
+        let observation = self
+            .observation
+            .get_or_init(|| {
+                super::WasmJitObservation::compile(model, artifact)
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(|error| VmError::WasmJit(error.clone()))?;
+        let frame = evaluation_frame(context).map_err(VmError::WasmJit)?;
+        run_frame("observation", context, frame, |offset| {
+            observation.call(offset)
+        })
+        .map(|_| ())
+    }
+
     /// Why the module's noise replay or gains could not be compiled, if so.
     pub(crate) fn noise_refused(&self) -> Option<&str> {
         self.noise_refused.as_deref()
@@ -652,35 +683,48 @@ impl WasmJitExecutable {
         context: &mut crate::vm::VmContext,
         frame: super::WasmJitEvalFrame,
     ) -> Result<super::WasmJitEvalFrame, VmError> {
-        let mut dispatch_frame = super::abi::WasmJitDispatchFrame::new(frame);
-        let frame_offset =
-            pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())
-                .map_err(VmError::WasmJit)?;
-        let session = super::WasmJitRuntimeSession::new(std::mem::take(context));
-        let (dispatch, mut session) = super::with_runtime_session(frame_offset, session, || {
-            super::dispatch_model_entry(&self.cache_key, export, frame_offset)
-        });
-        let helper_error = session.take_error().map(VmError::WasmJit);
-        let refusal = session.take_refusal();
-        *context = session.into_context();
-
-        let status = dispatch.flatten().map_err(VmError::WasmJit)?;
-        if let Some(error) = helper_error.or(refusal) {
-            return Err(error);
-        }
-        if status != super::WASM_JIT_STATUS_OK {
-            return Err(VmError::WasmJit(format!(
-                "secondary module export '{export}' returned status {status}"
-            )));
-        }
-        if dispatch_frame.frame.error_status != super::WASM_JIT_STATUS_OK {
-            return Err(VmError::WasmJit(format!(
-                "secondary module export '{export}' recorded runtime status {}",
-                dispatch_frame.frame.error_status
-            )));
-        }
-        Ok(dispatch_frame.frame)
+        run_frame(export, context, frame, |offset| {
+            super::dispatch_model_entry(&self.cache_key, export, offset)
+        })
     }
+}
+
+/// Run `call` on `frame` with `context` in the runtime session, and answer
+/// the frame it left. `export` names what ran in an error.
+#[cfg(target_arch = "wasm32")]
+fn run_frame(
+    export: &str,
+    context: &mut crate::vm::VmContext,
+    frame: super::WasmJitEvalFrame,
+    call: impl FnOnce(u32) -> Result<i32, String>,
+) -> Result<super::WasmJitEvalFrame, VmError> {
+    let mut dispatch_frame = super::abi::WasmJitDispatchFrame::new(frame);
+    let frame_offset =
+        pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())
+            .map_err(VmError::WasmJit)?;
+    let session = super::WasmJitRuntimeSession::new(std::mem::take(context));
+    let (dispatch, mut session) =
+        super::with_runtime_session(frame_offset, session, || call(frame_offset));
+    let helper_error = session.take_error().map(VmError::WasmJit);
+    let refusal = session.take_refusal();
+    *context = session.into_context();
+
+    let status = dispatch.flatten().map_err(VmError::WasmJit)?;
+    if let Some(error) = helper_error.or(refusal) {
+        return Err(error);
+    }
+    if status != super::WASM_JIT_STATUS_OK {
+        return Err(VmError::WasmJit(format!(
+            "secondary module export '{export}' returned status {status}"
+        )));
+    }
+    if dispatch_frame.frame.error_status != super::WASM_JIT_STATUS_OK {
+        return Err(VmError::WasmJit(format!(
+            "secondary module export '{export}' recorded runtime status {}",
+            dispatch_frame.frame.error_status
+        )));
+    }
+    Ok(dispatch_frame.frame)
 }
 
 /// What an evaluation reports of `error`, which its caller words as the

@@ -7528,26 +7528,12 @@ impl VerilogADevice {
         Self::run_observation_pass(&mut vm, &self.model, observation.as_ref())
     }
 
-    /// [`Self::observe_variables`] on the browser route, where the pass runs
-    /// through the bytecode interpreter instead of a second module.
+    /// [`Self::observe_variables`] on the browser route: the same pass, in a
+    /// module of its own the worker installs when it is first asked for.
     ///
-    /// The web needs a different answer and this is it. A native observation
-    /// image is lazy because the device publishes it itself; a browser cannot.
-    /// Generated WebAssembly reaches a worker as bytes it validates, compiles
-    /// and installs under a cache key, and the solver can only *dispatch* into
-    /// a module already installed
-    /// ([`dispatch_model_entry`](crate::wasm_jit::install_browser_dispatcher)),
-    /// so there is no synchronous device-initiated compile to make lazy. The
-    /// two shapes that remain are a second module installed eagerly for every
-    /// model — as large again as the first, in a worker registry that holds
-    /// sixty-four — or an interpreted pass over the assignment steps the
-    /// `CompiledModel` already carries. The second costs nothing until it is
-    /// called, and the readback it serves is not on any hot path in a browser.
-    /// Plans rooted on observable variables already published the readback, so
-    /// their replay is skipped. What does replay runs as an observation and not
-    /// as a Newton iterate: the interpreter executes named limiters, so the
-    /// pass bypasses limiting rather than letting a readback publish a
-    /// limiter candidate and advance its history.
+    /// A readback is not an iterate: the pass reads a limited value as the
+    /// value proposed to its limiter (see `cfg_observation`), and runs with
+    /// limiting bypassed. The solver gets its mode back, on an error as well.
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     pub fn observe_variables(&mut self, artifact: &CanonicalIrArtifact) -> Result<(), VmError> {
         self.context.record_task_effects = false;
@@ -7555,19 +7541,32 @@ impl VerilogADevice {
         if self.wasm_jit_model.publishes_observable_variables() {
             return Ok(());
         }
-        let context = &mut self.context;
-        if context.variables.len() < self.model.num_variables {
-            context.variables.resize(self.model.num_variables, 0.0);
+        if self.context.variables.len() < self.model.num_variables {
+            self.context.variables.resize(self.model.num_variables, 0.0);
         }
-        // A readback is not an iterate. Bypass limiting for the pass and give
-        // the solver its mode back, so a plan that ever routes a named-limiter
-        // model through here cannot advance a limiter by being observed.
-        let solver_mode = context.evaluation_mode;
-        context.evaluation_mode = crate::vm::VerilogAEvaluationMode::StaticProbe;
-        let mut vm = Vm::new(context);
-        let replayed = Self::execute_assignment_steps(&mut vm, &self.model.assignment_steps);
+        let solver_mode = std::mem::replace(
+            &mut self.context.evaluation_mode,
+            crate::vm::VerilogAEvaluationMode::StaticProbe,
+        );
+        let observed = self
+            .wasm_jit_model
+            .observe(&self.model, artifact, &mut self.context);
         self.context.evaluation_mode = solver_mode;
-        replayed
+        if observed.is_err() {
+            // What an earlier pass left in a variable the solve does not
+            // carry between evaluations is not its value at this point.
+            for (slot, value) in self.context.variables.iter_mut().enumerate() {
+                if self
+                    .model
+                    .event_state_variables
+                    .binary_search(&slot)
+                    .is_err()
+                {
+                    *value = f64::NAN;
+                }
+            }
+        }
+        observed
     }
 
     /// [`Self::observe_variables`] on the interpreter route, where there is
@@ -9547,10 +9546,12 @@ impl VerilogADevice {
     /// Execute a sequence of evaluation steps (assignments and runtime
     /// loops), recursively.
     ///
-    /// The interpreter route and the frame oracle's interpreted twin run this
-    /// as their evaluation; the browser route runs it only for
-    /// [`Self::observe_variables`]. A native build has nothing to run it for.
-    #[cfg(any(feature = "frame-oracle", not(feature = "native")))]
+    /// Only the interpreter route and the frame oracle's interpreted twin run
+    /// it: a build that compiles models has nothing else to run it for.
+    #[cfg(any(
+        feature = "frame-oracle",
+        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
+    ))]
     fn execute_assignment_steps(
         vm: &mut Vm<'_>,
         steps: &[crate::codegen::AssignmentStep],

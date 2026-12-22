@@ -15,6 +15,8 @@ mod dispatch;
 mod executable;
 mod locals;
 #[cfg(any(target_arch = "wasm32", test))]
+mod observation;
+#[cfg(any(target_arch = "wasm32", test))]
 mod run_models;
 #[cfg(any(target_arch = "wasm32", test))]
 mod runtime;
@@ -39,6 +41,8 @@ pub(crate) use dispatch::{
 };
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use executable::{WasmJitExecutable, WasmJitExecutableEntry};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use observation::WasmJitObservation;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use run_models::admit as admit_browser_model;
 #[cfg(target_arch = "wasm32")]
@@ -2059,6 +2063,7 @@ endmodule
         executable: WasmJitExecutable,
         store: wasmi::Store<super::runtime::WasmJitRuntimeSession>,
         memory: wasmi::Memory,
+        linker: wasmi::Linker<super::runtime::WasmJitRuntimeSession>,
         instance: wasmi::Instance,
         frame: Vec<u8>,
         /// Jacobian entry count per stamp, in model order.
@@ -2332,6 +2337,7 @@ endmodule
                 executable,
                 store,
                 memory,
+                linker,
                 instance,
                 frame,
                 stamp_jacobians,
@@ -2484,6 +2490,17 @@ endmodule
                 .get_typed_func::<i32, i32>(&self.store, export)
                 .expect("resolve export");
             entry.call(&mut self.store, 0).expect("call export")
+        }
+
+        /// Install the module publishing the named variables, over this
+        /// harness's memory and helpers, in the model module's place.
+        fn install_observation(&mut self, observation: &super::observation::WasmJitObservation) {
+            let module = wasmi::Module::new(self.store.engine(), observation.module())
+                .expect("compile observation module in independent engine");
+            self.instance = self
+                .linker
+                .instantiate_and_start(&mut self.store, &module)
+                .expect("instantiate observation module");
         }
 
         fn stamp_value_export(&self, stamp: usize) -> String {
@@ -5149,6 +5166,96 @@ endmodule
                     active
                 );
             }
+        }
+    }
+
+    /// The browser's observation module publishes what the machine code's
+    /// observation pass does, from the same storage, the unknown a probed
+    /// contribution current is solved as included, and refuses storage too
+    /// short for what it reads.
+    #[test]
+    fn the_observation_module_publishes_every_named_variable() {
+        use super::abi::{
+            FRAME_INTERNAL_VOLTAGES_LEN_OFFSET, FRAME_INTERNAL_VOLTAGES_PTR_OFFSET,
+            FRAME_VARIABLES_LEN_OFFSET,
+        };
+
+        const EXPORT: &str = "rspice_wasm_jit_value_00000000";
+        let source = "module observed(p,n,c); inout p,n,c; electrical p,n,c;
+            real unread, slope, after, looped; integer i;
+            analog begin
+                unread=exp(V(p,n))*3; slope=ddx(unread*V(p,n),V(p)); looped=0;
+                for (i=0;i<3;i=i+1) looped=looped+sin(V(p,n)*i);
+                I(p,n)<+V(p,n)*V(p,n);
+                after=I(p,n)*2+looped;
+            end endmodule";
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, Some("observed"))
+            .unwrap();
+        let observation =
+            super::observation::WasmJitObservation::compile(&report.model, &report.canonical_ir)
+                .unwrap();
+        let mut device = crate::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model.clone(),
+            &report.canonical_ir,
+            &[1, 2, 0],
+        )
+        .unwrap();
+        device.set_internal_node_indices(&[3]);
+        let mut harness = FusedKernelHarness::for_source(source, "observed");
+        harness.install_observation(&observation);
+        let internal = FusedKernelHarness::VOLTAGES + 64;
+        let frame = |harness: &mut FusedKernelHarness| {
+            harness.reset();
+            harness.poke_frame_u32(FRAME_INTERNAL_VOLTAGES_PTR_OFFSET, internal);
+            harness.poke_frame_u32(FRAME_INTERNAL_VOLTAGES_LEN_OFFSET, 1);
+        };
+        let named = ["unread", "slope", "after", "looped"].map(|name| {
+            (
+                name,
+                report
+                    .model
+                    .variable_names
+                    .iter()
+                    .position(|known| known == name)
+                    .unwrap(),
+            )
+        });
+        for [p, n] in [[0.5, 0.25], [-1.5, 0.75], [2.0, -0.125]] {
+            frame(&mut harness);
+            for (index, value) in [p, n, 0.0].into_iter().enumerate() {
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize + index * 8, value);
+            }
+            let through = (p - n) * (p - n);
+            harness.write_f64(internal as usize, through);
+            for (_, slot) in named {
+                harness.write_f64(FusedKernelHarness::VARIABLES as usize + slot * 8, f64::NAN);
+            }
+            let status = harness.call(EXPORT);
+            let failure = harness.store.data_mut().take_error();
+            assert_eq!(status, super::WASM_JIT_STATUS_OK, "{failure:?}");
+            device.update_all_voltages(&[p, n, through]);
+            device.try_evaluate().unwrap();
+            device.observe_variables(&report.canonical_ir).unwrap();
+            assert_ne!(device.variable("after"), device.variable("looped"));
+            for (name, slot) in named {
+                let browser = harness.read_f64(FusedKernelHarness::VARIABLES as usize + slot * 8);
+                let native = device.variable(name).unwrap();
+                assert_eq!(
+                    browser.to_bits(),
+                    native.to_bits(),
+                    "{name} at {p}, {n}: {browser} {native}"
+                );
+            }
+        }
+        for length in [
+            FRAME_VARIABLES_LEN_OFFSET,
+            FRAME_INTERNAL_VOLTAGES_LEN_OFFSET,
+        ] {
+            frame(&mut harness);
+            harness.poke_frame_u32(length, 0);
+            assert_ne!(harness.call(EXPORT), super::WASM_JIT_STATUS_OK);
         }
     }
 

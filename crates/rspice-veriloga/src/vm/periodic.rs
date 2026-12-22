@@ -132,7 +132,10 @@ pub(crate) struct PeriodicOperatorFrame {
     /// first-order derivative shadows only. Compiled code carries its columns
     /// itself.
     #[cfg_attr(
-        all(feature = "native", not(feature = "frame-oracle")),
+        all(
+            any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")),
+            not(feature = "frame-oracle")
+        ),
         allow(dead_code)
     )]
     columns: Arc<[Option<PeriodicOperatorAxis>]>,
@@ -199,7 +202,10 @@ impl PeriodicOperatorFrame {
     }
 
     /// The column an assignment to variable `slot` differentiates along.
-    #[cfg(any(feature = "frame-oracle", not(feature = "native")))]
+    #[cfg(any(
+        feature = "frame-oracle",
+        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
+    ))]
     pub(crate) fn set_assignment_column(&mut self, slot: usize) {
         self.column = self.columns.get(slot).copied().flatten();
     }

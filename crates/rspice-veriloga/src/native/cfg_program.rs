@@ -378,7 +378,7 @@ pub(crate) fn lower_cfg_function_to_prelude_slots(
     )
 }
 
-#[cfg(any(feature = "native", test))]
+#[cfg(any(feature = "native", target_arch = "wasm32", test))]
 pub(crate) fn lower_cfg_function_to_variables(
     function: &CfgFunction,
     publications: &[(CfgValueId, usize)],

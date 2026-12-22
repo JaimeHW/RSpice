@@ -219,7 +219,10 @@ impl CfgModel {
     }
 
     /// Reuse the executable equation semantics while keeping final readbacks.
-    #[cfg(feature = "native")]
+    #[cfg(any(
+        feature = "native",
+        all(feature = "wasm-jit", any(target_arch = "wasm32", test))
+    ))]
     pub(crate) fn from_hir_for_executable_observation(
         hir: &HirModel,
         mir: &MirModel,
