@@ -2137,7 +2137,9 @@ fn periodic_columns(
         CfgValueKind::DdtDerivative { operator, .. } => state
             .slot(*operator)
             .is_some_and(|slot| carried.contains(&slot)),
-        CfgValueKind::IntegralDerivative { wrap: None, .. } => true,
+        // A periodic frame carries both idt and idtmod. Their tangents
+        // need the lane's solver column even when the modulus is constant.
+        CfgValueKind::IntegralDerivative { .. } => true,
         _ => false,
     };
     let mut lane_columns: HashMap<usize, f64> = (0..mir.nodes.len())

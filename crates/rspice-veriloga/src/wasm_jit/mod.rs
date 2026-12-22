@@ -4902,6 +4902,7 @@ endmodule
     #[test]
     fn wasm_circular_integrators_share_exact_history_in_both_plans() {
         use super::abi::FRAME_RESULT_OFFSET;
+        use crate::vm::{PeriodicOperatorAxis::Node, PeriodicOperatorFrame};
         let source = "module circular(p,n,m); inout p,n,m; electrical p,n,m;
             real phase; analog begin
               phase=idtmod(V(p,n),5.0,V(m,n),0.25);
@@ -4969,6 +4970,28 @@ endmodule
                     1
                 );
             }
+
+            // Both emitted plans must identify the solver column of each
+            // tangent under a periodic frame. The input moves with p,
+            // while m moves only the modulus. A seeded site returns one.
+            let sites = crate::device::VerilogADevice::periodic_operator_sites_of(&report.model);
+            assert_eq!(sites.len(), 1);
+            let mut frame = PeriodicOperatorFrame::new(sites.into(), [].into());
+            frame.prepare(&[3.5], Some(0));
+            let context = harness.store.data_mut().context_mut();
+            context.periodic_frame = Some(Box::new(frame));
+            context.begin_stateful_evaluation();
+            harness.call_assignments();
+            harness.call_prelude();
+            for export in [&integrand_jacobian, &modulus_jacobian] {
+                assert_eq!(harness.call(export), 0);
+                assert_eq!(harness.read_f64(FRAME_RESULT_OFFSET as usize), 1.0);
+            }
+            let context = harness.store.data().context();
+            let record = &context.periodic_frame.as_ref().unwrap().record;
+            assert_eq!(record.input_partials[&(0, Node(0))], 1.0);
+            assert_eq!(record.input_partials[&(0, Node(2))], 0.0);
+            assert!(record.dependent_parameters[0]);
         }
     }
 
