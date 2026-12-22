@@ -101,6 +101,17 @@ fn category_open_by_default(category: ComponentCategory) -> bool {
     category == ComponentCategory::Passives
 }
 
+/// The glyph a functional part's row carries: its group's, except in the
+/// Passives, whose dash says nothing beside the letters of the parts there.
+/// The potentiometer and the crystal take their reference designators.
+pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> ShelfGlyph {
+    match descriptor.stable_id {
+        "rspice.functional.potentiometer" => ShelfGlyph::Text("RV"),
+        "rspice.functional.crystal" => ShelfGlyph::Text("Y"),
+        _ => category_glyph(descriptor.category),
+    }
+}
+
 /// The identity mark a Component-shelf row paints in its glyph column.
 ///
 /// The rule: a placeable part's glyph is its SPICE card letter — the letter
@@ -960,7 +971,7 @@ fn resolve_shelf_entry(
             let descriptor = functional_part(id)?;
             Some(ShelfEntryRow {
                 entry: entry.clone(),
-                glyph: category_glyph(descriptor.category),
+                glyph: functional_shelf_glyph(descriptor),
                 label: descriptor.display_name.to_owned(),
                 meta: None,
                 selected: placing_cell && functional_armed(pending, descriptor),
@@ -1901,7 +1912,7 @@ fn functional_row(
         );
     let response = shelf_part_row(
         ui,
-        category_glyph(descriptor.category),
+        functional_shelf_glyph(descriptor),
         descriptor.display_name,
         selected,
         None,
