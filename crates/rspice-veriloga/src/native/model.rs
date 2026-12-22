@@ -178,7 +178,7 @@ pub(crate) enum NativeNoiseMetadataEntry {
     /// outputs` values.
     Compiled { entry: CodeOffset, outputs: usize },
     /// Why the metadata could not be compiled: what a noise analysis reports.
-    Refused(String),
+    Refused(crate::device::NoiseRefusal),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

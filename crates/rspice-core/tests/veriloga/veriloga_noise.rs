@@ -671,6 +671,187 @@ endmodule
     check("inner_noise", |_| 2.0 * Q * CURRENT * 1.0e3 * 1.0e3);
 }
 
+/// The output noise at 1 kHz, over `1e-12` V²/Hz, of a 1 kOhm conductance
+/// whose white noise current has the intensity `1e-18·g` A²/Hz: `g` itself.
+/// `statements` set `g`, and `power` reads it. `V(c)` is 0.75 V.
+fn measured_power(name: &str, statements: &str, power: &str) -> Result<f64, String> {
+    let model = write_model(
+        &format!("{name}.va"),
+        &format!(
+            "`include \"disciplines.vams\"\n\
+             module {name}(p, n, c);\n\
+             inout p, n, c; electrical p, n, c; real g;\n\
+             analog begin\n\
+             {statements}\n\
+             I(p, n) <+ V(p, n) / 1.0e3 + white_noise(1.0e-18 * {power}, \"w\");\n\
+             end\n\
+             endmodule\n"
+        ),
+    );
+    let netlist = Netlist::parse(&format!(
+        "* noise that reads an operator with history\n\
+         Vc c 0 0.75\n\
+         I1 0 out 0\n\
+         X1 out 0 c {name}\n\
+         .va \"{model}\" {name}\n\
+         .end\n"
+    ))
+    .expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let dc = engine.run_dc_op(&netlist).expect("dc op");
+    let out = dc
+        .node_names
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case("out"))
+        .expect("the output node");
+    let result = engine.run_noise_ports_with_abort(&netlist, out, None, &[1.0e3], T_NOM, &NoAbort);
+    let _ = std::fs::remove_file(model);
+    result
+        .map(|points| points[0].output_noise_density / 1.0e-12)
+        .map_err(|error| error.to_string())
+}
+
+fn assert_powers(cases: &[(&str, &str, &str, f64)]) {
+    for &(name, statements, power, expected) in cases {
+        let measured = measured_power(name, statements, power)
+            .unwrap_or_else(|error| panic!("{name}: the noise is measured: {error}"));
+        assert!(
+            (measured - expected).abs() <= 1.0e-12 * expected.abs(),
+            "{name}: {measured:.16e}, expected {expected:.16e}"
+        );
+    }
+}
+
+/// An operator with history has settled at an operating point, and a noise
+/// power reads the value it settles to: a `transition`, a `slew` and an
+/// `absdelay` pass their input on, a `laplace_*` and a `zi_*` filter multiply
+/// it by their gain at zero frequency, and `last_crossing` has seen no
+/// crossing, which is -1.
+#[test]
+fn a_noise_power_reads_the_settled_value_of_an_operator_with_history() {
+    assert_powers(&[
+        (
+            "held_transition",
+            "g = transition(V(c), 0.0, 1n, 1n);",
+            "g",
+            0.75,
+        ),
+        ("held_inline", "", "transition(V(c), 0.0, 1n, 1n)", 0.75),
+        ("held_slew", "g = slew(V(c), 1.0e9, -1.0e9);", "g", 0.75),
+        ("held_slew_one_rate", "g = slew(V(c), 1.0e9);", "g", 0.75),
+        ("held_absdelay", "g = absdelay(V(c), 1n);", "g", 0.75),
+        (
+            "held_absdelay_max",
+            "g = absdelay(V(c), 1n, 2n);",
+            "g",
+            0.75,
+        ),
+        (
+            "held_laplace_nd",
+            "g = laplace_nd(V(c), '{2.0, 1.0e-9}, '{4.0, 1.0e-9});",
+            "g",
+            0.375,
+        ),
+        (
+            "held_laplace_np",
+            "g = laplace_np(V(c), '{3.0}, '{-1.0e9, 0.0});",
+            "g",
+            2.25,
+        ),
+        // H(1) = (1 + 0.5)/(1 - 0.25) = 2
+        (
+            "held_zi_nd",
+            "g = zi_nd(V(c), '{1.0, 0.5}, '{1.0, -0.25}, 1n);",
+            "g",
+            1.5,
+        ),
+        // H(1) = 1/(1 - 0.5) = 2
+        (
+            "held_zi_np",
+            "g = zi_np(V(c), '{1.0}, '{0.5, 0.0}, 1n);",
+            "g",
+            1.5,
+        ),
+        (
+            "held_crossing",
+            "g = 3.0 + last_crossing(V(c) - 2.0, 1);",
+            "g",
+            2.0,
+        ),
+        // One filter inside another, beside a third.
+        (
+            "held_nested",
+            "g = transition(slew(V(c), 1.0e9), 0.0, 1n) * absdelay(V(c), 1n);",
+            "g",
+            0.5625,
+        ),
+    ]);
+}
+
+/// A noise power that reads a variable an event controls reads the value the
+/// operating point left it. A `cross` fires at none, an `above` that is met
+/// fires once, and measuring the noise fires neither again.
+#[test]
+fn a_noise_power_reads_an_event_controlled_variable_at_its_accepted_value() {
+    assert_powers(&[
+        (
+            "event_cross",
+            "@(initial_step) g = 1.0; @(cross(V(c) - 0.5, 1)) g = 2.0;",
+            "g",
+            1.0,
+        ),
+        (
+            "event_above",
+            "@(initial_step) g = 1.0; @(above(V(c) - 0.5)) g = g + 2.0;",
+            "g",
+            3.0,
+        ),
+        (
+            "event_above_not_met",
+            "@(initial_step) g = 1.0; @(above(V(c) - 1.5)) g = g + 2.0;",
+            "g",
+            1.0,
+        ),
+        (
+            "event_timer",
+            "@(initial_step) g = 1.0; @(timer(1u, 1u)) g = 5.0;",
+            "g",
+            1.0,
+        ),
+    ]);
+}
+
+/// The derivative of a filter's output is not compiled into a noise power. The
+/// refusal names the filter, and nothing stands in for the derivative.
+#[test]
+fn a_noise_power_that_cannot_be_compiled_names_the_operator_it_reads() {
+    for (name, operator, shown) in [
+        (
+            "slope_transition",
+            "transition(V(c)*V(c), 0.0, 1n, 1n)",
+            "transition",
+        ),
+        ("slope_slew", "slew(V(c)*V(c), 1.0e9)", "slew"),
+        ("slope_absdelay", "absdelay(V(c)*V(c), 1n)", "absdelay"),
+        (
+            "slope_laplace",
+            "laplace_nd(V(c)*V(c), '{1.0}, '{1.0, 1.0e-9})",
+            "laplace_*",
+        ),
+        ("slope_zi", "zi_nd(V(c)*V(c), '{1.0}, '{1.0}, 1n)", "zi_*"),
+    ] {
+        let error = measured_power(name, &format!("g = ddx({operator}, V(c));"), "g")
+            .expect_err("the derivative has no compiled form");
+        assert!(
+            error.contains(&format!(
+                "Noise analysis cannot use module '{name}': RSpice could not compile its noise \
+                 sources, which read `{shown}`."
+            )),
+            "{name}: {error}"
+        );
+    }
+}
+
 const FLICKER_SOURCE: &str = r#"
 `include "disciplines.vams"
 module flsrc(p, n);

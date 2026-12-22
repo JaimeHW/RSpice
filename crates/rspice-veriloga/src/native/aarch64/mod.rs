@@ -257,8 +257,8 @@ fn append_noise_entries(
                 outputs: *outputs,
             }
         }
-        NativeNoiseMetadataPlan::Refused(detail) => {
-            NativeNoiseMetadataEntry::Refused(detail.clone())
+        NativeNoiseMetadataPlan::Refused(refusal) => {
+            NativeNoiseMetadataEntry::Refused(refusal.clone())
         }
     };
     Ok(NativeNoiseEntries {
@@ -441,6 +441,7 @@ mod tests {
             analog_operator_origins: Vec::new(),
             periodic_derivative_slots: Some(Vec::new()),
             noise_operators: Vec::new(),
+            noise_moves_at_fixed_bias: false,
             row_charges: None,
             stamp_programs: Vec::new(),
             lookup_tables: Vec::new(),

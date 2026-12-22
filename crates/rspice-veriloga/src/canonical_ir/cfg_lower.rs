@@ -1175,7 +1175,7 @@ impl CfgLowerMode {
         record_tasks: false,
         runtime_task_gate: false,
         record_observations: false,
-        lower_transitions: false,
+        lower_transitions: true,
         noise_metadata_only: true,
         noise_site_values: false,
         lower_prologue: true,

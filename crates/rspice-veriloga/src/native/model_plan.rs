@@ -142,7 +142,7 @@ pub(crate) enum NativeNoiseMetadataPlan {
     },
     /// Why the metadata could not be compiled, which is what a noise analysis
     /// of the module reports. Every other analysis is unaffected.
-    Refused(String),
+    Refused(crate::device::NoiseRefusal),
 }
 
 /// What one noise entry reads besides parameters, voltages and variables.

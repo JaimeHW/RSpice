@@ -433,12 +433,14 @@ pub enum CfgEvalError {
     SingularFilterGain(ValueId),
     /// A steady transition still requires valid operands.
     InvalidTransition(String),
+    /// The device could not read a filter.
+    Filter(String),
 }
 
 impl std::fmt::Display for CfgEvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidTransition(reason) => f.write_str(reason),
+            Self::InvalidTransition(reason) | Self::Filter(reason) => f.write_str(reason),
             Self::CircularIntegration(source) => write!(f, "{source}"),
             Self::SimulationParameter(parameter) => write!(
                 f,
@@ -503,20 +505,32 @@ pub fn evaluate_with_limit<S: CfgScalar>(
     inputs: &CfgEvalInputs<S>,
     step_limit: usize,
 ) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
-    evaluate_with_outputs(function, inputs, &[], step_limit)
+    evaluate_with_outputs(function, inputs, &[], None, step_limit)
 }
 
-/// [`evaluate`] with the outputs a periodic frame supplies, by the index
-/// [`CfgValueKind::PeriodicSiteOutput`] names its site by. A site with none
-/// reads its operating-point value.
+/// Reads a filter, by the operator that owns its record, from its operands in
+/// the order the runtime takes them.
+pub(crate) type FilterReader<'a> = dyn FnMut(ExprId, &[f64]) -> Result<f64, String> + 'a;
+
+/// [`evaluate`] on a device: with the outputs a periodic frame supplies, by the
+/// index [`CfgValueKind::PeriodicSiteOutput`] names its site by, where a site
+/// with none reads its operating-point value, and with every filter read
+/// through `filters` instead of at its equilibrium.
 #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
 #[cfg_attr(feature = "vm-census", track_caller)]
-pub(crate) fn evaluate_with_periodic_outputs<S: CfgScalar>(
+pub(crate) fn evaluate_on_device<S: CfgScalar>(
     function: &CfgFunction,
     inputs: &CfgEvalInputs<S>,
     periodic_outputs: &[Option<S>],
+    filters: &mut FilterReader<'_>,
 ) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
-    evaluate_with_outputs(function, inputs, periodic_outputs, DEFAULT_STEP_LIMIT)
+    evaluate_with_outputs(
+        function,
+        inputs,
+        periodic_outputs,
+        Some(filters),
+        DEFAULT_STEP_LIMIT,
+    )
 }
 
 #[cfg_attr(feature = "vm-census", track_caller)]
@@ -524,6 +538,7 @@ fn evaluate_with_outputs<S: CfgScalar>(
     function: &CfgFunction,
     inputs: &CfgEvalInputs<S>,
     periodic_outputs: &[Option<S>],
+    filters: Option<&mut FilterReader<'_>>,
     step_limit: usize,
 ) -> Result<CfgEvalSnapshot<S>, CfgEvalError> {
     rspice_veriloga_runtime::vm_census!("Verilog-A canonical IR interpreter");
@@ -531,6 +546,7 @@ fn evaluate_with_outputs<S: CfgScalar>(
         function,
         inputs,
         periodic_outputs,
+        filters,
         values: vec![None; function.values.len()],
         lanes: vec![None; function.values.len()],
     };
@@ -541,15 +557,73 @@ fn evaluate_with_outputs<S: CfgScalar>(
     })
 }
 
-struct Evaluator<'a, S> {
+/// The operator and the operands, in the order the runtime takes them, of a
+/// filter or a `last_crossing`: what a device reads from a record of its own.
+fn filter_operands(kind: &CfgValueKind) -> Option<(ExprId, Vec<ValueId>)> {
+    Some(match kind {
+        CfgValueKind::Transition {
+            operator,
+            input,
+            timing: [delay, rise, fall],
+        } => (*operator, vec![*input, *delay, *rise, *fall]),
+        CfgValueKind::Slew {
+            operator,
+            input,
+            max_rise,
+            max_fall,
+        } => (
+            *operator,
+            [*input, *max_rise].into_iter().chain(*max_fall).collect(),
+        ),
+        CfgValueKind::AbsDelay {
+            operator,
+            input,
+            delay,
+            max_delay,
+        } => (
+            *operator,
+            [*input, *delay].into_iter().chain(*max_delay).collect(),
+        ),
+        CfgValueKind::Laplace {
+            operator, input, ..
+        } => (*operator, vec![*input]),
+        CfgValueKind::Zi {
+            operator,
+            input,
+            numerator,
+            denominator,
+            period,
+            transition,
+            first_transition,
+            ..
+        } => (
+            *operator,
+            numerator
+                .operands()
+                .into_iter()
+                .chain(denominator.operands())
+                .chain([*period, *first_transition, *input, *transition])
+                .collect(),
+        ),
+        CfgValueKind::LastCrossing {
+            operator,
+            input,
+            direction,
+        } => (*operator, vec![*input, *direction]),
+        _ => return None,
+    })
+}
+
+struct Evaluator<'a, 'f, S> {
     function: &'a CfgFunction,
     inputs: &'a CfgEvalInputs<S>,
     periodic_outputs: &'a [Option<S>],
+    filters: Option<&'a mut FilterReader<'f>>,
     values: Vec<Option<S>>,
     lanes: Vec<Option<Vec<S>>>,
 }
 
-impl<S: CfgScalar> Evaluator<'_, S> {
+impl<S: CfgScalar> Evaluator<'_, '_, S> {
     /// The static solve has no ddt Jacobian, even when the charge has a
     /// singular slope. Multiplying that slope by zero would manufacture
     /// a NaN. Keep per-site integration weights authoritative.
@@ -1001,6 +1075,18 @@ impl<S: CfgScalar> Evaluator<'_, S> {
 
     fn compute(&mut self, id: ValueId) -> Result<S, CfgEvalError> {
         let kind = self.function.value(id).kind.clone();
+        if self.filters.is_some()
+            && let Some((operator, operands)) = filter_operands(&kind)
+        {
+            let operands = operands
+                .into_iter()
+                .map(|operand| self.read(operand).map(S::real))
+                .collect::<Result<Vec<_>, _>>()?;
+            let read = self.filters.as_mut().expect("a reader was just found");
+            return read(operator, &operands)
+                .map(S::from_f64)
+                .map_err(CfgEvalError::Filter);
+        }
         Ok(match kind {
             CfgValueKind::AnalogFileOpen { .. }
             | CfgValueKind::AnalogTask(_)

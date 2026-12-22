@@ -1180,6 +1180,7 @@ pub(crate) fn for_each_program_mut(
         analog_operator_origins: _,
         periodic_derivative_slots: _,
         noise_operators: _,
+        noise_moves_at_fixed_bias: _,
         row_charges: _,
         stamp_programs,
         lookup_tables: _,

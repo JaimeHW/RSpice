@@ -98,6 +98,7 @@ use crate::canonical_ir::{
     CfgTerminator, CfgUnaryOp, CfgValueKind, CfgValueType, ContributionId, MirEquationKind,
     MirModel, NodeId, ValueId as CfgValueId,
 };
+use crate::codegen::ZiRuntimeLayout;
 use crate::jit::expr::{
     BinaryMathOp, BranchUnknownRuntimeMapping, CompareOp, ExtremumOp, FramedOperator, LogicalOp,
     NativeOp, UnaryMathOp, VoltageNode,
@@ -145,6 +146,14 @@ pub(crate) struct CfgRuntimeBindings {
     /// Each MIR branch's endpoints, indexed by `BranchId`: what a
     /// [`CfgValueKind::BranchFlow`] reads the terminal-pair current of.
     pub(crate) branch_endpoints: Vec<(Option<NodeId>, Option<NodeId>)>,
+    /// Whether the program may evaluate a filter: a `transition`, a `slew`, an
+    /// `absdelay`, a `laplace_*` or a `zi_*`.
+    ///
+    /// A noise measurement may. It runs on a copy of the device, at a point the
+    /// analysis has already solved, so reading a filter there steps nothing.
+    /// An evaluation plan may not: a module with a filter keeps the postfix
+    /// route, whose assignment pass owns the filter's one step per evaluation.
+    pub(crate) reads_filters: bool,
 }
 
 /// One current contribution, as the runtime stores it.
@@ -203,6 +212,7 @@ impl CfgRuntimeBindings {
                 .iter()
                 .map(|branch| (branch.pos_node, branch.neg_node))
                 .collect(),
+            reads_filters: false,
         }
     }
 }
@@ -1407,6 +1417,91 @@ impl Lowerer<'_> {
                     &[operand(*input)?, operand(*direction)?],
                 )
             }
+            CfgValueKind::Transition {
+                operator,
+                input,
+                timing: [delay, rise, fall],
+            } if self.bindings.reads_filters => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Transition)?;
+                push(
+                    NativeOp::TransitionState(slot),
+                    &[
+                        operand(*input)?,
+                        operand(*delay)?,
+                        operand(*rise)?,
+                        operand(*fall)?,
+                    ],
+                )
+            }
+            CfgValueKind::Slew {
+                operator,
+                input,
+                max_rise,
+                max_fall,
+            } if self.bindings.reads_filters => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Slew)?;
+                let input = operand(*input)?;
+                let max_rise = operand(*max_rise)?;
+                // An omitted falling rate is the rising one negated.
+                let max_fall = match max_fall {
+                    Some(max_fall) => operand(*max_fall)?,
+                    None => push(NativeOp::Neg, &[max_rise])?,
+                };
+                push(NativeOp::SlewState(slot), &[input, max_rise, max_fall])
+            }
+            CfgValueKind::AbsDelay {
+                operator,
+                input,
+                delay,
+                max_delay,
+            } if self.bindings.reads_filters => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Absdelay)?;
+                let input = operand(*input)?;
+                let delay = operand(*delay)?;
+                match max_delay {
+                    Some(max_delay) => push(
+                        NativeOp::AbsDelayStateMax(slot),
+                        &[input, delay, operand(*max_delay)?],
+                    ),
+                    None => push(NativeOp::AbsDelayState(slot), &[input, delay]),
+                }
+            }
+            // The transfer function is in the filter the slot names, which the
+            // device realized from the same constants.
+            CfgValueKind::Laplace {
+                operator, input, ..
+            } if self.bindings.reads_filters => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Laplace)?;
+                push(NativeOp::LaplaceState(slot), &[operand(*input)?])
+            }
+            CfgValueKind::Zi {
+                operator,
+                input,
+                numerator,
+                denominator,
+                period,
+                transition,
+                first_transition,
+                direct_assignment,
+            } if self.bindings.reads_filters => {
+                let layout = ZiRuntimeLayout {
+                    filter_id: self.state_slot(*operator, CanonicalStateOperator::Zi)?,
+                    numerator: numerator.layout(),
+                    denominator: denominator.layout(),
+                    direct_assignment: *direct_assignment,
+                };
+                layout
+                    .validate_operand_budget()
+                    .map_err(|error| self.refuse(error.to_string()))?;
+                let operands = numerator
+                    .operands()
+                    .into_iter()
+                    .chain(denominator.operands())
+                    .chain([*period, *first_transition, *input, *transition])
+                    .map(&operand)
+                    .collect::<JitResult<Vec<_>>>()?;
+                push(NativeOp::ZiState(layout), &operands)
+            }
             CfgValueKind::Idt {
                 operator,
                 input,
@@ -2491,6 +2586,7 @@ pub(crate) mod tests {
             event_state_variables: Vec::new(),
             contributed_currents: Vec::new(),
             branch_endpoints: Vec::new(),
+            reads_filters: false,
         }
     }
 

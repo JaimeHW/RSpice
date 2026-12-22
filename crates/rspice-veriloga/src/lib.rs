@@ -1348,15 +1348,16 @@ impl VerilogACompiler {
     /// The analog operators with state the module's noise depends on, by the
     /// record each owns, read from the lowered body `cfg`. Where the body did
     /// not lower, or names an operator with no record, every operator of the
-    /// module counts, in every way.
+    /// module counts, in every way. With them, whether the noise can move while
+    /// the bias stands still.
     fn noise_operators(
         model: &CompiledModel,
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
         cfg: Option<&canonical_ir::CfgModel>,
-    ) -> Vec<codegen::NoiseOperatorSite> {
+    ) -> (Vec<codegen::NoiseOperatorSite>, bool) {
         use canonical_ir::state::{CanonicalStateLayout, CanonicalStateOperator as Operator};
         if model.noise_sources.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let hir = &canonical_ir.hir;
         let layout = CanonicalStateLayout::from_hir(hir);
@@ -1376,17 +1377,18 @@ impl VerilogACompiler {
                     marks[3] = operators.equations.contains_key(&operator);
                 }
             }
-            Some(sites)
+            Some((sites, operators.moves))
         };
-        read()
-            .unwrap_or_else(|| {
-                layout
-                    .sites()
-                    .iter()
-                    .filter(|site| !matches!(site.kind, Operator::Limit | Operator::TableLookup))
-                    .map(|site| ((site.kind.index(), site.slot), [true; 4]))
-                    .collect()
-            })
+        let (sites, moves) = read().unwrap_or_else(|| {
+            let sites = layout
+                .sites()
+                .iter()
+                .filter(|site| !matches!(site.kind, Operator::Limit | Operator::TableLookup))
+                .map(|site| ((site.kind.index(), site.slot), [true; 4]))
+                .collect();
+            (sites, true)
+        });
+        let sites = sites
             .into_iter()
             .map(|((operator, slot), [power, gain, routing, equations])| {
                 codegen::NoiseOperatorSite {
@@ -1398,7 +1400,8 @@ impl VerilogACompiler {
                     equations,
                 }
             })
-            .collect()
+            .collect();
+        (sites, moves)
     }
 
     /// The contributions that integrate their own charges (see
@@ -1418,7 +1421,8 @@ impl VerilogACompiler {
             let cfg = cfg.as_ref()?;
             lowered_periodic_derivative_operators(canonical_ir, cfg, reading).ok()
         };
-        model.noise_operators = Self::noise_operators(model, canonical_ir, cfg.as_ref());
+        (model.noise_operators, model.noise_moves_at_fixed_bias) =
+            Self::noise_operators(model, canonical_ir, cfg.as_ref());
         let routing = carried(MergeReading::Routing);
         model.row_charges = None;
         if let Some((plan, code)) = routing

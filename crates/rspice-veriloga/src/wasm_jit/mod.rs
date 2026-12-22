@@ -211,7 +211,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 25;
 /// the declaration initializers and `analog initial`.
 /// Version 77 passes the column of every `ddt` derivative, so that an
 /// instance records the charge its balance was solved with.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 77;
+/// Version 78 compiles the grouped-noise metadata of a module whose noise
+/// reads a filter or an event-controlled variable.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 78;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -362,7 +364,7 @@ pub enum WasmJitNoiseMetadata {
     /// The export publishing output `i` into variable `num_variables + i`.
     Compiled { export: String, outputs: usize },
     /// Why the metadata could not be compiled: what a noise analysis reports.
-    Refused(String),
+    Refused(crate::device::NoiseRefusal),
 }
 
 /// One deterministic export in a model-wide generated module.
@@ -1071,8 +1073,8 @@ fn emit_model_value_module(
                 })?,
             outputs,
         },
-        (NativeNoiseMetadataPlan::Refused(detail), None) => {
-            WasmJitNoiseMetadata::Refused(detail.clone())
+        (NativeNoiseMetadataPlan::Refused(refusal), None) => {
+            WasmJitNoiseMetadata::Refused(refusal.clone())
         }
         (_, None) => WasmJitNoiseMetadata::Absent,
     };

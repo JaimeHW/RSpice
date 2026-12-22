@@ -17,7 +17,7 @@ use crate::canonical_ir::{
 };
 use crate::codegen::CompiledModel;
 use crate::codegen::state_renumbering::StateSlotMapping;
-use crate::device::{GroupedNoiseMetadata, NoisePrimals};
+use crate::device::{GroupedNoiseMetadata, NoisePrimals, NoiseRefusal};
 
 /// `model`'s grouped-noise metadata as a compiled program, or why it cannot
 /// be one, and what that program reads.
@@ -40,8 +40,8 @@ pub(crate) fn build(
                 reads,
             )
         }
-        Err(detail) => (
-            NativeNoiseMetadataPlan::Refused(detail),
+        Err(refusal) => (
+            NativeNoiseMetadataPlan::Refused(refusal),
             NoiseEntryReads::default(),
         ),
     }
@@ -50,7 +50,7 @@ pub(crate) fn build(
 fn lower(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
-) -> Result<(PlanProgram, usize), String> {
+) -> Result<(PlanProgram, usize), NoiseRefusal> {
     let mut metadata = GroupedNoiseMetadata::build(artifact, model, NoisePrimals::Evaluated)
         .map_err(|error| error.detail())?;
     read_limited_values_as_proposed(&mut metadata.function);
@@ -95,17 +95,22 @@ fn lower(
             .any(|(canonical, runtime)| *canonical != Some(*runtime))
     {
         return Err(
-            "canonical grouped-noise event state disagrees with the runtime layout".to_string(),
+            "canonical grouped-noise event state disagrees with the runtime layout"
+                .to_string()
+                .into(),
         );
     }
     let branch_unknowns = canonical_branch_unknown_runtime_map(model, &artifact.mir)
         .map_err(|error| error.to_string())?;
-    let bindings = CfgRuntimeBindings::from_mir(
-        model.name.as_str(),
-        &artifact.mir,
-        branch_unknowns,
-        event_state_variables,
-    );
+    let bindings = CfgRuntimeBindings {
+        reads_filters: true,
+        ..CfgRuntimeBindings::from_mir(
+            model.name.as_str(),
+            &artifact.mir,
+            branch_unknowns,
+            event_state_variables,
+        )
+    };
     let publications: Vec<_> = outputs
         .iter()
         .enumerate()
@@ -120,11 +125,34 @@ fn lower(
         &bindings,
         &Default::default(),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| NoiseRefusal {
+        operators: operators_with_state(&function),
+        detail: error.to_string(),
+    })?;
     let slots = StateSlotMapping::build(model, &artifact.hir, &artifact.mir);
     let program = BlockProgram::adopt(model.name.as_str(), program, &slots)
         .map_err(|error| error.to_string())?;
     Ok((PlanProgram::Blocks(program), outputs.len()))
+}
+
+/// The analog operators with state `function` reads, each once, by the name a
+/// module writes.
+fn operators_with_state(function: &CfgFunction) -> Vec<String> {
+    let names: std::collections::BTreeSet<_> = function
+        .values
+        .iter()
+        .filter_map(|value| {
+            use crate::canonical_ir::CanonicalStateOperator as Operator;
+            Some(match value.kind.state_site()?.1 {
+                Operator::Laplace => "laplace_*",
+                Operator::Zi => crate::vm::ZI,
+                // A `cross` is an event, which a measurement never fires.
+                Operator::Cross => "last_crossing",
+                operator => operator.name(),
+            })
+        })
+        .collect();
+    names.into_iter().map(str::to_string).collect()
 }
 
 /// Read every `$limit`ed value as its proposed argument, which is what the

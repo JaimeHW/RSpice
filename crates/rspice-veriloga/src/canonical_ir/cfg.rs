@@ -286,6 +286,15 @@ impl CfgZiPolynomial {
         }
     }
 
+    /// How the runtime reads [`Self::operands`].
+    pub fn layout(&self) -> crate::zfilter::ZiPolynomialLayout {
+        use crate::zfilter::ZiPolynomialLayout;
+        match self {
+            Self::Coefficients(values) => ZiPolynomialLayout::Coefficients { len: values.len() },
+            Self::Roots(roots) => ZiPolynomialLayout::Roots { len: roots.len() },
+        }
+    }
+
     fn map_operands(&mut self, map: &mut impl FnMut(ValueId) -> ValueId) {
         match self {
             Self::Coefficients(values) => {

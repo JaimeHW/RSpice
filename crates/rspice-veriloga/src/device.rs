@@ -1053,6 +1053,11 @@ pub struct VerilogADevice {
     /// build without a JIT backend, the canonical function that evaluates
     /// it), or the reason no plan could be built.
     canonical_noise_plan: CanonicalNoisePlan,
+    /// The mode a noise measurement evaluates the module in:
+    /// [`SmallSignal`](crate::vm::VerilogAEvaluationMode::SmallSignal), or
+    /// [`StaticDaeProbe`](crate::vm::VerilogAEvaluationMode::StaticDaeProbe)
+    /// on a copy [`Self::try_prepare_accepted_noise_probe`] set up.
+    noise_mode: crate::vm::VerilogAEvaluationMode,
     /// Noise sources this instance has reported a negative power for.
     negative_noise_reports: NegativeNoiseReports,
     /// Required noise-gain variables, computed once on first noise observation.
@@ -1132,6 +1137,7 @@ impl Clone for VerilogADevice {
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_stamp_jacobians,
             canonical_noise_plan,
+            noise_mode,
             negative_noise_reports,
             #[cfg(not(any(
                 feature = "native",
@@ -1176,6 +1182,7 @@ impl Clone for VerilogADevice {
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_stamp_jacobians: fused_stamp_jacobians.clone(),
             canonical_noise_plan: canonical_noise_plan.clone(),
+            noise_mode: *noise_mode,
             negative_noise_reports: negative_noise_reports.clone(),
             #[cfg(not(any(
                 feature = "native",
@@ -1223,6 +1230,7 @@ impl Clone for VerilogADevice {
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_stamp_jacobians,
             canonical_noise_plan,
+            noise_mode,
             negative_noise_reports,
             #[cfg(not(any(
                 feature = "native",
@@ -1269,6 +1277,7 @@ impl Clone for VerilogADevice {
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.fused_stamp_jacobians.clone_from(fused_stamp_jacobians);
         self.canonical_noise_plan.clone_from(canonical_noise_plan);
+        self.noise_mode = *noise_mode;
         self.negative_noise_reports
             .clone_from(negative_noise_reports);
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
@@ -2100,6 +2109,8 @@ struct CanonicalNoiseEvaluator {
     outputs: Vec<crate::canonical_ir::ValueId>,
     /// See [`GroupedNoiseMetadata::sites`].
     sites: Vec<crate::vm::PeriodicOperatorSite>,
+    /// See [`GroupedNoiseMetadata::filters`].
+    filters: NoiseFilters,
     branch_endpoints: Vec<(Option<usize>, Option<usize>)>,
     used_branch_flows: std::collections::HashSet<usize>,
 }
@@ -2119,7 +2130,18 @@ pub(crate) struct GroupedNoiseMetadata {
         allow(dead_code)
     )]
     pub(crate) sites: Vec<crate::vm::PeriodicOperatorSite>,
+    /// The instruction that reads each filter of the function. Empty for a
+    /// backend that compiles the read.
+    #[cfg_attr(
+        any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")),
+        allow(dead_code)
+    )]
+    filters: NoiseFilters,
 }
+
+/// The instruction that reads each filter of a grouped-noise metadata
+/// function, by the operator that owns its record.
+type NoiseFilters = std::collections::HashMap<crate::canonical_ir::ExprId, Instruction>;
 
 /// How the grouped-noise metadata reads a `ddt`, an `idt` or an `idtmod`: at
 /// its operating-point value, or at the output a periodic frame supplies.
@@ -2167,6 +2189,26 @@ impl NoisePlanFailure {
             Self::Artifact(VmError::InvalidModel(detail))
             | Self::Unlowerable(VmError::InvalidModel(detail)) => detail,
             Self::Artifact(error) | Self::Unlowerable(error) => error.to_string(),
+        }
+    }
+}
+
+/// Why a module's grouped-noise metadata could not be compiled, as its image
+/// carries it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NoiseRefusal {
+    /// The analog operators with state the metadata reads, by the names a
+    /// module writes, when lowering it is what failed. The refusal names them.
+    pub(crate) operators: Vec<String>,
+    /// The cause in the compiler's own terms, for the debug log.
+    pub(crate) detail: String,
+}
+
+impl From<String> for NoiseRefusal {
+    fn from(detail: String) -> Self {
+        Self {
+            operators: Vec::new(),
+            detail,
         }
     }
 }
@@ -2420,6 +2462,7 @@ impl CanonicalNoiseRuntimePlan {
                 function: metadata.function,
                 outputs: metadata.outputs,
                 sites: metadata.sites,
+                filters: metadata.filters,
                 branch_endpoints,
                 used_branch_flows,
             },
@@ -2569,30 +2612,8 @@ impl GroupedNoiseMetadata {
                     "grouped-noise PSD/exponent metadata derivative failed: {error}"
                 )))
             })?;
-        let sites = Self::freeze_operators(artifact, &mut function, primals)?;
-        for value in &function.values {
-            use crate::canonical_ir::CfgValueKind;
-            if matches!(
-                value.kind,
-                CfgValueKind::AbsDelay { .. }
-                    | CfgValueKind::AbsDelayDerivative { .. }
-                    | CfgValueKind::Slew { .. }
-                    | CfgValueKind::SlewDerivative { .. }
-                    | CfgValueKind::LastCrossing { .. }
-                    | CfgValueKind::Laplace { .. }
-                    | CfgValueKind::LaplaceDerivative { .. }
-                    | CfgValueKind::Zi { .. }
-                    | CfgValueKind::ZiDerivative { .. }
-                    | CfgValueKind::Cross { .. }
-                    | CfgValueKind::Above { .. }
-                    | CfgValueKind::Timer { .. }
-            ) {
-                return Err(NoisePlanFailure::Unlowerable(VmError::InvalidModel(
-                    "grouped-noise PSD/exponent metadata reaches unsupported dynamic/history state"
-                        .into(),
-                )));
-            }
-        }
+        Self::quiet_events(&mut function);
+        let (sites, filters) = Self::freeze_operators(artifact, &mut function, primals)?;
         if processes != CanonicalNoiseProcessValues::layout(model) {
             return Err(NoisePlanFailure::Artifact(VmError::InvalidModel(
                 "canonical grouped-noise metadata is not laid out as the compiled processes".into(),
@@ -2602,17 +2623,36 @@ impl GroupedNoiseMetadata {
             function,
             outputs,
             sites,
+            filters,
         })
+    }
+
+    /// Fire no event of `function`. A measurement is no instant of its own: the
+    /// point it is taken at has run its events, and every variable they set is
+    /// read at the value it was accepted with.
+    fn quiet_events(function: &mut crate::canonical_ir::CfgFunction) {
+        use crate::canonical_ir::CfgValueKind;
+        for value in &mut function.values {
+            if matches!(
+                value.kind,
+                CfgValueKind::Cross { .. }
+                    | CfgValueKind::Above { .. }
+                    | CfgValueKind::Timer { .. }
+            ) {
+                value.kind = CfgValueKind::RealConstant(0.0);
+            }
+        }
     }
 
     /// Hold every `ddt`, `idt` and `idtmod` of `function` at the value
     /// `primals` reads it at, and their derivatives at zero. Returns the
-    /// sites the function reads as [`NoisePrimals::Supplied`] ones.
+    /// sites and the filters the function reads as [`NoisePrimals::Supplied`]
+    /// ones.
     fn freeze_operators(
         artifact: &CanonicalIrArtifact,
         function: &mut crate::canonical_ir::CfgFunction,
         primals: NoisePrimals,
-    ) -> Result<Vec<crate::vm::PeriodicOperatorSite>, NoisePlanFailure> {
+    ) -> Result<(Vec<crate::vm::PeriodicOperatorSite>, NoiseFilters), NoisePlanFailure> {
         use crate::canonical_ir::CfgValueKind;
         use crate::canonical_ir::frequency::{SuppliedOutputs, freeze_noise_primal};
         use crate::vm::{PeriodicOperatorKind as Kind, PeriodicOperatorSite};
@@ -2620,7 +2660,7 @@ impl GroupedNoiseMetadata {
 
         if primals != NoisePrimals::Supplied {
             freeze_noise_primal(function, None);
-            return Ok(Vec::new());
+            return Ok((Vec::new(), NoiseFilters::new()));
         }
         let state = crate::canonical_ir::CfgStateAllocation::build(&artifact.hir, function)
             .map_err(|errors| {
@@ -2628,7 +2668,15 @@ impl GroupedNoiseMetadata {
                     "grouped-noise metadata state could not be allocated: {errors:?}"
                 )))
             })?;
+        let slot = |operator| {
+            state.slot(operator).ok_or_else(|| {
+                NoisePlanFailure::Unlowerable(VmError::InvalidModel(format!(
+                    "grouped-noise metadata reads operator {operator} without a record"
+                )))
+            })
+        };
         let mut sites = Vec::new();
+        let mut filters = NoiseFilters::new();
         let (mut ddt, mut idt, mut idtmod) = (HashMap::new(), HashMap::new(), HashMap::new());
         for value in &function.values {
             let (operator, kind, index) = match value.kind {
@@ -2637,13 +2685,16 @@ impl GroupedNoiseMetadata {
                 CfgValueKind::IdtMod { operator, .. } => {
                     (operator, Kind::WrappedIntegral, &mut idtmod)
                 }
-                _ => continue,
+                _ => {
+                    if let Some(operator) = value.kind.state_site().map(|site| site.0)
+                        && let Some(read) = Self::filter_read(&value.kind, slot(operator)? as usize)
+                    {
+                        filters.insert(operator, read);
+                    }
+                    continue;
+                }
             };
-            let Some(slot) = state.slot(operator) else {
-                return Err(NoisePlanFailure::Unlowerable(VmError::InvalidModel(
-                    format!("grouped-noise metadata reads operator {operator} without a record"),
-                )));
-            };
+            let slot = slot(operator)?;
             index.entry(operator).or_insert_with(|| {
                 sites.push(PeriodicOperatorSite {
                     kind,
@@ -2660,7 +2711,35 @@ impl GroupedNoiseMetadata {
                 idtmod: &idtmod,
             }),
         );
-        Ok(sites)
+        Ok((sites, filters))
+    }
+
+    /// The instruction that reads the filter or the `last_crossing` of `kind`
+    /// from its record in `slot`, or `None` for any other kind.
+    fn filter_read(kind: &crate::canonical_ir::CfgValueKind, slot: usize) -> Option<Instruction> {
+        use crate::canonical_ir::CfgValueKind;
+        Some(match kind {
+            CfgValueKind::Transition { .. } => Instruction::TransitionState(slot),
+            CfgValueKind::Slew { .. } => Instruction::SlewState(slot),
+            CfgValueKind::AbsDelay { max_delay, .. } => match max_delay {
+                Some(_) => Instruction::AbsDelayStateMax(slot),
+                None => Instruction::AbsDelayState(slot),
+            },
+            CfgValueKind::Laplace { .. } => Instruction::LaplaceState(slot),
+            CfgValueKind::Zi {
+                numerator,
+                denominator,
+                direct_assignment,
+                ..
+            } => Instruction::ZiState(crate::codegen::ZiRuntimeLayout {
+                filter_id: slot,
+                numerator: numerator.layout(),
+                denominator: denominator.layout(),
+                direct_assignment: *direct_assignment,
+            }),
+            CfgValueKind::LastCrossing { .. } => Instruction::LastCrossingState(slot),
+            _ => return None,
+        })
     }
 
     fn validate_compiled_injections(
@@ -2848,7 +2927,8 @@ impl CanonicalNoiseRuntimePlan {
     /// The metadata at the operating point `context` holds, on the
     /// interpreter: the build has no backend to compile it with. Under a
     /// periodic frame each site the frame lists reads its supplied output,
-    /// and the frame records the site's input.
+    /// and the frame records the site's input. A filter is read by the
+    /// instruction the module's own evaluation reads it with.
     fn evaluate(
         &self,
         context: &mut VmContext,
@@ -2924,10 +3004,29 @@ impl CanonicalNoiseRuntimePlan {
             event_controls: Default::default(),
             staged: Vec::new(),
         };
-        let snapshot = crate::canonical_ir::cfg_eval::evaluate_with_periodic_outputs(
+        let mut read_filter = |operator, operands: &[f64]| {
+            let read = evaluator
+                .filters
+                .get(&operator)
+                .ok_or_else(|| format!("operator {operator} has no filter"))?;
+            let mut instructions: Vec<_> = operands
+                .iter()
+                .map(|operand| Instruction::PushConst(*operand))
+                .collect();
+            // An omitted falling rate is the rising one negated.
+            if let (Instruction::SlewState(_), &[_, max_rise]) = (read, operands) {
+                instructions.push(Instruction::PushConst(-max_rise));
+            }
+            instructions.push(read.clone());
+            Vm::new(context)
+                .execute(&crate::codegen::BytecodeProgram { instructions })
+                .map_err(|error| error.to_string())
+        };
+        let snapshot = crate::canonical_ir::cfg_eval::evaluate_on_device(
             &evaluator.function,
             &inputs,
             &supplied,
+            &mut read_filter,
         )
         .map_err(|error| {
             VmError::InvalidNumericResult(format!(
@@ -3582,6 +3681,7 @@ impl VerilogADevice {
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_stamp_jacobians: vec![0.0; fused_jacobian_count],
             canonical_noise_plan,
+            noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
             has_assigned_ddt: false,
@@ -5457,7 +5557,8 @@ impl VerilogADevice {
         !self.context.zi_filters.is_empty()
     }
 
-    /// Configure a disposable copy for bias-dependent transient noise.
+    /// Configure a disposable copy to measure its noise at an operating point,
+    /// where every operator with history has settled.
     /// Time zero may still have speculative samples when the engine measures
     /// its initial gains. The probe uses the frozen coefficients only. Its
     /// gain replays cannot retain a candidate owned by the live solver.
@@ -5465,6 +5566,17 @@ impl VerilogADevice {
         for filter in &mut self.context.zi_filters {
             filter.reset_analysis();
         }
+        self.try_set_analysis_type(3)
+    }
+
+    /// Configure a disposable copy to measure its noise at the transient point
+    /// it last accepted. Every operator with history reads the output it has
+    /// reached there: a `transition` part of the way along its ramp, a `slew`
+    /// still catching up, an `absdelay`'s delayed input. Reading one advances
+    /// nothing, so a measurement can be repeated, and the running device never
+    /// sees it.
+    pub fn try_prepare_accepted_noise_probe(&mut self) -> Result<(), VmError> {
+        self.noise_mode = crate::vm::VerilogAEvaluationMode::StaticDaeProbe;
         self.try_set_analysis_type(3)
     }
 
@@ -5822,6 +5934,13 @@ impl VerilogADevice {
     /// how, by the record each owns.
     pub fn noise_operators(&self) -> &[crate::codegen::NoiseOperatorSite] {
         &self.model.noise_operators
+    }
+
+    /// Whether the power or the gain of the module's noise can change while
+    /// every node of the circuit stands still, as one that reads a filter, the
+    /// time or an event-controlled variable can.
+    pub fn noise_moves_at_fixed_bias(&self) -> bool {
+        self.model.noise_moves_at_fixed_bias
     }
 
     /// Evaluate `sites` at supplied outputs from now on.
@@ -10902,7 +11021,7 @@ impl VerilogADevice {
         analysis: SourceAnalysis,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
+        self.begin_observation(self.noise_mode);
 
         let context = &mut self.context;
         let model = &self.model;
@@ -11073,7 +11192,7 @@ impl VerilogADevice {
         circuit_voltages: &[f64],
     ) -> Result<(), VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
+        self.begin_observation(self.noise_mode);
         let context = &mut self.context;
         let model = &self.model;
         let program_active = &self.program_active;
@@ -11120,7 +11239,7 @@ impl VerilogADevice {
         circuit_voltages: &[f64],
     ) -> Result<(), VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
+        self.begin_observation(self.noise_mode);
         let model = &self.model;
         let split = model
             .assignment_steps
@@ -11268,7 +11387,7 @@ impl VerilogADevice {
         let plan = match &self.canonical_noise_plan {
             CanonicalNoisePlan::Ready(plan) => std::sync::Arc::clone(plan),
             CanonicalNoisePlan::Unavailable(error) => {
-                return Err(self.noise_not_compiled(&error.to_string()));
+                return Err(self.noise_not_compiled(&error.to_string(), &[]));
             }
             CanonicalNoisePlan::NotRequired => {
                 return Err(VmError::InvalidModel(
@@ -11548,12 +11667,12 @@ impl VerilogADevice {
         let native = std::sync::Arc::clone(&self.native_model);
         let outputs = match &native.noise_entries().metadata {
             NativeNoiseMetadataEntry::Compiled { outputs, .. } => *outputs,
-            NativeNoiseMetadataEntry::Refused(detail) => {
-                return Err(self.noise_not_compiled(detail));
+            NativeNoiseMetadataEntry::Refused(refusal) => {
+                return Err(self.noise_not_compiled(&refusal.detail, &refusal.operators));
             }
             NativeNoiseMetadataEntry::Absent => {
                 return Err(
-                    self.noise_not_compiled("the image has no grouped-noise metadata entry")
+                    self.noise_not_compiled("the image has no grouped-noise metadata entry", &[])
                 );
             }
         };
@@ -11586,12 +11705,12 @@ impl VerilogADevice {
         let wasm = std::sync::Arc::clone(&self.wasm_jit_model);
         let outputs = match wasm.noise_metadata() {
             WasmJitNoiseMetadata::Compiled { outputs, .. } => *outputs,
-            WasmJitNoiseMetadata::Refused(detail) => {
-                return Err(self.noise_not_compiled(detail));
+            WasmJitNoiseMetadata::Refused(refusal) => {
+                return Err(self.noise_not_compiled(&refusal.detail, &refusal.operators));
             }
             WasmJitNoiseMetadata::Absent => {
                 return Err(
-                    self.noise_not_compiled("the module has no grouped-noise metadata export")
+                    self.noise_not_compiled("the module has no grouped-noise metadata export", &[])
                 );
             }
         };
@@ -11616,7 +11735,7 @@ impl VerilogADevice {
     #[cfg(feature = "native")]
     fn require_compiled_noise(&self) -> Result<(), VmError> {
         match &self.native_model.noise_entries().refused {
-            Some(detail) => Err(self.noise_not_compiled(detail)),
+            Some(detail) => Err(self.noise_not_compiled(detail, &[])),
             None => Ok(()),
         }
     }
@@ -11625,7 +11744,7 @@ impl VerilogADevice {
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn require_compiled_noise(&self) -> Result<(), VmError> {
         match self.wasm_jit_model.noise_refused() {
-            Some(detail) => Err(self.noise_not_compiled(detail)),
+            Some(detail) => Err(self.noise_not_compiled(detail, &[])),
             None => Ok(()),
         }
     }
@@ -11640,14 +11759,15 @@ impl VerilogADevice {
     /// The refusal of a noise analysis of this module, part of whose noise
     /// measurement could not be compiled for the reason `detail`. The detail
     /// names compiler internals, so it goes to the debug log and the refusal
-    /// names only the module.
-    fn noise_not_compiled(&self, detail: &str) -> VmError {
+    /// names only the module and the analog `operators` its noise reads.
+    fn noise_not_compiled(&self, detail: &str, operators: &[String]) -> VmError {
         log::debug!(
             "[noise] Model '{}' has no compiled noise measurement: {detail}",
             self.model.name
         );
         VmError::NoiseNotCompiled {
             module: self.model.name.to_string(),
+            operators: operators.to_vec(),
         }
     }
 
@@ -12238,7 +12358,7 @@ impl VerilogADevice {
         analysis: SourceAnalysis,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
+        self.begin_observation(self.noise_mode);
 
         let context = &mut self.context;
         let model = &self.model;
@@ -14215,6 +14335,7 @@ endmodule
             fused_program_active: vec![1; num_stamp_programs],
             fused_stamp_jacobians: vec![0.0; native_jacobian_count],
             canonical_noise_plan,
+            noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
             has_assigned_ddt: false,

@@ -29,6 +29,9 @@ pub(crate) struct NoiseOperators {
     /// Sites whose output reaches an equation of the module, whatever the
     /// noise does with it.
     pub(crate) equations: Sites,
+    /// Whether a process's power or gain reads something that can change while
+    /// every node of the circuit stands still.
+    pub(crate) moves: bool,
 }
 
 impl NoiseOperators {
@@ -86,6 +89,7 @@ impl NoiseOperators {
                 gain: every.clone(),
                 routing: every.clone(),
                 equations: every,
+                moves: true,
             };
         }
 
@@ -103,7 +107,12 @@ impl NoiseOperators {
             gain.extend(activation.filter(|_| depends(residual)));
         }
         let gain = flow.reached(gain);
+        let moves = function.values.iter().any(|value| {
+            let index = usize::from(value.id);
+            (power[index] || gain[index]) && moves_at_fixed_bias(&value.kind)
+        });
         Self {
+            moves,
             power: sites(function, |value| power[usize::from(value)]),
             gain: sites(function, |value| gain[usize::from(value)]),
             routing: sites(function, carries),
@@ -119,6 +128,23 @@ impl NoiseOperators {
             .chain(self.gain.values())
             .map(|operator| operator.name())
             .collect()
+    }
+}
+
+/// Whether the value of `kind` can change while its operands and every node of
+/// the circuit stand still: the output of a filter, the time, or a variable an
+/// event or a digital process sets.
+fn moves_at_fixed_bias(kind: &CfgValueKind) -> bool {
+    use CanonicalStateOperator as Operator;
+    match kind {
+        CfgValueKind::Time
+        | CfgValueKind::EventState(_)
+        | CfgValueKind::EvaluationInput(_)
+        | CfgValueKind::EvaluationInputIndexed { .. }
+        | CfgValueKind::DigitalAnalogVariable { .. } => true,
+        kind => site(kind).is_some_and(|(_, operator)| {
+            !matches!(operator, Operator::Ddt | Operator::Idt | Operator::IdtMod)
+        }),
     }
 }
 

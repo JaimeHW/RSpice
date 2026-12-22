@@ -39,7 +39,9 @@ use std::sync::OnceLock;
 /// 13 carries what configuring an instance runs as entries, which a 12 left
 /// to the bytecode interpreter. 14 passes a `ddt`'s derivative with the
 /// unknown it is along, which a 13 told only a site a periodic frame carries.
-const STORED_IMAGE_FORMAT: u32 = 14;
+/// 15 compiles the noise of a module whose noise sources read a filter or an
+/// event-controlled variable, which a 14 refuses.
+const STORED_IMAGE_FORMAT: u32 = 15;
 
 /// A compiled native image another process can install.
 ///

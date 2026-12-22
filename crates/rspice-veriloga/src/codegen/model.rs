@@ -158,6 +158,10 @@ pub struct CompiledModel {
     /// record. Required of a stored artifact: read as empty, a missing list
     /// would say the noise depends on none.
     pub noise_operators: Vec<NoiseOperatorSite>,
+    /// Whether the power or the gain of the module's noise can change while
+    /// every node of the circuit stands still. Required of a stored artifact,
+    /// as [`Self::noise_operators`] is.
+    pub noise_moves_at_fixed_bias: bool,
     /// The contributions that integrate their own charge, and the rows the
     /// truncation estimate sums them on; `None` where every `ddt` site keeps
     /// its own history.

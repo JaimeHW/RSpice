@@ -63,6 +63,9 @@ pub enum VmError {
     /// that module's noise; every other analysis of the module runs.
     NoiseNotCompiled {
         module: String,
+        /// The analog operators with state the noise sources read, when it is
+        /// their power, exponent or table that could not be compiled.
+        operators: Vec<String>,
     },
 }
 
@@ -128,11 +131,22 @@ impl std::fmt::Display for VmError {
             VmError::InconsistentDescriptor(msg) => {
                 write!(f, "inconsistent small-signal descriptor: {msg}")
             }
-            VmError::NoiseNotCompiled { module } => write!(
-                f,
-                "Noise analysis cannot use module '{module}': RSpice could not compile its \
-                 noise sources."
-            ),
+            VmError::NoiseNotCompiled { module, operators } => {
+                write!(
+                    f,
+                    "Noise analysis cannot use module '{module}': RSpice could not compile its \
+                     noise sources"
+                )?;
+                for (position, operator) in operators.iter().enumerate() {
+                    let joint = match position {
+                        0 => ", which read",
+                        last if last + 1 == operators.len() => " and",
+                        _ => ",",
+                    };
+                    write!(f, "{joint} `{operator}`")?;
+                }
+                f.write_str(".")
+            }
         }
     }
 }
