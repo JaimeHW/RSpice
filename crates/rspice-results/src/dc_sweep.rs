@@ -38,6 +38,10 @@ pub enum DcSweepQuantity {
         name: String,
         unit: String,
     },
+    /// A net's voltage or a branch's current under the whole label an output
+    /// gives it, where its letter is not the capital the other two write:
+    /// `v(out)`.
+    Labelled(String),
 }
 
 impl DcSweepQuantity {
@@ -45,6 +49,37 @@ impl DcSweepQuantity {
         match self {
             Self::NodeVoltage(name) | Self::BranchCurrent(name) => name,
             Self::DeviceValue { name, .. } => name,
+            Self::Labelled(label) => label_target(label),
+        }
+    }
+
+    pub fn is_node_voltage(&self) -> bool {
+        match self {
+            Self::NodeVoltage(_) => true,
+            Self::Labelled(label) => label.starts_with(['V', 'v']),
+            Self::BranchCurrent(_) | Self::DeviceValue { .. } => false,
+        }
+    }
+
+    /// The same quantity under `label`, a spelling of its own label that
+    /// differs only in case; as it is for any other.
+    #[must_use]
+    pub fn labelled(&self, label: &str) -> Self {
+        if !self.label().eq_ignore_ascii_case(label) {
+            return self.clone();
+        }
+        let named = match self {
+            Self::DeviceValue { unit, .. } => Self::DeviceValue {
+                name: label.to_owned(),
+                unit: unit.clone(),
+            },
+            _ if self.is_node_voltage() => Self::NodeVoltage(label_target(label).to_owned()),
+            _ => Self::BranchCurrent(label_target(label).to_owned()),
+        };
+        if named.label() == label {
+            named
+        } else {
+            Self::Labelled(label.to_owned())
         }
     }
 
@@ -53,6 +88,8 @@ impl DcSweepQuantity {
             Self::NodeVoltage(_) => "V",
             Self::BranchCurrent(_) => "A",
             Self::DeviceValue { unit, .. } => unit,
+            Self::Labelled(_) if self.is_node_voltage() => "V",
+            Self::Labelled(_) => "A",
         }
     }
 
@@ -61,8 +98,17 @@ impl DcSweepQuantity {
             Self::NodeVoltage(name) => format!("V({name})"),
             Self::BranchCurrent(name) => format!("I({name})"),
             Self::DeviceValue { name, .. } => name.clone(),
+            Self::Labelled(label) => label.clone(),
         }
     }
+}
+
+/// `out` of `V(out)`; empty, which no evidence admits, for any other form.
+fn label_target(label: &str) -> &str {
+    label
+        .strip_prefix(['V', 'v', 'I', 'i'])
+        .and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -291,8 +337,7 @@ impl DcSweepEvidence {
             if name.trim().is_empty()
                 || name.trim() != name
                 || !identities.insert(identity)
-                || (matches!(quantity, DcSweepQuantity::NodeVoltage(_))
-                    && (name == "0" || name.eq_ignore_ascii_case("gnd")))
+                || (quantity.is_node_voltage() && (name == "0" || name.eq_ignore_ascii_case("gnd")))
             {
                 return Err(
                     "DC sweep result has an invalid or duplicate solved quantity".to_owned(),

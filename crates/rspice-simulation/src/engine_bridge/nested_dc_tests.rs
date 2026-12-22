@@ -145,7 +145,9 @@ fn dc_display_order_preserves_actual_terminal_coordinates_and_branch_units() {
                         -(primary - expected_secondary) / 1000.0
                     }
                     DcSweepQuantity::BranchCurrent(_) => (primary - expected_secondary) / 1000.0,
-                    DcSweepQuantity::DeviceValue { .. } => unreachable!("the deck has no device"),
+                    DcSweepQuantity::DeviceValue { .. } | DcSweepQuantity::Labelled(_) => {
+                        unreachable!("the deck has no device and no output")
+                    }
                 };
                 assert!(
                     (trace.y.in_memory().unwrap()[last] - expected).abs() < 1e-12,

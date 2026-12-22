@@ -1023,6 +1023,81 @@ fn a_periodic_steady_state_keeps_a_module_variable_over_the_period() {
     }
 }
 
+/// The engine folds a net's case and an output keeps the schematic's, so a
+/// run could keep one net under both. No two signals of one analysis differ
+/// only in case: the engine's curve takes the output's spelling, every member
+/// of a sweep's family included, and it is the curve the output draws. An
+/// output that waits to be asked for lends its spelling too.
+#[test]
+fn no_two_signals_of_one_analysis_differ_only_in_case() {
+    let transient = AnalysisSpec::Transient {
+        stop_time: 1e-5,
+        step_time: 1e-6,
+        start_time: 0.0,
+        max_timestep: Some(1e-6),
+        uic: false,
+    };
+    let analyses = [
+        ("a sweep", dc(false, false), 1),
+        ("a nested sweep", dc(true, false), 2),
+        ("a retraced sweep", dc(false, true), 2),
+        ("a transient", transient, 1),
+        ("an AC analysis", ac(), 1),
+    ];
+    let probes = ["V(pos)", "v(neg)", "i(v1)"];
+    for (analysis_name, spec, members) in analyses {
+        let selected = execute(spec.clone(), &probes.map(|probe| output(probe, probe)));
+        for save in [true, false] {
+            let outputs = probes.map(|probe| output(probe, probe).with_save(save));
+            for selection in [
+                OutputSelectionMode::SaveAll,
+                OutputSelectionMode::ExplicitOnly,
+            ] {
+                let context = format!("{analysis_name}, {selection:?}, save {save}");
+                let kept = run(DECK, spec.clone(), &outputs, selection);
+                let analysis = &kept.analyses[0];
+                let names = analysis.waveforms.iter().map(|wave| &wave.name);
+                let names = names.collect::<Vec<_>>();
+                let folded = names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<std::collections::HashSet<_>>();
+                assert_eq!(folded.len(), names.len(), "{context}: {names:?}");
+                if !save {
+                    continue;
+                }
+                for probe in probes {
+                    let samples = |run| {
+                        materialized(run, probe, members)
+                            .iter()
+                            .map(|wave| {
+                                assert!(wave.name.starts_with(probe), "{context}: {}", wave.name);
+                                assert!(wave.visible, "{context}: {}", wave.name);
+                                wave.y.read_whole().unwrap().to_vec()
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(samples(&kept), samples(&selected), "{context}: {probe}");
+                }
+                let Some(crate::state::AnalysisResultPayload::DcSweep { evidence }) =
+                    &analysis.result_payload
+                else {
+                    continue;
+                };
+                let kept_quantities = match selection {
+                    OutputSelectionMode::SaveAll => evidence.quantities.len(),
+                    OutputSelectionMode::ExplicitOnly => probes.len(),
+                };
+                assert_eq!(
+                    evidence.curve_indices().count(),
+                    kept_quantities * members,
+                    "{context}: the sweep's own curves are the ones kept: {names:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Save all keeps the transient's own waveforms, whose engine names a node's
 /// voltage by the node alone. It names each `V(<node>)` as the engine spells
 /// the node, an instance's `V(X1.N1)` too, as the plan's outputs and every

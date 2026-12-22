@@ -139,7 +139,7 @@ fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
     analysis: &AnalysisResult<W>,
     base_mode: &CornerBaseMode,
 ) -> Result<Vec<(String, f64)>, String> {
-    use rspice_results::dc_sweep::{DcSweepFamily, DcSweepQuantity, DcTraceView};
+    use rspice_results::dc_sweep::{DcSweepFamily, DcTraceView};
     let Some(AnalysisResultPayload::DcSweep { evidence }) = &analysis.result_payload else {
         return Err("DC point is missing exact curve identity and traversal evidence; rerun the point before assembling its family".to_owned());
     };
@@ -182,9 +182,9 @@ fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
         .filter(|curve| curve.member == member)
     {
         let quantity = &evidence.quantities[curve.quantity];
-        let DcSweepQuantity::NodeVoltage(node) = quantity else {
+        if !quantity.is_node_voltage() {
             continue;
-        };
+        }
         let trace_name = evidence.trace_name(quantity, member);
         let trace = by_name[trace_name.as_str()];
         let index = evidence
@@ -194,7 +194,7 @@ fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
             .y
             .sample(index)
             .ok_or_else(|| "DC point has no terminal sample".to_owned())?;
-        values.push((node.clone(), value));
+        values.push((quantity.name().to_owned(), value));
     }
     Ok(values)
 }

@@ -47,15 +47,12 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
         let mut device_values = HashMap::new();
         for (index, quantity) in evidence.quantities.iter().enumerate() {
             let name = quantity.name();
-            match quantity {
-                DcSweepQuantity::NodeVoltage(_) => {
-                    quantities.insert((false, name.to_ascii_lowercase()), index)
-                }
-                DcSweepQuantity::BranchCurrent(_) => {
-                    quantities.insert((true, name.to_ascii_lowercase()), index)
-                }
-                DcSweepQuantity::DeviceValue { .. } => device_values.insert(name.to_owned(), index),
-            };
+            if matches!(quantity, DcSweepQuantity::DeviceValue { .. }) {
+                device_values.insert(name.to_owned(), index);
+            } else {
+                let current = !quantity.is_node_voltage();
+                quantities.insert((current, name.to_ascii_lowercase()), index);
+            }
         }
         let mut curves = HashMap::new();
         let mut axes = HashMap::new();

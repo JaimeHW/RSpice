@@ -315,7 +315,8 @@ pub fn apply_saved_output_policy<W: OutputWaveform>(
     if policy.output_selection_mode()
         == rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll
     {
-        name_transient_node_voltages(analysis, contracts);
+        name_transient_node_voltages(analysis);
+        take_output_spellings(analysis, contracts);
         // An analysis no output compiles for keeps its native results as the
         // engine drew them: Monte Carlo statistics, a noise spectrum, an FFT.
         if contracts.is_empty() {
@@ -336,14 +337,8 @@ pub fn apply_saved_output_policy<W: OutputWaveform>(
 /// waveforms, so without this a cross-probe, a voltage badge or a check looking for
 /// `V(OUT)` found nothing in a Save all run.
 ///
-/// It runs before the plan's outputs resolve. A probe of the node that is named as its
-/// voltage, `V(out)` for the engine's `OUT`, lends the waveform its own spelling, so the
-/// probe takes the engine's waveform instead of standing beside it under a name that
-/// differs only in case: one trace, one badge.
-fn name_transient_node_voltages<W: OutputWaveform>(
-    analysis: &mut AnalysisResult<W>,
-    contracts: &[PreparedSavedOutput],
-) {
+/// It runs before [`take_output_spellings`], which reads the names it gives.
+fn name_transient_node_voltages<W: OutputWaveform>(analysis: &mut AnalysisResult<W>) {
     if analysis.analysis_type != rspice_results::analysis_type::AnalysisType::Transient {
         return;
     }
@@ -361,15 +356,96 @@ fn name_transient_node_voltages<W: OutputWaveform>(
             continue;
         }
         let voltage = format!("V({name})");
-        let named = contracts
+        waveform.as_mut().name = voltage;
+    }
+}
+
+/// Give each signal the engine kept the spelling of the output that reads it and is named
+/// as it is. The engine folds the case of a net the schematic calls `net1` and an output
+/// calls `V(net1)`, and keeps `V(NET1)`; left so, the output stands beside the engine's own
+/// curve under a name that differs only in case, and one net is two signals.
+///
+/// It runs before the outputs resolve, so each takes the engine's waveform for its own. A DC
+/// sweep's evidence names its curves by their quantities, so the quantity and every curve of
+/// it are respelled together. An output named otherwise, or named as a signal its expression
+/// does not read, lends nothing; nor does one whose name two signals fold to, a module's `gm`
+/// and `GM`.
+fn take_output_spellings<W: OutputWaveform>(
+    analysis: &mut AnalysisResult<W>,
+    contracts: &[PreparedSavedOutput],
+) {
+    use rspice_results::analysis_payload::AnalysisResultPayload as Payload;
+    // These payloads draw their own curves, by the engine's names, whenever they are read.
+    if matches!(
+        analysis.result_payload,
+        Some(
+            Payload::Stb { .. }
+                | Payload::Qpss { .. }
+                | Payload::Qpac { .. }
+                | Payload::Qpxf { .. }
+                | Payload::Qpnoise { .. }
+        )
+    ) {
+        return;
+    }
+    let named = contracts
+        .iter()
+        .filter(|contract| {
+            matches!(
+                contract.kind(),
+                SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression
+            )
+        })
+        .map(|contract| (contract.name().to_ascii_lowercase(), contract))
+        .collect::<HashMap<_, _>>();
+    if named.is_empty() {
+        return;
+    }
+    let spellings = |labels: &[&str]| -> Vec<(usize, String)> {
+        let mut signals = HashMap::<String, usize>::new();
+        for label in labels {
+            *signals.entry(label.to_ascii_lowercase()).or_default() += 1;
+        }
+        labels
             .iter()
-            .find(|contract| {
-                contract.kind() == SavedOutputKind::RawVoltageOrCurrent
-                    && contract.name().eq_ignore_ascii_case(&voltage)
-                    && waveform_matches_requested(waveform, contract.source_expression())
+            .enumerate()
+            .filter_map(|(index, label)| {
+                let folded = label.to_ascii_lowercase();
+                let output = named.get(&folded).filter(|_| signals[&folded] == 1)?;
+                let signal = RetainedWaveform::new(*label, Vec::new(), Vec::new());
+                (output.name() != *label
+                    && waveform_matches_requested(&signal, output.source_expression()))
+                .then(|| (index, output.name().to_owned()))
             })
-            .map_or(voltage, |probe| probe.name().to_owned());
-        waveform.as_mut().name = named;
+            .collect()
+    };
+    let Some(Payload::DcSweep { evidence }) = &mut analysis.result_payload else {
+        let names = analysis
+            .waveforms
+            .iter()
+            .map(|wave| wave.as_ref().name.as_str());
+        for (index, name) in spellings(&names.collect::<Vec<_>>()) {
+            analysis.waveforms[index].as_mut().name = name;
+        }
+        return;
+    };
+    let labels = evidence.quantities.iter().map(|quantity| quantity.label());
+    let labels = labels.collect::<Vec<_>>();
+    let mut curves = HashMap::new();
+    for (index, label) in spellings(&labels.iter().map(String::as_str).collect::<Vec<_>>()) {
+        let spelled = evidence.quantities[index].labelled(&label);
+        for member in 0..evidence.member_count() {
+            curves.insert(
+                evidence.trace_name(&evidence.quantities[index], member),
+                evidence.trace_name(&spelled, member),
+            );
+        }
+        Arc::make_mut(evidence).quantities[index] = spelled;
+    }
+    for waveform in &mut analysis.waveforms {
+        if let Some(name) = curves.remove(&waveform.as_ref().name) {
+            waveform.as_mut().name = name;
+        }
     }
 }
 
@@ -377,6 +453,7 @@ pub fn retain_plan_saved_outputs<W: OutputWaveform>(
     analysis: &mut AnalysisResult<W>,
     contracts: &[PreparedSavedOutput],
 ) {
+    take_output_spellings(analysis, contracts);
     let receipt_start = analysis.saved_output_receipts.len();
     materialize_saved_outputs(analysis, contracts);
     let names = analysis.saved_output_receipts[receipt_start..]

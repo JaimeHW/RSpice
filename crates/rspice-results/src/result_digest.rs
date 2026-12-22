@@ -832,10 +832,13 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                     DcSweepQuantity::NodeVoltage(_) => 0,
                     DcSweepQuantity::BranchCurrent(_) => 1,
                     DcSweepQuantity::DeviceValue { .. } => 2,
+                    DcSweepQuantity::Labelled(_) => 3,
                 });
                 writer.string(quantity.name());
-                if let DcSweepQuantity::DeviceValue { unit, .. } = quantity {
-                    writer.string(unit);
+                match quantity {
+                    DcSweepQuantity::DeviceValue { unit, .. } => writer.string(unit),
+                    DcSweepQuantity::Labelled(label) => writer.string(label),
+                    DcSweepQuantity::NodeVoltage(_) | DcSweepQuantity::BranchCurrent(_) => {}
                 }
             }
             match &evidence.family {
