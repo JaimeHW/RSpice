@@ -171,7 +171,7 @@ enum CircuitVariable<'a> {
         device_card: &'a str,
         max_nodes: Option<usize>,
     },
-    /// A variable that is an option here.
+    /// A variable an analysis reads when it starts, and an option here.
     Option { name: &'static str, value: &'a str },
 }
 
@@ -224,7 +224,7 @@ fn circuit_variable<'a>(
     } else {
         let option = match name {
             "digital_delay_type" => "digital_delay_type",
-            "xtrtol" => "trtol",
+            "xtrtol" => "xtrtol",
             _ => return None,
         };
         match value {
@@ -545,6 +545,10 @@ impl PreloadReader {
         for (name, (value, place)) in std::mem::take(&mut self.shell) {
             match circuit_variable(&name, &value) {
                 None => {}
+                // The script keeps this one, and each analysis it runs reads
+                // it then.
+                Some(Ok(CircuitVariable::Option { .. }))
+                    if self.script_runs && self.preload.script => {}
                 Some(Ok(variable)) => self.preload.cards.push(PreloadCard {
                     text: variable.card(&name),
                     place,

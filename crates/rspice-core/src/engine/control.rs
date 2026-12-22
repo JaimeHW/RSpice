@@ -974,6 +974,15 @@ impl ControlCircuit {
             Some(&self.runtime_options),
             &crate::SimulationConfigOverrides::default(),
         );
+        if let Some(delay_type) = self.settings.digital_delay_type {
+            configured.digital_delay_type = delay_type;
+        }
+        if let Some(trtol) = self.settings.device_trtol
+            && configured.transient_trtol > 1.0
+            && self.netlist.places_a_devices()
+        {
+            configured.transient_trtol = trtol as Value;
+        }
         if let Some(workers) = self.settings.maximum_parallel_workers {
             configured.resource_limits.max_parallel_workers =
                 configured.resource_limits.max_parallel_workers.min(workers);

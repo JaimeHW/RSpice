@@ -1011,6 +1011,15 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     let value = expect_value(stream, line_num, params)?;
                     options.trtol = Some(parse_positive_real_option("TRTOL", value, line_num)?);
                 }
+                OptionId::Xtrtol => {
+                    let value = expect_value(stream, line_num, params)?;
+                    // ngspice reads the variable as an integer.
+                    options.xtrtol = Some(parse_positive_real_option(
+                        "XTRTOL",
+                        value.trunc(),
+                        line_num,
+                    )?);
+                }
                 OptionId::Ramptime => {
                     let value = expect_value(stream, line_num, params)?;
                     options.ramptime =

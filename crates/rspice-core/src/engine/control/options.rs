@@ -10,6 +10,13 @@ pub struct ControlSettings {
     /// Requested upper bound from `set num_threads`. Available parallelism
     /// and the caller's resource ceiling may reduce the actual worker count.
     pub maximum_parallel_workers: Option<usize>,
+    /// `set digital_delay_type`, which the gates read when an analysis starts
+    /// (xspice/icm/dlmain.c:582). `Some(None)` after `unset`, which drops the
+    /// deck's own value too.
+    pub digital_delay_type: Option<Option<i64>>,
+    /// `set xtrtol`: the TRTOL of an analysis of a circuit that places an `A`
+    /// device, where TRTOL is above 1 (spicelib/analysis/cktdojob.c:81).
+    pub device_trtol: Option<i64>,
 }
 
 /// Overlay only the subset supported by the runtime grammar. Authored options
@@ -109,12 +116,17 @@ impl ControlCircuit {
         variables: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<(), ControlExecutionError> {
-        use crate::engine::control::shell::SetValue;
+        use crate::engine::control::shell::{SetValue, number_prefix};
         use crate::netlist::control_command::preload::{set_assignments, simulator_option};
         let assignments = set_assignments(&command.name, &command.arguments, command.line)?;
         if command.arguments.trim().is_empty() {
             return Err(command_error(command.line, "set requires a variable").into());
         }
+        // The variables ngspice reads as a number (cp_getvar, CP_NUM).
+        let number = |value: &SetValue| match value {
+            SetValue::Word(value) => number_prefix(&value.text).unwrap_or(Value::NAN),
+            SetValue::Flag | SetValue::List(_) => Value::NAN,
+        };
         // Validate every assignment before applying any, so a refused
         // variable leaves the session's settings as they were.
         let mut settings = self.settings.clone();
@@ -161,6 +173,27 @@ impl ControlCircuit {
                     .into());
                 }
                 settings.maximum_parallel_workers = Some(count as usize);
+            } else if name == "digital_delay_type" {
+                let value = number(&assignment.value);
+                if ![0.0, 1.0, 2.0, 3.0].contains(&value) {
+                    return Err(command_error(
+                        command.line,
+                        "digital_delay_type requires an integer from 0 through 3",
+                    )
+                    .into());
+                }
+                settings.digital_delay_type = Some(Some(value as i64));
+            } else if name == "xtrtol" {
+                let value = number(&assignment.value);
+                // ngspice reads the variable as an integer.
+                if !(1.0..i64::MAX as Value).contains(&value) {
+                    return Err(command_error(
+                        command.line,
+                        "xtrtol requires a number of 1 or more",
+                    )
+                    .into());
+                }
+                settings.device_trtol = Some(value as i64);
             } else if simulator_option(&name) {
                 // frontend/options.c:453 cp_usrset hands the circuit a
                 // simulator option (if_option), as `option` does.
@@ -208,6 +241,8 @@ impl ControlCircuit {
             match word.text.to_ascii_lowercase().as_str() {
                 "noinit" | "noacct" => self.settings.suppress_initial_listing = false,
                 "num_threads" => self.settings.maximum_parallel_workers = None,
+                "digital_delay_type" => self.settings.digital_delay_type = Some(None),
+                "xtrtol" => self.settings.device_trtol = None,
                 _ => {}
             }
         }

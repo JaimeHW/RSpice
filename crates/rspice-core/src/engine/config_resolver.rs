@@ -224,6 +224,11 @@ pub fn resolve_simulation_config(
         if let Some(trtol) = opts.trtol {
             transient_trtol = trtol;
         }
+        if let Some(trtol) = opts.xtrtol
+            && transient_trtol > 1.0
+        {
+            transient_trtol = trtol;
+        }
         if let Some(absolute) = opts.eventfluxtol {
             resolved.transient_event_flux_abstol = absolute;
         }

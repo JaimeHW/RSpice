@@ -796,6 +796,31 @@ fn a_bridge_template_reaches_the_circuit_through_pre_set_on_every_route() {
     }
 }
 
+/// A plain `set` of the gates' delay type counts on every route: the 3 ns
+/// pulse an inverter of 5 ns passes without it is swallowed, as in ngspice-46.
+#[test]
+fn a_script_sets_the_gates_delay_type_on_every_route() {
+    let dir = test_dir("prepared-delay-type");
+    write(
+        &dir,
+        "deck.cir",
+        "delay type\nv1 in 0 pulse(0 5 10n 0.1n 0.1n 3n 100n)\nabr [in] [ind] adc\n\
+         .model adc adc_bridge(in_low=2 in_high=3)\nainv ind outd inv\n\
+         .model inv d_inverter(rise_delay=5n fall_delay=5n)\nabo [outd] [out] dac\n\
+         .model dac dac_bridge(out_low=0 out_high=5)\nrl out 0 1k\n.control\n\
+         set digital_delay_type=1\ntran 0.1n 40n\n.endc\n.end\n",
+    );
+    let deck = dir.join("deck.cir");
+    let cli = cli_signal(&cli_run(&deck), "v(out)");
+    assert!(cli.iter().all(|out| (out - 5.0).abs() < 1e-6));
+    let prepared = prepared_manual_run(&deck);
+    let [SimulationResult::Transient { waveforms, .. }] = prepared.as_slice() else {
+        panic!("one transient, saw {} results", prepared.len());
+    };
+    let out = &waveforms["OUT"].y_values;
+    same_bits("out", &cli, &out.read_whole().expect("engine samples"));
+}
+
 /// A part family's own bridges, each chosen by the family's name as in
 /// ngspice's `auto_bridge` examples. The script holds nothing but `pre_set`,
 /// so the deck's own analysis runs. ngspice-46 holds the output at 3.3 V,

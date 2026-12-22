@@ -735,15 +735,18 @@ fn parse_reading_reachable_models(
     options: NetlistParseOptions,
     mut parse: impl FnMut(NetlistParseOptions) -> Result<Netlist, ParseWithAbortError>,
 ) -> Result<Netlist, ParseWithAbortError> {
-    let netlist = parse(options)?;
-    if netlist.skipped_model_cards == 0 || netlist.veriloga_includes.is_empty() {
-        return Ok(netlist);
+    let mut netlist = parse(options)?;
+    if netlist.skipped_model_cards != 0 && !netlist.veriloga_includes.is_empty() {
+        drop(netlist);
+        netlist = parse(NetlistParseOptions {
+            skip_unreferenced_models: false,
+            ..options
+        })?;
     }
-    drop(netlist);
-    parse(NetlistParseOptions {
-        skip_unreferenced_models: false,
-        ..options
-    })
+    if netlist.options.xtrtol.is_some() && !netlist.places_a_devices() {
+        netlist.options.xtrtol = None;
+    }
+    Ok(netlist)
 }
 
 pub(crate) fn parse_expanded_netlist_with_parameter_overrides_and_abort(

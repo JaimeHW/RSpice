@@ -1609,6 +1609,89 @@ fn the_script_chooses_the_bridges_of_the_circuit_it_loads() {
     }
 }
 
+/// The gates read `digital_delay_type` when an analysis starts, so the last
+/// `set` before a run counts, and `unset` drops the deck's own value too. A
+/// 3 ns pulse passes an inverter of 5 ns whose delay is transport, and an
+/// inertial delay swallows it: ngspice-46 finds the same output low, 0 V or
+/// 5 V, for each script.
+#[test]
+fn a_run_reads_the_delay_type_the_script_has_set_by_then() {
+    const RUN: &str = "tran 0.1n 40n\nmeas tran low MIN v(out)\nprint low\n";
+    for (inertial, option, script, expected) in [
+        ("", "", "", 0.0),
+        ("", "", "set digital_delay_type=1\n", 5.0),
+        ("", "", "set digital_delay_type=3\n", 5.0),
+        (" inertial_delay=true", "", "", 5.0),
+        (
+            " inertial_delay=true",
+            "",
+            "set digital_delay_type=2\n",
+            0.0,
+        ),
+        ("", "", "pre_set digital_delay_type=1\n", 5.0),
+        (
+            "",
+            "",
+            "pre_set digital_delay_type=1\nunset digital_delay_type\n",
+            0.0,
+        ),
+        ("", "1", "", 5.0),
+        ("", "1", "set digital_delay_type=0\n", 0.0),
+        ("", "1", "set digital_delay_type=2\n", 0.0),
+        ("", "1", "unset digital_delay_type\n", 0.0),
+        ("", "", &*format!("{RUN}set digital_delay_type=1\n"), 5.0),
+        ("", "", "set digital_delay_type=1\nreset\n", 5.0),
+    ] {
+        let option = if option.is_empty() {
+            String::new()
+        } else {
+            format!(".options digital_delay_type={option}\n")
+        };
+        let (presented, error) = run_until_error(&format!(
+            "delay type\nv1 in 0 pulse(0 5 10n 0.1n 0.1n 3n 100n)\nabr [in] [ind] adc\n\
+             .model adc adc_bridge(in_low=2 in_high=3)\nainv ind outd inv\n\
+             .model inv d_inverter(rise_delay=5n fall_delay=5n{inertial})\n\
+             abo [outd] [out] dac\n.model dac dac_bridge(out_low=0 out_high=5)\n\
+             rl out 0 1k\n{option}.control\n{script}{RUN}.endc\n.end\n"
+        ));
+        assert_eq!(error, None, "{script}");
+        let low = printed(presented.last().unwrap())[0].y.samples[0].re;
+        assert!((low - expected).abs() < 1e-6, "{option}{script}: {low}");
+    }
+    let (_, error) = run_until_error(
+        "delay type\nr1 1 0 1\n.control\nset digital_delay_type=yes\n.endc\n.end\n",
+    );
+    assert!(error.is_some_and(|error| error.contains("digital_delay_type")));
+}
+
+/// `xtrtol` is the TRTOL of an analysis of a circuit that places an `A`
+/// device, cut to an integer, where TRTOL is above 1; ngspice-46 reports
+/// `Override trtol to` for the same scripts and circuits.
+#[test]
+fn a_run_reads_the_trtol_the_script_has_set_for_a_devices() {
+    let points = |device: &str, script: &str| {
+        let (presented, error) = run_until_error(&format!(
+            "trtol\nv1 in 0 sin(0 5 100k)\nr1 in out 1k\nc1 out 0 1n\n{device}\
+             .control\n{script}tran 1u 40u\nprint length(time)\n.endc\n.end\n"
+        ));
+        assert_eq!(error, None, "{script}");
+        printed(presented.last().unwrap())[0].y.samples[0].re
+    };
+    let bridge = "abr [out] [d] adc\n.model adc adc_bridge(in_low=2 in_high=3)\n";
+    let [tight, loose] = [1, 7].map(|trtol| points(bridge, &format!("option trtol={trtol}\n")));
+    assert!(tight > loose, "{tight} {loose}");
+    for (device, script, expected) in [
+        (bridge, "set xtrtol=1.9\n", tight),
+        (bridge, "pre_set xtrtol=1\n", tight),
+        (bridge, "pre_set xtrtol=1\nunset xtrtol\n", loose),
+        (bridge, "option trtol=5\nset xtrtol=1\n", tight),
+        (bridge, "option trtol=1\nset xtrtol=7\n", tight),
+        ("", "set xtrtol=1\n", points("", "")),
+    ] {
+        assert_eq!(points(device, script), expected, "{device}{script}");
+    }
+}
+
 /// A variable another `set` names keeps its words: one that holds a space is
 /// still one word, and a list gives its elements. ngspice-46 echoes these
 /// counts for the same script.

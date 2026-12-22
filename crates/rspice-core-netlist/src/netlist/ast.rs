@@ -6300,6 +6300,10 @@ pub struct SimulationOptions {
     /// 0 = default transport, 1 = default inertial,
     /// 2 = force transport, 3 = force inertial.
     pub digital_delay_type: Option<i64>,
+    /// ngspice's `xtrtol`: the TRTOL of a circuit that places an `A` device,
+    /// used where TRTOL is above 1 (spicelib/analysis/cktdojob.c:81). A deck
+    /// that places none does not keep it.
+    pub xtrtol: Option<Value>,
     /// `.OPTIONS HDLSEED=<u32>`: the HDL design-global `$random` seed and the
     /// root of every process's `$urandom` stream.
     pub hdl_seed: Option<u32>,
@@ -6656,6 +6660,9 @@ impl SimulationOptions {
         self.efficiency.merge(&other.efficiency);
         if other.digital_delay_type.is_some() {
             self.digital_delay_type = other.digital_delay_type;
+        }
+        if other.xtrtol.is_some() {
+            self.xtrtol = other.xtrtol;
         }
         if other.hdl_seed.is_some() {
             self.hdl_seed = other.hdl_seed;

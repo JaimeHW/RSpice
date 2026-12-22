@@ -1730,6 +1730,41 @@ impl Netlist {
         self.ast_overlay.control_options = Some(options);
     }
 
+    /// Whether the circuit places an `A` device, at its top level or inside a
+    /// subcircuit it uses.
+    pub fn places_a_devices(&self) -> bool {
+        fn placed(
+            elements: &[Element],
+            known: &[&[SubcircuitDef]],
+            open: &mut Vec<String>,
+        ) -> bool {
+            elements.iter().any(|element| match &element.kind {
+                ElementKind::Xspice { .. } => true,
+                ElementKind::Subcircuit { subckt_name, .. } => {
+                    let Some(definition) = known.iter().rev().find_map(|scope| {
+                        scope
+                            .iter()
+                            .find(|definition| definition.name.eq_ignore_ascii_case(subckt_name))
+                    }) else {
+                        return false;
+                    };
+                    let name = definition.name.to_ascii_uppercase();
+                    if open.contains(&name) {
+                        return false;
+                    }
+                    open.push(name);
+                    let mut known = known.to_vec();
+                    known.push(&definition.nested_subcircuits);
+                    let found = placed(&definition.elements, &known, open);
+                    open.pop();
+                    found
+                }
+                _ => false,
+            })
+        }
+        placed(&self.elements, &[&self.subcircuits], &mut Vec::new())
+    }
+
     /// The derivatives captured while this deck was replayed for one root
     /// parameter, if it was.
     #[doc(hidden)]
@@ -3546,7 +3581,7 @@ impl Netlist {
             return Some(format!(".options digital_delay_type={value}"));
         }
         if let Some(value) = control_set_value(assignments, "xtrtol") {
-            return Some(format!(".options trtol={value}"));
+            return Some(format!(".options xtrtol={value}"));
         }
         None
     }
@@ -6604,14 +6639,15 @@ mod tests {
         let set_netlist = Netlist::parse(
             "control xspice trtol set\n\
              v1 in 0 dc 1\n\
-             r1 in 0 1k\n\
+             a1 in 0 gain1\n\
+             .model gain1 gain\n\
              .control\n\
              set xtrtol=2\n\
              .endc\n\
              .end\n",
         )
-        .expect("control set xtrtol promotes to .options trtol");
-        assert_eq!(set_netlist.options.trtol, Some(2.0));
+        .expect("control set xtrtol promotes to .options xtrtol");
+        assert_eq!(set_netlist.options.xtrtol, Some(2.0));
 
         let option_netlist = Netlist::parse(
             "control option trtol\n\
@@ -6820,8 +6856,25 @@ mod tests {
             assert_eq!(netlist.options.auto_bridge_param_name("d"), Some("vdd"));
             assert_eq!(netlist.options.auto_bridge_family, Some(false));
             assert_eq!(netlist.options.digital_delay_type, Some(3));
-            assert_eq!(netlist.options.trtol, Some(5.0));
             assert_eq!(netlist.options.auto_bridge, None);
+        }
+        // `xtrtol` counts in a circuit that places an `A` device, wherever it
+        // does, and leaves TRTOL as the deck gave it.
+        let gate = "a1 [d] [q] inv\n.model inv d_inverter\n";
+        for (devices, expected) in [
+            ("", None),
+            (&*format!(".subckt cell d q\n{gate}.ends\n"), None),
+            (gate, Some(5.0)),
+            (
+                &*format!(".subckt cell d q\n{gate}.ends\nx1 d q cell\n"),
+                Some(5.0),
+            ),
+        ] {
+            let script = format!("pre_set xtrtol = 5.9\n.endc\n{devices}.control");
+            for netlist in read_by_each_route(&script) {
+                assert_eq!(netlist.options.xtrtol, expected, "{devices}");
+                assert_eq!(netlist.options.trtol, None, "{devices}");
+            }
         }
         for (set, option, enabled, shown) in [
             ("auto_bridge = 0", 1, false, false),
