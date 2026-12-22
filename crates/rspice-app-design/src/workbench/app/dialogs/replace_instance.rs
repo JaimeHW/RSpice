@@ -970,7 +970,8 @@ fn ranked_replacements(
         .map(|binding| binding.library.to_ascii_lowercase());
     let mut candidates = instance_catalog(registry, model)
         .into_iter()
-        .filter(|entry| !entry.is_same_master(source))
+        // A coupling has no pins, so it stands in for nothing.
+        .filter(|entry| !entry.terminal_names.is_empty() && !entry.is_same_master(source))
         .filter_map(|entry| {
             let target = entry.target_spec(model).ok()?;
             let preview = model
@@ -1303,6 +1304,41 @@ pub(crate) mod tests {
             &state.design.property_registry,
             &state.model
         ));
+    }
+
+    /// Every built-in part can be the new one: none is refused for a value it
+    /// starts with. The rest need something only the reader has: a source's
+    /// data file, or the model of a self-heating transistor. A part with no
+    /// pins is never the new one.
+    #[test]
+    fn no_built_in_part_is_refused_for_its_own_defaults() {
+        let mut refused = std::collections::BTreeMap::new();
+        for kind in [ComponentType::Resistor, ComponentType::VoltageSource] {
+            let mut state = DesignTestHost::default();
+            let schematic = &mut state.model.schematic;
+            let id = schematic.add_component(kind, Point::new(200, 200));
+            schematic.session.editor.selection.select_only_component(id);
+            let registry = &state.design.property_registry;
+            let authority = replacement_authority(registry, &state.model).expect("a plain part");
+            for candidate in ranked_replacements(registry, &state.model, &authority) {
+                assert_ne!(candidate.entry.identity, "primitive/coupledinductor");
+                if let Err(refusal) =
+                    validate_downstream(&state.model, &authority, &candidate.target)
+                {
+                    refused.insert(candidate.entry.identity, refusal.message());
+                }
+            }
+        }
+        assert_eq!(
+            refused.keys().collect::<Vec<_>>(),
+            [
+                "primitive/currentsourcepwlfile",
+                "primitive/npnbjt5",
+                "primitive/pnpbjt5",
+                "primitive/voltagesourcepwlfile",
+            ],
+            "{refused:#?}"
+        );
     }
 
     /// Files `<library>/blk`, a block whose schematic presents `ports`.

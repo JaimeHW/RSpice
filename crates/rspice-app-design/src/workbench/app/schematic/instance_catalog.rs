@@ -472,7 +472,11 @@ fn terminal_aliases(kind: ComponentType, name: &str) -> Vec<&'static str> {
 
 fn replacement_property_default(value: &PropertyValue) -> Option<String> {
     match value {
-        PropertyValue::String(value) if value.is_empty() => None,
+        PropertyValue::String(value) | PropertyValue::Expression(value)
+            if value.trim().is_empty() =>
+        {
+            None
+        }
         PropertyValue::String(value) => Some(format!(
             "\"{}\"",
             value.replace('\\', "\\\\").replace('"', "\\\"")
