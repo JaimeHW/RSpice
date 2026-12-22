@@ -1671,7 +1671,7 @@ mod canonical_ir_boundary {
             .compile_canonical_ir(&negative)
             .expect_err("negative constant in a variable delay list")
             .to_string();
-        assert!(error.contains("negative delay"), "{error}");
+        assert!(error.contains("A delay cannot be negative"), "{error}");
     }
 
     /// VAMS-2023 8.2 initializes module variables before process startup.
