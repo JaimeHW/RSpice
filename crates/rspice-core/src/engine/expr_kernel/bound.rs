@@ -99,7 +99,14 @@ impl BoundKey {
 
 /// `instruction`, its literal by its bits.
 fn instruction(instruction: &Instruction) -> (Discriminant<Instruction>, u64) {
-    use Instruction::*;
+    use Instruction::{
+        Abs, Acos, Acosh, Add, And, Asin, Asinh, Atan, Atan2, Atanh, Ceil, Cos, Cosh, Div, Dup, Eq,
+        Eq0, Exp, Floor, FunctionPow, Ge, Ge0, Gt, Gt0, HspiceSign, IfElse, Le, Le0, Limit, Ln,
+        LoadCurrent, LoadVoltage, Log, Log10, LookupTable, Lt, Lt0, Max, Min, Mod, Mul, Ne, Ne0,
+        Neg, Not, Or, Pow, PushConst, PushFreq, PushGmin, PushTemperature, PushThermalVoltage,
+        PushTime, Pwl, Pwr, Pwrs, Round, Sdt, SeededRandom, Sign, Sin, Sinh, SpiceExp, SpicePulse,
+        SpiceSffm, SpiceSin, Sqr, Sqrt, Stp, Sub, Table, Tan, Tanh, Trunc, U2, Uramp, Ustep,
+    };
     let operand = match instruction {
         PushConst(value) => value.to_bits(),
         LoadVoltage(index) | LoadCurrent(index) | LookupTable(index) | Sdt(index) => *index as u64,
