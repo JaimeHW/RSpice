@@ -766,6 +766,12 @@ where
     append_model_execution_plan_identity(&model_execution_plan, &mut model_identities);
 
     let mut advisories = generated.warnings;
+    advisories.extend(crate::data_files::bridge_file_advice(
+        &netlist,
+        root_schematic.current_file().and_then(Path::parent),
+        inputs.execution_limits(),
+        abort,
+    )?);
     advisories.extend(sealed_models.changed_model_files().iter().map(|path| {
         format!(
             "Model file {} changed since it was added; the run reads it as it is now.",
@@ -1167,7 +1173,7 @@ fn prepare_manual_deck_reading<R, A>(
         }
     };
     // A warning names its card's line as the refusals do.
-    let advisories = parsed
+    let mut advisories: Vec<String> = parsed
         .diagnostics
         .iter()
         .map(|diagnostic| match diagnostic.line {
@@ -1250,6 +1256,12 @@ fn prepare_manual_deck_reading<R, A>(
         abort,
     )
     .map_err(|error| inputs.too_big(error))?;
+    advisories.extend(crate::data_files::bridge_file_advice(
+        &expanded,
+        origin.and_then(Path::parent),
+        inputs.execution_limits(),
+        abort,
+    )?);
     let _data_files = manual_deck::has_pss_card(&expanded)
         .then(|| data_files.hold(inputs.execution_limits()))
         .transpose()

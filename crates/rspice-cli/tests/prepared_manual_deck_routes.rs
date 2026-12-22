@@ -796,6 +796,64 @@ fn a_bridge_template_reaches_the_circuit_through_pre_set_on_every_route() {
     }
 }
 
+/// The bridge files beside a deck, a part family's own and one a template
+/// includes, reach every route, and the files they include in turn. A family
+/// without a file takes the default bridge. The levels are ngspice-46's.
+#[test]
+fn a_bridge_file_beside_the_deck_reaches_the_circuit_on_every_route() {
+    let dir = test_dir("prepared-bridge-file");
+    for (name, high) in [("bridge_fam_d_out.subcir", "2.2"), ("own.sub", "1.7")] {
+        let subcircuit = name.trim_end_matches(".subcir").trim_end_matches(".sub");
+        write(
+            &dir,
+            &format!("{subcircuit}.inc"),
+            &format!(".param high={high}\n"),
+        );
+        write(
+            &dir,
+            name,
+            &format!(
+                ".include {subcircuit}.inc\n.subckt {subcircuit} d a vcc=5\n\
+                 .model dd dac_bridge(out_low=0 out_high={{high}})\nab [d] [a] dd\n\
+                 .ends\n"
+            ),
+        );
+    }
+    let own = "pre_set auto_bridge_d_out = ( \".include own.sub\" \"xb%d %s %s own\" 1 )";
+    for (deck, family, script, expected) in [
+        ("family.cir", "fam", "", 2.2),
+        ("starred.cir", "*fam", "", 5.0),
+        ("other.cir", "other", "", 5.0),
+        ("template.cir", "", own, 1.7),
+        ("both.cir", "fam", own, 2.2),
+    ] {
+        write(
+            &dir,
+            deck,
+            &format!(
+                "bridge file\n.param vcc=5\nrload mix 0 1k\n\
+                 .model low d_pulldown\nalow off low\n\
+                 .model inv d_inverter(family=\"{family}\")\nainv off mix inv\n.control\n{script}\n\
+                 .endc\n.tran 1n 20n\n.end\n"
+            ),
+        );
+        let deck = dir.join(deck);
+        let cli = cli_signal(&cli_run(&deck), "v(mix)");
+        for mixed in &cli {
+            assert!(
+                (mixed - expected).abs() < 1e-9,
+                "{family} {script}: {mixed}"
+            );
+        }
+        let prepared = prepared_manual_run(&deck);
+        let [SimulationResult::Transient { waveforms, .. }] = prepared.as_slice() else {
+            panic!("one transient, saw {} results", prepared.len());
+        };
+        let mixed = &waveforms["MIX"].y_values;
+        same_bits(family, &cli, &mixed.read_whole().expect("engine samples"));
+    }
+}
+
 /// A plain `set` of the gates' delay type counts on every route: the 3 ns
 /// pulse an inverter of 5 ns passes without it is swallowed, as in ngspice-46.
 #[test]

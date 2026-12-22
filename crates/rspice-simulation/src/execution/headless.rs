@@ -17,7 +17,7 @@ use super::{
     RunSourceReceipt, SavePolicy, SimulationRunIntent, SnapshotParts, TaskSourcePolicy,
     TouchstoneExportPolicy,
 };
-use crate::data_files::PreparedDataFiles;
+use crate::data_files::{PreparedDataFiles, bridge_file_advice};
 use crate::error::ServiceRunError;
 use crate::execution_identity::{manual_source_receipt_digest, sealed_dependency_closure_digest};
 use crate::measurement_references::PreparedMeasurementReferences;
@@ -284,13 +284,15 @@ pub fn prepare_headless_run_with_circuit(
     )?;
     // The files the deck's code models read, from beside the root deck. A
     // sealed bundle carries no data file, so its deck can name none.
+    let folder = if reads_files { origin.parent() } else { None };
     let data_files = PreparedDataFiles::capture_with_hdl(
         &expanded,
-        if reads_files { origin.parent() } else { None },
+        folder,
         [&input.veriloga_runtimes],
         limits,
         abort,
     )?;
+    let bridge_advice = bridge_file_advice(&expanded, folder, limits, abort)?;
     check_abort(abort)?;
 
     for request in &input.tasks {
@@ -386,6 +388,7 @@ pub fn prepare_headless_run_with_circuit(
                 .diagnostics
                 .iter()
                 .map(|diagnostic| diagnostic.message.clone())
+                .chain(bridge_advice)
                 .collect(),
             manual_source: Some(input.source.to_owned()),
             cross_probe: None,

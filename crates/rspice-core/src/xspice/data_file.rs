@@ -338,8 +338,8 @@ fn registered(path: &str) -> Result<Option<VirtualDataFile>, String> {
 }
 
 /// A registered virtual file's contents, with no native fallback: what an
-/// HDL design reads in the browser worker.
-#[cfg(feature = "veriloga")]
+/// HDL design reads in the browser worker, and the text of an automatic
+/// bridge a host read before the solve.
 pub(crate) fn registered_contents(path: &str) -> Option<Arc<str>> {
     lock_virtual_files()
         .files

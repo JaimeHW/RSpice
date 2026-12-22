@@ -15,9 +15,13 @@
 //! root deck's directory, as a deck run from its own file resolves it.
 //!
 //! The tables independent sources read (`PWL FILE=`, `WAVEFILE=`) are sealed
-//! the same way, beside the code models' files ([`tables`]).
+//! the same way, beside the code models' files ([`tables`]), and so are the
+//! files its automatic bridges are written in ([`bridges`]).
 
+mod bridges;
 mod tables;
+
+pub(crate) use bridges::advice as bridge_file_advice;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -221,6 +225,7 @@ impl PreparedDataFiles {
                 },
             );
         }
+        bridges::capture(deck, root, limits, &mut files, &mut total, abort)?;
         let tables = tables::capture(deck, root, limits, &mut total, abort)?;
         Ok(Self {
             files: files.into_values().collect(),
@@ -247,6 +252,7 @@ impl PreparedDataFiles {
                 ));
             }
         }
+        bridges::cover(&self.files, deck, limits, abort)?;
         tables::cover(&self.tables, deck, limits, abort)
     }
 

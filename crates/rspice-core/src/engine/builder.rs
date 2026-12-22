@@ -43,6 +43,7 @@ use std::sync::RwLock;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 use std::time::Duration;
 
+pub(in crate::engine) mod bridge_files;
 pub(in crate::engine) mod data_dependencies;
 mod frequency_output;
 mod ground_reference;
@@ -4607,14 +4608,13 @@ fn xspice_auto_bridge_standard_family_template(
 
     let type_name = xspice_auto_bridge_template_type_name(bridge.kind);
     let direction = xspice_auto_bridge_template_direction(bridge.kind);
-    let include_file = format!("bridge_{family}_{type_name}_{direction}.subcir");
-    let include_path = Path::new(&include_file);
-    let include_exists = if include_path.is_absolute() {
-        include_path.exists()
-    } else if let Some(parent) = source_path.and_then(Path::parent) {
-        parent.join(include_path).exists()
-    } else {
-        include_path.exists()
+    let include_file = bridge_files::family_bridge_file(family, bridge.kind);
+    // A host that read the circuit's files says whether it found this one.
+    let include_exists = match crate::xspice::registered_data_file(&include_file) {
+        Some(contents) => !contents.is_empty(),
+        None => source_path
+            .and_then(Path::parent)
+            .is_some_and(|folder| folder.join(&include_file).exists()),
     };
     if !include_exists {
         return None;
@@ -5724,7 +5724,7 @@ fn add_template_xspice_auto_bridge(
         _ => (&node_list, &event_list),
     };
 
-    let setup_card = format_xspice_auto_bridge_template_card(
+    let mut setup_card = format_xspice_auto_bridge_template_card(
         &template.key,
         &template.setup_card,
         &[
@@ -5747,7 +5747,7 @@ fn add_template_xspice_auto_bridge(
     )?;
 
     let setup_trimmed = setup_card.trim_start();
-    let setup_is_include = setup_trimmed
+    let mut setup_is_include = setup_trimmed
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".inc"));
     if !setup_is_include
@@ -5776,6 +5776,21 @@ fn add_template_xspice_auto_bridge(
         .chars()
         .next()
         .is_some_and(|ch| ch.eq_ignore_ascii_case(&'x'));
+
+    if setup_is_include
+        && let Some(file) = crate::netlist::include::parse_include_directive(setup_trimmed)
+    {
+        if let Some(contents) = crate::xspice::registered_data_file(&file) {
+            setup_card = contents.to_string();
+            setup_is_include = false;
+        } else if source_path.is_none() {
+            return Err(SimulationError::Circuit(format!(
+                "auto-bridge template '{}' includes '{file}', and this circuit has no folder to \
+                 read it from",
+                template.key
+            )));
+        }
+    }
 
     let generated_deck =
         format!("RSpice generated XSPICE auto bridge\n{setup_card}\n{device_card}\n.end\n");
@@ -5952,6 +5967,11 @@ fn add_planned_xspice_auto_bridges(
     let effective_templates =
         xspice_auto_bridge_effective_templates(templates, bridges, source_path, family_enabled);
     let templates = effective_templates.as_slice();
+    if family_enabled {
+        for warning in bridge_files::bridges_without_a_folder(bridges, source_path) {
+            log::warn!("{warning}");
+        }
+    }
     let mut consumed = vec![false; bridges.len()];
 
     for index in 0..bridges.len() {

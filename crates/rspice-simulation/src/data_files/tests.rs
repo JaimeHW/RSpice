@@ -428,3 +428,105 @@ fn a_missing_table_is_refused_at_preparation() {
         assert!(error.contains(named), "{named}: {error}");
     }
 }
+
+/// A run keeps a part family's bridge file as it was at preparation, or that
+/// there was none, and the two are different runs. A deck with no folder has
+/// none, and is told so once for the family.
+#[test]
+fn a_part_familys_bridge_file_is_kept_present_or_absent() {
+    let deck = "bridge file\n.param vcc=5\nrload mix 0 1k\n.model low d_pulldown\n\
+                alow off low\n.model inv d_inverter(family=\"fam\")\nainv off mix inv\n\
+                .tran 1n 20n\n.end\n";
+    let fixture = Fixture::new();
+    let limits = ResourceLimits::default();
+    let capture =
+        |root| PreparedDataFiles::capture(deck, root, limits, &NoAbort).expect("files are kept");
+    let file = |kept: &PreparedDataFiles| {
+        kept.files
+            .iter()
+            .find(|file| file.path == "bridge_fam_d_out.subcir")
+            .map(|file| (file.contents.clone(), file.read_from.is_some()))
+    };
+    let absent = capture(Some(&fixture.0));
+    assert_eq!(file(&absent), Some((String::new(), false)));
+    fixture.write("bridge_fam_d_out.subcir", "");
+    let empty = capture(Some(&fixture.0));
+    assert_eq!(file(&empty), Some(("\n".to_owned(), true)));
+    assert_ne!(absent.digest(), empty.digest());
+    assert_eq!(file(&capture(None)), Some((String::new(), false)));
+    let advice = |root| bridge_file_advice(deck, root, limits, &NoAbort).unwrap();
+    assert!(advice(Some(fixture.0.as_path())).is_empty());
+    let [line] = &advice(None)[..] else {
+        panic!("one line for the one family");
+    };
+    assert!(
+        line.contains("'fam'") && line.contains("no folder"),
+        "{line}"
+    );
+}
+
+/// A run never reads the bridge file another run holds under the same name: a
+/// run whose own file differs, one that has none, and one with no folder are
+/// each refused while it is held, and the last two agree with each other.
+#[test]
+fn runs_hold_a_part_familys_bridge_file_only_with_runs_that_agree_on_it() {
+    let family = format!("held{}", std::process::id());
+    let deck = format!(
+        "bridge file\nrload mix 0 1k\n.model low d_pulldown\nalow off low\n\
+         .model inv d_inverter(family=\"{family}\")\nainv off mix inv\n.tran 1n 20n\n.end\n"
+    );
+    let limits = ResourceLimits::default();
+    let capture = |root: Option<&Path>| {
+        PreparedDataFiles::capture(&deck, root, limits, &NoAbort).expect("files are kept")
+    };
+    let [one, other, bare] = [Fixture::new(), Fixture::new(), Fixture::new()];
+    let name = format!("bridge_{family}_d_out.subcir");
+    one.write(&name, "* one\n");
+    other.write(&name, "* other\n");
+    let [one, other, none, no_folder] = [
+        capture(Some(&one.0)),
+        capture(Some(&other.0)),
+        capture(Some(&bare.0)),
+        capture(None),
+    ];
+    let held = one.hold(limits).unwrap();
+    for run in [&other, &none, &no_folder] {
+        let refused = run.hold(limits).err().expect("the name is held");
+        assert!(refused.contains(&name), "{refused}");
+    }
+    drop(held);
+    let held = none.hold(limits).unwrap();
+    drop(no_folder.hold(limits).unwrap());
+    assert!(one.hold(limits).is_err());
+    drop(held);
+
+    // A task's deck may not name a family this run kept nothing for.
+    let covered = |deck: &str| one.cover(deck, limits, &NoAbort);
+    covered(&deck).unwrap();
+    let refused = covered(&deck.replace(&family, "unkept"))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("'unkept'"), "{refused}");
+}
+
+/// A bridge template must have the file it includes, so a deck that has no
+/// folder, or has no such file in it, is refused by the file's name.
+#[test]
+fn a_bridge_templates_missing_file_is_refused() {
+    let deck = "bridge file\nrload mix 0 1k\n.model low d_pulldown\nalow mix low\n.control\n\
+                pre_set auto_bridge_d_out = ( \".include own.sub\" \"xb%d %s %s own\" 1 )\n\
+                .endc\n.tran 1n 20n\n.end\n";
+    let fixture = Fixture::new();
+    for (root, reason) in [
+        (None, "no folder of its own"),
+        (Some(fixture.0.as_path()), "not found"),
+    ] {
+        let error = PreparedDataFiles::capture(deck, root, ResourceLimits::default(), &NoAbort)
+            .expect_err("the file is missing")
+            .to_string();
+        assert!(
+            error.contains("own.sub") && error.contains(reason),
+            "{error}"
+        );
+    }
+}
