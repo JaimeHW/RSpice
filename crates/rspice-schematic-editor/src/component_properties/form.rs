@@ -910,8 +910,9 @@ fn fact_value(ui: &mut Ui, label: &str, value: &str, font: egui::FontId, width: 
     job.wrap = egui::text::TextWrapping {
         max_width: width,
         max_rows: 1,
+        // A part's name has spaces: a cut at a word would leave room unused.
+        break_anywhere: true,
         overflow_character: Some('…'),
-        ..Default::default()
     };
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     ui.painter().galley(
