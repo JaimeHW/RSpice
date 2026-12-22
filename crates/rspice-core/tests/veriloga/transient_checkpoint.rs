@@ -2155,27 +2155,33 @@ d1 out 0 dcmc
         checkpoint_text.contains("generated_veriloga_states 1\n"),
         "the generated diode instance is serialized"
     );
+    // The model integrates the summed charge of each of its eight equation
+    // rows with a history of its own.
     assert!(
-        checkpoint_text.contains("ddt_state 5\n"),
-        "the CMC diode's five accepted ddt histories are serialized"
+        checkpoint_text.contains("ddt_state 8\n"),
+        "the accepted charge history of each of the CMC diode's equation rows is serialized"
     );
     let ddt_rows = checkpoint_text
         .lines()
-        .skip_while(|line| *line != "ddt_state 5")
+        .skip_while(|line| *line != "ddt_state 8")
         .skip(1)
-        .take(5)
+        .take(8)
+        .map(|row| row.split_whitespace().collect::<Vec<_>>())
         .collect::<Vec<_>>();
-    assert_eq!(ddt_rows.len(), 5);
+    assert_eq!(ddt_rows.len(), 8);
     assert!(
-        ddt_rows.iter().any(|row| {
-            let fields = row.split_whitespace().collect::<Vec<_>>();
-            fields.len() == 4
-                && fields[3] == "1"
-                && fields[..3]
-                    .iter()
-                    .any(|value| value.parse::<f64>().is_ok_and(|value| value != 0.0))
+        ddt_rows
+            .iter()
+            .all(|fields| fields.len() == 4 && fields[3] == "1"),
+        "every row's charge history is initialized at the checkpoint: {ddt_rows:?}"
+    );
+    assert!(
+        ddt_rows.iter().any(|fields| {
+            fields[..3]
+                .iter()
+                .any(|value| value.parse::<f64>().is_ok_and(|value| value != 0.0))
         }),
-        "the accepted diode-charge history is initialized and nonzero at the checkpoint"
+        "the accepted diode-charge history is nonzero at the checkpoint"
     );
 
     let checkpoint_path = std::env::temp_dir().join(format!(
@@ -2273,7 +2279,7 @@ d1 out 0 dcmc
 /// `1e-23 s` here, and a locked grid may legitimately prescribe a `1e-21 s`
 /// step the companion rule cannot build `1/dt` from. Answering that with
 /// inactive coefficients would evaluate the model with no `ddt` term at all --
-/// DIODE_CMC carries five accepted `ddt` histories, so what would come back is
+/// DIODE_CMC integrates a charge on each equation row, so what would come back is
 /// a charge-storing junction behaving as a resistor: converged, plausible and
 /// wrong.
 ///
