@@ -31,6 +31,9 @@ pub struct GeneratedBuiltinManifestDevice {
     pub package_name: String,
     pub file_count: usize,
     pub source_bytes: u64,
+    /// The analog operators with state whose output the power or the gain of
+    /// one of the model's noise sources reads, by name.
+    pub noise_reads: Vec<String>,
     pub workspace: GeneratedBuiltinWorkspaceResources,
 }
 

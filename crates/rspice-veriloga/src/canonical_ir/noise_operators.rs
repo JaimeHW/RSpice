@@ -110,6 +110,16 @@ impl NoiseOperators {
             equations: sites(function, |value| equations[usize::from(value)]),
         }
     }
+
+    /// The operators whose output a process's power or gain reads, by name.
+    #[cfg(feature = "rust-codegen")]
+    pub(crate) fn read(&self) -> std::collections::BTreeSet<&'static str> {
+        self.power
+            .values()
+            .chain(self.gain.values())
+            .map(|operator| operator.name())
+            .collect()
+    }
 }
 
 /// The site of an operator whose output a waveform carries. A `$limit` or a

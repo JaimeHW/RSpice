@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rspice_veriloga::rust_backend::validate_generated_builtins;
+use rspice_veriloga::rust_backend::{
+    parse_generated_builtin_manifest, validate_generated_builtins,
+};
 
 const LEGACY_LOCAL_SLOT_MARKERS: &[&str] =
     &["_slot: &mut f64", "_slot: &mut [f64]", " = *var_", "*var_"];
@@ -34,6 +36,29 @@ fn generated_veriloga_bundle_passes_the_authoritative_generator_audit() {
         manifest.device_count > 0,
         "authoritative generated-builtin manifest must not be empty"
     );
+}
+
+/// Transient noise measures a source with every `ddt`, `idt` and `idtmod` at
+/// its operating-point value, and refuses a deck's module whose noise reads
+/// one. A shipped model is not refused, so none may read one: its transient
+/// noise would be wrong without a word. The generator records what each reads.
+#[test]
+fn no_shipped_model_has_noise_that_reads_a_derivative_or_an_integral() {
+    let path = generated_veriloga_root().join("manifest.txt");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let manifest = parse_generated_builtin_manifest(&text).expect("a current manifest");
+    let reading: Vec<_> = manifest
+        .devices
+        .iter()
+        .filter(|device| {
+            let held = |name: &String| matches!(name.as_str(), "ddt" | "idt" | "idtmod");
+            device.noise_reads.iter().any(held)
+        })
+        .map(|device| format!("{}: {:?}", device.public_model_name, device.noise_reads))
+        .collect();
+    assert!(!manifest.devices.is_empty(), "the manifest lists no model");
+    assert!(reading.is_empty(), "{}", reading.join("\n"));
 }
 
 #[test]

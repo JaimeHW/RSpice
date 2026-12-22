@@ -1410,6 +1410,7 @@ fn generate_devices(
                 .iter()
                 .map(|file| file.contents.len() as u64)
                 .sum(),
+            noise_reads: generated.noise_reads,
             workspace,
         });
         kernel_structures.push(GeneratedKernelStructureReport {
@@ -1848,6 +1849,7 @@ fn generate_device_work_item(
         );
     }
     let generated = transpiler.transpile_measured(&compiled.artifact)?;
+    let noise_reads = noise_reads(&compiled.artifact)?;
     if progress {
         let metrics = &generated.metrics;
         log_generation_progress(
@@ -1911,10 +1913,25 @@ fn generate_device_work_item(
     Ok(GeneratedBuiltinModule {
         index,
         device,
+        noise_reads,
         kernel_regions,
         noise_invalidation_value_count,
         noise_shared_preprocess_value_count,
     })
+}
+
+/// The operators with state whose output the noise of `artifact` reads.
+fn noise_reads(artifact: &crate::canonical_ir::CanonicalIrArtifact) -> BuiltinResult<Vec<String>> {
+    let cfg = crate::canonical_ir::CfgModel::from_hir(&artifact.hir, &artifact.mir).map_err(
+        |diagnostics| {
+            format!(
+                "failed to lower '{}' to read its noise: {diagnostics:?}",
+                artifact.mir.module_name
+            )
+        },
+    )?;
+    let operators = crate::canonical_ir::noise_operators::NoiseOperators::of(&cfg);
+    Ok(operators.read().into_iter().map(String::from).collect())
 }
 
 fn render_compile_error(error: &CompileError) -> String {
@@ -1983,6 +2000,7 @@ fn validate_requested_generator_jobs(requested: Option<usize>) -> BuiltinResult<
 struct GeneratedBuiltinModule {
     index: usize,
     device: GeneratedRustDevice,
+    noise_reads: Vec<String>,
     kernel_regions: Vec<KernelRegionMetric>,
     noise_invalidation_value_count: [u64; 5],
     noise_shared_preprocess_value_count: u64,
@@ -2368,6 +2386,7 @@ mod tests {
                 package_name: String::new(),
                 file_count: 1,
                 source_bytes: 3,
+                noise_reads: Vec::new(),
                 workspace: Default::default(),
             }],
         )
@@ -2608,6 +2627,29 @@ mod tests {
             .expect_err("a name that would split a table cell must fail closed")
             .to_string();
         assert!(error.contains("piped|module"), "{error}");
+    }
+
+    /// The record names what a model's noise reads and leaves out what only
+    /// its equations read.
+    #[test]
+    fn the_manifest_records_the_operators_a_models_noise_reads() {
+        let source = "
+            module reads(p, n); inout p, n; electrical p, n;
+            real rate, phase, late;
+            analog begin
+              rate = ddt(V(p, n));
+              phase = idtmod(1.0e6, 0.0, 1.0);
+              late = absdelay(V(p, n), 1.0e-9);
+              I(p, n) <+ late + rate * white_noise(1.0, \"gain\");
+              I(p, n) <+ white_noise(1.0 + phase, \"power\");
+            end endmodule";
+        let compiled = VerilogACompiler::new(CompilerOptions::default())
+            .compile_canonical_ir(source)
+            .expect("the module compiles");
+        assert_eq!(
+            noise_reads(&compiled).expect("its noise"),
+            ["ddt", "idtmod"]
+        );
     }
 
     #[test]
