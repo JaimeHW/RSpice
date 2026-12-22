@@ -2508,6 +2508,7 @@ impl XyceTestRunner {
             method,
             xmu,
             trtol,
+            xtrtol,
             timeint_reltol,
             timeint_abstol,
             timeint_delmax,
@@ -2655,6 +2656,7 @@ impl XyceTestRunner {
             && method.as_deref() == method_selector
             && xmu.is_none()
             && trtol.is_none()
+            && xtrtol.is_none()
             && ramptime.is_none()
             && transient_startup_ramp.is_none()
             && *steady_state == rspice_core::netlist::SteadyStateOptions::default()
