@@ -172,9 +172,9 @@ fn generated_veriloga_entries() -> Vec<InstanceCatalogEntry> {
             Some(InstanceCatalogEntry {
                 identity,
                 display: format!(
-                    "{} · built-in Verilog-A · {} pin",
+                    "{} · built-in Verilog-A · {}",
                     descriptor.model_name,
-                    terminal_names.len()
+                    pins(&terminal_names)
                 ),
                 template,
                 terminal_names,
@@ -200,7 +200,7 @@ fn functional_entries() -> Vec<InstanceCatalogEntry> {
             template.value = descriptor.display_name.to_owned();
             InstanceCatalogEntry {
                 identity: descriptor.stable_id.to_owned(),
-                display: format!("{} · {} pin", descriptor.display_name, terminal_names.len()),
+                display: format!("{} · {}", descriptor.display_name, pins(&terminal_names)),
                 template,
                 terminal_names,
                 parameters: descriptor
@@ -234,7 +234,7 @@ fn converter_entries() -> Vec<InstanceCatalogEntry> {
             rspice_design::schematic::redrawn_pins::draw(&mut template);
             InstanceCatalogEntry {
                 identity: descriptor.stable_id.to_owned(),
-                display: format!("{} · {} pin", descriptor.display_name, terminal_names.len()),
+                display: format!("{} · {}", descriptor.display_name, pins(&terminal_names)),
                 template,
                 terminal_names,
                 parameters: converter_settings(descriptor.kind)
@@ -277,7 +277,7 @@ pub(crate) fn resolve_instance_catalog_entry<'a>(
     match partial.as_slice() {
         [entry] => Ok(*entry),
         [] => Err(format!(
-            "Replacement \u{201c}{}\u{201d} is not a ready primitive or library/cell/view master.",
+            "\u{201c}{}\u{201d} is no longer a part this project can place. Choose another.",
             authored.trim()
         )),
         entries => Err(ambiguous_message(authored, entries)),
@@ -328,7 +328,7 @@ fn primitive_entries(registry: &PropertyEditorSchema) -> Vec<InstanceCatalogEntr
             let mut template = Component::new(0, entry.kind, Point::origin());
             template.value = entry.kind.default_value().to_owned();
             let identity = format!("primitive/{}", enum_key(entry.kind));
-            let display = format!("{} \u{00b7} {} pin", entry.label, terminal_names.len());
+            let display = format!("{} \u{00b7} {}", entry.label, pins(&terminal_names));
             InstanceCatalogEntry {
                 identity,
                 display,
@@ -359,9 +359,9 @@ fn library_entries(model: &Model) -> Vec<InstanceCatalogEntry> {
             candidate.library, candidate.cell, candidate.view
         );
         let display = format!(
-            "{} \u{00b7} {} pin",
+            "{} \u{00b7} {}",
             candidate.cell,
-            candidate.binding.terminal_order.len()
+            pins(&candidate.binding.terminal_order)
         );
         let terminal_names = candidate.binding.terminal_order.clone();
         let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
@@ -493,10 +493,10 @@ fn disambiguate_duplicate_displays(entries: &mut [InstanceCatalogEntry]) {
             && let Some(binding) = entry.template.library_cell.as_ref()
         {
             entry.display = format!(
-                "{}/{} \u{00b7} {} pin",
+                "{}/{} \u{00b7} {}",
                 binding.library,
                 binding.cell,
-                entry.terminal_names.len()
+                pins(&entry.terminal_names)
             );
         }
     }
@@ -507,11 +507,11 @@ fn disambiguate_duplicate_displays(entries: &mut [InstanceCatalogEntry]) {
             && let Some(binding) = entry.template.library_cell.as_ref()
         {
             entry.display = format!(
-                "{}/{}/{} \u{00b7} {} pin",
+                "{}/{}/{} \u{00b7} {}",
                 binding.library,
                 binding.cell,
                 binding.view,
-                entry.terminal_names.len()
+                pins(&entry.terminal_names)
             );
         }
     }
@@ -536,6 +536,11 @@ fn ambiguous_message(authored: &str, entries: &[&InstanceCatalogEntry]) -> Strin
         "Replacement \u{201c}{}\u{201d} is ambiguous; enter one of these in full: {candidates}.",
         authored.trim()
     )
+}
+
+/// How many pins a part has, as its name in the list ends.
+fn pins(names: &[String]) -> String {
+    crate::ui::accessibility::counted(names.len(), "pin", "pins")
 }
 
 fn normalize(value: &str) -> String {

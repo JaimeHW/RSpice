@@ -1,5 +1,6 @@
-//! Replace instance: swap the selected instance's master for another one,
-//! reading first which pins and authored values the new master carries.
+//! Replace instance: another part in the place of the selected one, on the
+//! same wires. A table says first which of its pins and values the new part
+//! keeps, and asks where each wire goes that no pin name settles.
 
 use std::collections::HashSet;
 
@@ -10,15 +11,25 @@ use crate::state::{
     SchematicReplacementError, SchematicReplacementReview, SchematicReplacementSourceSpec,
     SchematicReplacementTargetSpec, SchematicReplacementTerminal, SymbolResolver,
 };
-use crate::ui::widgets::{CommandForm, DialogChoice, SelectGroup, TableColumn};
+use crate::ui::icons::Icon;
+use crate::ui::tokens::Tokens;
+use crate::ui::widgets::{
+    CommandForm, DIALOG_BODY_INSET, Dialog, DialogChoice, Problem, SelectGroup,
+};
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
+use rspice_design::schematic::component::UnchosenModel;
+use rspice_design::schematic::replacement::SchematicReplacementMappingStatus;
 use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
+use rspice_ui_kit::widgets::table::{
+    CELL_PAD, Cell, Column, DataTable, LineHeights, TableState, fitted_standard_width,
+};
 
 use crate::properties::PropertyEditorSchema;
 use crate::properties::property_bridge::get_primary_property_name;
 use crate::workbench::app::SchematicEditAuthority;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
+use crate::workbench::app::dialogs::selection::shared_properties::{MIXED, shared_sheet};
 use crate::workbench::app::schematic::instance_catalog::{
     InstanceCatalogEntry, instance_catalog, resolve_instance_catalog_entry,
 };
@@ -26,9 +37,9 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
 /// Isolated authority and draft for the Replace instance form. Current is a
-/// resolved fact; the replacement master is the only choice, picked from
-/// `candidates`. The selected component's stable identifier is retained so
-/// the commit cannot drift to a later selection.
+/// resolved fact; the new part is picked from `candidates`, and the pins its
+/// names do not settle from its free ones. The selected component's stable
+/// identifier is retained so the commit cannot drift to a later selection.
 #[derive(Debug, Clone, Default)]
 pub struct ReplaceInstanceDialogState {
     pub open: bool,
@@ -42,6 +53,12 @@ pub struct ReplaceInstanceDialogState {
     pub(crate) candidate_libraries: Vec<String>,
     /// What the reader typed to narrow the list.
     pub(crate) query: String,
+    /// The new part's pin for each wired pin it has none of that name for,
+    /// once the reader changed one: the old part's pin first.
+    pub(crate) pins: Vec<(String, String)>,
+    pub(crate) table: TableState,
+    /// The pin whose list is open, and the cell the list opens under.
+    pub(crate) choosing: Option<(String, egui::Rect)>,
     /// Replace every instance of the source's master on the drawing, not
     /// only the one selected.
     pub(crate) every_instance: bool,
@@ -77,6 +94,9 @@ impl ReplaceInstanceDialogState {
             candidates: request.candidates,
             candidate_libraries: request.candidate_libraries,
             query: String::new(),
+            pins: Vec::new(),
+            table: TableState::default(),
+            choosing: None,
             every_instance: false,
             authority: Some(request.authority),
             replacement_authority: Some(request.replacement_authority),
@@ -93,11 +113,34 @@ impl ReplaceInstanceDialogState {
     }
 
     pub(crate) fn mark_edited(&mut self) {
-        self.dirty = !self
-            .replacement
-            .trim()
-            .eq_ignore_ascii_case(self.initial_replacement.trim());
+        self.dirty = !self.pins.is_empty()
+            || !self
+                .replacement
+                .trim()
+                .eq_ignore_ascii_case(self.initial_replacement.trim());
         self.preview_error = None;
+    }
+
+    /// Replace the instance with `replacement`, whose pins are its own to
+    /// choose.
+    fn choose_part(&mut self, replacement: String) {
+        self.replacement = replacement;
+        self.pins.clear();
+        self.mark_edited();
+    }
+
+    /// Of `choices`, give `pin` the new part's pin `to`. The pin that had it
+    /// takes the one `pin` had, so none is left without.
+    fn choose_pin(&mut self, choices: &[(String, String)], pin: &str, to: &str) {
+        self.pins = choices.to_vec();
+        let Some(at) = self.pins.iter().position(|(from, _)| from == pin) else {
+            return;
+        };
+        if let Some(held) = self.pins.iter().position(|(_, held)| held == to) {
+            self.pins[held].1 = self.pins[at].1.clone();
+        }
+        self.pins[at].1 = to.to_owned();
+        self.mark_edited();
     }
 }
 
@@ -107,22 +150,10 @@ const PRIMARY: &str = "Replace";
 const DESCRIPTION: &str = "Replace the selected part, or every part like it, with another. The table says which pins and values the new part keeps.";
 /// What the form says when what it was opened on is no longer there.
 const REOPEN: &str = "The drawing changed. Close Replace instance and open it again.";
-/// The mapping table's columns: what the current master has, which of the
-/// two it is, and what the replacement makes of it.
-const MAPPING_COLUMNS: [TableColumn<'static>; 3] = [
-    TableColumn {
-        header: "Name",
-        mono: true,
-    },
-    TableColumn {
-        header: "Kind",
-        mono: false,
-    },
-    TableColumn {
-        header: "Replacement",
-        mono: false,
-    },
-];
+/// The most rows the table shows before they scroll.
+const MOST_ROWS: f32 = 9.0;
+/// The table's After replacing column, whose cells open the lists of pins.
+const AFTER: usize = 3;
 
 #[derive(Debug, Clone)]
 struct ResolvedReplacement {
@@ -131,6 +162,10 @@ struct ResolvedReplacement {
     /// What becomes of the pins and values, with the pin chosen for each
     /// wired one the new part has no pin of that name for.
     review: SchematicReplacementReview,
+    /// The table the reader confirms against, and how many of the values
+    /// they set are not kept.
+    rows: Vec<ReplacementRow>,
+    lost_values: usize,
     /// Why it cannot be made as it stands, when it cannot.
     refusal: Option<String>,
 }
@@ -140,6 +175,7 @@ struct ValidationCacheKey {
     source_component_id: u64,
     selected_component_id: Option<u64>,
     query: String,
+    pins: Vec<(String, String)>,
     every_instance: bool,
     dirty: bool,
     preview_error: Option<String>,
@@ -164,112 +200,277 @@ enum ReplacementValidation {
     Resolved(Box<ResolvedReplacement>),
 }
 
-/// One line of the mapping table: a pin, or a parameter the instance sets,
-/// and what the replacement makes of it.
+/// One row of the table: a pin, or a value the reader set, as it is now and
+/// as the replacement leaves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MappingLine {
+struct ReplacementRow {
     name: String,
     kind: &'static str,
-    outcome: String,
+    now: String,
+    after: Outcome,
 }
 
-/// What the reader confirms against: every pin and every authored value of
-/// the current master with what becomes of it, and how many authored values
-/// the replacement discards.
+/// What the replacement makes of a pin or a value. The table lists them in
+/// this order, so what is lost is never below the rows that show.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReplacementEvidence {
-    lines: Vec<MappingLine>,
-    /// The values the reader set that the new part does not keep.
-    lost_values: usize,
+enum Outcome {
+    ValueLost,
+    /// A pin with no wire, which the new part does not have.
+    PinLost,
+    /// A wired pin that no name settles: the new part's pin chosen for it.
+    Chosen(String),
+    /// A pin only the new part has.
+    New,
+    /// Kept, under the new part's name for it when that is another.
+    Kept(Option<String>),
 }
 
-impl ReplacementEvidence {
-    fn table(&self) -> Vec<Vec<String>> {
-        self.lines
-            .iter()
-            .map(|line| {
-                vec![
-                    line.name.clone(),
-                    line.kind.to_owned(),
-                    line.outcome.clone(),
-                ]
-            })
-            .collect()
+impl Outcome {
+    /// `source` as the new part's `target`.
+    fn kept(source: &str, target: &str) -> Self {
+        Self::Kept((!target.eq_ignore_ascii_case(source)).then(|| target.to_owned()))
+    }
+
+    const fn order(&self) -> u8 {
+        match self {
+            Self::ValueLost => 0,
+            Self::PinLost => 1,
+            Self::Chosen(_) => 2,
+            Self::New => 3,
+            Self::Kept(_) => 4,
+        }
+    }
+
+    fn cell(&self) -> Cell {
+        match self {
+            Self::ValueLost => Cell::problem("Not kept", Problem::Warning),
+            Self::PinLost => Cell::text("Not kept"),
+            Self::Chosen(pin) => Cell::text(pin).trailing(Icon::ChevronDown).editable(),
+            Self::New => Cell::text("New pin"),
+            Self::Kept(None) => Cell::faint("Kept"),
+            Self::Kept(Some(name)) => Cell::text(format!("Kept as {name}")),
+        }
     }
 }
 
-/// Project the reviewed preview into what the form shows.
-///
-/// The preview is the authority — the same value commit applies — so the
-/// mapping on screen is the mapping that will be made rather than a second
-/// reading of the two contracts. A replacement that does not resolve has no
-/// mapping to show; the footer says why. A parameter the instance never set
-/// loses nothing whichever master it lands on, so only authored ones are
-/// listed. `main` is the instance's own main value ([`main_value`]), which no
-/// replacement keeps.
-fn replacement_evidence(
-    validation: &ReplacementValidation,
-    main: Option<String>,
-) -> Option<ReplacementEvidence> {
-    let ReplacementValidation::Resolved(resolved) = validation else {
+/// The table for replacing `parts` as `review` reads it, and how many of the
+/// values set on them are not kept. Parts that differ share a row, which says
+/// so.
+fn replacement_rows(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    parts: &[SchematicReplacementAuthority],
+    review: &SchematicReplacementReview,
+) -> (Vec<ReplacementRow>, usize) {
+    let (mut rows, lost) = value_rows(registry, model, parts, review);
+    rows.extend(pin_rows(review));
+    // Pins before values among what is kept, as the part lists them.
+    rows.sort_by_key(|row| {
+        let kept = matches!(row.after, Outcome::Kept(_));
+        (row.after.order(), kept && row.kind != PIN)
+    });
+    (rows, lost)
+}
+
+const PIN: &str = "Pin";
+
+/// Each pin of the old parts and each pin only the new one has.
+fn pin_rows(review: &SchematicReplacementReview) -> Vec<ReplacementRow> {
+    let mut rows = Vec::<ReplacementRow>::new();
+    for mapping in (review.parts.iter()).flat_map(|part| &part.terminal_mappings) {
+        let now = if mapping.connected {
+            "Wired"
+        } else {
+            "Not wired"
+        };
+        if let Some(row) = rows.iter_mut().find(|row| row.name == mapping.source) {
+            if row.now != now {
+                row.now = MIXED.to_owned();
+            }
+            continue;
+        }
+        rows.push(ReplacementRow {
+            name: mapping.source.clone(),
+            kind: PIN,
+            now: now.to_owned(),
+            after: match (&mapping.target, mapping.status) {
+                (None, _) => Outcome::PinLost,
+                (Some(pin), SchematicReplacementMappingStatus::Chosen) => {
+                    Outcome::Chosen(pin.clone())
+                }
+                (Some(pin), _) => Outcome::kept(&mapping.source, pin),
+            },
+        });
+    }
+    for name in (review.parts.iter()).flat_map(|part| &part.new_terminals) {
+        if !(rows.iter()).any(|row| row.after == Outcome::New && row.name == *name) {
+            rows.push(ReplacementRow {
+                name: name.clone(),
+                kind: PIN,
+                now: "None".to_owned(),
+                after: Outcome::New,
+            });
+        }
+    }
+    rows
+}
+
+/// Each value set on the old parts, in their property sheet's order, and how
+/// many are not kept. No replacement keeps a part's main value; a cell's is
+/// its name.
+fn value_rows(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    parts: &[SchematicReplacementAuthority],
+    review: &SchematicReplacementReview,
+) -> (Vec<ReplacementRow>, usize) {
+    let Some(source) = parts.first().map(|part| part.source_component()) else {
+        return (Vec::new(), 0);
+    };
+    // Each value's own name, the new part's name for it, and what each part
+    // that sets it sets it to.
+    let mut set = Vec::<(&str, Option<&str>, Vec<&str>)>::new();
+    let main = parts
+        .iter()
+        .map(|part| part.source_component().value.trim())
+        .collect::<Vec<_>>();
+    let mut lost = main
+        .iter()
+        .filter(|value| source.kind != ComponentType::CellInstance && !value.is_empty())
+        .count();
+    if lost > 0 {
+        set.push((get_primary_property_name(source.kind), None, main));
+    }
+    let own = set.len();
+    for mapping in (review.parts.iter()).flat_map(|part| &part.parameter_mappings) {
+        let Some(value) = mapping.value.as_deref() else {
+            continue;
+        };
+        lost += usize::from(mapping.target.is_none());
+        match (set[own..].iter_mut()).find(|(name, ..)| *name == mapping.source) {
+            Some((.., values)) => values.push(value),
+            None => set.push((&mapping.source, mapping.target.as_deref(), vec![value])),
+        }
+    }
+    let sheet = shared_sheet(registry, model, source);
+    let defined = |name: &str| {
+        (sheet.iter().flat_map(|sheet| sheet.iter()).enumerate())
+            .find(|(_, definition)| definition.name.eq_ignore_ascii_case(name))
+            .map(|(at, definition)| (at, definition.display_name.clone()))
+    };
+    let mut rows = set
+        .into_iter()
+        .map(|(name, target, values)| {
+            let alike = values.len() == parts.len() && values.iter().all(|one| *one == values[0]);
+            let (at, shown) = defined(name).unwrap_or_else(|| (usize::MAX, name.to_owned()));
+            let row = ReplacementRow {
+                name: shown,
+                kind: "Parameter",
+                now: if alike { values[0] } else { MIXED }.to_owned(),
+                after: target.map_or(Outcome::ValueLost, |target| Outcome::kept(name, target)),
+            };
+            (at, row)
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|(at, _)| *at);
+    (rows.into_iter().map(|(_, row)| row).collect(), lost)
+}
+
+/// The table's columns, each as wide as its widest words: After replacing as
+/// any pin that can be chosen there, so a choice never widens it. What is
+/// left over goes to Now, whose values run longest.
+fn table_columns(ui: &egui::Ui, resolved: &ResolvedReplacement) -> [Column; 4] {
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let width = |head: &str, cells: Vec<Cell>| fitted_standard_width(ui, head, &cells);
+    let words = |of: fn(&ReplacementRow) -> &str| {
+        resolved
+            .rows
+            .iter()
+            .map(|row| Cell::text(of(row)))
+            .collect::<Vec<_>>()
+    };
+    let after = (resolved.rows.iter().map(|row| row.after.cell()))
+        .chain((resolved.review.free_pins.iter()).map(|pin| Outcome::Chosen(pin.clone()).cell()))
+        .collect();
+    let [name, kind, now, last] = ["Name", "Kind", "Now", "After replacing"];
+    [
+        Column::words(name, width(name, words(|row| &row.name)) + edge).unsortable(),
+        Column::words(kind, width(kind, words(|row| row.kind))).unsortable(),
+        Column::reading(now, width(now, words(|row| &row.now))).unsortable(),
+        Column::words(last, width(last, after) + edge).unsortable(),
+    ]
+}
+
+/// The table of `resolved`, edge to edge down to the buttons: the pin the
+/// reader chose for a wired one, when they chose.
+fn replacement_table(
+    ui: &mut egui::Ui,
+    table: &mut TableState,
+    choosing: &mut Option<(String, egui::Rect)>,
+    resolved: &ResolvedReplacement,
+) -> Option<(String, String)> {
+    let columns = table_columns(ui, resolved);
+    let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
+    // Whole rows, so no strip of one is left over the buttons.
+    let shown = Dialog::body_ceiling(ui).map_or(MOST_ROWS, |end| {
+        ((end - ui.cursor().top() - lines.head) / lines.row).floor()
+    });
+    let response = DataTable::new(
+        "design.replace-instance.table",
+        &columns,
+        resolved.rows.len(),
+    )
+    .state(table)
+    .standard_rows()
+    .edge_inset(DIALOG_BODY_INSET)
+    .ends_on_rule()
+    .max_height(lines.head + shown.clamp(1.0, MOST_ROWS) * lines.row)
+    .show(ui, |at| {
+        let row = &resolved.rows[at];
+        vec![
+            Cell::text(&row.name),
+            Cell::faint(row.kind),
+            Cell::text(&row.now),
+            row.after.cell(),
+        ]
+    });
+    // The list of pins opens under its cell, as the Stimuli page's Driven by
+    // does.
+    let list = egui::Id::new("design.replace-instance.pins");
+    if let Some((at, AFTER)) = response.edit
+        && let Some(row) = resolved.rows.get(at)
+    {
+        let cell = response.edit_rect.unwrap_or_else(|| ui.min_rect());
+        *choosing = Some((row.name.clone(), cell));
+        egui::Popup::open_id(ui.ctx(), list);
+    }
+    let (pin, cell) = choosing.clone()?;
+    let taken = (resolved.review.target.pin_choices().iter())
+        .find(|(from, _)| *from == pin)
+        .filter(|_| egui::Popup::is_id_open(ui.ctx(), list));
+    let Some((_, taken)) = taken else {
+        *choosing = None;
         return None;
     };
-    let compatibility = resolved.review.parts.first()?;
-    let pins = compatibility
-        .terminal_mappings
-        .iter()
-        .map(|mapping| MappingLine {
-            name: mapping.source.clone(),
-            kind: "Pin",
-            outcome: carried_outcome(&mapping.source, mapping.target.as_deref())
-                .unwrap_or_else(|| "Not kept".to_owned()),
-        });
-    let value = main.map(|name| MappingLine {
-        name,
-        kind: "Parameter",
-        outcome: "Not kept".to_owned(),
+    let mut picked = None;
+    crate::ui::widgets::menu_popup_at(
+        list,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(cell.left_bottom()),
+        ui.layer_id(),
+    )
+    .open_memory(None)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+    .show(|ui| {
+        let sides = egui::Frame::popup(ui.style()).total_margin().sum().x;
+        ui.set_min_width(cell.width() - sides);
+        for free in &resolved.review.free_pins {
+            if ui.selectable_label(free == taken, free).clicked() {
+                picked = Some((pin.clone(), free.clone()));
+            }
+        }
     });
-    let lost_values = usize::from(value.is_some())
-        + (compatibility.parameter_mappings.iter())
-            .filter(|mapping| mapping.value.is_some() && mapping.target.is_none())
-            .count();
-    let parameters = compatibility
-        .parameter_mappings
-        .iter()
-        .filter(|mapping| mapping.value.is_some())
-        .map(|mapping| MappingLine {
-            name: mapping.source.clone(),
-            kind: "Parameter",
-            outcome: carried_outcome(&mapping.source, mapping.target.as_deref())
-                .unwrap_or_else(|| "Not kept".to_owned()),
-        });
-    Some(ReplacementEvidence {
-        lines: pins.chain(value).chain(parameters).collect(),
-        lost_values,
-    })
-}
-
-/// What the main value of `component` is called, when it has one. A cell's is
-/// its name, which is not a value of its own.
-fn main_value(registry: &PropertyEditorSchema, component: &Component) -> Option<String> {
-    if component.kind == ComponentType::CellInstance || component.value.trim().is_empty() {
-        return None;
-    }
-    let name = registry
-        .get(component.kind)
-        .and_then(|sheet| sheet.get(get_primary_property_name(component.kind)))
-        .map_or("Value", |definition| definition.display_name.as_str());
-    Some(name.to_owned())
-}
-
-/// "Carried", or "Carried as <name>" when the new master names it otherwise.
-fn carried_outcome(source: &str, target: Option<&str>) -> Option<String> {
-    let target = target?;
-    Some(if target.eq_ignore_ascii_case(source) {
-        "Carried".to_owned()
-    } else {
-        format!("Carried as {target}")
-    })
+    picked
 }
 
 /// What the replacement costs, stated in the footer before Replace is
@@ -367,14 +568,15 @@ pub fn open_replace_instance_dialog(
     });
 }
 
-/// The heading a catalog entry is listed under: its library, or "Built-in"
-/// for a primitive or a device that names none.
+/// The heading a catalog entry is listed under: its library, RSpice's own as
+/// the product is written, or "Built-in" for a primitive or a device that
+/// names none.
 fn catalog_library(entry: &InstanceCatalogEntry) -> String {
-    entry
-        .template
-        .library_cell
-        .as_ref()
-        .map_or_else(|| "Built-in".to_owned(), |binding| binding.library.clone())
+    match &entry.template.library_cell {
+        None => "Built-in".to_owned(),
+        Some(binding) if binding.library == "rspice" => "RSpice".to_owned(),
+        Some(binding) => binding.library.clone(),
+    }
 }
 
 /// The candidates grouped by library, in the order each library first
@@ -406,16 +608,11 @@ impl ReplaceInstance<'_> {
             return;
         }
         let validation = validation_for_repaint(ctx, self.dialog, self.registry, self.model);
-        let main = self
-            .dialog
-            .replacement_authority
-            .as_ref()
-            .and_then(|authority| main_value(self.registry, authority.source_component()));
-        let evidence = replacement_evidence(&validation, main);
-        let consequence = evidence
-            .as_ref()
-            .and_then(|evidence| lost_values_note(evidence.lost_values));
-        let table = evidence.as_ref().map(ReplacementEvidence::table);
+        let resolved = match &validation {
+            ReplacementValidation::Resolved(resolved) => Some(resolved.as_ref()),
+            ReplacementValidation::Invalid(_) => None,
+        };
+        let consequence = resolved.and_then(|resolved| lost_values_note(resolved.lost_values));
         // Every instance of the master, as KiCad's Change Symbols and
         // Virtuoso's Replace offer beside the selected one.
         let others = other_instances(self.model, self.dialog.source_component_id).len();
@@ -441,47 +638,55 @@ impl ReplaceInstance<'_> {
             })
             .collect::<Vec<_>>();
         let mut picked = None;
+        let mut chosen = None;
         let choice = CommandForm::new(TITLE, PRIMARY)
             .wide()
             .describe(DESCRIPTION)
             .primary_enabled(validation.can_commit())
             .status(validation.error().map_or(Ok(None), Err))
             .consequence(consequence.as_deref())
-            .show(ctx, |rows| {
-                rows.value("Current", &dialog.current);
-                if others > 0 {
-                    let mut scope = usize::from(dialog.every_instance);
-                    if rows.choice(
-                        "Instances",
-                        &["This instance", every_instance.as_str()],
-                        &mut scope,
-                    ) {
-                        dialog.every_instance = scope == 1;
-                        dialog.preview_error = None;
+            .show_over(
+                ctx,
+                |rows| {
+                    rows.value("Current", &dialog.current);
+                    if others > 0 {
+                        let mut scope = usize::from(dialog.every_instance);
+                        if rows.choice(
+                            "Instances",
+                            &["This instance", every_instance.as_str()],
+                            &mut scope,
+                        ) {
+                            dialog.every_instance = scope == 1;
+                            dialog.preview_error = None;
+                        }
                     }
-                }
-                // A searchable list grouped by library, as KiCad's Change
-                // Symbol opens its chooser: a catalog of every library cell
-                // is too long to scroll.
-                picked = rows.searchable_select(
-                    "Replace with",
-                    "replace-instance-master",
-                    &dialog.replacement,
-                    &select_groups,
-                    &mut dialog.query,
-                );
-                if let Some(table) = table.as_ref() {
-                    rows.table(&MAPPING_COLUMNS, table);
-                }
-                None
-            });
+                    // A searchable list grouped by library, as KiCad's Change
+                    // Symbol opens its chooser: a catalog of every library cell
+                    // is too long to scroll.
+                    picked = rows.searchable_select(
+                        "Replace with",
+                        "replace-instance-master",
+                        &dialog.replacement,
+                        &select_groups,
+                        &mut dialog.query,
+                    );
+                    None
+                },
+                |ui| {
+                    let (table, choosing) = (&mut dialog.table, &mut dialog.choosing);
+                    chosen = resolved
+                        .and_then(|resolved| replacement_table(ui, table, choosing, resolved));
+                },
+            );
         let picked = picked.and_then(|(group, option)| groups.get(group)?.1.get(option).copied());
         if let Some(index) = picked {
             let dialog = &mut *self.dialog;
             if let Some(display) = dialog.candidates.get(index).cloned() {
-                dialog.replacement = display;
-                dialog.mark_edited();
+                dialog.choose_part(display);
             }
+        } else if let (Some((pin, to)), Some(resolved)) = (chosen, resolved) {
+            self.dialog
+                .choose_pin(resolved.review.target.pin_choices(), &pin, &to);
         }
         match choice {
             DialogChoice::Primary => self.commit_instance_replacement(),
@@ -619,13 +824,7 @@ fn validate_draft(
     if authority.component_id() != draft.source_component_id {
         return ReplacementValidation::Invalid(REOPEN.to_owned());
     }
-    let validation = resolve_replacement(
-        registry,
-        model,
-        authority,
-        &draft.replacement,
-        draft.every_instance,
-    );
+    let validation = resolve_replacement(registry, model, authority, draft);
     if !draft.dirty
         && let ReplacementValidation::Resolved(resolved) = &validation
     {
@@ -650,6 +849,7 @@ fn validation_for_repaint(
         source_component_id: draft.source_component_id,
         selected_component_id: model.schematic.session.editor.selection.single_component(),
         query: draft.replacement.trim().to_ascii_lowercase(),
+        pins: draft.pins.clone(),
         every_instance: draft.every_instance,
         dirty: draft.dirty,
         preview_error: draft.preview_error.clone(),
@@ -683,11 +883,10 @@ fn resolve_replacement(
     registry: &PropertyEditorSchema,
     model: &Model,
     authority: &SchematicReplacementAuthority,
-    authored: &str,
-    every_instance: bool,
+    draft: &ReplaceInstanceDialogState,
 ) -> ReplacementValidation {
     let catalog = instance_catalog(registry, model);
-    let entry = match resolve_instance_catalog_entry(&catalog, authored) {
+    let entry = match resolve_instance_catalog_entry(&catalog, &draft.replacement) {
         Ok(entry) => entry,
         Err(error) => return ReplacementValidation::Invalid(error),
     };
@@ -696,13 +895,15 @@ fn resolve_replacement(
             "This is the part already placed. Choose a different one.".to_owned(),
         );
     }
-    let authorities = if every_instance {
+    let authorities = if draft.every_instance {
         every_instance_authorities(&catalog, model, authority)
     } else {
         Ok(vec![authority.clone()])
     };
     let review = authorities.and_then(|authorities| {
-        let target = entry.target_spec(model)?;
+        let target = entry
+            .target_spec(model)?
+            .with_pin_choices(draft.pins.clone());
         let review = model
             .schematic
             .review_replacement(&authorities, &target)
@@ -716,7 +917,7 @@ fn resolve_replacement(
     // Every part is checked as the commit will make it: all of them replaced
     // together, each against what the ones before it left.
     let refusal = validate_downstream(model, |candidate, symbols| {
-        if every_instance {
+        if draft.every_instance {
             candidate
                 .replace_instances(&authorities, &review.target, symbols)
                 .map(drop)
@@ -727,8 +928,11 @@ fn resolve_replacement(
         }
     })
     .err()
-    .map(DownstreamRefusal::message);
+    .map(|refusal| refusal.of(&entry.template));
+    let (rows, lost_values) = replacement_rows(registry, model, &authorities, &review);
     ReplacementValidation::Resolved(Box::new(ResolvedReplacement {
+        rows,
+        lost_values,
         identity: entry.identity.clone(),
         display: entry.display.clone(),
         review,
@@ -907,6 +1111,22 @@ struct DownstreamRefusal {
 impl DownstreamRefusal {
     fn message(self) -> String {
         self.message
+    }
+
+    /// The same for the reader who chose `part`: one that runs nothing until
+    /// it has a model says that.
+    fn of(self, part: &Component) -> String {
+        match part.unchosen_model() {
+            Some(UnchosenModel::MustBeChosen(device))
+                if self.kind == NoReplacement::BreaksNetlist =>
+            {
+                format!(
+                    "The new part has no model, and a {} needs one of its own.",
+                    device.singular()
+                )
+            }
+            _ => self.message,
+        }
     }
 }
 
@@ -1105,13 +1325,12 @@ fn validate_downstream(
         .map(|error| error.to_string())
         .collect::<Vec<_>>();
     if !new_errors.is_empty() {
-        return Err(refused(
-            NoReplacement::BreaksNetlist,
-            format!(
-                "The new part makes the netlist fail: {}",
-                new_errors.join(" ")
-            ),
-        ));
+        // Each is a sentence of its own, which some leave without its stop.
+        let sentences = new_errors
+            .iter()
+            .map(|error| format!("{}.", error.trim().trim_end_matches('.')))
+            .collect::<Vec<_>>();
+        return Err(refused(NoReplacement::BreaksNetlist, sentences.join(" ")));
     }
     Ok(())
 }
@@ -1989,7 +2208,6 @@ pub(crate) mod tests {
             &state.design.property_registry,
             &state.model,
         );
-        assert!(replacement_evidence(&validation, None).is_none());
         assert!(matches!(
             validation,
             ReplacementValidation::Invalid(message) if message.contains("ambiguous")
@@ -2037,48 +2255,172 @@ pub(crate) mod tests {
         );
     }
 
-    /// The table names what is kept and what is not, and the footer counts
-    /// the values that go: a parameter the new part does not have, and the
-    /// main value the drawing shows, whether or not it is the one a new part
-    /// starts with.
+    /// Opens the form with `replacement` chosen.
+    fn open_with(state: &mut DesignTestHost, replacement: &str) {
+        open_replace_instance_dialog(
+            &mut state.design.replace_instance,
+            &state.design.property_registry,
+            &state.model,
+            &mut state.workbench,
+        );
+        assert!(state.design.replace_instance.open);
+        state
+            .design
+            .replace_instance
+            .choose_part(replacement.to_owned());
+    }
+
+    fn row(state: &DesignTestHost, name: &str) -> Option<(String, Outcome)> {
+        (resolved(state).rows.into_iter())
+            .find(|row| row.name == name)
+            .map(|row| (row.now, row.after))
+    }
+
+    /// The table names what is not kept, and the footer counts the values
+    /// that go: a parameter the new part does not have, and the main value
+    /// the drawing shows, whether or not it is the one a new part starts with.
     #[test]
     fn a_value_the_new_part_does_not_keep_is_named_and_counted() {
         for value in ["5", "12"] {
             let mut state = placed_source("legacy_tail=3n");
             state.model.schematic.document_mut_for_test().components[0].value = value.to_owned();
-            open_replace_instance_dialog(
-                &mut state.design.replace_instance,
-                &state.design.property_registry,
-                &state.model,
-                &mut state.workbench,
+            open_with(&mut state, "primitive/currentsource");
+            assert_eq!(
+                row(&state, "legacy_tail"),
+                Some(("3n".to_owned(), Outcome::ValueLost))
             );
-            let validation = validate_draft(
-                &state.design.replace_instance,
-                &state.design.property_registry,
-                &state.model,
+            assert_eq!(
+                row(&state, "DC voltage"),
+                Some((value.to_owned(), Outcome::ValueLost))
             );
-            assert!(validation.can_commit(), "the fixture can be replaced");
-            let main = main_value(
-                &state.design.property_registry,
-                &state.model.schematic.document().components[0],
-            );
-            let evidence =
-                replacement_evidence(&validation, main).expect("a replacement has a table");
-            let outcome = |name: &str| {
-                (evidence.lines.iter())
-                    .find(|line| line.name == name)
-                    .map(|line| (line.kind, line.outcome.as_str()))
-            };
-            assert_eq!(outcome("legacy_tail"), Some(("Parameter", "Not kept")));
-            assert_eq!(outcome("DC voltage"), Some(("Parameter", "Not kept")));
-            assert_eq!(evidence.lost_values, 2);
-            assert_eq!(outcome("+"), Some(("Pin", "Carried")));
+            assert_eq!(resolved(&state).lost_values, 2);
         }
         assert_eq!(lost_values_note(0), None);
         assert_eq!(lost_values_note(1).as_deref(), Some("1 value is not kept."));
         assert_eq!(
             lost_values_note(2).as_deref(),
             Some("2 values are not kept.")
+        );
+    }
+
+    /// What is lost is listed first, then the pins to choose, then the new
+    /// part's own, and what is kept last.
+    #[test]
+    fn what_is_lost_is_listed_before_what_is_kept() {
+        let (mut state, _) = wired_parts(&[(ComponentType::NpnBjt, &["B"])]);
+        let part = &mut state.model.schematic.document_mut_for_test().components[0];
+        part.value = "2N3904".to_owned();
+        part.params = "area=2 m=3".to_owned();
+        open_with(&mut state, "primitive/nmos");
+        let rows = (resolved(&state).rows.into_iter())
+            .map(|row| (row.name, row.now, row.after))
+            .collect::<Vec<_>>();
+        let listed = rows
+            .iter()
+            .map(|(name, now, after)| (name.as_str(), now.as_str(), after.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            [
+                ("Model", "2N3904", Outcome::ValueLost),
+                ("Area factor", "2", Outcome::ValueLost),
+                ("C", "Not wired", Outcome::PinLost),
+                ("E", "Not wired", Outcome::PinLost),
+                ("B", "Wired", Outcome::Chosen("G".to_owned())),
+                ("D", "None", Outcome::New),
+                ("S", "None", Outcome::New),
+                ("B", "None", Outcome::New),
+                ("Multiplier", "3", Outcome::Kept(None)),
+            ]
+        );
+    }
+
+    /// Choosing the pin another wire has swaps the two, so no wire is left
+    /// without one, and the wires go where the reader sent them. Another part
+    /// starts from its own likeliest pins.
+    #[test]
+    fn choosing_a_pin_another_wire_has_swaps_the_two() {
+        let (mut state, ids) = wired_parts(&[(ComponentType::Resistor, &["+", "-"])]);
+        open_with(&mut state, "primitive/diode");
+        let guess = resolved(&state).review.target.pin_choices().to_vec();
+        assert_eq!(guess, pairs(&[("+", "A"), ("-", "K")]));
+        let dialog = &mut state.design.replace_instance;
+        dialog.choose_pin(&guess, "+", "K");
+        assert_eq!(
+            resolved(&state).review.target.pin_choices(),
+            pairs(&[("+", "K"), ("-", "A")])
+        );
+
+        state
+            .design
+            .replace_instance
+            .choose_part("primitive/nmos".to_owned());
+        assert_eq!(
+            resolved(&state).review.target.pin_choices(),
+            pairs(&[("+", "D"), ("-", "G")])
+        );
+
+        let dialog = &mut state.design.replace_instance;
+        dialog.choose_part("primitive/diode".to_owned());
+        dialog.choose_pin(&guess, "+", "K");
+        commit(&mut state);
+        assert_eq!(wired_pins(&state, ids[0]), ["K", "A"]);
+    }
+
+    /// A part that cannot run as it is placed says in one plain sentence what
+    /// it is missing, under the table that shows the rest.
+    #[test]
+    fn a_part_that_needs_a_model_or_a_file_says_so() {
+        for (part, missing) in [
+            (
+                "primitive/npnbjt5",
+                "The new part has no model, and a self-heating transistor needs one of its own.",
+            ),
+            (
+                "primitive/voltagesourcepwlfile",
+                "V PWL File 'V1' has no data file selected.",
+            ),
+        ] {
+            let (mut state, _) = wired_parts(&[(ComponentType::Resistor, &["+", "-"])]);
+            open_with(&mut state, part);
+            let resolved = resolved(&state);
+            assert_eq!(resolved.refusal.as_deref(), Some(missing));
+            assert!(!resolved.rows.is_empty());
+        }
+    }
+
+    /// With every instance replaced, one row stands for all of them and says
+    /// where they differ, and each value that goes is counted.
+    #[test]
+    fn the_table_speaks_for_every_instance() {
+        let (mut state, _) = wired_parts(&[
+            (ComponentType::Resistor, &["+"]),
+            (ComponentType::Resistor, &["+", "-"]),
+            (ComponentType::Resistor, &["+"]),
+        ]);
+        let parts = &mut state.model.schematic.document_mut_for_test().components;
+        parts[1].value = "10k".to_owned();
+        parts[2].value = "22k".to_owned();
+        open_with(&mut state, "primitive/diode");
+        assert_eq!(
+            row(&state, "Resistance"),
+            Some(("1k".to_owned(), Outcome::ValueLost))
+        );
+        assert_eq!(resolved(&state).lost_values, 1);
+
+        state.design.replace_instance.every_instance = true;
+        assert_eq!(
+            row(&state, "Resistance"),
+            Some((MIXED.to_owned(), Outcome::ValueLost))
+        );
+        assert_eq!(resolved(&state).lost_values, 3);
+        assert_eq!(
+            row(&state, "+"),
+            Some(("Wired".to_owned(), Outcome::Chosen("A".to_owned())))
+        );
+        assert_eq!(
+            row(&state, "-"),
+            Some((MIXED.to_owned(), Outcome::Chosen("K".to_owned())))
         );
     }
 

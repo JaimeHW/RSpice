@@ -120,12 +120,12 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             },
             source_component_id: 1,
             current: "U1 \u{00b7} OPA189".to_owned(),
-            replacement: "OPA188 \u{00b7} 5 pin".to_owned(),
+            replacement: "OPA188 \u{00b7} 5 pins".to_owned(),
             initial_target_identity: "work/OPA188/schematic".to_owned(),
             initial_target_spec: rspice_app_state::state::SchematicReplacementTargetSpec::primitive(
                 rspice_app_state::state::ComponentType::Resistor,
             ),
-            candidates: vec!["OPA188 \u{00b7} 5 pin".to_owned()],
+            candidates: vec!["OPA188 \u{00b7} 5 pins".to_owned()],
             candidate_libraries: vec!["work".to_owned()],
         });
     });
