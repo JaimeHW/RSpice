@@ -1147,6 +1147,105 @@ endmodule
         assert!(error.to_string().contains("deterministic phase"), "{error}");
     }
 
+    /// `NOISY_VA`'s conductance with its white source multiplied by `gain`
+    /// and its power by `power`, both free to read `g`, which is `operator`.
+    fn gated(operator: &str, power: &str, gain: &str) -> String {
+        format!(
+            "`include \"disciplines.vams\"\n`timescale 1ns/1ps\n\
+             module gated(p, n, c);\n\
+             inout p, n, c; electrical p, n, c, held; real g;\n\
+             analog begin\n\
+             V(held) <+ {operator};\n\
+             g = {operator};\n\
+             I(p, n) <+ V(p, n)/1000.0 + {gain}*white_noise(1e-18*{power}, \"w\");\n\
+             end\nendmodule\n"
+        )
+    }
+
+    /// A noise power or gain that reads a `ddt`, an `idt` or an `idtmod` is
+    /// refused before the run solves anything, by instance, module and
+    /// operator. The measurement holds each at its operating-point value, and
+    /// a source it switches on once stayed silent for the whole run.
+    #[test]
+    fn noise_that_reads_a_held_operator_is_a_typed_refusal() {
+        for (name, operator) in [
+            ("ddt", "ddt(1e-9*V(c))"),
+            ("idt", "idt(1e6*V(c), 0.0)"),
+            ("idtmod", "idtmod(1e6, 0.0, 1.0)"),
+        ] {
+            for (place, power, gain) in [("power", "abs(g)", "1.0"), ("gain", "1.0", "g")] {
+                let error = refused("gated", &gated(operator, power, gain), "x1 p 0 p gated");
+                assert_shaping_refusal(&error, "analysis.tran.noise.held_operator", "gated");
+                let message = error.to_string();
+                assert!(
+                    message.contains(&format!("the {place} of a noise source reads `{name}`")),
+                    "{name} in the {place}: {message}"
+                );
+            }
+        }
+    }
+
+    /// Operators the refusal above must leave alone, over the same 22.36 mV
+    /// source: the gain follows `V(c)`, which is 1 V for the first 2 µs and
+    /// 0 V after 2.05 µs. The held samples of the first span are the ungated
+    /// source's, so their σ keeps the 99% interval of
+    /// [`mixed_and_runtime_module_noise_reach_the_transient`], here from 1900
+    /// samples too. A `transition`, a `slew` and a one-sample `absdelay` are
+    /// exactly 0 once `V(c)` is and their own ramps or delay have passed, and
+    /// the noise with them.
+    ///
+    /// The last two cases read the refused operators as the refusal says to:
+    /// through a node the module drives, or for something other than noise.
+    #[test]
+    fn noise_follows_the_operators_transient_noise_can_realize() {
+        const RAMP: f64 = 0.05e-6;
+        for (label, operator, power, gain) in [
+            (
+                "transition",
+                "transition(V(c) > 0.5 ? 1.0 : 0.0, 0.0, 1n, 1n)",
+                "1.0",
+                "g",
+            ),
+            ("slew", "slew(V(c), 1e9, -1e9)", "1.0", "g"),
+            ("absdelay", "absdelay(V(c), 1n)", "1.0", "g"),
+            (
+                "node of an idt",
+                "idt(V(c) < 0.5 ? -1.0e6 : 0.0, 1.0)",
+                "1.0",
+                "V(held)",
+            ),
+            (
+                "idtmod beside the noise",
+                "idtmod(1e6, 0.0, 1.0)",
+                "1.0",
+                "V(c)",
+            ),
+        ] {
+            let module = ModelFile::new("gated", &gated(operator, power, gain));
+            let deck = format!(
+                "* gated noise\n\
+                 vc c 0 PWL(0 1 2u 1 2.05u 0)\n\
+                 x1 p 0 c gated\n\
+                 .va \"{}\" gated\n\
+                 .tran 1n 4u NOISEFMAX=500meg NOISESEED=7\n\
+                 .end\n",
+                module.deck_path()
+            );
+            let result = run(&deck, 4.0e-6, 1.0e-9);
+            let samples = held_samples(&result, "p", NT);
+            let on = std_dev(&window(&samples, NT, 0.1e-6, 2.0e-6));
+            assert_within(&format!("σ gated by {label}, on (V)"), on, 21.4e-3, 23.3e-3);
+            if !label.starts_with("node") {
+                let off = window(&samples, NT, 2.0e-6 + 2.0 * RAMP, 4.0e-6);
+                assert!(
+                    off.iter().all(|value| *value == 0.0),
+                    "{label}: the gated source is still on after {:e} s",
+                    2.0e-6 + 2.0 * RAMP
+                );
+            }
+        }
+    }
+
     #[test]
     fn absdelay_tracks_bias_refresh_without_restarting_the_history() {
         let file = ModelFile::new(

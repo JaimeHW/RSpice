@@ -139,6 +139,53 @@ impl CollectedNoiseProcess {
     }
 }
 
+/// Refuse a runtime Verilog-A module whose noise power or gain reads a `ddt`,
+/// an `idt` or an `idtmod`.
+///
+/// The collector measures a module's noise with each of those at its
+/// operating-point value, where a `ddt` is zero and an integral has not
+/// started, so the noise would never follow it. A `transition`, a `slew`, an
+/// `absdelay` or a `laplace_*` filter in a gain is part of the shaping the
+/// injection realizes, and one in a power is refused where the noise is
+/// measured.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn refuse_noise_that_reads_held_operators(
+    circuit: &CircuitData,
+) -> Result<(), SimulationError> {
+    let runtime = circuit
+        .veriloga_devices()
+        .iter()
+        .map(|device| (device.name.as_str(), device));
+    let mixed = circuit
+        .mixed_signal_hosts
+        .iter()
+        .map(|host| (host.instance_name(), host.analog_device()));
+    for (instance, device) in runtime.chain(mixed) {
+        let Some(site) = device.noise_operators().iter().find(|site| {
+            (site.power || site.gain) && matches!(site.operator.as_str(), "ddt" | "idt" | "idtmod")
+        }) else {
+            continue;
+        };
+        let (operator, place) = (&site.operator, if site.power { "power" } else { "gain" });
+        return Err(crate::engine::UnsupportedCapabilityError::new(
+            "analysis.tran.noise.held_operator",
+            format!(
+                "transient noise cannot render the noise of instance '{instance}' (module \
+                 '{module}'): the {place} of a noise source reads `{operator}`, which transient \
+                 noise holds at its operating-point value. Contribute the `{operator}` to an \
+                 internal node of the module and read that node's voltage in the noise source \
+                 instead.",
+                module = device.model_name()
+            ),
+        )
+        .for_analysis_kind(crate::identity::AnalysisKind::Tran)
+        .for_instance(instance.to_owned())
+        .for_module(device.model_name().to_owned())
+        .into());
+    }
+    Ok(())
+}
+
 /// Whether the circuit holds any device whose noise this collector walks,
 /// active at the present bias or not.
 ///

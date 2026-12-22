@@ -92,6 +92,9 @@
 //!   `analysis.tran.noise.non_rational_shaping`; and one whose filter
 //!   dynamics move with the bias, as
 //!   `analysis.tran.noise.bias_dependent_shaping`;
+//! * a noise power or gain that reads a `ddt`, an `idt` or an `idtmod` of a
+//!   runtime module, which the measurement holds at its operating-point
+//!   value, as `analysis.tran.noise.held_operator`;
 //! * burst/popcorn noise, a Lorentzian plateau `P0` with corner `fb`: a
 //!   random-telegraph process reproduces it exactly, but `(P0, fb)` fixes only
 //!   two of its three parameters, and choosing the third is an assumption the

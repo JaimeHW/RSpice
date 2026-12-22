@@ -5355,6 +5355,10 @@ impl Engine {
         SimulationError,
     > {
         Self::ensure_bjt_phase_causality(&prepared.circuit, abort)?;
+        #[cfg(feature = "veriloga")]
+        if netlist.options.transient_noise.is_some() {
+            device_noise::processes::refuse_noise_that_reads_held_operators(&prepared.circuit)?;
+        }
         // Only a checkpoint states the run's identity, and stating it reads the whole netlist
         // (on a million devices, seconds before the operating point that Stop could not
         // interrupt): a run that keeps no checkpoint never computes it.
