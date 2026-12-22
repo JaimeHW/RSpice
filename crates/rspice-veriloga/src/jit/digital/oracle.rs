@@ -55,6 +55,7 @@ pub(crate) fn note_abort(aborted: bool) {
 /// One environment call and what it answered.
 #[derive(Debug, Clone)]
 enum Call {
+    WriteForkSlot(u32, DigitalScalar, Result<(), DigitalEvalError>),
     ReadClock(Option<DigitalClock>),
     ReadSignal(DigitalSignalId, Option<FourStateValue>),
     WriteSignal(DigitalSignalId, FourStateValue),
@@ -104,6 +105,15 @@ impl<E: DigitalEnvironment + ?Sized> Recording<'_, E> {
 }
 
 impl<E: DigitalEnvironment + ?Sized> DigitalEnvironment for Recording<'_, E> {
+    fn write_fork_slot(
+        &mut self,
+        slot: u32,
+        value: &DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        let answer = self.inner.write_fork_slot(slot, value);
+        self.note(Call::WriteForkSlot(slot, value.clone(), answer.clone()));
+        answer
+    }
     fn read_clock(&self) -> Option<DigitalClock> {
         let answer = self.inner.read_clock();
         self.note(Call::ReadClock(answer));
@@ -225,6 +235,20 @@ impl Replay {
 }
 
 impl DigitalEnvironment for Replay {
+    fn write_fork_slot(
+        &mut self,
+        slot: u32,
+        value: &DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        match self.take("write_fork_slot") {
+            Call::WriteForkSlot(asked, written, answer)
+                if *asked == slot && same(written, value) =>
+            {
+                answer.clone()
+            }
+            _ => self.diverged(("write_fork_slot", slot, value)),
+        }
+    }
     fn read_clock(&self) -> Option<DigitalClock> {
         match self.take("read_clock") {
             Call::ReadClock(answer) => *answer,
