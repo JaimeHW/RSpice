@@ -1574,14 +1574,15 @@ impl Vdmos {
         ]
     }
 
-    /// Whether each junction of a LEVEL=18 card carries the current its
-    /// previous linearization predicted, as ngspice's DIOconvTest asks of a
-    /// diode. D1 holds its exponent at 120 and the bulk junctions theirs at
-    /// 100, so without voltage limiting an iterate can land hundreds of
-    /// volts past the hold and creep back one thermal voltage per step: the
-    /// voltage test accepts it while its current is wrong by orders of
-    /// magnitude. Xyce judges such an iterate on its residual and rejects it.
-    fn xyce_level18_junctions_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+    /// Whether each junction carries the current its previous linearization
+    /// predicted, as ngspice's DIOconvTest asks of a diode: the body diode D1,
+    /// and the bulk junctions a LEVEL=18 card loads beside it.
+    ///
+    /// An iterate past breakdown, or past the bias where an exponent is held,
+    /// creeps back one thermal voltage per step. Beside a breakdown voltage of
+    /// tens of volts that step is within RELTOL, so the voltage test alone
+    /// accepts it while its current is wrong by orders of magnitude.
+    fn junctions_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
         let agrees = |law: &dyn Fn(Value) -> (Value, Value), old: Value, new: Value| {
             if !(old.is_finite() && new.is_finite()) {
                 return false;
@@ -1596,13 +1597,14 @@ impl Vdmos {
         let bulk = |v| self.xyce_level18_bulk_junction(v);
         let d1 = |v| self.d1_current_and_conductance(v);
         let vbd = |vbs: Value, vds: Value| p * (vbs - vds);
-        agrees(&d1, self.d1_vd_prev, self.d1_vd)
-            && agrees(&bulk, p * self.eval_vbs_prev, p * self.eval_vbs)
-            && agrees(
-                &bulk,
-                vbd(self.eval_vbs_prev, self.eval_vds_prev),
-                vbd(self.eval_vbs, self.eval_vds),
-            )
+        (!self.d1_current_enabled || agrees(&d1, self.d1_vd_prev, self.d1_vd))
+            && (!self.xyce_level18
+                || agrees(&bulk, p * self.eval_vbs_prev, p * self.eval_vbs)
+                    && agrees(
+                        &bulk,
+                        vbd(self.eval_vbs_prev, self.eval_vds_prev),
+                        vbd(self.eval_vbs, self.eval_vds),
+                    ))
     }
 
     #[inline]
@@ -3661,7 +3663,7 @@ impl NonlinearDevice for Vdmos {
         vgs_diff < vgs_tol
             && vds_diff < vds_tol
             && vbs_diff < vbs_tol
-            && (!self.xyce_level18 || self.xyce_level18_junctions_converged(criteria))
+            && self.junctions_converged(criteria)
     }
 }
 

@@ -2556,10 +2556,14 @@ fn vdmos_bistable_deck(off_instance: &str) -> String {
 }
 
 fn vdmos_dc_node_voltage(deck: &str, node: &str) -> f64 {
-    let netlist = Netlist::parse(deck).expect("VDMOS bistable deck parses");
-    let result = Engine::new(SimulationConfig::default())
+    vdmos_op_node_voltage(deck, node, SpiceDialect::BestAvailable)
+}
+
+fn vdmos_op_node_voltage(deck: &str, node: &str, dialect: SpiceDialect) -> f64 {
+    let netlist = Netlist::parse(deck).expect("VDMOS deck parses");
+    let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
         .run_dc_op(&netlist)
-        .expect("VDMOS bistable operating point converges");
+        .expect("VDMOS operating point converges");
     result
         .try_voltage_named(node)
         .unwrap_or_else(|| panic!("missing voltage for node {node}"))
@@ -3668,4 +3672,58 @@ fn a_vdmos_body_diode_adds_its_rb_and_shot_noise_as_qspice_does() {
         "no body diode shot noise in ngspice"
     );
     assert!(parts.contains_key("RB"), "RB noise in ngspice too");
+}
+
+/// A forward body diode is one point, whatever breakdown its card gives: the
+/// drop is `N*Vt*ln(1 + I/Is) + I*RB`, as QSPICE and ngspice-46 read it
+/// (0.6109 V at 1 mA). With RS and RB both set the search passes through the
+/// far side of breakdown, where each step is one thermal voltage: within
+/// RELTOL of 60 V, and it used to stop there, at -60.3 V with 76 times the
+/// source's current in the diode.
+#[test]
+fn a_forward_body_diode_never_settles_beyond_its_breakdown() {
+    const IS: f64 = 2.071e-12;
+    const N: f64 = 1.181;
+    const RB: f64 = 0.12;
+    // kT/q at 27 C, the card's own TNOM. The two sets of constants in use
+    // differ by 2.9e-5 of it, 0.02 mV of these drops.
+    const VT: f64 = 0.025865;
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        for (kind, source, vto) in [("", "I1 0 s", "2.4"), ("PCHAN ", "I1 s 0", "-2.4")] {
+            for bv in [20.0, 60.0, 100.0, 600.0] {
+                for current in [1e-6, 1e-4, 1e-3, 1e-2] {
+                    let deck = format!(
+                        "forward body diode\n{source} {current:e}\nM1 0 s s M\n\
+                         .model M VDMOS({kind}VTO={vto} KP=0.48 IS={IS:e} N={N} BV={bv} \
+                         IBV=1e-5 RS=0.97 RB={RB})\n.op\n.end\n"
+                    );
+                    let got = vdmos_op_node_voltage(&deck, "s", dialect).abs();
+                    let expected = N * VT * (1.0 + current / IS).ln() + current * RB;
+                    assert!(
+                        (got - expected).abs() < 1e-4,
+                        "{dialect:?} {kind}BV={bv} at {current:e} A: {got} V, not {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same card in breakdown stands at `BV + IBV*RB` when `IBV` flows, by the
+/// definition of `IBV`, however large `BV` is.
+#[test]
+fn a_body_diode_carrying_ibv_stands_at_its_breakdown_voltage() {
+    for bv in [20.0, 60.0, 600.0] {
+        let deck = format!(
+            "body diode in breakdown\nI1 0 d 1m\nM1 d 0 0 M\n\
+             .model M VDMOS(VTO=2.4 KP=0.48 IS=2.071e-12 N=1 BV={bv} IBV=1m RS=0.97 RB=0.12)\n\
+             .op\n.end\n"
+        );
+        let got = vdmos_op_node_voltage(&deck, "d", SpiceDialect::BestAvailable);
+        let expected = bv + 1e-3 * 0.12;
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "BV={bv}: {got} V, not {expected}"
+        );
+    }
 }
