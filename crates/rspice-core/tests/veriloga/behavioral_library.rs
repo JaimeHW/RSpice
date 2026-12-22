@@ -291,3 +291,121 @@ fn a_sampled_filter_follows_its_difference_equation() {
         );
     }
 }
+
+/// Phase is `2π·Kvco` times the integral of the control voltage: `K/(jf)` in
+/// ac, a straight ramp under a constant control voltage, and zero at the
+/// operating point whatever the control voltage is.
+#[test]
+fn a_phase_domain_vco_integrates_its_control_voltage() {
+    let netlist = deck(
+        "phase_vco",
+        "V1 c 0 DC 0.5 AC 1\nX1 c p phase_vco kvco=2Meg\nR1 p 0 1k",
+    );
+    assert_close(
+        op(&netlist, "p"),
+        0.0,
+        1e-12,
+        "the phase at the operating point",
+    );
+
+    let frequencies = [1.0, 1e3, 1e6];
+    for (&frequency, actual) in frequencies.iter().zip(ac(&netlist, &frequencies, "p")) {
+        let expected = Complex64::new(0.0, -2e6 / frequency);
+        assert_complex(actual, expected, 1e-9, "2 pi K over s");
+    }
+
+    let run = tran(&netlist, 10e-6, 0.1e-6);
+    for (&time, &phase) in run.time.iter().zip(wave(&run, "p")) {
+        // The integral of a constant is exact in every integration rule.
+        let expected = std::f64::consts::TAU * 2e6 * 0.5 * time;
+        assert_close(
+            phase,
+            expected,
+            expected * 1e-9,
+            "the phase of a constant offset",
+        );
+    }
+}
+
+/// The phase noise is the one the data sheet gives: `pn` at `fpn`, 20 dB lower
+/// each decade out, and 30 dB a decade inside the flicker corner. The density
+/// a noise analysis reports is twice the single-sideband level.
+#[test]
+fn a_phase_domain_vco_has_the_phase_noise_it_is_given() {
+    let netlist = deck(
+        "phase_vco",
+        "V1 c 0 DC 0 AC 1\nX1 c p phase_vco kvco=1Meg pn=-100 fpn=100k fc=10k\nR1 p 0 1k",
+    );
+    let sideband = |frequency: f64| {
+        let white = 1e-10 * (1e5 / frequency).powi(2);
+        10.0 * (white * (1.0 + 1e4 / frequency) / (1.0 + 1e4 / 1e5)).log10()
+    };
+    assert_close(
+        sideband(1e5),
+        -100.0,
+        1e-9,
+        "the level the oracle is anchored at",
+    );
+
+    let frequencies = [10.0, 100.0, 1e5, 1e8, 1e9];
+    let measured = noise(&netlist, &frequencies, "p", "V1")
+        .iter()
+        .map(|point| 10.0 * (point.output_noise_density / 2.0).log10())
+        .collect::<Vec<_>>();
+    for (&frequency, &level) in frequencies.iter().zip(&measured) {
+        assert_close(
+            level,
+            sideband(frequency),
+            1e-6,
+            "single-sideband phase noise in dBc/Hz",
+        );
+    }
+    // Far inside the corner and far outside it the decade slopes are bare; what
+    // is left of the other part a decade in is 10·log10 of 1 + f/fc.
+    assert_close(
+        measured[0] - measured[1],
+        30.0,
+        0.05,
+        "flicker slope per decade",
+    );
+    assert_close(
+        measured[3] - measured[4],
+        20.0,
+        0.001,
+        "white slope per decade",
+    );
+}
+
+/// In a loop with a proportional phase detector the oscillator follows its
+/// reference as a one-pole low-pass at `Kd·Kvco` and its own noise is high-pass
+/// filtered at the same frequency.
+#[test]
+fn a_loop_of_phase_domain_parts_filters_as_a_phase_locked_loop() {
+    // 0.1 V per radian into 1 MHz per volt closes the loop at 100 kHz.
+    let netlist = deck(
+        "phase_vco",
+        "Vref r 0 DC 0 AC 1\nEpd c 0 r p 0.1\n\
+         X1 c p phase_vco kvco=1Meg pn=-100 fpn=100k fc=0\nR1 p 0 1k",
+    );
+    let corner = 1e5;
+    let frequencies = [1e2, 1e5, 1e7];
+    let transfer = ac(&netlist, &frequencies, "p");
+    let noise = noise(&netlist, &frequencies, "p", "Vref");
+    for ((&frequency, transfer), noise) in frequencies.iter().zip(transfer).zip(noise) {
+        let expected = Complex64::new(1.0, frequency / corner).inv();
+        assert_complex(
+            transfer,
+            expected,
+            1e-9,
+            "the reference's path to the output",
+        );
+        // Open-loop noise 2e-10·(1e5/f)², times |jf/corner / (1 + jf/corner)|².
+        let expected = 2e-10 / (1.0 + (frequency / corner).powi(2));
+        assert_close(
+            noise.output_noise_density,
+            expected,
+            expected * 1e-9,
+            "the oscillator's noise inside the loop",
+        );
+    }
+}

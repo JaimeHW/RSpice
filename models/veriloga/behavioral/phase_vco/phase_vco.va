@@ -1,0 +1,49 @@
+// Phase-domain voltage-controlled oscillator.
+//
+// The output is the oscillator's phase, not its waveform: one volt on "phase"
+// stands for one radian. The control voltage moves the frequency by kvco for
+// each volt, and phase is 2*pi times the integral of frequency.
+//
+//     V(phase) = 2*pi * integral of (kvco*V(ctrl) + noise) dt
+//
+// There is no carrier to follow, so a phase-locked loop built from phase-domain
+// parts settles in few time steps, and its loop gain, jitter transfer and
+// output phase noise come from ordinary ac and noise analyses. V(ctrl) is the
+// distance from the control voltage that gives the center frequency.
+//
+// Phase noise is given as a data sheet gives it: pn is the single-sideband
+// level at the offset fpn. It falls 20 dB per decade, and 30 dB per decade
+// below the flicker corner fc. In a noise analysis the density at "phase", in
+// rad^2/Hz, is twice the single-sideband level. The operating point holds the
+// phase at zero, whatever the control voltage is.
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+(* desc = "Phase-domain VCO" *)
+module phase_vco(ctrl, phase);
+    input ctrl;
+    output phase;
+    electrical ctrl, phase;
+
+    (* desc = "Frequency gain", units = "Hz/V" *)
+    parameter real kvco = 10e6;
+    (* desc = "Phase noise at the offset fpn", units = "dBc/Hz" *)
+    parameter real pn = -110 from (-inf:0);
+    (* desc = "Offset frequency pn is given at", units = "Hz" *)
+    parameter real fpn = 1e6 from (0:inf);
+    (* desc = "Flicker noise corner", units = "Hz" *)
+    parameter real fc = 0 from [0:inf);
+
+    // Frequency noise in Hz^2/Hz: the white part, and the flicker part at 1 Hz.
+    (* desc = "White frequency noise density", units = "Hz^2/Hz" *)
+    real sf_white;
+
+    analog begin
+        sf_white = 2 * pow(10, pn / 10) * fpn * fpn / (1 + fc / fpn);
+        V(phase) <+ idt(`M_TWO_PI * (kvco * V(ctrl)
+                                     + white_noise(sf_white, "frequency")
+                                     + flicker_noise(sf_white * fc, 1, "frequency flicker")),
+                        0);
+    end
+endmodule
