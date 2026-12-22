@@ -64,7 +64,7 @@ pub(super) fn events(basis: &ShootingBasis, probes: &[Probe]) -> Vec<ObservedEve
             // A crossing against a detector's direction changes nothing the
             // model reads, so a comparator's rising and falling detectors on
             // one threshold are one event each way and not two.
-            let detectors = |at: usize| Some(probes.get(at)?.crossings.get(crossing?)?);
+            let detectors = |at: usize| probes.get(at)?.crossings.get(crossing?);
             if let (Some(earlier), Some(here)) = (detectors(index - 1), detectors(index))
                 && !here.fired_since(earlier)
             {
