@@ -399,7 +399,7 @@ fn a_stop_too_close_to_a_source_corner_does_not_publish_the_corner() {
     );
     // The two clocks are closer than the breakpoint merge tolerance.
     // Refuse the stop before solving or exposing the later source event.
-    let error = result.err().expect("the clocks cannot be separated");
+    let error = result.expect_err("the clocks cannot be separated");
     assert!(
         error
             .to_string()
