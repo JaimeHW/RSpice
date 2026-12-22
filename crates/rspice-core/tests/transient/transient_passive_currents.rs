@@ -250,6 +250,57 @@ fn authored_xmu_changes_the_order_two_transient_companion() {
     );
 }
 
+/// A capacitor's current is that of the rule its step was taken with, so it
+/// is the current of the resistor in series with it, damped trapezoid or not.
+#[test]
+fn a_damped_trapezoid_keeps_the_node_currents_in_balance() {
+    let (resistance, capacitance) = (1.0e3, 1.0e-9);
+    for xmu in [0.0_f64, 0.2, 0.4, 0.5] {
+        let netlist = Netlist::parse(&format!(
+            "\
+* RC edge under the damped trapezoid
+v1 in 0 pulse(0 1 1u 10n 10n 5u 12u)
+r1 in a {resistance}
+c1 a 0 {capacitance}
+.options method=trap xmu={xmu}
+.tran 50n 20u
+.end
+"
+        ))
+        .expect("deck parses");
+        let result = Engine::new(SimulationConfig {
+            integration_method: IntegrationMethod::Trapezoidal,
+            spice_dialect: SpiceDialect::Ngspice,
+            ..SimulationConfig::default()
+        })
+        .run_tran(&netlist, 20.0e-6, 50.0e-9)
+        .expect("RC edge solves");
+        let current = |name: &str| {
+            result
+                .try_branch_current_waveform_named(name)
+                .expect("branch current waveform exists")
+        };
+        let (resistor, capacitor) = (current("r1"), current("c1"));
+        for point in 1..result.time.len() {
+            let step = result.time[point] - result.time[point - 1];
+            // The circuit is linear and solved directly. What is left is the
+            // rounding of the companion's products, the largest of them
+            // C/(h(1 - xmu)) times a voltage of one volt, over the history
+            // the damped rule carries on: xmu/(1 - xmu) of each error, so
+            // 1/(1 - 2 xmu) of them, and every one at xmu = 0.5.
+            let carried = (1.0 / (1.0 - 2.0 * xmu)).min(point as f64);
+            let rounding =
+                8.0 * f64::EPSILON * (capacitance / (step * (1.0 - xmu)) + 1.0 / resistance);
+            let sum = resistor[point] - capacitor[point];
+            assert!(
+                sum.abs() <= carried * rounding,
+                "xmu={xmu}, t={:e}: the node's currents sum to {sum:e} A",
+                result.time[point]
+            );
+        }
+    }
+}
+
 #[test]
 fn transient_records_linear_resistor_branch_current_waveforms() {
     let deck = "\

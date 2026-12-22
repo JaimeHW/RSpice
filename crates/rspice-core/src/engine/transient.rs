@@ -10026,17 +10026,11 @@ impl Engine {
                     bjt_history.accepted_dt_prev,
                 )
             };
-            // What the truncation walks rate this step by. They rate a damped
-            // trapezoidal step as the plain trapezoid.
             let truncation_step = TruncationStep {
                 method: current_method,
                 trap_order: step_trap_order,
                 dt,
-                coeff: if effective_companion_method == IntegrationMethod::Trapezoidal {
-                    CompanionCoefficients::trapezoidal()
-                } else {
-                    coeff
-                },
+                coeff,
             };
             // The native BSIM4 transient-NQS state was validated and released
             // with fixed BDF2 coefficients. Keep that compact-model contract
@@ -14159,7 +14153,7 @@ impl Engine {
                             method: current_method,
                             trap_order: 2,
                             dt,
-                            coeff: CompanionCoefficients::trapezoidal(),
+                            coeff: modified_trapezoidal_coefficients,
                         },
                         is_strictly_linear_transient,
                         &bjt_history,
