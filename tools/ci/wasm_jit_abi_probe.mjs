@@ -1,6 +1,6 @@
-// Independent ABI 24 release fixture. Keep these bytes and opcodes explicit:
+// Independent ABI 25 release fixture. Keep these bytes and opcodes explicit:
 // deriving them from the compiler would let both sides drift together.
-const ABI = 24;
+const ABI = 25;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
 const FRAME_BYTES = 8368; // Header plus the bounded 1,024-element operand region.
 const STACK_BYTES = 8368; // Preserve the WASM stack's 16-byte alignment.
@@ -162,6 +162,16 @@ export async function qualifyAbi(wasm) {
     reset();
     expect("oversized framed derivative slice",
       invokeSliceOp(485, 0, 1, framedIntegral, 1025), 0, -1);
+    // ABI 25 adds idtmod (operator 7) to the same framed derivative.
+    // The six operands are primal, modulus, offset, input tangent,
+    // initial-condition tangent and modulus tangent. The column follows.
+    const framedIdtMod = [0.75, 1.5, 0.125, 0.5, 0.25, 0, 3];
+    reset();
+    expect("framed idtmod derivative without a runtime session",
+      invokeSliceOp(485, 0, 7, framedIdtMod), 0, -2);
+    reset();
+    expect("oversized framed idtmod derivative slice",
+      invokeSliceOp(485, 0, 7, framedIdtMod, 1025), 0, -1);
     reset();
     expect("table grid without a runtime session",
       invokeSliceOp(405, 0, 2, [1.25, 1.5]), 0, -2);
@@ -263,8 +273,15 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         new DataView(wasm.memory.buffer).setInt32(args[0] + ERROR_OFFSET, -2, true);
         return result;
       } }, "an incorrect helper status", (error) => error.message.includes("status -2"));
+      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_slice_v1: (...args) => {
+        const [, opcode, slot, operator, reserved, count] = args;
+        if (opcode === 485 && slot === 0 && operator === 7 && reserved === 0n && count === 7) {
+          return 0; // Drop only the wrapped tangent without reporting the missing session.
+        }
+        return wasm.rspice_ui_wasm_jit_eval_op_slice_v1(...args);
+      } }, "a dropped idtmod tangent", (error) => error.message.includes("framed idtmod derivative without"));
       const result = await qualifyAbi(wasm);
-      self.postMessage({ status: "qualified", ...result, checks: result.checks + 5 });
+      self.postMessage({ status: "qualified", ...result, checks: result.checks + 6 });
     } catch (error) {
       self.postMessage({ status: "error", error: String(error) });
     }

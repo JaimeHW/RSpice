@@ -45,8 +45,11 @@ EXPECTED_STAMPS = 20000
 # the ordinary doubles reports status -3.
 # ABI 24 adds the framed derivative slice (485). The integral payload
 # includes a fourth operand for the column, within the existing frame.
-EXPECTED_WASM_JIT_ABI_VERSION = 24
-EXPECTED_ABI_CHECKS = 66
+# ABI 25 adds idtmod (operator 7) to 485. Six operands and the column
+# fit the same frame. Check missing state and bounds, then prove that the
+# fixture detects a worker which silently drops just this tangent.
+EXPECTED_WASM_JIT_ABI_VERSION = 25
+EXPECTED_ABI_CHECKS = 69
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a
