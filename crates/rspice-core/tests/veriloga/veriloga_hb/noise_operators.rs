@@ -26,6 +26,7 @@
 
 use super::{Engine, HbConfig, Netlist, SimulationConfig, pnoise_by_sideband, write_model};
 use rspice_core::NoAbort;
+use rspice_core::engine::{PeriodicNoiseRequest, PeriodicNoiseSidebands};
 
 /// The intensity scale of every module's noise current, A²/Hz.
 const S0: f64 = 1.0e-20;
@@ -96,16 +97,21 @@ const INTEGRAL: &str = "y = idt(6.283185307179586e6 * V(s), 0.25); I(s) <+ 1.0e-
 /// `y = cos θ`, a derivative only the noise reads.
 const DERIVATIVE: &str = "y = ddt(V(s)) / 6.283185307179586e6;";
 
-/// The power of a noise process follows the value an `idt`, an `idtmod` or a
-/// `ddt` has at each instant of the period: a `ddt` only the noise reads, one
-/// whose charge the module also contributes, one that differentiates a
-/// function of another, and an integral.
+/// The power of a noise process follows the value an `idt`, an `idtmod`, a
+/// `ddt`, an `absdelay` or a `laplace_nd` has at each instant of the period: a
+/// `ddt` only the noise reads, one whose charge the module also contributes,
+/// one that differentiates a function of another, an integral, and a delay and
+/// a filter that only the noise reads, from a variable and inside its call.
 #[test]
 fn a_noise_power_reads_each_operator_over_the_period() {
     let charge = "y = ddt(1.0e-9 * V(s)); I(s) <+ y; y = y / 6.283185307179586e-3;";
     // z = d(cos²θ)/dθ = −sin 2θ. The module's own equation reads `y`.
     let nested = "y = ddt(V(s)) / 6.283185307179586e6; I(s) <+ 1.0e-9 * y; \
                   z = ddt(y * y) / 6.283185307179586e6;";
+    // A quarter period late, sin θ is −cos θ.
+    let delay = "y = -absdelay(V(s), 2.5e-7);";
+    // H(j·ω0) = 1/(1 + j), which leaves (sin θ − cos θ)/2 of sin θ.
+    let filter = "y = laplace_nd(V(s), '{1.0}, '{1.0, 1.5915494309189535e-7});";
     for (name, statements, power, carrier, intensity) in [
         (
             "va_power_idt",
@@ -141,6 +147,35 @@ fn a_noise_power_reads_each_operator_over_the_period() {
             "2.0 + z",
             DRIVEN,
             [2.0, 0.0, 0.0, -1.0],
+        ),
+        (
+            "va_power_delay",
+            delay,
+            "2.0 + y",
+            DRIVEN,
+            [2.0, 1.0, 0.0, 0.0],
+        ),
+        (
+            "va_power_delay_in_the_call",
+            "",
+            "2.0 - absdelay(V(s), 2.5e-7)",
+            DRIVEN,
+            [2.0, 1.0, 0.0, 0.0],
+        ),
+        (
+            "va_power_laplace",
+            filter,
+            "2.0 + 2.0 * V(s) - 2.0 * y",
+            DRIVEN,
+            [2.0, 1.0, 1.0, 0.0],
+        ),
+        // Half a period late, −cos θ is cos θ.
+        (
+            "va_power_nested_delays",
+            "y = absdelay(V(s), 2.5e-7); z = absdelay(y, 5.0e-7);",
+            "2.0 + z",
+            DRIVEN,
+            [2.0, 1.0, 0.0, 0.0],
         ),
     ] {
         let noise = format!("white_noise({S0:e} * ({power}), \"n\")");
@@ -261,6 +296,54 @@ fn a_noise_power_reads_a_derivative_over_a_two_tone_lattice() {
                 "output {output}: {value:e} V²/Hz against the closed form's {want:e}"
             );
         }
+    }
+}
+
+/// No periodic solver supplies the output of a `transition`, a `slew` or a
+/// `zi_*` filter over the period. A noise power that read the settled value
+/// there would be wrong, so the module is refused and the operator named.
+#[test]
+fn a_noise_power_that_reads_a_filter_no_solver_supplies_is_refused_by_name() {
+    for (operator, statement) in [
+        ("transition", "y = transition(V(s) > 0.0, 0.0, 1n, 1n);"),
+        ("slew", "y = slew(V(s), 1.0e9, -1.0e9);"),
+        ("zi", "y = zi_nd(V(s), '{1.0}, '{1.0}, 1n);"),
+    ] {
+        let name = format!("va_power_{operator}");
+        let noise = format!("white_noise({S0:e} * (2.0 + y), \"n\")");
+        let (path, deck) = module(&name, statement, &noise, DRIVEN);
+        let netlist = Netlist::parse(&deck).expect("parse");
+        let engine = Engine::new(SimulationConfig::default());
+        let error = engine
+            .run_hb(&netlist, HbConfig::new(1.0e6).with_harmonics(8))
+            .and_then(|hb| {
+                let request = PeriodicNoiseRequest {
+                    sampling: None,
+                    offsets: &[1.3e5],
+                    output_node: "a",
+                    output_ref: None,
+                    input_source: None,
+                    max_sideband: 4,
+                    sidebands: PeriodicNoiseSidebands {
+                        input: 0,
+                        output: 0,
+                    },
+                };
+                engine.run_pnoise_from_hb_request_with_abort(
+                    &netlist,
+                    &request,
+                    &hb.operating_point,
+                    &NoAbort,
+                )
+            })
+            .map(drop)
+            .expect_err("the noise cannot follow the filter")
+            .to_string();
+        let _ = std::fs::remove_file(path);
+        assert!(
+            error.contains(operator) && error.to_lowercase().contains("xn"),
+            "{operator}: {error}"
+        );
     }
 }
 

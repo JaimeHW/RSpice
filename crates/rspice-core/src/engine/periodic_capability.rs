@@ -366,11 +366,11 @@ const RUNTIME_VERILOGA_PSS_STATE: &str = "an analog body of memoryless equations
 /// [`cyclostationary_noise_gaps`] decides per instance from its artifact and
 /// the folding decides per process from its evaluation.
 const RUNTIME_VERILOGA_NOISE: &str = "every `white_noise` and `flicker_noise` process, sampled over the orbit at the \
-     orbit's value of every `ddt`, `idt` and `idtmod` its power and gain read, that reaches \
-     its node and branch rows through real, frequency-independent gains in one proportion \
-     over the orbit, in a module with no `$abstime`; no noise inside the input of an operator \
-     harmonic balance carries as an unknown, no power that reads a Laplace filter or a delay \
-     and no noise table";
+     orbit's value of every `ddt`, `idt`, `idtmod`, `absdelay` and Laplace filter its power \
+     and gain read, that reaches its node and branch rows through real, \
+     frequency-independent gains in one proportion over the orbit, in a module with no \
+     `$abstime`; no noise inside the input of an operator harmonic balance carries as an \
+     unknown, no power or gain that reads another operator with history and no noise table";
 /// The condition behind a generated model's periodic noise, decided as for a
 /// runtime module.
 const GENERATED_VERILOGA_NOISE: &str = "every `white_noise` and `flicker_noise` process of a model built with its noise \
@@ -2091,22 +2091,26 @@ fn carried_site_noise_refusal(model: &str) -> Option<&'static str> {
 #[cfg(feature = "veriloga")]
 fn runtime_noise_operator_refusal(
     device: &crate::device::veriloga::VerilogADevice,
-) -> Option<&'static str> {
+) -> Option<std::borrow::Cow<'static, str>> {
     use rspice_veriloga::vm::PeriodicOperatorKind as Kind;
     let carried = device.periodic_operator_sites();
-    device
-        .noise_operators()
-        .iter()
-        .filter_map(|operator| Some((operator, operator.periodic_site()?)))
-        .find_map(|(operator, site)| {
-            if operator.routing && carried.contains(&site) {
-                Some("noise inside the input of an operator harmonic balance carries as an unknown")
-            } else if operator.power && matches!(site.kind, Kind::Laplace | Kind::Delay) {
-                Some("a noise power that reads a Laplace filter or a delay")
-            } else {
-                None
+    device.noise_operators().iter().find_map(|operator| {
+        let place = if operator.power { "power" } else { "gain" };
+        let read = operator.power || operator.gain;
+        match operator.periodic_site() {
+            Some(site) if operator.routing && carried.contains(&site) => Some(
+                "noise inside the input of an operator harmonic balance carries as an unknown"
+                    .into(),
+            ),
+            // The folding differentiates the input of a `ddt` itself. Any other
+            // output it needs from the carrier.
+            Some(site) if site.kind == Kind::Derivative || carried.contains(&site) => None,
+            _ if read => {
+                Some(format!("a noise {place} that reads `{}`", operator.operator).into())
             }
-        })
+            _ => None,
+        }
+    })
 }
 
 /// The Verilog-A instances whose noise the periodic folding cannot sample,
@@ -2114,8 +2118,9 @@ fn runtime_noise_operator_refusal(
 /// were grouped into processes, a generated catalog built without its noise
 /// schedules or without processes, a runtime module's noise that reaches the
 /// circuit through an operator harmonic balance carries as an unknown of its
-/// own (the operator shapes it with frequency) or whose power reads a Laplace
-/// filter or a delay (its evaluation holds neither), a noisy runtime module
+/// own (the operator shapes it with frequency) or whose power or gain reads an
+/// operator whose output over the period no carrier supplies (its settled value
+/// would stand in for it), a noisy runtime module
 /// that reads `$abstime` (its noise evaluation does not set each sample's
 /// instant), and a noisy generated model with a carried operator that no
 /// reference has checked.
@@ -2124,11 +2129,11 @@ fn veriloga_noise_gaps(circuit: &CircuitData, gaps: &mut Vec<CapabilityGap>) {
     for device in circuit.veriloga_devices().iter() {
         let noisy = !device.grouped_noise_process_catalog().is_empty();
         let reason = if !device.uses_grouped_noise_processes() {
-            Some("an artifact compiled before noise calls were grouped into processes")
+            Some("an artifact compiled before noise calls were grouped into processes".into())
         } else if let Some(reason) = runtime_noise_operator_refusal(device).filter(|_| noisy) {
             Some(reason)
         } else if noisy && device.analog_operator_inventory().contains(&"$abstime") {
-            Some("noise in a module that reads `$abstime`")
+            Some("noise in a module that reads `$abstime`".into())
         } else {
             None
         };

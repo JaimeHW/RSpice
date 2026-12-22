@@ -860,6 +860,17 @@ impl HbVerilogADevice {
                     .noise_operators()
                     .iter()
                     .any(|operator| operator.periodic_site() == site && !operator.equations);
+                // Nothing the solve finds depends on such an output, so its
+                // own rows give it from the converged voltages. An integral's
+                // rows leave its mean open, which only a reader can close.
+                if only_noise_reads_it
+                    && matches!(
+                        self.operators[seed].site.kind,
+                        PeriodicOperatorKind::Delay | PeriodicOperatorKind::Laplace
+                    )
+                {
+                    continue;
+                }
                 return Err(fail(
                     &self.operators[seed].label,
                     if only_noise_reads_it {

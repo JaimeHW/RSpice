@@ -1775,10 +1775,9 @@ fn periodic_noise_folds_one_train_shared_by_two_branches() {
 
 /// Periodic noise refuses, by instance and module, the Verilog-A noise it
 /// cannot fold: a noise table, which has no cyclostationary form, refused as
-/// the folding evaluates it; and, refused before any evaluation, a noise
-/// power that reads a delay, which its evaluation does not hold, and noise
-/// inside the input of an operator harmonic balance carries as an unknown,
-/// which the operator shapes with frequency.
+/// the folding evaluates it; and, refused before any evaluation, noise inside
+/// the input of an operator harmonic balance carries as an unknown, which the
+/// operator shapes with frequency.
 #[test]
 fn periodic_noise_refuses_verilog_a_noise_it_cannot_fold_by_name() {
     use rspice_core::NoAbort;
@@ -1789,12 +1788,6 @@ fn periodic_noise_refuses_verilog_a_noise_it_cannot_fold_by_name() {
             "analog I(p, n) <+ V(p, n) / 10.0e3 \
              + noise_table('{1.0, 1.0e-18, 1.0e7, 3.0e-18}, \"tbl\");",
             "a noise table has no cyclostationary form",
-        ),
-        (
-            "va_delayed_noise",
-            "analog I(p, n) <+ V(p, n) / 10.0e3 \
-             + white_noise(1.0e-24 * (2.0 + tanh(absdelay(V(p, n), 1.0e-8))), \"white\");",
-            "a noise power that reads a Laplace filter or a delay",
         ),
         (
             "va_filtered_noise",

@@ -621,6 +621,7 @@ mod function_effects;
 mod implicit_integrator;
 mod implicit_laplace;
 mod instance_parameters;
+mod noise_operands;
 mod packed_parameters;
 mod parameter_assignments;
 mod parameter_constants;
@@ -7929,6 +7930,9 @@ impl SemanticAnalyzer {
                 if self.materializes_ac_stimulus(call) {
                     return self.materialize_ac_stimulus(call, module, sink);
                 }
+                if self.is_noise_with_history(call) {
+                    return self.materialize_noise_with_history(call, module, sink);
+                }
                 if self.may_have_origin_pole(call)
                     && let Some(output) = self.materialize_implicit_laplace(call, module, sink)?
                 {
@@ -8217,6 +8221,7 @@ impl SemanticAnalyzer {
                 (call.name == "idt" && call.args.len() == 1)
                     || self.is_resettable_integral(call)
                     || self.materializes_ac_stimulus(call)
+                    || self.is_noise_with_history(call)
                     || self.may_have_origin_pole(call)
                     || self
                         .user_function_for_call(call)
