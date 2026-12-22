@@ -1359,12 +1359,12 @@ fn the_device_path_refuses_a_lowered_process() {
     .expect_err("a module with a process must not generate a device");
     let rendered = error.to_string();
     assert!(
-        rendered.contains("digital process execution"),
-        "the refusal must name process execution: {rendered}"
+        rendered.contains("is digital code"),
+        "the refusal must say what it cannot run: {rendered}"
     );
     assert!(
-        rendered.contains("always") && rendered.contains("process 0"),
-        "the refusal must name the process it refused: {rendered}"
+        rendered.contains("`always`"),
+        "the refusal must name what it refused: {rendered}"
     );
 }
 

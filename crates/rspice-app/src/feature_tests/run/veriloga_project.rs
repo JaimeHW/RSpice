@@ -89,7 +89,7 @@ fn unified_mixed_project_compilation_preserves_profile_and_backend_requirements(
     .expect("a run builds no generated Rust");
     let error = compile_project_bundle_receipt(project_id, &required, Some("project_controlled"))
         .unwrap_err();
-    assert!(format!("{error:?}").contains("Digital process execution"));
+    assert!(format!("{error:?}").contains("is digital code"));
 
     profile.targets.generated_rust = false;
     profile

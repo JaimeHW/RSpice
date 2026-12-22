@@ -7005,10 +7005,9 @@ fn reject_unsupported_kinds(
         return Err(unsupported(
             artifact,
             format!(
-                "digital process execution: `{}` process {} is lowered but this \
-                 backend has no way to run one yet",
-                process.kind.keyword(),
-                process.id.index()
+                "the `{}` in it is digital code. Turn generated Rust off in the build \
+                 profile; a simulation runs the module without it.",
+                process.kind.keyword()
             ),
         ));
     }

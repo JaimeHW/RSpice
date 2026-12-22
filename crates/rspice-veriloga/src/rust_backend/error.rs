@@ -32,7 +32,7 @@ impl RustBackendError {
             source: source.into(),
             module: module.into(),
             message: format!(
-                "unsupported Verilog-A construct for Rust backend: {}",
+                "Generated Rust cannot run this module: {}",
                 feature.into()
             ),
         }
