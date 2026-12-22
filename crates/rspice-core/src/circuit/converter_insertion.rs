@@ -8,6 +8,7 @@
 //! on, kept on the circuit ([`CircuitData::converter_insertions`]). The log
 //! line is rendered from the record, so the two never disagree.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use super::CircuitData;
@@ -59,7 +60,8 @@ pub struct ConverterInsertion {
     /// The boundary net, as the deck names it.
     pub boundary: String,
     /// The instance and port whose discrete side meets the net, `XCTRL.sda`:
-    /// an HDL instance's port, or the first XSPICE port on the net.
+    /// an HDL instance's port, or the first XSPICE port on the net. One bit
+    /// of a bus is named by its index, `XCTRL.q[3]`, as the module declares it.
     pub port: Option<String>,
     /// The direction of that discrete port: an input reads the net through
     /// an analog-to-digital converter.
@@ -334,6 +336,12 @@ impl ConverterInsertion {
         ]
     }
 
+    /// The name a result row or a message gives this converter: the discrete
+    /// port it serves, or its net where no port is known.
+    pub fn served_port(&self) -> &str {
+        self.port.as_deref().unwrap_or(&self.boundary)
+    }
+
     /// What it converts, between the analog side (`A`) and a logic (`D`) or
     /// real (`R`) port.
     fn converts(&self) -> &'static str {
@@ -363,6 +371,40 @@ impl CircuitData {
     pub fn converter_insertions(&self) -> &[ConverterInsertion] {
         &self.converter_insertions
     }
+
+    /// The names results give the converters the build inserted.
+    pub(crate) fn converter_names(&self) -> ConverterNames<'_> {
+        ConverterNames(
+            self.converter_insertions
+                .iter()
+                .filter(|record| record.kind != ConverterKind::Template)
+                .map(|record| (record.instance.as_str(), record))
+                .collect(),
+        )
+    }
+}
+
+/// The converters the build inserted, by instance.
+///
+/// The build makes up their instance names, so a result names each by the
+/// port it serves ([`ConverterInsertion::served_port`]). A template's card
+/// keeps the name its template gives it, and a converter the deck places
+/// keeps the deck's.
+pub(crate) struct ConverterNames<'a>(HashMap<&'a str, &'a ConverterInsertion>);
+
+impl<'a> ConverterNames<'a> {
+    pub(crate) fn record(&self, instance: &str) -> Option<&'a ConverterInsertion> {
+        self.0.get(instance).copied()
+    }
+
+    /// The name a result row gives the noise of `instance`.
+    pub(crate) fn device<'n>(&self, instance: &'n str) -> &'n str
+    where
+        'a: 'n,
+    {
+        self.record(instance)
+            .map_or(instance, ConverterInsertion::served_port)
+    }
 }
 
 fn direction_label(direction: PortDirection) -> &'static str {
@@ -374,7 +416,7 @@ fn direction_label(direction: PortDirection) -> &'static str {
 }
 
 /// `value` with an SI prefix and `unit`: `1.65 V`, `2 ns`, `inf`.
-fn si(value: f64, unit: &str) -> String {
+pub(crate) fn si(value: f64, unit: &str) -> String {
     if value.is_infinite() {
         return if value > 0.0 {
             "inf".into()
@@ -727,9 +769,13 @@ pub(crate) fn converter_groups(records: &[ConverterInsertion]) -> Vec<ConverterG
         };
         let levels = record.levels();
         let built_in_default = matches!(record.rules, ConverterSource::RuleSet(_));
+        // A bus port is one cause, not one per bit.
         let (instance, port) = match record.port.as_deref() {
             Some(port) => match port.rsplit_once('.') {
-                Some((instance, port)) => (instance.to_owned(), port.to_owned()),
+                Some((instance, port)) => (
+                    instance.to_owned(),
+                    port.split_once('[').map_or(port, |(bus, _)| bus).to_owned(),
+                ),
                 None => ("-".to_owned(), port.to_owned()),
             },
             None => (record.boundary.clone(), record.boundary.clone()),

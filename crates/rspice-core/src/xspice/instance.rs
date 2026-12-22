@@ -835,6 +835,18 @@ pub enum PortConnection {
 }
 
 impl PortConnection {
+    /// The event nodes the port connects, digital or real, in element order.
+    pub(crate) fn event_nodes(&self) -> Vec<usize> {
+        match self {
+            Self::Digital(node) | Self::DigitalInverted(node) | Self::Real(node) => vec![*node],
+            Self::DigitalVector(nodes) | Self::RealVector(nodes) => nodes.clone(),
+            Self::DigitalVectorMapped(elements) => {
+                elements.iter().map(|element| element.node).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Terminals of an analog output; branch-current inputs have no output terminals.
     #[doc(hidden)]
     pub fn output_nodes(&self) -> Option<(usize, usize)> {
@@ -1608,6 +1620,30 @@ impl XspiceInstance {
     #[doc(hidden)]
     pub fn converter_noise_conductances(&self) -> Vec<(usize, Value)> {
         self.model.converter_noise_conductances(&self.context)
+    }
+
+    /// The terminal pair one element of the model's analog output drives.
+    pub(crate) fn output_element_nodes(&self, element: usize) -> Option<(usize, usize)> {
+        self.ports
+            .iter()
+            .enumerate()
+            .filter(|(_, port)| {
+                port.direction != super::PortDirection::In && port.default_type.is_analog()
+            })
+            .find_map(|(index, _)| match self.connection_at(index)? {
+                PortConnection::Analog(node) => (element == 0).then_some((*node, 0)),
+                PortConnection::Differential(pos, neg) => (element == 0).then_some((*pos, *neg)),
+                PortConnection::AnalogVector(nodes) => nodes.get(element).map(|node| (*node, 0)),
+                PortConnection::TypedAnalogVector(elements) => match elements.get(element)? {
+                    AnalogInputConnection::Node(node) => Some((*node, 0)),
+                    AnalogInputConnection::Differential(pos, neg)
+                    | AnalogInputConnection::CurrentOutput { pos, neg }
+                    | AnalogInputConnection::VoltageOutput { pos, neg }
+                    | AnalogInputConnection::Hybrid { pos, neg, .. } => Some((*pos, *neg)),
+                    _ => None,
+                },
+                _ => None,
+            })
     }
 
     /// See [`super::CodeModel::port_noise_currents`].

@@ -1,0 +1,153 @@
+//! What a run says about the converters on its mixed boundaries, by the names
+//! the deck and its modules give them: the noise each adds, an input on a
+//! decision threshold, and an output that is x.
+
+use std::path::PathBuf;
+
+use rspice_core::NoAbort;
+use rspice_core::analysis::NoiseResult;
+use rspice_core::engine::Engine;
+use rspice_core::netlist::Netlist;
+
+use super::log_capture;
+
+struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn new(label: &str) -> Self {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock follows Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "rspice-converter-reports-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).expect("create isolated test directory");
+        Self(path)
+    }
+
+    fn write(&self, name: &str, source: &str) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, source).expect("write the test source");
+        path.display().to_string().replace('\\', "/")
+    }
+}
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run `body` with the warnings it logs collected, those about the built-in
+/// default converters aside.
+fn warnings_of<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let (value, lines) = log_capture::lines_logged(log::LevelFilter::Warn, body);
+    let lines = lines
+        .into_iter()
+        .filter(|line| !line.contains("built-in default"))
+        .collect();
+    (value, lines)
+}
+
+fn parse(deck: &str) -> Netlist {
+    Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
+}
+
+fn noise(deck: &str, output: &str, input: &str) -> (Vec<NoiseResult>, Vec<String>) {
+    let netlist = parse(deck);
+    let (result, warnings) = warnings_of(|| {
+        Engine::default().run_noise_named_with_input_source_and_abort(
+            &netlist,
+            output,
+            None,
+            input,
+            &[1.0e3],
+            300.15,
+            &NoAbort,
+        )
+    });
+    (
+        result.unwrap_or_else(|error| panic!(".noise runs: {error}\n{deck}")),
+        warnings,
+    )
+}
+
+/// The device and mechanism of every contributor whose device is not one of
+/// the deck's resistors, sorted.
+fn converters(result: &[NoiseResult]) -> Vec<(String, String)> {
+    let mut names: Vec<_> = result[0]
+        .contributions
+        .iter()
+        .filter(|contribution| !contribution.identity.device.starts_with(['r', 'R']))
+        .map(|contribution| {
+            (
+                contribution.identity.device.clone(),
+                contribution.identity.mechanism.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn name(device: &str, mechanism: &str) -> (String, String) {
+    (device.to_owned(), mechanism.to_owned())
+}
+
+/// The thermal noise of an inserted converter's output resistance is under
+/// the port it serves, one bit of a bus by the index its module declares and
+/// one element of a code model's vector port by its place. A released bit
+/// has no output resistance.
+#[test]
+fn converter_noise_is_named_by_the_port_it_serves() {
+    let directory = TempDirectory::new("noise-names");
+    let bus = directory.write(
+        "bus.v",
+        "`timescale 1ns/1ps\n\
+         module bus(d, q, io);\n  input d; output [7:4] q; inout io;\n  reg [7:4] q;\n  \
+         initial q = 4'b0x1z;\n  assign io = 1'b1;\nendmodule\n",
+    );
+    let (result, _) = noise(
+        &format!(
+            "* bus outputs\n.param vcc=2\n.hdl \"{bus}\"\n\
+             v0 d 0 0.4 ac 1\nxb d q7 q6 q5 q4 io bus\n\
+             r7 q7 o 1k\nr6 q6 o 1k\nr5 q5 o 1k\nr4 q4 o 1k\nri io o 1k\nrl o 0 1k\n\
+             .print noise onoise dno(xb.q[7]) dno(xb.q[7],d2a) dni(xb.io)\n\
+             .measure noise share integ dno(xb.q[7]) from=1k to=10k\n.end\n"
+        ),
+        "o",
+        "v0",
+    );
+    assert_eq!(
+        converters(&result),
+        [
+            name("xb.io", "bidir"),
+            name("xb.q[5]", "d2a"),
+            name("xb.q[6]", "d2a"),
+            name("xb.q[7]", "d2a"),
+        ]
+    );
+
+    let (result, _) = noise(
+        "* one connect rule on code-model outputs\n\
+         .param vcc=2\n\
+         .connectrules levels\n+ connect d2a #(.vsup(2.0));\n+ connect a2d #(.vsup(2.0));\n\
+         v0 a 0 0.4 ac 1\n\
+         ainv a [p] inv\n.model inv d_buffer\n\
+         alut [a] [p2 p3] lut\n.model lut d_genlut(table_values=\"0110\")\n\
+         rp p o 1k\nrq p2 o 1k\nrr p3 o 1k\nrl o 0 1k\n\
+         .print noise onoise dno(ainv.out) dno(alut.out[1])\n.end\n",
+        "o",
+        "v0",
+    );
+    assert_eq!(
+        converters(&result),
+        [
+            name("AINV.out", "d2a"),
+            name("ALUT.out[0]", "d2a"),
+            name("ALUT.out[1]", "d2a"),
+        ]
+    );
+}

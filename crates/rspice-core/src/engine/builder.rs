@@ -3292,7 +3292,8 @@ struct PlannedXspiceAutoBridge {
     supply: Option<boundary_supply::SupplyDerivation>,
     family: Option<String>,
     /// The instance and port whose discrete side meets the node: an HDL
-    /// instance's port, or the first XSPICE port on it.
+    /// instance's port, or the first XSPICE port on it. One bit of a bus
+    /// carries its index, `q[3]`.
     port: Option<(String, String)>,
     /// The Verilog-AMS connect module selected for this boundary, when the
     /// design has a `connectrules` block that reaches it.
@@ -4025,7 +4026,8 @@ fn plan_xspice_auto_bridges(
 }
 
 /// The XSPICE instance and port that made each node discrete: the first one
-/// on it, in instance order.
+/// on it, in instance order. An element of a vector port wider than one is
+/// `out[2]`, counted from zero as the instance line lists it.
 ///
 /// Clause 7's `PortLink` names them, and a converter's insertion record says
 /// which port its boundary is. It is a second walk over the instances rather
@@ -4038,14 +4040,16 @@ fn event_port_owners(circuit: &CircuitData) -> BTreeMap<usize, (String, String)>
             let Some(connection) = instance.connection_at(port_idx) else {
                 continue;
             };
-            let mut nodes = BTreeMap::new();
-            register_digital_connection_nodes(&mut nodes, connection, port.direction);
-            let mut real_nodes = BTreeMap::new();
-            register_real_connection_nodes(&mut real_nodes, connection, port.direction);
-            for node in nodes.keys().chain(real_nodes.keys()) {
-                owners
-                    .entry(*node)
-                    .or_insert_with(|| (instance.name.clone(), port.name.clone()));
+            let nodes = connection.event_nodes();
+            for (element, &node) in nodes.iter().enumerate().filter(|(_, node)| **node > 0) {
+                owners.entry(node).or_insert_with(|| {
+                    let port = if nodes.len() > 1 {
+                        format!("{}[{element}]", port.name)
+                    } else {
+                        port.name.clone()
+                    };
+                    (instance.name.clone(), port)
+                });
             }
         }
     }

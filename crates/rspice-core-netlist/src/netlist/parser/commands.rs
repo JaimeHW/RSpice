@@ -3522,6 +3522,20 @@ pub(super) fn parse_meas_signal(
             return Ok(format!("{signal}({name})"));
         }
         let mut args = Vec::new();
+        // The noise of one bit of a bus port is named by the bit,
+        // `DNO(XDUT.q[3])`.
+        if matches!(signal.as_str(), "DNO" | "DNI") {
+            args.push(expect_node(stream, line_num)?);
+            if stream.consume(&TokenKind::RParen) {
+                return Ok(format!("{signal}({})", args[0]));
+            }
+            if !stream.consume(&TokenKind::Comma) {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: "Expected closing parenthesis for signal".to_string(),
+                });
+            }
+        }
         loop {
             let arg = match &stream.peek().kind {
                 TokenKind::Ident(s) => s.clone(),

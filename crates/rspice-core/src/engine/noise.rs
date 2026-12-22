@@ -1923,6 +1923,10 @@ impl Engine {
     /// module's own bridges. This is the physical driver the output
     /// resistance models, and it keeps a converter and a held-source twin of
     /// it (whose resistor is noisy) equivalent.
+    ///
+    /// A converter the build inserted is named by the port it serves with its
+    /// module as the mechanism, `XDUT.q[3]` and `d2a`: the deck has no
+    /// instance of that name. One that the deck places keeps its own name.
     fn converter_thermal_noise_sources(
         circuit: &CircuitData,
     ) -> Result<Vec<NoiseSource>, SimulationError> {
@@ -1932,60 +1936,48 @@ impl Engine {
                 "converter '{instance}' reports an invalid noise conductance {conductance:e} S"
             ))
         };
+        let names = circuit.converter_names();
         for instance in &circuit.xspice_instances {
             let conductances = instance.converter_noise_conductances();
             let vector = conductances.len() > 1;
+            let device = names.device(&instance.name);
+            let record = names.record(&instance.name);
             for (element, conductance) in conductances {
                 if !conductance.is_finite() || conductance <= 0.0 {
-                    return Err(invalid(&instance.name, conductance));
+                    return Err(invalid(device, conductance));
                 }
-                let Some((node_pos, node_neg)) =
-                    Self::xspice_output_element_nodes(instance, element)
-                else {
+                let Some((node_pos, node_neg)) = instance.output_element_nodes(element) else {
                     continue;
                 };
-                let mechanism = if vector {
-                    format!("THERMAL{element}")
-                } else {
-                    "THERMAL".to_owned()
+                let mechanism = match (record, vector) {
+                    (Some(record), false) => record.module.clone(),
+                    (Some(record), true) => format!("{}_{element}", record.module),
+                    (None, false) => "THERMAL".to_owned(),
+                    (None, true) => format!("THERMAL{element}"),
                 };
                 sources.push(
-                    NoiseSource::thermal(
-                        instance.name.clone(),
-                        node_pos,
-                        node_neg,
-                        1.0 / conductance,
-                    )
-                    .with_identity(
-                        crate::analysis::NoiseSourceIdentity::mechanism(
-                            instance.name.clone(),
-                            mechanism,
-                        ),
-                    ),
+                    NoiseSource::thermal(device.to_owned(), node_pos, node_neg, 1.0 / conductance)
+                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
+                            device, mechanism,
+                        )),
                 );
             }
         }
         #[cfg(feature = "veriloga")]
         for host in &circuit.mixed_signal_hosts {
+            let device = names.device(host.instance_name());
             for (index, (node_pos, node_neg, conductance)) in
                 host.bridge_noise_conductances().into_iter().enumerate()
             {
                 if !conductance.is_finite() || conductance <= 0.0 {
-                    return Err(invalid(host.instance_name(), conductance));
+                    return Err(invalid(device, conductance));
                 }
                 sources.push(
-                    NoiseSource::thermal(
-                        host.instance_name().to_owned(),
-                        node_pos,
-                        node_neg,
-                        1.0 / conductance,
-                    )
-                    .with_identity(
-                        crate::analysis::NoiseSourceIdentity::mechanism(
-                            host.instance_name().to_owned(),
+                    NoiseSource::thermal(device.to_owned(), node_pos, node_neg, 1.0 / conductance)
+                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
+                            device,
                             format!("BRIDGE{index}"),
-                        ),
-                    ),
+                        )),
                 );
             }
         }
@@ -2215,36 +2207,6 @@ impl Engine {
         .into())
     }
 
-    /// The terminal pair one element of a code model's analog output drives.
-    fn xspice_output_element_nodes(
-        instance: &crate::xspice::XspiceInstance,
-        element: usize,
-    ) -> Option<(usize, usize)> {
-        use crate::xspice::{AnalogInputConnection, PortConnection, PortDirection};
-        instance
-            .ports()
-            .iter()
-            .enumerate()
-            .filter(|(_, port)| {
-                matches!(port.direction, PortDirection::Out | PortDirection::InOut)
-                    && port.default_type.is_analog()
-            })
-            .find_map(|(index, _)| match instance.connection_at(index)? {
-                PortConnection::Analog(node) => (element == 0).then_some((*node, 0)),
-                PortConnection::Differential(pos, neg) => (element == 0).then_some((*pos, *neg)),
-                PortConnection::AnalogVector(nodes) => nodes.get(element).map(|node| (*node, 0)),
-                PortConnection::TypedAnalogVector(elements) => match elements.get(element)? {
-                    AnalogInputConnection::Node(node) => Some((*node, 0)),
-                    AnalogInputConnection::Differential(pos, neg)
-                    | AnalogInputConnection::CurrentOutput { pos, neg }
-                    | AnalogInputConnection::VoltageOutput { pos, neg }
-                    | AnalogInputConnection::Hybrid { pos, neg, .. } => Some((*pos, *neg)),
-                    _ => None,
-                },
-                _ => None,
-            })
-    }
-
     /// Every Verilog-A noise process the analysis reports, by identity, and
     /// independently of whether the process is active at the bias: runtime and
     /// generated devices with grouped processes, and every mixed module's
@@ -2283,8 +2245,12 @@ impl Engine {
             }
         }
         #[cfg(feature = "veriloga")]
-        for host in &circuit.mixed_signal_hosts {
-            runtime_catalog(&mut catalog, host.instance_name(), host.analog_device());
+        {
+            let names = circuit.converter_names();
+            for host in &circuit.mixed_signal_hosts {
+                let device = names.device(host.instance_name());
+                runtime_catalog(&mut catalog, device, host.analog_device());
+            }
         }
         #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
         let _ = circuit;
@@ -4047,10 +4013,13 @@ impl Engine {
             }
 
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+            let converter_names = circuit.converter_names();
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             for process in &point_processes {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
+                let device = converter_names.device(&process.instance);
                 let density = Self::collected_process_density(process, freq)?;
                 let transfer = Self::collected_process_transfer_from_adjoint(
                     transfer_solution,
@@ -4059,7 +4028,7 @@ impl Engine {
                 )?;
                 let output_v2 = if density > 0.0 {
                     Self::transferred_noise_density(
-                        format_args!("{}:{}", process.instance, process.mechanism),
+                        format_args!("{device}:{}", process.mechanism),
                         density,
                         transfer,
                         freq,
@@ -4077,7 +4046,7 @@ impl Engine {
                 }
                 if spectra_only {
                     Self::referred_noise_density(
-                        format_args!("{}:{}", process.instance, process.mechanism),
+                        format_args!("{device}:{}", process.mechanism),
                         output_v2,
                         input_gain_sq,
                         freq,
@@ -4085,7 +4054,7 @@ impl Engine {
                     continue;
                 }
                 contributions.push(NoiseContribution {
-                    identity: NoiseSourceIdentity::mechanism(&process.instance, &process.mechanism),
+                    identity: NoiseSourceIdentity::mechanism(device, &process.mechanism),
                     noise_type: Self::collected_process_noise_type(process),
                     output_contribution: output_v2,
                     input_contribution: 0.0,

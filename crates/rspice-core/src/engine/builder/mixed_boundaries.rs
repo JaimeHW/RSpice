@@ -218,12 +218,13 @@ pub(super) fn plan_conversions(
                         format!(
                             "node '{node_label}' has conflicting supply bindings for merged \
                              connect module '{}' port '{}': '{other}.{pin}' uses '{}' and \
-                             '{}.{signal}' uses '{}'. Bind a common net in the connect statement \
+                             '{}.{}' uses '{}'. Bind a common net in the connect statement \
                              or select split conversion",
                             candidate.name,
                             a.port,
                             a.net,
                             host.instance_name(),
+                            host.event_port_label(port),
                             b.net
                         ),
                     )
@@ -250,7 +251,10 @@ pub(super) fn plan_conversions(
                     vcc,
                     supply,
                     family: scoped.and_then(|item| item.family.clone()),
-                    port: Some((host.instance_name().to_string(), signal.to_string())),
+                    port: Some((
+                        host.instance_name().to_string(),
+                        host.event_port_label(port),
+                    )),
                     connect_module: selected,
                 },
             ));

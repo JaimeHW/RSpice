@@ -3444,6 +3444,20 @@ impl MixedSignalHost {
         })
     }
 
+    /// One event port as a message or a result names it: its port, and one
+    /// bit of a bus by the index the module declares, `q[3]`.
+    pub(crate) fn event_port_label(&self, port: &EventPort) -> String {
+        match port.bit {
+            Some(bit) => self.event_port_net_name(port, bit),
+            None => self
+                .state
+                .digital
+                .plan()
+                .signal(port.signal)
+                .map_or_else(String::new, |signal| signal.name.to_string()),
+        }
+    }
+
     /// Move only the event endpoint when elaboration inserts an electrical
     /// converter. Continuous terminals retain their original solver nodes.
     #[doc(hidden)]

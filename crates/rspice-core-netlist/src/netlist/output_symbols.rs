@@ -1668,12 +1668,18 @@ pub fn validate_output_symbols_with_abort(
     // variables are known only once the module is compiled, so a name inside
     // it is the builder's to resolve, and to refuse before any analysis runs.
     let mut module_instances = HashSet::new();
+    // The noise of a converter the build inserts on a code model's port is
+    // named by that port, `DNO(ABUF.out)`.
+    let mut code_models = HashSet::new();
     nodes.insert("0".to_string());
     for (index, element) in elements.iter().enumerate() {
         poll_parse_abort(abort, index)?;
         devices.insert(canonical_symbol(&element.name));
         if matches!(element.kind, ElementKind::Subcircuit { .. }) {
             module_instances.insert(canonical_symbol(&element.name));
+        }
+        if matches!(element.kind, ElementKind::Xspice { .. }) {
+            code_models.insert(canonical_symbol(&element.name));
         }
         if let ElementKind::Coupling {
             model: Some(_),
@@ -1751,7 +1757,14 @@ pub fn validate_output_symbols_with_abort(
                     namespace_matches(namespace, &canonical)
                 }
             };
-            if !matched && !names_inside_module_instance(&module_instances, &canonical) {
+            let noise_of_a_port = matches!(
+                dependency.operator.to_ascii_uppercase().as_str(),
+                "DNO" | "DNI"
+            ) && names_inside_module_instance(&code_models, &canonical);
+            if !matched
+                && !noise_of_a_port
+                && !names_inside_module_instance(&module_instances, &canonical)
+            {
                 unresolved.push(UnresolvedOutputSymbol {
                     directive: request.directive,
                     origin: request.origin.clone(),

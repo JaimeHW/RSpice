@@ -37,6 +37,8 @@ mod connect_module_insertion;
 #[cfg(feature = "veriloga")]
 mod connect_rule_parameters;
 #[cfg(feature = "veriloga")]
+mod converter_reports;
+#[cfg(feature = "veriloga")]
 mod deck_connect_rules;
 mod device_engine_roundtrip;
 mod diode_native;
