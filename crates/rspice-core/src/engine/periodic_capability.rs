@@ -660,7 +660,7 @@ pub(crate) const fn periodic_capability_descriptor(
         // delay lines, which those families carry.
         F::NPort => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,
-            dynamic_state: Inapplicable,
+            dynamic_state: Restricted("no finite set of poles describes a delay"),
             small_signal: Complete,
             noise: Complete,
             pss_state: Complete,
@@ -1572,14 +1572,40 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
 /// history no coordinate of event shooting carries from one period to the
 /// next.
 pub(in crate::engine) fn event_shooting_delay_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    // An N-port's delay lines are its own, and named as its delay.
+    let own_lines = circuit.nports.iter().map(delay_lines_of).sum::<usize>();
     [
-        PeriodicDeviceFamily::TransmissionLine,
-        PeriodicDeviceFamily::CoupledTransmissionLine,
+        (
+            PeriodicDeviceFamily::TransmissionLine,
+            circuit.tlines.len() - own_lines,
+        ),
+        (
+            PeriodicDeviceFamily::CoupledTransmissionLine,
+            circuit.coupled_tlines.len(),
+        ),
     ]
     .into_iter()
-    .filter(|family| family.instance_count(circuit) > 0)
-    .map(|family| CapabilityGap::new(family, "the waves still travelling along a line"))
+    .filter(|&(_, count)| count > 0)
+    .map(|(family, _)| CapabilityGap::new(family, "the waves still travelling along a line"))
+    .chain(circuit.nports.iter().filter_map(|port| {
+        port.longest_model_delay().map(|delay| {
+            CapabilityGap::new(
+                PeriodicDeviceFamily::NPort,
+                format!(
+                    "the waves still travelling through {}, whose model has a delay of {delay:.3e} s",
+                    port.name
+                ),
+            )
+        })
+    }))
     .collect()
+}
+
+/// How many of the circuit's transmission lines are `port`'s own.
+fn delay_lines_of(port: &crate::device::nport::NPort) -> usize {
+    port.time_domain
+        .as_ref()
+        .map_or(0, |model| model.delayed.len())
 }
 
 /// Gaps in the envelope initialization/continuation contract.
@@ -1757,8 +1783,26 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                             }
                         }
                     }
+                    F::NPort => {
+                        for port in &circuit.nports {
+                            if let Some(delay) = port.longest_model_delay() {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!(
+                                        "N-port '{}' runs a model with a delay of {delay:.3e} s, \
+                                         and {condition}; a larger relerr can fit its file \
+                                         without a delay",
+                                        port.name
+                                    ),
+                                ));
+                            }
+                        }
+                    }
                     F::TransmissionLine => {
-                        for line in &circuit.tlines {
+                        for line in circuit.tlines.iter().filter(|line| {
+                            // A line of an N-port's model is named as its delay.
+                            !circuit.non_electrical_state_nodes.contains(&line.node1_pos)
+                        }) {
                             // A sampled periodic history can represent a delay for
                             // shooting, but cannot make exp(-s*TD) rational for PZ.
                             if !line.is_memoryless_two_port() {
