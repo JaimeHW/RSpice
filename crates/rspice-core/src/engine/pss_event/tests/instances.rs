@@ -912,3 +912,64 @@ fn a_carried_instances_orbit_is_confirmed_by_the_recurrence() {
         .expect("the orbit solves");
     assert!(event.analysis.recurrence_confirmed);
 }
+
+/// A comparator that watches one threshold with a rising and a falling
+/// `cross` changes state twice a period: each way fires the detector of that
+/// way, and the other one's silent crossing is no event. Counted as one, the
+/// two would be simultaneous and the orbit's order ambiguous.
+///
+/// Its input is a sine without an offset, high for half the period, and its
+/// output's two ramps are alike, so the output's mean is one half. The
+/// waveform's samples date each corner to within the longest step.
+#[test]
+fn a_comparator_with_a_detector_each_way_changes_state_twice_a_period() {
+    let model = module(
+        "va_comparator",
+        "module va_comparator(a, y);\ninout a, y;\nelectrical a, y;\nreal q;\n\
+         analog begin\n\
+         @(initial_step) q = 0;\n\
+         @(cross(V(a), +1)) q = 1;\n\
+         @(cross(V(a), -1)) q = 0;\n\
+         V(y) <+ transition(q, 0, 20n, 20n);\nend\nendmodule\n",
+    );
+    let deck = format!(
+        "comparator\n\
+         vin in 0 sin(0 1 1meg)\n\
+         r1 in c 1k\n\
+         c1 c 0 30p\n\
+         xq c y va_comparator\n\
+         r2 y f 1k\n\
+         c2 f 0 30p\n\
+         .va \"{model}\" va_comparator\n.end\n"
+    );
+    let config = PssConfig::new(1.0e6).with_tstab(1.0e-6);
+    let fired = on_orbit(&deck, &config, |orbit, image, z, mesh| {
+        let period = orbit.traverse(image, z, mesh).expect("one period");
+        let mut fired: Vec<String> = period
+            .events
+            .iter()
+            .filter(|event| event.state_dependent)
+            .map(|event| orbit.basis.discrete_name(event.quantity).to_string())
+            .collect();
+        fired.sort();
+        fired
+    });
+    assert_eq!(fired.len(), 2, "{fired:?}");
+    assert_ne!(fired[0], fired[1]);
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let event = Engine::new(SimulationConfig::default())
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit solves");
+    let result = &event.analysis.result;
+    let longest = result
+        .time
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, Value::max);
+    let mean = mean(result, "y");
+    let allowed = longest / 1.0e-6;
+    assert!(
+        (mean - 0.5).abs() <= allowed,
+        "the output's mean is {mean}, not 0.5 to {allowed:e}"
+    );
+}

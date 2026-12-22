@@ -61,12 +61,19 @@ pub(super) fn events(basis: &ShootingBasis, probes: &[Probe]) -> Vec<ObservedEve
             let crossing = quantity
                 .checked_sub(crossing_start)
                 .filter(|detector| *detector < probes[index].crossings.len());
-            let slope = crossing.and_then(|detector| {
-                let next = probes.get(index + 1)?;
-                let (value, _) = next.crossings.get(detector)?;
-                let (here, _) = probes[index].crossings.get(detector)?;
-                let dt = next.time - probes[index].time;
-                (dt > 0.0).then(|| (value - here) / dt)
+            // A crossing against a detector's direction changes nothing the
+            // model reads, so a comparator's rising and falling detectors on
+            // one threshold are one event each way and not two.
+            let detectors = |at: usize| Some(probes.get(at)?.crossings.get(crossing?)?);
+            if let (Some(earlier), Some(here)) = (detectors(index - 1), detectors(index))
+                && !here.fired_since(earlier)
+            {
+                continue;
+            }
+            let slope = detectors(index + 1).and_then(|next| {
+                let here = detectors(index)?;
+                let dt = probes[index + 1].time - probes[index].time;
+                (dt > 0.0).then(|| (next.value - here.value) / dt)
             });
             events.push(ObservedEvent {
                 time: probes[index].time,

@@ -133,6 +133,28 @@ pub(super) enum TurnsUnsettled {
     Unrecorded,
 }
 
+/// What an accepted point holds of one crossing detector.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+pub(super) struct Crossing {
+    /// The expression it watches.
+    pub(super) value: Value,
+    /// The sign of that expression, whichever way it last crossed.
+    side: i8,
+    /// When the detector last fired and the crossing it last dated, neither
+    /// of which a crossing the other way than its own changes.
+    fired: [u64; 2],
+}
+
+impl Crossing {
+    /// Whether the detector fired since the accepted point `earlier` holds.
+    /// The model is told nothing of a crossing against its direction, so such
+    /// a crossing changes only the side.
+    pub(super) fn fired_since(&self, earlier: &Self) -> bool {
+        self.fired != earlier.fired
+    }
+}
+
 /// What an accepted point holds of the discrete state and of the events
 /// around it, read without changing the circuit.
 #[derive(Clone, Debug)]
@@ -146,8 +168,8 @@ pub(super) struct Probe {
     retained: Vec<Value>,
     /// Every carried code model's discrete words, in instance order.
     words: Vec<u64>,
-    /// Every `cross` detector's expression value and side, in device order.
-    pub(super) crossings: Vec<(Value, i8)>,
+    /// Every `cross`, `above` and `last_crossing` detector, in device order.
+    pub(super) crossings: Vec<Crossing>,
     /// A Verilog-A instance with a `transition` or `slew` ramp in flight, or
     /// a code model with an output change pending or a ramp in flight.
     pub(super) ramping: Option<String>,
@@ -319,7 +341,14 @@ fn probe_models(
                 .push(accepted.variables.get(slot).copied().unwrap_or(Value::NAN));
         }
         for detector in &accepted.cross_detectors {
-            probe.crossings.push((detector.value, detector.side));
+            probe.crossings.push(Crossing {
+                value: detector.value,
+                side: detector.side,
+                fired: [
+                    detector.last_event_time.to_bits(),
+                    detector.last_crossing_time.to_bits(),
+                ],
+            });
         }
         let ramping = accepted.transition_filters.iter().any(|filter| {
             filter
@@ -888,7 +917,7 @@ impl ShootingBasis {
             probe
                 .crossings
                 .iter()
-                .map(|&(_, side)| u64::from(side as u8)),
+                .map(|crossing| u64::from(crossing.side as u8)),
         );
         DiscreteFingerprint { values }
     }

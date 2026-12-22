@@ -450,7 +450,11 @@ impl Orbit<'_> {
             .map(|probe| {
                 (
                     probe.time,
-                    probe.crossings.iter().map(|&(value, _)| value).collect(),
+                    probe
+                        .crossings
+                        .iter()
+                        .map(|crossing| crossing.value)
+                        .collect(),
                 )
             })
             .collect();
