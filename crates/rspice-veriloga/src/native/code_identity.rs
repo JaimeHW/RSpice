@@ -591,8 +591,13 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// The hisimsotb_va System V image grows from 4,741,522 to 4,830,530
 /// bytes and from 9,412 to 9,579 helper calls. Its previous image also
 /// matched Linux job 156357871956 before applying the release patch.
+///
+/// 341cc205… keeps the two HiSIM-SOTB Newton slopes local to a single
+/// evaluation. Re-emitting its System V image on Windows reproduced
+/// the preceding digest before the change, then gave 4,829,842 bytes
+/// and 9,577 helper calls. The other 59 images are unchanged.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "0c4e19fbe1fb7f9ae24029aecdcfb06e341ced7ab010af785a6c6547eed4822a";
+    "341cc2050fd03497f52339e4ddd3965e25d6d5943300cade808e8df82af3f038";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
