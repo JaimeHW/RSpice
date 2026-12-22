@@ -231,11 +231,19 @@ fn decision(value: u8) -> Result<FourStateBit, String> {
 }
 
 impl MixedSignalHost {
+    /// Whether `held` is the accepted time this instance has once the circuit
+    /// has accepted `circuit`. An instance that is only a view of the shared
+    /// store takes no trial past time zero ([`Self::is_view_only`]) and rests
+    /// there; the circuit's first instance takes every trial even so.
+    fn rests_at(&self, held: f64, circuit: f64) -> bool {
+        held == circuit || (held == 0.0 && self.is_view_only())
+    }
+
     #[doc(hidden)]
     pub fn validate_participant_checkpoint_boundary(&self, time: f64) -> Result<(), String> {
         self.require_idle("capture a circuit participant")
             .map_err(|e| e.to_string())?;
-        if !self.state.started || self.state.accepted_time != time {
+        if !self.state.started || !self.rests_at(self.state.accepted_time, time) {
             return Err("participant and circuit accepted times differ".into());
         }
         Ok(())
@@ -497,6 +505,10 @@ impl MixedSignalHost {
         }
         self.participant_budget(image, limits)?;
         let time = f64::from_bits(image.time);
+        let circuit_time = coordinator
+            .accepted_seconds()
+            .filter(|&circuit| self.rests_at(time, circuit))
+            .ok_or("participant and coordinator accepted times differ")?;
         let tick =
             hdl_tick(time, |at| at.floor_tick(self.resolution)).map_err(|e| e.to_string())?;
         if tick != image.tick {
@@ -521,7 +533,7 @@ impl MixedSignalHost {
         restored.state.digital = MixedCell::new(coordinator.checkpoint_view(
             &self.instance,
             Arc::clone(self.state.digital.plan()),
-            time,
+            circuit_time,
         )?);
         restored.state.accepted_adc_voltages = image
             .adc_voltages

@@ -84,6 +84,36 @@ c1 f 0 5p\n\
 .tran 1n 4u\n\
 .end\n";
 
+/// A counter between a clock and a relay, all on event nets: only the relay
+/// meets the analog side, so the counter takes no trial past time zero. Its
+/// count and a delayed write of it cross the interruption.
+const WATCHER: &str = "`timescale 1ns/1ps\n\
+module gen(clk);\n\
+  output clk; reg clk;\n\
+  initial clk = 0;\n\
+  always #37 clk = ~clk;\n\
+endmodule\n\
+module count(clk, q);\n\
+  input clk; output q; reg q; reg [3:0] n;\n\
+  initial begin n = 0; q = 0; end\n\
+  always @(posedge clk) begin n = n + 1; q <= #160 n[1]; end\n\
+endmodule\n\
+module relay(q, y);\n\
+  input q; output y;\n\
+  assign y = q;\n\
+endmodule\n";
+
+const WATCHER_DECK: &str = "* a counter that only watches the clock\n\
+.hdl \"{source}\"\n\
+.param vcc=1.0\n\
+xgen clk gen\n\
+xcount clk q count\n\
+xrelay q y relay\n\
+r1 y f 10k\n\
+c1 f 0 10p\n\
+.tran 1n 4u\n\
+.end\n";
+
 fn deck(fixture: &Fixture, name: &str, source: &str, deck: &str) -> Netlist {
     let path = fixture.write(name, source);
     let text = deck.replace("{source}", &path.display().to_string().replace('\\', "/"));
@@ -272,6 +302,7 @@ fn a_resumed_mixed_run_takes_the_steps_of_the_run_it_continues() {
             EDGE_COUNTER_DECK,
             1.7e-6,
         ),
+        ("watcher", "watch.v", WATCHER, WATCHER_DECK, 1.7e-6),
     ];
     let mut failures = Vec::new();
     for (label, name, source, text, split) in cases {

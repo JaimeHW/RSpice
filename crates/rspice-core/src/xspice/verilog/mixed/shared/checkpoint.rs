@@ -54,6 +54,11 @@ impl MixedDigitalCoordinator {
         Ok(())
     }
 
+    /// The accepted time, once the transient has started.
+    pub(in crate::xspice::verilog::mixed) fn accepted_seconds(&self) -> Option<f64> {
+        self.accepted_time
+    }
+
     /// Rebuild an instance's read-only values from the restored circuit owner.
     /// No process executes and no bridge publication occurs during restoration.
     pub(in crate::xspice::verilog::mixed) fn checkpoint_view(
