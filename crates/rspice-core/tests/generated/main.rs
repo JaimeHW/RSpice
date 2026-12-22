@@ -17,6 +17,11 @@ mod ekv3_level301;
 mod generated_bsimsoi461_routing;
 mod generated_bundle_manifest_eol;
 #[cfg(any(
+    feature = "veriloga-model-diode-cmc",
+    feature = "veriloga-model-vbic13"
+))]
+mod generated_checkpoint;
+#[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
     feature = "veriloga-model-bjt504va",
