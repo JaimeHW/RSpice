@@ -92,10 +92,10 @@ fn library_cell_batch_preserves_binding_transform_and_undo_across_revisions() {
                 .authority
                 .matches(&current)
         );
-        // The Edit menu names the step by the cell placed.
+        // The Edit menu names the step by the part placed.
         assert_eq!(
             state.model.schematic.undo_description(),
-            Some(format!("place {}", binding.cell).as_str())
+            Some(format!("place {}", descriptor.display_name).as_str())
         );
         state.model.schematic.undo();
         state.sync_active_schematic_to_workspace();
