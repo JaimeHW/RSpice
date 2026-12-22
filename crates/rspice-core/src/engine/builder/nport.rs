@@ -508,7 +508,7 @@ fn fitted_model(
     }
     match report.passivity {
         ModelPassivity::Passive => {}
-        ModelPassivity::Enforced { change } if change > 1.0 => log::warn!(
+        ModelPassivity::Enforced { change, .. } if change > 1.0 => log::warn!(
             "{name}: the rational model of '{shown}' was made passive at a cost of {change:.3} \
              times the fit tolerance."
         ),

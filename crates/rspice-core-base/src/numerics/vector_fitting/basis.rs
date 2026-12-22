@@ -80,6 +80,26 @@ pub fn evaluate(poles: &[Pole], s: Complex64, out: &mut Vec<Complex64>) {
     }
 }
 
+/// How far every real basis function of `poles` at `s` is from its value at
+/// DC, appended to `out`: `1/(s-a) + 1/a = s/(a·(s-a))`, which stays exact
+/// where `s` is near zero and the two values nearly cancel.
+pub fn evaluate_from_dc(poles: &[Pole], s: Complex64, out: &mut Vec<Complex64>) {
+    out.clear();
+    let j = Complex64::new(0.0, 1.0);
+    let from_dc = |a: Complex64| s / (a * (s - a));
+    for &pole in poles {
+        match pole {
+            Pole::Real(a) => out.push(from_dc(Complex64::new(a, 0.0))),
+            Pole::Pair(a) => {
+                let first = from_dc(a);
+                let second = from_dc(a.conj());
+                out.push(first + second);
+                out.push(j * first - j * second);
+            }
+        }
+    }
+}
+
 /// The real-form state matrix and input vector of `poles`: block diagonal,
 /// one block per pole.
 pub fn realisation(poles: &[Pole]) -> (Vec<Vec<f64>>, Vec<f64>) {

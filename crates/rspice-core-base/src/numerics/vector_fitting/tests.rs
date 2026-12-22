@@ -166,12 +166,12 @@ fn fit_within(
             );
         }
     }
-    // The fit keeps a given DC value exactly; making the model passive may
-    // move it, as any sample, within its tolerance.
+    // The model keeps a given DC value, made passive or not: to a part in
+    // 10⁹, which puts a 1 V operating point a nanovolt from the transient's
+    // start, a thousandth of the voltage tolerance either is solved to.
     if let Some(dc) = dc {
         for (a, b) in model.dc().iter().zip(dc) {
-            let tolerance = options.relative_tolerance * b.abs() + options.absolute_tolerance;
-            assert!((a - b).abs() <= tolerance * (1.0 + 1e-9), "DC {a} vs {b}");
+            assert!((a - b).abs() <= 1e-9, "DC {a} vs {b}: {report:?}");
         }
     }
     (model, report)
@@ -340,7 +340,12 @@ fn circuit_3_a_thru_a_short_and_an_open_need_no_poles() {
 /// One metre of 50 Ω line at 2e8 m/s (5 ns) with `r` Ω/m of series loss and
 /// `g` S/m of shunt loss: its S matrix in 50 Ω at `f`, by its chain matrix.
 fn line(r: f64, g: f64, f: f64) -> Vec<Complex64> {
-    let (l, cap, length, z0) = (250e-9, 100e-12, 1.0, 50.0);
+    line_of(1.0, r, g, f)
+}
+
+/// [`line`] of `length` metres.
+fn line_of(length: f64, r: f64, g: f64, f: f64) -> Vec<Complex64> {
+    let (l, cap, z0) = (250e-9, 100e-12, 50.0);
     let s = c(0.0, std::f64::consts::TAU * f);
     let series = c(r, 0.0) + s * l;
     let shunt = c(g, 0.0) + s * cap;
@@ -362,28 +367,38 @@ fn line(r: f64, g: f64, f: f64) -> Vec<Complex64> {
 }
 
 #[test]
-fn circuit_4_a_distortionless_line_has_its_delay_taken_out() {
+fn circuit_4_a_distortionless_line_has_its_delay_taken_out_when_it_is_long() {
     // With g/c = r/l the line is matched at every frequency and carries a
-    // pure 5 ns delay, five wavelengths at 1 GHz: taken out, it leaves a
-    // constant.
+    // pure delay. One of 5 ns, five wavelengths at 1 GHz, is followed by
+    // poles alone, which let a slow circuit take steps longer than 5 ns. One
+    // of 50 ns, fifty wavelengths, is not: its delay is taken out and leaves
+    // a constant.
     let (r, g) = (2.0, 2.0 * 100e-12 / 250e-9);
-    let frequencies = linear_grid(1e6, 1e9, 250);
-    let matrices: Vec<_> = frequencies.iter().map(|&f| line(r, g, f)).collect();
-    let dc: Vec<f64> = line(r, g, 0.0).iter().map(|v| v.re).collect();
-    let (model, report) = fit_within(
-        &frequencies,
-        &matrices,
-        2,
-        Some(&dc),
-        &FitOptions::default(),
-    );
-    assert!(report.delay_extracted, "{report:?}");
-    // Every reading of a pure delay is the delay itself, to rounding.
-    let transmission_delay = model.delays_s[1];
-    assert!(
-        (transmission_delay - 5e-9).abs() <= 5e-9 * 1e-9,
-        "{transmission_delay}"
-    );
+    for (length, points, delayed) in [(1.0, 250, false), (10.0, 1000, true)] {
+        let frequencies = linear_grid(1e6, 1e9, points);
+        let at = |f: f64| line_of(length, r, g, f);
+        let matrices: Vec<_> = frequencies.iter().map(|&f| at(f)).collect();
+        let dc: Vec<f64> = at(0.0).iter().map(|v| v.re).collect();
+        let (model, report) = fit_within(
+            &frequencies,
+            &matrices,
+            2,
+            Some(&dc),
+            &FitOptions::default(),
+        );
+        assert_eq!(report.delay_extracted, delayed, "{length} m: {report:?}");
+        if !delayed {
+            continue;
+        }
+        assert_eq!(model.order(), 0, "{report:?}");
+        // Every reading of a pure delay is the delay itself, to rounding.
+        let delay = length * 5e-9;
+        let transmission_delay = model.delays_s[1];
+        assert!(
+            (transmission_delay - delay).abs() <= delay * 1e-9,
+            "{transmission_delay}"
+        );
+    }
 }
 
 #[test]
@@ -663,6 +678,60 @@ fn coupled_lines_are_made_passive_within_their_tolerance() {
     );
     let gain = largest_gain(&model, 4e9);
     assert!(gain <= 1.0 + 1e-9, "{gain}");
+}
+
+/// A model of a network that passes DC whole, whose DC value leaves no room
+/// under 1, is made passive without moving that value.
+#[test]
+fn networks_lossless_at_dc_are_made_passive_at_their_dc_value() {
+    let whole = [0.0, 1.0, 1.0, 0.0];
+    let check = |label: &str, top_hz: f64, matrices: &[Vec<Complex64>], dc: &[f64]| {
+        let frequencies = linear_grid(top_hz / matrices.len() as f64, top_hz, matrices.len());
+        let options = FitOptions::default();
+        let (model, report) = fit_within(&frequencies, matrices, 2, Some(dc), &options);
+        assert!(
+            matches!(
+                report.passivity,
+                ModelPassivity::Passive | ModelPassivity::Enforced { dc_change: None, .. }
+            ),
+            "{label}: {report:?}"
+        );
+        let gain = largest_gain(&model, top_hz);
+        assert!(gain <= 1.0 + 1e-9, "{label}: {gain}");
+    };
+    let grid = |top_hz: f64, count: usize| linear_grid(top_hz / count as f64, top_hz, count);
+
+    // Twenty sections of a lossless ladder, 2.5 nH and 1 pF each, which its
+    // model follows with fewer poles than it has.
+    let sections = 20;
+    let mut ladder = vec![Part::C(sections + 1, 0, 1e-12)];
+    for k in 1..=sections {
+        ladder.push(Part::C(k, 0, 1e-12));
+        ladder.push(Part::L(k, k + 1, 2.5e-9));
+    }
+    let matrices: Vec<_> = grid(5e9, 500)
+        .iter()
+        .map(|&f| network_s(&ladder, sections + 1, &[1, sections + 1], 50.0, f))
+        .collect();
+    check("ladder", 5e9, &matrices, &whole);
+
+    // An ideal line of 150 ps, and short connectors that lose a little in
+    // series and nothing to ground.
+    let turn = |f: f64| Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 150e-12);
+    let matrices: Vec<_> = grid(6e9, 601)
+        .iter()
+        .map(|&f| vec![c(0.0, 0.0), turn(f), turn(f), c(0.0, 0.0)])
+        .collect();
+    check("ideal line", 6e9, &matrices, &whole);
+    for (delay, ohms) in [(10e-12, 0.01), (30e-12, 0.1), (80e-12, 1.0)] {
+        let length = delay / 5e-9;
+        let matrices: Vec<_> = grid(6e9, 601)
+            .iter()
+            .map(|&f| line_of(length, ohms / length, 0.0, f))
+            .collect();
+        let (lost, passed) = (ohms / (ohms + 100.0), 100.0 / (ohms + 100.0));
+        check("connector", 6e9, &matrices, &[lost, passed, passed, lost]);
+    }
 }
 
 #[test]
