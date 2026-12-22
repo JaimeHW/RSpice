@@ -691,6 +691,7 @@ fn completed_transient_result_reuses_owned_waveform_buffers_in_run_history() {
         Ok(crate::simulation::SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: time.into(),
             waveforms,
@@ -777,6 +778,7 @@ fn a_completed_result_is_converted_away_from_the_frame_that_receives_it() {
         Ok(crate::simulation::SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: exact_vec(&[0.0, 1.0e-9, 2.0e-9]).into(),
             waveforms,

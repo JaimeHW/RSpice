@@ -615,6 +615,9 @@ pub(crate) enum WorkerSimulationResult {
         /// without the field reads as a testbench that reported no error.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         testbench_errors: Vec<rspice_core::config::HdlOutputRecord>,
+        /// The waveforms that read a module instance's variable.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        module_variables: Vec<String>,
         /// The HDL severity records and `.ASSERT` reports, whole.
         #[serde(default, skip_serializing_if = "WorkerChecks::is_empty")]
         checks: WorkerChecks,
@@ -863,6 +866,7 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                 events,
                 spectra,
                 hdl_output,
+                module_variables,
                 checks,
                 store: _,
             } => match periodic_state {
@@ -896,6 +900,7 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                     events: events.into(),
                     spectra: worker_recorded_fft::worker_spectra(spectra),
                     testbench_errors: testbench_errors(hdl_output),
+                    module_variables,
                     checks: checks.into(),
                 }),
             },
@@ -1206,6 +1211,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 events,
                 spectra,
                 testbench_errors,
+                module_variables,
                 checks,
             } => Self::Transient {
                 time: time.into(),
@@ -1216,6 +1222,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 events: events.into(),
                 spectra: worker_recorded_fft::recorded_spectra(spectra),
                 hdl_output: testbench_errors,
+                module_variables,
                 checks: checks.into(),
                 store: None,
             },

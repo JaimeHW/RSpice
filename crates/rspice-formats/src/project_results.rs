@@ -1246,6 +1246,7 @@ impl ProjectAnalysisResult {
             import_source: self.import_source.into_value(),
             // Its run places what it drew, from the run's records.
             monte_carlo_draws: None,
+            module_variables: Vec::new(),
         };
         Ok(analysis)
     }

@@ -1207,6 +1207,7 @@ pub(super) fn simulation_result_from_worker_pss(
         convergence: Default::default(),
         events: TransientEventHistory::default(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         store: None,
     }

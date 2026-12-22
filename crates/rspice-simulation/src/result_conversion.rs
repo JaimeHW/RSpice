@@ -246,6 +246,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 // retained result document or its digest; its severity
                 // records are kept with the checks.
                 hdl_output: _,
+                module_variables,
                 checks,
                 store: _,
             } => {
@@ -253,6 +254,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
                         .with_waveforms(self.build_time_waveforms_owned(time, waveforms))
                         .with_measurements(measurements);
+                result.module_variables = module_variables;
                 result.checks = checks.into_run_checks();
                 let event_payload = transient_events_payload(events);
                 match (periodic_state, event_payload) {
@@ -749,6 +751,7 @@ mod convergence_conversion_tests {
             let result = crate::results::SimulationResult::Transient {
                 spectra: Vec::new(),
                 hdl_output: Vec::new(),
+                module_variables: Vec::new(),
                 checks: Default::default(),
                 time: time.clone().into(),
                 waveforms: HashMap::from([(
@@ -873,6 +876,7 @@ mod waveform_unit_conversion_tests {
         let sim_result = crate::results::SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: vec![0.0, 1.0].into(),
             waveforms: HashMap::from([
@@ -1003,6 +1007,7 @@ mod waveform_unit_conversion_tests {
             crate::results::SimulationResult::Transient {
                 spectra: Vec::new(),
                 hdl_output: Vec::new(),
+                module_variables: Vec::new(),
                 checks: Default::default(),
                 time: vec![0.0, 1.0].into(),
                 waveforms: HashMap::from([("V(env)".to_owned(), waveform)]),

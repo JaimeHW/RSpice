@@ -73,14 +73,6 @@ pub fn device_trace_probe(expression: &str) -> Option<(&str, &str)> {
     module_variable(device, quantity)
 }
 
-/// The name a run gives a module instance's variable, `X1:vdiff`, split into
-/// the instance and the variable; `None` for any other name, a node's
-/// included.
-pub fn module_variable_name(name: &str) -> Option<(&str, &str)> {
-    let (instance, variable) = name.trim().rsplit_once(':')?;
-    module_variable(instance, variable)
-}
-
 /// `instance` is an X card's path and `variable` an identifier.
 fn module_variable<'a>(instance: &'a str, variable: &'a str) -> Option<(&'a str, &'a str)> {
     parse_probe_target(instance).ok()?;
@@ -144,14 +136,6 @@ mod tests {
         for other in ["@m1[gm]", "@x1.m1[gm]", "@x1[]", "@x1[2v]", "@x1[v-diff]"] {
             assert!(device_trace_probe(other).is_none(), "{other}");
             assert!(validate_raw_probe(other).is_err(), "{other}");
-        }
-        assert_eq!(module_variable_name("X1:vdiff"), Some(("X1", "vdiff")));
-        assert_eq!(
-            module_variable_name("x1.x2:gm_eff"),
-            Some(("x1.x2", "gm_eff"))
-        );
-        for node in ["out", "X1.mid", "m1:gm", "X1:"] {
-            assert_eq!(module_variable_name(node), None, "{node}");
         }
     }
 }

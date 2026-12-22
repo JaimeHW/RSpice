@@ -828,6 +828,69 @@ fn a_dc_sweep_keeps_module_variables_and_saved_device_values() {
     }
 }
 
+/// `X1:vin` names the module's variable and `X2:vin` the subcircuit's own
+/// node of the same name: the instance's module decides, not the spelling.
+/// Save all names the node as a voltage and leaves the variable as it is.
+#[test]
+fn a_subcircuit_node_named_like_a_module_variable_stays_a_node() {
+    let (directory, card) = follower_model("subcircuit_node");
+    let deck = format!(
+        "Variable and node\nV1 in 0 DC 0.5 SIN(0.5 0.25 100meg)\nX1 in out follower\n\
+         R1 out 0 1k\n.subckt halver a\nRA a vin 1k\nRB vin 0 1k\n.ends\n\
+         X2 in halver\n{card}.end\n"
+    );
+    let transient = AnalysisSpec::Transient {
+        stop_time: 1e-8,
+        step_time: 1e-10,
+        start_time: 0.0,
+        max_timestep: Some(1e-10),
+        uic: false,
+    };
+    let asked = [
+        output("Variable", "X1:vin"),
+        output("Node", "X2:vin"),
+        output("Input", "V(in)"),
+    ];
+    let everything = run(&deck, transient.clone(), &[], OutputSelectionMode::SaveAll);
+    let runs = [
+        run(&deck, transient, &asked, OutputSelectionMode::ExplicitOnly),
+        run(
+            &deck,
+            AnalysisSpec::dc_op(),
+            &asked,
+            OutputSelectionMode::ExplicitOnly,
+        ),
+    ];
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let kept = everything.analyses[0]
+        .waveforms
+        .iter()
+        .map(|wave| wave.name.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    assert!(kept.contains(&"x1:vin".to_owned()), "{kept:?}");
+    assert!(kept.contains(&"v(x2.vin)".to_owned()), "{kept:?}");
+    assert!(
+        !kept.iter().any(|name| name.starts_with("v(x1:")),
+        "{kept:?}"
+    );
+    for run in &runs {
+        let samples = |name: &str| {
+            materialized(run, name, 1)[0]
+                .y
+                .read_whole()
+                .unwrap()
+                .to_vec()
+        };
+        let (input, variable, node) = (samples("Input"), samples("Variable"), samples("Node"));
+        assert_eq!(input.len(), node.len());
+        for ((input, variable), node) in input.iter().zip(&variable).zip(&node) {
+            assert_close(*variable, *input);
+            assert_close(*node, input / 2.0);
+        }
+    }
+}
+
 /// An operating point answers a module pin's current typed as a deck types
 /// it, `I(X1:out)`, as it answers the probe's `@x1[iout]`: the same value.
 #[test]

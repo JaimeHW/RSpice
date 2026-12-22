@@ -955,6 +955,9 @@ pub(crate) enum WorkerSimulationResultTransport {
         /// they are a few lines of text, with no samples to buffer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         testbench_errors: Vec<rspice_core::config::HdlOutputRecord>,
+        /// The names of the waveforms that read a module's variable ride it too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        module_variables: Vec<String>,
         /// The checks ride the JSON envelope too.
         #[serde(default, skip_serializing_if = "WorkerChecks::is_empty")]
         checks: WorkerChecks,

@@ -347,13 +347,16 @@ fn name_transient_node_voltages<W: OutputWaveform>(
     if analysis.analysis_type != rspice_results::analysis_type::AnalysisType::Transient {
         return;
     }
+    let module_variables = &analysis.module_variables;
     for waveform in &mut analysis.waveforms {
         let name = &waveform.as_ref().name;
-        // A branch current is `I(V1)` already; a device quantity is `@M1[id]`,
-        // and a module's variable `X1:vdiff`.
+        // A branch current is `I(V1)` already and a device quantity `@M1[id]`.
+        // A module's variable, `X1:vdiff`, is one the run found its module
+        // declares; any other name is a node's, `X2:vdiff` inside a subcircuit
+        // included.
         if name.contains(['(', ')', '|', '@'])
             || name.trim().is_empty()
-            || rspice_vocabulary::raw_probe::module_variable_name(name).is_some()
+            || module_variables.binary_search(name).is_ok()
         {
             continue;
         }

@@ -1192,6 +1192,7 @@ mod tests {
                 spectra: Vec::new(),
                 checks,
                 hdl_output,
+                module_variables: Vec::new(),
                 time: vec![0.0, 1.0e-9].into(),
                 waveforms,
                 measurements: Vec::new(),

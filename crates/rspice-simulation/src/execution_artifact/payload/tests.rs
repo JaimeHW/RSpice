@@ -17,6 +17,7 @@ fn transient() -> SimulationResult {
     SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([
@@ -212,6 +213,7 @@ fn periodic_result_reading(
     SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([(
@@ -265,6 +267,7 @@ fn authenticated_periodic_result() -> SimulationResult {
     SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: result.time.clone().into(),
         waveforms,
@@ -892,6 +895,7 @@ fn large_artifact_transfer_uses_constant_size_metadata_and_exact_buffers() {
     let result = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([(

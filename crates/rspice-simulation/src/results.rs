@@ -177,6 +177,11 @@ pub enum SimulationResult {
         /// that crossed the browser worker keeps only its `$error` and
         /// `$fatal` records: the rest streamed to the run log as it ran.
         hdl_output: Vec<rspice_core::config::HdlOutputRecord>,
+        /// The waveforms that read a module instance's variable, `X1:vdiff`: those the
+        /// engine found the instance's module declares, which a reader tells from a node
+        /// named alone by this list, never by their spelling. In sorted order; empty for a
+        /// solve that keeps none.
+        module_variables: Vec<String>,
         /// The HDL severity records and `.ASSERT TRAN` reports of the solve,
         /// the assertions evaluated over its whole accepted trajectory. Empty
         /// for a PSS rebuild and the other analyses that reuse this shape.

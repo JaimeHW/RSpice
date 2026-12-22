@@ -345,6 +345,7 @@ fn a_transient_sends_its_time_axis_once_and_every_waveform_reads_it_back() {
     let result = WorkerSimulationResult::Transient {
         spectra: Vec::new(),
         testbench_errors: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         convergence: None,
         time: time.clone(),
@@ -389,6 +390,7 @@ fn a_worker_answer_carries_the_code_that_ran_its_request() {
     let result = WorkerSimulationResult::Transient {
         spectra: Vec::new(),
         testbench_errors: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         convergence: None,
         time: time.clone(),
@@ -1128,6 +1130,7 @@ fn fourier_worker_consumes_exact_transient_dependency_artifact() {
     let transient = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([(
@@ -1691,6 +1694,7 @@ fn transient_worker_result_round_trips_through_json() {
     let result = WorkerSimulationResult::Transient {
         spectra: Vec::new(),
         testbench_errors: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         convergence: None,
         time: vec![0.0, 1e-9],
@@ -1772,6 +1776,7 @@ fn response_with_measurement(measurement: WorkerMeasurement) -> WorkerResponse {
         outcome: WorkerOutcome::Success(Box::new(WorkerSimulationResult::Transient {
             spectra: Vec::new(),
             testbench_errors: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             convergence: None,
             time: vec![0.0],
@@ -1950,6 +1955,7 @@ fn event_histories_survive_the_worker_edge_in_both_directions() {
     let source = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 1e-9].into(),
         waveforms: HashMap::new(),
@@ -2107,6 +2113,7 @@ fn worker_transfer_response_does_not_apply_legacy_clone_budget() {
     let result = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 1.0].into(),
         waveforms: HashMap::from([(
@@ -2143,6 +2150,7 @@ fn worker_transport_extracts_transient_waveform_buffers() {
         outcome: WorkerOutcome::Success(Box::new(WorkerSimulationResult::Transient {
             spectra: Vec::new(),
             testbench_errors: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             convergence: None,
             time: vec![0.0, 1.0],
@@ -2568,6 +2576,7 @@ fn worker_transport_rejects_missing_or_mismatched_buffers() {
         outcome: WorkerOutcome::Success(Box::new(WorkerSimulationResult::Transient {
             spectra: Vec::new(),
             testbench_errors: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             convergence: None,
             time: vec![0.0, 1.0],
@@ -2610,6 +2619,7 @@ fn worker_transport_validates_complex_waveform_shape() {
             outcome: WorkerOutcomeTransport::Success(WorkerSimulationResultTransport::Transient {
                 spectra: Vec::new(),
                 testbench_errors: Vec::new(),
+                module_variables: Vec::new(),
                 checks: Default::default(),
                 convergence: None,
                 time: WorkerF64Series::Buffer { buffer: 0, len: 2 },
@@ -2641,6 +2651,7 @@ fn worker_transport_validates_complex_waveform_shape() {
             outcome: WorkerOutcomeTransport::Success(WorkerSimulationResultTransport::Transient {
                 spectra: Vec::new(),
                 testbench_errors: Vec::new(),
+                module_variables: Vec::new(),
                 checks: Default::default(),
                 convergence: None,
                 time: WorkerF64Series::Buffer { buffer: 0, len: 2 },

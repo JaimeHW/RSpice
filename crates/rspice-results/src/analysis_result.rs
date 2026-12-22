@@ -234,6 +234,12 @@ pub struct AnalysisResult<W = RetainedWaveform> {
     /// quantity; `None` where it is of no trial, or its trials drew nothing
     /// they could name.
     pub monte_carlo_draws: Option<crate::monte_carlo_draws::MonteCarloDraws>,
+    /// For a transient, the waveforms that read a module instance's variable,
+    /// `X1:vdiff`, as the engine's lookup of each instance's module found them,
+    /// in sorted order.
+    /// Read as the run converts the result, to tell them from the nodes it names
+    /// alone; a kept result names its nodes as voltages already, so none is kept.
+    pub module_variables: Vec<String>,
 }
 
 impl<W> AnalysisResult<W> {
@@ -266,6 +272,7 @@ impl<W> AnalysisResult<W> {
             provenance,
             import_source,
             monte_carlo_draws,
+            module_variables,
         } = self;
         AnalysisResult {
             id: *id,
@@ -291,6 +298,7 @@ impl<W> AnalysisResult<W> {
             provenance: provenance.clone(),
             import_source: import_source.clone(),
             monte_carlo_draws: monte_carlo_draws.clone(),
+            module_variables: module_variables.clone(),
         }
     }
 
@@ -391,6 +399,7 @@ impl<W> AnalysisResult<W> {
             provenance,
             import_source,
             monte_carlo_draws,
+            module_variables,
         } = self;
         AnalysisResult {
             id,
@@ -416,6 +425,7 @@ impl<W> AnalysisResult<W> {
             provenance,
             import_source,
             monte_carlo_draws,
+            module_variables,
         }
     }
 }
@@ -564,6 +574,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             provenance: None,
             import_source: None,
             monte_carlo_draws: None,
+            module_variables: Vec::new(),
         }
     }
 
@@ -599,6 +610,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             provenance: None,
             import_source: None,
             monte_carlo_draws: None,
+            module_variables: Vec::new(),
         }
     }
 

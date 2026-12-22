@@ -673,6 +673,7 @@ pub(in crate::runner) mod tests {
         let result = SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: produced.time.into(),
             waveforms: HashMap::new(),

@@ -59,6 +59,7 @@ impl WorkerSimulationResultTransport {
                 events,
                 spectra,
                 testbench_errors,
+                module_variables,
                 checks,
             } => Self::Transient {
                 checks,
@@ -74,6 +75,7 @@ impl WorkerSimulationResultTransport {
                 events,
                 spectra: WorkerRecordedFftSpectrumTransport::from_spectra(spectra, buffers),
                 testbench_errors,
+                module_variables,
             },
             WorkerSimulationResult::Fft {
                 spectrum,
@@ -348,6 +350,7 @@ impl WorkerSimulationResultTransport {
                 events,
                 spectra,
                 testbench_errors,
+                module_variables,
                 checks,
             } => Ok(WorkerSimulationResult::Transient {
                 checks,
@@ -364,6 +367,7 @@ impl WorkerSimulationResultTransport {
                 events,
                 spectra: WorkerRecordedFftSpectrumTransport::into_spectra(spectra, buffers)?,
                 testbench_errors,
+                module_variables,
             }),
             Self::Fft {
                 spectrum,

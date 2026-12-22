@@ -672,6 +672,7 @@ fn convert_transient_result(
     // The engine already evaluated every `.fft` card this deck carried, inside
     // this solve. Carrying the spectra out is all that is left to do with them.
     let spectra = super::recorded_fft::recorded_spectra(netlist, &tran_result.fft_results, abort)?;
+    let module_variables = module_variable_waveforms(&waveforms, modules);
     Ok(SimulationResult::Transient {
         time: filtered_time,
         waveforms,
@@ -682,9 +683,28 @@ fn convert_transient_result(
         events,
         spectra,
         hdl_output: Vec::new(),
+        module_variables,
         checks: Default::default(),
         store: None,
     })
+}
+
+/// The waveforms that read a module instance's variable: each named `X1:vdiff` where the
+/// instance's module declares that variable, as [`saved_device_waveform`] names it.
+fn module_variable_waveforms(
+    waveforms: &HashMap<String, SampledWaveform>,
+    modules: &rspice_core::execution::ModuleVariableUnits,
+) -> Vec<String> {
+    let mut names = waveforms
+        .keys()
+        .filter(|name| {
+            name.rsplit_once(':')
+                .is_some_and(|(instance, variable)| modules.units_of(instance, variable).is_some())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 /// The waveform a node's column becomes: its name and unit, or `None` for a Verilog-A
@@ -956,6 +976,7 @@ fn convert_stored_transient(
             abort,
         )?,
     };
+    let module_variables = module_variable_waveforms(&waveforms, &engine.module_variable_units());
     let result = SimulationResult::Transient {
         time,
         waveforms,
@@ -965,6 +986,7 @@ fn convert_stored_transient(
         events,
         spectra,
         hdl_output: Vec::new(),
+        module_variables,
         checks: Default::default(),
         store: Some(stored.receipt),
     };

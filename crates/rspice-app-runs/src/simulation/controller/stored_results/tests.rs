@@ -64,6 +64,7 @@ fn stored_transient(stopped: Option<TransientStoreStop>) -> crate::simulation::S
         spectra: Vec::new(),
         checks: Default::default(),
         hdl_output: Default::default(),
+        module_variables: Vec::new(),
         time: vec![0.0, 1.0e-3, 2.31e-3].into(),
         waveforms,
         measurements: Vec::new(),

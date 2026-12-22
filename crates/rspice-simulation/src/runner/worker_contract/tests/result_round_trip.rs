@@ -32,6 +32,7 @@ fn transient_convergence_survives_worker_round_trip() {
     let result = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 1e-9].into(),
         waveforms: HashMap::from([(
@@ -99,6 +100,7 @@ fn a_testbench_error_crosses_the_worker_and_its_other_output_does_not() {
     let result = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: vec![record(HdlSeverity::Info, "checking out\n"), error.clone()],
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 2e-9].into(),
         waveforms: HashMap::new(),
@@ -275,6 +277,7 @@ fn checks_cross_the_worker_field_for_field() {
     let restored = round_trip_result(SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: expected.hdl.clone(),
+        module_variables: Vec::new(),
         checks: expected.clone(),
         time: vec![0.0, 2e-6].into(),
         waveforms: HashMap::new(),
@@ -314,6 +317,7 @@ fn a_non_finite_assertion_value_is_refused_at_the_worker_boundary() {
         Ok(SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: crate::results::SimulationChecks::new(&[], vec![report]),
             time: vec![0.0, 1e-9].into(),
             waveforms: HashMap::new(),
@@ -355,6 +359,7 @@ fn worker_result_round_trip() {
     let transient = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 1e-9].into(),
         waveforms: HashMap::from([(
@@ -777,6 +782,7 @@ fn convergence_source_evidence_survives_derived_worker_transports() {
         SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: vec![0.6, 1.0].into(),
             waveforms: HashMap::new(),
@@ -826,6 +832,7 @@ fn convergence_worker_transport_rejects_inline_and_malformed_quality_buffers() {
     let result = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: vec![0.0, 1.0].into(),
         waveforms: HashMap::new(),
@@ -1049,6 +1056,7 @@ fn a_recorded_fft_spectrum_survives_the_worker_boundary_bit_for_bit() {
         events: Default::default(),
         spectra: vec![std::sync::Arc::clone(&recorded)],
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         store: None,
     };
@@ -1297,6 +1305,7 @@ fn pss_reporting_schedules_preserve_the_authenticated_orbit() {
         let display = SimulationResult::Transient {
             spectra: Vec::new(),
             hdl_output: Vec::new(),
+            module_variables: Vec::new(),
             checks: Default::default(),
             time: time.into(),
             waveforms,

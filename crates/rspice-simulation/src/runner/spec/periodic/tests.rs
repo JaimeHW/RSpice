@@ -192,6 +192,7 @@ fn an_authored_fourier_run_reports_every_output() {
     let transient = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([
@@ -322,6 +323,7 @@ fn convergence_fourier_retains_its_source_quality_through_native_conversion() {
     let transient = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([(
@@ -405,6 +407,7 @@ fn a_fourier_window_is_read_by_the_rule_of_the_deck_s_dialect() {
     let transient = SimulationResult::Transient {
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         time: time.clone().into(),
         waveforms: HashMap::from([(
@@ -510,6 +513,7 @@ fn fourier_limits_cover_source_copies_and_every_selected_output() {
         waveforms,
         spectra: Vec::new(),
         hdl_output: Vec::new(),
+        module_variables: Vec::new(),
         checks: Default::default(),
         measurements: Vec::new(),
         periodic_state: None,
