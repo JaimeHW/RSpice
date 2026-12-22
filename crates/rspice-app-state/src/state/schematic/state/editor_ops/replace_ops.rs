@@ -257,7 +257,8 @@ mod tests {
     }
 
     /// A part drawn with its drawing's artwork is replaced from the pins the
-    /// artwork stands on, and draws the new part on the new part's pins.
+    /// artwork stands on, and draws the new part midway between them, on the
+    /// new part's pins.
     #[test]
     fn a_part_with_its_drawings_artwork_is_replaced_from_the_pins_it_stands_on() {
         let (mut state, part, _) = sheet_with_carried_artwork();
@@ -287,10 +288,10 @@ mod tests {
         assert!(part.source_symbol().is_none());
         assert_eq!(
             part.terminal_positions(),
-            [("+", Point::new(100, 80)), ("-", Point::new(100, 120))]
+            [("+", Point::new(100, 110)), ("-", Point::new(100, 150))]
         );
-        assert_eq!(document.wires[0].points[0], Point::new(100, 80));
-        assert_eq!(document.wires[1].points[0], Point::new(100, 120));
+        assert_eq!(document.wires[0].points[0], Point::new(100, 110));
+        assert_eq!(document.wires[1].points[0], Point::new(100, 150));
     }
 
     #[test]
@@ -488,30 +489,26 @@ mod tests {
         assert_eq!(state.design.document().components[0].name, "R1");
     }
 
-    #[test]
-    fn connected_terminal_alias_retargets_connection_and_wire_endpoint() {
+    /// A selected resistor with a wire on each pin, the first on its `+`.
+    fn wired_resistor() -> SchematicState {
         let mut state = SchematicState::default();
         let id = state.add_component(ComponentType::Resistor, Point::new(100, 100));
         state.session.editor.selection.select_only_component(id);
-        let terminal = state.design.document().components[0]
-            .terminal_positions()
-            .into_iter()
-            .find(|(name, _)| *name == "+")
-            .unwrap()
-            .1;
-        let wire_id = state.next_id();
-        state
-            .design
-            .document_mut_for_test()
-            .wires
-            .push(Wire::segment(wire_id, terminal, Point::new(20, 100)));
-        state
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(wire_id, 0, id, "+"));
+        let pins = state.design.document().components[0].terminal_positions();
+        for ((name, at), end) in pins.into_iter().zip([20, 180]) {
+            let wire = state.next_id();
+            let document = state.design.document_mut_for_test();
+            (document.wires).push(Wire::segment(wire, at, Point::new(end, 100)));
+            (document.connections).push(WireConnection::new(wire, 0, id, name));
+        }
         state.recalculate_runtime_state();
         state.clear_undo_history();
+        state
+    }
+
+    #[test]
+    fn connected_terminal_alias_retargets_connection_and_wire_endpoint() {
+        let mut state = wired_resistor();
         let authority = state.replacement_authority().unwrap();
         let mut binding = LibraryCellInstance::new("analog", "R_ALIAS", "symbol");
         binding.terminal_order = vec!["P".to_owned(), "N".to_owned()];
@@ -547,23 +544,7 @@ mod tests {
 
     #[test]
     fn diagonal_pin_displacement_inserts_an_orthogonal_bend_and_remaps_connections() {
-        let mut state = SchematicState::default();
-        let id = state.add_component(ComponentType::Resistor, Point::new(100, 100));
-        state.session.editor.selection.select_only_component(id);
-        let terminal = state.design.document().components[0].terminal_positions()[0].1;
-        let wire_id = state.next_id();
-        state
-            .design
-            .document_mut_for_test()
-            .wires
-            .push(Wire::segment(wire_id, terminal, Point::new(20, 100)));
-        state
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(wire_id, 0, id, "+"));
-        state.recalculate_runtime_state();
-        state.clear_undo_history();
+        let mut state = wired_resistor();
         let authority = state.replacement_authority().unwrap();
         let mut binding = LibraryCellInstance::new("analog", "R_OFFSET", "symbol");
         binding.terminal_order = vec!["P".to_owned(), "N".to_owned()];
@@ -578,7 +559,7 @@ mod tests {
         let preview = state
             .preview_instance_replacement(&authority, &target)
             .unwrap();
-        assert_eq!(preview.impact.relocated_wire_points, 1);
+        assert_eq!(preview.impact.relocated_wire_points, 2);
         assert!(preview.wire_edits[0].replacement_points.len() >= 3);
         state
             .replace_selected_instance(&authority, &target, &|_| None)
@@ -592,7 +573,7 @@ mod tests {
         assert!(state.undo());
         assert_eq!(
             state.design.document().wires[0].points,
-            [terminal, Point::new(20, 100)]
+            [Point::new(80, 100), Point::new(20, 100)]
         );
         assert_eq!(state.design.document().connections[0].point_index, 0);
     }

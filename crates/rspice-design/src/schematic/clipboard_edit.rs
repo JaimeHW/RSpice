@@ -181,7 +181,7 @@ pub fn capture_complete_selection(
 }
 
 /// `point` moved to the nearest point of a `grid` pitch.
-fn snapped_to_grid(point: Point, grid: i32) -> Point {
+pub(super) fn snapped_to_grid(point: Point, grid: i32) -> Point {
     let grid = grid.max(1);
     let snap = |value: i32| {
         value

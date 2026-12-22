@@ -141,7 +141,7 @@ impl SelectionTransform {
     /// Turn or flip a part's orientation the same way in world terms. A
     /// part's orientation is a rotation applied after its local mirror, and
     /// a world flip reverses the sense of that rotation.
-    fn orient(self, component: &mut Component) {
+    pub(super) fn orient(self, component: &mut Component) {
         let negated = |rotation: Rotation| match rotation {
             Rotation::R90 => Rotation::R270,
             Rotation::R270 => Rotation::R90,

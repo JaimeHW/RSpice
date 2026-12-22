@@ -10,7 +10,7 @@ use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
 use rspice_app_state::state::model_library::ModelFileChoice;
 use rspice_app_state::state::part_placement::PartPlacement;
-use rspice_app_state::state::{ComponentType, Point};
+use rspice_app_state::state::{ComponentType, Point, PortDirection, SymbolDocument, SymbolPin};
 use rspice_app_state::workbench::workspace::Workspace;
 
 use crate::feature_tests::engineer::Engineer;
@@ -255,11 +255,22 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
 }
 
 /// The ideal op-amp offers Choose model…, which lists an op-amp
-/// subcircuit; the one chosen takes the ideal op-amp's place, where it
-/// stood, its inputs and its output keeping their connections, in one
-/// undo step. With its supplies connected, it runs.
+/// subcircuit; the one chosen takes the ideal op-amp's place, turned as it
+/// was, its inputs and its output keeping their connections, in one undo
+/// step. With its supplies connected, it runs.
 #[test]
 fn an_op_amp_subcircuit_chosen_for_the_ideal_op_amp_takes_its_place() {
+    op_amp_swapped(false);
+}
+
+/// One that came with its drawing's own artwork is drawn as the subcircuit
+/// too, and its wires go to the pins that are drawn.
+#[test]
+fn an_op_amp_with_its_drawings_artwork_is_drawn_as_the_subcircuit_chosen_for_it() {
+    op_amp_swapped(true);
+}
+
+fn op_amp_swapped(imported: bool) {
     let mut e = Engineer::new_project("swap");
     let input = e.place(
         "voltage source",
@@ -268,7 +279,24 @@ fn an_op_amp_subcircuit_chosen_for_the_ideal_op_amp_takes_its_place() {
         &[("Name", "vin"), ("DC voltage, V", "1.5")],
     );
     e.connect(&input, &["in", "0"]);
-    let ideal = e.place("op-amp", "Ideal Op-Amp", (500, 300), &[]);
+    let mut ideal = e.place("op-amp", "Ideal Op-Amp", (500, 300), &[]);
+    if imported {
+        let part = e.last_part().id;
+        let document = e.replay.app.state.model.schematic.document_mut_for_test();
+        let part = (document.components.iter_mut())
+            .find(|component| component.id == part)
+            .expect("the op-amp is placed");
+        part.set_source_symbol(SymbolDocument {
+            pins: [("in+", (-60, -40)), ("in-", (-60, 40)), ("out", (80, 0))]
+                .into_iter()
+                .map(|(name, (x, y))| {
+                    SymbolPin::new(name, PortDirection::InOut, Some(Point::new(x, y)))
+                })
+                .collect(),
+            ..SymbolDocument::default()
+        });
+        ideal = e.pins_of(&e.last_part());
+    }
     let nets = ideal
         .iter()
         .map(|(pin, _)| if pin == "in+" { "in" } else { "out" })
@@ -305,7 +333,8 @@ fn an_op_amp_subcircuit_chosen_for_the_ideal_op_amp_takes_its_place() {
         swapped.library_cell.as_ref().map(|cell| cell.cell.as_str()),
         Some("OPA_FAST")
     );
-    assert_eq!((swapped.pos, swapped.rotation), (ideal.pos, ideal.rotation));
+    assert_eq!(swapped.rotation, ideal.rotation);
+    assert!(swapped.source_symbol().is_none());
     let pins = e.pins_of(&swapped);
     let labelled = |pin: &str| {
         let at = pins

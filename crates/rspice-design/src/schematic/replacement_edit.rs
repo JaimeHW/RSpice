@@ -7,6 +7,7 @@ use super::replacement::{
     parse_replacement_parameters_strict, valid_replacement_parameter_name,
 };
 use super::replacement_pins::{OpenPins, PartPins, match_pins};
+use super::replacement_turn::ways_round;
 use super::replacement_wires::{MovedPin, lay_wires};
 use super::{
     component::Component, component_type::ComponentType, rotation::Rotation, wire::WireConnection,
@@ -395,21 +396,34 @@ impl<'a> ReplacedPart<'a> {
     }
 }
 
+/// The drawing with `target` in the place, turned the way round that leaves
+/// its wires nearest to where they are, of those the wires can be laid for.
 fn build_instance_replacement(
     trials: &ReplacementTrials<'_>,
     target: &SchematicReplacementTargetSpec,
 ) -> Result<(SchematicReplacementPreview, Vec<MovedPin>), SchematicReplacementError> {
-    let ReplacementTrials {
-        document,
-        context,
-        authority,
-        others,
-    } = trials;
-    let part = ReplacedPart::read(document, *context, authority, target)?;
+    let document = trials.document;
+    let part = ReplacedPart::read(document, trials.context, trials.authority, target)?;
     let source = part.source;
     let target = part.target.as_ref();
-    let source_terminals = &part.source_terminals;
     let compatibility = part.compatibility(&part.matches(target.pin_choices()));
+    let mappings = &compatibility.terminal_mappings;
+
+    // Each wired pin of the new part, with where its wire ends.
+    let mut wired = Vec::new();
+    for (mapping, placed) in mappings.iter().zip(&part.source_terminals) {
+        let pin = (mapping.target.as_ref())
+            .and_then(|name| target.terminals().iter().find(|pin| pin.name() == name));
+        match pin {
+            Some(pin) if mapping.connected => wired.push((pin, placed.world)),
+            None if mapping.connected => {
+                return Err(SchematicReplacementError::UnmappedConnectedTerminal {
+                    terminal: mapping.source.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
 
     let mut replacement = source.clone();
     replacement.kind = target.kind();
@@ -417,28 +431,78 @@ fn build_instance_replacement(
     replacement.value = target.value().to_owned();
     replacement.symbol_variant = target.symbol_variant().map(str::to_owned);
     replacement.library_cell = target.library_binding().cloned();
-
-    let target_terminals = terminal_placements(&replacement, target.terminals())?;
-    let terminal_mappings = &compatibility.terminal_mappings;
-    let mut terminal_map = HashMap::<String, &TerminalPlacement<'_>>::new();
-    for mapping in terminal_mappings {
-        let placed = mapping.target.as_ref().and_then(|name| {
-            target_terminals
+    // A no-connect mark stays on its pin under the name the new master gives
+    // it, and goes with a pin the new master does not have.
+    let dropped_no_connects = replacement
+        .carry_no_connects(|pin| {
+            let pin = normalized(pin);
+            mappings
                 .iter()
-                .find(|placed| placed.terminal.name() == name)
-        });
+                .find(|mapping| normalized(&mapping.source) == pin)
+                .and_then(|mapping| mapping.target.clone())
+        })
+        .len();
+    replacement.params = format_replacement_parameters(&part.parameters.values);
+    // Artwork the old part drew, brought by its drawing or made for a
+    // converter's settings, stands on the old part's pins.
+    replacement.clear_source_symbol();
+    if replacement
+        .library_cell
+        .as_ref()
+        .is_some_and(|binding| binding.is_builtin_converter())
+    {
+        super::converter_catalog::conform_converter(&mut replacement)
+            .map_err(|reason| SchematicReplacementError::InvalidTargetContract { reason })?;
+        super::redrawn_pins::draw(&mut replacement);
+    }
+
+    let records = part_connections(document, source, &part.source_terminals);
+    let grid = document.grid_size.max(1);
+    let mut refusal = None;
+    for way in ways_round(&replacement, &wired, grid) {
+        let placed = place_replacement(
+            trials,
+            &part,
+            target,
+            &compatibility,
+            &records,
+            dropped_no_connects,
+            way,
+        );
         match placed {
-            Some(placed) => {
-                terminal_map.insert(normalized(&mapping.source), placed);
+            Ok(placed) => return Ok(placed),
+            Err(why) => {
+                refusal.get_or_insert(why);
             }
-            None if mapping.connected => {
-                return Err(SchematicReplacementError::UnmappedConnectedTerminal {
-                    terminal: mapping.source.clone(),
-                });
-            }
-            None => {}
         }
     }
+    Err(refusal.unwrap_or(SchematicReplacementError::NoChanges))
+}
+
+/// The drawing with `replacement` where and as it stands, each wire, label
+/// and dot on `part`'s pins taken along to the pins it maps to.
+fn place_replacement(
+    trials: &ReplacementTrials<'_>,
+    part: &ReplacedPart<'_>,
+    target: &SchematicReplacementTargetSpec,
+    compatibility: &SchematicReplacementCompatibility,
+    records: &[WireConnection],
+    dropped_no_connects: usize,
+    replacement: Component,
+) -> Result<(SchematicReplacementPreview, Vec<MovedPin>), SchematicReplacementError> {
+    let ReplacementTrials {
+        document, others, ..
+    } = trials;
+    let source = part.source;
+    let source_terminals = &part.source_terminals;
+    let target_terminals = terminal_placements(&replacement, target.terminals())?;
+    let terminal_map = (compatibility.terminal_mappings.iter())
+        .filter_map(|mapping| {
+            let name = mapping.target.as_ref()?;
+            let placed = (target_terminals.iter()).find(|pin| pin.terminal.name() == name)?;
+            Some((normalized(&mapping.source), placed))
+        })
+        .collect::<HashMap<_, _>>();
     let pins = target_terminals
         .iter()
         .map(|target| MovedPin {
@@ -455,42 +519,15 @@ fn build_instance_replacement(
         })
         .collect::<Vec<_>>();
     validate_pins_apart(others, &pins)?;
-    // A no-connect mark stays on its pin under the name the new master gives
-    // it, and goes with a pin the new master does not have.
-    let dropped_no_connects = replacement
-        .carry_no_connects(|pin| {
-            let pin = normalized(pin);
-            terminal_mappings
-                .iter()
-                .find(|mapping| normalized(&mapping.source) == pin)
-                .and_then(|mapping| mapping.target.clone())
-        })
-        .len();
-
-    replacement.params = format_replacement_parameters(&part.parameters.values);
-    // Artwork the old part drew, brought by its drawing or made for a
-    // converter's settings, stands on the old part's pins.
-    replacement.clear_source_symbol();
-    if replacement
-        .library_cell
-        .as_ref()
-        .is_some_and(|binding| binding.is_builtin_converter())
-    {
-        super::converter_catalog::conform_converter(&mut replacement)
-            .map_err(|reason| SchematicReplacementError::InvalidTargetContract { reason })?;
-        super::redrawn_pins::draw(&mut replacement);
-    }
-
-    let records = part_connections(document, source, source_terminals);
     let mut wire_result =
-        build_wire_edits(document, &records, source, source_terminals, &terminal_map)?;
+        build_wire_edits(document, records, source, source_terminals, &terminal_map)?;
     validate_replacement_geometry(others, source, &replacement)?;
 
     let label_moves = label_moves(document, source_terminals, &terminal_map);
     lay_wires(
         document,
         others,
-        &records,
+        records,
         &replacement,
         &pins,
         &label_moves,
@@ -521,7 +558,7 @@ fn build_instance_replacement(
         connections: wire_result.connections,
         wire_edits: wire_result.edits,
         label_moves,
-        compatibility,
+        compatibility: compatibility.clone(),
         impact,
     };
     Ok((preview, pins))

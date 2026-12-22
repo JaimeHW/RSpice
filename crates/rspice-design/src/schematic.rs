@@ -53,6 +53,7 @@ pub mod removed_parts;
 pub mod replacement;
 pub mod replacement_edit;
 mod replacement_pins;
+mod replacement_turn;
 mod replacement_wires;
 pub mod rotation;
 pub mod select_same;

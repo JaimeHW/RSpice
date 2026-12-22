@@ -607,8 +607,8 @@ fn opened_for_op_amps(state: &SelectionModelState, model: &Model) -> bool {
 ///
 /// The ideal op-amp writes an `E` card, which cannot run a subcircuit. Each
 /// becomes an instance of the subcircuit's own cell, drawn as RSpice's
-/// amplifier, where it stood and turned as it was turned; its inputs and its
-/// output keep their wires, and the supply pins are left for the engineer to
+/// amplifier, placed to fit its wires; its inputs and its output keep
+/// those, and the supply pins are left for the engineer to
 /// connect, which the floating-pin check names until they are.
 fn swap_op_amps(
     state: &SelectionModelState,
