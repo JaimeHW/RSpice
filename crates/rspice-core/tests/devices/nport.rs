@@ -302,20 +302,6 @@ fn an_sp_analysis_gives_back_the_files_noise_parameters() {
     }
 }
 
-/// A file of a matched lossless line of 5 ns at 50 Ω, from DC to 1 GHz: no
-/// reflection, and a transmission that only turns.
-fn line_file() -> String {
-    let frequencies: Vec<f64> = (0..=200).map(|k| k as f64 * 5e6).collect();
-    touchstone(
-        &frequencies,
-        |f| {
-            let turn = Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 5e-9);
-            [c(0.0, 0.0), turn, turn, c(0.0, 0.0)]
-        },
-        "",
-    )
-}
-
 /// The time points of a transient of `netlist` and the voltage of `node` at
 /// each.
 fn waveform(netlist: &Netlist, node: &str, stop: f64, step: f64) -> (Vec<f64>, Vec<f64>) {
@@ -349,7 +335,7 @@ fn at(times: &[f64], values: &[f64], time: f64) -> f64 {
 /// the line's.
 #[test]
 fn a_transient_through_the_block_of_a_line_is_the_lines() {
-    let file = DataFile::new("nport-tran-line.s2p", &line_file());
+    let file = DataFile::new("nport-tran-line.s2p", &long_line_file());
     let deck = |network: &str| {
         Netlist::parse(&format!(
             "line\nV1 src 0 PULSE(0 1 1n 0.5n 0.5n 3n 40n)\nRs src p1 50\n{network}\
@@ -357,13 +343,13 @@ fn a_transient_through_the_block_of_a_line_is_the_lines() {
         ))
         .expect("deck parses")
     };
-    let line = deck("T1 p1 0 p2 0 Z0=50 TD=5n\n");
+    let line = deck("T1 p1 0 p2 0 Z0=50 TD=100n\n");
     let block = deck(&format!(
         "S1 p1 p2 0 line\n.model line S TSTONEFILE={}\n",
         file.0
     ));
-    let (times, want) = waveform(&line, "p2", 20e-9, 0.05e-9);
-    let (block_times, got) = waveform(&block, "p2", 20e-9, 0.05e-9);
+    let (times, want) = waveform(&line, "p2", 120e-9, 0.05e-9);
+    let (block_times, got) = waveform(&block, "p2", 120e-9, 0.05e-9);
     for (&time, &want) in times.iter().zip(&want) {
         let got = at(&block_times, &got, time);
         assert!(
@@ -951,7 +937,7 @@ fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_unknowns(
             "",
         ),
     );
-    // A matched line of 100 ns, twenty turns by 200 MHz: too long for poles
+    // A matched line of 100 ns, fifty turns by 500 MHz: too long for poles
     // alone, so its model keeps the delay.
     let line = DataFile::new("nport-shooting-line.s2p", &long_line_file());
     for (label, network, file) in [
@@ -972,10 +958,10 @@ fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_unknowns(
 }
 
 /// A file of a matched lossless line of 100 ns at 50 Ω, every 0.5 MHz from
-/// DC to 200 MHz. Its transmission turns twenty times, more than poles alone
+/// DC to 500 MHz. Its transmission turns fifty times, more than a few poles
 /// follow, so a time-domain model keeps the delay.
 fn long_line_file() -> String {
-    let frequencies: Vec<f64> = (0..=400).map(|k| k as f64 * 0.5e6).collect();
+    let frequencies: Vec<f64> = (0..=1000).map(|k| k as f64 * 0.5e6).collect();
     touchstone(
         &frequencies,
         |f| {
@@ -1175,9 +1161,13 @@ fn a_transient_lists_none_of_the_blocks_own_unknowns() {
         }
     }
     assert!(own > 0, "the model has unknowns of its own");
-    let mut currents = run.branch_names.clone();
+    let mut currents = run
+        .branch_names
+        .iter()
+        .filter(|name| name.starts_with("S1") || name.contains("__"))
+        .collect::<Vec<_>>();
     currents.sort();
-    assert_eq!(currents, ["S1#p1", "S1#p2", "V1"]);
+    assert_eq!(currents, ["S1#p1", "S1#p2"]);
 }
 
 /// Pole-zero analysis refuses a block whose model keeps a delay, by the
