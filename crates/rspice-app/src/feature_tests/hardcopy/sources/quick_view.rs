@@ -8,6 +8,17 @@
 //! entitled to read.
 
 use super::*;
+use rspice_hardcopy::sources::{SemanticCaptionAnchor, SemanticPlot};
+
+/// Whether the ordinate states `unit`: on its top value, or alone above it.
+fn ordinate_reads_in(plot: &SemanticPlot, unit: &str) -> bool {
+    plot.axis_ticks
+        .iter()
+        .any(|tick| tick.axis == SemanticAxisKind::Vertical && tick.label.ends_with(unit))
+        || plot.captions.iter().any(|caption| {
+            caption.anchor == SemanticCaptionAnchor::Ordinate && caption.text.starts_with(unit)
+        })
+}
 
 #[test]
 fn noise_quick_view_exports_retained_psd_as_amplitude_density_without_summary() {
@@ -73,14 +84,11 @@ fn zero_noise_density_remains_available_in_results_and_hardcopy() {
                 panic!("expected noise amplitude-density plot");
             };
             assert_eq!(plot.traces.len(), 1);
-            // The trace is named as the sheet names it; its unit stands on
-            // the ordinate's top value.
+            // The trace is named as the sheet names it; its unit stands at
+            // the head of the ordinate.
             assert_eq!(plot.traces[0].label, "onoise");
             assert!(
-                plot.axis_ticks
-                    .iter()
-                    .any(|tick| tick.axis == SemanticAxisKind::Vertical
-                        && tick.label.ends_with(amplitude_unit)),
+                ordinate_reads_in(plot, amplitude_unit),
                 "the ordinate reads in {amplitude_unit}"
             );
             let expected = [1.0_f64, 10.0, 100.0]
@@ -181,9 +189,7 @@ fn noise_quick_view_prefers_input_reference_exactly_like_the_results_instrument(
     assert_eq!(plot.traces.len(), 1);
     assert_eq!(plot.traces[0].label, "inoise");
     assert!(
-        plot.axis_ticks
-            .iter()
-            .any(|tick| tick.axis == SemanticAxisKind::Vertical && tick.label.ends_with("nA/√Hz")),
+        ordinate_reads_in(plot, "nA/√Hz"),
         "the ordinate reads in nA/√Hz"
     );
     let density = f64::from_bits(plot.traces[0].source_samples[1].1);
@@ -221,9 +227,7 @@ fn noise_quick_view_falls_back_to_the_first_renderable_noise_analysis() {
     };
     assert_eq!(plot.traces[0].label, "onoise");
     assert!(
-        plot.axis_ticks
-            .iter()
-            .any(|tick| tick.axis == SemanticAxisKind::Vertical && tick.label.ends_with("nV/√Hz")),
+        ordinate_reads_in(plot, "nV/√Hz"),
         "the ordinate reads in nV/√Hz"
     );
 }

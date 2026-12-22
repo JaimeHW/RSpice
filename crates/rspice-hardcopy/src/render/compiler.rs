@@ -1530,9 +1530,22 @@ impl<'a> SemanticSceneCompiler<'a> {
                     10 * crate::sources::AXIS_PIXEL_UM.unsigned_abs(),
                     SemanticColor::Exact(Rgb8::new(106, 116, 125)),
                 ),
+                SemanticCaptionAnchor::Ordinate => (
+                    TextAnchor::End,
+                    SceneFont::Monospace,
+                    plot_grid::VALUE_TEXT_UM,
+                    SemanticColor::Secondary,
+                ),
+            };
+            // An ordinate's unit is set as a value on the frame's top edge
+            // is: inside the frame.
+            let drop = if caption.anchor == SemanticCaptionAnchor::Ordinate {
+                (plot_grid::VALUE_ASCENT_UM + plot_grid::VALUE_DROP_UM) as i64
+            } else {
+                0
             };
             self.add_text_placed(
-                self.semantic_point(caption.position)?,
+                self.offset_scene_point(self.semantic_point(caption.position)?, 0, drop)?,
                 &caption.text,
                 font,
                 size,

@@ -335,6 +335,9 @@ pub enum SemanticCaptionAnchor {
     /// is set as the screen's axis row sets it: in the values' face, a size
     /// smaller and fainter than they are.
     Abscissa,
+    /// The end of an ordinate's unit, standing alone at the head of the
+    /// column of values it is lettered like, on the frame's top edge.
+    Ordinate,
 }
 
 /// One strip's axis box, in page coordinates: its top-left and bottom-right

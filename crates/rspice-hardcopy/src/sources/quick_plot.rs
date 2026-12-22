@@ -450,13 +450,23 @@ fn strip_axes(
         } else {
             ruled_axis(SemanticAxisKind::Vertical, *scale, frame, unit)?
         };
-        // The unit stands on the top value, where the sheet writes it.
+        // The unit stands on the top value while that one is at the top, and
+        // else at the head of the values alone, where the sheet writes it.
         if let Some(top) = horizontals
             .iter_mut()
             .filter(|tick| !tick.label.is_empty())
             .min_by_key(|tick| tick.start.y_um)
         {
-            top.label = rspice_results::number_format::tick_with_unit(&top.label, unit);
+            let under = rect.place(top.start).y_um - rect.top;
+            if !unit.is_empty() && under >= Y_UNIT_ROOM_UM {
+                captions.push(SemanticPlotCaption {
+                    text: (*unit).to_owned(),
+                    position: SemanticPoint::new(PLOT_INSET_UM - Y_VALUE_GAP_UM, rect.top),
+                    anchor: SemanticCaptionAnchor::Ordinate,
+                });
+            } else {
+                top.label = rspice_results::number_format::tick_with_unit(&top.label, unit);
+            }
         }
         ticks.extend(horizontals.into_iter().map(|tick| SemanticAxisTick {
             start: rect.place(tick.start),

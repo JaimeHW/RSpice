@@ -23,7 +23,8 @@ use rspice_hardcopy::render::{
     scene_from_resolved,
 };
 use rspice_hardcopy::sources::{
-    HardcopySemanticDocument, ResolvedHardcopyDocument, SemanticAxisKind, SemanticPlot,
+    HardcopySemanticDocument, ResolvedHardcopyDocument, SemanticAxisKind, SemanticCaptionAnchor,
+    SemanticPlot,
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, DuplexMode, FontPolicy, HardcopyPlan,
@@ -182,11 +183,18 @@ fn values(plot: &SemanticPlot, axis: SemanticAxisKind) -> Vec<&str> {
         .collect()
 }
 
-/// The unit each strip states on its top value, top strip first.
+/// The unit each strip states at the head of its values, on the top one or
+/// alone above it, top strip first.
 fn strip_units(plot: &SemanticPlot) -> Vec<String> {
     plot.frames
         .iter()
         .map(|frame| {
+            if let Some(alone) = plot.captions.iter().find(|caption| {
+                caption.anchor == SemanticCaptionAnchor::Ordinate
+                    && caption.position.y_um == frame.minimum.y_um
+            }) {
+                return alone.text.clone();
+            }
             plot.axis_ticks
                 .iter()
                 .filter(|tick| {

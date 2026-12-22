@@ -114,3 +114,56 @@ fn a_retained_document_marker_and_a_spec_limit_reach_the_page_as_themselves() {
         Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(_))
     ));
 }
+
+/// The unit is on the page's top value while that one is at the top of the
+/// frame, and at the head of the values alone where the frame ends well past
+/// it, as the sheet sets it.
+#[test]
+fn a_printed_unit_heads_its_values_wherever_the_topmost_stands() {
+    for (high, top, alone) in [(5.0, "5 V", false), (5.9, "5", true)] {
+        let overlay = RetainedQuickViewOverlay::try_new(
+            None,
+            None,
+            None,
+            Vec::new(),
+            RetainedCursorInterpolation::default(),
+            Some(RetainedQuickViewport {
+                x: None,
+                y: Some((0.0, high)),
+            }),
+        )
+        .unwrap();
+        let plot = quick_plot_from_series(
+            ResultViewer::Waves,
+            "Results",
+            0,
+            vec![QuickResultSeries {
+                identity: "trace-identity".to_owned(),
+                label: "V(out)".to_owned(),
+                unit: "V".to_owned(),
+                points: vec![(0.0, 0.0), (1.0, 4.0)],
+            }],
+            Some(&overlay),
+            &time(),
+        )
+        .expect("plot resolves");
+        let highest = plot
+            .axis_ticks
+            .iter()
+            .filter(|tick| tick.axis == SemanticAxisKind::Vertical && !tick.label.is_empty())
+            .min_by_key(|tick| tick.start.y_um)
+            .expect("the ordinate is labelled");
+        let units: Vec<&str> = plot
+            .captions
+            .iter()
+            .filter(|caption| caption.anchor == SemanticCaptionAnchor::Ordinate)
+            .map(|caption| caption.text.as_str())
+            .collect();
+        assert_eq!(highest.label, top, "to {high}");
+        assert_eq!(
+            units,
+            if alone { vec!["V"] } else { Vec::new() },
+            "to {high}"
+        );
+    }
+}

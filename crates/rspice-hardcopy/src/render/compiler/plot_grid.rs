@@ -10,7 +10,7 @@ use crate::sources::set_width;
 use rspice_fonts::Role;
 
 /// A value's lettering.
-const VALUE_TEXT_UM: u64 = 2_300;
+pub(super) const VALUE_TEXT_UM: u64 = 2_300;
 /// The room left of a frame a value can take: the inset, less the space
 /// before the frame and a little air at the edge.
 const VALUE_GUTTER_UM: u64 = crate::sources::PLOT_INSET_UM.unsigned_abs()
@@ -19,9 +19,9 @@ const VALUE_GUTTER_UM: u64 = crate::sources::PLOT_INSET_UM.unsigned_abs()
 /// How far a unit set on its own line stands above its value's baseline.
 const UNIT_RISE_UM: i64 = 3_100;
 /// How far a value label's baseline stands below its tick.
-const VALUE_DROP_UM: u64 = 700;
+pub(super) const VALUE_DROP_UM: u64 = 700;
 /// How far a value label's capitals rise above its tick.
-const VALUE_ASCENT_UM: u64 = 950;
+pub(super) const VALUE_ASCENT_UM: u64 = 950;
 
 impl SemanticSceneCompiler<'_> {
     /// Rule the plot's grid at the gridlines and guides it declares.

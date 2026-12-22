@@ -120,6 +120,10 @@ pub(crate) fn set_width(role: rspice_fonts::Role, text: &str, size_um: u64) -> u
 pub const AXIS_PIXEL_UM: i64 = 2_300 / 11;
 /// The gutter's values end this far left of the frame: the screen's 7 px.
 pub const Y_VALUE_GAP_UM: i64 = 7 * AXIS_PIXEL_UM;
+/// An ordinate's unit stands alone at the head of its values where the
+/// topmost is at least this far under the frame's top: a value's height and
+/// a half, and the 4 px the screen keeps between two values.
+pub const Y_UNIT_ROOM_UM: i64 = 3 * 2_300 / 2 + 4 * AXIS_PIXEL_UM;
 /// The abscissa's caption ends this far left of the frame, in the gutter
 /// beside the values under it: the screen's 8 px.
 pub const X_CAPTION_GAP_UM: i64 = 8 * AXIS_PIXEL_UM;
