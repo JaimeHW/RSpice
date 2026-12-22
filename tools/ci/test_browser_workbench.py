@@ -152,16 +152,21 @@ class BrowserWorkbenchTests(unittest.TestCase):
         self.assertEqual(observed[0]["label"], "Save project")
         self.assertEqual(observed[0]["center"], (0, 50))
 
-    def test_unsaved_state_is_read_from_the_tab_that_publishes_it(self):
+    def test_unsaved_state_checks_documents_and_the_project_save(self):
         bounds = {"x0": 0, "y0": 0, "x1": 100, "y1": 20}
 
-        def snapshot(*descriptions):
-            identities = range(2, 2 + len(descriptions))
+        def snapshot(*descriptions, save="Save (Ctrl+Alt+S) \u00b7 no unsaved changes", pending=False):
+            nodes = [{"role": "tab", "properties": {
+                "bounds": bounds, "label": "design", "description": description}}
+                     for description in descriptions]
+            if save:
+                nodes.append({"role": "button", "properties": {"bounds": bounds, "label": save}})
+            if pending:
+                nodes.append({"role": "dialog", "properties": {
+                    "bounds": bounds, "label": "Browser file operation"}})
             return {"tree": {"tree": {"root": 1}, "nodes": [
-                [1, {"role": "window", "properties": {"children": list(identities)}}],
-                *([identity, {"role": "tab", "properties": {
-                    "bounds": bounds, "label": "design", "description": description}}]
-                  for identity, description in zip(identities, descriptions)),
+                [1, {"role": "window", "properties": {"children": list(range(2, len(nodes) + 2))}}],
+                *enumerate(nodes, 2),
             ]}}
 
         self.assertTrue(unsaved(snapshot("Unsaved changes.")))
@@ -170,6 +175,16 @@ class BrowserWorkbenchTests(unittest.TestCase):
         self.assertFalse(unsaved(snapshot("Pinned primary document.")))
         # One dirty document among clean ones leaves the project unsaved.
         self.assertTrue(unsaved(snapshot("Pinned primary document.", "Unsaved changes.")))
+        # A run can change a project without editing its clean schematic tab.
+        clean = "Pinned primary document."
+        dirty = "Save (Ctrl+Alt+S) \u00b7 unsaved changes in this project"
+        self.assertTrue(unsaved(snapshot(clean, save=dirty)))
+        self.assertTrue(unsaved(snapshot(clean, save=dirty, pending=True)))
+        self.assertTrue(unsaved(snapshot(clean, pending=True)))
+        self.assertFalse(unsaved(snapshot(clean, save="Save \u00b7 no unsaved changes")))
+        for save in (None, "Save \u00b7 unknown"):
+            with self.subTest(save=save), self.assertRaisesRegex(AssertionError, "Save button"):
+                unsaved(snapshot(clean, save=save))
 
     def test_an_absent_saved_state_fails_rather_than_reading_as_saved(self):
         # The regression this guards: the status bar's Saved segment was

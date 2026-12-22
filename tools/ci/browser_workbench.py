@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -91,23 +92,24 @@ DOCUMENT_TAB_STATES = (
 
 
 def unsaved(snapshot):
-    """Whether the workbench is reporting unsaved changes.
+    """Whether any document or the project still needs to finish saving.
 
-    The status bar used to carry a Saved / Unsaved changes segment and this
-    suite read its value. The segment went when unsaved state became a `*`
-    after the window title, leaving the document tab's own description as the
-    only rendered control that states it. Reading a value nothing publishes
-    any more is why the save waits timed out and why the two assertions that
-    a failed operation had not dirtied the project could never fire.
-
-    Absence is an error rather than "saved": a check that passes because its
-    observable disappeared is the failure this replaced.
+    A simulation changes the project while its schematic tab stays clean.
+    Wait for the global Save button too, before reading the canonical file
+    or reloading the page. A missing indicator cannot prove a save finished.
     """
-    states = [control["description"] for control in controls(snapshot)
+    rendered = controls(snapshot)
+    states = [control["description"] for control in rendered
               if control["description"] in DOCUMENT_TAB_STATES]
     if not states:
         raise AssertionError("No document tab reported whether the project is saved")
-    return any(state.startswith("Unsaved changes") for state in states)
+    saves = [match[1] for control in rendered if control["role"] == "button"
+             and (match := re.fullmatch(r"Save(?: \(.+\))? \u00b7 (.+)", control["label"]))]
+    if len(saves) != 1 or saves[0] not in ("no unsaved changes", "unsaved changes in this project"):
+        raise AssertionError(f"Expected one Save button reporting the project state, found {saves}")
+    return (saves[0] == "unsaved changes in this project"
+            or any(state.startswith("Unsaved changes") for state in states)
+            or any(c["role"] == "dialog" and c["label"] == "Browser file operation" for c in rendered))
 
 
 def key_actions(sequence):
