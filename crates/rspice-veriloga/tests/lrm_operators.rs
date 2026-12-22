@@ -80,6 +80,60 @@ fn integer_bitwise_operators_follow_ieee_1364() {
     }
 }
 
+/// The lowering of `^`, `~^` and `>>>` reads its operand several times; a
+/// draw or a call in it still happens once, and operators nest.
+#[test]
+fn a_bitwise_operand_is_evaluated_once() {
+    for (operator, plain) in [("$random(t) >>> 1", "x >>> 1"), ("^$random(t)", "^x")] {
+        assert_eq!(
+            current(
+                "integer s, t, x, r;",
+                &format!(
+                    "s = 7; t = 7; x = $random(s); r = {operator};\n\
+                     I(o) <+ (s == t) + 2 * (r == ({plain}));"
+                ),
+                0.0,
+            ),
+            3.0,
+            "{operator}"
+        );
+    }
+    assert_eq!(
+        current(
+            "integer calls, r;\n\
+             analog function integer count; inout n; integer n;\n\
+             begin n = n + 1; count = 7; end endfunction",
+            "calls = 0; r = ^count(calls); I(o) <+ calls + 10 * r;",
+            0.0,
+        ),
+        11.0
+    );
+    for (expression, x, expected) in [
+        ("^(^(^n))", 7, 1),
+        ("^(^(^n))", 6, 0),
+        ("(((n >>> 1) >>> 1) >>> 1) >>> 1", -100, -7),
+        ("(n ~^ 6) ~^ (n ~^ 5)", 9, !(!(9 ^ 6) ^ !(9 ^ 5))),
+    ] {
+        let value = current(
+            "integer n, r;",
+            &format!("n = V(a); r = {expression}; I(o) <+ r;"),
+            f64::from(x),
+        );
+        assert_eq!(value, f64::from(expected), "{expression} at n = {x}");
+    }
+    // A function's integer argument, whatever the name is outside it, and
+    // the value of a parameter.
+    assert_eq!(
+        current(
+            "real x; integer n; parameter integer P = 7; parameter integer Q = ^(1 + ^P);\n\
+             analog function integer odd; input x; integer x; odd = ^x; endfunction",
+            "x = 2.5; n = 7; I(o) <+ odd(n) + 10 * Q;",
+            0.0,
+        ),
+        11.0
+    );
+}
+
 #[test]
 fn a_bitwise_operator_on_a_real_says_to_convert_it() {
     let error = rspice_veriloga::VerilogACompiler::default()

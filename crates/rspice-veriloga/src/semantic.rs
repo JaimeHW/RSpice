@@ -670,7 +670,7 @@ pub struct SemanticAnalyzer {
     refused_declarations: HashSet<SmolStr>,
     /// User-defined analog functions of the module under analysis
     user_functions: HashMap<SmolStr, FunctionDef>,
-    effectful_functions: HashSet<SmolStr>,
+    ordered_functions: function_effects::OrderedFunctions,
     /// Stack of active guard conditions (innermost last)
     guard_stack: Vec<Expression>,
     /// Structured regions being built, innermost last.
@@ -854,7 +854,7 @@ impl SemanticAnalyzer {
             errors: Vec::new(),
             refused_declarations: HashSet::new(),
             user_functions: HashMap::new(),
-            effectful_functions: HashSet::new(),
+            ordered_functions: Default::default(),
             guard_stack: Vec::new(),
             region_stack: vec![Vec::new()],
             subst_stack: Vec::new(),
@@ -1738,7 +1738,7 @@ impl SemanticAnalyzer {
             .iter()
             .map(|f| (f.name.clone(), f.clone()))
             .collect();
-        self.effectful_functions = function_effects::effectful_functions(&self.user_functions);
+        self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
         self.module_language = module.language;
         self.digital_function_names = module
             .digital_routines
@@ -3803,7 +3803,7 @@ impl SemanticAnalyzer {
     /// boundary. An output or inout argument writes a caller variable, which an
     /// expression cannot do.
     fn function_needs_materialization(&self, func: &FunctionDef) -> bool {
-        self.effectful_functions.contains(&func.name)
+        self.ordered_functions.effectful.contains(&func.name)
             || func
                 .params
                 .iter()
@@ -3823,7 +3823,9 @@ impl SemanticAnalyzer {
     /// chained locals: 186,444 HIR expressions from an analog block holding 191
     /// assignments.
     fn function_should_materialize(&self, func: &FunctionDef) -> bool {
-        if self.function_needs_materialization(func) {
+        if self.function_needs_materialization(func)
+            || self.ordered_functions.copying.contains(&func.name)
+        {
             return true;
         }
         func.body.statements.iter().any(Self::statement_branches)
@@ -7774,6 +7776,39 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Assign `value` to a variable of its own under the current guard, for
+    /// a use that reads it more than once.
+    fn evaluate_once(
+        &mut self,
+        value: Expression,
+        var_type: VarType,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<SmolStr> {
+        let name = loop {
+            self.local_counter += 1;
+            let name: SmolStr = format!("$rspice$conversion_{}", self.local_counter).into();
+            if !self.block_local_canonical_name_is_taken(module, &name) {
+                break name;
+            }
+        };
+        self.register_function_temp(module, name.clone(), var_type, span)?;
+        self.analyze_assignment(
+            &AssignmentStmt {
+                target: LValue::Variable {
+                    name: name.clone(),
+                    span,
+                },
+                value,
+                span,
+            },
+            module,
+            sink,
+        )?;
+        Ok(name)
+    }
+
     fn materialize_non_operator_function_calls(
         &mut self,
         expr: &Expression,
@@ -7795,6 +7830,9 @@ impl SemanticAnalyzer {
                 for child in children {
                     *child = self.materialize_output_function_calls(child, module, sink)?;
                 }
+                if analog_bitwise::copies_operands(digital) {
+                    self.bind_copied_operands(&mut expression, module, sink)?;
+                }
                 expression
             }
             Expression::SystemFunction(function) => {
@@ -7803,27 +7841,8 @@ impl SemanticAnalyzer {
                 }
                 if let Some(var_type) = self.conversion_temp(function) {
                     let span = function.span;
-                    let name = loop {
-                        self.local_counter += 1;
-                        let name: SmolStr =
-                            format!("$rspice$conversion_{}", self.local_counter).into();
-                        if !self.block_local_canonical_name_is_taken(module, &name) {
-                            break name;
-                        }
-                    };
-                    self.register_function_temp(module, name.clone(), var_type, span)?;
-                    self.analyze_assignment(
-                        &AssignmentStmt {
-                            target: LValue::Variable {
-                                name: name.clone(),
-                                span,
-                            },
-                            value: function.args[0].clone(),
-                            span,
-                        },
-                        module,
-                        sink,
-                    )?;
+                    let name =
+                        self.evaluate_once(function.args[0].clone(), var_type, span, module, sink)?;
                     return Ok(Expression::SystemFunction(SystemFunction {
                         name: function.name.clone(),
                         args: vec![Expression::Identifier(Identifier { name, span })],
@@ -8187,10 +8206,13 @@ impl SemanticAnalyzer {
 
     fn non_operator_contains_output_function_call(&self, expr: &Expression) -> bool {
         match expr {
-            Expression::Digital(digital) => digital
-                .children()
-                .into_iter()
-                .any(|child| self.expression_contains_output_function_call(child)),
+            Expression::Digital(digital) => {
+                analog_bitwise::binds_operands(digital)
+                    || digital
+                        .children()
+                        .into_iter()
+                        .any(|child| self.expression_contains_output_function_call(child))
+            }
             Expression::Call(call) => {
                 (call.name == "idt" && call.args.len() == 1)
                     || self.is_resettable_integral(call)
@@ -8626,6 +8648,12 @@ impl SemanticAnalyzer {
                 Expression::ArrayAccess(a) => {
                     for child in a.children_mut() {
                         *child = self.normalize_integer_expression_in(child, constant)?;
+                    }
+                }
+                Expression::Digital(digital) => {
+                    if let Some(equivalent) = self.analog_integer_operator(digital)? {
+                        replacement =
+                            Some(self.normalize_integer_expression_in(&equivalent, constant)?);
                     }
                 }
                 _ => {}
@@ -11286,6 +11314,11 @@ impl SemanticAnalyzer {
                     equality.span,
                 )))
             }
+            Expression::Digital(
+                DigitalExpr::Xnor(_)
+                | DigitalExpr::ArithmeticShiftRight(_)
+                | DigitalExpr::Reduction(_),
+            ) => Ok(ValueType::Integer),
             Expression::Digital(digital) => Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
                     "{} has no value in analog code; read it in a digital or event context \

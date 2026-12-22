@@ -4,10 +4,20 @@
 
 use super::*;
 
-pub(super) fn effectful_functions(functions: &HashMap<SmolStr, FunctionDef>) -> HashSet<SmolStr> {
+/// The functions a call must run as statements.
+#[derive(Default)]
+pub(super) struct OrderedFunctions {
+    /// Functions with effects, whose calls an expression cannot hold.
+    pub effectful: HashSet<SmolStr>,
+    /// Functions with an operator that reads its operand more than once
+    /// (`analog_bitwise`). Written into an expression, each call would copy
+    /// its argument.
+    pub copying: HashSet<SmolStr>,
+}
+
+pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> OrderedFunctions {
     let mut callers: HashMap<SmolStr, Vec<SmolStr>> = HashMap::new();
-    let mut effectful = HashSet::new();
-    let mut pending = Vec::new();
+    let mut found = OrderedFunctions::default();
     for (name, function) in functions {
         let mut effects = Effects::default();
         effects.declarations(&function.locals);
@@ -23,24 +33,30 @@ pub(super) fn effectful_functions(functions: &HashMap<SmolStr, FunctionDef>) -> 
                 .iter()
                 .any(|param| param.direction != ParamDirection::Input)
         {
-            effectful.insert(name.clone());
-            pending.push(name.clone());
+            found.effectful.insert(name.clone());
+        }
+        if effects.copies {
+            found.copying.insert(name.clone());
         }
     }
-    while let Some(callee) = pending.pop() {
-        for caller in callers.get(&callee).into_iter().flatten() {
-            if effectful.insert(caller.clone()) {
-                pending.push(caller.clone());
+    for reached in [&mut found.effectful, &mut found.copying] {
+        let mut pending: Vec<SmolStr> = reached.iter().cloned().collect();
+        while let Some(callee) = pending.pop() {
+            for caller in callers.get(&callee).into_iter().flatten() {
+                if reached.insert(caller.clone()) {
+                    pending.push(caller.clone());
+                }
             }
         }
     }
-    effectful
+    found
 }
 
 #[derive(Default)]
 struct Effects {
     initialization_error: Option<(Span, &'static str)>,
     ordered: bool,
+    copies: bool,
     calls: std::collections::BTreeMap<SmolStr, Span>,
 }
 
@@ -246,6 +262,7 @@ impl Effects {
             }
             Expression::ArrayLiteral(array) => self.elements(&array.elements),
             Expression::Digital(digital) => {
+                self.copies |= analog_bitwise::copies_operands(digital);
                 for child in digital.children() {
                     self.expression(child);
                 }
