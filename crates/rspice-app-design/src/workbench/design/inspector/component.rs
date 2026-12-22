@@ -1601,7 +1601,7 @@ struct ModuleParameterLook {
     refusal: Option<&'static str>,
     /// `default 5`, for a changed value.
     default_note: Option<String>,
-    /// `Default 5.` and the parameter's notes, for the card.
+    /// `Default 5 V/V.` and the parameter's notes, for the card.
     default_line: String,
 }
 
@@ -1673,7 +1673,10 @@ fn module_parameter_looks(model: &Model, component: &Component) -> Vec<ModulePar
                 .map(|default| format!("default {default}"));
             let mut default_line = facts.default.as_deref().map_or_else(
                 || "Its module computes the default from other parameters.".to_owned(),
-                |default| format!("Default {default}."),
+                |default| match &facts.units {
+                    Some(units) => format!("Default {default} {units}."),
+                    None => format!("Default {default}."),
+                },
             );
             for note in &facts.notes {
                 default_line.push(' ');
