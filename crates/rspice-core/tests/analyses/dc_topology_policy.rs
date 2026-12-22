@@ -1365,3 +1365,44 @@ fn a_node_with_a_dc_path_or_a_reader_keeps_its_solved_voltage() {
     assert_eq!(start("copy"), start("sensed"));
     assert_eq!(start("echo"), start("read"));
 }
+
+/// A 40 A drive into one node loaded by `load` alone.
+fn driven_load(load: &str, options: &str) -> Netlist {
+    parse(&format!(
+        "Drive into an expression load\nI1 0 tj dc 40\n{load}\n{options}\n.op\n.end\n"
+    ))
+}
+
+/// Loads whose current grows slower than their voltage, with the voltage each
+/// takes at 40 A in closed form or, for the resistor, by fixed-point
+/// iteration of `V = 80 * (1 + V/600.3)^1.3`.
+const SATURATING_LOADS: [(&str, f64); 4] = [
+    ("B1 tj 0 I=V(tj)/2/(1+V(tj)/300.15)", 109.0710878946173),
+    (
+        "B1 tj 0 I=300.15/2*(1-pow((300.15+V(tj))/300.15,-0.3))/0.3",
+        96.11223203343114,
+    ),
+    ("B1 tj 0 I=300*(sqrt((300.15+V(tj))/300.15)-1)", 85.376),
+    (
+        "R1 tj 0 R={2*((300.15+V(tj)/2)/300.15)**1.3}",
+        97.24165242705291,
+    ),
+];
+
+/// Nothing but an expression loads the driven node, so a start that leaves
+/// the expression out is the drive over a numerical shunt, billions of volts
+/// from the answer and on the far side of the load's pole.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_expression_load_alone_on_a_driven_node_finds_its_bias() {
+    for (load, expected) in SATURATING_LOADS {
+        let result = engine()
+            .run_dc_op(&driven_load(load, ""))
+            .unwrap_or_else(|error| panic!("{load}: {error}"));
+        let found = voltage(&result, "tj");
+        assert!(
+            (found - expected).abs() <= 1.0e-6 * expected,
+            "{load}: {found} V, not {expected} V"
+        );
+    }
+}

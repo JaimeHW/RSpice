@@ -2118,6 +2118,27 @@ impl CircuitData {
             .map_err(behavioral_stamp_error)
     }
 
+    /// Stamp each behavioral current source, and each resistor whose value is
+    /// an expression, as its linearization at the zero solution. One whose
+    /// expression has no finite value or slope there is left out.
+    ///
+    /// The sources themselves are untouched: a probe of each one is stamped.
+    pub(crate) fn stamp_behavioral_currents_at_rest(
+        &self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+    ) {
+        if self.behavioral_sources.current_sources.is_empty() {
+            return;
+        }
+        let rest = vec![0.0; rhs.len()];
+        for source in &self.behavioral_sources.current_sources {
+            if let Err(error) = source.clone().stamp(matrix, rhs, &rest, 0.0) {
+                log::debug!("Linear presolve leaves out {}: {error}", source.name);
+            }
+        }
+    }
+
     /// Stamp behavioral sources and generated Verilog-A builtins with the
     /// given analysis time.
     pub fn stamp_behavioral(
