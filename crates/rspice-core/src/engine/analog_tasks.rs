@@ -302,40 +302,7 @@ fn format_analog_arguments(
     instance: &str,
     model: &str,
 ) -> String {
-    use crate::xspice::verilog::effects::format::{
-        FormatArgument, FormatContext, TimeFormat, format,
-    };
-    use rspice_veriloga::canonical_ir::digital::DigitalRadix;
-    use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
-    let scalars = arguments
-        .iter()
-        .map(|argument| match argument {
-            AnalogTaskArgument::Real(value) => DigitalScalar::Real(*value),
-            AnalogTaskArgument::Integer(value) => DigitalScalar::Integer(
-                (*value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-            ),
-            AnalogTaskArgument::String(_) => DigitalScalar::Effect,
-        })
-        .collect::<Vec<_>>();
-    let arguments = arguments
-        .iter()
-        .zip(&scalars)
-        .map(|(argument, scalar)| match argument {
-            AnalogTaskArgument::String(text) => FormatArgument::Literal(text),
-            _ => FormatArgument::Value(scalar, true),
-        })
-        .collect::<Vec<_>>();
-    let time_format = TimeFormat::default_for(0);
-    format(
-        &arguments,
-        &FormatContext {
-            radix: DigitalRadix::Decimal,
-            scope: instance,
-            module: model,
-            time_unit: 0,
-            time_format: &time_format,
-        },
-    )
+    rspice_veriloga::canonical_ir::digital_format::format_analog(arguments, instance, model)
 }
 
 /// Without the digital host, the arguments in order, as written.

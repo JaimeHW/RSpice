@@ -114,3 +114,57 @@ fn formatting_a_run_time_value_is_refused_with_the_alternative() {
         "{error}"
     );
 }
+
+fn refusal(declarations: &str, analog: &str) -> String {
+    rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            &format!(
+                "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o; string s;\n\
+                 {declarations}\nanalog begin {analog} I(o) <+ s.len(); end\nendmodule\n"
+            ),
+            None,
+        )
+        .map(|_| ())
+        .expect_err("the string is refused")
+        .to_string()
+}
+
+/// The text is fixed when the module is compiled, before an instance gives
+/// its parameters, so a localparam of constants formats and a parameter
+/// does not.
+#[test]
+fn only_a_value_no_instance_changes_is_formatted() {
+    let error = refusal("parameter integer w = 1;", "s = $sformatf(\"w=%0d\", w);");
+    assert!(
+        error.contains("Print a parameter an instance can change"),
+        "{error}"
+    );
+    let fixture = DeviceFixture::compile(
+        "`include \"disciplines.vams\"\nmodule m(o); inout o; electrical o; string s;\n\
+         localparam integer w = 5;\n\
+         analog begin s = $sformatf(\"w=%0d\", w); I(o) <+ (s == \"w=5\") ? 1 : 0; end\nendmodule\n",
+    );
+    let mut device = fixture.device("X", &[1]);
+    device.update_voltages(&[0.0]);
+    assert_eq!(device.try_evaluate().expect("the module evaluates")[0], 1.0);
+}
+
+#[test]
+fn a_choice_inside_a_concatenation_follows_its_condition() {
+    let analog = "s = {(V(a) > 0.5) ? \"hi\" : \"lo\", \"!\"};\n\
+                  I(o) <+ (s == \"hi!\") ? 1 : ((s == \"lo!\") ? 2 : 0);";
+    assert_eq!(current(analog), 2.0);
+}
+
+/// A string no machine holds is refused before any of it is built.
+#[test]
+fn a_string_larger_than_memory_is_refused() {
+    for analog in [
+        "s = {1000000000000000{\"a\"}};",
+        "s = {1000000000{{1000000000{\"a\"}}}};",
+        "s = $sformatf(\"%1000000000000000d\", 1);",
+    ] {
+        let error = refusal("", analog);
+        assert!(error.contains("this computer's memory holds"), "{error}");
+    }
+}

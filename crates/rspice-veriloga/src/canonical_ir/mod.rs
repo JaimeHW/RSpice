@@ -31,6 +31,7 @@ pub mod digital;
 pub mod digital_eval;
 pub mod digital_evaluator;
 mod digital_event_calls;
+pub mod digital_format;
 pub mod digital_link;
 pub mod digital_lower;
 pub mod digital_progress;

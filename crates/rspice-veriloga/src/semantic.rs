@@ -1664,7 +1664,6 @@ impl SemanticAnalyzer {
         self.noise_resources.clone_from(&module.noise_resources);
         self.noise_file_error = None;
         self.string_table = vec![SmolStr::default()];
-        self.intern_assigned_strings(module)?;
         let original_source = module;
         self.in_connect_module = self.connect_modules.contains(&module.name);
         let (expanded, mut physical_nodes) = node_vectors::declarations(module, &self.disciplines)?;
@@ -2773,6 +2772,9 @@ impl SemanticAnalyzer {
                 self.arrays.insert(item.name.clone(), layout);
             }
         }
+
+        // The localparams a string may format have their values by now.
+        self.intern_assigned_strings(module)?;
 
         // Phase 8: Analyze variables
         for var_decl in &module.variables {

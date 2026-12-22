@@ -8,9 +8,13 @@
 //! is evaluated over the texts the variables it reads can hold, until no
 //! variable gains a text. An expression that reads a variable becomes a
 //! choice over that variable's texts, each arm the index (or, for `len`,
-//! the length) of the result. A variable built from its own value could
-//! hold endlessly many texts, so it is refused, as is formatting a number
-//! known only while the simulation runs.
+//! the length) of the result; a condition inside the expression becomes a
+//! choice between its two results. A variable built from its own value
+//! could hold endlessly many texts, so it is refused, as is formatting a
+//! number an instance can change or only the simulation knows.
+//!
+//! The text of `$sformatf` and `$swrite` is the one `$strobe` and `$write`
+//! print: both use the formatter of the output tasks (`digital_format`).
 
 use super::SemanticAnalyzer;
 use super::string_variables::instance_query;
@@ -18,8 +22,11 @@ use crate::ast::{
     ArrayLiteralElement, AssignmentStmt, BinaryExpr, BinaryOp, CallStmt, ConditionalExpr,
     Expression, Identifier, LValue, NumberLit, STRING_METHOD, StringLit, SystemFunction,
 };
+use crate::canonical_ir::digital_format;
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
+use crate::types::ValueType;
+use rspice_veriloga_runtime::AnalogTaskArgument;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,11 +40,15 @@ fn refuse(message: String, span: Span) -> CompileError {
     ))
 }
 
-/// One value `$sformatf` formats.
-#[derive(Clone)]
-enum FormatValue {
-    Number { value: f64, integer: bool },
-    Text(SmolStr),
+/// What one text costs besides its characters: its place in the table and
+/// the arm that chooses it.
+const TEXT_COST: usize = 64;
+
+/// The first choice a string expression holds: the variable it reads, or
+/// the condition it depends on with the expression each side of it gives.
+enum Choice {
+    Variable(SmolStr),
+    Condition(Expression, Box<Expression>, Box<Expression>),
 }
 
 impl SemanticAnalyzer {
@@ -157,6 +168,70 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// The first variable or condition `expression`'s text depends on.
+    fn first_choice(&self, expression: &Expression) -> Option<Choice> {
+        let nested = |part: &Expression, rebuild: &dyn Fn(Expression) -> Expression| {
+            Some(match self.first_choice(part)? {
+                Choice::Condition(condition, then_part, else_part) => Choice::Condition(
+                    condition,
+                    Box::new(rebuild(*then_part)),
+                    Box::new(rebuild(*else_part)),
+                ),
+                variable => variable,
+            })
+        };
+        match expression {
+            Expression::Identifier(identifier) => {
+                self.string_variable_name(identifier).map(Choice::Variable)
+            }
+            Expression::Conditional(conditional) if self.is_text(expression) => {
+                Some(Choice::Condition(
+                    (*conditional.condition).clone(),
+                    conditional.then_expr.clone(),
+                    conditional.else_expr.clone(),
+                ))
+            }
+            Expression::SystemFunction(call) => {
+                call.args.iter().enumerate().find_map(|(position, part)| {
+                    nested(part, &|part| {
+                        let mut call = call.clone();
+                        call.args[position] = part;
+                        Expression::SystemFunction(call)
+                    })
+                })
+            }
+            Expression::ArrayLiteral(literal) => {
+                literal
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .find_map(|(position, element)| match element {
+                        ArrayLiteralElement::Value(part) => nested(part, &|part| {
+                            let mut literal = literal.clone();
+                            literal.elements[position] = ArrayLiteralElement::Value(part);
+                            Expression::ArrayLiteral(literal)
+                        }),
+                        ArrayLiteralElement::Replication(replication) => replication
+                            .elements
+                            .iter()
+                            .enumerate()
+                            .find_map(|(inner, element)| match element {
+                                ArrayLiteralElement::Value(part) => nested(part, &|part| {
+                                    let mut literal = literal.clone();
+                                    let mut replication = replication.clone();
+                                    replication.elements[inner] = ArrayLiteralElement::Value(part);
+                                    literal.elements[position] =
+                                        ArrayLiteralElement::Replication(replication);
+                                    Expression::ArrayLiteral(literal)
+                                }),
+                                ArrayLiteralElement::Replication(_) => None,
+                            }),
+                    })
+            }
+            _ => None,
+        }
+    }
+
     /// The texts `expression` can have when each string variable holds one
     /// of `texts`; `Err` names what cannot be known before the run.
     fn texts_of(
@@ -164,67 +239,88 @@ impl SemanticAnalyzer {
         expression: &Expression,
         texts: &StringTexts,
     ) -> Result<BTreeSet<SmolStr>, (String, Span)> {
-        let single = |text: SmolStr| Ok(BTreeSet::from([text]));
-        match expression {
-            Expression::StringLit(literal) => single(literal.value.clone()),
-            // The instance's name is known only once a deck places it.
-            _ if instance_query(expression) => Ok(BTreeSet::new()),
-            Expression::Identifier(identifier) => {
-                if let Some(text) = self.string_parameter_values.get(&identifier.name) {
-                    return single(text.clone());
+        let limit = super::max_replication_work();
+        let mut found = BTreeSet::new();
+        let mut held = 0usize;
+        let mut pending = vec![expression.clone()];
+        while let Some(expression) = pending.pop() {
+            match self.first_choice(&expression) {
+                Some(Choice::Condition(_, then_expr, else_expr)) => {
+                    pending.push(*else_expr);
+                    pending.push(*then_expr);
                 }
-                match self.string_variable_name(identifier) {
-                    Some(name) => Ok(texts.get(&name).cloned().unwrap_or_default()),
-                    None => Err((
+                Some(Choice::Variable(name)) => {
+                    for text in texts.get(&name).into_iter().flatten() {
+                        pending.push(replace_variable(&expression, &name, text));
+                    }
+                }
+                None => {
+                    if let Some(text) = self.fixed_text(&expression)? {
+                        held = held.saturating_add(text.len() + TEXT_COST);
+                        found.insert(text);
+                    }
+                }
+            }
+            if held.saturating_add(pending.len().saturating_mul(TEXT_COST)) > limit {
+                return Err((TOO_MANY_TEXTS.into(), expression.span()));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The text of `expression`, which reads no string variable and holds no
+    /// condition, or `None` when it names the instance, which only a deck
+    /// that places the device knows.
+    fn fixed_text(&self, expression: &Expression) -> Result<Option<SmolStr>, (String, Span)> {
+        match expression {
+            Expression::StringLit(literal) => Ok(Some(literal.value.clone())),
+            _ if instance_query(expression) => Ok(None),
+            Expression::Identifier(identifier) => self
+                .string_parameter_values
+                .get(&identifier.name)
+                .map(|text| Some(text.clone()))
+                .ok_or_else(|| {
+                    (
                         format!("'{}' is not a string.", identifier.name),
                         identifier.span,
-                    )),
-                }
-            }
-            Expression::Conditional(conditional) => {
-                let mut all = self.texts_of(&conditional.then_expr, texts)?;
-                all.extend(self.texts_of(&conditional.else_expr, texts)?);
-                Ok(all)
-            }
+                    )
+                }),
             Expression::ArrayLiteral(literal) if !literal.assignment_pattern => {
-                let mut parts: Vec<BTreeSet<SmolStr>> = Vec::new();
+                let mut joined = String::new();
                 for element in &literal.elements {
                     match element {
-                        ArrayLiteralElement::Value(value) => {
-                            parts.push(self.texts_of(value, texts)?)
-                        }
+                        ArrayLiteralElement::Value(value) => match self.fixed_text(value)? {
+                            Some(text) => push_text(&mut joined, &text, 1, literal.span)?,
+                            None => return Ok(None),
+                        },
                         ArrayLiteralElement::Replication(replication) => {
                             let count = self
-                                .eval_const(&replication.count)
+                                .eval_const_invariant(&replication.count)
                                 .filter(|count| *count >= 0.0 && count.fract() == 0.0)
                                 .ok_or_else(|| {
                                     (
                                         "A string replication count must be a constant whole \
-                                         number."
+                                         number that no instance can change."
                                             .to_owned(),
                                         replication.span,
                                     )
-                                })? as usize;
-                            for _ in 0..count {
-                                for element in &replication.elements {
-                                    if let ArrayLiteralElement::Value(value) = element {
-                                        parts.push(self.texts_of(value, texts)?);
+                                })?;
+                            let mut body = String::new();
+                            for element in &replication.elements {
+                                if let ArrayLiteralElement::Value(value) = element {
+                                    match self.fixed_text(value)? {
+                                        Some(text) => {
+                                            push_text(&mut body, &text, 1, replication.span)?;
+                                        }
+                                        None => return Ok(None),
                                     }
                                 }
                             }
+                            push_text(&mut joined, &body, count as usize, replication.span)?;
                         }
                     }
                 }
-                Ok(parts
-                    .into_iter()
-                    .fold(BTreeSet::from([SmolStr::default()]), |joined, part| {
-                        joined
-                            .iter()
-                            .flat_map(|head| {
-                                part.iter().map(move |tail| format!("{head}{tail}").into())
-                            })
-                            .collect()
-                    }))
+                Ok(Some(joined.into()))
             }
             Expression::SystemFunction(call) if call.name == STRING_METHOD => {
                 let [target, _, first, last] = call.args.as_slice() else {
@@ -234,11 +330,12 @@ impl SemanticAnalyzer {
                     ));
                 };
                 let position = |argument: &Expression| {
-                    self.eval_const(argument)
+                    self.eval_const_invariant(argument)
                         .filter(|value| value.fract() == 0.0)
                         .ok_or_else(|| {
                             (
-                                "The positions `substr` takes must be constant integers."
+                                "The positions `substr` takes must be constant integers that no \
+                                 instance can change."
                                     .to_owned(),
                                 argument.span(),
                             )
@@ -246,81 +343,13 @@ impl SemanticAnalyzer {
                 };
                 let (first, last) = (position(first)?, position(last)?);
                 Ok(self
-                    .texts_of(target, texts)?
-                    .into_iter()
-                    .map(|text| substring(&text, first, last))
-                    .collect())
+                    .fixed_text(target)?
+                    .map(|text| substring(&text, first, last)))
             }
             Expression::SystemFunction(call)
                 if matches!(call.name.as_str(), "$sformatf" | "$rspice_swrite") =>
             {
-                let swrite = call.name == "$rspice_swrite";
-                let (format, arguments) = if swrite {
-                    (None, call.args.as_slice())
-                } else {
-                    let Some((format, arguments)) = call.args.split_first() else {
-                        return Err(("`$sformatf` needs a format string.".to_owned(), call.span));
-                    };
-                    (Some(self.texts_of(format, texts)?), arguments)
-                };
-                let mut choices: Vec<Vec<FormatValue>> = vec![Vec::new()];
-                for argument in arguments {
-                    let values: Vec<FormatValue> = if self.is_text(argument) {
-                        self.texts_of(argument, texts)?
-                            .into_iter()
-                            .map(FormatValue::Text)
-                            .collect()
-                    } else {
-                        let value = self.eval_const(argument).ok_or_else(|| {
-                            (
-                                format!(
-                                    "{} can format only values fixed when the module is \
-                                     elaborated, such as constants and parameters; print a \
-                                     value known only during the run with $strobe or \
-                                     $display instead.",
-                                    if swrite { "$swrite" } else { "$sformatf" }
-                                ),
-                                argument.span(),
-                            )
-                        })?;
-                        vec![FormatValue::Number {
-                            value,
-                            integer: self.is_integer_constant(argument),
-                        }]
-                    };
-                    choices = choices
-                        .into_iter()
-                        .flat_map(|chosen| {
-                            values.iter().map(move |value| {
-                                let mut next = chosen.clone();
-                                next.push(value.clone());
-                                next
-                            })
-                        })
-                        .collect();
-                }
-                let mut all = BTreeSet::new();
-                for values in choices {
-                    match &format {
-                        Some(formats) => {
-                            for format in formats {
-                                all.insert(
-                                    format_text(format, &values)
-                                        .map_err(|message| (message, call.span))?
-                                        .into(),
-                                );
-                            }
-                        }
-                        None => {
-                            all.insert(
-                                write_text(&values)
-                                    .map_err(|message| (message, call.span))?
-                                    .into(),
-                            );
-                        }
-                    }
-                }
-                Ok(all)
+                self.formatted_text(call)
             }
             other => Err((
                 "A string here must be a string literal, a string parameter, a string \
@@ -331,8 +360,59 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn is_integer_constant(&self, expression: &Expression) -> bool {
-        self.infer_type(expression).ok() == Some(crate::types::ValueType::Integer)
+    /// The text of `$sformatf(format, values...)` or `$swrite(s, values...)`.
+    fn formatted_text(&self, call: &SystemFunction) -> Result<Option<SmolStr>, (String, Span)> {
+        let task = if call.name == "$rspice_swrite" {
+            "$swrite"
+        } else {
+            match call.args.first() {
+                None => return Err(("`$sformatf` needs a format string.".to_owned(), call.span)),
+                Some(format) if !self.is_text(format) => {
+                    return Err((
+                        "The first argument of $sformatf must be a string: the format.".to_owned(),
+                        format.span(),
+                    ));
+                }
+                Some(_) => "$sformatf",
+            }
+        };
+        let mut arguments = Vec::with_capacity(call.args.len());
+        // How many of the next arguments the last format takes as values: a
+        // text among them is printed as it is, not read as a format.
+        let mut values = 0usize;
+        for argument in &call.args {
+            let is_value = values > 0;
+            values = values.saturating_sub(1);
+            if self.is_text(argument) {
+                let Some(text) = self.fixed_text(argument)? else {
+                    return Ok(None);
+                };
+                if !is_value {
+                    values = check_format(&text).map_err(|message| (message, argument.span()))?;
+                }
+                arguments.push(AnalogTaskArgument::String(text.as_str().into()));
+                continue;
+            }
+            let value = self.eval_const_invariant(argument).ok_or_else(|| {
+                (
+                    format!(
+                        "{task} can format only constants, such as numbers and the localparams \
+                         made of them. Print a parameter an instance can change, or a value \
+                         known only during the run, with $strobe or $display instead."
+                    ),
+                    argument.span(),
+                )
+            })?;
+            arguments.push(match self.infer_type(argument) {
+                Ok(ValueType::Integer | ValueType::Boolean) => {
+                    AnalogTaskArgument::Integer(value as i64)
+                }
+                _ => AnalogTaskArgument::Real(value),
+            });
+        }
+        Ok(Some(
+            digital_format::format_analog(&arguments, "", "").into(),
+        ))
     }
 
     /// Find every text each string variable of the module can hold, given
@@ -417,10 +497,10 @@ impl SemanticAnalyzer {
         authored: bool,
     ) -> CompileResult<Expression> {
         self.choose_over_variables(expression, authored, &mut |analyzer, fixed| {
-            let texts = analyzer
-                .texts_of(fixed, &StringTexts::new())
+            let text = analyzer
+                .fixed_text(fixed)
                 .map_err(|(message, span)| refuse(message, span))?;
-            let Some(text) = texts.into_iter().next() else {
+            let Some(text) = text else {
                 return Err(refuse(INSTANCE_NAME_BUILT.into(), fixed.span()));
             };
             Ok(analyzer.intern_string(&text, fixed.span()))
@@ -434,10 +514,10 @@ impl SemanticAnalyzer {
         };
         let target = target.clone();
         self.choose_over_variables(&target, false, &mut |analyzer, fixed| {
-            let texts = analyzer
-                .texts_of(fixed, &StringTexts::new())
+            let text = analyzer
+                .fixed_text(fixed)
                 .map_err(|(message, span)| refuse(message, span))?;
-            let Some(text) = texts.into_iter().next() else {
+            let Some(text) = text else {
                 return Err(refuse(INSTANCE_NAME_BUILT.into(), fixed.span()));
             };
             let length = text.chars().count();
@@ -450,18 +530,30 @@ impl SemanticAnalyzer {
     }
 
     /// `expression` with its first string variable replaced by each text it
-    /// can hold, as a choice on the variable's index, and `leaf` applied
-    /// where no variable is left.
+    /// can hold, as a choice on the variable's index, or with its first
+    /// condition moved outside it, and `leaf` applied where neither is left.
     fn choose_over_variables(
         &mut self,
         expression: &Expression,
         authored: bool,
         leaf: &mut dyn FnMut(&mut Self, &Expression) -> CompileResult<Expression>,
     ) -> CompileResult<Expression> {
-        let mut found = Vec::new();
-        self.read_string_variables(expression, &mut found);
-        let Some(variable) = found.into_iter().next() else {
-            return leaf(self, expression);
+        let variable = match self.first_choice(expression) {
+            None => return leaf(self, expression),
+            Some(Choice::Variable(variable)) => variable,
+            Some(Choice::Condition(condition, then_expr, else_expr)) => {
+                let condition = if authored {
+                    condition
+                } else {
+                    self.lower_expression(&condition)?
+                };
+                return Ok(Expression::Conditional(ConditionalExpr {
+                    condition: Box::new(condition),
+                    then_expr: Box::new(self.choose_over_variables(&then_expr, authored, leaf)?),
+                    else_expr: Box::new(self.choose_over_variables(&else_expr, authored, leaf)?),
+                    span: expression.span(),
+                }));
+            }
         };
         if self.instance_named_strings.contains(&variable) {
             return Err(refuse(INSTANCE_NAME_BUILT.into(), expression.span()));
@@ -524,6 +616,9 @@ fn method_name(call: &SystemFunction) -> Option<&str> {
         _ => None,
     }
 }
+
+const TOO_MANY_TEXTS: &str = "This string can have more different texts than this computer's memory holds. Build it from \
+     fewer string variables.";
 
 const INSTANCE_NAME_BUILT: &str = "The instance name is known only when a deck places the device, so it cannot be joined, \
      formatted or measured here; print it with %s in $strobe or $display instead.";
@@ -636,184 +731,67 @@ fn substring(text: &str, first: f64, last: f64) -> SmolStr {
         .into()
 }
 
-/// `$sformatf(format, values...)` (IEEE 1364-2005 section 17.1.1).
-fn format_text(format: &str, values: &[FormatValue]) -> Result<String, String> {
-    let mut out = String::new();
-    let mut values = values.iter();
-    let mut chars = format.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
+/// Add `text` to `joined` `count` times, unless that is more text than this
+/// computer's memory holds.
+fn push_text(
+    joined: &mut String,
+    text: &str,
+    count: usize,
+    span: Span,
+) -> Result<(), (String, Span)> {
+    let length = text
+        .len()
+        .saturating_mul(count)
+        .saturating_add(joined.len());
+    if length > super::max_replication_work() {
+        return Err((
+            "This string is longer than this computer's memory holds.".into(),
+            span,
+        ));
+    }
+    if !text.is_empty() {
+        joined.extend(std::iter::repeat_n(text, count));
+    }
+    Ok(())
+}
+
+/// How many values `format` takes, refusing in it what the compiler cannot
+/// write: the instance's name, and a field wider than this computer's
+/// memory holds.
+fn check_format(format: &str) -> Result<usize, String> {
+    let mut values = 0;
+    let mut rest = format;
+    while let Some(start) = rest.find('%') {
+        let specification = &rest[start + 1..];
+        let end = specification
+            .find(|c: char| !matches!(c, '-' | '.' | '0'..='9'))
+            .unwrap_or(specification.len());
+        let (field, conversion) = specification.split_at(end);
+        let too_wide = field
+            .split(['-', '.'])
+            .filter(|digits| !digits.is_empty())
+            .any(|digits| {
+                digits
+                    .parse::<usize>()
+                    .map_or(true, |width| width > super::max_replication_work())
+            });
+        if too_wide {
+            return Err(format!(
+                "The field `%{field}` is wider than this computer's memory holds."
+            ));
         }
-        let mut left = false;
-        let mut zero = false;
-        let mut width = String::new();
-        let mut precision: Option<String> = None;
-        loop {
-            match chars.peek() {
-                Some('-') if width.is_empty() && precision.is_none() => left = true,
-                Some('0') if width.is_empty() && precision.is_none() => zero = true,
-                Some(digit @ '0'..='9') => match &mut precision {
-                    Some(precision) => precision.push(*digit),
-                    None => width.push(*digit),
-                },
-                Some('.') if precision.is_none() => precision = Some(String::new()),
-                _ => break,
+        let mut conversion = conversion.chars();
+        match conversion.next().map(|c| (c, c.to_ascii_lowercase())) {
+            Some((name, 'm' | 'l')) => {
+                return Err(format!(
+                    "`%{name}` names where the device is placed, which is not known when the \
+                     module compiles. Print it with $strobe or $display instead."
+                ));
             }
-            chars.next();
+            Some((_, lower)) if digital_format::takes_value(lower) => values += 1,
+            _ => {}
         }
-        let conversion = chars.next().ok_or_else(|| {
-            format!("The format \"{format}\" ends in the middle of a `%` specification.")
-        })?;
-        if conversion == '%' {
-            out.push('%');
-            continue;
-        }
-        if conversion == 'm' || conversion == 'M' {
-            return Err(
-                "`%m` names the instance, which $sformatf cannot know when the module compiles."
-                    .into(),
-            );
-        }
-        let value = values.next().ok_or_else(|| {
-            format!("The format \"{format}\" has more `%` specifications than values.")
-        })?;
-        let precision = precision.map(|digits| digits.parse::<usize>().unwrap_or(0));
-        // `%0d` is the minimum width (IEEE 1364-2005 section 17.1.1.3), not
-        // a zero flag with no width.
-        let explicit_width = if width.is_empty() {
-            zero.then_some(0)
-        } else {
-            width.parse::<usize>().ok()
-        };
-        let zero = zero && !width.is_empty();
-        let text = render(conversion, value, precision, explicit_width.is_none())
-            .ok_or_else(|| format!("`%{conversion}` cannot format this value."))?;
-        let width = explicit_width.unwrap_or(0);
-        let pad = width.saturating_sub(text.chars().count());
-        if left {
-            out.push_str(&text);
-            out.extend(std::iter::repeat_n(' ', pad));
-        } else {
-            let fill = if zero { '0' } else { ' ' };
-            out.extend(std::iter::repeat_n(fill, pad));
-            out.push_str(&text);
-        }
+        rest = conversion.as_str();
     }
-    Ok(out)
-}
-
-/// `$swrite(s, ...)`: each string argument as a format for the values
-/// after it, any other value as `%d` or `%f` would print it.
-fn write_text(values: &[FormatValue]) -> Result<String, String> {
-    let mut out = String::new();
-    let mut rest = values;
-    while let Some((first, tail)) = rest.split_first() {
-        match first {
-            FormatValue::Text(format) => {
-                let needed = specifications(format);
-                let taken = needed.min(tail.len());
-                out.push_str(&format_text(format, &tail[..taken])?);
-                rest = &tail[taken..];
-            }
-            number => {
-                out.push_str(&render('d', number, None, true).unwrap_or_default());
-                rest = tail;
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn specifications(format: &str) -> usize {
-    let mut count = 0;
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            match chars.next() {
-                Some('%') | None => {}
-                Some(_) => count += 1,
-            }
-        }
-    }
-    count
-}
-
-/// One value under conversion `conversion`. `natural` is a `%d` with no
-/// width, which pads an integer to the widest 32-bit value as IEEE 1364-2005
-/// section 17.1.1.3 has it.
-fn render(
-    conversion: char,
-    value: &FormatValue,
-    precision: Option<usize>,
-    natural: bool,
-) -> Option<String> {
-    match (conversion.to_ascii_lowercase(), value) {
-        ('s', FormatValue::Text(text)) => Some(text.to_string()),
-        ('s', FormatValue::Number { value, .. }) => Some(format!("{value}")),
-        (
-            'd',
-            FormatValue::Number {
-                value,
-                integer: true,
-            },
-        ) => {
-            let text = format!("{}", *value as i64);
-            Some(if natural { format!("{text:>11}") } else { text })
-        }
-        ('d', FormatValue::Number { value, .. }) => Some(format!("{}", value.round() as i64)),
-        ('c', FormatValue::Number { value, .. }) => char::from_u32(*value as u32).map(String::from),
-        ('h' | 'x', FormatValue::Number { value, .. }) => {
-            Some(format!("{:x}", *value as i64 as u32))
-        }
-        ('o', FormatValue::Number { value, .. }) => Some(format!("{:o}", *value as i64 as u32)),
-        ('b', FormatValue::Number { value, .. }) => Some(format!("{:b}", *value as i64 as u32)),
-        ('f', FormatValue::Number { value, .. }) => {
-            Some(format!("{value:.*}", precision.unwrap_or(6)))
-        }
-        ('e', FormatValue::Number { value, .. }) => {
-            Some(exponential(*value, precision.unwrap_or(6)))
-        }
-        ('g', FormatValue::Number { value, .. }) => Some(general(*value, precision.unwrap_or(6))),
-        _ => None,
-    }
-}
-
-/// C's `%e`: one digit, the decimals, and a signed two-digit exponent.
-fn exponential(value: f64, precision: usize) -> String {
-    let text = format!("{value:.precision$e}");
-    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
-}
-
-/// C's `%g`.
-fn general(value: f64, precision: usize) -> String {
-    if !value.is_finite() {
-        return format!("{value}");
-    }
-    let precision = precision.max(1);
-    let exponent = format!("{value:.*e}", precision - 1)
-        .split_once('e')
-        .and_then(|(_, exponent)| exponent.parse::<i32>().ok())
-        .unwrap_or(0);
-    let text = if exponent < -4 || exponent >= precision as i32 {
-        exponential(value, precision - 1)
-    } else {
-        let decimals = (precision as i32 - 1 - exponent).max(0) as usize;
-        format!("{value:.decimals$}")
-    };
-    if !text.contains('.') {
-        return text;
-    }
-    let (mantissa, exponent) = match text.find('e') {
-        Some(position) => text.split_at(position),
-        None => (text.as_str(), ""),
-    };
-    format!(
-        "{}{exponent}",
-        mantissa.trim_end_matches('0').trim_end_matches('.')
-    )
+    Ok(values)
 }

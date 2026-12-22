@@ -1,4 +1,6 @@
-//! `$display`-family formatting (IEEE 1364-2005 section 17.1.1).
+//! `$display`-family formatting (IEEE 1364-2005 section 17.1.1), for the
+//! output tasks a run executes and for `$sformatf`, `$sformat` and `$swrite`
+//! in analog code, whose text is fixed when the module compiles.
 //!
 //! The arguments arrive as the site table describes them: string literals,
 //! which are format specifications, empty arguments, and evaluated values.
@@ -8,12 +10,12 @@
 //! in the tests below is the cited clause worked by hand or an Icarus 13.0 run
 //! of an RSpice-authored probe.
 
+use super::digital::DigitalRadix;
+use super::digital_eval::DigitalScalar;
+use super::digital_value::FourStateValue;
+use crate::four_state::FourStateBit;
 use num_bigint::{BigInt, BigUint, Sign};
-use rspice_veriloga::canonical_ir::digital::DigitalRadix;
-use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
-use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
-use rspice_veriloga::four_state::FourStateBit;
-use rspice_veriloga_runtime::PortableMath as _;
+use rspice_veriloga_runtime::{AnalogTaskArgument, PortableMath as _};
 use serde::{Deserialize, Serialize};
 
 /// `$timeformat`'s settings (IEEE 1364-2005 section 17.3.2).
@@ -115,6 +117,41 @@ pub fn format(arguments: &[FormatArgument<'_>], context: &FormatContext<'_>) -> 
     out
 }
 
+/// Format the arguments of an analog output task, with `%m` naming
+/// `instance` and `%l` naming `model`.
+#[doc(hidden)]
+pub fn format_analog(arguments: &[AnalogTaskArgument], instance: &str, model: &str) -> String {
+    let scalars = arguments
+        .iter()
+        .map(|argument| match argument {
+            AnalogTaskArgument::Real(value) => DigitalScalar::Real(*value),
+            AnalogTaskArgument::Integer(value) => DigitalScalar::Integer(
+                (*value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            ),
+            AnalogTaskArgument::String(_) => DigitalScalar::Effect,
+        })
+        .collect::<Vec<_>>();
+    let arguments = arguments
+        .iter()
+        .zip(&scalars)
+        .map(|(argument, scalar)| match argument {
+            AnalogTaskArgument::String(text) => FormatArgument::Literal(text),
+            _ => FormatArgument::Value(scalar, true),
+        })
+        .collect::<Vec<_>>();
+    let time_format = TimeFormat::default_for(0);
+    format(
+        &arguments,
+        &FormatContext {
+            radix: DigitalRadix::Decimal,
+            scope: instance,
+            module: model,
+            time_unit: 0,
+            time_format: &time_format,
+        },
+    )
+}
+
 fn argument_of(value: &DigitalScalar, signed: bool) -> FormatArgument<'_> {
     FormatArgument::Value(value, signed)
 }
@@ -135,7 +172,8 @@ struct Spec {
 
 /// `value` as C's `%.16g` prints it, the form a value change dump writes a
 /// real in (IEEE 1364-2005 section 18.2.1).
-pub(super) fn dump_real(value: f64) -> String {
+#[doc(hidden)]
+pub fn dump_real(value: f64) -> String {
     format_real(
         value,
         &Spec {
@@ -157,6 +195,14 @@ impl Spec {
             upper: false,
         }
     }
+}
+
+/// Whether the conversion `letter`, in lower case, takes an argument.
+pub(crate) fn takes_value(letter: char) -> bool {
+    matches!(
+        letter,
+        'h' | 'x' | 'd' | 'o' | 'b' | 'c' | 's' | 't' | 'e' | 'f' | 'g' | 'v' | 'u' | 'z'
+    )
 }
 
 /// Walk one format string, consuming arguments from `next`; returns the
@@ -228,7 +274,7 @@ fn interpret(
                 };
                 pad(out, &library, &spec, library.len());
             }
-            'h' | 'x' | 'd' | 'o' | 'b' | 'c' | 's' | 't' | 'e' | 'f' | 'g' | 'v' | 'u' | 'z' => {
+            conversion if takes_value(conversion) => {
                 if spec.conversion == 'x' {
                     spec.conversion = 'h';
                 }
@@ -783,7 +829,8 @@ fn decimal_scaled(integer: BigInt, shift: i32, precision: usize) -> String {
 
 /// `$printtimescale`'s spelling of a power of ten (section 17.3.1): `1ns`,
 /// `100ps`, `10us`.
-pub(crate) fn time_unit_name(exponent: i8) -> String {
+#[doc(hidden)]
+pub fn time_unit_name(exponent: i8) -> String {
     let exponent = i32::from(exponent);
     let (base, unit) = match exponent {
         e if e >= 0 => (0, "s"),

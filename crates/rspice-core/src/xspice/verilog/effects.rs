@@ -34,7 +34,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod dump;
 pub(crate) mod files;
 #[doc(hidden)]
-pub mod format;
+pub use rspice_veriloga::canonical_ir::digital_format as format;
 pub(crate) mod plusargs;
 pub(crate) mod random;
 
