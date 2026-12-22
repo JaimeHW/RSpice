@@ -12,6 +12,7 @@ use super::wire::WireConnection;
 use super::{
     component::{Component, LibraryCellInstance},
     component_type::ComponentType,
+    rotation::Rotation,
 };
 use rspice_design_model::{Point, port::PortDirection};
 
@@ -559,7 +560,9 @@ impl fmt::Display for SchematicReplacementError {
 
 impl std::error::Error for SchematicReplacementError {}
 
-fn default_component_terminals(component: &Component) -> Vec<SchematicReplacementTerminal> {
+pub(super) fn default_component_terminals(
+    component: &Component,
+) -> Vec<SchematicReplacementTerminal> {
     if component.kind == ComponentType::CellInstance {
         return component
             .instance_pin_layout()
@@ -581,11 +584,15 @@ fn default_component_terminals(component: &Component) -> Vec<SchematicReplacemen
             .collect();
     }
 
-    component
-        .kind
-        .terminal_offsets()
-        .iter()
-        .map(|(name, offset)| SchematicReplacementTerminal::new(*name, *offset))
+    let mut upright = component.clone();
+    upright.pos = Point::origin();
+    upright.rotation = Rotation::R0;
+    upright.mirror_h = false;
+    upright.mirror_v = false;
+    upright
+        .terminal_positions()
+        .into_iter()
+        .map(|(name, offset)| SchematicReplacementTerminal::new(name, offset))
         .collect()
 }
 

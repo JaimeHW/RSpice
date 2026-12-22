@@ -1305,38 +1305,46 @@ pub(crate) mod tests {
         ));
     }
 
-    /// One instance of `work/blk`, whose two pins have names no other master
-    /// carries, each wired.
-    fn wired_unique_block() -> DesignTestHost {
-        use crate::state::{Cell, Library, LibraryCellInstance, View, ViewType, Wire};
-        use crate::state::{SchematicState, WireConnection};
+    /// Files `<library>/blk`, a block whose schematic presents `ports`.
+    fn add_block(
+        state: &mut DesignTestHost,
+        library: &str,
+        ports: &[&str],
+    ) -> crate::state::LibraryCellInstance {
+        use crate::state::{Cell, Library, LibraryCellInstance, SchematicState, View, ViewType};
 
-        let mut state = DesignTestHost::default();
         let mut master = SchematicState::default();
-        for (index, name) in ["ZQX1", "ZQX2"].into_iter().enumerate() {
-            let port = master.add_component(
-                ComponentType::Port,
-                Point::new(i32::try_from(index).unwrap_or(0) * 40, 0),
-            );
+        for (name, x) in ports.iter().zip((0..).step_by(40)) {
+            let port = master.add_component(ComponentType::Port, Point::new(x, 0));
             master
                 .document_mut_for_test()
                 .components
                 .iter_mut()
                 .find(|component| component.id == port)
                 .expect("the placed port is retained")
-                .value = name.to_owned();
+                .value = (*name).to_owned();
         }
-        let mut binding = LibraryCellInstance::new("work", "blk", "schematic");
+        let mut binding = LibraryCellInstance::new(library, "blk", "schematic");
         binding.bind_interface(&master.interface_ports());
         let mut cell = Cell::new("blk");
         cell.add_view(View::new("schematic", ViewType::Schematic));
-        let mut library = Library::new("work");
-        library.add_cell(cell);
-        state.model.library_manager.add_library(library);
+        let mut filed = Library::new(library);
+        filed.add_cell(cell);
+        state.model.library_manager.add_library(filed);
         state
             .model
             .workspace
-            .insert_schematic_editor("work/blk/schematic".to_owned(), master);
+            .insert_schematic_editor(format!("{library}/blk/schematic"), master);
+        binding
+    }
+
+    /// One instance of `work/blk`, whose two pins have names no other master
+    /// carries, each wired.
+    fn wired_unique_block() -> DesignTestHost {
+        use crate::state::{Wire, WireConnection};
+
+        let mut state = DesignTestHost::default();
+        let binding = add_block(&mut state, "work", &["ZQX1", "ZQX2"]);
         let id = state
             .model
             .schematic
@@ -1360,6 +1368,151 @@ pub(crate) mod tests {
             .selection
             .select_only_component(id);
         state
+    }
+
+    /// Draws a wire from each of `pins` of the part `id`, straight away from
+    /// it.
+    fn wire_pins(state: &mut DesignTestHost, id: u64, pins: &[&str]) {
+        use crate::state::{Wire, WireConnection};
+
+        let document = state.model.schematic.document_mut_for_test();
+        let part = (document.components.iter())
+            .find(|part| part.id == id)
+            .expect("the part is placed")
+            .clone();
+        let bound = part.library_cell.as_ref().map(|cell| &cell.terminal_order);
+        for (index, (name, at)) in part.terminal_positions_resolved(None).iter().enumerate() {
+            let name = bound.map_or(name, |names| &names[index]);
+            if !pins.contains(&name.as_str()) {
+                continue;
+            }
+            let (x, y) = (at.x - part.pos.x, at.y - part.pos.y);
+            let far = if x.abs() > y.abs() {
+                Point::new(at.x + 400 * x.signum(), at.y)
+            } else {
+                Point::new(at.x, at.y + 400 * y.signum())
+            };
+            let wire = 900 + document.wires.len() as u64;
+            document.wires.push(Wire::segment(wire, *at, far));
+            document
+                .connections
+                .push(WireConnection::new(wire, 0, id, name));
+        }
+    }
+
+    /// Replaces the selected part with `replacement` through the form.
+    fn replace_with(state: &mut DesignTestHost, replacement: &str) {
+        open_replace_instance_dialog(
+            &mut state.design.replace_instance,
+            &state.design.property_registry,
+            &state.model,
+            &mut state.workbench,
+        );
+        assert!(
+            state.design.replace_instance.open,
+            "{replacement}: {:?}",
+            state.prompt_text()
+        );
+        state.design.replace_instance.replacement = replacement.to_owned();
+        state.design.replace_instance.mark_edited();
+        commit(state);
+    }
+
+    fn commit(state: &mut DesignTestHost) {
+        let validation = validate_draft(
+            &state.design.replace_instance,
+            &state.design.property_registry,
+            &state.model,
+        );
+        assert_eq!(validation.error(), None);
+        ReplaceInstance {
+            dialog: &mut state.design.replace_instance,
+            registry: &state.design.property_registry,
+            model: &mut state.model,
+            workbench: &mut state.workbench,
+        }
+        .commit_instance_replacement();
+        assert!(!state.design.replace_instance.open);
+    }
+
+    /// Asserts that every wire of the part `id` ends on the pin it is
+    /// connected to, and answers the pins that have one.
+    fn wired_pins(state: &DesignTestHost, id: u64) -> Vec<String> {
+        let document = state.model.schematic.document();
+        let part = (document.components.iter())
+            .find(|part| part.id == id)
+            .expect("the part stays");
+        let pins = part.terminal_positions_resolved(None);
+        let bound = part.library_cell.as_ref().map(|cell| &cell.terminal_order);
+        (document.connections.iter())
+            .filter(|connection| connection.component_id == id)
+            .map(|connection| {
+                let wire = (document.wires.iter())
+                    .find(|wire| wire.id == connection.wire_id)
+                    .expect("the wire stays");
+                let (_, at) = pins
+                    .iter()
+                    .enumerate()
+                    .find(|(index, (name, _))| {
+                        *bound.map_or(name, |names| &names[*index]) == connection.terminal_name
+                    })
+                    .expect("the connection names a pin of the new part")
+                    .1;
+                assert_eq!(wire.points[connection.point_index], *at);
+                connection.terminal_name.clone()
+            })
+            .collect()
+    }
+
+    /// A part that came with its drawing's own artwork draws the new part once
+    /// it is replaced, and its wires end on the new part's pins: an imported
+    /// built-in part and an imported cell, each replaced by a built-in part
+    /// and by a cell.
+    #[test]
+    fn a_replaced_import_draws_the_new_part_and_its_wires_end_on_the_new_pins() {
+        use crate::state::{PortDirection, SymbolDocument, SymbolPin};
+
+        for cell in [true, false] {
+            for (target, pins) in [
+                ("primitive/voltagesource", ["+", "-"]),
+                ("other/blk/schematic", ["P", "N"]),
+            ] {
+                let mut state = DesignTestHost::default();
+                let names = if cell { ["P", "N"] } else { ["+", "-"] };
+                let at = Point::new(200, 200);
+                let binding = cell.then(|| add_block(&mut state, "imported", &names));
+                add_block(&mut state, "other", &["P", "N"]);
+                let schematic = &mut state.model.schematic;
+                let id = match binding {
+                    Some(binding) => schematic.add_library_cell_component(at, binding),
+                    None => schematic.add_component(ComponentType::Resistor, at),
+                };
+                schematic.session.editor.selection.select_only_component(id);
+                // The drawing's pins, away from where RSpice puts them.
+                let drawn = [Point::new(0, -20), Point::new(0, 60)];
+                (schematic.document_mut_for_test().components.iter_mut())
+                    .find(|part| part.id == id)
+                    .expect("the part is placed")
+                    .set_source_symbol(SymbolDocument {
+                        pins: names
+                            .iter()
+                            .zip(drawn)
+                            .map(|(name, pin)| {
+                                SymbolPin::new(*name, PortDirection::InOut, Some(pin))
+                            })
+                            .collect(),
+                        ..SymbolDocument::default()
+                    });
+                wire_pins(&mut state, id, &names);
+
+                replace_with(&mut state, target);
+                let part = (state.model.schematic.document().components.iter())
+                    .find(|part| part.id == id)
+                    .expect("the part stays");
+                assert!(part.source_symbol().is_none(), "cell {cell}, {target}");
+                assert_eq!(wired_pins(&state, id), pins, "cell {cell}, {target}");
+            }
+        }
     }
 
     #[test]

@@ -3,8 +3,8 @@
 use super::document::SchematicDocument;
 use super::replacement::*;
 use super::replacement::{
-    format_replacement_parameters, parse_replacement_parameters_strict,
-    valid_replacement_parameter_name,
+    default_component_terminals, format_replacement_parameters,
+    parse_replacement_parameters_strict, valid_replacement_parameter_name,
 };
 use super::{
     component::Component, component_type::ComponentType, rotation::Rotation, wire::WireConnection,
@@ -44,7 +44,14 @@ pub fn replacement_authority_with_spec(
         .ok_or(SchematicReplacementError::SourceInstanceMissing { component_id })?;
     validate_source_spec(&source_spec)?;
     if source_component.kind != ComponentType::CellInstance {
-        validate_primitive_terminals(source_component.kind, source_spec.terminals(), true)?;
+        // A part that came with its drawing's artwork stands on that
+        // artwork's pins, not where RSpice's own symbol has them.
+        validate_primitive_terminals(
+            source_component.kind,
+            &default_component_terminals(&source_component),
+            source_spec.terminals(),
+            true,
+        )?;
     }
     terminal_placements(&source_component, source_spec.terminals())?;
     Ok(SchematicReplacementAuthority {
@@ -283,17 +290,14 @@ fn build_instance_replacement(
         target_defaults,
     )?;
     replacement.params = format_replacement_parameters(&parameter_result.values);
-    // A converter draws the block its settings ask for, kept as its artwork,
-    // which another master must not go on drawing.
-    let is_converter = |part: &Component| {
-        part.library_cell
-            .as_ref()
-            .is_some_and(|binding| binding.is_builtin_converter())
-    };
-    if is_converter(source) {
-        replacement.clear_source_symbol();
-    }
-    if is_converter(&replacement) {
+    // Artwork the old part drew, brought by its drawing or made for a
+    // converter's settings, stands on the old part's pins.
+    replacement.clear_source_symbol();
+    if replacement
+        .library_cell
+        .as_ref()
+        .is_some_and(|binding| binding.is_builtin_converter())
+    {
         super::converter_catalog::conform_converter(&mut replacement)
             .map_err(|reason| SchematicReplacementError::InvalidTargetContract { reason })?;
         super::redrawn_pins::draw(&mut replacement);
@@ -1028,7 +1032,12 @@ fn validate_target_spec(
                 reason: "primitive targets cannot carry library-cell binding metadata".to_owned(),
             });
         }
-        (kind, None) => validate_primitive_terminals(kind, target.terminals(), false)?,
+        (kind, None) => validate_primitive_terminals(
+            kind,
+            SchematicReplacementTargetSpec::primitive(kind).terminals(),
+            target.terminals(),
+            false,
+        )?,
     }
     validate_terminal_contract(target.terminals(), false)?;
     validate_target_parameters(target.parameters())?;
@@ -1038,17 +1047,15 @@ fn validate_target_spec(
 
 fn validate_primitive_terminals(
     kind: ComponentType,
+    expected: &[SchematicReplacementTerminal],
     terminals: &[SchematicReplacementTerminal],
     source: bool,
 ) -> Result<(), SchematicReplacementError> {
-    let expected = kind.terminal_offsets();
     let valid = expected.len() == terminals.len()
-        && expected
-            .iter()
-            .zip(terminals)
-            .all(|((name, offset), terminal)| {
-                name.eq_ignore_ascii_case(terminal.name()) && *offset == terminal.offset()
-            });
+        && expected.iter().zip(terminals).all(|(expected, terminal)| {
+            expected.name().eq_ignore_ascii_case(terminal.name())
+                && expected.offset() == terminal.offset()
+        });
     if valid {
         return Ok(());
     }

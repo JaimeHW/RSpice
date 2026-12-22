@@ -222,6 +222,42 @@ mod tests {
         (state, carried, other)
     }
 
+    /// A part drawn with its drawing's artwork is replaced from the pins the
+    /// artwork stands on, and draws the new part on the new part's pins.
+    #[test]
+    fn a_part_with_its_drawings_artwork_is_replaced_from_the_pins_it_stands_on() {
+        let (mut state, part, _) = sheet_with_carried_artwork();
+        state.session.editor.selection.select_only_component(part);
+        let document = state.design.document_mut_for_test();
+        for (wire, (pin, from, to)) in (900..).zip([("+", 100, 40), ("-", 160, 260)]) {
+            let (from, to) = (Point::new(100, from), Point::new(100, to));
+            document.wires.push(Wire::segment(wire, from, to));
+            document
+                .connections
+                .push(WireConnection::new(wire, 0, part, pin));
+        }
+        state.recalculate_runtime_state();
+
+        let authority = state.replacement_authority().expect("a replaceable part");
+        state
+            .replace_selected_instance(
+                &authority,
+                &SchematicReplacementTargetSpec::primitive(ComponentType::VoltageSource),
+            )
+            .expect("the source takes the resistor's wires");
+        let document = state.design.document();
+        let part = (document.components.iter())
+            .find(|component| component.id == part)
+            .expect("the part stays");
+        assert!(part.source_symbol().is_none());
+        assert_eq!(
+            part.terminal_positions(),
+            [("+", Point::new(100, 80)), ("-", Point::new(100, 120))]
+        );
+        assert_eq!(document.wires[0].points[0], Point::new(100, 80));
+        assert_eq!(document.wires[1].points[0], Point::new(100, 120));
+    }
+
     #[test]
     fn swapping_to_rspice_symbols_reaches_the_selection_or_the_sheet_and_undoes_in_one_step() {
         let artwork = |state: &SchematicState, id: u64| {
