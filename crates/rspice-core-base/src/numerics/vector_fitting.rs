@@ -1043,7 +1043,7 @@ impl Problem {
                 a.set(samples + i, numerator + order, g.im);
                 energy += (f * w).norm_sqr();
             }
-            dense::householder(&mut a, None);
+            dense::householder(&mut a, None, abort)?;
             for r in 0..width {
                 for c in r..width {
                     stacked.set(entry * width + r, c, a.at(numerator + r, numerator + c));
@@ -1061,7 +1061,7 @@ impl Problem {
         stacked.set(last, order, scale * samples as f64);
         let mut rhs = Matrix::zeros(rows, 1);
         rhs.set(last, 0, scale * samples as f64);
-        let solution = dense::least_squares(stacked.clone(), rhs);
+        let solution = dense::least_squares(stacked.clone(), rhs, abort)?;
         let mut d = solution.at(order, 0);
         let mut c: Vec<f64> = (0..order).map(|n| solution.at(n, 0)).collect();
         // A vanishing or enormous d̃ is fixed at the bound and c̃ refitted
@@ -1079,7 +1079,7 @@ impl Problem {
                 }
                 b.set(r, 0, -stacked.at(r, order) * d);
             }
-            let refit = dense::least_squares(a, b);
+            let refit = dense::least_squares(a, b, abort)?;
             c = (0..order).map(|n| refit.at(n, 0)).collect();
         }
         let (mut h, b) = basis::realisation(poles);
@@ -1166,7 +1166,7 @@ impl Problem {
                 b.set(i, 0, f.re);
                 b.set(samples + i, 0, f.im);
             }
-            let x = dense::damped_least_squares(a, b, damping);
+            let x = dense::damped_least_squares(a, b, damping, abort)?;
             let row: Vec<f64> = (0..order).map(|n| x.at(n, 0)).collect();
             let d = match target_dc {
                 Some(dc) => {
@@ -1244,7 +1244,7 @@ impl Problem {
                 b.set(i, 0, f.re);
                 b.set(samples + i, 0, f.im);
             }
-            let x = dense::damped_least_squares(a, b, RESIDUE_DAMPING);
+            let x = dense::damped_least_squares(a, b, RESIDUE_DAMPING, abort)?;
             let mut row = vec![0.0; order];
             for (column, &n) in free.iter().enumerate() {
                 row[n] = x.at(column, 0);

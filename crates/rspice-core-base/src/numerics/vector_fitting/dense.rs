@@ -2,6 +2,8 @@
 //! a real linear solve, and the largest singular value of a small complex
 //! matrix with its singular vectors.
 
+use super::{FitError, poll};
+use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
 
 /// A real matrix stored by columns, so a Householder reflector walks one
@@ -45,12 +47,17 @@ impl Matrix {
 
 /// Householder QR of `a` in place: on return its upper triangle holds R, and
 /// each reflector has been applied to every column of `rhs` (which has as
-/// many rows as `a`), so `rhs` holds Qᵀ·rhs.
-pub(super) fn householder(a: &mut Matrix, mut rhs: Option<&mut Matrix>) {
+/// many rows as `a`), so `rhs` holds Qᵀ·rhs. Polls `abort` at each column.
+pub(super) fn householder(
+    a: &mut Matrix,
+    mut rhs: Option<&mut Matrix>,
+    abort: &dyn AbortSignal,
+) -> Result<(), FitError> {
     let m = a.rows;
     let steps = m.min(a.cols);
     let mut v = vec![0.0; m];
     for k in 0..steps {
+        poll(abort)?;
         let column = &a.column(k)[k..];
         let norm = column.iter().map(|x| x * x).sum::<f64>().sqrt();
         if norm == 0.0 {
@@ -83,12 +90,17 @@ pub(super) fn householder(a: &mut Matrix, mut rhs: Option<&mut Matrix>) {
         column[0] = alpha;
         column[1..].fill(0.0);
     }
+    Ok(())
 }
 
 /// The least-squares solution of `a·x = b` for every column of `b`, with the
 /// columns of `a` scaled to unit length first. A direction `a` does not
 /// determine to working precision gets a zero coefficient.
-pub(super) fn least_squares(mut a: Matrix, mut b: Matrix) -> Matrix {
+pub(super) fn least_squares(
+    mut a: Matrix,
+    mut b: Matrix,
+    abort: &dyn AbortSignal,
+) -> Result<Matrix, FitError> {
     let n = a.cols;
     let scales: Vec<f64> = (0..n)
         .map(|col| {
@@ -101,7 +113,7 @@ pub(super) fn least_squares(mut a: Matrix, mut b: Matrix) -> Matrix {
             *value /= scale;
         }
     }
-    householder(&mut a, Some(&mut b));
+    householder(&mut a, Some(&mut b), abort)?;
     let steps = a.rows.min(n);
     let largest = (0..steps).map(|i| a.at(i, i).abs()).fold(0.0, f64::max);
     let floor = largest * f64::EPSILON * (a.rows.max(n) as f64);
@@ -122,14 +134,19 @@ pub(super) fn least_squares(mut a: Matrix, mut b: Matrix) -> Matrix {
             x.set(i, rhs, x.at(i, rhs) / scale);
         }
     }
-    x
+    Ok(x)
 }
 
 /// The least-squares solution of `a·x = b` with the columns of `a` scaled to
 /// unit length and every scaled coefficient also asked to be zero with weight
 /// `damping`: directions `a` barely determines get small coefficients, not
 /// large ones that cancel.
-pub(super) fn damped_least_squares(a: Matrix, b: Matrix, damping: f64) -> Matrix {
+pub(super) fn damped_least_squares(
+    a: Matrix,
+    b: Matrix,
+    damping: f64,
+    abort: &dyn AbortSignal,
+) -> Result<Matrix, FitError> {
     let n = a.cols;
     let scales: Vec<f64> = (0..n)
         .map(|col| {
@@ -150,31 +167,38 @@ pub(super) fn damped_least_squares(a: Matrix, b: Matrix, damping: f64) -> Matrix
             rhs.set(row, col, b.at(row, col));
         }
     }
-    let mut x = least_squares(stacked, rhs);
+    let mut x = least_squares(stacked, rhs, abort)?;
     for (i, scale) in scales.iter().enumerate() {
         for col in 0..b.cols {
             x.set(i, col, x.at(i, col) / scale);
         }
     }
-    x
+    Ok(x)
 }
 
 /// The solution of the square system `a·x = b` by Gaussian elimination with
 /// partial pivoting, or `None` when `a` is singular to working precision.
-/// `a` is stored by rows.
-pub(super) fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+/// `a` is stored by rows. Polls `abort` at each pivot.
+pub(super) fn solve_square(
+    mut a: Vec<Vec<f64>>,
+    mut b: Vec<Vec<f64>>,
+    abort: &dyn AbortSignal,
+) -> Result<Option<Vec<Vec<f64>>>, FitError> {
     let n = a.len();
     let scale = a
         .iter()
         .flat_map(|row| row.iter())
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     if scale == 0.0 {
-        return None;
+        return Ok(None);
     }
     for k in 0..n {
-        let pivot = (k..n).max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))?;
+        poll(abort)?;
+        let pivot = (k..n)
+            .max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))
+            .unwrap_or(k);
         if a[pivot][k].abs() <= scale * f64::EPSILON * n as f64 {
-            return None;
+            return Ok(None);
         }
         a.swap(k, pivot);
         b.swap(k, pivot);
@@ -195,6 +219,7 @@ pub(super) fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Option
         }
     }
     for k in (0..n).rev() {
+        poll(abort)?;
         for j in 0..b[k].len() {
             let mut sum = b[k][j];
             for i in k + 1..n {
@@ -203,7 +228,7 @@ pub(super) fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Option
             b[k][j] = sum / a[k][k];
         }
     }
-    Some(b)
+    Ok(Some(b))
 }
 
 /// Whether every singular value of the `n`×`n` complex `matrix` (stored by
@@ -440,6 +465,7 @@ fn symmetric_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abort_signal::NoAbort;
 
     #[test]
     fn least_squares_recovers_an_exact_solution() {
@@ -450,7 +476,7 @@ mod tests {
             a.set(row, 1, x);
             b.set(row, 0, 3.0 - 2.0 * x);
         }
-        let x = least_squares(a, b);
+        let x = least_squares(a, b, &NoAbort).unwrap();
         assert!((x.at(0, 0) - 3.0).abs() < 1e-12);
         assert!((x.at(1, 0) + 2.0).abs() < 1e-12);
     }
@@ -479,7 +505,9 @@ mod tests {
             vec![1.0, 1.0, 0.0],
             vec![3.0, 0.0, 1.0],
         ];
-        let x = solve_square(a.clone(), vec![vec![5.0], vec![3.0], vec![6.0]]).unwrap();
+        let x = solve_square(a.clone(), vec![vec![5.0], vec![3.0], vec![6.0]], &NoAbort)
+            .unwrap()
+            .unwrap();
         for (row, rhs) in a.iter().zip([5.0, 3.0, 6.0]) {
             let lhs: f64 = row.iter().zip(&x).map(|(a, x)| a * x[0]).sum();
             assert!((lhs - rhs).abs() < 1e-12);

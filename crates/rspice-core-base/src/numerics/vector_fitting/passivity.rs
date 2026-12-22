@@ -373,7 +373,10 @@ fn hamiltonian_crossings(
     let eye: Vec<Vec<f64>> = (0..ports)
         .map(|i| (0..ports).map(|j| identity(i, j)).collect())
         .collect();
-    let (Some(r_inv), Some(q_inv)) = (solve_square(r, eye.clone()), solve_square(q, eye)) else {
+    let (Some(r_inv), Some(q_inv)) = (
+        solve_square(r, eye.clone(), abort)?,
+        solve_square(q, eye, abort)?,
+    ) else {
         return Ok(None);
     };
     poll(abort)?;
@@ -468,7 +471,7 @@ fn enforce(
             Ending::Failed
         });
     }
-    let Some(metric) = Metric::new(problem, model) else {
+    let Some(metric) = Metric::new(problem, model, abort)? else {
         return Ok(Ending::Failed);
     };
     metric.meet(&mut model.coefficients);
@@ -599,6 +602,7 @@ impl Closing {
             beside.sort_by(f64::total_cmp);
             beside.dedup();
             for violation in &violations {
+                poll(abort)?;
                 self.cuts.add(
                     problem,
                     model,
@@ -609,6 +613,7 @@ impl Closing {
                 );
             }
             for omega in beside {
+                poll(abort)?;
                 self.cuts.add(
                     problem,
                     model,
@@ -619,6 +624,7 @@ impl Closing {
                 );
             }
             for peak in &peaks {
+                poll(abort)?;
                 let (row, constant) = accuracy.cut(model, peak);
                 self.cuts
                     .add_row(peak.entry, row, accuracy.aim - constant, &self.metric);
@@ -633,7 +639,13 @@ impl Closing {
                     .zip(&self.cuts.bounds)
                     .map(|(gradient, bound)| bound - dot(gradient, &self.fitted))
                     .collect();
-                match nonnegative_quadratic(&self.cuts.system, &limits, &self.multipliers, most) {
+                match nonnegative_quadratic(
+                    &self.cuts.system,
+                    &limits,
+                    &self.multipliers,
+                    most,
+                    abort,
+                )? {
                     Some(Least::At(lambda)) => break lambda,
                     // No model within the tolerance leaves this margin.
                     Some(Least::CostsMore) => {}
@@ -979,9 +991,16 @@ struct Equality {
 }
 
 impl Metric {
-    fn new(problem: &Problem, model: &RationalModel) -> Option<Self> {
+    fn new(
+        problem: &Problem,
+        model: &RationalModel,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Self>, FitError> {
+        let Some(inverses) = inverse_metrics(problem, model, abort)? else {
+            return Ok(None);
+        };
         let mut metric = Self {
-            inverses: inverse_metrics(problem, model)?,
+            inverses,
             equalities: Vec::new(),
         };
         if let Some(dc) = &problem.dc {
@@ -989,7 +1008,7 @@ impl Metric {
                 metric.hold(gradient, value);
             }
         }
-        Some(metric)
+        Ok(Some(metric))
     }
 
     /// Keep `gradientᵀ·c = value`, unless the equalities already held imply
@@ -1162,8 +1181,15 @@ enum Least {
 /// Every point the search passes is a lower bound on the least change's cost,
 /// `−2·(½λᵀHλ + λᵀt)`, so it ends as soon as one shows the cost to be over
 /// `most`; for constraints that contradict each other the bound grows without
-/// end. `None` when a value is not a number.
-fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) -> Option<Least> {
+/// end. `None` when a value is not a number. Polls `abort` at each multiplier
+/// freed.
+fn nonnegative_quadratic(
+    h: &[Vec<f64>],
+    t: &[f64],
+    start: &[f64],
+    most: f64,
+    abort: &dyn AbortSignal,
+) -> Result<Option<Least>, FitError> {
     let m = t.len();
     // Each constraint is taken at unit length: a sample's miss counts a
     // hundred times what a gain does, and the two are solved for together.
@@ -1184,12 +1210,14 @@ fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) ->
     let mut dependent: Vec<bool> = unit.iter().map(|&unit| unit == 0.0).collect();
     let mut free = FreeSystem::default();
     for (i, &value) in start.iter().enumerate().take(m) {
+        poll(abort)?;
         if value > 0.0 && !dependent[i] && free.enter(&h, i).is_ok() {
             lambda[i] = value / unit[i];
         }
     }
     let mut least = f64::INFINITY;
     loop {
+        poll(abort)?;
         let gradient: Vec<f64> = (0..m)
             .map(|i| free.index.iter().map(|&j| h(i, j) * lambda[j]).sum::<f64>() + t[i])
             .collect();
@@ -1199,10 +1227,10 @@ fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) ->
             .map(|&i| 0.5 * lambda[i] * (gradient[i] + t[i]))
             .sum();
         if value.is_nan() {
-            return None;
+            return Ok(None);
         }
         if -2.0 * value > most {
-            return Some(Least::CostsMore);
+            return Ok(Some(Least::CostsMore));
         }
         // Each freed multiplier lowers the objective; one that does not has
         // met rounding.
@@ -1214,9 +1242,9 @@ fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) ->
             })
             .flatten();
         let Some(entering) = entering else {
-            return Some(Least::At(
+            return Ok(Some(Least::At(
                 lambda.iter().zip(&unit).map(|(l, unit)| l * unit).collect(),
-            ));
+            )));
         };
         least = value;
         while let Err(shares) = free.enter(&h, entering) {
@@ -1236,7 +1264,7 @@ fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) ->
                 // share that refused it, so keeping it costs at least its
                 // violation squared over that share.
                 if gradient[entering].powi(2) > most * f64::EPSILON.sqrt() {
-                    return Some(Least::CostsMore);
+                    return Ok(Some(Least::CostsMore));
                 }
                 dependent[entering] = true;
                 break;
@@ -1257,7 +1285,7 @@ fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64], most: f64) ->
         loop {
             let z = free.solve(&t);
             if z.iter().any(|z| z.is_nan()) {
-                return None;
+                return Ok(None);
             }
             let first = (0..z.len())
                 .filter(|&k| z[k] <= 0.0)
@@ -1433,7 +1461,11 @@ fn high_frequency_bound(constant: &[f64], ports: usize, delayed: bool) -> f64 {
 /// keep it, `φ₀ᵀ·δ = 0`, and the inverse is `G_e`'s on them alone,
 /// `P − Pφ₀(φ₀ᵀPφ₀)⁻¹φ₀ᵀP` for `P = G_e⁻¹`: the least change that keeps a
 /// set of cuts then keeps the DC value too.
-fn inverse_metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<Vec<f64>>>> {
+fn inverse_metrics(
+    problem: &Problem,
+    model: &RationalModel,
+    abort: &dyn AbortSignal,
+) -> Result<Option<Vec<Vec<Vec<f64>>>>, FitError> {
     let order = model.order();
     let basis_rows = problem.basis_rows(&model.poles);
     let mut at_dc = Vec::new();
@@ -1471,6 +1503,7 @@ fn inverse_metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<V
             .zip(weights.iter().copied())
             .chain(beyond.iter().map(|row| (row, hold)));
         for (row, w) in rows {
+            poll(abort)?;
             let w2 = w * w;
             for (i, gi) in gram.iter_mut().enumerate() {
                 for (j, g) in gi.iter_mut().enumerate() {
@@ -1482,7 +1515,9 @@ fn inverse_metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<V
         for (i, row) in gram.iter_mut().enumerate() {
             row[i] += 1e-9 * trace / order as f64 + f64::MIN_POSITIVE;
         }
-        let mut inverse = solve_square(gram, eye.clone())?;
+        let Some(mut inverse) = solve_square(gram, eye.clone(), abort)? else {
+            return Ok(None);
+        };
         if problem.dc.is_some() {
             let toward: Vec<f64> = inverse
                 .iter()
@@ -1499,7 +1534,7 @@ fn inverse_metrics(problem: &Problem, model: &RationalModel) -> Option<Vec<Vec<V
         }
         inverses.push(inverse);
     }
-    Some(inverses)
+    Ok(Some(inverses))
 }
 
 /// The largest change between two models at the data's samples, as a share
@@ -1532,10 +1567,11 @@ pub(super) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::Least;
+    use crate::abort_signal::NoAbort;
 
     /// The multipliers of a problem that has a solution.
     fn nonnegative_quadratic(h: &[Vec<f64>], t: &[f64], start: &[f64]) -> Option<Vec<f64>> {
-        match super::nonnegative_quadratic(h, t, start, f64::INFINITY)? {
+        match super::nonnegative_quadratic(h, t, start, f64::INFINITY, &NoAbort).unwrap()? {
             Least::At(lambda) => Some(lambda),
             Least::CostsMore => None,
         }
@@ -1574,10 +1610,11 @@ mod tests {
     fn constraints_that_leave_no_room_are_given_up_on() {
         let tilt = 1e-6;
         let h = [vec![1.0, -1.0], vec![-1.0, 1.0 + tilt * tilt]];
-        let solve = |most| super::nonnegative_quadratic(&h, &[-1.0, -1.0], &[], most);
+        let solve =
+            |most| super::nonnegative_quadratic(&h, &[-1.0, -1.0], &[], most, &NoAbort).unwrap();
         assert_eq!(solve(1e6), Some(Least::CostsMore));
         // One of them alone costs 1.
-        let alone = super::nonnegative_quadratic(&h[..1], &[-1.0], &[], 1.5);
+        let alone = super::nonnegative_quadratic(&h[..1], &[-1.0], &[], 1.5, &NoAbort).unwrap();
         assert_eq!(alone, Some(Least::At(vec![1.0])));
     }
 

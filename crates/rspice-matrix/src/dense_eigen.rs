@@ -8,15 +8,35 @@
 //! the development and test profiles, which an unoptimized simulator crate
 //! calling faer directly would not get.
 //!
-//! Cancellation is cooperative: the eigensolve itself is one atomic faer call,
-//! so `is_aborted` is polled immediately before and after it and periodically
-//! throughout validation, extraction and qualification.
+//! The eigensolve uses one thread. Divided among the workers of a pool it is
+//! several times slower up to an order of several hundred, and from an order
+//! of about 300 its rounding would depend on how many workers there are.
+//!
+//! Cancellation is cooperative: `is_aborted` is polled throughout validation,
+//! extraction and qualification. The eigensolve itself is one faer call that
+//! cannot be interrupted and takes seconds at an order of a thousand, so a
+//! long one runs on a thread of its own while the caller waits and polls. A
+//! caller that stops returns at once and leaves the thread to finish the
+//! solve and discard it.
 
-use faer::Mat;
-use faer::linalg::solvers::Eigen;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use faer::diag::Diag;
+use faer::dyn_stack::{MemBuffer, MemStack};
+use faer::linalg::evd::{ComputeEigenvectors, EvdError, evd_cplx, evd_real, evd_scratch};
+use faer::{Mat, Par};
 use num_complex::Complex64;
 
 const ABORT_POLL_STRIDE: usize = 64;
+
+/// How long a caller waits for an eigensolve before it polls again.
+const STOP_POLL: Duration = Duration::from_millis(20);
+
+/// Order from which an eigensolve has a thread of its own. A smaller one is
+/// over within one [`STOP_POLL`], so there would be nothing to wait for.
+const OWN_THREAD_ORDER: usize = 128;
 
 /// Schur form used to extract a complete dense eigenspectrum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,20 +91,6 @@ pub enum DenseEigenspectrumError {
     /// faer reported that the Schur iteration did not converge.
     #[error("faer ordinary eigenspectrum extraction failed")]
     SolverFailure,
-    /// faer returned fewer eigenpairs than the matrix order.
-    #[error(
-        "ordinary eigenspectrum is incomplete: expected {expected} eigenpairs, received {eigenvalues} eigenvalues and a {vector_rows}x{vector_cols} eigenvector matrix"
-    )]
-    IncompleteSpectrum {
-        /// Matrix order.
-        expected: usize,
-        /// Number of eigenvalues returned.
-        eigenvalues: usize,
-        /// Rows of the returned eigenvector matrix.
-        vector_rows: usize,
-        /// Columns of the returned eigenvector matrix.
-        vector_cols: usize,
-    },
     /// An eigenvalue is NaN or infinite.
     #[error("ordinary eigenvalue {index} is non-finite")]
     NonFiniteEigenvalue {
@@ -129,6 +135,145 @@ fn poll_periodically(
         ensure_not_aborted(is_aborted)?;
     }
     Ok(())
+}
+
+/// The eigenvalues of a matrix, and its right eigenvectors by columns.
+struct Eigen {
+    values: Vec<Complex64>,
+    vectors: Mat<Complex64>,
+}
+
+fn eigensolve(matrix: &Mat<f64>, form: DenseSchurForm) -> Result<Eigen, EvdError> {
+    match form {
+        DenseSchurForm::Real => real_eigensolve(matrix),
+        DenseSchurForm::Complex => complex_eigensolve(matrix),
+    }
+}
+
+fn complex_eigensolve(matrix: &Mat<f64>) -> Result<Eigen, EvdError> {
+    let n = matrix.nrows();
+    let matrix = Mat::from_fn(n, n, |row, col| Complex64::new(matrix[(row, col)], 0.0));
+    let mut values = Diag::<Complex64>::zeros(n);
+    let mut vectors = Mat::<Complex64>::zeros(n, n);
+    let mut scratch = MemBuffer::new(evd_scratch::<Complex64>(
+        n,
+        ComputeEigenvectors::No,
+        ComputeEigenvectors::Yes,
+        Par::Seq,
+        Default::default(),
+    ));
+    evd_cplx(
+        matrix.as_ref(),
+        values.as_mut(),
+        None,
+        Some(vectors.as_mut()),
+        Par::Seq,
+        MemStack::new(&mut scratch),
+        Default::default(),
+    )?;
+    Ok(Eigen {
+        values: (0..n).map(|k| values[k]).collect(),
+        vectors,
+    })
+}
+
+fn real_eigensolve(matrix: &Mat<f64>) -> Result<Eigen, EvdError> {
+    let n = matrix.nrows();
+    let mut re = Diag::<f64>::zeros(n);
+    let mut im = Diag::<f64>::zeros(n);
+    let mut packed = Mat::<f64>::zeros(n, n);
+    let mut scratch = MemBuffer::new(evd_scratch::<f64>(
+        n,
+        ComputeEigenvectors::No,
+        ComputeEigenvectors::Yes,
+        Par::Seq,
+        Default::default(),
+    ));
+    evd_real(
+        matrix.as_ref(),
+        re.as_mut(),
+        im.as_mut(),
+        None,
+        Some(packed.as_mut()),
+        Par::Seq,
+        MemStack::new(&mut scratch),
+        Default::default(),
+    )?;
+    // A real eigenvalue has its vector in its own column. The two of a
+    // conjugate pair share their columns, the real part in the first and the
+    // imaginary part in the second.
+    let mut values = Vec::with_capacity(n);
+    let mut vectors = Mat::<Complex64>::zeros(n, n);
+    let mut col = 0;
+    while col < n {
+        if im[col] == 0.0 {
+            values.push(Complex64::new(re[col], 0.0));
+            for row in 0..n {
+                vectors[(row, col)] = Complex64::new(packed[(row, col)], 0.0);
+            }
+            col += 1;
+        } else {
+            let value = Complex64::new(re[col], im[col]);
+            values.extend([value, value.conj()]);
+            for row in 0..n {
+                let entry = Complex64::new(packed[(row, col)], packed[(row, col + 1)]);
+                vectors[(row, col)] = entry;
+                vectors[(row, col + 1)] = entry.conj();
+            }
+            col += 2;
+        }
+    }
+    Ok(Eigen { values, vectors })
+}
+
+/// [`eigensolve`], polling `is_aborted` while it runs if it is long enough
+/// for that. It runs in place where there are no threads to start, as in a
+/// browser.
+fn stoppable_eigensolve(
+    matrix: Mat<f64>,
+    form: DenseSchurForm,
+    is_aborted: &dyn Fn() -> bool,
+) -> Result<Eigen, DenseEigenspectrumError> {
+    let matrix = Arc::new(matrix);
+    let on_own_thread = if matrix.nrows() < OWN_THREAD_ORDER {
+        None
+    } else {
+        let matrix = Arc::clone(&matrix);
+        while_polling(move || eigensolve(&matrix, form), is_aborted)
+    };
+    on_own_thread
+        .unwrap_or_else(|| Ok(eigensolve(&matrix, form)))?
+        .map_err(|EvdError::NoConvergence| DenseEigenspectrumError::SolverFailure)
+}
+
+/// Run `work` on a thread of its own and poll `is_aborted` until it is done.
+/// `None` if no thread can be started.
+fn while_polling<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    is_aborted: &dyn Fn() -> bool,
+) -> Option<Result<T, DenseEigenspectrumError>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .name("eigensolve".to_owned())
+        .spawn(move || {
+            // A caller that has stopped takes no result.
+            let _ = sender.send(work());
+        })
+        .ok()?;
+    loop {
+        match receiver.recv_timeout(STOP_POLL) {
+            Ok(result) => return Some(Ok(result)),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Err(stopped) = ensure_not_aborted(is_aborted) {
+                    return Some(Err(stopped));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => match thread.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the thread sends its result before it ends"),
+            },
+        }
+    }
 }
 
 /// `‖A v − λ v‖₂ / (‖A‖_F ‖v‖₂)` for one eigenpair of the scaled matrix.
@@ -225,28 +370,11 @@ pub fn qualified_dense_eigenspectrum(
     }
 
     ensure_not_aborted(is_aborted)?;
-    let eigen = match form {
-        DenseSchurForm::Real => Eigen::<f64>::new_from_real(faer_matrix.as_ref()),
-        DenseSchurForm::Complex => {
-            let complex = Mat::from_fn(n, n, |row, col| {
-                Complex64::new(faer_matrix[(row, col)], 0.0)
-            });
-            Eigen::<f64>::new(complex.as_ref())
-        }
-    };
+    let Eigen {
+        values: spectrum,
+        vectors: eigenvectors,
+    } = stoppable_eigensolve(faer_matrix, form, is_aborted)?;
     ensure_not_aborted(is_aborted)?;
-    let eigen = eigen.map_err(|_| DenseEigenspectrumError::SolverFailure)?;
-
-    let spectrum = eigen.S().column_vector();
-    let eigenvectors = eigen.U();
-    if spectrum.nrows() != n || eigenvectors.nrows() != n || eigenvectors.ncols() != n {
-        return Err(DenseEigenspectrumError::IncompleteSpectrum {
-            expected: n,
-            eigenvalues: spectrum.nrows(),
-            vector_rows: eigenvectors.nrows(),
-            vector_cols: eigenvectors.ncols(),
-        });
-    }
 
     let mut eigenvalues = Vec::with_capacity(n);
     let mut right_eigenvectors = Vec::with_capacity(n);
@@ -254,7 +382,7 @@ pub fn qualified_dense_eigenspectrum(
 
     for index in 0..n {
         poll_periodically(is_aborted, operation_index)?;
-        let value = *spectrum.get(index);
+        let value = spectrum[index];
         if !value.re.is_finite() || !value.im.is_finite() {
             return Err(DenseEigenspectrumError::NonFiniteEigenvalue { index });
         }
@@ -380,6 +508,42 @@ mod tests {
                 .unwrap_err(),
             DenseEigenspectrumError::Aborted
         );
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_the_solve_to_finish() {
+        let (finish, finished) = mpsc::channel::<()>();
+        let stopped = while_polling(move || finished.recv(), &|| true);
+        assert_eq!(stopped, Some(Err(DenseEigenspectrumError::Aborted)));
+        // The work was still running.
+        finish.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_panic_on_the_thread_reaches_the_caller() {
+        let caught = std::panic::catch_unwind(|| {
+            while_polling(
+                || std::panic::resume_unwind(Box::new("from the work")),
+                NEVER,
+            )
+            .map(|_: Result<(), _>| ())
+        });
+        assert_eq!(
+            caught.unwrap_err().downcast_ref::<&str>(),
+            Some(&"from the work")
+        );
+    }
+
+    #[test]
+    fn a_solve_on_its_own_thread_is_the_solve_in_place() {
+        let n = OWN_THREAD_ORDER;
+        let matrix = Mat::from_fn(n, n, |row, col| ((row * n + col) as f64 * 0.7).sin());
+        for form in [DenseSchurForm::Real, DenseSchurForm::Complex] {
+            let here = eigensolve(&matrix, form).unwrap();
+            let there = stoppable_eigensolve(matrix.clone(), form, NEVER).unwrap();
+            assert_eq!(here.values, there.values);
+            assert_eq!(here.vectors, there.vectors);
+        }
     }
 
     #[test]
