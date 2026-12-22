@@ -8396,10 +8396,17 @@ mod analog_files {
     r#"
 }
 pub use analog_files::{AnalogFileOpen, AnalogFileTable};
+// Resolve both module trees from the real runtime. ScaledValue uses
+// spice_expr's first-NaN rule, and its derivatives use ScaledValue.
 #[path = r""#,
     env!("CARGO_MANIFEST_DIR"),
-    r#"/../rspice-veriloga-runtime/src/analog_effects.rs"]
-mod analog_effects;
+    r#"/../rspice-veriloga-runtime/src"]
+mod runtime_sources {
+    pub mod analog_effects;
+    pub mod spice_expr;
+}
+use runtime_sources::{analog_effects, spice_expr};
+use runtime::arithmetic;
 pub mod runtime {
     pub use crate::PortableMath;
     pub mod arithmetic {
