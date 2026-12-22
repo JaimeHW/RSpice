@@ -1176,12 +1176,14 @@ mod steady_state;
 mod step_control;
 mod step_proposal;
 pub(in crate::engine) mod switch_crossing;
+mod trapezoid_step;
 mod wave_out;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
     canonical_transient_step_time_with_device_event, fit_physical_event_approach,
     fit_roundoff_stop_approach, transient_horizon_reached,
 };
+use trapezoid_step::TrapezoidStep;
 mod truncation;
 use truncation::{
     NgspiceChargeTruncationContext, NgspiceTruncationTolerances, TruncationStep, VoltageLteConfig,
@@ -8258,6 +8260,8 @@ impl Engine {
         // `FORCE_ACCEPT_COOLDOWN_RETRIES`.
         let mut force_accept_cooldown = 0_usize;
         let mut trap_order = native_order_after_restart(current_integration_method(&trapgear));
+        // The rule of the next step that the trapezoid is to take.
+        let mut next_trapezoid_step = TrapezoidStep::Plain;
         // Whether the next step leaves a restart of the integration, which
         // backward Euler's order does not show ([`AcceptedStep::restart`]).
         let mut restart_pending = true;
@@ -8422,6 +8426,7 @@ impl Engine {
                         .restore_accepted_boundary_checkpoint(&runtime.lte, &solution)
                         .map_err(SimulationError::Circuit)?;
                     trap_order = runtime.next_trap_order;
+                    next_trapezoid_step = runtime.next_trapezoid_step;
                     if let Some(snapshot) = runtime.trapgear.as_ref() {
                         trapgear
                             .restore_snapshot(snapshot, &solution)
@@ -8566,6 +8571,7 @@ impl Engine {
                         == startup::InitialSolutionMode::LinearizedSeed,
                     lte_estimator: &lte_estimator,
                     next_trap_order: trap_order,
+                    next_trapezoid_step,
                     trapgear: fixed_method.is_none().then(|| trapgear.capture_snapshot()),
                     xyce_static_residual: xyce_static_history.as_deref(),
                     direct_dae_accepted_q: xyce_direct_accepted_q.as_deref(),
@@ -9941,7 +9947,7 @@ impl Engine {
                 hinted_max_step,
                 MAX_FORCE_ACCEPT_DELTA_V,
             );
-            let current_method = current_integration_method(&trapgear);
+            let run_method = current_integration_method(&trapgear);
             let locked_edge_order_reset = locked_edge_order && breakpoints.at_breakpoint(t);
             let xyce_one_step_stateful_topology =
                 Self::xyce_one_step_requires_order_one_for_ic_branch(&circuit)
@@ -9982,7 +9988,7 @@ impl Engine {
                 || locked_reference_order_restart;
             let step_trap_order = if physical_sources.is_some()
                 && native_predictor_local
-                && current_method == IntegrationMethod::Gear2
+                && run_method == IntegrationMethod::Gear2
                 && bjt_history.accepted_dt_prev_prev == 0.0
             {
                 // The outgoing epoch has no older charge/flux state. Use one
@@ -9990,9 +9996,22 @@ impl Engine {
                 // Gear2 can use two outgoing accepted states again.
                 1
             } else if is_first_resumed_interval {
-                native_order_after_restart(current_method)
+                native_order_after_restart(run_method)
             } else {
-                Self::step_trapezoidal_order(current_method, trap_order, landing_forces_order_one)
+                Self::step_trapezoidal_order(run_method, trap_order, landing_forces_order_one)
+            };
+            let trapezoid_step =
+                if run_method == IntegrationMethod::Trapezoidal && step_trap_order == 2 {
+                    next_trapezoid_step
+                } else {
+                    TrapezoidStep::Plain
+                };
+            // The mean of the two rules is controlled as Gear's is: it reads
+            // two accepted states, and its error is at most Gear's.
+            let current_method = if trapezoid_step == TrapezoidStep::Plain {
+                run_method
+            } else {
+                IntegrationMethod::Gear2
             };
             let step_restarts = if current_method == IntegrationMethod::BackwardEuler {
                 is_first_resumed_interval || restart_pending || landing_forces_order_one
@@ -10017,7 +10036,11 @@ impl Engine {
             }
             let effective_companion_method =
                 Self::effective_companion_method(current_method, step_trap_order);
-            let coeff = if effective_companion_method == IntegrationMethod::Trapezoidal {
+            let coeff = if let Some(coeff) =
+                trapezoid_step.coefficients(dt, bjt_history.accepted_dt_prev)
+            {
+                coeff
+            } else if effective_companion_method == IntegrationMethod::Trapezoidal {
                 modified_trapezoidal_coefficients
             } else {
                 CompanionCoefficients::for_method_with_previous_step(
@@ -10037,9 +10060,11 @@ impl Engine {
             // isolated from variable-step Gear12; applying the latter to the
             // charge-deficit state produces a large ngspice-46 mismatch after
             // sharp source edges. QS BSIM4 and every other device family keep
-            // the requested nonuniform coefficients.
+            // the requested nonuniform coefficients, and so does a step that
+            // the trapezoidal method takes by another rule.
             let bsim4_trnqs_coeff = if native_predictor_local
                 && effective_companion_method == IntegrationMethod::Gear2
+                && trapezoid_step == TrapezoidStep::Plain
             {
                 CompanionCoefficients::gear2()
             } else {
@@ -11876,7 +11901,7 @@ impl Engine {
                 let recovery_order = if lte_estimator.uses_accepted_solution_reference() {
                     xyce_min_order
                 } else {
-                    native_order_after_restart(current_method)
+                    native_order_after_restart(run_method)
                 };
                 trap_order = xyce_rejected_attempt_order(
                     xyce_iteration_error_control,
@@ -13474,6 +13499,7 @@ impl Engine {
                             },
                         }),
                     )?;
+                    next_trapezoid_step = trapezoid_step.after(circuit.module_charge_rings());
                     if let Some(observation) = impulse_observation {
                         retained_result_values =
                             retained_result_values.saturating_add(observation.commit());
@@ -13577,7 +13603,7 @@ impl Engine {
                     }
                     // The step after a forced one restarts at order one.
                     let next_step_trap_order =
-                        if native_predictor_local && current_method == IntegrationMethod::Gear2 {
+                        if native_predictor_local && run_method == IntegrationMethod::Gear2 {
                             if physical_sources.is_some() {
                                 step_trap_order
                             } else {
@@ -13823,7 +13849,7 @@ impl Engine {
                         .force_step(next_force_dt.min(model_restart_dt.unwrap_or(Value::INFINITY)));
                     restart_pending = true;
                     if matches!(
-                        current_method,
+                        run_method,
                         IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear
                     ) {
                         trap_order = 1;
@@ -13944,6 +13970,7 @@ impl Engine {
                                         == startup::InitialSolutionMode::LinearizedSeed,
                                     lte_estimator: &lte_estimator,
                                     next_trap_order: trap_order,
+                                    next_trapezoid_step,
                                     trapgear: fixed_method
                                         .is_none()
                                         .then(|| trapgear.capture_snapshot()),
@@ -14371,6 +14398,7 @@ impl Engine {
                     },
                 }),
             )?;
+            next_trapezoid_step = trapezoid_step.after(circuit.module_charge_rings());
             if let Some(observation) = impulse_observation {
                 retained_result_values =
                     retained_result_values.saturating_add(observation.commit());
@@ -14946,7 +14974,7 @@ impl Engine {
                 if hit_breakpoint {
                     trap_order = xyce_startup_or_restart_order(xyce_min_order);
                 }
-            } else if physical_sources.is_some() && current_method == IntegrationMethod::Gear2 {
+            } else if physical_sources.is_some() && run_method == IntegrationMethod::Gear2 {
                 // A retry of the first BE interval may have stored order one.
                 // Native fixed Gear2 resumes order two after that interval;
                 // a new physical event is identified by its reset history.
@@ -15096,6 +15124,7 @@ impl Engine {
                             == startup::InitialSolutionMode::LinearizedSeed,
                         lte_estimator: &lte_estimator,
                         next_trap_order: trap_order,
+                        next_trapezoid_step,
                         trapgear: fixed_method.is_none().then(|| trapgear.capture_snapshot()),
                         xyce_static_residual: xyce_static_history.as_deref(),
                         direct_dae_accepted_q: xyce_direct_accepted_q.as_deref(),

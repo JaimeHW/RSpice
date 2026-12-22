@@ -112,6 +112,7 @@ use std::io::Read;
 
 use super::damped_status::XyceDampedAcceptedBoundaryCheckpoint;
 use super::history::{MosfetTransientHistory, RestoredJunctionTransientHistories};
+use super::trapezoid_step::TrapezoidStep;
 use super::{
     AcceptedJunctionTransientHistoryCheckpoint, BjtPredictorLinearBranchState, BjtTransientHistory,
     DiodeTransientHistory, Engine, JfetTransientHistory, SimulationError, TransientStartupMode,
@@ -375,7 +376,7 @@ pub(super) struct ProposedIntegrationContinuation {
     pub xyce_breakpoint_restart_pending: bool,
 }
 
-const ACCEPTED_INTEGRATION_RUNTIME_VERSION: u32 = 1;
+const ACCEPTED_INTEGRATION_RUNTIME_VERSION: u32 = 2;
 const MAX_LTE_WARMUP_SKIPS: u8 = 2;
 const MAX_FORCE_ACCEPT_COOLDOWN: usize = 2;
 const LIVELOCK_STREAK_RESTART: usize = 32;
@@ -399,6 +400,8 @@ pub(super) struct AcceptedIntegrationRuntimeCheckpoint {
     pub resume_blockers: Vec<String>,
     pub lte: AcceptedBoundaryLteEstimatorCheckpoint,
     pub next_trap_order: u8,
+    /// The rule of the next step that the trapezoid is to take.
+    pub next_trapezoid_step: TrapezoidStep,
     pub trapgear: Option<TrapGearControllerSnapshot>,
     pub xyce_static_residual: Option<Vec<Value>>,
     pub direct_dae_accepted_q: Option<Vec<Value>>,
@@ -448,6 +451,7 @@ pub(super) struct AcceptedIntegrationRuntimeCapture<'a> {
     pub linearized_startup: bool,
     pub lte_estimator: &'a LteEstimator,
     pub next_trap_order: u8,
+    pub next_trapezoid_step: TrapezoidStep,
     pub trapgear: Option<TrapGearControllerSnapshot>,
     pub xyce_static_residual: Option<&'a [Value]>,
     pub direct_dae_accepted_q: Option<&'a [Value]>,
@@ -4143,6 +4147,7 @@ impl AcceptedIntegrationRuntimeCheckpoint {
                 .lte_estimator
                 .capture_accepted_boundary_checkpoint(accepted_solution)?,
             next_trap_order: input.next_trap_order,
+            next_trapezoid_step: input.next_trapezoid_step,
             trapgear: input.trapgear,
             xyce_static_residual: input.xyce_static_residual.map(<[Value]>::to_vec),
             direct_dae_accepted_q: input.direct_dae_accepted_q.map(<[Value]>::to_vec),
@@ -4506,6 +4511,10 @@ fn write_accepted_integration_runtime(
             out.push_str(&format!(
                 "accepted_integration_next_trap_order {}\n",
                 runtime.next_trap_order
+            ));
+            out.push_str(&format!(
+                "accepted_integration_trapezoid_step {}\n",
+                runtime.next_trapezoid_step.name()
             ));
             for (index, (name, values)) in [
                 (
@@ -5116,6 +5125,13 @@ fn read_accepted_integration_runtime(
         .map_err(|_| {
             format!("malformed accepted integration next Trap/Gear order: '{order_line}'")
         })?;
+    let step_line = lines
+        .next()
+        .ok_or_else(|| "missing accepted integration trapezoid step".to_string())?;
+    let next_trapezoid_step = step_line
+        .strip_prefix("accepted_integration_trapezoid_step ")
+        .and_then(TrapezoidStep::from_name)
+        .ok_or_else(|| format!("malformed accepted integration trapezoid step: '{step_line}'"))?;
     let xyce_static_residual = read_optional_runtime_values(
         lines,
         "accepted_integration_xyce_static",
@@ -5139,6 +5155,7 @@ fn read_accepted_integration_runtime(
         resume_blockers,
         lte,
         next_trap_order,
+        next_trapezoid_step,
         trapgear,
         xyce_static_residual,
         direct_dae_accepted_q,
@@ -5189,7 +5206,7 @@ fn accepted_integration_runtime_retained_value_count(
                 .saturating_add(lte.signal_local_reference.len())
                 .saturating_add(lte.xyce_order_two_difference.len())
                 .saturating_add(1)
-                .saturating_add(1)
+                .saturating_add(2)
                 .saturating_add(6);
             if let Some(trapgear) = &runtime.trapgear {
                 count = count
@@ -10877,6 +10894,7 @@ mod tests {
                         xyce_attempt_prev_prev_dt: 0.0,
                     },
                     next_trap_order: 2,
+                    next_trapezoid_step: TrapezoidStep::Mean,
                     trapgear: Some(TrapGearControllerSnapshot {
                         current_method: IntegrationMethod::Trapezoidal,
                         prev_values: vec![0.5, -3.25, 1.0e-15, f64::MIN_POSITIVE, -0.0],
@@ -11513,7 +11531,7 @@ mod tests {
         ));
         let exact_text = exact.to_text();
         assert!(
-            exact_text.contains("accepted_integration_runtime exact 1\n")
+            exact_text.contains("accepted_integration_runtime exact 2\n")
                 && exact_text.contains("accepted_integration_lte_prev 5\n")
                 && exact_text.contains("accepted_integration_trapgear trapezoidal 5 2 0\n")
         );
@@ -11562,14 +11580,14 @@ mod tests {
         let text = checkpoint.to_text();
 
         let wrong_runtime_version = text.replacen(
-            "accepted_integration_runtime exact 1\n",
             "accepted_integration_runtime exact 2\n",
+            "accepted_integration_runtime exact 3\n",
             1,
         );
         let error = TransientCheckpoint::from_text(&wrong_runtime_version)
             .expect_err("unsupported runtime versions must fail before nested allocations");
         assert!(
-            error.contains("unsupported accepted integration runtime version 2"),
+            error.contains("unsupported accepted integration runtime version 3"),
             "unexpected error: {error}"
         );
 
@@ -11711,7 +11729,7 @@ mod tests {
             accepted_integration_runtime_retained_value_count(
                 &without_direct_q.accepted_integration_runtime
             ),
-            89,
+            90,
             "exact runtime accounting includes every version, discriminant, presence/count control, policy scalar, and payload lane"
         );
         assert_eq!(

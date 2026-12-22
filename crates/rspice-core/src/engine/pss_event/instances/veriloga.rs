@@ -321,7 +321,7 @@ impl Instance {
         }
         if step.is_some()
             && let Some(slot) = live
-                .restarted_ddt_slots()
+                .ringing_ddt_slots()
                 .find(|slot| self.slots.contains(slot))
         {
             let site = PeriodicOperatorSite {
@@ -331,8 +331,9 @@ impl Instance {
             return Err(declined(
                 &self.name,
                 format!(
-                    "has the rate of its {} restarted at t = {}, where the trapezoidal method \
-                     had it alternate. The Gear method does not do this",
+                    "has the rate of its {} alternate at t = {} under the trapezoidal method, \
+                     which takes the two steps after it by other rules. Under the Gear method \
+                     no rate alternates",
                     self.framed.label(site),
                     instant(time)
                 ),

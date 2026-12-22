@@ -881,10 +881,15 @@ impl StateSpaceFilter {
             // the secant. For trapezoidal this is exactly p*(y'_n-y'_{n-1}).
             // Subtract it at the current width h to estimate
             // h^2*(h+p)*d³y/dt³/2. Convert that to the local output defect:
-            // h^3*d³y/dt³/12 for trapezoidal, h*(h+p)*d³y/dt³/(6*a0) for BDF2.
+            // h^3*d³y/dt³/12 for trapezoidal, h*(h+p)*d³y/dt³/(6*a0) for BDF2,
+            // and h*(2h+p)*d³y/dt³/(12*a0) for the mean of the two, whose rate
+            // misses by the mean of h^2*d³y/dt³/6 and h*(h+p)*d³y/dt³/6.
             let ratio = dt / previous_dt;
             let difference = slope_change - 2.0 * ratio * ratio * old_defect;
-            if trap {
+            if trap && rule.older_value_scale != 0.0 {
+                difference.abs() * ((2.0 * dt + previous_dt) / (dt + previous_dt))
+                    / (6.0 * (dt * rule.derivative_scale))
+            } else if trap {
                 difference.abs() * (dt / (dt + previous_dt)) / 6.0
             } else {
                 difference.abs() / (3.0 * (dt * rule.derivative_scale))
@@ -2033,6 +2038,39 @@ mod tests {
         assert!((after_gear.state[0] - 22.0 / 15.0).abs() <= 32.0 * f64::EPSILON);
         assert!((after_gear.older_state[0] - 0.8).abs() <= 16.0 * f64::EPSILON);
         assert!((after_gear.derivative[0] - 23.0 / 15.0).abs() <= 32.0 * f64::EPSILON);
+    }
+
+    /// The limit of each rule comes from what that rule misses of a cubic
+    /// whose rate it is given exactly.
+    #[test]
+    fn each_second_order_rule_is_limited_by_its_own_defect() {
+        let (h, p) = (1.0, 2.0);
+        // Gear's coefficients for this pair of steps, the trapezoid's, and
+        // the mean of the two.
+        let gear = gear2(4.0 / 3.0, 1.5, -1.0 / 6.0);
+        let mean = IntegrationCoefficients {
+            previous_derivative_scale: 0.5,
+            ..gear2(5.0 / 3.0, 1.75, -1.0 / 12.0)
+        };
+        for rule in [trapezoidal(2.0), gear, mean] {
+            // y = t^3 from t = -p over 0 to h: y' is 0 at 0 and 3h^2 at h.
+            let solved = (3.0 * h * h - rule.older_value_scale * p * p * p) / rule.derivative_scale;
+            let defect = (solved - h * h * h).abs();
+            let states = std::iter::once(LaplaceOutputState {
+                weight: 1.0,
+                current: h * h * h,
+                previous: 0.0,
+                // The step before was the trapezoid's, from the slope 3p^2.
+                older: -1.5 * p * p * p,
+                slope: 3.0 * h * h,
+                previous_slope: 0.0,
+            });
+            // At a tolerance equal to the defect the step may stay as long
+            // as it is, less the margin of 0.9.
+            let limit =
+                StateSpaceFilter::output_truncation_limit(rule, h, p, 0.0, defect, states).unwrap();
+            assert!((limit / (0.9 * h) - 1.0).abs() < 1e-14, "{rule:?}: {limit}");
+        }
     }
 
     #[test]

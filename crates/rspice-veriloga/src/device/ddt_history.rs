@@ -1,5 +1,5 @@
-//! Local history restart for the alternating mode of the trapezoidal
-//! differentiator. No trial, rejected step, or output sample is changed.
+//! Finds the alternating mode of the trapezoidal differentiator in the
+//! accepted history of a `ddt`. It reads that history and changes none of it.
 
 use super::{CheckpointWordDecoder, CheckpointWordEncoder, DynamicChargeRotation};
 use crate::vm::IntegrationCoefficients;
@@ -107,14 +107,14 @@ impl Trapezoid {
     /// Under trapezoidal integration D[n] + D[n-1] = 2 s[n], where s is the
     /// interval secant. Any error in the seeded derivative therefore changes
     /// sign without decaying, even for a constant slope.
-    /// Return the corrected derivative and whether one quadratic explains
-    /// both intervals to roundoff.
+    /// Where the two alternate, return whether one quadratic explains both
+    /// intervals to roundoff.
     #[inline]
-    pub(super) fn restart_seed(
+    pub(super) fn alternates(
         &self,
         [q, previous, older, third]: [f64; 4],
         derivative: f64,
-    ) -> Option<(f64, bool)> {
+    ) -> Option<bool> {
         if derivative == 0.0 && q == previous && previous == older && older == third {
             return None;
         }
@@ -157,14 +157,9 @@ impl Trapezoid {
         {
             return None;
         }
-        // Re-anchor the next companion at the endpoint. This subtracts only
-        // the alternating component (error - previous_error) / 2, retaining the
-        // measured mean and the quadratic's change in derivative.
-        let seed = s + 0.5 * (estimated - prior);
         // A quadratic's two endpoint derivatives average to the secant.
         // Adding the two defects cancels a pure alternating mode, leaving
         // only the disagreement between the adjacent quadratic fits.
-        let quadratic = (error + previous_error).abs() <= noise;
-        seed.is_finite().then_some((seed, quadratic))
+        Some((error + previous_error).abs() <= noise)
     }
 }

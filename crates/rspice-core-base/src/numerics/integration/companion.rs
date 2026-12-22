@@ -158,6 +158,30 @@ impl CompanionCoefficients {
         }
     }
 
+    /// The mean of [`Self::gear2_variable_step`] and [`Self::trapezoidal`].
+    ///
+    /// It follows one step by Gear's rule where the trapezoidal rule goes on
+    /// after it. On equal steps Gear's rate is `q' - h^2 q'''/3`. The rate
+    /// the trapezoidal rule follows without alternating is
+    /// `q' - h^2 q'''/12`, so to go on from Gear's rate at once would have
+    /// it alternate by the difference, `h^2 q'''/4`, from there on. Here
+    /// the half taken by Gear's rule misses that course by the same
+    /// difference again, the half taken by the trapezoidal rule turns the
+    /// sign of the one it starts from, and the two cancel.
+    #[inline]
+    #[doc(hidden)]
+    pub fn mean_of_gear2_and_trapezoidal(dt: Value, previous_dt: Value) -> Self {
+        let gear = Self::gear2_variable_step(dt, previous_dt);
+        let trapezoid = Self::trapezoidal();
+        Self {
+            coeff_g: 0.5 * (gear.coeff_g + trapezoid.coeff_g),
+            coeff_v_n: 0.5 * (gear.coeff_v_n + trapezoid.coeff_v_n),
+            coeff_v_n_minus_1: 0.5 * gear.coeff_v_n_minus_1,
+            needs_two_history: gear.needs_two_history,
+            coeff_i_n: 0.5 * trapezoid.coeff_i_n,
+        }
+    }
+
     /// `(a0', a2')`, the rates at which [`Self::gear2_variable_step`]'s
     /// coefficients of the newest charge step and of the one before it move
     /// with `r`: `a0' = 1/(1 + r)^2` and `a2' = -r(2 + r)/(1 + r)^2`.
@@ -391,6 +415,38 @@ pub fn parse_integration_method(spelling: &str) -> Option<IntegrationMethod> {
 #[cfg(test)]
 mod companion_coefficients_tests {
     use super::*;
+
+    /// The rates of a cubic charge under the trapezoidal rule follow
+    /// `q' - h^2 q'''/12` without alternating: that course averages to the
+    /// charge's own secant over every step. From any other rate, one step by
+    /// Gear's rule and one by the mean lead onto it.
+    #[test]
+    fn gear_and_then_the_mean_lead_onto_the_trapezoidal_course() {
+        let h = 0.125;
+        let charge = |t: Value| t * t * t;
+        let course = |t: Value| 3.0 * t * t - 0.5 * h * h;
+        let rate = |c: CompanionCoefficients, t: Value, before: Value| {
+            (c.coeff_g * charge(t)
+                - c.coeff_v_n * charge(t - h)
+                - c.coeff_v_n_minus_1 * charge(t - 2.0 * h))
+                / h
+                - c.coeff_i_n * before
+        };
+        for wrong in [-3.0, 0.0, 5.0] {
+            let gear = rate(CompanionCoefficients::gear2_variable_step(h, h), 1.0, wrong);
+            let mean = rate(
+                CompanionCoefficients::mean_of_gear2_and_trapezoidal(h, h),
+                1.0 + h,
+                gear,
+            );
+            let next = rate(CompanionCoefficients::trapezoidal(), 1.0 + 2.0 * h, mean);
+            // Every number here is a multiple of 2^-10 below 2^10, so the
+            // arithmetic is exact.
+            assert_eq!(course(1.0) - gear, 1.5 * h * h);
+            assert_eq!(mean, course(1.0 + h));
+            assert_eq!(next, course(1.0 + 2.0 * h));
+        }
+    }
 
     #[test]
     fn centered_capacitor_current_preserves_affine_history_and_extreme_scales() {

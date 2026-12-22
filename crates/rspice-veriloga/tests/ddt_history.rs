@@ -1,4 +1,5 @@
-//! Accepted-step checks for trapezoidal derivative history.
+//! Where a module finds that the trapezoid has the rate of a `ddt` alternate,
+//! and what the two steps that follow make of it.
 
 mod support;
 
@@ -30,6 +31,58 @@ fn point(device: &mut VerilogADevice, t: f64, dt: f64, voltage: f64, trap: bool)
     device.try_evaluate().unwrap()[0]
 }
 
+fn rings(device: &VerilogADevice) -> bool {
+    device.ringing_ddt_slots().next().is_some()
+}
+
+/// The rule the transient takes for a step the trapezoid was to take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rule {
+    Trapezoid,
+    /// Gear's rule of second order, where the device rings.
+    Gear,
+    /// The mean of the two, on the step after Gear's.
+    Mean,
+}
+
+impl Rule {
+    fn after(self, device: &VerilogADevice) -> Self {
+        match self {
+            _ if rings(device) => Self::Gear,
+            Self::Gear => Self::Mean,
+            Self::Trapezoid | Self::Mean => Self::Trapezoid,
+        }
+    }
+}
+
+/// [`point`] by `rule`. `before` is the length of the step before this one.
+fn point_by(
+    rule: Rule,
+    device: &mut VerilogADevice,
+    t: f64,
+    [dt, before]: [f64; 2],
+    voltage: f64,
+) -> f64 {
+    let trapezoid = match rule {
+        Rule::Trapezoid => return point(device, t, dt, voltage, true),
+        Rule::Gear => 0.0,
+        Rule::Mean => 0.5,
+    };
+    device.set_time(t);
+    device.set_timestep(dt);
+    let ratio = dt / before;
+    let mean = |gear: f64, plain: f64| (gear + trapezoid * (plain - gear)) / dt;
+    device.set_integration_coefficients(IntegrationCoefficients {
+        active: true,
+        derivative_scale: mean((1.0 + 2.0 * ratio) / (1.0 + ratio), 2.0),
+        previous_value_scale: mean(1.0 + ratio, 2.0),
+        older_value_scale: mean(-ratio * ratio / (1.0 + ratio), 0.0),
+        previous_derivative_scale: trapezoid,
+    });
+    device.update_voltages(&[voltage]);
+    device.try_evaluate().unwrap()[0]
+}
+
 fn device(fixture: &DeviceFixture) -> VerilogADevice {
     let mut device = fixture.device("C", &[1]);
     device.set_analysis_type(2);
@@ -44,11 +97,19 @@ fn final_error(body: &str, step_ps: f64, expected: fn(f64) -> f64) -> f64 {
     let mut peak: f64 = 0.0;
     let mut t = 0.0;
     let mut dt = 0.01 * max_dt;
+    let mut before = dt;
+    let mut rule = Rule::Trapezoid;
     for i in 0.. {
         t += dt;
         let ns = t * 1e9;
-        let derivative = point(&mut device, t, dt, ns, i >= 2);
+        let derivative = if i >= 2 {
+            point_by(rule, &mut device, t, [dt, before], ns)
+        } else {
+            point(&mut device, t, dt, ns, false)
+        };
+        before = dt;
         device.try_advance_state().unwrap();
+        rule = rule.after(&device);
         if ns >= 9.0 {
             peak = peak.max((derivative - expected(ns)).abs());
         }
@@ -104,12 +165,20 @@ fn charge_corner_settles_and_integrated_current_converges() {
             let dt = 1.0 / count as f64;
             let mut last = 1e-6;
             let mut integral = 0.0;
+            let mut gear_steps = 0;
+            let mut rule = Rule::Trapezoid;
             for i in 1..=count {
                 // A step straddles the corner with 28% on the high-slope side.
                 let t = (i as f64 - 0.72) * dt;
                 let h = if i == 1 { t } else { dt };
-                let current = point(&mut device, t, h, t, i > 2);
+                gear_steps += usize::from(rule == Rule::Gear);
+                let current = if i > 2 {
+                    point_by(rule, &mut device, t, [h, dt], t)
+                } else {
+                    point(&mut device, t, h, t, false)
+                };
                 device.try_advance_state().unwrap();
+                rule = rule.after(&device);
                 if !(0.49..=0.51).contains(&t) {
                     let expected = if t < 0.5 { 1e-6 } else { 2e-6 };
                     assert!(
@@ -120,6 +189,8 @@ fn charge_corner_settles_and_integrated_current_converges() {
                 integral += h * (last + current) * 0.5;
                 last = current;
             }
+            // One pair of steps ends what the corner started.
+            assert_eq!(gear_steps, 1, "{expression} at {count} steps");
             let expected = (2.0 * (1.0 - 0.72 * dt) - 0.5) * 1e-6;
             assert!(
                 (integral - expected).abs() < 0.25e-6 * dt,
@@ -153,36 +224,28 @@ fn smooth_charge_during_step_growth_keeps_the_trapezoidal_companion() {
             "step {n}: {actual} vs {expected}"
         );
         device.try_advance_state().unwrap();
+        assert!(!rings(&device), "step {n}");
         previous = charge;
         dt = (dt * 2.0).min(0.1);
     }
 }
 
 #[test]
-fn charge_roundoff_does_not_delay_a_restart_but_resolved_curvature_does() {
+fn charge_roundoff_does_not_delay_the_finding_but_resolved_curvature_does() {
     let fixture = model("I(a)<+ddt(V(a));");
     // Halve a unit ramp's slope, then perturb the last of four linear samples.
     // For h=1/8 the two quadratic fits disagree by 4*delta in current.
     // The detector's charge roundoff bound is 32*epsilon/h near unit charge.
     let h = 0.125;
-    for (delta, corrected) in [(32.0 * f64::EPSILON, true), (128.0 * f64::EPSILON, false)] {
+    for (delta, found) in [(32.0 * f64::EPSILON, true), (128.0 * f64::EPSILON, false)] {
         let mut capacitor = device(&fixture);
         for n in 1..=13 {
             let t = n as f64 * h;
             let q = (t + t.min(1.0)) * 0.5 + if n == 13 { delta } else { 0.0 };
             point(&mut capacitor, t, h, q, n > 2);
             capacitor.try_advance_state().unwrap();
+            assert_eq!(rings(&capacitor), found && n == 13, "delta={delta}, {n}");
         }
-        // The next slope is 1/2, so the new derivative is one minus the
-        // accepted derivative. A restart replaces the raw 2*delta/h by
-        // the secant plus half the change in endpoint slope.
-        let next = point(&mut capacitor, 14.0 * h, h, 1.375 + delta, true);
-        let expected = if corrected {
-            0.5 - 1.75 * delta / h
-        } else {
-            1.0 - 2.0 * delta / h
-        };
-        assert_eq!(next, expected, "delta={delta}");
     }
 }
 
@@ -208,6 +271,7 @@ fn fast_input_oscillation_on_a_ramp_keeps_the_selected_trapezoidal_rule() {
                 "{period} {t} {actual} vs {expected}"
             );
             device.try_advance_state().unwrap();
+            assert!(!rings(&device), "{period} {t}");
             previous = v;
         }
     }
@@ -233,6 +297,7 @@ fn a_lossless_lc_oscillator_keeps_its_energy() {
             assert!((current + i).abs() < 1e-10, "{period} steps/cycle at {n}");
             assert!((next * next + current * current - 1.0).abs() < 1e-10);
             instance.try_advance_state().unwrap();
+            assert!(!rings(&instance), "{period} steps/cycle at {n}");
             v = next;
         }
     }
@@ -244,8 +309,8 @@ fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
     let mut reference = device(&fixture);
     let mut resumed = device(&fixture);
     let dt = 1e-11;
-    // Capture just before a history restart, with a partial run of
-    // alternating defects. Discarding a speculative point cannot count it.
+    // Capture with a partial run of alternating defects. Discarding a
+    // speculative point cannot count it.
     for i in 1..=6 {
         point(&mut reference, dt * i as f64, dt, 0.01 * i as f64, i > 2);
         reference.try_advance_state().unwrap();
@@ -287,30 +352,46 @@ fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
     reference.set_time(saved.accepted.time);
     reference.restore_evaluation_state(&snapshot).unwrap();
     assert_eq!(reference.checkpoint_state().unwrap(), saved);
+    let mut gear_steps = 0;
+    let mut settled = 0;
+    let mut rule = Rule::Trapezoid;
     for i in 7..=26 {
         let voltage = 0.01 * i as f64;
         let t = i as f64 * dt;
-        let actual = point(&mut reference, t, dt, voltage, true);
-        assert_eq!(actual, point(&mut resumed, t, dt, voltage, true));
-        if i > 16 {
+        gear_steps += usize::from(rule == Rule::Gear);
+        let actual = point_by(rule, &mut reference, t, [dt; 2], voltage);
+        assert_eq!(actual, point_by(rule, &mut resumed, t, [dt; 2], voltage));
+        // The first pair ends the alternation of the inner rate. The outer
+        // charge is that rate, so its own rate then starts from values that
+        // still alternate, and a second pair ends what that leaves.
+        if gear_steps == 2 && rule == Rule::Trapezoid {
+            settled += 1;
             assert!((actual - 2.0).abs() < 1e-8, "step {i}: {actual}");
         }
-        // Both Jacobians must use the selected rule's tangent even while
-        // restarting a companion on acceptance.
-        let expected = 2.0 * voltage * 1e-18 * (2.0 / dt).powi(2);
+        // Both Jacobians must use the tangent of the step's own rule.
+        let rate = match rule {
+            Rule::Trapezoid => 2.0,
+            Rule::Gear => 1.5,
+            Rule::Mean => 1.75,
+        } / dt;
+        let expected = 2.0 * voltage * 1e-18 * rate.powi(2);
         let jac = reference.try_compute_jacobian().unwrap();
         assert!(!jac.is_empty());
         for entry in jac {
             assert!((entry.value.abs() / expected - 1.0).abs() < 1e-12);
         }
-        point(&mut reference, t, dt, voltage, true);
+        point_by(rule, &mut reference, t, [dt; 2], voltage);
         reference.try_advance_state().unwrap();
         resumed.try_advance_state().unwrap();
+        assert_eq!(rings(&reference), rings(&resumed));
+        rule = rule.after(&reference);
         assert_eq!(
             reference.checkpoint_state().unwrap(),
             resumed.checkpoint_state().unwrap()
         );
     }
+    assert_eq!(gear_steps, 2);
+    assert!(settled > 0);
     reference.try_begin_analysis(0).unwrap();
     let mut fresh = fixture.device("C", &[1]);
     fresh.try_begin_analysis(0).unwrap();
@@ -333,13 +414,22 @@ fn tiny_intervals_and_a_flat_charge_after_a_corner() {
         capacitor.try_advance_state().unwrap();
     }
     capacitor.try_begin_analysis(2).unwrap();
+    let mut rule = Rule::Trapezoid;
     for i in 0..=40 {
         let t = i as f64 * 0.125;
-        let current = point(&mut capacitor, t, 0.125, t.min(1.0), i >= 3);
+        assert_eq!(rule == Rule::Gear, i == 14, "step {i}");
+        assert_eq!(rule == Rule::Mean, i == 15, "step {i}");
+        let current = if i >= 3 {
+            point_by(rule, &mut capacitor, t, [0.125; 2], t.min(1.0))
+        } else {
+            point(&mut capacitor, t, 0.125, t.min(1.0), false)
+        };
         capacitor.try_advance_state().unwrap();
+        rule = rule.after(&capacitor);
         // After the corner at sample 8 the flat charge still carries a
         // unit alternating current. With no curvature to explain the
-        // defect, the original three sign changes suffice for a restart.
+        // defect, three sign changes suffice, and one step by Gear's rule
+        // ends them.
         if (9..=13).contains(&i) {
             assert_eq!(current, if i % 2 == 0 { 1.0 } else { -1.0 });
         } else if i >= 14 {

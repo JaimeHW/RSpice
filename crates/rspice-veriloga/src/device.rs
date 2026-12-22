@@ -1317,13 +1317,11 @@ struct DynamicChargeRotation {
     initialized: bool,
     /// Consecutive alternating defects on a smooth sequence of charges.
     alternations: u8,
-    /// Limit unresolved-ringing reports to one per site per analysis.
-    warned: bool,
-    /// Whether the last accepted step restarted the slot's rate from its
-    /// charges.
-    restarted: bool,
-    /// Whether an alternating rate is left as it is.
-    held: bool,
+    /// Whether the run of alternations is established at the last accepted
+    /// step.
+    rings: bool,
+    /// Whether an established run is passed over.
+    ignored: bool,
 }
 
 /// The history used to estimate the error of one dynamic Laplace output.
@@ -5095,23 +5093,29 @@ impl VerilogADevice {
             });
     }
 
-    /// The `ddt` slots whose rate the last accepted step restarted from their
-    /// charges, because the trapezoid had it alternate.
-    pub fn restarted_ddt_slots(&self) -> impl Iterator<Item = usize> + '_ {
+    /// The `ddt` slots whose rate the trapezoid has alternate about the
+    /// derivative of its charge at the last accepted step.
+    ///
+    /// The trapezoid keeps such an error for good. It is not the module's to
+    /// correct: the rate is a current the circuit's balance was solved with,
+    /// and another one alone would leave its nodes with charge from nowhere.
+    /// One step of the whole circuit by a rule that takes no rate from the
+    /// step before ends it.
+    pub fn ringing_ddt_slots(&self) -> impl Iterator<Item = usize> + '_ {
         self.dynamic_charge_rotation_scratch
             .iter()
             .zip(self.dynamic_charge_slots.iter())
-            .filter(|(rotation, _)| rotation.restarted)
+            .filter(|(rotation, _)| rotation.rings)
             .map(|(_, &slot)| slot)
     }
 
-    /// Leave every alternating `ddt` rate as it is until an analysis begins.
-    /// A test that differences the trapezoid's own map needs this: its moved
+    /// Pass over every alternating `ddt` rate until an analysis begins. A
+    /// test that differences the trapezoid's own map needs this: its moved
     /// starts can alternate where the start itself does not.
     #[doc(hidden)]
-    pub fn hold_ddt_restarts(&mut self) {
+    pub fn ignore_ddt_ringing(&mut self) {
         for rotation in &mut self.dynamic_charge_rotation_scratch {
-            rotation.held = true;
+            rotation.ignored = true;
         }
     }
 
@@ -6185,9 +6189,8 @@ impl VerilogADevice {
         {
             *scratch = DynamicChargeRotation {
                 alternations: scratch.alternations,
-                warned: scratch.warned,
-                restarted: false,
-                held: scratch.held,
+                rings: false,
+                ignored: scratch.ignored,
                 older: self
                     .context
                     .state_values_older
@@ -6268,7 +6271,7 @@ impl VerilogADevice {
             // the changing curvature could account for those departures.
             if initialized
                 && let Some(rule) = &trapezoid
-                && let Some((seed, quadratic)) = rule.restart_seed(
+                && let Some(quadratic) = rule.alternates(
                     [
                         self.context.state_values_prev[slot],
                         self.context.state_values_older[slot],
@@ -6279,28 +6282,8 @@ impl VerilogADevice {
                 )
             {
                 captured.alternations = captured.alternations.saturating_add(1);
-                if (captured.alternations >= 4 || (captured.alternations == 3 && quadratic))
-                    && !captured.held
-                {
-                    captured.restarted = true;
-                    self.context.state_derivatives_prev[slot] = seed;
-                }
-                // Six alternating cycles despite a local restart.
-                if captured.alternations == 12 && !captured.warned {
-                    captured.warned = true;
-                    let location = self
-                        .model
-                        .analog_operator_origin("ddt", slot)
-                        .and_then(|site| site.location())
-                        .unwrap_or_else(|| format!("site {slot}"));
-                    log::warn!(
-                        "Verilog-A instance '{}' model '{}' ddt at {} has persistent trapezoidal ringing at t={}. Reduce the maximum step near this interval.",
-                        self.name,
-                        self.model.name,
-                        location,
-                        self.context.time,
-                    );
-                }
+                captured.rings = !captured.ignored
+                    && (captured.alternations >= 4 || (captured.alternations == 3 && quadratic));
             } else {
                 captured.alternations = 0;
             }

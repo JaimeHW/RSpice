@@ -290,7 +290,7 @@ fn assert_dependent_charges_meet_the_map(
     on_orbit(deck, config, |orbit, image, z, mesh| {
         let mut held = image.clone();
         for device in held.circuit.veriloga_devices_mut().iter_mut() {
-            device.hold_ddt_restarts();
+            device.ignore_ddt_ringing();
         }
         assert_meets_along(
             &format!("{name}, rates held"),
@@ -706,9 +706,9 @@ fn the_recurrence_meets_the_differenced_period_map_of_charges_in_a_loop() {
 }
 
 /// A module's capacitor straight on a sine source starts its rate a step's
-/// error off, which the trapezoid keeps and alternates, and the module
-/// restarts the rate. The recurrence names the instance and the time; by
-/// Gear's method, which damps it, it carries the module.
+/// error off, which the trapezoid keeps and alternates, and the circuit takes
+/// two steps by other rules. The recurrence names the instance and the time;
+/// by Gear's method, which damps it, it carries the module.
 #[test]
 fn a_rate_the_trapezoid_alternates_is_declined_by_name() {
     let model = module("va_cap_gate", CAPACITOR);
@@ -717,7 +717,7 @@ fn a_rate_the_trapezoid_alternates_is_declined_by_name() {
         let deck = sampler(&format!("c2 x 0 300p\n{gate}"), &models);
         let trapezoid = sampler_config(Some(IntegrationMethod::Trapezoidal));
         let reason = why_declined(&deck, &trapezoid);
-        for word in ["'xg'", "`ddt`", "restarted at t = ", "Gear"] {
+        for word in ["'xg'", "`ddt`", "alternate at t = ", "Gear"] {
             assert!(reason.contains(word), "{gate}: {word:?} is in {reason:?}");
         }
         assert_meets_the_map(

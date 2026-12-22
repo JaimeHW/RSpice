@@ -5398,6 +5398,18 @@ impl CircuitData {
         }
     }
 
+    /// Whether the trapezoid has the rate of a runtime module's charge
+    /// alternate at the last accepted step
+    /// ([`rspice_veriloga::device::VerilogADevice::ringing_ddt_slots`]).
+    pub(crate) fn module_charge_rings(&self) -> bool {
+        #[cfg(not(feature = "veriloga"))]
+        return false;
+
+        #[cfg(feature = "veriloga")]
+        self.veriloga_analog_devices()
+            .any(|device| device.ringing_ddt_slots().next().is_some())
+    }
+
     #[cfg(feature = "veriloga")]
     fn veriloga_analog_devices(
         &self,
