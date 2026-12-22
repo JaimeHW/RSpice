@@ -17,6 +17,8 @@
 //
 // In an ac analysis the response is H(z) itself. Only a transient analysis has
 // the hold of the output, which delays a signal by half a sample period more.
+// It starts with an empty filter: the output is 0 until the first sample, and
+// settles from there even with a constant input.
 
 `include "disciplines.vams"
 
