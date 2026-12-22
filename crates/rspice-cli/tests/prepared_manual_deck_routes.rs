@@ -884,6 +884,9 @@ fn a_script_sets_the_gates_delay_type_on_every_route() {
 /// so the deck's own analysis runs. ngspice-46 holds the output at 3.3 V,
 /// 0.7 V below the supply, until 4 ns after the input passes 1 V, a quarter
 /// of the supply, and brings it to 0.9 V over the next nanosecond.
+///
+/// The family has a name no other test here gives a bridge file: runs in one
+/// process that disagree on a family's file are refused while the other solves.
 #[test]
 fn a_part_family_takes_its_own_bridges_on_every_route() {
     let dir = test_dir("prepared-bridge-family");
@@ -891,12 +894,12 @@ fn a_part_family_takes_its_own_bridges_on_every_route() {
         &dir,
         "deck.cir",
         "part family\n.param vcc=4\nvin in 0 pulse(0 4 10n 10n 10n 40n 100n)\n\
-         .model nand1 d_nand(rise_delay=2n fall_delay=3n family=\"fam\")\n\
+         .model nand1 d_nand(rise_delay=2n fall_delay=3n family=\"lv\")\n\
          anand [in in] out nand1\nrout out 0 1k\n.control\n\
-         pre_set auto_bridge_fam_d_out =\n\
+         pre_set auto_bridge_lv_d_out =\n\
          + ( \".model auto_da dac_bridge(out_high='%g-0.7' out_low=0.9 t_rise=1n t_fall=1n)\"\n\
          +   \"auto_out%d [ %s ] [ %s ] auto_da\" 1000 )\n\
-         pre_set auto_bridge_fam_d_in =\n\
+         pre_set auto_bridge_lv_d_in =\n\
          + ( \".model auto_ad adc_bridge(in_low='%g/4' in_high='%g/4')\"\n\
          +   \"auto_in%d [ %s ] [ %s ] auto_ad\" 1 )\n.endc\n\
          .tran 0.1n 50n\n.end\n",
