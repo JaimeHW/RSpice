@@ -3889,6 +3889,16 @@ struct ControlRegionWalk {
     pending_lets: Vec<(usize, String)>,
     /// The commands that run before the circuit is loaded.
     preload: PreloadReader,
+    /// The command being read, which a line starting with `+` continues.
+    pending: Option<PendingControlCommand>,
+}
+
+struct PendingControlCommand {
+    line: usize,
+    origin: Option<NetlistSourceLocation>,
+    text: String,
+    /// Whether it runs before the circuit is loaded.
+    preload: bool,
 }
 
 /// What a deck's `.control` regions come to.
@@ -3907,10 +3917,12 @@ impl ControlRegionWalk {
         let in_script = self.in_control || head.eq_ignore_ascii_case(".control");
         let preload = in_script && self.preload.observe(text, line, origin);
         if head.eq_ignore_ascii_case(".control") {
+            self.run_pending();
             self.in_control = true;
             return;
         }
         if head.eq_ignore_ascii_case(".endc") {
+            self.run_pending();
             self.in_control = false;
             return;
         }
@@ -3924,9 +3936,35 @@ impl ControlRegionWalk {
         if body.is_empty() || body.starts_with('*') || body.starts_with('$') {
             return;
         }
-        if preload && body.starts_with('+') {
+        // A blank line or a comment may stand between a command and its
+        // continuation (frontend/inpcom.c:674 inp_stitch_continuation_lines).
+        if let Some(rest) = body.strip_prefix('+')
+            && let Some(pending) = &mut self.pending
+        {
+            pending.text.push(' ');
+            pending.text.push_str(rest);
             return;
         }
+        self.run_pending();
+        self.pending = Some(PendingControlCommand {
+            line,
+            origin: origin.cloned(),
+            text: body.to_owned(),
+            preload,
+        });
+    }
+
+    fn run_pending(&mut self) {
+        let Some(PendingControlCommand {
+            line,
+            origin,
+            text,
+            preload,
+        }) = self.pending.take()
+        else {
+            return;
+        };
+        let body = text.as_str();
         let command = body
             .strip_prefix('.')
             .unwrap_or(body)
@@ -3938,18 +3976,18 @@ impl ControlRegionWalk {
             // `finish` knows what became of it.
             self.dispositions.push(ControlCommandRecord {
                 line,
-                origin: origin.cloned(),
+                origin,
                 command,
                 disposition: ControlCommandDisposition::Dropped,
             });
             return;
         }
 
-        let assignment = control_scalar_let_assignment(text);
+        let assignment = control_scalar_let_assignment(body);
         if let Some((name, expression)) = &assignment {
             self.lets.define(name.clone(), expression);
         }
-        let directives = Netlist::promoted_control_commands_for_line(text, &mut self.lets);
+        let directives = Netlist::promoted_control_commands_for_line(body, &mut self.lets);
 
         let disposition = if directives.is_empty() {
             // Resolved in `finish` once the region says whether anything read
@@ -3968,17 +4006,18 @@ impl ControlRegionWalk {
         self.promoted
             .extend(directives.into_iter().map(|text| PromotedControlCommand {
                 text,
-                origin: origin.cloned(),
+                origin: origin.clone(),
             }));
         self.dispositions.push(ControlCommandRecord {
             line,
-            origin: origin.cloned(),
+            origin,
             command,
             disposition,
         });
     }
 
     fn finish(mut self, retained: Option<Preload>) -> Result<ControlRegions, ParseError> {
+        self.run_pending();
         let consumed = self.lets.consumed_names();
         for (index, name) in self.pending_lets {
             if consumed.contains(&name) {
@@ -6859,6 +6898,45 @@ mod tests {
         let [run, read] = read_by_each_route(&format!("set {template}\nreset"));
         assert_eq!(said(&run), []);
         assert_eq!(said(&read).len(), 1);
+    }
+
+    /// A line that starts with `+` continues the command before it, past a
+    /// comment or a blank line, as ngspice-46 reads the same scripts.
+    #[test]
+    fn a_continued_control_command_is_one_command() {
+        let netlist = Netlist::parse(
+            "continued commands\nv1 a 0 1\nr1 a b 1k\nr2 b 0 1k\n.control\n\
+             save v(a) ; the input\n* and the output\n\n+ v(b)\ntran 0.1u\n+ 4u\n\
+             meas tran top\n+ MAX\n+ v(b)\nset xtrtol\n+ = 3 digital_delay_type = 1\n.endc\n\
+             .end\n",
+        )
+        .unwrap();
+        assert!(
+            matches!(&netlist.analyses[..], [AnalysisCommand::Tran { stop, .. }] if *stop == 4e-6),
+            "{:?}",
+            netlist.analyses
+        );
+        assert_eq!(netlist.measurements.len(), 1);
+        assert_eq!(netlist.options.digital_delay_type, Some(1));
+        let promoted = |command: &str| {
+            netlist
+                .control_dispositions
+                .iter()
+                .filter(|record| record.command == command)
+                .map(|record| (record.line, record.disposition.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            promoted("save"),
+            [(
+                6,
+                ControlCommandDisposition::Promoted {
+                    directives: vec![".save v(a) v(b)".into()],
+                }
+            )]
+        );
+        assert_eq!(promoted("+"), []);
+        assert_eq!(netlist.control_dispositions.len(), 4);
     }
 
     /// ngspice-46 runs the deck's own analyses when its script runs none. A
