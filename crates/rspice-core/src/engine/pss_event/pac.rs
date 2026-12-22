@@ -809,6 +809,10 @@ pub(super) struct Linearizer<'a> {
     /// Each stored `(row, column)`'s index in `G` and `C`.
     positions: std::collections::HashMap<(usize, usize), usize>,
     noise: Option<&'a NoiseCatalog>,
+    /// Whether the runtime Verilog-A instances are read elsewhere, and so
+    /// left out of the operators.
+    #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+    leaves_instances: bool,
 }
 
 impl<'a> Linearizer<'a> {
@@ -829,6 +833,15 @@ impl<'a> Linearizer<'a> {
                 .map(|(index, position)| (position, index))
                 .collect(),
             noise,
+            leaves_instances: false,
+        }
+    }
+
+    /// Leave the runtime Verilog-A instances out of the operators.
+    pub(super) fn without_instances(self) -> Self {
+        Self {
+            leaves_instances: true,
+            ..self
         }
     }
 
@@ -846,6 +859,10 @@ impl<'a> Linearizer<'a> {
     ) -> Result<Operator, SimulationError> {
         let circuit = &mut self.circuit;
         circuit.restore_nonlinear_state(run.transient_trial_state_snapshot());
+        #[cfg(feature = "veriloga")]
+        if self.leaves_instances {
+            *circuit.veriloga_devices_mut() = Default::default();
+        }
         Engine::prepare_small_signal_state(circuit, solution)?;
         // A code model that probes on its live instance keeps no copy in the
         // run's trial state, so the restore above leaves this copy as it was

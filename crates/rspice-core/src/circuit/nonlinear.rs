@@ -680,10 +680,11 @@ impl CircuitData {
     /// state event shooting carries, and whose every move the period map's
     /// recurrence states, is the recurrence's to carry. Any other device whose
     /// state is a coordinate of its own or that the start leaves as the image
-    /// held it does not: a Verilog-A or code model's integrator and event
-    /// state, a core's magnetization, a memristor's internal state, a thermal
-    /// resistor's temperature, and the B3SOI FD/PD models, which keep their
-    /// charges and limiter state inside the device.
+    /// held it does not: a code model's integrator and event state, a core's
+    /// magnetization, a memristor's internal state, a thermal resistor's
+    /// temperature, and the B3SOI FD/PD models, which keep their charges and
+    /// limiter state inside the device. Runtime Verilog-A instances, whose
+    /// integrators are coordinates of their own, are left to the caller.
     pub(crate) fn segment_takes_every_other_charge_from_its_start(&self) -> bool {
         let semiconductors = self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
@@ -697,7 +698,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga-builtins-base")]
         let models = models && !self.has_generated_veriloga_devices();
         #[cfg(feature = "veriloga")]
-        let models = models && !self.has_veriloga_devices() && !self.has_mixed_signal_hosts();
+        let models = models && !self.has_mixed_signal_hosts();
         semiconductors && models
     }
 

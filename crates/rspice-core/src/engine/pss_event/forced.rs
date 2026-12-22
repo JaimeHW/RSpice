@@ -139,7 +139,7 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
     ) -> Result<HeldBecause, SimulationError> {
-        Ok(if self.linearize(image, z, mesh)?.is_some() {
+        Ok(if self.linearize(image, z, mesh)?.is_ok() {
             HeldBecause::Unconfirmed
         } else {
             HeldBecause::Unstated
@@ -174,7 +174,7 @@ impl Orbit<'_> {
             return Ok(None);
         }
         let retained = retained.map_or(&[][..], |orbit| &orbit.monodromy);
-        let Some(linearized) = self.linearize_with_noise(image, z, mesh, noise)? else {
+        let Ok(linearized) = self.linearize_with_noise(image, z, mesh, noise)? else {
             return Ok(None);
         };
         let period = self.config.period();

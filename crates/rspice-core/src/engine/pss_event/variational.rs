@@ -69,15 +69,17 @@
 //! starts from, so a segment from an iterate integrates the iterate's
 //! charges. A memoryless code model whose partials are its outputs' exact
 //! derivatives (an OTA, a varistor) stores nothing, and is linearized at
-//! each point's own solution. A device whose state is a coordinate of its
-//! own or that the start leaves as the image held it (a Verilog-A module's
-//! integrator slots, retained variables and events; any other code model; a
-//! core, a memristor, a thermal resistor; the B3SOI FD/PD models), a stamp
-//! that is not `G + jωC`, the Xyce dialect's one-step integration, or a step
-//! that arrives without its coefficients keeps the finite-difference
-//! columns, and a recurrence the orbit's seeded directions do not confirm
-//! gives way to them. A saltation is exact where the charges are linear, the
-//! source-driven residual is the independent sources' and the companions are
+//! each point's own solution. A runtime Verilog-A instance whose state is its
+//! integrals and derivatives is carried with their outputs as unknowns
+//! ([`super::instances`]). A device whose state is a coordinate of its own or
+//! that the start leaves as the image held it (a Verilog-A module's events
+//! and its other operators; any other code model; a core, a memristor, a
+//! thermal resistor; the B3SOI FD/PD models), a stamp that is not `G + jωC`,
+//! the Xyce dialect's one-step integration, or a step that arrives without
+//! its coefficients keeps the finite-difference columns, and a recurrence the
+//! orbit's seeded directions do not confirm gives way to them. A saltation is
+//! exact where the charges are linear, the source-driven residual is the
+//! independent sources' and the companions are
 //! backward Euler's, the trapezoid's or Gear's; elsewhere it is the nearest
 //! the recurrence states, and the directions decide.
 //!
@@ -107,6 +109,7 @@
 
 use std::cell::RefCell;
 
+use super::instances::{Declined, Instances, SlotMap, StepTolerances};
 use super::newton::Orbit;
 use super::pac::Linearizer;
 use super::pnoise::{NoiseCatalog, PointNoise};
@@ -157,6 +160,110 @@ struct Point {
     noise: Vec<PointNoise>,
     /// The accepted state here of each code model the recurrence carries.
     models: Vec<Vec<Value>>,
+}
+
+/// The unknowns of the recurrence's matrices and the entries they store: the
+/// circuit's, then those the runtime Verilog-A instances add.
+struct Layout {
+    /// How many unknowns the circuit has, and how many there are.
+    circuit: usize,
+    unknowns: usize,
+    positions: Vec<(usize, usize)>,
+    /// Where the circuit's stored entries are among them; empty when no
+    /// instance adds any.
+    places: Vec<usize>,
+    index: std::collections::HashMap<(usize, usize), usize>,
+}
+
+impl Layout {
+    /// The layout beside a matrix that stores its entries; `None` where that
+    /// would not store what the circuit's does.
+    fn of(
+        structure: &StaticMatrix,
+        circuit: usize,
+        instances: &Instances,
+    ) -> Result<Option<(Self, Working)>, SimulationError> {
+        let unknowns = circuit + instances.unknowns();
+        let stored: Vec<(usize, usize)> = structure.stored_positions().collect();
+        let mut entries: std::collections::BTreeSet<(usize, usize)> =
+            instances.positions().into_iter().collect();
+        for position in &stored {
+            entries.remove(position);
+        }
+        let pattern: Vec<(usize, usize, Value)> = stored
+            .iter()
+            .copied()
+            .chain(entries)
+            .map(|(row, col)| (row, col, 0.0))
+            .collect();
+        let mut options = structure.solver_options();
+        options.numeric_factorization = NumericFactorizationPolicy::ReusePivotSequence;
+        let template =
+            StaticMatrix::from_triplets_with_options(unknowns, unknowns, &pattern, options)
+                .map_err(|error| {
+                    SimulationError::Circuit(format!(
+                        "the period map's recurrence has no step matrix: {error}"
+                    ))
+                })?;
+        let positions: Vec<(usize, usize)> = template.stored_positions().collect();
+        let (mut places, mut index) = (Vec::new(), std::collections::HashMap::new());
+        if instances.is_empty() {
+            if positions != stored {
+                return Ok(None);
+            }
+        } else {
+            index.extend(positions.iter().copied().zip(0..));
+            let Some(found) = stored
+                .iter()
+                .map(|position| index.get(position).copied())
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            places = found;
+        }
+        let layout = Self {
+            circuit,
+            unknowns,
+            positions,
+            places,
+            index,
+        };
+        let working = Working {
+            matrix: template,
+            step: None,
+        };
+        Ok(Some((layout, working)))
+    }
+
+    /// Values on the circuit's stored entries, on all of them.
+    fn spread(&self, values: Vec<Value>) -> Vec<Value> {
+        if self.places.is_empty() {
+            return values;
+        }
+        let mut spread = vec![0.0; self.positions.len()];
+        for (&place, value) in self.places.iter().zip(values) {
+            spread[place] = value;
+        }
+        spread
+    }
+
+    /// Add `entries` to `values`; `None` where one has no place.
+    fn add(&self, values: &mut [Value], entries: &[(usize, usize, Value)]) -> Option<()> {
+        for &(row, col, value) in entries {
+            values[*self.index.get(&(row, col))?] += value;
+        }
+        Some(())
+    }
+}
+
+/// The accepted points of a traversal, the part of the first one's `C` that
+/// a segment takes from its solution, and how each coordinate a runtime
+/// Verilog-A instance holds meets the recurrence.
+struct Traversed {
+    points: Vec<Point>,
+    taken: Vec<Value>,
+    slots: Vec<SlotMap>,
 }
 
 /// A corner of the independent drive restarts transient integration even
@@ -576,15 +683,16 @@ impl Orbit<'_> {
             return false;
         }
         let circuit = &image.circuit;
-        let sources = self.basis.code_model_slots().len();
+        let coordinates = self.basis.code_model_slots().len() + self.basis.instance_slots();
         let charges = circuit.segment_takes_every_other_charge_from_its_start();
         // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
         // derivative no charge at either end carries; its law joins the
         // operators of a forced period instead.
         self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
-            && self.basis.dimension() == image.solution.len() + sources
+            && self.basis.dimension() == image.solution.len() + coordinates
             && charges
             && !circuit.capacitors.has_solution_controlled_values()
+            && Instances::admits(circuit).is_ok()
     }
 
     /// `Φ` at `z` by the variational recurrence of one traversal over `mesh`,
@@ -596,20 +704,23 @@ impl Orbit<'_> {
         mesh: &[Value],
     ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
         match self.linearize_with_noise(image, z, mesh, None)? {
-            Some(linearized) => Ok(Some(linearized.recurrence.monodromy()?)),
-            None => Ok(None),
+            Ok(linearized) => Ok(Some(linearized.recurrence.monodromy()?)),
+            Err(Declined(reason)) => {
+                log::debug!("event PSS: no recurrence states the period: {reason:?}");
+                Ok(None)
+            }
         }
     }
 
     /// The variational recurrence of one traversal from `image` with `z`
     /// written over `mesh`, with the traversal's accepted points beside it,
-    /// or `None` where it is not the map's exact derivative.
+    /// or why it is not the map's exact derivative.
     pub(super) fn linearize(
         &self,
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
-    ) -> Result<Option<Linearized>, SimulationError> {
+    ) -> Result<Result<Linearized, Declined>, SimulationError> {
         self.linearize_with_noise(image, z, mesh, None)
     }
 
@@ -621,9 +732,11 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
         noise: Option<&NoiseCatalog>,
-    ) -> Result<Option<Linearized>, SimulationError> {
+    ) -> Result<Result<Linearized, Declined>, SimulationError> {
         if !self.admits_variational(image) {
-            return Ok(None);
+            return Ok(Err(Instances::admits(&image.circuit)
+                .err()
+                .unwrap_or_default()));
         }
         let start = self.basis.write(image, z)?;
         let carried: Vec<usize> = start
@@ -635,26 +748,61 @@ impl Orbit<'_> {
             .map(|(index, _)| index)
             .collect();
         let structure = self.engine.build_matrix(&start.circuit)?;
-        let n = start.solution.len();
-        let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
+        let newton = &self.engine.config.convergence_config;
+        let instances = Instances::of(
+            &start,
+            self.basis,
+            self.config.period() / mesh.len().max(1) as Value,
+            StepTolerances {
+                relative: newton.voltage_reltol,
+                current: newton.current_abstol,
+                voltage: newton.voltage_abstol,
+            },
+        );
+        let mut instances = match instances {
+            Ok(instances) => instances,
+            Err(declined) => return Ok(Err(declined)),
+        };
+        let Some((layout, working)) = Layout::of(&structure, start.solution.len(), &instances)?
+        else {
+            return Ok(Err(Declined::default()));
+        };
         // A step keeps its matrix, its charges' operator and its solution.
         crate::ResourceLimitError::ensure(
             crate::ResourceKind::ResultValues,
-            mesh.len().saturating_mul(2 * positions.len() + n),
+            mesh.len()
+                .saturating_mul(2 * layout.positions.len() + layout.unknowns),
             self.engine.config.resource_limits.max_result_values,
         )?;
-        let Some(mut points) = self.linearized_points(&start, mesh, &structure, noise, &carried)?
-        else {
-            return Ok(None);
+        let traversed = self.linearized_points(
+            &start,
+            mesh,
+            (&structure, &layout),
+            noise,
+            &carried,
+            &mut instances,
+        )?;
+        let Traversed {
+            mut points,
+            taken,
+            slots,
+        } = match traversed {
+            Ok(traversed) => traversed,
+            Err(declined) => return Ok(Err(declined)),
         };
         if noise.is_some() {
             continue_noise_trapezoids(&mut points);
         }
         let sites = SwitchSite::sites(&start.circuit);
-        let Some((steps, working, sources)) =
-            Self::recurrence_steps(&start.circuit, &mut points, &structure, &sites, &carried)?
+        let Some((steps, working, sources)) = Self::recurrence_steps(
+            &start.circuit,
+            &mut points,
+            (&layout, working),
+            &sites,
+            &carried,
+        )?
         else {
-            return Ok(None);
+            return Ok(Err(Declined::default()));
         };
         // Each source a code model holds as a coordinate of `z`.
         let Some(coordinates) = self
@@ -664,7 +812,7 @@ impl Orbit<'_> {
             .map(|slot| sources.iter().position(|source| *source == slot))
             .collect::<Option<Vec<_>>>()
         else {
-            return Ok(None);
+            return Ok(Err(Declined::default()));
         };
         let instants = steps.iter().filter(|step| step.saltation.is_some()).count();
         let c0 = std::mem::take(&mut points[0].c);
@@ -675,13 +823,19 @@ impl Orbit<'_> {
             .collect();
         let (times, solutions) = points
             .into_iter()
-            .map(|point| (point.time, point.solution))
+            .map(|mut point| {
+                point.solution.truncate(layout.circuit);
+                (point.time, point.solution)
+            })
             .unzip();
-        Ok(Some(Linearized {
+        Ok(Ok(Linearized {
             recurrence: Recurrence {
-                n,
-                positions,
+                circuit: layout.circuit,
+                n: layout.unknowns,
+                positions: layout.positions,
                 c0,
+                taken,
+                slots,
                 steps,
                 instants,
                 sources: sources.len(),
@@ -695,16 +849,18 @@ impl Orbit<'_> {
     }
 
     /// One traversal from `start`, linearized at every accepted point, with
-    /// the device noise sources there when `noise` asks for them, or `None`
-    /// when its stamps are not `G + jωC`.
+    /// the device noise sources there when `noise` asks for them; or why it
+    /// is not: its stamps are not `G + jωC`, or an instance does something
+    /// the recurrence does not state.
     fn linearized_points(
         &self,
         start: &CapturedTransientState,
         mesh: &[Value],
-        structure: &StaticMatrix,
+        (structure, layout): (&StaticMatrix, &Layout),
         noise: Option<&NoiseCatalog>,
         carried: &[usize],
-    ) -> Result<Option<Vec<Point>>, SimulationError> {
+        instances: &mut Instances,
+    ) -> Result<Result<Traversed, Declined>, SimulationError> {
         let sites = SwitchSite::sites(&start.circuit);
         let models = |circuit: &CircuitData| -> Vec<Vec<Value>> {
             carried
@@ -714,6 +870,9 @@ impl Orbit<'_> {
         };
         let with_noise = noise.is_some();
         let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
+        if !instances.is_empty() {
+            linearizer = linearizer.without_instances();
+        }
         let first =
             linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, with_noise)?;
         let doubled =
@@ -730,8 +889,39 @@ impl Orbit<'_> {
             .chain(first.c.iter().zip(&doubled.c))
             .any(|(a, b)| (a - b).abs() > 1.0e-9 * a.abs().max(b.abs()).max(1.0e-12 * scale))
         {
-            return Ok(None);
+            return Ok(Err(Declined::default()));
         }
+        // The instances' operators at a point beside the circuit's, their
+        // unknowns closing its solution; with `C` before their charges.
+        let extended = |instances: &mut Instances,
+                        point: Point,
+                        circuit: &CircuitData|
+         -> Result<(Point, Vec<Value>), Declined> {
+            if instances.is_empty() {
+                return Ok((point, Vec::new()));
+            }
+            let stamped =
+                instances.stamp(point.time, circuit, &point.solution, point.step.as_ref())?;
+            let (mut g, mut c) = (layout.spread(point.g), layout.spread(point.c));
+            let mut solution = point.solution;
+            solution.extend(stamped.unknowns);
+            let placed = layout
+                .add(&mut g, &stamped.g)
+                .and_then(|()| layout.add(&mut c, &stamped.integrals));
+            let taken = c.clone();
+            placed
+                .and_then(|()| layout.add(&mut c, &stamped.charges))
+                .ok_or_else(Declined::default)?;
+            Ok((
+                Point {
+                    g,
+                    c,
+                    solution,
+                    ..point
+                },
+                taken,
+            ))
+        };
         let first = Point {
             time: start.time,
             switches: sample_switches(&start.circuit, &sites, &start.solution),
@@ -742,10 +932,19 @@ impl Orbit<'_> {
             noise: first.noise,
             models: models(&start.circuit),
         };
+        let (first, mut taken) = match extended(&mut *instances, first, &start.circuit) {
+            Ok(first) => first,
+            Err(declined) => return Ok(Err(declined)),
+        };
         let linearizer = RefCell::new(linearizer);
+        let carried_instances = RefCell::new(&mut *instances);
+        let declined = RefCell::new(None);
         let points = RefCell::new(vec![first]);
         let observer =
             |time: Value, circuit: &CircuitData, solution: &[Value], step: Option<AcceptedStep>| {
+                if declined.borrow().is_some() {
+                    return Ok(());
+                }
                 let operator = linearizer
                     .borrow_mut()
                     .operator(time, circuit, solution, 1.0, with_noise)?;
@@ -758,6 +957,13 @@ impl Orbit<'_> {
                     step,
                     noise: operator.noise,
                     models: models(circuit),
+                };
+                let point = match extended(&mut carried_instances.borrow_mut(), point, circuit) {
+                    Ok((point, _)) => point,
+                    Err(reason) => {
+                        *declined.borrow_mut() = Some(reason);
+                        return Ok(());
+                    }
                 };
                 let mut points = points.borrow_mut();
                 // The segment offers its start, and an instant it accepts twice
@@ -784,11 +990,21 @@ impl Orbit<'_> {
             Some(observer),
             self.abort,
         )?;
+        if let Some(declined) = declined.into_inner() {
+            return Ok(Err(declined));
+        }
         let points = points.into_inner();
         if points.len() < 2 || points[1..].iter().any(|point| point.step.is_none()) {
-            return Ok(None);
+            return Ok(Err(Declined::default()));
         }
-        Ok(Some(points))
+        if instances.is_empty() {
+            taken.clone_from(&points[0].c);
+        }
+        Ok(instances.slots().map(|slots| Traversed {
+            points,
+            taken,
+            slots,
+        }))
     }
 
     /// Each step's matrix, charge operator, weights and saltation, with the
@@ -800,31 +1016,12 @@ impl Orbit<'_> {
     fn recurrence_steps(
         circuit: &CircuitData,
         points: &mut [Point],
-        structure: &StaticMatrix,
+        (layout, mut working): (&Layout, Working),
         sites: &[SwitchSite],
         carried: &[usize],
     ) -> Result<Option<RecurrenceSteps>, SimulationError> {
-        let n = points[0].solution.len();
-        let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
-        let mut options = structure.solver_options();
-        options.numeric_factorization = NumericFactorizationPolicy::ReusePivotSequence;
-        let pattern: Vec<(usize, usize, Value)> = positions
-            .iter()
-            .map(|&(row, col)| (row, col, 0.0))
-            .collect();
-        let template =
-            StaticMatrix::from_triplets_with_options(n, n, &pattern, options).map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "the period map's recurrence has no step matrix: {error}"
-                ))
-            })?;
-        if !template.stored_positions().eq(positions.iter().copied()) {
-            return Ok(None);
-        }
-        let mut working = Working {
-            matrix: template,
-            step: None,
-        };
+        let n = layout.unknowns;
+        let positions = &layout.positions;
         // The companions' charge derivatives at the latest three points, and
         // the latest two charge steps, which a saltation moves with its
         // instant. A circuit with no switch and no code model has none.
@@ -868,7 +1065,7 @@ impl Orbit<'_> {
                 *value += weights.0 * c;
             }
             let after = &*after;
-            derivatives.advance(&positions, before, after, weights);
+            derivatives.advance(positions, before, after, weights);
             let stretch = Stretch::of(&step, before.step.as_ref());
             let mut saltation = None;
             // The step's start moves once, with the switch whose crossing it
@@ -945,7 +1142,7 @@ impl Orbit<'_> {
                 }
                 if rate != 0.0 {
                     let mut charge = vec![0.0; n];
-                    multiply(&positions, &before.c, &w, &mut charge);
+                    multiply(positions, &before.c, &w, &mut charge);
                     let history = charge
                         .iter()
                         .zip(&reach)
@@ -1321,12 +1518,21 @@ pub(super) struct Linearized {
 /// Each change is the rank-one term `u·ℓᵀ` of its step, so the
 /// transposed step ([`Recurrence::retreat`]) is the same arithmetic in
 /// reverse. A period starts as a segment leaves its image, `δQ_{−1} = δQ_0 =
-/// C_0·δx_0` and `δQ̇_0 = 0`, so the period's map is `δx_0 → δx_N`.
+/// C_0·δx_0` and `δQ̇_0 = 0`, so the period's map is `δx_0 → δx_N`. The part of
+/// `C_0` that runtime Verilog-A instances store starts from their own slots
+/// instead ([`super::instances`]).
 pub(super) struct Recurrence {
+    /// How many unknowns the circuit has; the instances' close the `n`.
+    circuit: usize,
     n: usize,
     positions: Vec<(usize, usize)>,
     /// `C_0`.
     c0: Vec<Value>,
+    /// The part of `C_0` whose charges a period takes from `δx_0`.
+    taken: Vec<Value>,
+    /// How each coordinate of `z` a runtime Verilog-A instance holds meets
+    /// the variations.
+    slots: Vec<SlotMap>,
     steps: Vec<Step>,
     /// How many instants the traversal's landings date.
     instants: usize,
@@ -1389,6 +1595,9 @@ pub(super) struct Adjoints {
     unused: Vec<Value>,
     /// With respect to `δq` of each code model source.
     sources: Vec<Value>,
+    /// With respect to the charge a period starts with, once its first step
+    /// is transposed.
+    charge: Vec<Value>,
 }
 
 impl Adjoints {
@@ -1431,9 +1640,18 @@ impl Recurrence {
     }
 
     /// How many coordinates the period's state has: the circuit's unknowns,
-    /// then each code model coordinate of `z`.
+    /// then each runtime Verilog-A instance's and each code model's
+    /// coordinates of `z`.
     pub(super) fn state_dimension(&self) -> usize {
-        self.n + self.coordinates.len()
+        self.circuit + self.slots.len() + self.coordinates.len()
+    }
+
+    /// A state's parts: the circuit's unknowns, the instances' coordinates
+    /// and the code models'.
+    fn parts<'a>(&self, state: &'a [Value]) -> (&'a [Value], &'a [Value], &'a [Value]) {
+        let (unknowns, rest) = state.split_at(self.circuit);
+        let (slots, models) = rest.split_at(self.slots.len());
+        (unknowns, slots, models)
     }
 
     /// How many steps the traversal took.
@@ -1483,20 +1701,41 @@ impl Recurrence {
     }
 
     /// The variations a period starts from, `count` states of
-    /// [`Recurrence::state_dimension`] values apiece: `δx_0`, then each code
-    /// model coordinate's `δq_0`. A source that is no coordinate of `z` is
-    /// dated inside the period and starts from zero.
+    /// [`Recurrence::state_dimension`] values apiece: `δx_0`, then each
+    /// instance's slots and each code model coordinate's `δq_0`. A source
+    /// that is no coordinate of `z` is dated inside the period and starts
+    /// from zero.
     pub(super) fn start_state(&self, state: &[Value], count: usize) -> Variations {
         let (n, m) = (self.n, self.sources);
-        let mut x = Vec::with_capacity(n * count);
+        let mut x = vec![0.0; n * count];
+        let mut entered = vec![0.0; if self.slots.is_empty() { 0 } else { n * count }];
         let mut sources = vec![0.0; m * count];
         for (j, column) in state.chunks_exact(self.state_dimension()).enumerate() {
-            x.extend_from_slice(&column[..n]);
-            for (&source, &value) in self.coordinates.iter().zip(&column[n..]) {
+            let (unknowns, slots, models) = self.parts(column);
+            let x = &mut x[j * n..(j + 1) * n];
+            x[..self.circuit].copy_from_slice(unknowns);
+            for (slot, &value) in self.slots.iter().zip(slots) {
+                match slot {
+                    SlotMap::Unknown(unknown) => x[*unknown] = value,
+                    SlotMap::Charge { enters, .. } => {
+                        for &(row, weight) in enters {
+                            entered[j * n + row] += weight * value;
+                        }
+                    }
+                }
+            }
+            for (&source, &value) in self.coordinates.iter().zip(models) {
                 sources[j * m + source] = value;
             }
         }
-        self.start_with_sources(x, sources, count)
+        let mut start = self.start_with_sources(x, sources, count);
+        for (charge, entered) in start.charge.iter_mut().zip(&entered) {
+            *charge += entered;
+        }
+        if !entered.is_empty() {
+            start.earlier.clone_from(&start.charge);
+        }
+        start
     }
 
     /// Each variation's state where `variations` stands, as
@@ -1505,7 +1744,14 @@ impl Recurrence {
         let (n, m) = (self.n, self.sources);
         let mut state = Vec::with_capacity(self.state_dimension() * variations.count);
         for j in 0..variations.count {
-            state.extend_from_slice(&variations.x[j * n..(j + 1) * n]);
+            let x = &variations.x[j * n..(j + 1) * n];
+            state.extend_from_slice(&x[..self.circuit]);
+            state.extend(self.slots.iter().map(|slot| match slot {
+                SlotMap::Unknown(unknown) => x[*unknown],
+                SlotMap::Charge { reads, .. } => {
+                    reads.iter().map(|&(col, partial)| partial * x[col]).sum()
+                }
+            }));
             state.extend(
                 self.coordinates
                     .iter()
@@ -1520,7 +1766,7 @@ impl Recurrence {
         let n = self.n;
         let mut charge = vec![0.0; n * count];
         for (x, charge) in x.chunks_exact(n).zip(charge.chunks_exact_mut(n)) {
-            multiply(&self.positions, &self.c0, x, charge);
+            multiply(&self.positions, &self.taken, x, charge);
         }
         Variations {
             count,
@@ -1709,41 +1955,31 @@ impl Recurrence {
     /// `Φ`, row-major, through the steps a block of columns at a time. A
     /// coordinate no charge reads maps to zero.
     pub(super) fn monodromy(&self) -> Result<Vec<Vec<Value>>, SimulationError> {
-        let (n, m) = (self.n, self.sources);
-        // The code model coordinates close `z`.
-        let dimension = n + self.coordinates.len();
-        let mut read = vec![false; n];
-        for (&(_, col), value) in self.positions.iter().zip(&self.c0) {
+        let dimension = self.state_dimension();
+        let mut read = vec![false; self.n];
+        for (&(_, col), value) in self.positions.iter().zip(&self.taken) {
             read[col] |= *value != 0.0;
         }
-        let columns: Vec<usize> = (0..n)
+        let columns: Vec<usize> = (0..self.circuit)
             .filter(|&col| read[col])
-            .chain(n..dimension)
+            .chain(self.circuit..dimension)
             .collect();
         let mut phi = vec![vec![0.0; dimension]; dimension];
         let mut work = Work::default();
         for chunk in columns.chunks(COLUMNS_PER_BLOCK) {
             let count = chunk.len();
-            let mut x = vec![0.0; n * count];
-            let mut sources = vec![0.0; m * count];
-            for (j, &col) in chunk.iter().enumerate() {
-                match col.checked_sub(n) {
-                    None => x[j * n + col] = 1.0,
-                    Some(coordinate) => sources[j * m + self.coordinates[coordinate]] = 1.0,
-                }
+            let mut units = vec![0.0; dimension * count];
+            for (unit, &col) in units.chunks_exact_mut(dimension).zip(chunk) {
+                unit[col] = 1.0;
             }
-            let mut variations = self.start_with_sources(x, sources, count);
+            let mut variations = self.start_state(&units, count);
             for index in 0..self.steps.len() {
                 self.advance(index, &mut variations, None, &mut work)?;
             }
-            for (j, &col) in chunk.iter().enumerate() {
-                for (row, values) in phi.iter_mut().enumerate() {
-                    values[col] = match row.checked_sub(n) {
-                        None => variations.x[j * n + row],
-                        Some(coordinate) => {
-                            variations.sources[j * m + self.coordinates[coordinate]]
-                        }
-                    };
+            let ends = self.state(&variations);
+            for (end, &col) in ends.chunks_exact(dimension).zip(chunk) {
+                for (values, end) in phi.iter_mut().zip(end) {
+                    values[col] = *end;
                 }
             }
         }
@@ -1894,14 +2130,27 @@ impl Recurrence {
 
     /// The adjoints at the period's end of the functionals of the state
     /// there, one per [`Recurrence::state_dimension`] values of `state`:
-    /// `δx_N`, then each code model coordinate's `δq_N`.
+    /// `δx_N`, then each instance's slots and each code model coordinate's
+    /// `δq_N`.
     pub(super) fn end_adjoints(&self, state: &[Value], count: usize) -> Adjoints {
         let (n, m) = (self.n, self.sources);
-        let mut x = Vec::with_capacity(n * count);
+        let mut x = vec![0.0; n * count];
         let mut sources = vec![0.0; m * count];
         for (j, column) in state.chunks_exact(self.state_dimension()).enumerate() {
-            x.extend_from_slice(&column[..n]);
-            for (&source, &value) in self.coordinates.iter().zip(&column[n..]) {
+            let (unknowns, slots, models) = self.parts(column);
+            let x = &mut x[j * n..(j + 1) * n];
+            x[..self.circuit].copy_from_slice(unknowns);
+            for (slot, &value) in self.slots.iter().zip(slots) {
+                match slot {
+                    SlotMap::Unknown(unknown) => x[*unknown] += value,
+                    SlotMap::Charge { reads, .. } => {
+                        for &(col, partial) in reads {
+                            x[col] += partial * value;
+                        }
+                    }
+                }
+            }
+            for (&source, &value) in self.coordinates.iter().zip(models) {
                 sources[j * m + source] = value;
             }
         }
@@ -1918,6 +2167,7 @@ impl Recurrence {
                 .and_then(|last| self.instant(last)),
             unused: Vec::new(),
             sources,
+            charge: Vec::new(),
         }
     }
 
@@ -1933,9 +2183,22 @@ impl Recurrence {
             .zip(adjoints.earlier.chunks_exact(n))
             .enumerate()
         {
-            let at = gradient.len();
-            gradient.extend_from_slice(x);
-            multiply_transposed(&self.positions, &self.c0, earlier, &mut gradient[at..]);
+            // `δQ_{−1}` and `δQ_0` start alike: what `retreat` made of the
+            // second in `x`, the first adds.
+            let mut start = x.to_vec();
+            multiply_transposed(&self.positions, &self.taken, earlier, &mut start);
+            gradient.extend_from_slice(&start[..self.circuit]);
+            gradient.extend(self.slots.iter().map(|slot| {
+                match slot {
+                    SlotMap::Unknown(unknown) => start[*unknown],
+                    SlotMap::Charge { enters, .. } => enters
+                        .iter()
+                        .map(|&(row, weight)| {
+                            weight * (earlier[row] + adjoints.charge[j * n + row])
+                        })
+                        .sum(),
+                }
+            }));
             gradient.extend(
                 self.coordinates
                     .iter()
@@ -1967,6 +2230,7 @@ impl Recurrence {
             delays,
             latest,
             sources,
+            charge: started,
             ..
         } = adjoints;
         let dot = |a: &[Value], b: &[Value]| -> Value { a.iter().zip(b).map(|(a, b)| a * b).sum() };
@@ -2060,7 +2324,12 @@ impl Recurrence {
         rate.extend(rhs.iter().map(|b| i1 * b));
         x.clear();
         x.resize(n * count, 0.0);
-        let charges = self.charges(index);
+        let charges = if index == 0 {
+            started.clone_from(charge);
+            &self.taken
+        } else {
+            self.charges(index)
+        };
         for (charge, x) in charge.chunks_exact(n).zip(x.chunks_exact_mut(n)) {
             multiply_transposed(&self.positions, charges, charge, x);
         }

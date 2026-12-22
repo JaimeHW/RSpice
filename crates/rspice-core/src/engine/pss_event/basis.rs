@@ -353,7 +353,7 @@ fn probe_models(
 /// writes (a toggle an event flips is accepted state even where no path
 /// reads it first).
 #[cfg(feature = "veriloga")]
-fn retained_slots(device: &crate::device::veriloga::VerilogADevice) -> Vec<usize> {
+pub(super) fn retained_slots(device: &crate::device::veriloga::VerilogADevice) -> Vec<usize> {
     let retained = device.retained_variables();
     device
         .variables()
@@ -456,6 +456,27 @@ impl ShootingBasis {
         let at = self.switches + self.signals + self.discrete_retained.len();
         self.words = names.len();
         self.discrete_names.splice(at..at, names);
+    }
+
+    /// Each runtime Verilog-A instance's place in the circuit, its integrator
+    /// slots and the variables it keeps among the coordinates, in the order
+    /// they follow the circuit's unknowns in `z`.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn instance_coordinates(
+        &self,
+    ) -> impl Iterator<Item = (usize, Vec<usize>, &[usize])> + '_ {
+        self.models.iter().map(|model| {
+            (
+                model.device,
+                model.states.iter().map(|&(slot, _)| slot).collect(),
+                model.reals.as_slice(),
+            )
+        })
+    }
+
+    /// How many coordinates the runtime Verilog-A instances hold.
+    pub(super) fn instance_slots(&self) -> usize {
+        self.dimension() - self.unknowns - self.code_model_reals()
     }
 
     /// Each carried code model coordinate's instance and accepted-state

@@ -39,6 +39,7 @@ mod basis;
 mod boundary;
 mod certify;
 mod forced;
+mod instances;
 mod mesh;
 mod monodromy;
 mod newton;

@@ -25,7 +25,7 @@
 //! state, so the primed history is never disturbed and no evaluation depends
 //! on the ones before it.
 
-use super::VerilogADevice;
+use super::{VerilogADevice, VerilogADeviceCheckpoint};
 use crate::Value;
 use rspice_veriloga::vm::{
     IntegrationCoefficients, PeriodicOperatorAxis, PeriodicOperatorKind, PeriodicOperatorRecord,
@@ -90,6 +90,18 @@ pub(crate) enum FramedError {
     Time(Value, String),
     /// The frame is gone.
     LostFrame,
+}
+
+impl Display for FramedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Setup(phase, error) => write!(f, "{phase} failed: {error}"),
+            Self::Control(error) => write!(f, "a digital input failed: {error}"),
+            Self::Stamp(error) => write!(f, "{error}"),
+            Self::Time(time, error) => write!(f, "at t = {time:e} s: {error}"),
+            Self::LostFrame => write!(f, "its operator-state frame is gone"),
+        }
+    }
 }
 
 /// How far a module's equations may move for a solver not to see it:
@@ -233,6 +245,109 @@ impl FramedInstance {
         Ok(())
     }
 
+    /// Hold each variable `(slot, value)` that the module keeps from one
+    /// accepted point to the next.
+    pub(crate) fn hold_variables(&mut self, held: &[(usize, Value)]) -> Result<(), FramedError> {
+        let hold = |checkpoint: &mut VerilogADeviceCheckpoint| {
+            for &(slot, value) in held {
+                if let Some(variable) = checkpoint.accepted.variables.get_mut(slot) {
+                    *variable = value;
+                }
+            }
+        };
+        Self::edit_accepted(
+            &mut self.static_probe,
+            IntegrationCoefficients::inactive(),
+            hold,
+        )?;
+        let companion = self.charge_probe.integration_coefficients().0;
+        Self::edit_accepted(&mut self.charge_probe, companion, hold)
+    }
+
+    /// Change what `probe` holds accepted, on the same companion `rule`: a
+    /// restore leaves an instance on none.
+    fn edit_accepted(
+        probe: &mut VerilogADevice,
+        rule: IntegrationCoefficients,
+        edit: impl Fn(&mut VerilogADeviceCheckpoint),
+    ) -> Result<(), FramedError> {
+        let failed = |error: &dyn Display| FramedError::Setup("state setup", error.to_string());
+        let mut checkpoint = probe.checkpoint_state().map_err(|error| failed(&error))?;
+        edit(&mut checkpoint);
+        probe
+            .validate_checkpoint_state(&checkpoint)
+            .map_err(|error| failed(&error))?;
+        probe.apply_validated_checkpoint_state(&checkpoint);
+        probe
+            .try_set_integration_coefficients(rule)
+            .map_err(|error| failed(&error))
+    }
+
+    /// For each `ddt` state slot of `slots`, the charge that a unit of it
+    /// puts on each of [`Self::equation_rows`]: the companion's current falls
+    /// by that charge over `h` for a unit more of the slot's accepted value,
+    /// read at `solution` with the operators at `outputs`.
+    pub(crate) fn charge_weights(
+        &self,
+        slots: &[usize],
+        solution: &[Value],
+        outputs: &[Value],
+    ) -> Result<Vec<Vec<Value>>, FramedError> {
+        let companion = self.charge_probe.integration_coefficients().0;
+        let accepted = self.accepted_at(solution, outputs)?;
+        let residual = |raised: Option<usize>| -> Result<Vec<Value>, FramedError> {
+            let mut probe = accepted.clone();
+            Self::edit_accepted(&mut probe, companion, |checkpoint| {
+                if let Some(value) =
+                    raised.and_then(|slot| checkpoint.accepted.state_values_prev.get_mut(slot))
+                {
+                    *value += 1.0;
+                }
+            })?;
+            Ok(Self::probe(&mut probe, solution)?.residual)
+        };
+        let rest = residual(None)?;
+        slots
+            .iter()
+            .map(|&slot| {
+                let raised = residual(Some(slot))?;
+                Ok(self
+                    .equation_rows
+                    .iter()
+                    .map(|&row| self.interval * (rest[row] - raised[row]))
+                    .collect())
+            })
+            .collect()
+    }
+
+    /// Every state slot's value at `solution` with the operators at
+    /// `outputs`: a `ddt`'s is its own charge there.
+    pub(crate) fn slot_values(
+        &self,
+        solution: &[Value],
+        outputs: &[Value],
+    ) -> Result<Vec<Value>, FramedError> {
+        self.accepted_at(solution, outputs)?
+            .checkpoint_state()
+            .map(|checkpoint| checkpoint.accepted.state_values_prev)
+            .map_err(|error| FramedError::Stamp(error.to_string()))
+    }
+
+    /// The charge copy with `solution` and the operators' `outputs` accepted.
+    fn accepted_at(
+        &self,
+        solution: &[Value],
+        outputs: &[Value],
+    ) -> Result<VerilogADevice, FramedError> {
+        let mut probe = self.charge_probe.clone();
+        probe.set_periodic_operator_outputs(outputs, None);
+        Self::probe(&mut probe, solution)?;
+        probe
+            .try_advance_state()
+            .map_err(|error| FramedError::Stamp(error.to_string()))?;
+        Ok(probe)
+    }
+
     /// Evaluate at `time` from now on.
     pub(crate) fn set_time(&mut self, time: Value) -> Result<(), FramedError> {
         for probe in [&mut self.static_probe, &mut self.charge_probe] {
@@ -282,8 +397,12 @@ impl FramedInstance {
         Ok(Probe { residual, jacobian })
     }
 
-    /// What the operators saw in the last [`Self::current`].
+    /// What the operators saw in the last [`Self::current`]; nothing for an
+    /// instance that has none.
     pub(crate) fn record(&self) -> Result<PeriodicOperatorRecord, FramedError> {
+        if self.sites == 0 {
+            return Ok(PeriodicOperatorRecord::default());
+        }
         self.static_probe
             .periodic_operator_record()
             .cloned()

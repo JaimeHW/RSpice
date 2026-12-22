@@ -1,0 +1,197 @@
+//! Runtime Verilog-A instances in the period map's recurrence
+//! ([`super::variational`]).
+//!
+//! An instance is a memoryless network of the circuit's unknowns and its
+//! operators' outputs ([`crate::device::veriloga::framed`]). The charges its
+//! equations store are part of the recurrence's `C`, as a capacitor's are,
+//! and each output the equations cannot hold as a charge is an unknown `y`
+//! with a row of its own:
+//!
+//! - an `idt` or `idtmod` of `u`: `dy/dt − u(x, y) = 0`;
+//! - a `ddt` of `u` that is no charge's derivative: `du(x, y)/dt − y = 0`.
+//!
+//! The companion each step integrated the circuit's charges on integrates
+//! these too, which every step is held to. An `idtmod`'s unknown is its
+//! unwrapped integral: between wraps it moves as its wrapped value does, and
+//! the instance's equations must not see the wrap.
+//!
+//! **The state.** Event shooting takes each `ddt` slot's charge as a
+//! coordinate of its own, which a segment starts from as the coordinates
+//! give it and not as the solution does. So a period starts with the
+//! instance's rows charged by its slots, `W·δq`, and ends with each slot at
+//! the charge the end's unknowns give it, `D·δx`. An `idt`'s slot is its
+//! unknown.
+//!
+//! A real variable the instance keeps unchanged over the period (a gain an
+//! `@(initial_step)` sets) is a coordinate too: an unknown `r` with
+//! `dr/dt = 0`.
+
+use super::basis::ShootingBasis;
+use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
+use crate::{CircuitData, Value};
+
+#[cfg(feature = "veriloga")]
+mod veriloga;
+#[cfg(feature = "veriloga")]
+use veriloga::Instance;
+
+/// Why the recurrence does not state a period: a sentence that names the
+/// Verilog-A instance it cannot carry, when one is the reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Declined(pub(super) Option<String>);
+
+/// What the instances add to an accepted point's operators.
+#[derive(Default)]
+pub(super) struct Stamped {
+    /// Their unknowns' values.
+    pub(super) unknowns: Vec<Value>,
+    pub(super) g: Vec<(usize, usize, Value)>,
+    /// The part of `C` a period's start takes from its unknowns: the unit
+    /// charge of each integral.
+    pub(super) integrals: Vec<(usize, usize, Value)>,
+    /// The part it takes from the `ddt` slots: the charges of the equations.
+    pub(super) charges: Vec<(usize, usize, Value)>,
+}
+
+/// How a coordinate of `z` that an instance holds meets the recurrence.
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub(super) enum SlotMap {
+    /// It is this unknown.
+    Unknown(usize),
+    /// It is a `ddt`'s charge.
+    Charge {
+        /// The charge a unit of it puts on each row where a period starts.
+        enters: Vec<(usize, Value)>,
+        /// Its partials in the unknowns where a period ends.
+        reads: Vec<(usize, Value)>,
+    },
+}
+
+/// How far a carried instance's equations may move where an `idtmod` wraps
+/// for a step not to see it: the traversal's own relative tolerance and its
+/// absolute ones of a current and a voltage.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+pub(super) struct StepTolerances {
+    pub(super) relative: Value,
+    pub(super) current: Value,
+    pub(super) voltage: Value,
+}
+
+/// A build without Verilog-A carries none.
+#[cfg(not(feature = "veriloga"))]
+enum Instance {}
+
+#[cfg(not(feature = "veriloga"))]
+impl Instance {
+    fn all(
+        _start: &CapturedTransientState,
+        _basis: &ShootingBasis,
+        _interval: Value,
+        _tolerances: StepTolerances,
+    ) -> Result<Vec<Self>, Declined> {
+        Ok(Vec::new())
+    }
+
+    fn unknowns(&self) -> usize {
+        match *self {}
+    }
+
+    fn positions(&self, _add: &mut dyn FnMut(usize, usize)) {
+        match *self {}
+    }
+
+    fn stamp(
+        &mut self,
+        _time: Value,
+        _circuit: &CircuitData,
+        _solution: &[Value],
+        _step: Option<&AcceptedStep>,
+        _stamped: &mut Stamped,
+    ) -> Result<(), Declined> {
+        match *self {}
+    }
+
+    fn slots(&self) -> Result<Vec<SlotMap>, Declined> {
+        match *self {}
+    }
+}
+
+/// The instances one traversal's recurrence carries, in `z`'s order.
+pub(super) struct Instances {
+    list: Vec<Instance>,
+}
+
+impl Instances {
+    /// Whether the recurrence carries every runtime Verilog-A instance of
+    /// `circuit`, as far as their modules say; or why not.
+    pub(super) fn admits(circuit: &CircuitData) -> Result<(), Declined> {
+        #[cfg(feature = "veriloga")]
+        for device in circuit.veriloga_devices().iter() {
+            Instance::admits(device)?;
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = circuit;
+        Ok(())
+    }
+
+    /// The instances of the traversal that leaves `start`, their charges
+    /// read over `interval`, about one step.
+    pub(super) fn of(
+        start: &CapturedTransientState,
+        basis: &ShootingBasis,
+        interval: Value,
+        tolerances: StepTolerances,
+    ) -> Result<Self, Declined> {
+        Self::admits(&start.circuit)?;
+        Ok(Self {
+            list: Instance::all(start, basis, interval, tolerances)?,
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// How many unknowns they add to the circuit's.
+    pub(super) fn unknowns(&self) -> usize {
+        self.list.iter().map(Instance::unknowns).sum()
+    }
+
+    /// Every entry their operators may fill.
+    pub(super) fn positions(&self) -> Vec<(usize, usize)> {
+        let mut positions = Vec::new();
+        for instance in &self.list {
+            instance.positions(&mut |row, col| positions.push((row, col)));
+        }
+        positions
+    }
+
+    /// What they add to the operators of the point accepted at `time`, whose
+    /// circuit and solution are `circuit` and `solution` and which `step`
+    /// reached.
+    pub(super) fn stamp(
+        &mut self,
+        time: Value,
+        circuit: &CircuitData,
+        solution: &[Value],
+        step: Option<&AcceptedStep>,
+    ) -> Result<Stamped, Declined> {
+        let mut stamped = Stamped::default();
+        for instance in &mut self.list {
+            instance.stamp(time, circuit, solution, step, &mut stamped)?;
+        }
+        Ok(stamped)
+    }
+
+    /// How each of their coordinates of `z` meets the recurrence, in order,
+    /// with the period's end where [`Self::stamp`] last read them.
+    pub(super) fn slots(&self) -> Result<Vec<SlotMap>, Declined> {
+        let mut slots = Vec::new();
+        for instance in &self.list {
+            slots.extend(instance.slots()?);
+        }
+        Ok(slots)
+    }
+}
