@@ -47,6 +47,7 @@ pub(crate) use storage::{
     SolutionDependentCapacitorSpec, SolutionDependentCapacitorState, Vdmoses,
 };
 mod analog_tasks;
+mod behavioral_resistor;
 #[cfg(feature = "veriloga-builtins-base")]
 mod builtin_topology;
 mod construction;
@@ -157,6 +158,8 @@ fn generated_catalog_op_label(text: &str) -> Option<&'static str> {
 }
 pub(crate) mod xyce_dae;
 pub(crate) mod xyce_load;
+
+pub(crate) use behavioral_resistor::{BehavioralResistor, ConductanceReader};
 
 #[inline]
 fn solution_node_voltage(solution: &[Value], node: NodeId) -> Option<Value> {
@@ -476,15 +479,6 @@ pub(crate) struct ResistorNoisePolicy {
     pub(crate) absolute_temperature: Option<Value>,
     pub(crate) temperature_offset: Value,
     pub(crate) flicker: Option<ResistorFlickerNoise>,
-}
-
-/// A lowered resistor's conductance alone. At zero terminal voltage its
-/// current is zero even when its conductance and thermal noise are not.
-#[derive(Debug, Clone)]
-pub(crate) struct BehavioralResistor {
-    pub(crate) conductance: crate::device::BehavioralCurrentSource,
-    pub(crate) ac_resistance: Option<Value>,
-    pub(crate) noise: ResistorNoisePolicy,
 }
 
 /// Sparse authored resistor-noise temperatures that must remain absolute.

@@ -209,7 +209,7 @@ impl Engine {
         Self::ensure_device_noise_implemented(&circuit, crate::engine::CapabilityAnalysis::Sp)?;
 
         let crate::engine::small_signal_bias::SmallSignalBias {
-            circuit,
+            mut circuit,
             matrix,
             bias: dc_solution,
         } = self.prepare_small_signal_bias(
@@ -220,6 +220,7 @@ impl Engine {
             crate::engine::small_signal_bias::BiasSource::OperatingPoint,
             abort,
         )?;
+        self.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let CollectedNoiseSources {
             elementary: mut noise_sources,
             elementary_absolute_temperatures,

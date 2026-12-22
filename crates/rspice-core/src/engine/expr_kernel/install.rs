@@ -15,7 +15,7 @@ use crate::analysis::error::UnsupportedCapabilityError;
 use crate::circuit::CircuitData;
 use crate::config::ExpressionDialect;
 use crate::device::behavioral::{BehavioralSources, KernelPrograms};
-use crate::device::{GenericSwitch, SolutionDependentCapacitor};
+use crate::device::{BehavioralCurrentSource, GenericSwitch, SolutionDependentCapacitor};
 use crate::engine::Engine;
 use crate::expr::{CompiledExpr, ExprKernelRef, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
@@ -298,6 +298,31 @@ impl Engine {
                 "Switch",
                 Entries::SOURCE,
                 switch.kernel_programs(),
+                &mut sites,
+            );
+        }
+        self.install_kernels(sites)
+    }
+
+    /// Lower and compile `conductances`, which AC and noise read of the
+    /// resistors whose value is an expression, each for its value alone or
+    /// for its partials too, and install each kernel on its program. An
+    /// analysis that reads them calls this when it starts, for a circuit
+    /// build leaves them to it.
+    pub(in crate::engine) fn install_conductance_kernels<'a>(
+        &self,
+        conductances: impl IntoIterator<Item = (&'a mut BehavioralCurrentSource, bool)>,
+    ) -> Result<(), SimulationError> {
+        let mut sites = Vec::new();
+        for (conductance, partials) in conductances {
+            Site::of(
+                "Resistor",
+                if partials {
+                    Entries::SOURCE
+                } else {
+                    Entries::VALUE
+                },
+                conductance.kernel_programs(),
                 &mut sites,
             );
         }

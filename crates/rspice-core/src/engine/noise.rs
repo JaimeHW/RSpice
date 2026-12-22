@@ -36,6 +36,7 @@ use crate::analysis::noise::{
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
+use crate::circuit::ConductanceReader;
 use crate::{CircuitData, Complex64, Netlist, Value};
 #[cfg(any(test, feature = "veriloga", feature = "veriloga-builtins-base"))]
 use std::collections::BTreeMap;
@@ -763,7 +764,8 @@ impl Engine {
             .behavioral_resistors
             .get_mut(&index)
             .expect("noise and AC use the same resistor schedule")
-            .conductance;
+            .conductance_mut()
+            .map_err(SimulationError::Circuit)?;
         control.set_frequency(frequency);
         let g = control
             .evaluate(bias, circuit.small_signal_time)
@@ -2880,7 +2882,7 @@ impl Engine {
         // The large-signal expression carries the bias current. AC=, when
         // present, selects the thermal conductance as for a scalar resistor.
         for (&index, resistor) in &circuit.behavioral_resistors {
-            let control = &resistor.conductance;
+            let control = resistor.law();
             let name = &control.name;
             if !resistor.noise.enabled || circuit.device_is_noiseless(name) {
                 continue;
@@ -2891,7 +2893,10 @@ impl Engine {
                 continue;
             }
             let bias_conductance = || {
-                let mut control = control.clone();
+                let mut control = resistor
+                    .conductance()
+                    .map_err(SimulationError::Circuit)?
+                    .clone();
                 control.set_frequency(0.);
                 control
                     .evaluate(dc_solution, circuit.small_signal_time)
@@ -3657,6 +3662,7 @@ impl Engine {
         };
         let integrate = band.is_some();
         let totals_only = spectra_only || integrate;
+        engine.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let CollectedNoiseSources {
             elementary: mut noise_sources,
             elementary_absolute_temperatures,
@@ -8655,6 +8661,61 @@ Q1 C B E 0 N1 M=3
                 (rbp.node_pos, rbp.node_neg),
                 (bjt.node_bp, bjt.node_cx),
                 "LEVEL={level}: RBP noise belongs on (bp, cx)"
+            );
+        }
+    }
+
+    /// An analysis that reads the conductance of a resistor whose value is
+    /// an expression prepares it first. With that preparation skipped, AC,
+    /// noise and transient noise each stop with an error naming the resistor,
+    /// on a build that compiles expressions and on one that does not.
+    #[test]
+    fn an_analysis_that_skips_preparing_a_conductance_is_refused() {
+        use crate::abort_signal::NoAbort;
+        use crate::engine::SimulationError;
+        use crate::engine::small_signal_bias::SKIP_CONDUCTANCES;
+        type Run<'a> = &'a dyn Fn() -> Result<(), SimulationError>;
+        let deck = |body: &str| {
+            Netlist::parse(&format!(
+                "* follows its nodes\nV1 in 0 0.7 AC 1\n{body}C1 out 0 1p\n.end\n"
+            ))
+            .expect("deck parses")
+        };
+        let kept_partials = deck("RS in out 1k\nR1 out 0 {1k*(1+v(out)^2)} AC=2k\n");
+        let thermal = deck("RS in out 1k\nR1 out 0 {1k*(1+v(out)^2)}\n");
+        let in_time = deck(
+            "RS in out 1k\nR1 out 0 {1k*(1+v(out)^2)}\n.tran 1n 100n NOISEFMAX=100meg NOISESEED=7\n",
+        );
+        let runs: [(&str, Run<'_>); 3] = [
+            ("AC", &|| {
+                Engine::default().run_ac(&kept_partials, &[1e3]).map(drop)
+            }),
+            ("noise", &|| {
+                Engine::default()
+                    .run_noise_named_with_input_source_and_abort(
+                        &thermal,
+                        "out",
+                        None,
+                        "V1",
+                        &[1e3],
+                        300.15,
+                        &NoAbort,
+                    )
+                    .map(drop)
+            }),
+            ("transient noise", &|| {
+                Engine::default().run_tran(&in_time, 1e-7, 1e-9).map(drop)
+            }),
+        ];
+        for (analysis, run) in runs {
+            run().unwrap_or_else(|error| panic!("{analysis}: {error}"));
+            SKIP_CONDUCTANCES.with(|skip| skip.set(true));
+            let refused = run();
+            SKIP_CONDUCTANCES.with(|skip| skip.set(false));
+            let error = refused.expect_err(analysis).to_string();
+            assert!(
+                error.contains("resistor 'R1' before preparing it"),
+                "{analysis}: {error}"
             );
         }
     }

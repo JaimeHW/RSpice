@@ -121,6 +121,7 @@ use super::noise::{
 };
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseSource, NoiseSourceIdentity, NoiseSourceType};
+use crate::circuit::ConductanceReader;
 use crate::circuit::device_noise::{
     InjectedNoiseSource, NoiseInjection, NoiseShaping, NoiseTrain, ShapedNoise,
     TransientDeviceNoise,
@@ -1565,6 +1566,7 @@ impl Engine {
     ) -> Result<TransientNoiseRuntime, SimulationError> {
         let grid = NoiseGrid::resolve(&config, tstop)?;
         check_noise_abort(abort)?;
+        self.prepare_conductances(circuit, ConductanceReader::Noise)?;
         let plan = self.transient_noise_render_plan(circuit, solution, &grid)?;
 
         let convergence = &self.config.convergence_config;

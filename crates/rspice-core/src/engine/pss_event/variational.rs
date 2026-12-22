@@ -869,7 +869,7 @@ impl Orbit<'_> {
                 .collect()
         };
         let with_noise = noise.is_some();
-        let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
+        let mut linearizer = Linearizer::new(self.engine, &start.circuit, structure, noise)?;
         if !instances.is_empty() {
             linearizer = linearizer.without_instances();
         }

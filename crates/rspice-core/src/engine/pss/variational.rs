@@ -142,6 +142,10 @@ impl Engine {
         }
         let n = circuit.matrix_size();
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
+        // No resistor's conductance is prepared, because none is read here:
+        // `admits_variational` takes no behavioural source, and a resistor
+        // whose value is an expression is one. Its `AC=` would make this
+        // operator another circuit's, not the step's derivative.
         let mut linearized = circuit.circuit.clone();
         linearized.link_indices(&structure);
         let mut operator = ComplexMatrix::from_real_structure(&structure);

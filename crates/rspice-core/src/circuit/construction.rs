@@ -388,7 +388,6 @@ impl CircuitData {
             .map_err(CircuitError::from)?;
         for resistor in self.behavioral_resistors.values_mut() {
             resistor
-                .conductance
                 .bind_references(resolve_node, resolve_branch)
                 .map_err(CircuitError::from)?;
         }

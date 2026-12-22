@@ -3066,7 +3066,7 @@ impl Engine {
                 }
                 let bias =
                     Self::ac_node_voltage(op_voltages, np) - Self::ac_node_voltage(op_voltages, nn);
-                for (column, dg) in resistor.conductance.linearized_partials() {
+                for (column, dg) in resistor.law().linearized_partials() {
                     stamp(column, bias * dg)?;
                 }
             } else {

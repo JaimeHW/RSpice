@@ -153,11 +153,11 @@ pub(in crate::engine::builder) fn add_behavioral_resistor(
         let conductance = compile(&format!("1/(({})*{})", prepared, policy.scale))?;
         circuit.behavioral_resistors.insert(
             circuit.behavioral_sources.current_sources.len(),
-            crate::circuit::BehavioralResistor {
+            crate::circuit::BehavioralResistor::new(
                 conductance,
-                ac_resistance: policy.ac_resistance,
-                noise: policy.noise,
-            },
+                policy.ac_resistance,
+                policy.noise,
+            ),
         );
     }
     bcs.enable_two_terminal_observables();

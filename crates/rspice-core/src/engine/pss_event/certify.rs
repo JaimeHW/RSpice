@@ -136,7 +136,7 @@ pub(super) fn reactive_rows(
     image: &CapturedTransientState,
 ) -> Result<Vec<usize>, SimulationError> {
     let structure = engine.build_matrix(&image.circuit)?;
-    let operator = Linearizer::new(&image.circuit, &structure, None).operator(
+    let operator = Linearizer::new(engine, &image.circuit, &structure, None)?.operator(
         image.time,
         &image.circuit,
         &image.solution,

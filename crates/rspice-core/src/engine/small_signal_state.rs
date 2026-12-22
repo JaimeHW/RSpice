@@ -33,6 +33,7 @@ use crate::abort_signal::{AbortSignal, ModelRunSignal};
 use crate::analysis::{
     AcResult, DistortionAnalysisResult, NoiseResult, PoleZeroResult, TransferFunctionResult,
 };
+use crate::circuit::ConductanceReader;
 use crate::netlist::AnalysisCommand;
 use crate::{CircuitData, Netlist, Value};
 
@@ -309,6 +310,7 @@ impl Engine {
             Self::ensure_resumed_pz_capability(&adopted)?;
         }
         Self::ensure_small_signal_devices(&adopted, analysis, physical)?;
+        self.prepare_conductances(&mut adopted, ConductanceReader::SmallSignal)?;
         self.ensure_matrix_unknowns(adopted.small_signal_matrix_size())?;
         let original_size = adopted.matrix_size();
         adopted.allocate_ac_wave_branches();

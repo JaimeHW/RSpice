@@ -19,8 +19,17 @@
 
 use super::{CapabilityAnalysis, Engine, SimulationError, UnsupportedCapabilityError};
 use crate::abort_signal::{AbortSignal, ModelRunSignal};
+use crate::circuit::ConductanceReader;
 use crate::solver::StaticMatrix;
 use crate::{CircuitData, Netlist, Value};
+
+#[cfg(test)]
+thread_local! {
+    /// Leaves every conductance unprepared on this thread, as an analysis
+    /// that forgot to prepare them would.
+    pub(in crate::engine) static SKIP_CONDUCTANCES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// Where the bias a small-signal analysis linearizes around comes from.
 ///
@@ -177,9 +186,10 @@ impl Engine {
         if small_signal {
             circuit.behavioral_sources.enter_small_signal_analysis();
             for resistor in circuit.behavioral_resistors.values_mut() {
-                resistor.conductance.enter_small_signal_analysis();
+                resistor.enter_small_signal_analysis();
             }
         }
+        self.prepare_conductances(&mut circuit, ConductanceReader::SmallSignal)?;
         circuit
             .begin_veriloga_equilibrium_analysis(physical)
             .map_err(SimulationError::Circuit)?;
@@ -259,6 +269,32 @@ impl Engine {
             matrix,
             bias,
         })
+    }
+
+    /// Compile the conductances that `reader` reads of `circuit`'s resistors
+    /// whose value is an expression, where this build compiles expressions.
+    /// An analysis calls this before its first read, and one that does not
+    /// is refused at that read.
+    pub(in crate::engine) fn prepare_conductances(
+        &self,
+        circuit: &mut CircuitData,
+        reader: ConductanceReader,
+    ) -> Result<(), SimulationError> {
+        #[cfg(test)]
+        if SKIP_CONDUCTANCES.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        #[cfg(behavioral_kernels)]
+        self.install_conductance_kernels(
+            circuit
+                .behavioral_resistors
+                .values_mut()
+                .filter_map(|resistor| resistor.unprepared_for(reader)),
+        )?;
+        for resistor in circuit.behavioral_resistors.values_mut() {
+            resistor.mark_prepared_for(reader);
+        }
+        Ok(())
     }
 
     /// The device refusals `analysis` raises before it linearizes: coupled

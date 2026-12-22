@@ -40,6 +40,7 @@ use super::pss::{PssCompanionStep, PssTraversal};
 use super::{Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::{NoiseSource, NoiseSourceType, PeriodicWaveform, PssConfig, PssResult};
+use crate::circuit::ConductanceReader;
 use crate::numerics::integration::CompanionCoefficients;
 use crate::numerics::integration::IntegrationMethod;
 use crate::{Netlist, Value};
@@ -568,6 +569,7 @@ impl Engine {
             )
         };
         Self::ensure_pss_noise_delay_supported(&circuit)?;
+        self.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let source_integral_count = circuit.behavioral_sources.integral_count();
         let integral_count = source_integral_count + circuit.capacitors.integral_count();
         let f0 = 1.0 / period;

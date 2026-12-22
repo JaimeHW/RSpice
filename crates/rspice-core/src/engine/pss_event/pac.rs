@@ -51,6 +51,7 @@ use super::pnoise::{NoiseCatalog, PointNoise};
 use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
+use crate::circuit::ConductanceReader;
 use crate::engine::ac::SmallSignalAnalysisKind;
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
@@ -817,13 +818,18 @@ pub(super) struct Linearizer<'a> {
 
 impl<'a> Linearizer<'a> {
     pub(super) fn new(
+        engine: &Engine,
         circuit: &CircuitData,
         structure: &StaticMatrix,
         noise: Option<&'a NoiseCatalog>,
-    ) -> Self {
+    ) -> Result<Self, SimulationError> {
         let mut circuit = circuit.clone();
         circuit.link_indices(structure);
-        Self {
+        engine.prepare_conductances(&mut circuit, ConductanceReader::SmallSignal)?;
+        if noise.is_some() {
+            engine.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
+        }
+        Ok(Self {
             circuit,
             matrix: ComplexMatrix::from_real_structure(structure),
             stored: structure.stored_positions().count(),
@@ -834,7 +840,7 @@ impl<'a> Linearizer<'a> {
                 .collect(),
             noise,
             leaves_instances: false,
-        }
+        })
     }
 
     /// Leave the runtime Verilog-A instances out of the operators.
@@ -1036,7 +1042,7 @@ impl Orbit<'_> {
             AnalysisKind::Pac
         };
         let start = self.basis.write(image, z)?;
-        let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
+        let mut linearizer = Linearizer::new(self.engine, &start.circuit, structure, noise)?;
         let mut first =
             linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, true)?;
         first.events = EventSample::of(&start.circuit);

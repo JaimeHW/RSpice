@@ -544,9 +544,9 @@ impl CircuitData {
             }
         }
         for resistor in self.behavioral_resistors.values_mut() {
-            if resistor.ac_resistance.is_some() && resistor.conductance.is_frequency_dependent() {
+            if resistor.ac_resistance.is_some() && resistor.law().is_frequency_dependent() {
                 resistor
-                    .conductance
+                    .conductance_mut()?
                     .linearize_at_state_time_and_frequency(
                         dc_solution,
                         self.small_signal_time,
@@ -609,7 +609,7 @@ impl CircuitData {
         for resistor in self.behavioral_resistors.values_mut() {
             if resistor.ac_resistance.is_some() {
                 resistor
-                    .conductance
+                    .conductance_mut()?
                     .linearize_at_state_time_and_frequency(state, time, frequency)
                     .map_err(|error| error.to_string())?;
             }

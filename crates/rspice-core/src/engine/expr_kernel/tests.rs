@@ -2329,3 +2329,254 @@ A1 0 in 0 0 0 0 out 0 OTA G=1m Iout=20u Vhigh=10 Vlow=-10 Rout=10k en=10n*(1+fre
     assert_eq!(densities, 2, "{installed:?}");
     assert_eq!(format!("{compiled:?}"), format!("{interpreted:?}"));
 }
+
+/// How many of `installed` are conductances AC or noise reads of a resistor:
+/// those compiled with their partials, and those for their value alone.
+fn conductances(installed: &[(&'static str, Entries)]) -> (usize, usize) {
+    let count = |entries| {
+        installed
+            .iter()
+            .filter(|site| **site == ("Resistor", entries))
+            .count()
+    };
+    (count(Entries::SOURCE), count(Entries::VALUE))
+}
+
+/// The noise at `out` of `netlist` from `V1`, at `frequencies`.
+fn noise_at_out(netlist: &crate::netlist::Netlist, frequencies: &[f64]) -> String {
+    let noise = crate::engine::Engine::default()
+        .run_noise_named_with_input_source_and_abort(
+            netlist,
+            "out",
+            None,
+            "V1",
+            frequencies,
+            300.15,
+            &NoAbort,
+        )
+        .expect("noise solves");
+    format!("{noise:?}")
+}
+
+/// The conductance of a resistor whose value is an expression compiles when
+/// an analysis that reads it starts, and only those it reads: AC the ones
+/// `AC=` keeps the partials of, noise also the value of those whose thermal
+/// noise follows the expression. An operating point and a transient compile
+/// none. Every answer is the interpreter's, bit for bit.
+#[test]
+fn a_resistors_conductance_compiles_with_the_analysis_that_reads_it() {
+    type Answers<'a> = &'a dyn Fn() -> String;
+    let netlist = crate::netlist::Netlist::parse(
+        "* small-signal conductances
+V1 in 0 0.7 AC 1 SIN(0.7 0.1 1meg)
+R1 in out {1k*(1+v(in)^2)*exp(v(out)/3)} AC=2k
+R2 out 0 {2k*(1+freq/1k)/(1+v(in))}
+R3 out 0 {3k*(1+smallsig()*v(out)^2)} AC=4k
+C1 out 0 1p
+.end
+",
+    )
+    .expect("deck parses");
+    let frequencies = [1.0, 1e3, 1e5];
+    let engine = crate::engine::Engine::default;
+    let runs: [(&str, (usize, usize), Answers<'_>); 4] = [
+        ("operating point", (0, 0), &|| {
+            let point = engine().run_dc_op(&netlist).expect("it solves");
+            format!("{:?}", point.node_voltages)
+        }),
+        ("transient", (0, 0), &|| {
+            let wave = engine().run_tran(&netlist, 2e-6, 1e-7).expect("it runs");
+            format!("{:?} {:?}", wave.time, wave.voltages)
+        }),
+        ("AC", (2, 0), &|| {
+            format!("{:?}", engine().run_ac(&netlist, &frequencies).expect("AC"))
+        }),
+        ("noise", (2, 1), &|| noise_at_out(&netlist, &frequencies)),
+    ];
+    for (analysis, expected, run) in runs {
+        let (compiled, interpreted, installed) = with_and_without_kernels(run);
+        assert_eq!(
+            conductances(&installed),
+            expected,
+            "{analysis}: {installed:?}"
+        );
+        assert_eq!(compiled, interpreted, "{analysis}");
+    }
+}
+
+/// Transient noise and the noise and PAC of a periodic orbit read a
+/// resistor's conductance too: each compiles it, and answers as the
+/// interpreter does, bit for bit.
+#[test]
+fn noise_in_time_and_on_an_orbit_compiles_a_resistors_conductance() {
+    use crate::analysis::{PacConfig, PacSweepType, PssConfig};
+    use crate::engine::{Engine, PnoiseOutputVoltage};
+    use crate::netlist::Netlist;
+
+    let transient = Netlist::parse(
+        "* device noise in a transient
+V1 in 0 SIN(0.7 0.1 1meg)
+R1 in out {1k*(1+v(in)^2)*exp(v(out)/3)}
+R2 out 0 {2k/(1+v(in))}
+C1 out 0 1p
+.tran 1n 1u NOISEFMAX=100meg NOISESEED=7
+.end
+",
+    )
+    .expect("the transient deck parses");
+    let switched = Netlist::parse(
+        "* a switch held closed, with resistors that follow the output
+V1 in 0 DC 0 SIN(0.2 0.1 1meg) AC 1
+VCTL ctl 0 1.8
+S1 in out ctl 0 swc
+R1 out 0 {10k*(1+v(out)^2)} AC=20k
+R2 out 0 {20k*(1+v(out)^2)}
+C1 out 0 1n
+.model swc sw vt=0.9 vh=0.1 ron=1k roff=1e12
+.end
+",
+    )
+    .expect("the switched deck parses");
+    let oscillator = Netlist::parse(
+        "* a tank that a cubic source keeps ringing, started by a short pulse
+L1 osc 0 1u
+C1 osc 0 1u
+R1 osc 0 {1k*(1+0.01*v(osc)^2)}
+B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)
+I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
+.end
+",
+    )
+    .expect("the oscillator deck parses");
+
+    let runs: [(&str, &dyn Fn() -> String); 3] = [
+        ("transient noise", &|| {
+            let wave = Engine::default()
+                .run_tran(&transient, 1e-6, 1e-8)
+                .expect("the noisy transient runs");
+            format!("{:?} {:?}", wave.time, wave.voltages)
+        }),
+        ("PAC and PNOISE", &|| {
+            let config = PssConfig::new(1e6).with_points_per_period(64);
+            let point = Engine::default()
+                .run_pss_operating_point_with_abort(&switched, config, &NoAbort)
+                .expect("the switched orbit solves");
+            assert!(point.is_event_orbit(), "a switch circuit is event-shot");
+            let config = PacConfig::new()
+                .with_sweep(1e3, 1e5, 1)
+                .with_sweep_type(PacSweepType::Decade)
+                .with_sidebands(-1, 1)
+                .with_input_source("V1")
+                .with_output_node("out");
+            let pac = Engine::default()
+                .run_pac_from_pss_with_abort(&switched, config, &point, &NoAbort)
+                .expect("PAC runs");
+            let noise = Engine::default()
+                .run_pnoise_from_pss_with_abort(
+                    &switched,
+                    &[1e3, 1e5],
+                    "out",
+                    None,
+                    None,
+                    7,
+                    &point,
+                    &NoAbort,
+                )
+                .expect("PNOISE runs");
+            format!("{:?} {noise:?}", pac.result)
+        }),
+        ("oscillator noise", &|| {
+            let config = PssConfig::autonomous()
+                .with_period_guess(6.3e-6)
+                .with_tstab_periods(12)
+                .with_points_per_period(64)
+                .with_max_iterations(60);
+            let point = Engine::default()
+                .run_pss_operating_point_with_abort(&oscillator, config.clone(), &NoAbort)
+                .expect("the oscillator's orbit solves");
+            let output = PnoiseOutputVoltage {
+                node: "osc",
+                reference: None,
+            };
+            let noise = Engine::default()
+                .run_pnoise_oscillator_from_pss_with_abort(
+                    &oscillator,
+                    config,
+                    &[1e4],
+                    output,
+                    &point,
+                    &NoAbort,
+                )
+                .expect("oscillator noise runs");
+            format!("{noise:?}")
+        }),
+    ];
+    for (analysis, run) in runs {
+        let (compiled, interpreted, installed) = with_and_without_kernels(run);
+        assert_ne!(
+            conductances(&installed),
+            (0, 0),
+            "{analysis}: {installed:?}"
+        );
+        assert_eq!(compiled, interpreted, "{analysis}");
+    }
+}
+
+/// A `.STEP` over AC and noise, and an AC sensitivity, change a value a
+/// resistor's conductance reads: each run answers as a deck written with
+/// that value does on the interpreter, never as the run before it.
+#[test]
+fn a_changed_value_reaches_a_resistors_compiled_conductance() {
+    use crate::engine::Engine;
+    use crate::netlist::Netlist;
+    let deck = |value: &str| {
+        Netlist::parse(&format!(
+            "* a value the conductances read
+.param rv={value}
+V1 in 0 0.7 AC 1
+R1 in out {{rv*(1+v(in)^2)*exp(v(out)/3)}} AC=2k
+R2 out 0 {{2*rv*(1+v(out)^2)}}
+.step param rv list 1k 1.5k 2.7k
+.end
+"
+        ))
+        .expect("deck parses")
+    };
+    let frequencies = [1.0, 1e5];
+    let answers = |netlist: &Netlist| {
+        let ac = Engine::default().run_ac(netlist, &frequencies).expect("AC");
+        format!("{ac:?} {}", noise_at_out(netlist, &frequencies))
+    };
+    let netlist = deck("1k");
+    let step = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            crate::netlist::AnalysisCommand::Step(step) => Some(step.clone()),
+            _ => None,
+        })
+        .expect("the deck steps");
+    let runs = Engine::default()
+        .step_netlists_for_command(&netlist, &step, &[1e3, 1.5e3, 2.7e3])
+        .expect("the step expands");
+    let stepped: Vec<String> = runs.iter().map(|(_, run)| answers(run)).collect();
+    set_behavioral_kernels(false);
+    let written: Vec<String> = ["1k", "1.5k", "2.7k"].map(|v| answers(&deck(v))).into();
+    set_behavioral_kernels(true);
+    assert_eq!(stepped, written);
+    assert!(written[0] != written[1] && written[1] != written[2]);
+
+    let out = Engine::default()
+        .build_circuit(&netlist)
+        .expect("the circuit builds")
+        .get_node_by_name("out")
+        .expect("the output exists");
+    let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+        Engine::default()
+            .run_sensitivity_ac(&netlist, out, "rv", 1e3, &frequencies, None)
+            .expect("the sensitivity solves")
+    });
+    assert_ne!(conductances(&installed), (0, 0), "{installed:?}");
+    assert_eq!(bits(std::slice::from_ref(&compiled)), bits(&[interpreted]));
+    assert!(compiled.iter().all(|slope| *slope != 0.0), "{compiled:?}");
+}
