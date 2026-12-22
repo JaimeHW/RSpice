@@ -477,10 +477,13 @@ fn encode_value_body_within(
     globals: &mut SpillGlobals,
 ) -> WasmJitResult<Function> {
     let verifier = |error: crate::jit::JitError| WasmJitError::Encoding(error.to_string());
-    let loops = ssa.loop_ranges().map_err(verifier)?;
+    let regions = Regions {
+        loops: ssa.loop_ranges().map_err(verifier)?,
+        joins: ssa.branch_joins().map_err(verifier)?,
+    };
     // One scratch local per block parameter of the widest merge, used only to
     // stage a back edge's arguments. See `emit_edge_arguments`.
-    let scratch = if loops.is_empty() {
+    let scratch = if regions.loops.is_empty() {
         0
     } else {
         ssa.blocks()
@@ -500,7 +503,7 @@ fn encode_value_body_within(
         ssa,
         ssa.entry(),
         None,
-        &loops,
+        &regions,
         &mut labels,
         ssa.value_count(),
     )?;
@@ -527,6 +530,13 @@ fn heads_a_loop(loops: &[crate::jit::ssa::LoopRange], header: crate::jit::ssa::B
 enum WasmLabel {
     Loop(crate::jit::ssa::BlockId),
     Structured,
+}
+
+/// A program's loops, and where each of its branches' arms reconverge.
+struct Regions {
+    loops: Vec<crate::jit::ssa::LoopRange>,
+    /// By the branch's block ([`Program::branch_joins`]).
+    joins: Vec<Option<crate::jit::ssa::BlockId>>,
 }
 
 /// Emit the straight-line chain of blocks starting at `start`, stopping when
@@ -568,7 +578,7 @@ fn emit_block_region(
     ssa: &Program,
     start: crate::jit::ssa::BlockId,
     stop: Option<crate::jit::ssa::BlockId>,
-    loops: &[crate::jit::ssa::LoopRange],
+    regions: &Regions,
     labels: &mut Vec<WasmLabel>,
     scratch_base: usize,
 ) -> WasmJitResult<()> {
@@ -580,7 +590,7 @@ fn emit_block_region(
         }
         // A jump to a header whose `loop` is still open is the back edge.
         if let Some(depth) = branch_depth(labels, current) {
-            if !heads_a_loop(loops, current) {
+            if !heads_a_loop(&regions.loops, current) {
                 return Err(WasmJitError::Encoding(format!(
                     "SSA block {} closes a loop the range list does not head",
                     current.index()
@@ -590,7 +600,7 @@ fn emit_block_region(
             return Ok(());
         }
         let block = ssa.block(current).map_err(verifier)?;
-        if heads_a_loop(loops, current) {
+        if heads_a_loop(&regions.loops, current) {
             // Open the loop before *any* guard computation. A short-
             // circuit expression then uses the ordinary if/else emitter
             // below until its arms join at the actual continuation test.
@@ -598,11 +608,12 @@ fn emit_block_region(
             labels.push(WasmLabel::Loop(current));
         }
         if let Some(&WasmLabel::Loop(header)) = labels.last()
-            && let Some(&range) = loops
+            && let Some(&range) = regions
+                .loops
                 .iter()
                 .find(|range| range.header() == header && range.test() == current)
         {
-            current = emit_loop_test(body, ssa, block, range, loops, labels, scratch_base)?;
+            current = emit_loop_test(body, ssa, block, range, regions, labels, scratch_base)?;
             continue;
         }
         for instruction in &ssa.instructions()[block.instruction_start()..block.instruction_end()] {
@@ -627,7 +638,17 @@ fn emit_block_region(
                 then_edge,
                 else_edge,
             } => {
-                let join = ssa.branch_join(block).map_err(verifier)?;
+                let join = regions
+                    .joins
+                    .get(current.index())
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| {
+                        WasmJitError::Encoding(format!(
+                            "SSA branch block {} has no reconvergence point",
+                            current.index()
+                        ))
+                    })?;
                 // Verilog-A truthiness: anything but exact zero, NaN included.
                 // `f64.ne` reports an unordered compare as true, which is the
                 // same predicate the select form feeds to `select`.
@@ -642,7 +663,7 @@ fn emit_block_region(
                     ssa,
                     then_edge.target(),
                     Some(join),
-                    loops,
+                    regions,
                     labels,
                     scratch_base,
                 )?;
@@ -653,7 +674,7 @@ fn emit_block_region(
                     ssa,
                     else_edge.target(),
                     Some(join),
-                    loops,
+                    regions,
                     labels,
                     scratch_base,
                 )?;
@@ -676,7 +697,7 @@ fn emit_loop_test(
     ssa: &Program,
     test: &crate::jit::ssa::BasicBlock,
     range: crate::jit::ssa::LoopRange,
-    loops: &[crate::jit::ssa::LoopRange],
+    regions: &Regions,
     labels: &mut Vec<WasmLabel>,
     scratch_base: usize,
 ) -> WasmJitResult<crate::jit::ssa::BlockId> {
@@ -723,7 +744,7 @@ fn emit_loop_test(
         ssa,
         into_body.target(),
         None,
-        loops,
+        regions,
         labels,
         scratch_base,
     )?;
@@ -4824,8 +4845,8 @@ endmodule
         assert_eq!(ssa.blocks().len(), 4);
         assert_eq!(ssa.block_parameter_count(), 1);
         assert_eq!(
-            ssa.branch_join(&ssa.blocks()[0])
-                .expect("join block")
+            ssa.branch_joins().expect("join blocks")[0]
+                .expect("the first block branches")
                 .index(),
             3
         );

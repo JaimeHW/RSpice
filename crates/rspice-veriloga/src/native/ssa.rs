@@ -1390,24 +1390,19 @@ impl Program {
         blocks
     }
 
-    /// The block at which a two-way branch's arms reconverge.
+    /// The block at which each two-way branch's arms reconverge, by the
+    /// branch's block; `None` for a block that does not branch.
     ///
     /// Every edge runs forward in layout order, so the reconvergence point is
     /// the first block index past which nothing inside the region still
     /// branches: start at the furthest successor and extend the watermark
     /// while any block before it reaches further.
-    pub(crate) fn branch_join(&self, block: &BasicBlock) -> JitResult<BlockId> {
-        self.branch_join_past(block, &[])
-    }
-
-    /// [`Self::branch_join`] of every branch, by block; `None` for a block
-    /// that does not branch.
     ///
     /// The last branch first, so that a branch steps over each branch inside
     /// its own region to where that one's arms reconverge. Walking the inner
     /// regions again for every branch around them is quadratic on a long
     /// `?:` chain, whose every arm but the last is around all that follow.
-    fn branch_joins(&self) -> JitResult<Vec<Option<BlockId>>> {
+    pub(crate) fn branch_joins(&self) -> JitResult<Vec<Option<BlockId>>> {
         let mut joins = vec![None; self.blocks.len()];
         for block in self.blocks.iter().rev() {
             if matches!(block.terminator, Terminator::Branch { .. }) {
@@ -1417,8 +1412,8 @@ impl Program {
         Ok(joins)
     }
 
-    /// The reconvergence point of `block`, given the `joins` known of the
-    /// branches after it.
+    /// The reconvergence point of `block`, given the `joins` of the branches
+    /// after it.
     fn branch_join_past(
         &self,
         block: &BasicBlock,
