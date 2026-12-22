@@ -14,6 +14,7 @@ impl<'a> NetlistGenerator<'a> {
         let index = std::rc::Rc::new(MasterIndex::build(
             hierarchy,
             self.schematic,
+            self.cell_view.as_ref(),
             &self.hierarchy_path,
         ));
         self.record_defects(index.defects().to_vec());
@@ -50,13 +51,9 @@ impl<'a> NetlistGenerator<'a> {
         }
     }
 
-    /// Retain each typed defect and its rendering. The string half is what
-    /// every existing consumer reads; the typed half is what a repair action
-    /// can be attached to.
-    fn record_defects(&mut self, defects: Vec<NetlistDefect>) {
-        for defect in defects {
-            self.errors.push(defect.to_string());
-            self.defects.push(defect);
+    fn record_defects(&mut self, defects: Vec<(Option<DrawnPart>, NetlistDefect)>) {
+        for (part, defect) in defects {
+            self.record_defect(part, defect);
         }
     }
 }

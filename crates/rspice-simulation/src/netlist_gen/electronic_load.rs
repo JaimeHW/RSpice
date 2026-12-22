@@ -19,16 +19,19 @@ impl NetlistGenerator<'_> {
         instance_name: &str,
     ) -> Option<String> {
         if node_names.len() < 2 {
-            self.errors.push(format!(
-                "{} '{}' is missing a terminal",
-                component.kind.display_name(),
-                component.name
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}' is missing a terminal",
+                    component.kind.display_name(),
+                    component.name
+                ),
+            );
             return None;
         }
         let setting = LoadSetting::of(component);
         let refuse = |this: &mut Self, message: String| {
-            this.errors.push(format!("{}: {message}", component.name));
+            this.refuse(component, format!("{}: {message}", component.name));
             None
         };
         let mode = match setting.mode() {
@@ -94,14 +97,14 @@ impl NetlistGenerator<'_> {
                     if let Some(first) = message.get(..1).map(str::to_lowercase) {
                         message.replace_range(..1, &first);
                     }
-                    self.errors.push(format!("{}: {message}", component.name));
+                    self.refuse(component, format!("{}: {message}", component.name));
                     return None;
                 }
                 format!("PWL({table})")
             }
             LoadFunction::PwlFile => {
                 if let Some(message) = self.pwl_data_file_defect(component, setting.params()) {
-                    self.errors.push(message);
+                    self.refuse(component, message);
                     return None;
                 }
                 let (route, _) = self.source_table_route(component, setting.value(FILE));
@@ -174,14 +177,14 @@ impl NetlistGenerator<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::netlist_gen::generate_netlist;
+    use crate::netlist_gen::{GenerationError, generate_netlist};
     use rspice_design::schematic::component::Component;
     use rspice_design::schematic::component_type::ComponentType;
     use rspice_design::schematic::owned::Schematic;
     use rspice_design_model::Point;
 
     /// The card a load with `params` writes, or the errors it writes instead.
-    fn card(params: &str) -> Result<String, Vec<String>> {
+    fn card(params: &str) -> Result<String, Vec<GenerationError>> {
         let mut load = Component::new(1, ComponentType::ElectronicLoad, Point::origin())
             .with_name_value("I1", "");
         load.params = params.to_owned();
@@ -233,11 +236,8 @@ mod tests {
     /// names the load in the sheet's words.
     #[test]
     fn a_refused_setting_writes_no_card_and_names_the_load() {
-        assert_eq!(
-            card("mode=CR cr=0"),
-            Err(vec![
-                "I1: The resistance must be more than zero.".to_owned()
-            ])
-        );
+        let errors = card("mode=CR cr=0").expect_err("no resistance to load with");
+        let errors = errors.iter().map(|error| &**error).collect::<Vec<_>>();
+        assert_eq!(errors, ["I1: The resistance must be more than zero."]);
     }
 }

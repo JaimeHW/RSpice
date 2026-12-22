@@ -686,7 +686,7 @@ fn a_vector_terminal_on_a_narrower_bus_is_reported_with_both_widths() {
             ..
         }
     ));
-    assert_eq!(&defect.to_string(), reported);
+    assert_eq!(defect.to_string(), **reported);
 }
 
 /// A bus wide enough to slice from, joined with no selector authored, is an

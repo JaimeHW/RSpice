@@ -29,7 +29,7 @@ impl NetlistGenerator<'_> {
                 Some(line)
             }
             Err(reason) => {
-                self.errors.push(format!("{}: {reason}", component.name));
+                self.refuse(component, format!("{}: {reason}", component.name));
                 None
             }
         }

@@ -228,6 +228,8 @@ pub struct VectorNet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VectorWidthMismatch {
     pub point: Point,
+    /// The placed component whose terminal it is.
+    pub component: u64,
     /// What owns the attachment, in the words the drawing uses.
     pub owner: String,
     /// Declaration the attachment carries, and its width.
@@ -368,6 +370,7 @@ pub fn vector_connectivity(
                         .unwrap_or(0);
                     mismatches.push(VectorWidthMismatch {
                         point,
+                        component: component.id,
                         owner,
                         declared: declaration.to_string(),
                         declared_width: declaration.width(),

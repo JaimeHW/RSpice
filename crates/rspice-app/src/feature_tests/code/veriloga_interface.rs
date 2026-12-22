@@ -405,7 +405,12 @@ pub(super) fn configured_deck(app: &RSpiceApp) -> Result<String, String> {
     if generated.errors.is_empty() {
         Ok(generated.netlist)
     } else {
-        Err(generated.errors.join("; "))
+        Err(generated
+            .errors
+            .iter()
+            .map(|error| &**error)
+            .collect::<Vec<_>>()
+            .join("; "))
     }
 }
 

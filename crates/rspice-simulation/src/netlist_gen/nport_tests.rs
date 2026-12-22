@@ -22,7 +22,7 @@ use rspice_design_model::Point;
 use rspice_model_library::ModelCatalog;
 
 use super::source_tables::{NetlistSourceHost, TableRoute};
-use super::{NetlistSourceData, generate_netlist_hierarchical};
+use super::{GenerationError, NetlistSourceData, generate_netlist_hierarchical};
 
 /// A 50 ohm pad that halves what it passes, from DC up.
 const PAD: &str = "! 6 dB pad\n# MHz S RI R 50\n0 0 0 0.5 0 0.5 0 0 0\n1000 0 0 0.5 0 0.5 0 0 0\n";
@@ -134,7 +134,7 @@ fn generated(
     schematic: &Schematic,
     folder: &Folder,
     models: Option<&ModelCatalog>,
-) -> Result<String, Vec<String>> {
+) -> Result<String, Vec<GenerationError>> {
     let libraries = LibraryCatalog::default();
     let mut buffers = HashMap::new();
     buffers.insert("user/top/schematic".to_owned(), schematic.clone());
@@ -211,8 +211,8 @@ fn a_block_runs_the_projects_own_touchstone_file() {
     );
     let refused = generated(&schematic, &folder, None).expect_err("no such file");
     assert!(
-        refused.iter().any(|reason| reason
-            == "S1: No file 'pad.s2p' next to the schematic or among the project's model files."),
+        refused.iter().any(|reason| **reason
+            == *"S1: No file 'pad.s2p' next to the schematic or among the project's model files."),
         "{refused:?}"
     );
 

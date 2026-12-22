@@ -1078,6 +1078,7 @@ fn validate_downstream_with(
         .errors
         .into_iter()
         .filter(|error| !baseline_errors.contains(error.trim()))
+        .map(|error| error.to_string())
         .collect::<Vec<_>>();
     if !new_errors.is_empty() {
         return Err(refused(

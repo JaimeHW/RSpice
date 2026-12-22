@@ -41,29 +41,38 @@ impl<'a> NetlistGenerator<'a> {
             .map(|(_, pos)| self.get_node_name(*pos))
             .collect();
         if node_names.len() != 4 {
-            self.errors.push(format!(
-                "Transformer '{}' must expose exactly four winding terminals",
-                component.spice_instance_name()
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Transformer '{}' must expose exactly four winding terminals",
+                    component.spice_instance_name()
+                ),
+            );
             return None;
         }
 
         let primary_inductance = component.value.trim();
         if primary_inductance.is_empty() {
-            self.errors.push(format!(
-                "Transformer '{}' is missing a primary inductance",
-                component.spice_instance_name()
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Transformer '{}' is missing a primary inductance",
+                    component.spice_instance_name()
+                ),
+            );
             return None;
         }
         if let Ok(value) = primary_inductance.parse::<f64>()
             && (!value.is_finite() || value <= 0.0)
         {
-            self.errors.push(format!(
-                "Transformer '{}' has invalid primary inductance {}",
-                component.spice_instance_name(),
-                primary_inductance
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Transformer '{}' has invalid primary inductance {}",
+                    component.spice_instance_name(),
+                    primary_inductance
+                ),
+            );
             return None;
         }
 
@@ -76,11 +85,14 @@ impl<'a> NetlistGenerator<'a> {
         if let Ok(value) = ratio.parse::<f64>()
             && (!value.is_finite() || value <= 0.0)
         {
-            self.errors.push(format!(
-                "Transformer '{}' has invalid turns ratio {}",
-                component.spice_instance_name(),
-                ratio
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Transformer '{}' has invalid turns ratio {}",
+                    component.spice_instance_name(),
+                    ratio
+                ),
+            );
             return None;
         }
 
@@ -92,11 +104,14 @@ impl<'a> NetlistGenerator<'a> {
             if let Ok(parsed) = value.parse::<f64>()
                 && (!parsed.is_finite() || parsed <= 0.0)
             {
-                self.errors.push(format!(
-                    "Transformer '{}' has invalid secondary inductance {}",
-                    component.spice_instance_name(),
-                    value
-                ));
+                self.refuse(
+                    component,
+                    format!(
+                        "Transformer '{}' has invalid secondary inductance {}",
+                        component.spice_instance_name(),
+                        value
+                    ),
+                );
                 return None;
             }
             if ratio != "1" {
@@ -115,11 +130,14 @@ impl<'a> NetlistGenerator<'a> {
         if let Ok(value) = coupling.parse::<f64>()
             && (!value.is_finite() || !(-1.0..=1.0).contains(&value))
         {
-            self.errors.push(format!(
-                "Transformer '{}' has invalid coupling factor {} (expected -1 <= k <= 1)",
-                component.spice_instance_name(),
-                coupling
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Transformer '{}' has invalid coupling factor {} (expected -1 <= k <= 1)",
+                    component.spice_instance_name(),
+                    coupling
+                ),
+            );
             return None;
         }
 
@@ -210,8 +228,9 @@ impl<'a> NetlistGenerator<'a> {
     /// the model card the core writes.
     pub(super) fn collect_coupling_lines(&mut self) -> Vec<(u64, String, Vec<String>)> {
         let couplings = coupling_cards(&self.schematic.components);
-        self.errors
-            .extend(couplings.refusals.iter().map(ToString::to_string));
+        for (asking, refusal) in &couplings.refusals {
+            self.refuse_by_id(*asking, refusal.to_string());
+        }
         couplings
             .cards
             .into_iter()
@@ -253,12 +272,15 @@ impl<'a> NetlistGenerator<'a> {
                 continue;
             };
             if core.turns.len() != card.windings.len() {
-                self.errors.push(format!(
-                    "Coupling '{}' gives {} turns for {} windings; its Turns needs one number for each winding, in the order Windings lists them",
-                    card.name,
-                    core.turns.len(),
-                    card.windings.len()
-                ));
+                self.refuse_by_id(
+                    card.component,
+                    format!(
+                        "Coupling '{}' gives {} turns for {} windings; its Turns needs one number for each winding, in the order Windings lists them",
+                        card.name,
+                        core.turns.len(),
+                        card.windings.len()
+                    ),
+                );
                 continue;
             }
             for (winding, count) in card.windings.iter().zip(core.turns) {

@@ -46,22 +46,25 @@ impl NetlistGenerator<'_> {
         let (descriptor, shape) = match validate_converter_binding(binding) {
             Ok(found) => found,
             Err(error) => {
-                self.errors.push(format!(
-                    "Converter '{}' is not executable: {error}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!("Converter '{}' is not executable: {error}", component.name),
+                );
                 return None;
             }
         };
         if node_names.len() != binding.terminal_order.len()
             || terminal_points.len() != node_names.len()
         {
-            self.errors.push(format!(
-                "Converter '{}' has {} nodes for its {} pins",
-                component.name,
-                node_names.len(),
-                binding.terminal_order.len()
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Converter '{}' has {} nodes for its {} pins",
+                    component.name,
+                    node_names.len(),
+                    binding.terminal_order.len()
+                ),
+            );
             return None;
         }
         // Each pin's node and whether a wire reaches it, read once so the
@@ -115,8 +118,10 @@ impl NetlistGenerator<'_> {
                 parameters.join(" ")
             ),
             Err(error) => {
-                self.errors
-                    .push(format!("Converter '{}': {error}", component.name));
+                self.refuse(
+                    component,
+                    format!("Converter '{}': {error}", component.name),
+                );
                 return None;
             }
         };

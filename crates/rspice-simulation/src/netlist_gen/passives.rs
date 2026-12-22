@@ -134,11 +134,14 @@ impl NetlistGenerator<'_> {
             params.remove("coupling_factor");
         }
         let tolerance = part_tolerance(&params).unwrap_or_else(|error| {
-            self.errors.push(format!(
-                "{} '{}': {error}",
-                component.kind.display_name(),
-                component.name
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}': {error}",
+                    component.kind.display_name(),
+                    component.name
+                ),
+            );
             None
         });
         params.remove(TOLERANCE_KEY);

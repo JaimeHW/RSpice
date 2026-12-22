@@ -51,7 +51,7 @@ pub fn independent_source_card(
             component.kind.display_name(),
             component.name
         )]),
-        _ => Err(generator.errors),
+        _ => Err(generator.errors.iter().map(ToString::to_string).collect()),
     }
 }
 
@@ -92,10 +92,10 @@ impl<'a> NetlistGenerator<'a> {
             if let Err(error) =
                 rspice_design::parameters::validate_parameter_text(&component.params)
             {
-                self.errors.push(format!(
-                    "{}: invalid parameter text: {error}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!("{}: invalid parameter text: {error}", component.name),
+                );
             }
         }
         self.errors.is_empty()
@@ -126,7 +126,7 @@ impl<'a> NetlistGenerator<'a> {
             let stimuli = self.source_data.stimuli();
             let drive = stimuli.drive_of(self.cell_view.as_ref(), component);
             if let Some(defect) = drive.defect(component) {
-                self.errors.push(defect);
+                self.refuse(component, defect);
                 continue;
             }
             let driven = stimuli.driven(self.cell_view.as_ref(), component);
@@ -431,11 +431,14 @@ impl<'a> NetlistGenerator<'a> {
             // commercial CCVS/CCCS symbols.
             ComponentType::Ccvs | ComponentType::Cccs => {
                 if node_names.len() < 4 {
-                    self.errors.push(format!(
-                        "{} '{}' is missing control terminals",
-                        component.kind.display_name(),
-                        component.name
-                    ));
+                    self.refuse(
+                        component,
+                        format!(
+                            "{} '{}' is missing control terminals",
+                            component.kind.display_name(),
+                            component.name
+                        ),
+                    );
                     return None;
                 }
                 let params = rspice_design::parameters::parse_params_string(&component.params);
@@ -518,10 +521,13 @@ impl<'a> NetlistGenerator<'a> {
                 let nodes = self.format_nodes(&node_names, 2);
                 let expression = component.value.trim();
                 if expression.is_empty() || expression.chars().any(char::is_control) {
-                    self.errors.push(format!(
-                        "Expression switch '{}' requires a single-line control expression",
-                        component.name
-                    ));
+                    self.refuse(
+                        component,
+                        format!(
+                            "Expression switch '{}' requires a single-line control expression",
+                            component.name
+                        ),
+                    );
                     return None;
                 }
                 let expression = expression
@@ -530,10 +536,13 @@ impl<'a> NetlistGenerator<'a> {
                     .unwrap_or(expression)
                     .trim();
                 if expression.is_empty() {
-                    self.errors.push(format!(
-                        "Expression switch '{}' has an empty control expression",
-                        component.name
-                    ));
+                    self.refuse(
+                        component,
+                        format!(
+                            "Expression switch '{}' has an empty control expression",
+                            component.name
+                        ),
+                    );
                     return None;
                 }
                 let params = rspice_design::parameters::parse_params_string(&component.params);
@@ -559,10 +568,13 @@ impl<'a> NetlistGenerator<'a> {
             // the same pattern as the CCVS/CCCS control terminals.
             ComponentType::ISwitch => {
                 if node_names.len() < 4 {
-                    self.errors.push(format!(
-                        "I-Switch '{}' is missing its sense-coil terminals",
-                        component.name
-                    ));
+                    self.refuse(
+                        component,
+                        format!(
+                            "I-Switch '{}' is missing its sense-coil terminals",
+                            component.name
+                        ),
+                    );
                     return None;
                 }
                 let sense_name = component.sense_source_name()?;
@@ -680,12 +692,15 @@ impl<'a> NetlistGenerator<'a> {
                 if let (Some(positive), Some(negative)) = (node_names.first(), node_names.get(1))
                     && positive.eq_ignore_ascii_case(negative)
                 {
-                    self.errors.push(format!(
-                        "Loop probe '{}' has both terminals on net {positive}, so it is not in \
+                    self.refuse(
+                        component,
+                        format!(
+                            "Loop probe '{}' has both terminals on net {positive}, so it is not in \
                          series with the loop and would measure a gain across nothing. Break the \
                          conductor at the point to be opened and place the probe across the cut.",
-                        component.name
-                    ));
+                            component.name
+                        ),
+                    );
                     return None;
                 }
                 Some(format!(
@@ -710,7 +725,7 @@ impl<'a> NetlistGenerator<'a> {
                         return None;
                     };
                     if positive.eq_ignore_ascii_case(negative) {
-                        self.errors.push(format!(
+                        self.refuse(component, format!(
                             "Differential loop probe '{}' has both terminals of its {half} half \
                              on net {positive}, so that half is not in series with the loop. \
                              Break each conductor at the point to be opened and place the probe \
@@ -782,14 +797,17 @@ impl<'a> NetlistGenerator<'a> {
                 let binding = match self.effective_library_binding(component) {
                     Ok(Some(binding)) => binding.clone(),
                     Ok(None) => {
-                        self.errors.push(format!(
-                            "Cell instance '{}' is missing library binding metadata",
-                            component.name
-                        ));
+                        self.refuse(
+                            component,
+                            format!(
+                                "Cell instance '{}' is missing library binding metadata",
+                                component.name
+                            ),
+                        );
                         return None;
                     }
                     Err(error) => {
-                        self.errors.push(error);
+                        self.refuse(component, error);
                         return None;
                     }
                 };
@@ -824,7 +842,7 @@ impl<'a> NetlistGenerator<'a> {
                         match rspice_design::schematic::generated_veriloga_catalog::validate_generated_veriloga_binding(&binding) {
                             Ok(descriptor) => descriptor,
                             Err(error) => {
-                                self.errors.push(format!(
+                                self.refuse(component, format!(
                                     "Generated Verilog-A instance '{}' is not executable: {error}",
                                     component.name
                                 ));
@@ -843,7 +861,7 @@ impl<'a> NetlistGenerator<'a> {
                         binding.terminal_node_count()
                     };
                     if bound_nodes != descriptor.terminals.len() {
-                        self.errors.push(format!(
+                        self.refuse(component, format!(
                             "Generated Verilog-A instance '{}' expects {} nodes for model '{}', found {} ({})",
                             component.name,
                             descriptor.terminals.len(),
@@ -856,7 +874,7 @@ impl<'a> NetlistGenerator<'a> {
                     let params = match model_bound_instance_params(&binding, &component.params) {
                         Ok(params) => params,
                         Err(error) => {
-                            self.errors.push(format!(
+                            self.refuse(component, format!(
                                 "Generated Verilog-A instance '{}' has invalid parameters: {error}",
                                 component.name
                             ));
@@ -878,7 +896,7 @@ impl<'a> NetlistGenerator<'a> {
                 let occurrence = match self.child_hierarchy_path(component) {
                     Ok(occurrence) => occurrence,
                     Err(error) => {
-                        self.errors.push(error);
+                        self.refuse(component, error);
                         return None;
                     }
                 };
@@ -924,8 +942,8 @@ impl<'a> NetlistGenerator<'a> {
                             occurrence,
                             master: reference,
                         };
-                        self.errors.push(defect.to_string());
-                        self.defects.push(defect);
+                        let part = DrawnPart::new(self.cell_view.clone(), component);
+                        self.record_defect(Some(part), defect);
                         return None;
                     }
                 }
@@ -935,7 +953,7 @@ impl<'a> NetlistGenerator<'a> {
                 } else if let Some(ports) = master_ports.as_deref() {
                     ports
                 } else {
-                    self.errors.push(format!(
+                    self.refuse(component, format!(
                         "Cell instance '{}' ({}/{}/{}) is missing terminal order metadata (netlist.ports/netlist.terminals)",
                         component.name, binding.library, binding.cell, binding.view
                     ));
@@ -955,8 +973,8 @@ impl<'a> NetlistGenerator<'a> {
                         &binding.terminal_order,
                     )
                 {
-                    self.errors.push(defect.to_string());
-                    self.defects.push(*defect);
+                    let part = DrawnPart::new(self.cell_view.clone(), component);
+                    self.record_defect(Some(part), *defect);
                     return None;
                 }
 
@@ -975,7 +993,7 @@ impl<'a> NetlistGenerator<'a> {
                     ) {
                         Ok(nodes) => nodes,
                         Err(pin) => {
-                            self.errors.push(format!(
+                            self.refuse(component, format!(
                                 "Cell instance '{}' is bound to {}/{}/{}, which has no pin {pin}",
                                 component.name, binding.library, binding.cell, binding.view
                             ));
@@ -1004,7 +1022,7 @@ impl<'a> NetlistGenerator<'a> {
                         .iter()
                         .map(|terminal| rspice_design::schematic::bus::declared_width(terminal))
                         .sum();
-                    self.errors.push(format!(
+                    self.refuse(component, format!(
                         "Cell instance '{}' ({}/{}/{}) terminal mismatch: the schematic draws {} terminals but the interface declares {} terminals carrying {} nodes ({})",
                         component.name,
                         binding.library,
@@ -1051,10 +1069,13 @@ impl<'a> NetlistGenerator<'a> {
         let descriptor = match validate_builtin_functional_binding(binding) {
             Ok(descriptor) => descriptor,
             Err(error) => {
-                self.errors.push(format!(
-                    "Functional part '{}' is not executable: {error}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!(
+                        "Functional part '{}' is not executable: {error}",
+                        component.name
+                    ),
+                );
                 return None;
             }
         };
@@ -1069,20 +1090,26 @@ impl<'a> NetlistGenerator<'a> {
         let nodes = match functional_card_nodes(descriptor, binding, &node_names) {
             Ok(nodes) => nodes,
             Err(error) => {
-                self.errors.push(format!(
-                    "Functional part '{}' is not executable: {error}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!(
+                        "Functional part '{}' is not executable: {error}",
+                        component.name
+                    ),
+                );
                 return None;
             }
         };
         let params = match functional_card_parameters(descriptor, binding, &component.params) {
             Ok(params) => params,
             Err(error) => {
-                self.errors.push(format!(
-                    "Functional part '{}' has invalid parameters: {error}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!(
+                        "Functional part '{}' has invalid parameters: {error}",
+                        component.name
+                    ),
+                );
                 return None;
             }
         };
@@ -1193,11 +1220,14 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         if node_names.len() < 4 {
-            self.errors.push(format!(
-                "{} '{}' is missing control terminals",
-                component.kind.display_name(),
-                component.name
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}' is missing control terminals",
+                    component.kind.display_name(),
+                    component.name
+                ),
+            );
             return None;
         }
 
@@ -1235,7 +1265,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty() && !matches!(*value, "0" | "0.0"));
         if authored_ac_magnitude.is_some() || authored_ac_phase.is_some() {
-            self.errors.push(format!(
+            self.refuse(component, format!(
                 "{} '{}' requests a separate AC gain/phase, but the RSpice controlled-source engine does not yet support AC overrides; clear those fields before simulation",
                 component.kind.display_name(),
                 component.name
@@ -1284,11 +1314,14 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         if node_names.len() < 2 {
-            self.errors.push(format!(
-                "{} '{}' is missing a terminal",
-                component.kind.display_name(),
-                component.name
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}' is missing a terminal",
+                    component.kind.display_name(),
+                    component.name
+                ),
+            );
             return None;
         }
         // The caller hands over a follower as its stimulus drives it, a part
@@ -1300,7 +1333,7 @@ impl<'a> NetlistGenerator<'a> {
             .drive_of(component)
             .defect(component)
         {
-            self.errors.push(defect);
+            self.refuse(component, defect);
             return None;
         }
 
@@ -1317,12 +1350,15 @@ impl<'a> NetlistGenerator<'a> {
             .collect::<Vec<_>>();
         unknown.sort();
         if !unknown.is_empty() {
-            self.errors.push(format!(
-                "{} '{}' has unsupported source parameter(s): {}",
-                component.kind.display_name(),
-                component.name,
-                unknown.join(", ")
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}' has unsupported source parameter(s): {}",
+                    component.kind.display_name(),
+                    component.name,
+                    unknown.join(", ")
+                ),
+            );
             return None;
         }
 
@@ -1336,12 +1372,12 @@ impl<'a> NetlistGenerator<'a> {
             if let Some(first) = message.get(..1).map(str::to_lowercase) {
                 message.replace_range(..1, &first);
             }
-            self.errors.push(format!("{}: {message}", component.name));
+            self.refuse(component, format!("{}: {message}", component.name));
             return None;
         }
         if component.kind.is_pwl_file_source() {
             if let Some(message) = self.pwl_data_file_defect(component, &params) {
-                self.errors.push(message);
+                self.refuse(component, message);
                 return None;
             }
             if let Some(notice) = self.pwl_table_notice(component, &params) {
@@ -1376,11 +1412,14 @@ impl<'a> NetlistGenerator<'a> {
             .get("rp")
             .is_some_and(|value| !value.trim().is_empty() && source_value_is_zero_or_blank(value))
         {
-            self.errors.push(format!(
-                "{} '{}' parallel resistance must be positive or blank",
-                component.kind.display_name(),
-                component.name
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "{} '{}' parallel resistance must be positive or blank",
+                    component.kind.display_name(),
+                    component.name
+                ),
+            );
             return None;
         }
         if let Some(parallel) = &parasitics.parallel_resistance {
@@ -1487,10 +1526,13 @@ impl<'a> NetlistGenerator<'a> {
                 .to_owned()
         });
         if subckt_name.is_empty() {
-            self.errors.push(format!(
-                "Cell instance '{}' ({}/{}/{}) has no netlist master/module name",
-                component.name, binding.library, binding.cell, binding.view
-            ));
+            self.refuse(
+                component,
+                format!(
+                    "Cell instance '{}' ({}/{}/{}) has no netlist master/module name",
+                    component.name, binding.library, binding.cell, binding.view
+                ),
+            );
             return None;
         }
 
@@ -1503,16 +1545,17 @@ impl<'a> NetlistGenerator<'a> {
             .map(|multiplicity| format!(" m={multiplicity}"))
             .unwrap_or_default();
         if let Some(template) = binding.netlist_template.as_deref() {
-            let params = match model_bound_instance_params(binding, &component.params) {
-                Ok(params) => params,
-                Err(error) => {
-                    self.errors.push(format!(
+            let params =
+                match model_bound_instance_params(binding, &component.params) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        self.refuse(component, format!(
                         "Cell instance '{}' ({}/{}/{}) has invalid typed parameters: {error}",
                         component.name, binding.library, binding.cell, binding.view
                     ));
-                    return None;
-                }
-            };
+                        return None;
+                    }
+                };
             match render_model_bound_instance_template(
                 template,
                 instance_name,
@@ -1522,7 +1565,7 @@ impl<'a> NetlistGenerator<'a> {
             ) {
                 Ok(line) => Some(format!("{line}{tolerance_arguments}{multiplicity}")),
                 Err(error) => {
-                    self.errors.push(format!(
+                    self.refuse(component, format!(
                         "Cell instance '{}' ({}/{}/{}) has an invalid netlist template: {error}",
                         component.name, binding.library, binding.cell, binding.view
                     ));
@@ -1533,7 +1576,7 @@ impl<'a> NetlistGenerator<'a> {
             let params = match self.cell_instance_parameters(component, binding) {
                 Ok(params) => params,
                 Err(error) => {
-                    self.errors.push(error);
+                    self.refuse(component, error);
                     return None;
                 }
             };
@@ -1575,7 +1618,7 @@ impl<'a> NetlistGenerator<'a> {
         let subcircuit = *definitions.first()?;
         let name = component.name.as_str();
         let Some(connected) = transistor_connections(&subcircuit.ports, nodes) else {
-            self.errors.push(format!(
+            self.refuse(component, format!(
                 "{name} names {}, a subcircuit with {} pins ({}), so its drain, gate, source and \
                  bulk cannot be connected to it. Choose a transistor whose subcircuit has those \
                  four pins.",
@@ -1594,14 +1637,17 @@ impl<'a> NetlistGenerator<'a> {
                     .then_some((other, other.section.as_deref()?))
             })
         {
-            self.errors.push(format!(
-                "{name} names {}, whose pins are {} in section {section} and {} in section \
+            self.refuse(
+                component,
+                format!(
+                    "{name} names {}, whose pins are {} in section {section} and {} in section \
                  {other_section}. The test writes one netlist for every section it reads, so it \
                  cannot connect the transistor for both. Read the two sections in separate tests.",
-                subcircuit.name,
-                subcircuit.ports.join(", "),
-                other.ports.join(", "),
-            ));
+                    subcircuit.name,
+                    subcircuit.ports.join(", "),
+                    other.ports.join(", "),
+                ),
+            );
             return Some(None);
         }
         let takes = |parameter: &str| {
@@ -1632,12 +1678,15 @@ impl<'a> NetlistGenerator<'a> {
                     .cloned()
                     .collect::<Vec<_>>();
                 taken.sort();
-                self.errors.push(format!(
-                    "{name} sets {}, which subcircuit {} does not take. It takes {}.",
-                    refused.join(", "),
-                    subcircuit.name,
-                    taken.join(", ")
-                ));
+                self.refuse(
+                    component,
+                    format!(
+                        "{name} sets {}, which subcircuit {} does not take. It takes {}.",
+                        refused.join(", "),
+                        subcircuit.name,
+                        taken.join(", ")
+                    ),
+                );
                 return Some(None);
             }
         }
@@ -2116,6 +2165,15 @@ mod cell_instance_parameter_tests {
         generate_netlist(&schematic)
     }
 
+    /// Every error of `generated`, one to a line.
+    fn every_error(generated: &NetlistResult) -> String {
+        generated
+            .errors
+            .iter()
+            .map(|error| format!("{error}\n"))
+            .collect()
+    }
+
     fn instance_line(generated: &NetlistResult) -> String {
         assert!(generated.errors.is_empty(), "{:?}", generated.errors);
         generated
@@ -2150,7 +2208,7 @@ mod cell_instance_parameter_tests {
             "{}",
             generated.netlist
         );
-        let error = generated.errors.join("\n");
+        let error = every_error(&generated);
         assert!(error.contains("gain"), "{error}");
         assert!(error.contains("work/amp"), "{error}");
     }
@@ -2169,7 +2227,7 @@ mod cell_instance_parameter_tests {
 
         for contract in [&["r", "c"][..], &[][..]] {
             let refused = generate(contract, "m=2", None);
-            let error = refused.errors.join("\n");
+            let error = every_error(&refused);
             assert!(
                 error.contains(InstanceMultiplicity::RESERVED_GUIDANCE),
                 "{error}"
@@ -2246,7 +2304,7 @@ mod cell_instance_parameter_tests {
             "{}",
             refused.netlist
         );
-        let error = refused.errors.join("\n");
+        let error = every_error(&refused);
         assert!(
             error.contains("parameter `gain` is not declared by work/amp"),
             "{error}"
@@ -3300,7 +3358,11 @@ mod independent_source_lowering_tests {
             None
         );
         assert_eq!(
-            generator.errors(),
+            generator
+                .errors()
+                .iter()
+                .map(|error| &**error)
+                .collect::<Vec<_>>(),
             ["V1: point 3's time, 1m, is before point 2's, 2m. Make it 2m or later."]
         );
     }

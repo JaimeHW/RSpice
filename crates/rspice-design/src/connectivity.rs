@@ -162,6 +162,10 @@ pub struct ConnectivityDiagnostic {
     pub message: String,
     /// Where it points.
     pub anchor: ConnectivityAnchor,
+    /// The placed component it is about, when it is about one: the port with
+    /// a name no net can take, the part whose terminal meets a bus of another
+    /// width.
+    pub component: Option<u64>,
     /// The other objects it is about: the wire through a shorted part's
     /// pins, the wires of an unmarked crossing, the bus a declaration
     /// conflicts with, the geometry a tap wrongly lands on.
@@ -561,13 +565,25 @@ where
         anchor: ConnectivityAnchor,
         related: Vec<ConnectivityAnchor>,
     ) {
+        let component = match &anchor {
+            ConnectivityAnchor::Component { id, .. } => Some(*id),
+            _ => None,
+        };
         self.diagnostics.push(ConnectivityDiagnostic {
             kind,
             blocking,
             message,
             anchor,
+            component,
             related,
         });
+    }
+
+    /// Say that the finding reported last is about the placed `component`.
+    fn about_component(&mut self, component: u64) {
+        if let Some(diagnostic) = self.diagnostics.last_mut() {
+            diagnostic.component = Some(component);
+        }
     }
 
     fn naming_error(&mut self, message: String, anchor: ConnectivityAnchor) {
@@ -797,6 +813,7 @@ where
                 mismatch.message(),
                 ConnectivityAnchor::Point(mismatch.point),
             );
+            self.about_component(mismatch.component);
         }
 
         let mut taken: HashSet<String> = self
@@ -843,6 +860,7 @@ where
                     ),
                     ConnectivityAnchor::Point(component.pos),
                 );
+                self.about_component(component.id);
                 continue;
             };
             let Some(&(_, terminal)) = self.terminals[index].first() else {
@@ -865,6 +883,7 @@ where
                     format!("Invalid interface port name '{}': {error}", spec.name),
                     ConnectivityAnchor::Point(component.pos),
                 );
+                self.about_component(component.id);
                 continue;
             }
             let key = net_name_key(&spec.name);

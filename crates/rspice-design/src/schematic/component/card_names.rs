@@ -299,9 +299,9 @@ pub fn written_cards(components: &[Component]) -> HashMap<u64, Vec<WrittenCard>>
 pub struct CouplingCards {
     /// The cards, in the order the deck writes them.
     pub cards: Vec<CouplingCard>,
-    /// Why a coupling the drawing asks for is not written, in the order the
-    /// cellview's components ask.
-    pub refusals: Vec<CouplingRefusal>,
+    /// Why a coupling the drawing asks for is not written, each with the
+    /// component that asks for it, in the order the cellview's components ask.
+    pub refusals: Vec<(u64, CouplingRefusal)>,
 }
 
 /// One mutual-inductance card the deck writes.
@@ -455,6 +455,7 @@ pub fn coupling_cards(components: &[Component]) -> CouplingCards {
     let mut planner = CouplingPlanner::default();
     let windings = planner.windings(components);
     for component in components {
+        planner.asking = component.id;
         if component.kind == ComponentType::CoupledInductor
             && let Some((card, source)) = planner.drawn(component, &windings)
         {
@@ -462,6 +463,7 @@ pub fn coupling_cards(components: &[Component]) -> CouplingCards {
         }
     }
     for component in components {
+        planner.asking = component.id;
         if is_winding(component.kind)
             && let Some((card, source)) = planner.requested(component, &windings)
         {
@@ -482,10 +484,16 @@ pub fn coupling_cards(components: &[Component]) -> CouplingCards {
 struct CouplingPlanner {
     /// The card written for each winding set, by its key.
     written: BTreeMap<String, (CouplingCard, CouplingSource)>,
-    refusals: Vec<CouplingRefusal>,
+    refusals: Vec<(u64, CouplingRefusal)>,
+    /// The component being read, which is the one a refusal is about.
+    asking: u64,
 }
 
 impl CouplingPlanner {
+    fn refuse(&mut self, refusal: CouplingRefusal) {
+        self.refusals.push((self.asking, refusal));
+    }
+
     /// Every name a coupling may name a winding by — its written name and its
     /// drawn one, compared without case — with the written name it means.
     fn windings(&mut self, components: &[Component]) -> HashMap<String, String> {
@@ -494,6 +502,7 @@ impl CouplingPlanner {
             .iter()
             .filter(|component| is_winding(component.kind))
         {
+            self.asking = component.id;
             let written = component.written_element_name();
             self.alias(&mut windings, &written, &written);
             if !component.name.trim().is_empty() {
@@ -510,7 +519,7 @@ impl CouplingPlanner {
         }
         if let Some(existing) = windings.get(&key) {
             if existing != written {
-                self.refusals.push(CouplingRefusal::AmbiguousWinding {
+                self.refuse(CouplingRefusal::AmbiguousWinding {
                     reference: alias.to_owned(),
                 });
             }
@@ -542,21 +551,19 @@ impl CouplingPlanner {
             .collect::<Vec<_>>();
         let coupling = component.spice_instance_name();
         if references.len() < 2 {
-            self.refusals
-                .push(CouplingRefusal::TooFewWindings { coupling });
+            self.refuse(CouplingRefusal::TooFewWindings { coupling });
             return None;
         }
 
         let coefficient = component.value.trim();
         if coefficient.is_empty() {
-            self.refusals
-                .push(CouplingRefusal::MissingCoefficient { coupling });
+            self.refuse(CouplingRefusal::MissingCoefficient { coupling });
             return None;
         }
         if let Ok(value) = coefficient.parse::<f64>()
             && (!value.is_finite() || !(-1.0..=1.0).contains(&value))
         {
-            self.refusals.push(CouplingRefusal::InvalidCoefficient {
+            self.refuse(CouplingRefusal::InvalidCoefficient {
                 coupling,
                 coefficient: coefficient.to_owned(),
             });
@@ -601,26 +608,25 @@ impl CouplingPlanner {
 
         let inductor = component.spice_instance_name();
         let Some(target) = target else {
-            self.refusals
-                .push(CouplingRefusal::FactorWithoutTarget { inductor });
+            self.refuse(CouplingRefusal::FactorWithoutTarget { inductor });
             return None;
         };
         let Some(factor) = factor else {
-            self.refusals.push(CouplingRefusal::TargetWithoutFactor {
+            self.refuse(CouplingRefusal::TargetWithoutFactor {
                 inductor,
                 target: target.to_owned(),
             });
             return None;
         };
         let Ok(value) = factor.parse::<f64>() else {
-            self.refusals.push(CouplingRefusal::NonNumericFactor {
+            self.refuse(CouplingRefusal::NonNumericFactor {
                 inductor,
                 factor: factor.to_owned(),
             });
             return None;
         };
         if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
-            self.refusals.push(CouplingRefusal::InvalidFactor {
+            self.refuse(CouplingRefusal::InvalidFactor {
                 inductor,
                 factor: factor.to_owned(),
             });
@@ -666,14 +672,14 @@ impl CouplingPlanner {
         let mut seen = HashSet::new();
         for reference in references {
             let Some(written) = windings.get(&reference.trim().to_ascii_uppercase()) else {
-                self.refusals.push(CouplingRefusal::UnknownWinding {
+                self.refuse(CouplingRefusal::UnknownWinding {
                     coupling: coupling.to_owned(),
                     reference: reference.clone(),
                 });
                 return None;
             };
             if !seen.insert(written.clone()) {
-                self.refusals.push(CouplingRefusal::RepeatedWinding {
+                self.refuse(CouplingRefusal::RepeatedWinding {
                     coupling: coupling.to_owned(),
                     reference: reference.clone(),
                 });
@@ -695,7 +701,7 @@ impl CouplingPlanner {
         let key = key.join("|");
         if let Some((written, written_by)) = self.written.get(&key) {
             if written.coefficient != card.coefficient {
-                self.refusals.push(CouplingRefusal::Conflicting {
+                self.refuse(CouplingRefusal::Conflicting {
                     windings: key,
                     written: written.coefficient.clone(),
                     written_by: written_by.clone(),
@@ -941,7 +947,7 @@ mod tests {
             coupling_cards(components)
                 .refusals
                 .iter()
-                .map(ToString::to_string)
+                .map(|(_, refusal)| refusal.to_string())
                 .collect::<Vec<_>>()
         };
         assert_eq!(

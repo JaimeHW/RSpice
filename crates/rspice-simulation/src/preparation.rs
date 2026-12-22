@@ -72,6 +72,9 @@ struct PreparationAsides {
     /// What the deck needs and RSpice lacks, where the failure refuses the
     /// deck rather than finding it wrong.
     refusal: Option<PreparationRefusal>,
+    /// Each cause the netlist generator raised, when the failure is that it
+    /// could not write the deck.
+    causes: Vec<crate::netlist_gen::GenerationError>,
 }
 
 /// What a failure that refuses a deck, rather than finding it wrong, says
@@ -147,6 +150,20 @@ impl PreparationError {
     pub fn on_directive_note(mut self, place: crate::netlist_gen::DirectiveNoteLine) -> Self {
         self.asides.get_or_insert_with(Box::default).directive_note = Some(place);
         self
+    }
+
+    /// The same failure, of a deck the netlist generator could not write for
+    /// `causes`.
+    pub(crate) fn caused_by(mut self, causes: Vec<crate::netlist_gen::GenerationError>) -> Self {
+        self.asides.get_or_insert_with(Box::default).causes = causes;
+        self
+    }
+
+    /// Each cause of a deck the netlist generator could not write, with the
+    /// drawn object it is about: what a host lists one by one. Empty for
+    /// every other failure.
+    pub fn generation_errors(&self) -> &[crate::netlist_gen::GenerationError] {
+        self.asides.as_ref().map_or(&[], |asides| &asides.causes)
     }
 
     /// The same failure, on the directive note line `deck` wrote at the deck

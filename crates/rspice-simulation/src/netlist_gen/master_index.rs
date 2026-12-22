@@ -241,7 +241,8 @@ pub(super) struct MasterIndex<'a> {
     /// Emission order, children before parents, each master once.
     order: Vec<MasterKey>,
     emission_map: EmissionMap,
-    defects: Vec<NetlistDefect>,
+    /// What the walk found wrong, each with the placement it is about.
+    defects: Vec<(Option<DrawnPart>, NetlistDefect)>,
 }
 
 impl<'a> MasterIndex<'a> {
@@ -254,21 +255,24 @@ impl<'a> MasterIndex<'a> {
         &self.emission_map
     }
 
-    pub(super) fn defects(&self) -> &[NetlistDefect] {
+    pub(super) fn defects(&self) -> &[(Option<DrawnPart>, NetlistDefect)] {
         &self.defects
     }
 
-    /// Walk the design from `root`, deciding what every occurrence binds to and
-    /// what each master is called, without emitting anything. A placement is
+    /// Walk the design from `root`, which `root_view` draws, deciding what
+    /// every occurrence binds to and what each master is called, without
+    /// emitting anything. A placement is
     /// walked once for each distinct way it is reached, however many times it
     /// is: the occurrences under a repeated one resolve as its first did.
     pub(super) fn build(
         hierarchy: &'a HierarchySource<'a>,
         root: &'a SchematicDocument,
+        root_view: Option<&CellViewRef>,
         root_path: &InstancePath,
     ) -> Self {
         let mut walk = MasterWalk {
             hierarchy,
+            root_view: root_view.cloned(),
             plan: hierarchy.execution_plan(),
             discovered: Vec::new(),
             drafts: BTreeMap::new(),
@@ -407,10 +411,13 @@ impl<'a> MasterIndex<'a> {
                         .net_at(terminal)
                         .is_some_and(|net| net.spice_name() == "0")
                 {
-                    emission.defects.push(NetlistDefect::PortTiedToGround {
-                        master: draft.reference.clone(),
-                        port: spec.name.clone(),
-                    });
+                    emission.defects.push((
+                        Some(DrawnPart::new(Some(draft.reference.clone()), component)),
+                        NetlistDefect::PortTiedToGround {
+                            master: draft.reference.clone(),
+                            port: spec.name.clone(),
+                        },
+                    ));
                 }
             }
             nested.generate_directive_notes(super::DirectiveScope::Block {
@@ -427,10 +434,9 @@ impl<'a> MasterIndex<'a> {
                 .extend(std::mem::take(&mut nested.kept_parts));
             let context = draft.reference.display_path();
             emission.errors.extend(
-                nested
-                    .errors()
-                    .iter()
-                    .map(|error| format!("in master {name} ({context}): {error}")),
+                std::mem::take(&mut nested.errors)
+                    .into_iter()
+                    .map(|error| error.in_master(name, &draft.reference)),
             );
             emission.warnings.extend(
                 nested
@@ -474,10 +480,13 @@ impl<'a> MasterIndex<'a> {
         let contract = match rspice_design::library::metadata::cell_parameter_contract(cell, view) {
             Ok(contract) => contract,
             Err(error) => {
-                emission.errors.push(format!(
-                    "cell {} has an invalid parameter contract: {error}",
-                    draft.reference.display_path()
-                ));
+                emission.errors.push(
+                    format!(
+                        "cell {} has an invalid parameter contract: {error}",
+                        draft.reference.display_path()
+                    )
+                    .into(),
+                );
                 return (String::new(), Vec::new());
             }
         };
@@ -490,12 +499,13 @@ impl<'a> MasterIndex<'a> {
             match parameter.default_value.as_deref() {
                 Some(default) => formals.push(format!("{}={default}", parameter.name)),
                 None if parameter.required => {
-                    emission
-                        .defects
-                        .push(NetlistDefect::ParameterWithoutDefault {
+                    emission.defects.push((
+                        None,
+                        NetlistDefect::ParameterWithoutDefault {
                             master: draft.reference.clone(),
                             parameter: parameter.name.clone(),
-                        });
+                        },
+                    ));
                 }
                 None => {}
             }
@@ -514,8 +524,9 @@ impl<'a> MasterIndex<'a> {
 pub(super) struct MasterEmission {
     pub(super) blocks: WrittenLines,
     pub(super) tolerances: super::passives::ToleranceRoutes,
-    pub(super) defects: Vec<NetlistDefect>,
-    pub(super) errors: Vec<String>,
+    /// What the bodies cannot be written for, each with the part it is about.
+    pub(super) defects: Vec<(Option<DrawnPart>, NetlistDefect)>,
+    pub(super) errors: Vec<GenerationError>,
     pub(super) warnings: Vec<String>,
     /// The functional parts kept as older text the bodies place, by deck
     /// name; the deck defines them once, outside every body.
@@ -527,6 +538,8 @@ pub(super) struct MasterEmission {
 /// The walk that decides master identity.
 struct MasterWalk<'a> {
     hierarchy: &'a HierarchySource<'a>,
+    /// The cell view that draws the root.
+    root_view: Option<CellViewRef>,
     plan: Option<&'a ConfigurationExecutionPlan>,
     /// Masters in first-occurrence order, which is the order they are named in.
     discovered: Vec<(MasterKey, CellViewRef)>,
@@ -542,7 +555,7 @@ struct MasterWalk<'a> {
     reserved: HashSet<String>,
     /// The cell views on the path from the root to here, folded key first.
     ancestors: Vec<(String, CellViewRef)>,
-    defects: Vec<NetlistDefect>,
+    defects: Vec<(Option<DrawnPart>, NetlistDefect)>,
 }
 
 /// Everything a placement's walk depends on besides its path: the drawn
@@ -556,6 +569,17 @@ struct VisitContext {
 }
 
 impl<'a> MasterWalk<'a> {
+    /// Record `defect` on `component`, as the cell view being walked draws it.
+    fn refuse(&mut self, component: &Component, defect: NetlistDefect) {
+        let drawn_by = self
+            .ancestors
+            .last()
+            .map(|(_, reference)| reference)
+            .or(self.root_view.as_ref());
+        let part = DrawnPart::new(drawn_by.cloned(), component);
+        self.defects.push((Some(part), defect));
+    }
+
     /// Resolve every cell instance placed in `schematic`, as the children of
     /// `node`, returning the closure digests of the masters they bind to.
     fn visit(
@@ -572,10 +596,13 @@ impl<'a> MasterWalk<'a> {
             let child_path = match path.child(&component.name) {
                 Ok(child_path) => child_path,
                 Err(error) => {
-                    self.defects.push(NetlistDefect::UnresolvedOccurrence {
-                        occurrence: path.clone(),
-                        detail: format!("instance '{}' has no path: {error}", component.name),
-                    });
+                    self.refuse(
+                        component,
+                        NetlistDefect::UnresolvedOccurrence {
+                            occurrence: path.clone(),
+                            detail: format!("instance '{}' has no path: {error}", component.name),
+                        },
+                    );
                     continue;
                 }
             };
@@ -651,8 +678,7 @@ impl<'a> MasterWalk<'a> {
                 .map(|(_, ancestor)| ancestor.clone())
                 .chain(std::iter::once(reference))
                 .collect::<Vec<_>>();
-            self.defects
-                .push(NetlistDefect::RecursiveHierarchy { chain });
+            self.refuse(component, NetlistDefect::RecursiveHierarchy { chain });
             return None;
         }
 
@@ -660,10 +686,13 @@ impl<'a> MasterWalk<'a> {
             self.hierarchy
                 .master_view(&reference.library, &reference.cell, &reference.view)
         else {
-            self.defects.push(NetlistDefect::MissingMaster {
-                occurrence: path.clone(),
-                master: reference,
-            });
+            self.refuse(
+                component,
+                NetlistDefect::MissingMaster {
+                    occurrence: path.clone(),
+                    master: reference,
+                },
+            );
             return None;
         };
         let ports = master
@@ -674,7 +703,7 @@ impl<'a> MasterWalk<'a> {
         if let Err(defect) =
             validate_occurrence_interface(&ports, path, &reference, &binding.terminal_order)
         {
-            self.defects.push(*defect);
+            self.refuse(component, *defect);
             return None;
         }
 
@@ -733,23 +762,29 @@ impl<'a> MasterWalk<'a> {
             Ok(Some(binding)) => return Some(binding.clone()),
             Ok(None) => {}
             Err(detail) => {
-                self.defects.push(NetlistDefect::UnresolvedOccurrence {
-                    occurrence: path.clone(),
-                    detail,
-                });
+                self.refuse(
+                    component,
+                    NetlistDefect::UnresolvedOccurrence {
+                        occurrence: path.clone(),
+                        detail,
+                    },
+                );
                 return None;
             }
         }
         match component.library_cell.as_ref() {
             Some(binding) => Some(binding.clone()),
             None => {
-                self.defects.push(NetlistDefect::UnresolvedOccurrence {
-                    occurrence: path.clone(),
-                    detail: format!(
-                        "cell instance '{}' is missing library binding metadata",
-                        component.name
-                    ),
-                });
+                self.refuse(
+                    component,
+                    NetlistDefect::UnresolvedOccurrence {
+                        occurrence: path.clone(),
+                        detail: format!(
+                            "cell instance '{}' is missing library binding metadata",
+                            component.name
+                        ),
+                    },
+                );
                 None
             }
         }

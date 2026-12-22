@@ -18,12 +18,12 @@ impl<'a> NetlistGenerator<'a> {
         let extracted =
             rspice_design::connectivity::extract_with_hierarchy(self.schematic, self.hierarchy);
         for diagnostic in &extracted.diagnostics {
-            let destination = if diagnostic.blocking {
-                &mut self.errors
-            } else {
-                &mut self.warnings
-            };
-            destination.push(diagnostic.message.clone());
+            let message = diagnostic.message.clone();
+            match diagnostic.component {
+                _ if !diagnostic.blocking => self.warnings.push(message),
+                Some(component) => self.refuse_by_id(component, message),
+                None => self.errors.push(message.into()),
+            }
         }
         for mismatch in &extracted.vector_nets.mismatches {
             self.defects.push(NetlistDefect::WidthMismatch {

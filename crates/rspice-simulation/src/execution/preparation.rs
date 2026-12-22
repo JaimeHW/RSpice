@@ -565,8 +565,7 @@ where
         part_routes.as_ref(),
     );
     let sim_setup = inputs.analysis.sim_setup;
-    let mut defects = generated.defects.clone();
-    defects.extend(crate::netlist_gen::plan_clashes(
+    let clashes = crate::netlist_gen::plan_clashes(
         root_schematic.document(),
         &root_reference,
         crate::netlist_gen::PlanStatements {
@@ -576,8 +575,8 @@ where
             initial_conditions: &sim_setup.options.initial_conditions,
             nodesets: &sim_setup.options.nodesets,
         },
-    ));
-    if let Some(error) = crate::netlist_gen::refusal_of(&generated.errors, &defects) {
+    );
+    if let Some(error) = crate::netlist_gen::refusal_of(&generated.errors, &clashes) {
         return Err(error);
     }
     let generated_netlist = generated.netlist;

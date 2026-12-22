@@ -1128,8 +1128,7 @@ impl SimulationController {
                 &root_reference,
                 &source_data,
             );
-        let mut defects = generated.defects.clone();
-        defects.extend(rspice_simulation::netlist_gen::plan_clashes(
+        let clashes = rspice_simulation::netlist_gen::plan_clashes(
             root_schematic.document(),
             &root_reference,
             rspice_simulation::netlist_gen::PlanStatements {
@@ -1139,8 +1138,8 @@ impl SimulationController {
                 initial_conditions: &model.sim_setup.options.initial_conditions,
                 nodesets: &model.sim_setup.options.nodesets,
             },
-        ));
-        if let Some(error) = rspice_simulation::netlist_gen::refusal_of(&generated.errors, &defects)
+        );
+        if let Some(error) = rspice_simulation::netlist_gen::refusal_of(&generated.errors, &clashes)
         {
             return Err(error);
         }

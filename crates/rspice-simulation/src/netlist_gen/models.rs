@@ -19,21 +19,22 @@ use rspice_design::schematic::component::{ModelRequirement, UnchosenModel};
 
 use super::*;
 
-/// Why the deck cannot carry `names`, the placements of `requirement`'s kind
+/// Why the deck cannot carry `parts`, the placements of `requirement`'s kind
 /// with no model, in designator order: one error for the kind, which names
 /// the one placement or counts them and names the first.
-fn no_model_error(names: &[String], requirement: ModelRequirement) -> String {
-    match names {
-        [name] => format!(
-            "{name} has no model, so the deck cannot carry it: it is {}, and {}. Choose a model \
+fn no_model_error(parts: &[DrawnPart], requirement: ModelRequirement) -> String {
+    match parts {
+        [part] => format!(
+            "{} has no model, so the deck cannot carry it: it is {}, and {}. Choose a model \
              for it in the inspector.",
+            part.name,
             requirement.device(),
             requirement.reason()
         ),
         _ => format!(
             "{} have no model, so the deck cannot carry them; the first is {}. {}",
-            requirement.counted(names.len()),
-            names.first().map_or("", String::as_str),
+            requirement.counted(parts.len()),
+            parts.first().map_or("", |part| part.name.as_str()),
             requirement.need()
         ),
     }
@@ -82,21 +83,25 @@ impl<'a> NetlistGenerator<'a> {
         match component.unchosen_model()? {
             UnchosenModel::StandardDefaults(family) => Some(family.model_name().to_owned()),
             UnchosenModel::MustBeChosen(requirement) => {
-                self.unmodelled
-                    .entry(requirement)
-                    .or_default()
-                    .push(component.name.clone());
+                let part = DrawnPart::new(self.cell_view.clone(), component);
+                self.unmodelled.entry(requirement).or_default().push(part);
                 None
             }
         }
     }
 
     /// State each kind of placement left out for want of a model as one
-    /// error, once the instances are written.
+    /// error, on the first of them, once the instances are written.
     pub(super) fn state_unmodelled_placements(&mut self) {
-        for (requirement, mut names) in std::mem::take(&mut self.unmodelled) {
-            names.sort_by(|left, right| rspice_vocabulary::natural_order::natural_cmp(left, right));
-            self.errors.push(no_model_error(&names, requirement));
+        for (requirement, mut parts) in std::mem::take(&mut self.unmodelled) {
+            parts.sort_by(|left, right| {
+                rspice_vocabulary::natural_order::natural_cmp(&left.name, &right.name)
+            });
+            let error = GenerationError::from(no_model_error(&parts, requirement));
+            self.errors.push(match parts.into_iter().next() {
+                Some(first) => error.at(ErrorPlace::Part(first)),
+                None => error,
+            });
         }
     }
 
@@ -190,10 +195,10 @@ impl<'a> NetlistGenerator<'a> {
         let card = match lossy_line_card(&r, &l, &g, &c) {
             Ok(card) => card,
             Err(reason) => {
-                self.errors.push(format!(
-                    "Lossy transmission line '{}' {reason}",
-                    component.name
-                ));
+                self.refuse(
+                    component,
+                    format!("Lossy transmission line '{}' {reason}", component.name),
+                );
                 return None;
             }
         };

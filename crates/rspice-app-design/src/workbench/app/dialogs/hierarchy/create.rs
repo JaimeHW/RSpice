@@ -732,8 +732,8 @@ fn sentence(text: &str) -> String {
 fn reject_new_diagnostics(
     kind: &str,
     cell: &str,
-    baseline: &[String],
-    candidate: &[String],
+    baseline: &[impl std::ops::Deref<Target = str>],
+    candidate: &[impl std::ops::Deref<Target = str>],
 ) -> Result<(), String> {
     let mut baseline_counts = std::collections::HashMap::<String, usize>::new();
     for error in baseline {
@@ -850,7 +850,9 @@ fn new_findings<'a>(
     new
 }
 
-fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
+fn reject_child_netlist_errors(
+    errors: &[rspice_simulation::netlist_gen::GenerationError],
+) -> Result<(), String> {
     match errors {
         [] => Ok(()),
         [first, ..] => Err(format!(

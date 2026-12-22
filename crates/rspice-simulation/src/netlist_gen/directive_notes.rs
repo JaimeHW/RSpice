@@ -18,7 +18,7 @@ use rspice_design::schematic::spice_directive::{directive_keyword, refused_direc
 use rspice_simulation_contract::options::{NodeVoltage, StartupKind};
 
 /// Where one line of a SPICE directive note is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DirectiveNoteLine {
     /// The cell view whose schematic draws the note.
     pub cell_view: Option<CellViewRef>,
@@ -68,8 +68,7 @@ impl NetlistGenerator<'_> {
                         },
                         message,
                     };
-                    self.errors.push(defect.to_string());
-                    self.defects.push(defect);
+                    self.record_defect(None, defect);
                 }
                 continue;
             }
@@ -346,32 +345,43 @@ fn voltage_nets(card: &str) -> Vec<&str> {
     nets
 }
 
-/// The failure that stops a deck the generator raised `errors` and
-/// `defects` for, on the directive note line of the first defect a note's
-/// line raised. `None` when nothing stops it.
-pub fn refusal_of(errors: &[String], defects: &[NetlistDefect]) -> Option<PreparationError> {
+/// The failure that stops a deck the generator raised `errors` for and
+/// whose notes restate what the plan states (`clashes`), with each cause of
+/// it. `None` when nothing stops it.
+pub fn refusal_of(
+    errors: &[GenerationError],
+    clashes: &[NetlistDefect],
+) -> Option<PreparationError> {
     // Each cause once: the passes over a design each meet a cause they
-    // cannot get past, and say it in the same words.
-    let mut seen = std::collections::HashSet::new();
-    let said = errors
+    // cannot get past, and say it in the same words about the same object.
+    let mut met = std::collections::HashSet::new();
+    let mut causes = errors
         .iter()
         .cloned()
-        .chain(defects.iter().map(ToString::to_string))
-        .filter(|text| seen.insert(text.clone()))
+        .chain(clashes.iter().map(GenerationError::from))
         .collect::<Vec<_>>();
-    if said.is_empty() {
+    causes.retain(|error| met.insert((error.cause().to_owned(), error.place().cloned())));
+    if causes.is_empty() {
         return None;
     }
-    let error = PreparationError::new(PreparationStage::Netlist, said.join("; "));
-    Some(
-        match defects.iter().find_map(|defect| match defect {
-            NetlistDefect::DirectiveLine { place, .. } => Some(place.clone()),
-            _ => None,
-        }) {
-            Some(place) => error.on_directive_note(place),
-            None => error,
-        },
-    )
+    // Two objects may be at fault in the same words, which the message says
+    // once.
+    let mut said = std::collections::HashSet::new();
+    let message = causes
+        .iter()
+        .map(|error| &**error)
+        .filter(|text| said.insert(*text))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let note = causes.iter().find_map(|error| match error.place() {
+        Some(ErrorPlace::Directive(line)) => Some(line.clone()),
+        _ => None,
+    });
+    let refusal = PreparationError::new(PreparationStage::Netlist, message).caused_by(causes);
+    Some(match note {
+        Some(line) => refusal.on_directive_note(line),
+        None => refusal,
+    })
 }
 
 /// The directive note line `line` (counted from 1) of `deck` stands on, if
@@ -408,8 +418,10 @@ mod tests {
 
     /// An instance whose cell has no view to run is met by the includes,
     /// the cell definitions and the instance lines alike; the refusal says
-    /// it once, with the instance, and the same cause met at another
-    /// occurrence adds nothing.
+    /// it once, with the instance, and the same cause met in another body of
+    /// the cell that draws the instance adds nothing. An instance of the same
+    /// name on another sheet is a cause of its own, which the message has
+    /// said already.
     #[test]
     fn a_cause_every_pass_meets_is_said_once() {
         let cause = "X1 places work/absent, which has no schematic, extracted or spice view";
@@ -417,10 +429,33 @@ mod tests {
             occurrence: InstancePath::parse(path).unwrap(),
             detail: cause.to_owned(),
         };
-        let errors = [cause, &unresolved("/X1").to_string(), cause].map(str::to_owned);
-        let refusal = refusal_of(&errors, &[unresolved("/X1"), unresolved("/X2/X1")])
-            .expect("the design is refused");
+        let sheet = |cell: &str| CellViewRef::new("work", cell, "schematic");
+        let part = |cell: &str| {
+            ErrorPlace::Part(DrawnPart {
+                cell_view: Some(sheet(cell)),
+                component: 7,
+                name: "X1".to_owned(),
+            })
+        };
+        let raised =
+            |path: &str, cell: &str| GenerationError::from(&unresolved(path)).at(part(cell));
+        let errors = [
+            GenerationError::from(cause.to_owned()).at(part("top")),
+            raised("/X1", "top"),
+            raised("/X1", "top"),
+            raised("/X2/X1", "stage"),
+            raised("/X2/X1", "stage").in_master("stage_2", &sheet("stage")),
+        ];
+        let refusal = refusal_of(&errors, &[]).expect("the design is refused");
         assert_eq!(refusal.message(), cause);
+        assert_eq!(
+            refusal
+                .generation_errors()
+                .iter()
+                .map(|error| (error.cause(), error.place().cloned()))
+                .collect::<Vec<_>>(),
+            [(cause, Some(part("top"))), (cause, Some(part("stage")))]
+        );
 
         let other = NetlistDefect::UnresolvedOccurrence {
             occurrence: InstancePath::parse("/X3").unwrap(),

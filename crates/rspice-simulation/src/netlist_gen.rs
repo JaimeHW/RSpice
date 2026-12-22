@@ -48,6 +48,7 @@ mod electronic_load;
 mod formatting;
 #[cfg(test)]
 mod functional_tests;
+mod generation_error;
 mod header;
 mod instances;
 mod line_map;
@@ -71,6 +72,7 @@ pub use directive_notes::{
     DirectiveNoteLine, PlanStatements, defined_parameters, directive_cards,
     directive_note_at_deck_line, plan_clashes, refusal_of,
 };
+pub use generation_error::{DrawnPart, ErrorPlace, GenerationError};
 pub use instances::{independent_source_card, source_card_states_dc, supply_card_scales};
 pub use line_map::WrittenLine;
 use line_map::WrittenLines;
@@ -108,9 +110,10 @@ pub struct NetlistResult {
     /// Any warnings during generation
     pub warnings: Vec<String>,
 
-    /// Any errors that prevent simulation. Every typed defect below is also
-    /// rendered here, so a consumer that only reads strings still sees it.
-    pub errors: Vec<String>,
+    /// Any errors that prevent simulation, each with the drawn object it was
+    /// raised about. Every typed defect below is also rendered here, so a
+    /// consumer that only reads strings still sees it.
+    pub errors: Vec<GenerationError>,
 
     /// Typed defects, for surfaces that attach a repair to the kind rather
     /// than matching on the text of an error.
@@ -234,9 +237,13 @@ pub fn generate_run_netlist(
             lines
         }
         Err(errors) => {
-            let mut result = NetlistGenerator::with_hierarchy(schematic, hierarchy, *source_data)
-                .finish(analysis_lines, &[]);
-            result.errors.extend(errors);
+            let mut generator =
+                NetlistGenerator::with_hierarchy(schematic, hierarchy, *source_data);
+            generator.cell_view = Some(active_cell.clone());
+            let mut result = generator.finish(analysis_lines, &[]);
+            result
+                .errors
+                .extend(errors.into_iter().map(GenerationError::from));
             return result;
         }
     };
@@ -361,7 +368,7 @@ pub struct NetlistGenerator<'a> {
     /// Netlist generation warnings surfaced to simulation controller.
     warnings: Vec<String>,
     /// Netlist generation errors that should block simulation.
-    errors: Vec<String>,
+    errors: Vec<GenerationError>,
     /// Project cell masters for hierarchical generation (`.SUBCKT`
     /// emission and instance terminal resolution). `None` keeps the
     /// flat, single-schematic behavior.
@@ -380,7 +387,7 @@ pub struct NetlistGenerator<'a> {
     /// The placements left out because they must be given a model first,
     /// by kind: each kind is stated as one error once the instances are
     /// written, however many placements it counts.
-    unmodelled: BTreeMap<rspice_design::schematic::component::ModelRequirement, Vec<String>>,
+    unmodelled: BTreeMap<rspice_design::schematic::component::ModelRequirement, Vec<DrawnPart>>,
     /// Which master each occurrence was emitted against.
     emission_map: EmissionMap,
     /// Each emitted master's net geometry, published by the definition pass.
@@ -547,7 +554,7 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     /// Read-only errors collected during generation.
-    pub fn errors(&self) -> &[String] {
+    pub fn errors(&self) -> &[GenerationError] {
         &self.errors
     }
 
@@ -1019,6 +1026,88 @@ mod tests {
         assert_eq!(
             result.line_map[analysis].cell_view, None,
             "an analysis card is the deck's"
+        );
+    }
+
+    /// Each part that cannot be written is an error of its own, on the cell
+    /// view that draws it: a part of a cell is on the cell's sheet, however
+    /// the cell is placed, and what is wrong is said without the body it was
+    /// met in.
+    #[test]
+    fn each_part_that_cannot_be_written_is_an_error_on_the_sheet_that_draws_it() {
+        let refused_load = |id: u64, at: Point, name: &str| {
+            let mut load =
+                Component::new(id, ComponentType::ElectronicLoad, at).with_name_value(name, "");
+            load.params = "mode=CR cr=0".to_owned();
+            load
+        };
+        let mut libraries = LibraryCatalog::default();
+        let mut buffers = HashMap::new();
+        add_authored_amp(&mut libraries, &mut buffers, "work");
+        let inner = place_resistor_in_amp(&mut buffers, "work", "R5");
+        let sheet = buffers
+            .get_mut(&CellViewRef::new("work", "amp", "schematic").key())
+            .expect("the cell's schematic");
+        for part in &mut sheet.document_mut_for_test().components {
+            if part.id == inner {
+                *part = refused_load(inner, part.pos, "I5");
+            }
+        }
+        let hierarchy = HierarchySource::from_workspace(&libraries, &buffers);
+        let mut amp_instance = authored_amp_instance();
+        amp_instance.name = "XA".to_owned();
+        let mut schematic = Schematic::default();
+        schematic.document_mut_for_test().components.extend([
+            amp_instance,
+            refused_load(8, Point::new(0, 300), "I1"),
+            refused_load(9, Point::new(0, 500), "I2"),
+        ]);
+        let top = CellViewRef::new("user", "top", "schematic");
+        let result = generate_run_netlist(
+            &schematic,
+            &[],
+            &hierarchy,
+            &[],
+            &top,
+            &NetlistSourceData::fixture(),
+            None,
+        );
+
+        let refusal = refusal_of(&result.errors, &[]).expect("the deck is refused");
+        let causes = refusal
+            .generation_errors()
+            .iter()
+            .map(|error| (error.cause(), error.place().cloned()))
+            .collect::<Vec<_>>();
+        let on = |cell_view: &CellViewRef, component: u64, name: &str| {
+            Some(ErrorPlace::Part(DrawnPart {
+                cell_view: Some(cell_view.clone()),
+                component,
+                name: name.to_owned(),
+            }))
+        };
+        let amp = CellViewRef::new("work", "amp", "schematic");
+        assert_eq!(
+            causes,
+            [
+                (
+                    "I5: The resistance must be more than zero.",
+                    on(&amp, inner, "I5")
+                ),
+                (
+                    "I1: The resistance must be more than zero.",
+                    on(&top, 8, "I1")
+                ),
+                (
+                    "I2: The resistance must be more than zero.",
+                    on(&top, 9, "I2")
+                ),
+            ]
+        );
+        assert!(
+            refusal.message().contains("(work/amp/schematic): I5: "),
+            "a reader shown no place is told the body: {}",
+            refusal.message()
         );
     }
 
@@ -1642,6 +1731,7 @@ mod tests {
             .errors
             .iter()
             .filter(|error| error.contains("no model"))
+            .map(|error| &**error)
             .collect::<Vec<_>>();
         assert_eq!(
             unmodelled,

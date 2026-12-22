@@ -60,7 +60,7 @@ impl<'a> NetlistGenerator<'a> {
                 Ok(Some(binding)) => binding.clone(),
                 Ok(None) => continue,
                 Err(error) => {
-                    self.errors.push(error);
+                    self.refuse(component, error);
                     continue;
                 }
             };
@@ -161,11 +161,14 @@ impl<'a> NetlistGenerator<'a> {
             let model_key = model.as_deref().map(str::to_ascii_lowercase);
             match directives.get(&path) {
                 Some((existing, _, _)) if *existing == model_key => {}
-                Some((existing, _, _)) => self.errors.push(format!(
-                    "Verilog-A source '{path}' has conflicting module selections '{}' and '{}'",
-                    existing.as_deref().unwrap_or("<compiler selected>"),
-                    model_key.as_deref().unwrap_or("<compiler selected>")
-                )),
+                Some((existing, _, _)) => self.errors.push(
+                    format!(
+                        "Verilog-A source '{path}' has conflicting module selections '{}' and '{}'",
+                        existing.as_deref().unwrap_or("<compiler selected>"),
+                        model_key.as_deref().unwrap_or("<compiler selected>")
+                    )
+                    .into(),
+                ),
                 None => {
                     directives.insert(
                         path,

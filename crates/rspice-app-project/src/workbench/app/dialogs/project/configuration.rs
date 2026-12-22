@@ -603,9 +603,14 @@ fn check(input: CheckInput) -> Result<(), String> {
         .with_model_files(&input.touchstone_files),
     );
     if !generated.errors.is_empty() {
+        let errors = generated
+            .errors
+            .iter()
+            .map(|error| &**error)
+            .collect::<Vec<_>>();
         return Err(format!(
             "the netlist does not generate: {}",
-            generated.errors.join("; ")
+            errors.join("; ")
         ));
     }
     dependencies::expand_generated_dependencies_with_sealed_sources(
