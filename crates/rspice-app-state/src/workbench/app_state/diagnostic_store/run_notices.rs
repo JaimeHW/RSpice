@@ -614,7 +614,7 @@ impl Model {
                         DiagnosticLevel::Info,
                         devices.join(", "),
                         located,
-                        default_interfaces_message(devices, missing, unnamed),
+                        default_interfaces_message(missing, unnamed),
                         fallback,
                     )
                 }
@@ -1060,11 +1060,9 @@ fn boundary_supply_message(
 
 /// Why the pins of PSpice U-devices at analog nodes convert through RSpice's
 /// default converters rather than the interfaces PSpice would put there.
-fn default_interfaces_message(
-    devices: &[String],
-    missing: &[String],
-    unnamed: &[String],
-) -> String {
+/// The subject names the devices and the details say how their pins convert,
+/// so the sentence stays short enough to read whole in the table.
+fn default_interfaces_message(missing: &[String], unnamed: &[String]) -> String {
     let listed = |names: &[String], conjunction: &str| match names {
         [] => String::new(),
         [only] => only.clone(),
@@ -1084,17 +1082,8 @@ fn default_interfaces_message(
             if unnamed.len() == 1 { "names" } else { "name" }
         ));
     }
-    let (devices, supply) = if devices.len() == 1 {
-        (format!("PSpice U-device {}", devices[0]), "its DPWR supply")
-    } else {
-        (
-            format!("PSpice U-devices {}", listed(devices, "and")),
-            "each device's DPWR supply",
-        )
-    };
     format!(
-        "The pins of {devices} at analog nodes convert through RSpice's default converters, at \
-         {supply}, because {}",
+        "Default converters are used because {}",
         reasons.join(", and ")
     )
 }
@@ -1109,6 +1098,15 @@ fn occurrence_details(condition: &Gathered<'_>) -> String {
     let mut details = format!("{times} in {}", condition.analyses.sentence());
     if !condition.points.names.is_empty() {
         details.push_str(&format!(" · at {}", condition.points.sentence()));
+    }
+    if let RunNotice::Engine(recorded) = condition.first
+        && let EngineNotice::DefaultInterfaces { devices, .. } = &recorded.notice
+    {
+        details.push_str(if devices.len() == 1 {
+            " · the device's pins at analog nodes convert at its DPWR supply"
+        } else {
+            " · the devices' pins at analog nodes convert at each device's DPWR supply"
+        });
     }
     if let RunNotice::Engine(recorded) = condition.first
         && let EngineNotice::ParameterReplaced(replacement) = &recorded.notice
