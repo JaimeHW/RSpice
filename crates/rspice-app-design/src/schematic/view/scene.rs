@@ -771,6 +771,7 @@ fn device_op_param_unit(name: &str) -> &'static str {
         "id" | "ic" | "ib" | "iout" => "A",
         "vgs" | "vds" | "vbs" | "vth" | "vbe" | "vce" | "vd" | "in" | "out" => "V",
         "gm" | "gds" | "gmb" | "gd" => "S",
+        "power" => "W",
         _ => "",
     }
 }

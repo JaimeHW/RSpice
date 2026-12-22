@@ -474,10 +474,10 @@ pub(super) fn grid_cell(obstacles: &[Obstacle]) -> f32 {
 /// spot, looking twice as far each time out to the drawing's edge, with a
 /// leader to its net past the near ring; a spot whose every leader would
 /// cross a text or a placed badge is not clear. A badge still without a
-/// spot is dropped only if it is untied (a device's) and of class 1 to 3: a
-/// class-0 badge takes the candidate in `view` that overlaps least, a tied
-/// one its least-overlapping candidate, and either draws over what it
-/// covers.
+/// spot is dropped only if it is untied (a device's) and of class 1 to 3. Any
+/// other takes the candidate that overlaps least, of those in `view` for a
+/// class-0 badge, and draws over what it covers; it covers its own subject's
+/// lettering only when every candidate does.
 pub fn layout_badges(
     badges: &[BadgeLayoutInput],
     obstacles: &[Obstacle],
@@ -656,6 +656,13 @@ fn layout_badges_reading_view(
                     .sum();
                 fixed + taken
             };
+            // Whether a spot covers its own subject's lettering: the badge
+            // must not hide which part or net it is for.
+            let on_own_text = |rect: Rect| {
+                obstacles.iter().any(|obstacle| {
+                    obstacle.text && is_own(obstacle.owner) && obstacle.shape.meets(rect, true)
+                })
+            };
             let least = |in_view: bool| {
                 badge
                     .candidates
@@ -665,7 +672,11 @@ fn layout_badges_reading_view(
                     .filter(|&(candidate, rect)| {
                         (!in_view || rect.intersects(view)) && reads_as_its_own(candidate, rect)
                     })
-                    .min_by(|(_, left), (_, right)| overlap(*left).total_cmp(&overlap(*right)))
+                    .min_by(|(_, left), (_, right)| {
+                        on_own_text(*left)
+                            .cmp(&on_own_text(*right))
+                            .then_with(|| overlap(*left).total_cmp(&overlap(*right)))
+                    })
                     .or_else(|| badge.candidates.first().map(|rect| (0, *rect)))
                     .map(|(candidate, rect)| {
                         let leader = badge.tether.as_ref().and_then(|tether| tether.leader(rect));
@@ -967,11 +978,13 @@ fn candidates(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) ->
             };
             let size = size.lettered;
             let body = world_rect(drawing.symbols.component_bounds(component));
-            let mut spots = Vec::with_capacity(5);
+            let mut spots = Vec::with_capacity(9);
             // Under the instance's own name and value when they stand beside
             // the body, aligned with them.
-            let lettering = lettering_boxes(component, drawing.view, drawing.symbols)
-                .into_iter()
+            let texts = lettering_boxes(component, drawing.view, drawing.symbols);
+            let lettering = texts
+                .iter()
+                .copied()
                 .reduce(|left, right| left.union(right));
             if let Some(lettering) = lettering {
                 if lettering.min.x >= body.max.x {
@@ -995,6 +1008,38 @@ fn candidates(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) ->
                     size,
                 ),
             ]);
+            // Then past its own name and value, on whichever side of the body
+            // one takes the spot against it.
+            let row = body.min.y..body.min.y + size.y;
+            let column = body.min.x..body.min.x + size.x;
+            let beside = texts
+                .iter()
+                .filter(|text| text.min.y < row.end && text.max.y > row.start);
+            let along = texts
+                .iter()
+                .filter(|text| text.min.x < column.end && text.max.x > column.start);
+            let right = beside
+                .clone()
+                .map(|text| text.max.x)
+                .fold(body.max.x, f32::max);
+            let left = beside.map(|text| text.min.x).fold(body.min.x, f32::min);
+            let low = along
+                .clone()
+                .map(|text| text.max.y)
+                .fold(body.max.y, f32::max);
+            let high = along.map(|text| text.min.y).fold(body.min.y, f32::min);
+            if right > body.max.x {
+                spots.push(at(Pos2::new(right + BODY_GAP_WU, row.start), size));
+            }
+            if left < body.min.x {
+                spots.push(at(Pos2::new(left - BODY_GAP_WU - size.x, row.start), size));
+            }
+            if low > body.max.y {
+                spots.push(at(Pos2::new(column.start, low), size));
+            }
+            if high < body.min.y {
+                spots.push(at(Pos2::new(column.start, high - size.y), size));
+            }
             spots
         }
     }
