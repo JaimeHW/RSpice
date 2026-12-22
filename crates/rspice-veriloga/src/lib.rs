@@ -1345,6 +1345,60 @@ impl VerilogACompiler {
             .collect()
     }
 
+    /// The analog operators with state the module's noise depends on, by the
+    /// record each owns, read from the lowered body `cfg`. Where the body did
+    /// not lower, or names an operator with no record, every operator of the
+    /// module counts, in every way.
+    fn noise_operators(
+        model: &CompiledModel,
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        cfg: Option<&canonical_ir::CfgModel>,
+    ) -> Vec<codegen::NoiseOperatorSite> {
+        use canonical_ir::state::{CanonicalStateLayout, CanonicalStateOperator as Operator};
+        if model.noise_sources.is_empty() {
+            return Vec::new();
+        }
+        let hir = &canonical_ir.hir;
+        let layout = CanonicalStateLayout::from_hir(hir);
+        let read = || {
+            let operators = canonical_ir::noise_operators::NoiseOperators::of(cfg?);
+            let mut sites = std::collections::BTreeMap::new();
+            for (family, mark) in [
+                (&operators.power, 0),
+                (&operators.gain, 1),
+                (&operators.routing, 2),
+            ] {
+                for (&operator, kind) in family {
+                    let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
+                    let marks = (site.kind == *kind)
+                        .then(|| sites.entry((kind.index(), site.slot)).or_insert([false; 3]))?;
+                    marks[mark] = true;
+                }
+            }
+            Some(sites)
+        };
+        read()
+            .unwrap_or_else(|| {
+                layout
+                    .sites()
+                    .iter()
+                    .filter(|site| !matches!(site.kind, Operator::Limit | Operator::TableLookup))
+                    .map(|site| ((site.kind.index(), site.slot), [true; 3]))
+                    .collect()
+            })
+            .into_iter()
+            .map(
+                |((operator, slot), [power, gain, routing])| codegen::NoiseOperatorSite {
+                    operator: Operator::ALL[operator].name().into(),
+                    slot,
+                    power,
+                    gain,
+                    routing,
+                },
+            )
+            .collect()
+    }
+
     /// The contributions that integrate their own charges (see
     /// [`row_charge`]), compiled into the model's programs, and the `ddt`
     /// records harmonic balance carries. A model whose contributions
@@ -1352,20 +1406,29 @@ impl VerilogACompiler {
     /// as the generated route does; any other keeps each site's own history,
     /// and harmonic balance carries such a site.
     fn plan_charges(model: &mut CompiledModel, canonical_ir: &canonical_ir::CanonicalIrArtifact) {
-        use canonical_ir::charge::{MergeReading, periodic_derivative_operators};
-        let routing = periodic_derivative_operators(canonical_ir, MergeReading::Routing);
+        use canonical_ir::charge::{MergeReading, lowered_periodic_derivative_operators};
+        let cfg = canonical_ir::CfgModel::from_hir_with_observations(
+            &canonical_ir.hir,
+            &canonical_ir.mir,
+        )
+        .ok();
+        let carried = |reading| {
+            let cfg = cfg.as_ref()?;
+            lowered_periodic_derivative_operators(canonical_ir, cfg, reading).ok()
+        };
+        model.noise_operators = Self::noise_operators(model, canonical_ir, cfg.as_ref());
+        let routing = carried(MergeReading::Routing);
         model.row_charges = None;
         if let Some((plan, code)) = routing
             .as_ref()
-            .ok()
             .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried))
         {
             Self::integrate_row_charges(model, canonical_ir, plan, code);
         }
         let carried = if model.row_charges.is_some() {
-            routing.ok()
+            routing
         } else {
-            periodic_derivative_operators(canonical_ir, MergeReading::Chosen).ok()
+            carried(MergeReading::Chosen)
         };
         model.periodic_derivative_slots =
             carried.and_then(|carried| Self::periodic_derivative_slots(canonical_ir, carried));

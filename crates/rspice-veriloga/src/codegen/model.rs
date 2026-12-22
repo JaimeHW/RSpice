@@ -154,6 +154,10 @@ pub struct CompiledModel {
     /// it; `None` when no choice of records leaves it so.
     #[serde(default)]
     pub periodic_derivative_slots: Option<Vec<u32>>,
+    /// The analog operators with state the module's noise depends on, by
+    /// record. Required of a stored artifact: read as empty, a missing list
+    /// would say the noise depends on none.
+    pub noise_operators: Vec<NoiseOperatorSite>,
     /// The contributions that integrate their own charge, and the rows the
     /// truncation estimate sums them on; `None` where every `ddt` site keeps
     /// its own history.
@@ -501,6 +505,24 @@ pub struct CompiledParameter {
 
 const fn default_true() -> bool {
     true
+}
+
+/// One analog operator with state a module's noise depends on, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoiseOperatorSite {
+    /// The canonical name of the operator that owns the record (`ddt`, `idt`,
+    /// `idtmod`, `laplace`, `absdelay`, ...).
+    pub operator: SmolStr,
+    /// The record's slot within its state family, as the operator's
+    /// instructions address it.
+    pub slot: u32,
+    /// Its output decides whether a process is active, its power, its
+    /// exponent or its table.
+    pub power: bool,
+    /// Its output is read by the gain of a process into an equation.
+    pub gain: bool,
+    /// A process reaches an equation through it, as part of its input.
+    pub routing: bool,
 }
 
 /// Where one analog operator with state was written.

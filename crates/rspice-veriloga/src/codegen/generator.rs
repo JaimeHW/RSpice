@@ -535,6 +535,7 @@ impl CodeGenerator {
             contribution_sources: Vec::new(),
             analog_operator_origins: Vec::new(),
             periodic_derivative_slots: Some(Vec::new()),
+            noise_operators: Vec::new(),
             row_charges: None,
             stamp_programs: Vec::new(),
             lookup_tables: Vec::new(),

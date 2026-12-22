@@ -572,7 +572,7 @@ impl Optimizer {
         &mut self,
         control: &dyn PipelineControl,
     ) -> Result<bool, PipelineCancelled> {
-        let dominators = self.dominators();
+        let dominators = dominators(&self.blocks, self.entry);
         let order = reverse_postorder(&self.blocks, self.entry);
 
         let mut seen: HashMap<CseKey, Vec<(BlockId, ValueId)>> = HashMap::new();
@@ -659,52 +659,6 @@ impl Optimizer {
             } => CseKey::Select(condition, then_value, else_value),
             _ => return None,
         })
-    }
-
-    /// Immediate dominators, by the Cooper-Harvey-Kennedy iteration.
-    fn dominators(&self) -> Vec<Option<BlockId>> {
-        let order = reverse_postorder(&self.blocks, self.entry);
-        let mut position = vec![usize::MAX; self.blocks.len()];
-        for (index, block) in order.iter().enumerate() {
-            position[usize::from(*block)] = index;
-        }
-
-        let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); self.blocks.len()];
-        for block in &self.blocks {
-            for successor in block.successors() {
-                predecessors[usize::from(successor)].push(block.id);
-            }
-        }
-
-        let mut idom: Vec<Option<BlockId>> = vec![None; self.blocks.len()];
-        idom[usize::from(self.entry)] = Some(self.entry);
-        loop {
-            let mut changed = false;
-            for block in &order {
-                if *block == self.entry {
-                    continue;
-                }
-                let mut new_idom: Option<BlockId> = None;
-                for predecessor in &predecessors[usize::from(*block)] {
-                    if idom[usize::from(*predecessor)].is_none() {
-                        continue;
-                    }
-                    new_idom = Some(match new_idom {
-                        Some(current) => {
-                            intersect(&idom, &position, *predecessor, current, self.entry)
-                        }
-                        None => *predecessor,
-                    });
-                }
-                if new_idom.is_some() && idom[usize::from(*block)] != new_idom {
-                    idom[usize::from(*block)] = new_idom;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return idom;
-            }
-        }
     }
 
     /// Point every use at the value it was redirected to.
@@ -1042,6 +996,51 @@ fn reverse_postorder(blocks: &[CfgBlock], entry: BlockId) -> Vec<BlockId> {
     }
     postorder.reverse();
     postorder
+}
+
+/// Immediate dominators, by the Cooper-Harvey-Kennedy iteration. The entry is
+/// its own, and a block it does not reach has none.
+pub(super) fn dominators(blocks: &[CfgBlock], entry: BlockId) -> Vec<Option<BlockId>> {
+    let order = reverse_postorder(blocks, entry);
+    let mut position = vec![usize::MAX; blocks.len()];
+    for (index, block) in order.iter().enumerate() {
+        position[usize::from(*block)] = index;
+    }
+
+    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); blocks.len()];
+    for block in blocks {
+        for successor in block.successors() {
+            predecessors[usize::from(successor)].push(block.id);
+        }
+    }
+
+    let mut idom: Vec<Option<BlockId>> = vec![None; blocks.len()];
+    idom[usize::from(entry)] = Some(entry);
+    loop {
+        let mut changed = false;
+        for block in &order {
+            if *block == entry {
+                continue;
+            }
+            let mut new_idom: Option<BlockId> = None;
+            for predecessor in &predecessors[usize::from(*block)] {
+                if idom[usize::from(*predecessor)].is_none() {
+                    continue;
+                }
+                new_idom = Some(match new_idom {
+                    Some(current) => intersect(&idom, &position, *predecessor, current, entry),
+                    None => *predecessor,
+                });
+            }
+            if new_idom.is_some() && idom[usize::from(*block)] != new_idom {
+                idom[usize::from(*block)] = new_idom;
+                changed = true;
+            }
+        }
+        if !changed {
+            return idom;
+        }
+    }
 }
 
 fn dominates(idom: &[Option<BlockId>], candidate: BlockId, block: BlockId) -> bool {

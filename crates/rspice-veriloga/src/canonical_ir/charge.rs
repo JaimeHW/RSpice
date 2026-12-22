@@ -850,14 +850,24 @@ fn lowered_charge_split_obstacle(
 /// lands on, which is every generated model and a runtime model whose rows a
 /// transient integrates; a per-site history would carry one terminal's charge
 /// into the other's current at each switch, so elsewhere it is carried.
+#[cfg(any(feature = "rust-codegen", all(test, feature = "native")))]
 pub(crate) fn periodic_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
     reading: MergeReading,
 ) -> Result<Vec<super::ExprId>, ChargeSplitObstacle> {
-    use std::collections::BTreeSet;
     let Ok(cfg) = super::CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir) else {
         return Err(ChargeSplitObstacle::Unlowered);
     };
+    lowered_periodic_derivative_operators(artifact, &cfg, reading)
+}
+
+/// [`periodic_derivative_operators`] of `artifact`'s lowered body `cfg`.
+pub(crate) fn lowered_periodic_derivative_operators(
+    artifact: &super::CanonicalIrArtifact,
+    cfg: &super::CfgModel,
+    reading: MergeReading,
+) -> Result<Vec<super::ExprId>, ChargeSplitObstacle> {
+    use std::collections::BTreeSet;
     if lowered_charge_split_obstacle(artifact, cfg.clone(), false, reading).is_none() {
         return Ok(Vec::new());
     }
@@ -911,7 +921,7 @@ pub(crate) fn periodic_derivative_operators(
         .map(|parameter| parameter.scope)
         .collect();
     loop {
-        let held = holding_derivatives(&cfg, &carried);
+        let held = holding_derivatives(cfg, &carried);
         let Some(obstacle) = lowered_charge_split_obstacle(artifact, held.clone(), false, reading)
         else {
             return Ok(carried.into_iter().collect());

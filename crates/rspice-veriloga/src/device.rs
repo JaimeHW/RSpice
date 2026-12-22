@@ -5680,6 +5680,12 @@ impl VerilogADevice {
         origin.accepted.unwrapped_advance(value, start).ok()
     }
 
+    /// The analog operators with state the module's noise depends on, and
+    /// how, by the record each owns.
+    pub fn noise_operators(&self) -> &[crate::codegen::NoiseOperatorSite] {
+        &self.model.noise_operators
+    }
+
     /// Evaluate `sites` at supplied outputs from now on.
     ///
     /// While the frame is installed, every stamp of this instance runs its

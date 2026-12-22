@@ -15,6 +15,7 @@ use std::fmt::Write;
 use crate::canonical_ir::ad::{DifferentiationError, differentiate_with_control};
 use crate::canonical_ir::frequency::{self, DynamicPower};
 use crate::canonical_ir::noise::push_analog_children;
+use crate::canonical_ir::noise_operators::noise_dependencies;
 use crate::canonical_ir::{
     AdSeed, CanonicalIrArtifact, CanonicalNoiseSourceKind, CfgBinaryOp, CfgFunction, CfgTerminator,
     CfgUnaryOp, CfgValueKind, ExprId, HirAssignment, HirExprKind, HirLoop, HirStatement,
@@ -1059,7 +1060,7 @@ fn plan_grouped_noise(
             }
         })
         .collect::<HashSet<_>>();
-    let noise_dependent = raw_noise_dependencies(&cfg.function);
+    let noise_dependent = noise_dependencies(&cfg.function);
     let primal_roots = if general {
         residuals.clone()
     } else {
@@ -1225,7 +1226,7 @@ fn validate_noise_routing(
     artifact: &CanonicalIrArtifact,
     function: &CfgFunction,
 ) -> Result<bool, RustBackendError> {
-    let noise_dependent = raw_noise_dependencies(function);
+    let noise_dependent = noise_dependencies(function);
     let dynamic_dependent = super::canonical::values_reaching_a_ddt(function);
     let depends = |value: ValueId| noise_dependent[usize::from(value)];
     for block in &function.blocks {
@@ -1312,65 +1313,6 @@ fn validate_noise_routing(
         }
     }
     Ok(linear)
-}
-
-/// Track structural dependence on a stochastic realization through every CFG
-/// operation, including comparisons and Boolean control. AD liveness is not
-/// sufficient here: predicates are intentionally piecewise constant to AD,
-/// but selecting a circuit equation from the random realization is still
-/// nonlinear stochastic routing and must fail closed.
-fn raw_noise_dependencies(function: &CfgFunction) -> Vec<bool> {
-    let mut users = vec![Vec::new(); function.values.len()];
-    for value in &function.values {
-        for operand in value.kind.operands() {
-            users[usize::from(operand)].push(value.id);
-        }
-    }
-    let mut add_edge = |target, args: &[ValueId]| {
-        for (&parameter, &argument) in function.block(target).params.iter().zip(args) {
-            users[usize::from(argument)].push(parameter);
-        }
-    };
-    for block in &function.blocks {
-        match &block.terminator {
-            CfgTerminator::Jump { target, args } => add_edge(*target, args),
-            CfgTerminator::Branch {
-                then_target,
-                then_args,
-                else_target,
-                else_args,
-                ..
-            } => {
-                add_edge(*then_target, then_args);
-                add_edge(*else_target, else_args);
-            }
-            CfgTerminator::Wait {
-                resume,
-                resume_args,
-                ..
-            } => add_edge(*resume, resume_args),
-            CfgTerminator::Return | CfgTerminator::Unset => {}
-        }
-    }
-
-    let mut dependent = vec![false; function.values.len()];
-    let mut pending = Vec::new();
-    for value in &function.values {
-        if matches!(value.kind, CfgValueKind::NoiseProcess(_)) {
-            dependent[usize::from(value.id)] = true;
-            pending.push(value.id);
-        }
-    }
-    while let Some(value) = pending.pop() {
-        for &user in &users[usize::from(value)] {
-            let index = usize::from(user);
-            if !dependent[index] {
-                dependent[index] = true;
-                pending.push(user);
-            }
-        }
-    }
-    dependent
 }
 
 #[allow(clippy::too_many_arguments)]
