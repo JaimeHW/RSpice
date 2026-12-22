@@ -487,13 +487,12 @@ fn arriving(
         let every = pruned.then_some((all, poles));
         let mut settled = false;
         for (arrivals, poles) in std::iter::once((fewest, model.poles)).chain(every) {
-            let below = match &best {
-                Some(best) if best.within() => best.gain,
-                _ => f64::INFINITY,
-            };
+            // A tighter fit has more room to be made passive in, so one that
+            // gains more than the last is still worth it.
+            let any = f64::INFINITY;
             let extraction = Extraction::Each(&arrivals, &poles);
             let limit = Some(TRIAL_ORDER);
-            let tried = attempt_at(samples, (&fitted, options), extraction, limit, below, abort)?;
+            let tried = attempt_at(samples, (&fitted, options), extraction, limit, any, abort)?;
             let Tried::Model(candidate) = tried else {
                 continue;
             };
@@ -767,16 +766,21 @@ fn attempt_at(
     let options = fitted;
     let judged = extraction;
     let quiet: Vec<Arrivals>;
+    let mut room = 1.0;
     let extraction = match extraction {
         Extraction::Each(arrivals, poles) => {
             let scale = fitted.absolute_tolerance.max(fitted.relative_tolerance)
                 / measured.absolute_tolerance.max(measured.relative_tolerance);
             quiet = quieter(arrivals, scale);
+            // What is asked is a passive model within `measured`'s tolerance:
+            // a fit is tightened to leave enforcement more of it, not less.
+            room = 1.0 / scale;
             Extraction::Each(&quiet, poles)
         }
         other => other,
     };
     let mut problem = Problem::new(samples, options, extraction, limit)?;
+    problem.room = room;
     let mut outcome = problem.fit_order(options, abort);
     // Far above the band a model is its constant term. A model of passive
     // data whose constant could gain there is fitted again around one that
@@ -877,6 +881,9 @@ struct Problem {
     /// tenth of the tolerance of a unit response, so the room it leaves
     /// above rounding costs a tenth of the accuracy at most.
     margin: f64,
+    /// How many times the tolerance it is fitted within a model made passive
+    /// may miss a sample by.
+    room: f64,
 }
 
 /// Which delays a model takes out of its entries.
@@ -1056,6 +1063,7 @@ impl Problem {
                 _ => Vec::new(),
             },
             margin,
+            room: 1.0,
         })
     }
 

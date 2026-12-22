@@ -1093,3 +1093,56 @@ fn an_echo_over_the_tolerance_at_the_top_of_the_band_is_found() {
     let gain = largest_gain_with_delays(&made.model);
     assert!(gain <= 1.0 + 1e-9, "{gain}");
 }
+
+/// A line that loses nothing passes a wave on whole at every half turn of its
+/// length, and a noisy file's model can be no nearer its samples than their
+/// noise: neither leaves a fit much to give up. The model of either is still
+/// made passive within its tolerance and at the file's own DC value.
+#[test]
+fn waves_that_arrive_apart_are_made_passive_at_the_files_dc_value() {
+    let line = |f: f64| {
+        let turn = c(0.0, std::f64::consts::TAU * f * 2e-9);
+        let (cosh, sinh) = (turn.cosh(), turn.sinh());
+        from_chain([cosh, sinh * 35.0, sinh / 35.0, cosh])
+    };
+    let adapter = |f: f64| {
+        let near = connector(0.5e-9, 0.3e-12, f);
+        let far = connector(0.6e-9, 0.2e-12, f);
+        from_chain(cascade(cascade(near, cable(1.0, 50.5, f)), far))
+    };
+    let lossless = linear_grid(4e9 / 121.0, 4e9, 121);
+    let noisy = linear_grid(10e6, 4e9, 300);
+    let clean: Vec<_> = noisy.iter().map(|&f| adapter(f)).collect();
+    for (label, frequencies, matrices, dc) in [
+        (
+            "lossless line",
+            &lossless,
+            lossless.iter().map(|&f| line(f)).collect(),
+            line(0.0),
+        ),
+        (
+            "noisy adapter",
+            &noisy,
+            with_noise(&clean, 3e-3),
+            adapter(0.0),
+        ),
+    ] {
+        let dc: Vec<f64> = dc.iter().map(|v| v.re).collect();
+        let samples = Samples {
+            ports: 2,
+            frequencies_hz: frequencies,
+            matrices: &matrices,
+            dc: Some(&dc),
+        };
+        let made = arriving(&samples, &FitOptions::default(), &NoAbort)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{label}: a few poles follow it"));
+        assert!(made.sound(), "{label}: {:?}", made.report);
+        for (got, want) in made.model.dc().iter().zip(&dc) {
+            assert!((got - want).abs() < 1e-12, "{label}: {got} {want}");
+        }
+        // What the search for a gain counts as rounding.
+        let gain = largest_gain_with_delays(&made.model);
+        assert!(gain <= 1.0 + 1e-9, "{label}: {gain}");
+    }
+}

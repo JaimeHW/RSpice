@@ -64,6 +64,16 @@
 //! until it is passive. One whose rounds stop gaining ground first takes the
 //! round that was passive within the tolerance; where none was, it is scaled
 //! all the same, and how far that moved its DC value is reported.
+//!
+//! A model of waves that arrive apart, from passive data with a DC value, has
+//! the gain that is left taken off by a loss that starts from none at DC, as
+//! soon as the tolerance leaves room for enough of it: the whole response times
+//! `(p + (1 − l)·s)/(p + s)`, 1 at DC and `1 − l` far above `p`. A line that
+//! loses nothing passes a wave on whole again at every half turn of its
+//! length, all along the band. The residues would have to lose a little at
+//! each of those and none at DC, which cuts at one after another only creep
+//! towards, and this one pole does at all of them.
+//!
 //! Far above the band only the constant term is left, so one that could
 //! exceed 1 there, with its delays turning its entries as they may, is first
 //! replaced by the nearest that cannot, and the residues fitted again
@@ -784,6 +794,12 @@ impl Closing {
             if violations.is_empty() && peaks.is_empty() {
                 return Ok(Ending::Cut);
             }
+            if accuracy.held
+                && let Some(lossy) = accuracy.with_loss(model, &violations, abort)?
+            {
+                *model = lossy;
+                return Ok(Ending::Cut);
+            }
             let gain = violations
                 .iter()
                 .map(|v| v.top.value - 1.0)
@@ -821,7 +837,8 @@ impl Closing {
             };
             let stuck = settled(&gains) && settled(&misses);
             if stuck && problem.dc.is_some() {
-                if let Some((within, _)) = passive.take_if(|(_, miss)| accuracy.aim + *miss <= 1.0)
+                if let Some((within, _)) =
+                    passive.take_if(|(_, miss)| accuracy.aim + *miss <= problem.room)
                 {
                     *model = within;
                     return Ok(Ending::Cut);
@@ -898,7 +915,8 @@ impl Closing {
                     Some(Least::CostsMore) => {}
                     None => return Ok(Ending::Failed),
                 }
-                if let Some((within, _)) = passive.take_if(|(_, miss)| accuracy.aim + *miss <= 1.0)
+                if let Some((within, _)) =
+                    passive.take_if(|(_, miss)| accuracy.aim + *miss <= problem.room)
                 {
                     *model = within;
                     return Ok(Ending::Cut);
@@ -969,6 +987,45 @@ fn scale(
     })
 }
 
+/// `model` with every response times `(p + (1 − loss)·s)/(p + s)`, `p` the
+/// scaled frequency `corner`: 1 at DC and `1 − loss` far above the corner,
+/// within `loss` of 1 everywhere. It adds the pole `−p`.
+fn with_loss(model: &RationalModel, loss: f64, corner: f64) -> RationalModel {
+    let at = |s: Complex64| (corner + (1.0 - loss) * s) / (corner + s);
+    // What of `1/(s − a)` times the loss falls to the new pole.
+    let over = |a: Complex64| -loss * corner / (corner + a);
+    let mut lossy = model.clone();
+    let order = model.order();
+    for (row, constants) in lossy.coefficients.iter_mut().zip(&mut lossy.constants) {
+        let mut residues = Vec::with_capacity(constants.len() * (order + 1));
+        for (old, constant) in row.chunks(order).zip(constants) {
+            let mut last = *constant * loss * corner;
+            let mut old = old.iter();
+            let mut next = || *old.next().expect("a coefficient for every state");
+            for pole in &model.poles {
+                match *pole {
+                    Pole::Real(a) => {
+                        let (a, residue) = (Complex64::new(a, 0.0), next());
+                        residues.push(residue * at(a).re);
+                        last += residue * over(a).re;
+                    }
+                    Pole::Pair(a) => {
+                        let residue = Complex64::new(next(), next());
+                        let new = residue * at(a);
+                        residues.extend([new.re, new.im]);
+                        last += 2.0 * (residue * over(a)).re;
+                    }
+                }
+            }
+            residues.push(last);
+            *constant *= 1.0 - loss;
+        }
+        *row = residues;
+    }
+    lossy.poles.push(Pole::Real(-corner));
+    lossy
+}
+
 /// How far a model being made passive is from the data, as a share of each
 /// sample's tolerance, and the cuts that hold it to the aim. A DC value
 /// needs none: the changes leave it where the fit put it.
@@ -976,12 +1033,18 @@ struct Accuracy<'a> {
     problem: &'a Problem,
     /// The basis at each sample.
     rows: Vec<Vec<Complex64>>,
-    /// The share of its tolerance no sample may miss by. The scaling that
-    /// takes off a gain under the margin moves a unit response by twice the
-    /// margin at most, a fifth of its tolerance, and this leaves room for
-    /// it. A fit that misses its tolerance, as one of a set order can, is
-    /// held to its own worst miss.
+    /// The share of its tolerance no sample may miss by: of the
+    /// [`Problem::room`] there is, all but what the scaling needs that takes
+    /// off a gain under the margin. That moves a unit response by twice the
+    /// margin at most, a fifth of its tolerance. A fit that misses its
+    /// tolerance, as one of a set order can, is held to its own worst miss.
     aim: f64,
+    /// Whether the model is one of waves that arrive apart, from passive data
+    /// with a DC value it must keep. Scaling is not how its gain is taken off,
+    /// so a fit further off than the aim is held to its own worst miss from
+    /// the start: where noise is what keeps it there, no change of the
+    /// residues brings it nearer.
+    held: bool,
 }
 
 /// A sample that misses the aim.
@@ -997,15 +1060,16 @@ impl<'a> Accuracy<'a> {
         let mut accuracy = Self {
             problem,
             rows: problem.basis_rows(&model.poles),
-            aim: 1.0 - 2.0 * MARGIN,
+            aim: problem.room * (1.0 - 2.0 * MARGIN),
+            held: problem.passive_data && problem.dc.is_some() && problem.has_arrivals(),
         };
         let worst = accuracy
             .peaks(model)
             .iter()
             .map(|peak| peak.miss)
             .fold(0.0_f64, f64::max);
-        if worst > 1.0 {
-            accuracy.aim = worst;
+        if worst > problem.room || accuracy.held {
+            accuracy.aim = accuracy.aim.max(worst);
         }
         accuracy
     }
@@ -1017,7 +1081,7 @@ impl<'a> Accuracy<'a> {
     /// both their largest values.
     fn most_worth_making(&self, gain: f64) -> f64 {
         let points = (self.rows.len() * self.problem.responses.len()) as f64;
-        points * ((2.0 * self.aim.max(1.0)).powi(2) + (2.0 + gain).powi(2))
+        points * ((2.0 * self.aim.max(self.problem.room)).powi(2) + (2.0 + gain).powi(2))
     }
 
     /// Entry `entry`'s weighted error at sample `i`.
@@ -1048,6 +1112,58 @@ impl<'a> Accuracy<'a> {
             }
         }
         peaks
+    }
+
+    /// `model`, whose gain peaks at `violations`, made passive by a loss that
+    /// grows from none at DC to about twice the gain it takes off, or to the
+    /// most every sample has room for where that is less, with the margin's
+    /// share of the tolerance left over. `None` where that is not enough.
+    fn with_loss(
+        &self,
+        model: &RationalModel,
+        violations: &[Violation],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<RationalModel>, FitError> {
+        let most = self.problem.room * (1.0 - MARGIN);
+        let mut loss = 1.0_f64;
+        for entry in 0..model.coefficients.len() {
+            for (i, row) in self.rows.iter().enumerate() {
+                let value = self.problem.fitted(model, entry, i, row).norm();
+                let left = most - self.error(model, entry, i).norm();
+                loss = loss.min(left / (value * self.problem.weights[entry][i]));
+            }
+        }
+        // A loss with its corner at the highest peak takes that off at about
+        // twice its gain, and from there or a lower corner, though never one
+        // under the lowest peak, every other. More would add error for
+        // nothing.
+        let top = violations.iter().map(|v| v.top.value).fold(1.0, f64::max);
+        loss = loss.min(1.0 - (2.0 / (top * top) - 1.0).max(0.0).sqrt());
+        // The highest corner whose loss takes the gain off at every peak.
+        let mut corner = f64::INFINITY;
+        let mut lossy = None;
+        let mut violations = violations.to_vec();
+        let mut gains = Vec::new();
+        while !violations.is_empty() {
+            for violation in &violations {
+                let gain = top_at(model, violation.omega).value.powi(2);
+                let least = gain * (1.0 - loss).powi(2);
+                // Nothing at DC is taken off by a loss that is none there.
+                if loss <= 0.0 || least >= 1.0 || violation.omega == 0.0 {
+                    return Ok(None);
+                }
+                corner = corner.min(violation.omega * ((1.0 - least) / (gain - 1.0)).sqrt());
+            }
+            let tried = with_loss(model, loss, corner);
+            violations = find_every(self.problem, &tried, abort)?;
+            lossy = Some(tried);
+            let left = violations.iter().map(|v| v.top.value - 1.0);
+            gains.push(left.fold(0.0_f64, f64::max));
+            if !violations.is_empty() && stalled(&gains) {
+                return Ok(None);
+            }
+        }
+        Ok(lossy)
     }
 
     /// The cut that holds `peak`'s error in the direction it misses to the
