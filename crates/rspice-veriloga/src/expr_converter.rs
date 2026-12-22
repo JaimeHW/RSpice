@@ -2860,7 +2860,7 @@ mod tests {
                 .expect_err("signed zero frequencies are the same linear knot")
                 .to_string();
             assert!(
-                error.contains("must appear once"),
+                error.contains("frequency points must be unique"),
                 "unexpected {name} signed-zero diagnostic: {error}"
             );
         }

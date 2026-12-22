@@ -1376,8 +1376,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Merge an analog block into an optional slot (the LRM allows multiple
-    /// analog blocks; they execute in declaration order).
     /// A module declared inside another: SystemVerilog nests modules (IEEE
     /// 1800 section 23.4), Verilog and Verilog-AMS do not. The inner module
     /// is read to its `endmodule` and set aside, so the outer module's own
@@ -1409,6 +1407,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Merge an analog block into an optional slot (the LRM allows multiple
+    /// analog blocks; they execute in declaration order).
     fn merge_analog_block(slot: &mut Option<AnalogBlock>, block: AnalogBlock) {
         match slot {
             Some(existing) => {
