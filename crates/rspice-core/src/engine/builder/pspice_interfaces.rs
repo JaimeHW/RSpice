@@ -774,7 +774,7 @@ fn analog_nodes<'a>(
                     }
                     ElementKind::BehavioralVoltage { expression, .. }
                     | ElementKind::BehavioralCurrent { expression, .. }
-                    | ElementKind::PspiceChebyshev {
+                    | ElementKind::DeferredTransfer {
                         input_expression: expression,
                         ..
                     }

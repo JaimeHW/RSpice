@@ -810,6 +810,7 @@ pub(super) fn process_line_with_abort(
             element.kind,
             ElementKind::VoltageSourceDeferred(_)
                 | ElementKind::CurrentSourceDeferred(_)
+                | ElementKind::DeferredTransfer { .. }
                 | ElementKind::Coupling {
                     coefficient_expr: Some(_),
                     ..

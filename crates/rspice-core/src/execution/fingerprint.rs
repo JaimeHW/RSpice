@@ -248,7 +248,7 @@ fn element_kind_and_model(kind: &ElementKind) -> (&'static str, Option<&str>) {
         ElementKind::Vcvs { .. } => ("vcvs", None),
         ElementKind::Cccs { .. } => ("cccs", None),
         ElementKind::Vccs { .. } => ("vccs", None),
-        ElementKind::PspiceChebyshev { .. } => ("pspice-chebyshev", None),
+        ElementKind::DeferredTransfer { .. } => ("transfer-source", None),
         ElementKind::Ccvs { .. } => ("ccvs", None),
         ElementKind::BehavioralVoltage { .. } => ("behavioral-voltage", None),
         ElementKind::BehavioralCurrent { .. } => ("behavioral-current", None),

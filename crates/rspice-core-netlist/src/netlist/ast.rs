@@ -504,6 +504,31 @@ pub enum PspiceChebyshevKind {
     BandReject,
 }
 
+/// The transfer of an `E`/`G` source, in terms of parameters that had no
+/// value yet where its card was read.
+#[derive(Debug, Clone)]
+pub enum TransferSpec {
+    /// `LAPLACE {input} = {H(s)}`: the transfer as written.
+    Laplace { expression: String },
+    /// PSpice `CHEBYSHEV`: the requirements the filter is designed from.
+    Chebyshev {
+        filter_kind: PspiceChebyshevKind,
+        frequencies_hz: Vec<ParametricValue>,
+        ripple_db: ParametricValue,
+        stop_db: ParametricValue,
+    },
+}
+
+impl TransferSpec {
+    /// How the source is written.
+    pub(crate) const fn form(&self) -> SynthesizedTransferForm {
+        match self {
+            Self::Laplace { .. } => SynthesizedTransferForm::Laplace,
+            Self::Chebyshev { .. } => SynthesizedTransferForm::Chebyshev,
+        }
+    }
+}
+
 /// Types of circuit elements
 #[derive(Debug, Clone)]
 pub enum ElementKind {
@@ -741,19 +766,16 @@ pub enum ElementKind {
         control_nodes: (String, String),
     },
 
-    /// PSpice `E`/`G` CHEBYSHEV source retained until hierarchy flattening.
+    /// An `E`/`G` source given by a transfer, retained until hierarchy
+    /// flattening.
     ///
     /// Subcircuit instance parameters are not known while the definition is
-    /// parsed. Keeping the exact design requirements typed here lets each
-    /// concrete instance synthesize the correct rational realization from its
-    /// own resolved parameter scope.
-    PspiceChebyshev {
+    /// parsed. Keeping the transfer as it was written lets each concrete
+    /// instance realize it from its own resolved parameter scope.
+    DeferredTransfer {
         source_line: usize,
         input_expression: String,
-        filter_kind: PspiceChebyshevKind,
-        frequencies_hz: Vec<ParametricValue>,
-        ripple_db: ParametricValue,
-        stop_db: ParametricValue,
+        transfer: TransferSpec,
         voltage_output: bool,
         multiplicity: SourceMultiplicity,
     },

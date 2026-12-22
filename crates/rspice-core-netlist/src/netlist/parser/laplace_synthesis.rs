@@ -1,10 +1,10 @@
 //! LAPLACE controlled-source synthesis.
 //!
-//! `E1 out 0 LAPLACE {expr} = {N(s)/D(s)}` compiles, at parse time, into an
-//! exact state-space realization built from existing, fully-validated
-//! elements: one grounded capacitor per state plus behavioral sources for
-//! the state derivatives and the output. Every analysis then handles the
-//! transfer function with no dedicated device code:
+//! `E1 out 0 LAPLACE {expr} = {N(s)/D(s)}` compiles, once every parameter it
+//! names has a value, into an exact state-space realization built from
+//! existing, fully-validated elements: one grounded capacitor per state plus
+//! behavioral sources for the state derivatives and the output. Every
+//! analysis then handles the transfer function with no dedicated device code:
 //!
 //! - **DC**: capacitors open, the state equations collapse to the s = 0
 //!   algebraic system, so the output settles to `H(0)·u` by construction
@@ -330,6 +330,8 @@ enum RatTok {
     Comma,
     /// A named function, applied to the parenthesized arguments that follow.
     Function(String),
+    /// A name that has no value.
+    Unknown(String),
 }
 
 fn suffix_multiplier(suffix: &str) -> Option<Value> {
@@ -352,7 +354,28 @@ fn suffix_multiplier(suffix: &str) -> Option<Value> {
 /// last.
 type CharSpan = (usize, usize);
 
-/// The tokens of `text`, and the characters each was read from.
+/// The end of the braced part of `text` that `open` starts: the index of its
+/// closing brace.
+fn closing_brace(text: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, character) in text.iter().enumerate().skip(open) {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The tokens of `text`, and the characters each was read from. A braced
+/// part that `parameter` has a value for is a constant, whatever functions
+/// and operators it is written with; any other groups as parentheses do.
 fn tokenize_rational(
     parameter: &dyn Fn(&str) -> Option<Value>,
     text: &str,
@@ -367,7 +390,24 @@ fn tokenize_rational(
         let start = i;
         let read = tokens.len();
         match c {
-            ' ' | '\t' | '{' | '}' => i += 1,
+            ' ' | '\t' => i += 1,
+            '{' => {
+                let constant = closing_brace(&chars, i).and_then(|close| {
+                    let inner: String = chars[i + 1..close].iter().collect();
+                    parameter(&inner).map(|value| (value, close))
+                });
+                if let Some((value, close)) = constant {
+                    tokens.push(RatTok::Num(value));
+                    i = close + 1;
+                } else {
+                    tokens.push(RatTok::LParen);
+                    i += 1;
+                }
+            }
+            '}' => {
+                tokens.push(RatTok::RParen);
+                i += 1;
+            }
             '+' => {
                 tokens.push(RatTok::Plus);
                 i += 1;
@@ -422,10 +462,7 @@ fn tokenize_rational(
                     // read one.
                     tokens.push(RatTok::Num(value));
                 } else {
-                    return Err(format!(
-                        "unknown symbol '{name}' in LAPLACE expression \
-                         (allowed: numbers, parameters, s, + - * / ^, parentheses and functions)"
-                    ));
+                    tokens.push(RatTok::Unknown(name));
                 }
             }
             c if c.is_ascii_digit() || c == '.' => {
@@ -715,6 +752,9 @@ pub(super) enum LaplaceTransfer {
     },
     /// An expression with a factor that is not rational in `s`.
     Pointwise(TransferExpression),
+    /// An expression that is well formed but names something with no value,
+    /// a parameter still to be set or a misspelled one: the first such name.
+    Unknown(String),
 }
 
 struct TermParser {
@@ -723,6 +763,8 @@ struct TermParser {
     /// The characters of `text` each token was read from.
     spans: Vec<CharSpan>,
     pos: usize,
+    /// The first name read that has no value.
+    unknown: Option<String>,
 }
 
 impl TermParser {
@@ -822,6 +864,10 @@ impl TermParser {
         match self.next() {
             Some(RatTok::Num(v)) => Ok(Term::Number(v)),
             Some(RatTok::S) => Ok(Term::S),
+            Some(RatTok::Unknown(name)) => {
+                self.unknown.get_or_insert(name);
+                Ok(Term::Number(Value::NAN))
+            }
             Some(RatTok::Function(name)) => {
                 let function = TransferFunction::named(&name).ok_or_else(|| {
                     format!(
@@ -863,8 +909,8 @@ impl TermParser {
 
 /// Parse a LAPLACE expression: exactly as `N(s)/D(s)·e^(-s·T)` when it is
 /// one, and as an expression known pointwise when a factor is not rational
-/// in `s`. `parameter` gives the value of a name the expression uses, if it
-/// has one.
+/// in `s`. `parameter` gives the value of a name or of a braced part the
+/// expression uses, if it has one.
 pub(super) fn parse_laplace(
     parameter: &dyn Fn(&str) -> Option<Value>,
     text: &str,
@@ -878,10 +924,14 @@ pub(super) fn parse_laplace(
         tokens,
         spans,
         pos: 0,
+        unknown: None,
     };
     let term = parser.parse_expr()?;
     if parser.pos != parser.tokens.len() {
         return Err("trailing input after LAPLACE transfer function".to_string());
+    }
+    if let Some(name) = parser.unknown {
+        return Ok(LaplaceTransfer::Unknown(name));
     }
     let rational = match term.rational() {
         Ok(rational) => rational,
@@ -929,14 +979,8 @@ pub(super) fn parse_laplace(
 // State-space synthesis
 //=============================================================================
 
-/// Synthesize the parse-time realization of a LAPLACE controlled source.
-///
-/// Returns the replacement elements: `n` grounded capacitors (one per
-/// state), `n` behavioral current sources implementing the controller-
-/// canonical state derivatives, and the behavioral output source (voltage
-/// for E forms, current for G forms) on the original output nodes. An
-/// expression with a factor that is not rational in `s` becomes the source
-/// [`pointwise_transfer`] builds instead.
+/// Synthesize the realization of a LAPLACE controlled source whose every
+/// parameter has a value; see [`realize_laplace`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn synthesize_laplace(
     parameter: &dyn Fn(&str) -> Option<Value>,
@@ -948,11 +992,46 @@ pub(super) fn synthesize_laplace(
     voltage_output: bool,
     line_num: usize,
 ) -> Result<Vec<Element>, ParseError> {
+    realize_laplace(
+        parse_laplace(parameter, rational_text),
+        name,
+        node_pos,
+        node_neg,
+        input_expr,
+        voltage_output,
+        line_num,
+    )
+}
+
+/// Realize the LAPLACE controlled source of a transfer [`parse_laplace`]
+/// read.
+///
+/// Returns the replacement elements: `n` grounded capacitors (one per
+/// state), `n` behavioral current sources implementing the controller-
+/// canonical state derivatives, and the behavioral output source (voltage
+/// for E forms, current for G forms) on the original output nodes. An
+/// expression with a factor that is not rational in `s` becomes the source
+/// [`pointwise_transfer`] builds instead.
+pub(super) fn realize_laplace(
+    transfer: Result<LaplaceTransfer, String>,
+    name: &str,
+    node_pos: &str,
+    node_neg: &str,
+    input_expr: &str,
+    voltage_output: bool,
+    line_num: usize,
+) -> Result<Vec<Element>, ParseError> {
     let fail = |message: String| ParseError::Syntax {
         line: line_num,
         message: format!("LAPLACE source '{name}': {message}"),
     };
-    let (num, den, delay) = match parse_laplace(parameter, rational_text).map_err(fail)? {
+    let (num, den, delay) = match transfer.map_err(fail)? {
+        LaplaceTransfer::Unknown(name) => {
+            return Err(fail(format!(
+                "unknown symbol '{name}' in LAPLACE expression \
+                 (allowed: numbers, parameters, s, + - * / ^, parentheses and functions)"
+            )));
+        }
         LaplaceTransfer::Rational { num, den, delay } => (num, den, delay),
         LaplaceTransfer::Pointwise(transfer) => {
             return pointwise_transfer(
@@ -1211,6 +1290,7 @@ mod tests {
             LaplaceTransfer::Pointwise(transfer) => {
                 Err(format!("{} has no rational realization", transfer.factor()))
             }
+            LaplaceTransfer::Unknown(name) => Err(format!("unknown symbol '{name}'")),
         }
     }
 
@@ -1227,6 +1307,17 @@ mod tests {
         assert_ratio_eq((&num, &den), (&[2.0], &[2.0, 1.0]));
         let error = parse_rational_in_s(&parameter, "1/(s+w1)").unwrap_err();
         assert!(error.contains("unknown symbol 'w1'"), "{error}");
+    }
+
+    /// A braced part with a value is that value, whatever it is written
+    /// with; one without groups as parentheses do.
+    #[test]
+    fn a_braced_part_is_a_constant_or_a_group() {
+        let parameter = |text: &str| (text == "max(a,b)").then_some(2.0);
+        let (num, den, _) = parse_rational_in_s(&parameter, "{max(a,b)}/{s+{1+1}}").unwrap();
+        assert_ratio_eq((&num, &den), (&[2.0], &[2.0, 1.0]));
+        let (num, den, _) = parse_rational_in_s(&no_parameter, "1/(1+s/{1+3})").unwrap();
+        assert_ratio_eq((&num, &den), (&[4.0], &[4.0, 1.0]));
     }
 
     fn assert_ratio_eq(got: (&[Value], &[Value]), want: (&[Value], &[Value])) {

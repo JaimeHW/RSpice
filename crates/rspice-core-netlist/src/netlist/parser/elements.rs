@@ -9009,8 +9009,6 @@ fn take_ltspice_control_table(
     ))
 }
 
-/// Reconstruct a controlled-source expression while leaving a trailing
-/// current-source `M=` assignment for the typed instance-parameter parser.
 /// LTspice's `E/G n+ n- nc+ nc- Laplace=<H(s)>`: the transfer of
 /// `V(nc+,nc-)`, read up to LTspice's own `window=`/`nfft=`/`mtol=` options.
 /// Those tune LTspice's FFT evaluation of `H(s)`; the transfer is realized
@@ -9018,8 +9016,6 @@ fn take_ltspice_control_table(
 fn take_ltspice_laplace(
     stream: &mut TokenStream,
     line_num: usize,
-    params: &ParamContext,
-    defer_simple_param_refs: bool,
 ) -> Result<Option<String>, ParseError> {
     let is_option = |stream: &TokenStream| {
         matches!(&stream.peek().kind, TokenKind::Ident(word) if ["WINDOW", "NFFT", "MTOL"]
@@ -9037,15 +9033,8 @@ fn take_ltspice_laplace(
     let mut expression = String::new();
     while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) && !is_option(stream) {
         match &stream.peek().kind {
-            // A braced constant is its value; one that names a value only an
-            // instance binds stays as written.
-            TokenKind::Expression(inner) => match (!defer_simple_param_refs)
-                .then(|| stream.evaluate_expression(inner, params).ok())
-                .flatten()
-            {
-                Some(value) => expression.push_str(&format!("({value:e})")),
-                None => expression.push_str(&format!("({inner})")),
-            },
+            // The transfer's reader takes a braced constant for its value.
+            TokenKind::Expression(inner) => expression.push_str(&format!("{{{inner}}}")),
             kind => append_behavioral_expr_token(&mut expression, kind),
         }
         stream.advance();
@@ -9067,6 +9056,60 @@ fn take_ltspice_laplace(
     Ok(Some(expression))
 }
 
+/// The elements of a LAPLACE source, or its card kept for its scope when the
+/// transfer names something with no value yet.
+///
+/// `parameter` gives the values known where the card is read. A subcircuit's
+/// body knows none, since each instance sets its own, and the deck may declare
+/// a parameter after the card. A braced part may be a constant written with
+/// more than a transfer can hold, so an expression with one is judged where
+/// its parameters have values.
+#[allow(clippy::too_many_arguments)]
+fn laplace_source(
+    parameter: &dyn Fn(&str) -> Option<Value>,
+    name: String,
+    (node_pos, node_neg): (String, String),
+    input_expression: String,
+    expression: String,
+    multiplicity: SourceMultiplicity,
+    voltage_output: bool,
+    line_num: usize,
+) -> Result<Vec<Element>, ParseError> {
+    let transfer = parse_laplace(parameter, &expression);
+    let deferred = match &transfer {
+        Ok(LaplaceTransfer::Unknown(_)) => true,
+        Ok(_) => false,
+        Err(_) => expression.contains('{'),
+    };
+    if deferred {
+        return Ok(vec![Element {
+            name,
+            kind: ElementKind::DeferredTransfer {
+                source_line: line_num,
+                input_expression,
+                transfer: TransferSpec::Laplace { expression },
+                voltage_output,
+                multiplicity,
+            },
+            nodes: vec![node_pos, node_neg],
+            provenance: crate::netlist::ElementProvenance::Authored,
+        }]);
+    }
+    let mut realized = realize_laplace(
+        transfer,
+        &name,
+        &node_pos,
+        &node_neg,
+        &input_expression,
+        voltage_output,
+        line_num,
+    )?;
+    set_owner_multiplicity(&mut realized, &name, &multiplicity);
+    Ok(realized)
+}
+
+/// Reconstruct a controlled-source expression while leaving a trailing
+/// current-source `M=` assignment for the typed instance-parameter parser.
 fn collect_source_expression_argument(
     stream: &mut TokenStream,
     line_num: usize,
@@ -9957,9 +10000,9 @@ fn parse_voltage_controlled_source(
             });
         }
         Some(ControlledSourceForm::Laplace) => {
-            // LAPLACE {input} = {N(s)/D(s)} — synthesized at parse time into
-            // an exact state-space realization (grounded caps + behavioral
-            // sources), so every analysis handles it with existing devices.
+            // LAPLACE {input} = {N(s)/D(s)} — an exact state-space
+            // realization (grounded caps + behavioral sources), so every
+            // analysis handles it with existing devices.
             let input_expr =
                 collect_expression_argument(stream, line_num, Some(&TokenKind::Equals))?;
             stream.consume(&TokenKind::Equals);
@@ -9973,37 +10016,21 @@ fn parse_voltage_controlled_source(
                 element_label,
                 !is_voltage_output,
             )?;
-            let parameter = |name: &str| {
+            let parameter = |text: &str| {
                 (!defer_simple_param_refs)
-                    .then(|| stream.evaluate_expression(name, params).ok())
+                    .then(|| stream.evaluate_expression(text, params).ok())
                     .flatten()
             };
-            let mut synthesized = synthesize_laplace(
+            elements.extend(laplace_source(
                 &parameter,
-                &name,
-                &node_pos,
-                &node_neg,
-                &input_expr,
-                &rational_text,
+                name,
+                (node_pos, node_neg),
+                input_expr,
+                rational_text,
+                multiplicity,
                 is_voltage_output,
                 line_num,
-            )?;
-            for element in &mut synthesized {
-                if element.name.eq_ignore_ascii_case(&name) {
-                    match &mut element.kind {
-                        ElementKind::BehavioralVoltage {
-                            multiplicity: target,
-                            ..
-                        }
-                        | ElementKind::BehavioralCurrent {
-                            multiplicity: target,
-                            ..
-                        } => *target = multiplicity.clone(),
-                        _ => {}
-                    }
-                }
-            }
-            elements.extend(synthesized);
+            )?);
         }
         Some(ControlledSourceForm::Chebyshev) => {
             let input_expr = collect_chebyshev_input_expression(stream, line_num)?;
@@ -10020,13 +10047,15 @@ fn parse_voltage_controlled_source(
             if defer_simple_param_refs || !spec.is_resolved() || multiplicity.value_expr.is_some() {
                 elements.push(Element {
                     name,
-                    kind: ElementKind::PspiceChebyshev {
+                    kind: ElementKind::DeferredTransfer {
                         source_line: line_num,
                         input_expression: input_expr,
-                        filter_kind: spec.kind,
-                        frequencies_hz: spec.frequencies_hz,
-                        ripple_db: spec.ripple_db,
-                        stop_db: spec.stop_db,
+                        transfer: TransferSpec::Chebyshev {
+                            filter_kind: spec.kind,
+                            frequencies_hz: spec.frequencies_hz,
+                            ripple_db: spec.ripple_db,
+                            stop_db: spec.stop_db,
+                        },
                         voltage_output: is_voltage_output,
                         multiplicity,
                     },
@@ -10044,21 +10073,7 @@ fn parse_voltage_controlled_source(
                     is_voltage_output,
                     line_num,
                 )?;
-                for element in &mut synthesized {
-                    if element.name.eq_ignore_ascii_case(&name) {
-                        match &mut element.kind {
-                            ElementKind::BehavioralVoltage {
-                                multiplicity: target,
-                                ..
-                            }
-                            | ElementKind::BehavioralCurrent {
-                                multiplicity: target,
-                                ..
-                            } => *target = multiplicity.clone(),
-                            _ => {}
-                        }
-                    }
-                }
+                set_owner_multiplicity(&mut synthesized, &name, &multiplicity);
                 elements.extend(synthesized);
             }
             return Ok(VoltageControlledSourceParseKind::PspiceChebyshev);
@@ -10129,21 +10144,19 @@ fn parse_voltage_controlled_source(
             }
 
             let (ctrl_pos, ctrl_neg) = expect_node_pair(stream, line_num)?;
-            if let Some(rational_text) =
-                take_ltspice_laplace(stream, line_num, params, defer_simple_param_refs)?
-            {
-                let parameter = |name: &str| {
+            if let Some(rational_text) = take_ltspice_laplace(stream, line_num)? {
+                let parameter = |text: &str| {
                     (!defer_simple_param_refs)
-                        .then(|| stream.evaluate_expression(name, params).ok())
+                        .then(|| stream.evaluate_expression(text, params).ok())
                         .flatten()
                 };
-                elements.extend(synthesize_laplace(
+                elements.extend(laplace_source(
                     &parameter,
-                    &name,
-                    &node_pos,
-                    &node_neg,
-                    &format!("V({ctrl_pos},{ctrl_neg})"),
-                    &rational_text,
+                    name,
+                    (node_pos, node_neg),
+                    format!("V({ctrl_pos},{ctrl_neg})"),
+                    rational_text,
+                    SourceMultiplicity::default(),
                     is_voltage_output,
                     line_num,
                 )?);

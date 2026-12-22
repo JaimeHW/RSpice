@@ -235,13 +235,32 @@ impl<'a> ElementDetails<'a> {
                     control_element
                 )
             }
-            PspiceChebyshev {
+            DeferredTransfer {
                 source_line: _,
                 input_expression,
-                filter_kind,
-                frequencies_hz,
-                ripple_db,
-                stop_db,
+                transfer: TransferSpec::Laplace { expression },
+                voltage_output,
+                multiplicity,
+            } => {
+                let multiplicity = describe_multiplicity(multiplicity);
+                record!(
+                    "laplace_source",
+                    input_expression,
+                    expression,
+                    voltage_output,
+                    multiplicity
+                )
+            }
+            DeferredTransfer {
+                source_line: _,
+                input_expression,
+                transfer:
+                    TransferSpec::Chebyshev {
+                        filter_kind,
+                        frequencies_hz,
+                        ripple_db,
+                        stop_db,
+                    },
                 voltage_output,
                 multiplicity,
             } => {

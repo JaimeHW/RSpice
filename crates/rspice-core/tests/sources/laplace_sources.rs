@@ -404,3 +404,142 @@ fn a_non_rational_laplace_refuses_the_transient_by_name() {
         "{error}"
     );
 }
+
+/// `source` between the input `p` and the output `q` of a subcircuit whose
+/// `FC` is 500 Hz unless an instance sets it, 1 kHz on `X1`.
+fn laplace_subcircuit(source: &str) -> String {
+    format!(
+        "* laplace in a subcircuit\n\
+         V1 a 0 DC 1 AC 1\n\
+         X1 a b lp FC=1k\n\
+         X2 a c lp\n\
+         Rb b 0 1k\nRc c 0 1k\n\
+         .subckt lp p q FC=500 GAIN=1\n\
+         .param TAU={{1/(2*pi*FC)}} PEAK={{max(1,2)}}\n\
+         {source}\n\
+         .ends\n.end\n"
+    )
+}
+
+/// The gain `1/(1 + jf/fc)` of a one-pole low-pass filter.
+fn one_pole(frequency: f64, corner: f64) -> num_complex::Complex64 {
+    num_complex::Complex64::new(1.0, frequency / corner).inv()
+}
+
+#[test]
+fn a_laplace_source_in_a_subcircuit_takes_each_instances_parameters() {
+    for source in [
+        "E1 q 0 LAPLACE {V(p)} = {1/(1+s*TAU)}",
+        "E1 q 0 LAPLACE {V(p)} = {1/(1+s/(2*3.141592653589793*FC))}",
+        "E1 q 0 LAPLACE {GAIN*V(p)} = {GAIN/(1+s*{TAU})}",
+        "E1 q 0 p 0 Laplace=1/(1+s*{TAU})",
+        "E1 q 0 p 0 Laplace={1/(1+s*TAU)}",
+        "E1 q 0 p 0 Laplace=1/(1+s*{TAU*min(PEAK,1)})",
+        "G1 0 q LAPLACE {V(p)} = {1m/(1+s*TAU)}",
+        "G1 0 q LAPLACE {V(p)} = {0.5m/(1+s*TAU)} M={2*GAIN}",
+        "G1 0 q p 0 Laplace=1m/(1+s*TAU)",
+    ] {
+        let deck = laplace_subcircuit(source);
+        for (node, corner) in [("b", 1e3), ("c", 500.0)] {
+            let got = delayed_lowpass_value(&deck, node, 1e3);
+            let want = one_pole(1e3, corner);
+            assert!(
+                (got - want).norm() < 1e-9,
+                "{source}: V({node}) is {got}, want {want}"
+            );
+        }
+    }
+}
+
+/// An expression that is not rational in `s` is evaluated at `s = jw` for
+/// each instance: `1/sqrt(1 + jf/fc)` here.
+#[test]
+fn a_non_rational_laplace_in_a_subcircuit_takes_each_instances_parameters() {
+    for source in [
+        "E1 q 0 LAPLACE {V(p)} = {1/sqrt(1+s*TAU)}",
+        "G1 0 q p 0 Laplace=1m/sqrt(1+s*{TAU})",
+    ] {
+        let deck = laplace_subcircuit(source);
+        for (node, corner) in [("b", 1e3), ("c", 500.0)] {
+            let got = delayed_lowpass_value(&deck, node, 1e3);
+            let want = one_pole(1e3, corner).sqrt();
+            assert!(
+                (got - want).norm() < 1e-9,
+                "{source}: V({node}) is {got}, want {want}"
+            );
+        }
+    }
+}
+
+/// A delay `exp(-s*T)` reads the instance too: 0.25 ms at 1 kHz is a
+/// quarter turn.
+#[test]
+fn a_laplace_delay_in_a_subcircuit_takes_the_instances_value() {
+    let deck = "* delay\nV1 a 0 AC 1\nX1 a b wait T=0.25m\nRb b 0 1k\n\
+                .subckt wait p q T=1m\nE1 q 0 LAPLACE {V(p)} = {exp(-s*T)}\n.ends\n.end\n";
+    let got = delayed_lowpass_value(deck, "b", 1e3);
+    assert!(
+        (got - num_complex::Complex64::new(0.0, -1.0)).norm() < 1e-9,
+        "{got}"
+    );
+}
+
+/// The corner goes down two levels: the outer instance's 100 Hz is doubled
+/// for its first filter, and the second keeps the inner default.
+#[test]
+fn a_laplace_parameter_passes_down_two_levels() {
+    let deck = "* nested\nV1 a 0 AC 1\nX1 a b c outer FO=100\nRb b 0 1k\nRc c 0 1k\n\
+                .subckt outer p q r FO=1\nXa p q lp FC={2*FO}\nXb p r lp\n.ends\n\
+                .subckt lp p q FC=500\nE1 q 0 LAPLACE {V(p)} = {1/(1+s/(2*3.141592653589793*FC))}\n\
+                .ends\n.end\n";
+    for (node, corner) in [("b", 200.0), ("c", 500.0)] {
+        let got = delayed_lowpass_value(deck, node, 1e3);
+        assert!(
+            (got - one_pole(1e3, corner)).norm() < 1e-9,
+            "V({node}) is {got}"
+        );
+    }
+}
+
+/// A deck may declare the parameter after the card, as it may for a
+/// resistor.
+#[test]
+fn a_laplace_source_reads_a_parameter_declared_after_it() {
+    let deck = "* later\nV1 a 0 AC 1\nE1 b 0 LAPLACE {V(a)} = {1/(1+s*TAU)}\nRb b 0 1k\n\
+                .param TAU={1/(2*pi*1k)}\n.end\n";
+    let got = delayed_lowpass_value(deck, "b", 1e3);
+    assert!((got - one_pole(1e3, 1e3)).norm() < 1e-9, "{got}");
+}
+
+#[test]
+fn a_laplace_error_in_a_subcircuit_names_the_card_and_the_instance() {
+    let refusal = |source: &str| {
+        let deck = laplace_subcircuit(source);
+        let netlist = Netlist::parse(&deck).expect("the body reads");
+        Engine::new(SimulationConfig::default())
+            .run_ac(&netlist, &[1e3])
+            .expect_err("no instance can realize it")
+            .to_string()
+    };
+    let error = refusal("E1 q 0 LAPLACE {V(p)} = {1/(1+s*TAUX)}");
+    for part in ["line 9", "'X1'", "'E1'", "'TAUX'"] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    let error = refusal("E1 q 0 LAPLACE {V(p)} = {1/(FC-1000)}");
+    for part in ["line 9", "'X1'", "'E1'", "division by zero"] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    // What is wrong whatever the values are is refused as the body is read.
+    for source in [
+        "E1 q 0 LAPLACE {V(p)} = {1/(1+s*TAU}",
+        "E1 q 0 LAPLACE {V(p)} = {erf(s*TAU)}",
+    ] {
+        let error = Netlist::parse(&laplace_subcircuit(source))
+            .expect_err("the expression is malformed")
+            .to_string();
+        assert!(
+            error.contains("line 9") && error.contains("'E1'"),
+            "{error}"
+        );
+    }
+}

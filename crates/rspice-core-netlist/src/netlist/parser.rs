@@ -38,7 +38,7 @@ use super::{
     SpectreStatisticsPlan, StartupDiagnosticCode, StartupDirectiveDisposition,
     StartupDirectiveEntry, StartupDirectiveKind, StartupDirectiveRecord, StartupDirectiveScope,
     StatisticalParamMode, StepCommand, StepSweep, StepTarget, SubcircuitDef, SwitchState,
-    TransientNoiseConfig, VerilogAInclude, XyceAddResistorMode, XyceAddResistorSpec,
+    TransferSpec, TransientNoiseConfig, VerilogAInclude, XyceAddResistorMode, XyceAddResistorSpec,
     XyceAddResistorsPolicy, display_source_path, ensure_parse_not_aborted,
     finish_non_aborting_parse, poll_parse_abort, poll_parse_text,
     validate_startup_directives_with_abort,
@@ -168,6 +168,7 @@ fn options_overlay(
 mod acmatch_card;
 mod conditionals;
 mod dcmatch_card;
+mod deferred_transfer;
 mod dialect_instances;
 mod dynamic_operators;
 mod elements;
@@ -198,10 +199,12 @@ mod tlines;
 mod urc;
 mod values;
 
-pub(in crate::netlist) use chebyshev_synthesis::{ChebyshevSpec, synthesize_chebyshev};
+use chebyshev_synthesis::{ChebyshevSpec, synthesize_chebyshev};
 use command_parsers::*;
 use commands::*;
 use conditionals::*;
+pub(in crate::netlist) use deferred_transfer::realize_deferred_transfer;
+use deferred_transfer::set_owner_multiplicity;
 use dynamic_operators::*;
 pub(in crate::netlist) use elements::lower_deferred_rf_port;
 pub(crate) use elements::read_subckt_optional_ports;
@@ -1214,10 +1217,11 @@ fn parse_netlist_impl(
             &state.deferred_source_origins,
             abort,
         )?;
-        resolve_top_level_deferred_chebyshev_with_abort(
+        resolve_top_level_deferred_transfers_with_abort(
             &mut state.elements,
             &state.params,
             &mut state.element_names,
+            &state.deferred_source_origins,
             abort,
         )?;
         resolve_static_model_expression_params_with_abort(&mut state, abort)?;
@@ -4005,16 +4009,17 @@ fn resolve_top_level_deferred_values_with_abort(
     ensure_parse_not_aborted(abort)
 }
 
-fn resolve_top_level_deferred_chebyshev_with_abort(
+fn resolve_top_level_deferred_transfers_with_abort(
     elements: &mut Vec<Element>,
     params: &ParamContext,
     names: &mut ElementNameRegistry,
+    origins: &HashMap<String, NetlistSourceLocation>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
-    // The cards before the first CHEBYSHEV source stay where they are.
+    // The cards before the first deferred transfer stay where they are.
     let Some(first) = elements
         .iter()
-        .position(|element| matches!(element.kind, ElementKind::PspiceChebyshev { .. }))
+        .position(|element| matches!(element.kind, ElementKind::DeferredTransfer { .. }))
     else {
         return ensure_parse_not_aborted(abort);
     };
@@ -4023,112 +4028,85 @@ fn resolve_top_level_deferred_chebyshev_with_abort(
     resolved.reserve(source.len());
     for (index, element) in source.into_iter().enumerate() {
         poll_parse_abort(abort, first + index)?;
-        let ElementKind::PspiceChebyshev {
+        let ElementKind::DeferredTransfer {
             source_line,
             input_expression,
-            filter_kind,
-            frequencies_hz,
-            ripple_db,
-            stop_db,
-            voltage_output,
+            transfer,
             multiplicity,
+            ..
         } = &element.kind
         else {
             resolved.push(element);
             continue;
         };
-
-        let resolve_value = |value: &ParametricValue| -> Result<Value, ParseError> {
-            match value {
-                ParametricValue::Resolved(value) => Ok(*value),
-                ParametricValue::Expression(expression) => eval_expression(expression, params)
-                    .map_err(|error| ParseError::Syntax {
-                        line: *source_line,
-                        message: format!(
-                            "CHEBYSHEV parameter expression '{expression}' is invalid: {error}"
-                        ),
-                    }),
-                ParametricValue::String(value) | ParametricValue::StringExpression(value) => {
-                    Err(ParseError::Syntax {
-                        line: *source_line,
-                        message: format!("CHEBYSHEV parameter '{value}' must be numeric"),
-                    })
+        let form = transfer.form().label();
+        let refusal = |message: String| ParseError::Syntax {
+            line: *source_line,
+            message,
+        };
+        // A refusal names the line of the file that wrote the card.
+        let located = |error: ParseWithAbortError| match (error, origins.get(&element.name)) {
+            (ParseWithAbortError::Parse(ParseError::Syntax { message, .. }), Some(origin)) => {
+                ParseError::Syntax {
+                    line: origin.line,
+                    message: format!("{origin}: {message}"),
                 }
-                ParametricValue::Array(_) => Err(ParseError::Syntax {
-                    line: *source_line,
-                    message: "CHEBYSHEV parameter must be a number, not an array".to_string(),
-                }),
+                .into()
             }
+            (error, _) => error,
         };
-        let spec = ChebyshevSpec {
-            kind: *filter_kind,
-            frequencies_hz: frequencies_hz
-                .iter()
-                .map(resolve_value)
-                .collect::<Result<Vec<_>, _>>()?,
-            ripple_db: resolve_value(ripple_db)?,
-            stop_db: resolve_value(stop_db)?,
-        };
-        let [node_pos, node_neg] = element.nodes.as_slice() else {
-            return Err(ParseError::Syntax {
-                line: *source_line,
-                message: format!(
-                    "CHEBYSHEV source '{}' requires exactly two output nodes",
-                    element.name
-                ),
-            }
-            .into());
+
+        let resolve_value = |value: &ParametricValue| -> Result<Value, ParseWithAbortError> {
+            Ok(match value {
+                ParametricValue::Resolved(value) => *value,
+                ParametricValue::Expression(expression) => eval_expression(expression, params)
+                    .map_err(|error| {
+                        refusal(format!(
+                            "{form} parameter expression '{expression}' is invalid: {error}"
+                        ))
+                    })?,
+                ParametricValue::String(value) | ParametricValue::StringExpression(value) => {
+                    return Err(
+                        refusal(format!("{form} parameter '{value}' must be numeric")).into(),
+                    );
+                }
+                ParametricValue::Array(_) => {
+                    return Err(refusal(format!(
+                        "{form} parameter must be a number, not an array"
+                    ))
+                    .into());
+                }
+            })
         };
         let mut multiplicity = multiplicity.clone();
         if let Some(expression) = multiplicity.value_expr.take() {
-            multiplicity.value =
-                eval_expression(&expression, params).map_err(|error| ParseError::Syntax {
-                    line: *source_line,
-                    message: format!(
-                        "CHEBYSHEV source '{}' M expression '{expression}' is invalid: {error}",
+            multiplicity.value = eval_expression(&expression, params).map_err(|error| {
+                located(
+                    refusal(format!(
+                        "{form} source '{}' M expression '{expression}' is invalid: {error}",
                         element.name
-                    ),
-                })?;
+                    ))
+                    .into(),
+                )
+            })?;
         }
         if !multiplicity.value.is_finite()
             || params.expression_dialect() == ExpressionDialect::Xyce && multiplicity.value <= 0.0
         {
-            return Err(ParseError::Syntax {
-                line: *source_line,
-                message: format!(
-                    "CHEBYSHEV source '{}' has invalid multiplicity M={}",
+            return Err(located(
+                refusal(format!(
+                    "{form} source '{}' has invalid multiplicity M={}",
                     element.name, multiplicity.value
-                ),
-            }
-            .into());
+                ))
+                .into(),
+            ));
         }
 
-        let mut synthesized = synthesize_chebyshev(
-            &element.name,
-            node_pos,
-            node_neg,
-            input_expression,
-            &spec,
-            *voltage_output,
-            *source_line,
-        )?;
-        for generated in &mut synthesized {
-            if generated.name.eq_ignore_ascii_case(&element.name) {
-                match &mut generated.kind {
-                    ElementKind::BehavioralVoltage {
-                        multiplicity: target,
-                        ..
-                    }
-                    | ElementKind::BehavioralCurrent {
-                        multiplicity: target,
-                        ..
-                    } => *target = multiplicity.clone(),
-                    _ => {}
-                }
-            }
-        }
-        names.register_generated_helpers(&element.name, &synthesized, "TOP_LEVEL", *source_line)?;
-        resolved.extend(synthesized);
+        let realized =
+            realize_deferred_transfer(&element, input_expression, &multiplicity, &resolve_value)
+                .map_err(located)?;
+        names.register_generated_helpers(&element.name, &realized, "TOP_LEVEL", *source_line)?;
+        resolved.extend(realized);
     }
     *elements = resolved;
     ensure_parse_not_aborted(abort)

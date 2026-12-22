@@ -919,76 +919,44 @@ impl<'a> Flattener<'a> {
                     self.push_flattened_element(output, flattened)?;
                 }
             }
-            ElementKind::PspiceChebyshev {
-                source_line,
+            ElementKind::DeferredTransfer {
                 input_expression,
-                filter_kind,
-                frequencies_hz,
-                ripple_db,
-                stop_db,
-                voltage_output,
                 multiplicity,
+                ..
             } => {
-                let [node_pos, node_neg] = element.nodes.as_slice() else {
-                    return Err(ParseError::Syntax {
-                        line: *source_line,
-                        message: format!(
-                            "CHEBYSHEV source '{}' requires exactly two output nodes",
-                            element.name
-                        ),
-                    }
-                    .into());
-                };
-                let resolve = |value: &ParametricValue| {
-                    resolve_parametric_value(value, scope, &self.random, abort)
-                };
-                let spec = super::parser::ChebyshevSpec {
-                    kind: *filter_kind,
-                    frequencies_hz: frequencies_hz
-                        .iter()
-                        .map(resolve)
-                        .collect::<Result<Vec<_>, _>>()?,
-                    ripple_db: resolve(ripple_db)?,
-                    stop_db: resolve(stop_db)?,
-                };
-                let scoped_input = self.prepare_scoped_behavioral_expression(
+                let element_path = self.qualify_hierarchy_name(prefix, &element.name);
+                let input = self.prepare_scoped_behavioral_expression(
                     input_expression,
                     scope,
-                    &self.qualify_hierarchy_name(prefix, &element.name),
+                    &element_path,
                     abort,
                 )?;
                 let multiplicity = self.resolve_source_multiplicity(
                     multiplicity,
                     scope,
-                    &self.qualify_hierarchy_name(prefix, &element.name),
+                    &element_path,
                     None,
                     abort,
                 )?;
-                let mut synthesized = super::parser::synthesize_chebyshev(
-                    &element.name,
-                    node_pos,
-                    node_neg,
-                    &scoped_input,
-                    &spec,
-                    *voltage_output,
-                    *source_line,
-                )?;
-                for generated in &mut synthesized {
-                    if generated.name.eq_ignore_ascii_case(&element.name) {
-                        match &mut generated.kind {
-                            ElementKind::BehavioralVoltage {
-                                multiplicity: target,
-                                ..
-                            }
-                            | ElementKind::BehavioralCurrent {
-                                multiplicity: target,
-                                ..
-                            } => *target = multiplicity.clone(),
-                            _ => {}
+                // The card's line is found as every expansion error's is; the
+                // instance is what tells its transfer from its siblings'.
+                let realized = super::parser::realize_deferred_transfer(
+                    element,
+                    &input,
+                    &multiplicity,
+                    &|value| resolve_parametric_value(value, scope, &self.random, abort),
+                )
+                .map_err(|error| match error {
+                    ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => {
+                        ParseError::Syntax {
+                            line: 0,
+                            message: format!("in subcircuit instance '{prefix}', {message}"),
                         }
+                        .into()
                     }
-                }
-                for generated in synthesized {
+                    error => error,
+                })?;
+                for generated in realized {
                     let flattened = self.remap_element(&generated, prefix, node_map);
                     self.push_flattened_element(output, flattened)?;
                 }
@@ -6451,7 +6419,7 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
         | ElementKind::BehavioralCurrent { multiplicity, .. } => {
             multiplicity.value *= m;
         }
-        ElementKind::PspiceChebyshev {
+        ElementKind::DeferredTransfer {
             voltage_output: false,
             multiplicity,
             ..
