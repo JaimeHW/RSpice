@@ -21,6 +21,7 @@ use crate::properties::property_bridge::{
 use crate::state::{CellViewRef, Component, ComponentType, PropertyValue};
 use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
+use crate::workbench::app::schematic::instance_catalog::instance_catalog;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::workbench::app_state::parts_index::{PartUser, by_drawing};
@@ -640,13 +641,14 @@ fn swap_op_amps(
         ));
     };
     let target = in_place_of_op_amp(*binding, chosen);
+    let catalog = instance_catalog(registry, model);
     let mut authorities = Vec::with_capacity(drawn.ids.len());
     for id in &drawn.ids {
         let part = (model.schematic.document().components.iter())
             .find(|component| component.id == *id)
             .ok_or("A selected instance no longer exists.")?;
         let authority = crate::workbench::app::dialogs::replace_instance::authored_source_spec(
-            registry, model, part,
+            &catalog, model, part,
         )
         .and_then(|spec| {
             (model.schematic.replacement_authority_for(*id, spec))

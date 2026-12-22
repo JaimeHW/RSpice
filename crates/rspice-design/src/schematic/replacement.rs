@@ -176,6 +176,7 @@ pub struct SchematicReplacementTargetSpec {
     library_cell: Option<LibraryCellInstance>,
     terminals: Vec<SchematicReplacementTerminal>,
     parameters: Vec<SchematicReplacementParameter>,
+    pin_choices: Vec<(String, String)>,
 }
 
 impl SchematicReplacementTargetSpec {
@@ -190,6 +191,7 @@ impl SchematicReplacementTargetSpec {
             library_cell: None,
             terminals: default_component_terminals(&component),
             parameters: Vec::new(),
+            pin_choices: Vec::new(),
         }
     }
 
@@ -205,6 +207,7 @@ impl SchematicReplacementTargetSpec {
             library_cell: Some(binding),
             terminals: default_component_terminals(&component),
             parameters: Vec::new(),
+            pin_choices: Vec::new(),
         }
     }
 
@@ -231,6 +234,17 @@ impl SchematicReplacementTargetSpec {
     pub fn with_parameters(mut self, parameters: Vec<SchematicReplacementParameter>) -> Self {
         self.parameters = parameters;
         self
+    }
+
+    /// Which pin of this part each named pin of the old one goes to,
+    /// whatever either is called: the old part's pin first.
+    pub fn with_pin_choices(mut self, choices: Vec<(String, String)>) -> Self {
+        self.pin_choices = choices;
+        self
+    }
+
+    pub fn pin_choices(&self) -> &[(String, String)] {
+        &self.pin_choices
     }
 
     pub const fn kind(&self) -> ComponentType {
@@ -300,8 +314,12 @@ impl SchematicReplacementAuthority {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchematicReplacementMappingStatus {
+    /// Both parts have the name.
     Exact,
+    /// The new part answers to the name for one of its own.
     Alias,
+    /// Chosen for it ([`SchematicReplacementTargetSpec::with_pin_choices`]).
+    Chosen,
     Unmapped,
 }
 
@@ -321,13 +339,8 @@ pub struct SchematicReplacementParameterMapping {
     pub source: String,
     pub target: Option<String>,
     pub status: SchematicReplacementMappingStatus,
-    pub has_authored_value: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchematicReplacementSemanticStatus {
-    Preserved,
-    CompatibleChange,
+    /// What the instance sets it to, when it does.
+    pub value: Option<String>,
 }
 
 /// Complete compatibility evidence shown before committing replacement.
@@ -342,9 +355,23 @@ pub struct SchematicReplacementCompatibility {
     pub target_parameter_count: usize,
     pub mapped_parameter_count: usize,
     pub terminal_mappings: Vec<SchematicReplacementTerminalMapping>,
+    /// The new part's pins that no pin of the old one goes to.
+    pub new_terminals: Vec<String>,
     pub parameter_mappings: Vec<SchematicReplacementParameterMapping>,
-    pub model_status: SchematicReplacementSemanticStatus,
-    pub netlist_status: SchematicReplacementSemanticStatus,
+}
+
+/// What a replacement makes of the parts it replaces, read before any wire
+/// is moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchematicReplacementReview {
+    /// The new part, with a pin chosen for every wired pin of the old ones
+    /// that it has no pin of that name for.
+    pub target: SchematicReplacementTargetSpec,
+    /// The new part's pins those may take.
+    pub free_pins: Vec<String>,
+    /// What becomes of each part's pins and parameters, in the order the
+    /// parts were given.
+    pub parts: Vec<SchematicReplacementCompatibility>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,7 +526,7 @@ impl fmt::Display for SchematicReplacementError {
             ),
             Self::UnmappedConnectedTerminal { terminal } => write!(
                 formatter,
-                "Connected source terminal '{terminal}' has no replacement mapping."
+                "Pin {terminal} is wired, and the new part has no pin left for it."
             ),
             Self::MissingRequiredParameter { parameter } => write!(
                 formatter,

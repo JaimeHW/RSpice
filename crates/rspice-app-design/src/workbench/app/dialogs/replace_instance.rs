@@ -7,8 +7,8 @@ use egui::Context;
 
 use crate::state::{
     Component, ComponentType, Point, Rotation, SchematicReplacementAuthority,
-    SchematicReplacementPreview, SchematicReplacementSourceSpec, SchematicReplacementTargetSpec,
-    SchematicReplacementTerminal, SymbolResolver,
+    SchematicReplacementError, SchematicReplacementReview, SchematicReplacementSourceSpec,
+    SchematicReplacementTargetSpec, SchematicReplacementTerminal, SymbolResolver,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice, SelectGroup, TableColumn};
 use rspice_design::hierarchy::HierarchySource;
@@ -103,7 +103,9 @@ impl ReplaceInstanceDialogState {
 const TITLE: &str = "Replace instance";
 const PRIMARY: &str = "Replace";
 /// The sentence assistive technology reads for the whole form.
-const DESCRIPTION: &str = "Replace the selected instance's master, or every instance of it, keeping the pins and authored values the new master can carry.";
+const DESCRIPTION: &str = "Replace the selected part, or every part like it, with another. The table says which pins and values the new part keeps.";
+/// What the form says when what it was opened on is no longer there.
+const REOPEN: &str = "The drawing changed. Close Replace instance and open it again.";
 /// The mapping table's columns: what the current master has, which of the
 /// two it is, and what the replacement makes of it.
 const MAPPING_COLUMNS: [TableColumn<'static>; 3] = [
@@ -125,10 +127,11 @@ const MAPPING_COLUMNS: [TableColumn<'static>; 3] = [
 struct ResolvedReplacement {
     identity: String,
     display: String,
-    /// The library the master comes from, the heading it is listed under.
-    library: String,
-    target: SchematicReplacementTargetSpec,
-    preview: SchematicReplacementPreview,
+    /// What becomes of the pins and values, with the pin chosen for each
+    /// wired one the new part has no pin of that name for.
+    review: SchematicReplacementReview,
+    /// Why it cannot be made as it stands, when it cannot.
+    refusal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,8 +158,9 @@ struct CachedReplacementValidation {
 
 #[derive(Debug, Clone)]
 enum ReplacementValidation {
+    /// Nothing to show: why.
     Invalid(String),
-    Valid(Box<ResolvedReplacement>),
+    Resolved(Box<ResolvedReplacement>),
 }
 
 /// One line of the mapping table: a pin, or a parameter the instance sets,
@@ -206,36 +210,32 @@ fn replacement_evidence(
     validation: &ReplacementValidation,
     main: Option<String>,
 ) -> Option<ReplacementEvidence> {
-    let ReplacementValidation::Valid(resolved) = validation else {
+    let ReplacementValidation::Resolved(resolved) = validation else {
         return None;
     };
-    let compatibility = &resolved.preview.compatibility;
+    let compatibility = resolved.review.parts.first()?;
     let pins = compatibility
         .terminal_mappings
         .iter()
         .map(|mapping| MappingLine {
             name: mapping.source.clone(),
             kind: "Pin",
-            outcome: carried_outcome(&mapping.source, mapping.target.as_deref()).unwrap_or_else(
-                || {
-                    if mapping.connected {
-                        "Not carried, wired".to_owned()
-                    } else {
-                        "Not carried".to_owned()
-                    }
-                },
-            ),
+            outcome: carried_outcome(&mapping.source, mapping.target.as_deref())
+                .unwrap_or_else(|| "Not kept".to_owned()),
         });
     let value = main.map(|name| MappingLine {
         name,
         kind: "Parameter",
         outcome: "Not kept".to_owned(),
     });
-    let lost_values = resolved.preview.impact.dropped_parameters + usize::from(value.is_some());
+    let lost_values = usize::from(value.is_some())
+        + (compatibility.parameter_mappings.iter())
+            .filter(|mapping| mapping.value.is_some() && mapping.target.is_none())
+            .count();
     let parameters = compatibility
         .parameter_mappings
         .iter()
-        .filter(|mapping| mapping.has_authored_value)
+        .filter(|mapping| mapping.value.is_some())
         .map(|mapping| MappingLine {
             name: mapping.source.clone(),
             kind: "Parameter",
@@ -283,37 +283,32 @@ fn lost_values_note(lost: usize) -> Option<String> {
 
 impl ReplacementValidation {
     fn can_commit(&self) -> bool {
-        matches!(self, Self::Valid(_))
+        self.error().is_none()
     }
 
     fn error(&self) -> Option<&str> {
         match self {
             Self::Invalid(message) => Some(message),
-            Self::Valid(_) => None,
+            Self::Resolved(resolved) => resolved.refusal.as_deref(),
         }
     }
 }
 
-pub fn replace_instance_available(registry: &PropertyEditorSchema, model: &Model) -> bool {
-    if model.schematic_edit_read_only() {
-        return false;
-    }
-    let Some(component_id) = model.schematic.session.editor.selection.single_component() else {
-        return false;
-    };
-    let Some(source) = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == component_id)
-        .filter(|component| !matches!(component.kind, ComponentType::Ground | ComponentType::Port))
-    else {
-        return false;
-    };
-    instance_catalog(registry, model)
-        .into_iter()
-        .any(|entry| !entry.is_same_master(source))
+/// Whether the selection is one part of an editable drawing that another
+/// kind of part could stand in for.
+pub fn replace_instance_available(model: &Model) -> bool {
+    let selected = model.schematic.session.editor.selection.single_component();
+    !model.schematic_edit_read_only()
+        && selected.is_some_and(|id| {
+            (model.schematic.document().components.iter())
+                .find(|component| component.id == id)
+                .is_some_and(is_replaceable)
+        })
+}
+
+/// A ground and a port are not parts another one can stand in for.
+fn is_replaceable(component: &Component) -> bool {
+    !matches!(component.kind, ComponentType::Ground | ComponentType::Port)
 }
 
 pub fn open_replace_instance_dialog(
@@ -326,49 +321,46 @@ pub fn open_replace_instance_dialog(
     if model.schematic_edit_read_only() {
         return;
     }
-    let replacement_authority = match replacement_authority(registry, model) {
+    let catalog = instance_catalog(registry, model);
+    let replacement_authority = match replacement_authority(&catalog, model) {
         Ok(authority) => authority,
         Err(message) => {
             workbench.prompt(message);
             return;
         }
     };
-    let ranked = ranked_replacements(registry, model, &replacement_authority);
-    let resolved = match best_replacement(model, &replacement_authority, &ranked) {
-        Ok(resolved) => resolved,
+    let mut ranked = ranked_replacements(catalog, model, &replacement_authority);
+    let best = match best_replacement(model, &replacement_authority, &ranked) {
+        Ok(best) => ranked.remove(best),
         // The row is greyed with the kind of refusal; the status line gives
         // the first candidate's own words.
-        Err(Some(refusal)) => {
-            workbench.prompt(refusal.message());
-            return;
-        }
-        Err(None) => {
-            workbench.prompt(NO_SUBSTITUTE);
+        Err(refusal) => {
+            workbench.prompt(refusal.map_or_else(
+                || format!("{}.", NoReplacement::LosesConnections.sentence()),
+                DownstreamRefusal::message,
+            ));
             return;
         }
     };
     let current = current_display(replacement_authority.source_component());
-    // The proposed master leads the picks; the rest follow in rank order.
-    let (candidates, candidate_libraries) =
-        std::iter::once((resolved.display.clone(), resolved.library.clone()))
-            .chain(
-                ranked
-                    .into_iter()
-                    .filter(|candidate| candidate.entry.display != resolved.display)
-                    .map(|candidate| {
-                        let library = catalog_library(&candidate.entry);
-                        (candidate.entry.display, library)
-                    }),
+    // The proposed part leads the picks; the rest follow in rank order.
+    let (candidates, candidate_libraries) = std::iter::once(&best)
+        .chain(&ranked)
+        .map(|candidate| {
+            (
+                candidate.entry.display.clone(),
+                catalog_library(&candidate.entry),
             )
-            .unzip();
+        })
+        .unzip();
     dialog.open(ReplaceInstanceOpen {
         authority: SchematicEditAuthority::capture(model),
-        replacement_authority: replacement_authority.clone(),
         source_component_id: replacement_authority.component_id(),
+        replacement_authority,
         current,
-        replacement: resolved.display,
-        initial_target_identity: resolved.identity,
-        initial_target_spec: resolved.target,
+        replacement: best.entry.display,
+        initial_target_identity: best.entry.identity,
+        initial_target_spec: best.review.target.with_pin_choices(Vec::new()),
         candidates,
         candidate_libraries,
     });
@@ -501,9 +493,12 @@ impl ReplaceInstance<'_> {
 
     fn commit_instance_replacement(&mut self) {
         let validation = validate_draft(self.dialog, self.registry, self.model);
-        let ReplacementValidation::Valid(resolved) = validation else {
+        let ReplacementValidation::Resolved(resolved) = validation else {
             return;
         };
+        if resolved.refusal.is_some() {
+            return;
+        }
         let Some(authority) = self.dialog.replacement_authority.clone() else {
             return;
         };
@@ -514,7 +509,7 @@ impl ReplaceInstance<'_> {
         match self
             .model
             .schematic
-            .replace_selected_instance(&authority, &resolved.target)
+            .replace_selected_instance(&authority, &resolved.review.target)
         {
             Ok(impact) => {
                 sync_active_schematic(self.model, self.workbench);
@@ -550,11 +545,12 @@ impl ReplaceInstance<'_> {
         resolved: &ResolvedReplacement,
     ) {
         let master = master_name(source.source_component()).into_owned();
+        let catalog = instance_catalog(self.registry, self.model);
         let outcome =
-            every_instance_authorities(self.registry, self.model, source).and_then(|authorities| {
+            every_instance_authorities(&catalog, self.model, source).and_then(|authorities| {
                 self.model
                     .schematic
-                    .replace_instances(&authorities, &resolved.target)
+                    .replace_instances(&authorities, &resolved.review.target)
                     .map_err(|error| error.to_string())
             });
         match outcome {
@@ -601,25 +597,16 @@ fn validate_draft(
         return ReplacementValidation::Invalid(error.clone());
     }
     let Some(edit_authority) = draft.authority.as_ref() else {
-        return ReplacementValidation::Invalid(
-            "The retained schematic authority is unavailable. Close and reopen Replace instance."
-                .to_owned(),
-        );
+        return ReplacementValidation::Invalid(REOPEN.to_owned());
     };
     if let Err(error) = edit_authority.validate(model, TITLE) {
         return ReplacementValidation::Invalid(error);
     }
     let Some(authority) = draft.replacement_authority.as_ref() else {
-        return ReplacementValidation::Invalid(
-            "The retained replacement authority is unavailable. Close and reopen Replace instance."
-                .to_owned(),
-        );
+        return ReplacementValidation::Invalid(REOPEN.to_owned());
     };
     if authority.component_id() != draft.source_component_id {
-        return ReplacementValidation::Invalid(
-            "The retained source-instance identity is inconsistent. Close and reopen Replace instance."
-                .to_owned(),
-        );
+        return ReplacementValidation::Invalid(REOPEN.to_owned());
     }
     let validation = resolve_replacement(
         registry,
@@ -629,18 +616,14 @@ fn validate_draft(
         draft.every_instance,
     );
     if !draft.dirty
-        && let ReplacementValidation::Valid(resolved) = &validation
+        && let ReplacementValidation::Resolved(resolved) = &validation
     {
         let same_identity = resolved.identity == draft.initial_target_identity;
-        let same_spec = draft
-            .initial_target_spec
-            .as_ref()
-            .is_some_and(|initial| initial == &resolved.target);
+        let same_spec = draft.initial_target_spec.as_ref().is_some_and(|initial| {
+            *initial == resolved.review.target.clone().with_pin_choices(Vec::new())
+        });
         if !same_identity || !same_spec {
-            return ReplacementValidation::Invalid(
-                "The initially reviewed replacement master changed. Close and reopen Replace instance."
-                    .to_owned(),
-            );
+            return ReplacementValidation::Invalid(REOPEN.to_owned());
         }
     }
     validation
@@ -699,47 +682,51 @@ fn resolve_replacement(
     };
     if entry.is_same_master(authority.source_component()) {
         return ReplacementValidation::Invalid(
-            "Replacement must resolve to a different primitive or library/cell/view master."
-                .to_owned(),
+            "This is the part already placed. Choose a different one.".to_owned(),
         );
     }
-    let target = match entry.target_spec(model) {
-        Ok(target) => target,
+    let authorities = if every_instance {
+        every_instance_authorities(&catalog, model, authority)
+    } else {
+        Ok(vec![authority.clone()])
+    };
+    let review = authorities.and_then(|authorities| {
+        let target = entry.target_spec(model)?;
+        let review = model
+            .schematic
+            .review_replacement(&authorities, &target)
+            .map_err(|error| error.to_string())?;
+        Ok((authorities, review))
+    });
+    let (authorities, review) = match review {
+        Ok(reviewed) => reviewed,
         Err(error) => return ReplacementValidation::Invalid(error),
     };
-    let preview = match model
-        .schematic
-        .preview_instance_replacement(authority, &target)
-    {
-        Ok(preview) => preview,
-        Err(error) => return ReplacementValidation::Invalid(error.to_string()),
-    };
-    let downstream = if every_instance {
-        // Every instance is checked as the commit will make it: all of them
-        // replaced together, each against what the ones before it left.
-        match every_instance_authorities(registry, model, authority) {
-            Ok(authorities) => validate_downstream_with(model, |candidate| {
-                candidate.replace_instances(&authorities, &target).map(drop)
-            }),
-            Err(error) => return ReplacementValidation::Invalid(error),
+    // Every part is checked as the commit will make it: all of them replaced
+    // together, each against what the ones before it left.
+    let refusal = validate_downstream(model, |candidate| {
+        if every_instance {
+            candidate
+                .replace_instances(&authorities, &review.target)
+                .map(drop)
+        } else {
+            candidate
+                .replace_selected_instance(authority, &review.target)
+                .map(drop)
         }
-    } else {
-        validate_downstream(model, authority, &target)
-    };
-    if let Err(refusal) = downstream {
-        return ReplacementValidation::Invalid(refusal.message());
-    }
-    ReplacementValidation::Valid(Box::new(ResolvedReplacement {
+    })
+    .err()
+    .map(DownstreamRefusal::message);
+    ReplacementValidation::Resolved(Box::new(ResolvedReplacement {
         identity: entry.identity.clone(),
         display: entry.display.clone(),
-        library: catalog_library(entry),
-        target,
-        preview,
+        review,
+        refusal,
     }))
 }
 
 fn replacement_authority(
-    registry: &PropertyEditorSchema,
+    catalog: &[InstanceCatalogEntry],
     model: &Model,
 ) -> Result<SchematicReplacementAuthority, String> {
     let component_id = model
@@ -748,18 +735,18 @@ fn replacement_authority(
         .editor
         .selection
         .single_component()
-        .ok_or_else(|| "Select exactly one complete component instance to replace.".to_owned())?;
+        .ok_or_else(|| "Select one part to replace.".to_owned())?;
     let component = model
         .schematic
         .document()
         .components
         .iter()
         .find(|component| component.id == component_id)
-        .ok_or_else(|| "The selected component no longer exists.".to_owned())?;
-    if matches!(component.kind, ComponentType::Ground | ComponentType::Port) {
-        return Err("Ground and interface-port objects are not replaceable instances.".to_owned());
+        .ok_or_else(|| "The selected part is no longer on the drawing.".to_owned())?;
+    if !is_replaceable(component) {
+        return Err("A ground or a port cannot be replaced with a part.".to_owned());
     }
-    let source_spec = authored_source_spec(registry, model, component)?;
+    let source_spec = authored_source_spec(catalog, model, component)?;
     model
         .schematic
         .replacement_authority_with_spec(source_spec)
@@ -784,7 +771,7 @@ fn driving(
 }
 
 pub(crate) fn authored_source_spec(
-    registry: &PropertyEditorSchema,
+    catalog: &[InstanceCatalogEntry],
     model: &Model,
     component: &Component,
 ) -> Result<SchematicReplacementSourceSpec, String> {
@@ -822,15 +809,11 @@ pub(crate) fn authored_source_spec(
         .map_err(|error| error.to_string())?;
     let mut parameter_keys = spec.parameter_keys().to_vec();
     parameter_keys.extend(
-        instance_catalog(registry, model)
-            .into_iter()
+        catalog
+            .iter()
             .filter(|entry| entry.is_same_master(component))
-            .flat_map(|entry| {
-                entry
-                    .parameters
-                    .into_iter()
-                    .map(|parameter| parameter.name().to_owned())
-            }),
+            .flat_map(|entry| &entry.parameters)
+            .map(|parameter| parameter.name().to_owned()),
     );
     parameter_keys.sort_by_key(|name| name.to_ascii_lowercase());
     parameter_keys.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -839,38 +822,30 @@ pub(crate) fn authored_source_spec(
         .with_parameter_keys(parameter_keys))
 }
 
-/// What the form says when no master can stand in for the instance.
-const NO_SUBSTITUTE: &str =
-    "No other ready master keeps every connection of the selected instance.";
-
-/// One master that can stand in for the selected instance, with the
-/// replacement it would make.
+/// One part that can stand in for the selected instance, with what becomes
+/// of the instance's pins and values.
 struct RankedReplacement {
     entry: InstanceCatalogEntry,
-    target: SchematicReplacementTargetSpec,
-    preview: SchematicReplacementPreview,
+    review: SchematicReplacementReview,
 }
 
-/// The first of `ranked` whose replacement also passes the downstream
-/// checks: the form's opening choice. Without one, why the likeliest
-/// candidate was refused, or nothing when no master previews at all.
+/// Which of `ranked` is the form's opening choice: the first whose
+/// replacement also passes the downstream checks. Without one, why the
+/// likeliest was refused, or nothing when there is none.
 fn best_replacement(
     model: &Model,
     authority: &SchematicReplacementAuthority,
     ranked: &[RankedReplacement],
-) -> Result<ResolvedReplacement, Option<DownstreamRefusal>> {
+) -> Result<usize, Option<DownstreamRefusal>> {
     let mut first_refusal = None;
-    for candidate in ranked {
-        match validate_downstream(model, authority, &candidate.target) {
-            Ok(()) => {
-                return Ok(ResolvedReplacement {
-                    identity: candidate.entry.identity.clone(),
-                    display: candidate.entry.display.clone(),
-                    library: catalog_library(&candidate.entry),
-                    target: candidate.target.clone(),
-                    preview: candidate.preview.clone(),
-                });
-            }
+    for (index, candidate) in ranked.iter().enumerate() {
+        let checked = validate_downstream(model, |drawing| {
+            drawing
+                .replace_selected_instance(authority, &candidate.review.target)
+                .map(drop)
+        });
+        match checked {
+            Ok(()) => return Ok(index),
             Err(refusal) => {
                 first_refusal.get_or_insert(refusal);
             }
@@ -879,15 +854,15 @@ fn best_replacement(
     Err(first_refusal)
 }
 
-/// Why no other master can stand in for the selected instance, by kind:
-/// what a greyed Replace instance row says.
+/// Why no other part can stand in for the selected instance, by kind: what a
+/// greyed Replace instance row says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoReplacement {
-    /// No other master keeps every connection.
+    /// No other part can take its wires.
     LosesConnections,
-    /// Every master that fits leaves the hierarchy unresolved.
+    /// Every part that fits leaves the hierarchy unresolved.
     BreaksHierarchy,
-    /// Every master that fits makes the netlist fail.
+    /// Every part that fits makes the netlist fail.
     BreaksNetlist,
 }
 
@@ -895,18 +870,18 @@ impl NoReplacement {
     /// The reason as a command's unavailable state completes it.
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::LosesConnections => "no other master keeps every connection",
-            Self::BreaksHierarchy => "every master that fits leaves the hierarchy unresolved",
-            Self::BreaksNetlist => "every master that fits makes the netlist fail",
+            Self::LosesConnections => "no other part can take its wires",
+            Self::BreaksHierarchy => "every part that fits leaves the hierarchy unresolved",
+            Self::BreaksNetlist => "every part that fits makes the netlist fail",
         }
     }
 
     /// The reason as a sentence of its own, for a menu row's tooltip.
     pub const fn sentence(self) -> &'static str {
         match self {
-            Self::LosesConnections => "No other master keeps every connection",
-            Self::BreaksHierarchy => "Every master that fits leaves the hierarchy unresolved",
-            Self::BreaksNetlist => "Every master that fits makes the netlist fail",
+            Self::LosesConnections => "No other part can take its wires",
+            Self::BreaksHierarchy => "Every part that fits leaves the hierarchy unresolved",
+            Self::BreaksNetlist => "Every part that fits makes the netlist fail",
         }
     }
 }
@@ -939,14 +914,14 @@ struct AvailabilityKey {
 
 thread_local! {
     /// The last availability worked out: a greyed row is asked every frame
-    /// its menu is open, and each answer previews every master and netlists
-    /// the likeliest.
+    /// its menu is open, and each answer reads every part and netlists the
+    /// likeliest.
     static AVAILABILITY: std::cell::RefCell<Option<(AvailabilityKey, Option<NoReplacement>)>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Why Replace instance has nothing to offer the selected instance, when
-/// [`replace_instance_available`] holds but no master passes the checks the
+/// [`replace_instance_available`] holds but no part passes the checks the
 /// form makes before it opens: the row is greyed with this instead of
 /// opening nothing.
 pub fn replace_instance_refusal(
@@ -970,10 +945,11 @@ pub fn replace_instance_refusal(
     }) {
         return refusal;
     }
-    let refusal = match replacement_authority(registry, model) {
+    let catalog = instance_catalog(registry, model);
+    let refusal = match replacement_authority(&catalog, model) {
         Err(_) => Some(NoReplacement::LosesConnections),
         Ok(authority) => {
-            let ranked = ranked_replacements(registry, model, &authority);
+            let ranked = ranked_replacements(catalog, model, &authority);
             match best_replacement(model, &authority, &ranked) {
                 Ok(_) => None,
                 Err(Some(refusal)) => Some(refusal.kind),
@@ -985,11 +961,12 @@ pub fn replace_instance_refusal(
     refusal
 }
 
-/// Every other master the selected instance can be replaced with, the
-/// likeliest first: same device prefix, same pin count, most pins and then
-/// parameters carried, same library. These are the form's choices.
+/// Every other part the selected instance can be replaced with, the likeliest
+/// first: one that has a pin of the name for every wired one before one whose
+/// pins the reader chooses, then same device prefix, same pin count, most pins
+/// kept by name, most parameters, same library. These are the form's choices.
 fn ranked_replacements(
-    registry: &PropertyEditorSchema,
+    catalog: Vec<InstanceCatalogEntry>,
     model: &Model,
     authority: &SchematicReplacementAuthority,
 ) -> Vec<RankedReplacement> {
@@ -997,72 +974,72 @@ fn ranked_replacements(
     let source_library = source
         .library_cell
         .as_ref()
-        .map(|binding| binding.library.to_ascii_lowercase());
-    let mut candidates = instance_catalog(registry, model)
+        .map(|binding| binding.library.as_str());
+    let mut candidates = catalog
         .into_iter()
         // A coupling has no pins, so it stands in for nothing.
         .filter(|entry| !entry.terminal_names.is_empty() && !entry.is_same_master(source))
         .filter_map(|entry| {
             let target = entry.target_spec(model).ok()?;
-            let preview = model
+            let review = model
                 .schematic
-                .preview_instance_replacement(authority, &target)
+                .review_replacement(std::slice::from_ref(authority), &target)
                 .ok()?;
-            let compatibility = &preview.compatibility;
-            let same_library = source_library.as_ref().is_some_and(|source_library| {
-                entry
-                    .template
-                    .library_cell
-                    .as_ref()
-                    .is_some_and(|binding| binding.library.eq_ignore_ascii_case(source_library))
-            });
+            let choices = review.target.pin_choices().len();
+            if let Err(error) = model.schematic.preview_instance_replacement(authority, &review.target) {
+                println!("WHY {:?} {} -> {}: {choices} {error}", source.kind, entry.identity, another_pin_may_fit(&error));
+            }
+            if let Err(error) = model
+                .schematic
+                .preview_instance_replacement(authority, &review.target)
+                && (choices == 0 || !another_pin_may_fit(&error))
+            {
+                return None;
+            }
+            let part = review.parts.first()?;
+            let kept = part.mapped_terminal_count - choices;
+            let library = entry.template.library_cell.as_ref();
             let rank = (
-                usize::from(entry.template.kind.spice_prefix() == source.kind.spice_prefix()),
-                usize::from(
-                    compatibility.source_terminal_count == compatibility.target_terminal_count,
-                ),
-                compatibility.mapped_terminal_count,
-                compatibility.mapped_parameter_count,
-                usize::from(same_library),
+                choices == 0,
+                entry.template.kind.spice_prefix() == source.kind.spice_prefix(),
+                part.source_terminal_count == part.target_terminal_count,
+                kept,
+                part.mapped_parameter_count,
+                library
+                    .zip(source_library)
+                    .is_some_and(|(binding, library)| {
+                        binding.library.eq_ignore_ascii_case(library)
+                    }),
             );
-            Some((rank, entry, target, preview))
+            Some((rank, RankedReplacement { entry, review }))
         })
         .collect::<Vec<_>>();
-    candidates.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.identity.cmp(&right.1.identity))
+    candidates.sort_by(|(left_rank, left), (right_rank, right)| {
+        right_rank
+            .cmp(left_rank)
+            .then_with(|| left.entry.identity.cmp(&right.entry.identity))
     });
-    candidates
-        .into_iter()
-        .map(|(_, entry, target, preview)| RankedReplacement {
-            entry,
-            target,
-            preview,
-        })
-        .collect()
+    candidates.into_iter().map(|(_, ranked)| ranked).collect()
 }
 
+/// Whether a wire that cannot follow its pin to where it goes might follow it
+/// to another of the new part's pins.
+fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
+    matches!(
+        error,
+        SchematicReplacementError::UnsupportedInteriorConnection { .. }
+            | SchematicReplacementError::SharedWireAnchor { .. }
+            | SchematicReplacementError::FixedElectricalAnchor { .. }
+            | SchematicReplacementError::DegenerateWire { .. }
+            | SchematicReplacementError::OrthogonalRouteUnavailable { .. }
+    )
+}
+
+/// Whether the drawing `replace` makes of a copy of the open one still
+/// resolves and netlists, beyond what the open one already fails.
 fn validate_downstream(
     model: &Model,
-    authority: &SchematicReplacementAuthority,
-    target: &SchematicReplacementTargetSpec,
-) -> Result<(), DownstreamRefusal> {
-    validate_downstream_with(model, |candidate| {
-        candidate
-            .replace_selected_instance(authority, target)
-            .map(drop)
-    })
-}
-
-/// [`validate_downstream`] for the drawing `replace` makes of a copy of the
-/// open one.
-fn validate_downstream_with(
-    model: &Model,
-    replace: impl FnOnce(
-        &mut crate::state::SchematicState,
-    ) -> Result<(), crate::state::SchematicReplacementError>,
+    replace: impl FnOnce(&mut crate::state::SchematicState) -> Result<(), SchematicReplacementError>,
 ) -> Result<(), DownstreamRefusal> {
     let refused = |kind, message: String| DownstreamRefusal { kind, message };
     let mut candidate = model.schematic.clone();
@@ -1088,7 +1065,7 @@ fn validate_downstream_with(
         return Err(refused(
             NoReplacement::BreaksHierarchy,
             format!(
-                "Replacement introduces unresolved hierarchy: {}.",
+                "The new part leaves the hierarchy unresolved: {}.",
                 new_failures.join("; ")
             ),
         ));
@@ -1115,7 +1092,7 @@ fn validate_downstream_with(
         return Err(refused(
             NoReplacement::BreaksNetlist,
             format!(
-                "Replacement is not netlist-compatible: {}",
+                "The new part makes the netlist fail: {}",
                 new_errors.join(" ")
             ),
         ));
@@ -1220,13 +1197,13 @@ fn other_instances(model: &Model, source_id: u64) -> Vec<&Component> {
 /// source's own first, then each other instance of its master's, as it
 /// stands now.
 fn every_instance_authorities(
-    registry: &PropertyEditorSchema,
+    catalog: &[InstanceCatalogEntry],
     model: &Model,
     source: &SchematicReplacementAuthority,
 ) -> Result<Vec<SchematicReplacementAuthority>, String> {
     let mut authorities = vec![source.clone()];
     for other in other_instances(model, source.component_id()) {
-        let authority = authored_source_spec(registry, model, other).and_then(|spec| {
+        let authority = authored_source_spec(catalog, model, other).and_then(|spec| {
             model
                 .schematic
                 .replacement_authority_for(other.id, spec)
@@ -1312,8 +1289,9 @@ pub(crate) mod tests {
             // Drawn with the type its stimulus had before a retype.
             source.kind = ComponentType::VoltageSourcePulse;
         }
-        let authority = replacement_authority(&state.design.property_registry, &state.model)
-            .expect("the follower can be reviewed");
+        let catalog = instance_catalog(&state.design.property_registry, &state.model);
+        let authority =
+            replacement_authority(&catalog, &state.model).expect("the follower can be reviewed");
         let refused = |kind| {
             matches!(
                 state.model.schematic.preview_instance_replacement(
@@ -1330,10 +1308,7 @@ pub(crate) mod tests {
     #[test]
     fn replacement_is_unavailable_without_exactly_one_instance() {
         let state = DesignTestHost::default();
-        assert!(!replace_instance_available(
-            &state.design.property_registry,
-            &state.model
-        ));
+        assert!(!replace_instance_available(&state.model));
     }
 
     /// Every built-in part can be the new one: none is refused for a value it
@@ -1348,13 +1323,15 @@ pub(crate) mod tests {
             let schematic = &mut state.model.schematic;
             let id = schematic.add_component(kind, Point::new(200, 200));
             schematic.session.editor.selection.select_only_component(id);
-            let registry = &state.design.property_registry;
-            let authority = replacement_authority(registry, &state.model).expect("a plain part");
-            for candidate in ranked_replacements(registry, &state.model, &authority) {
+            let (authority, ranked) = ranked(&state);
+            for candidate in ranked {
                 assert_ne!(candidate.entry.identity, "primitive/coupledinductor");
-                if let Err(refusal) =
-                    validate_downstream(&state.model, &authority, &candidate.target)
-                {
+                let checked = validate_downstream(&state.model, |drawing| {
+                    drawing
+                        .replace_selected_instance(&authority, &candidate.review.target)
+                        .map(drop)
+                });
+                if let Err(refusal) = checked {
                     refused.insert(candidate.entry.identity, refusal.message());
                 }
             }
@@ -1404,9 +1381,8 @@ pub(crate) mod tests {
         binding
     }
 
-    /// One instance of `work/blk`, whose two pins have names no other master
-    /// carries, each wired.
-    fn wired_unique_block() -> DesignTestHost {
+    /// One instance of `work/blk`, whose two wires no longer end on its pins.
+    fn block_with_strayed_wires() -> DesignTestHost {
         use crate::state::{Wire, WireConnection};
 
         let mut state = DesignTestHost::default();
@@ -1530,6 +1506,130 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// The parts offered for the selected one, the likeliest first.
+    fn ranked(state: &DesignTestHost) -> (SchematicReplacementAuthority, Vec<RankedReplacement>) {
+        let catalog = instance_catalog(&state.design.property_registry, &state.model);
+        let authority = replacement_authority(&catalog, &state.model).expect("a replaceable part");
+        let ranked = ranked_replacements(catalog, &state.model, &authority);
+        (authority, ranked)
+    }
+
+    /// A drawing with a part of each of `kinds`, the first selected, each
+    /// wired at the pins named with it.
+    fn wired_parts(kinds: &[(ComponentType, &[&str])]) -> (DesignTestHost, Vec<u64>) {
+        let mut state = DesignTestHost::default();
+        let ids = kinds
+            .iter()
+            .zip((0..).step_by(2000))
+            .map(|((kind, pins), x)| {
+                let id = (state.model.schematic).add_component(*kind, Point::new(x, 200));
+                wire_pins(&mut state, id, pins);
+                id
+            })
+            .collect::<Vec<_>>();
+        (state.model.schematic.session.editor.selection).select_only_component(ids[0]);
+        (state, ids)
+    }
+
+    fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+        of.iter()
+            .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+            .collect()
+    }
+
+    /// A wired part can become one whose pins go by other names, as long as
+    /// it has enough of them; one that keeps every wired pin by name comes
+    /// first.
+    #[test]
+    fn a_wired_resistor_becomes_a_diode() {
+        let (mut state, ids) = wired_parts(&[(ComponentType::Resistor, &["+", "-"])]);
+        let (_, offered) = ranked(&state);
+        assert!(
+            offered.is_sorted_by_key(|part| part.review.target.pin_choices().len() > 0),
+            "a part whose pins are chosen ranks below one that keeps them"
+        );
+        let diode = offered
+            .iter()
+            .find(|part| part.entry.identity == "primitive/diode")
+            .expect("the diode is offered");
+        assert_eq!(
+            diode.review.target.pin_choices(),
+            pairs(&[("+", "A"), ("-", "K")])
+        );
+
+        replace_with(&mut state, "primitive/diode");
+        assert_eq!(wired_pins(&state, ids[0]), ["A", "K"]);
+    }
+
+    /// A transistor's wires go to the pin that does the same, and a letter
+    /// that means another pin joins nothing: `B` is a bipolar transistor's
+    /// base and a MOSFET's body.
+    #[test]
+    fn a_transistors_wires_go_by_what_its_pins_do() {
+        let (mut state, ids) = wired_parts(&[(ComponentType::NpnBjt, &["C", "B", "E"])]);
+        let (_, offered) = ranked(&state);
+        let named = |identity: &str| {
+            offered
+                .iter()
+                .find(|part| part.entry.identity == identity)
+                .map(|part| part.review.target.pin_choices().to_vec())
+        };
+        assert_eq!(
+            named("primitive/nmos"),
+            Some(pairs(&[("C", "D"), ("B", "G"), ("E", "S")]))
+        );
+        assert_eq!(
+            named("primitive/resistor"),
+            None,
+            "two pins cannot take three wires"
+        );
+
+        replace_with(&mut state, "primitive/nmos");
+        assert_eq!(wired_pins(&state, ids[0]), ["D", "G", "S"]);
+    }
+
+    /// Every instance replaced together gets the same pins, and a pin that
+    /// only another instance has a wire on is asked about too.
+    #[test]
+    fn every_instance_gets_a_pin_for_each_wire_any_of_them_has() {
+        let (mut state, ids) = wired_parts(&[
+            (ComponentType::Resistor, &["+"]),
+            (ComponentType::Resistor, &["+", "-"]),
+        ]);
+        open_replace_instance_dialog(
+            &mut state.design.replace_instance,
+            &state.design.property_registry,
+            &state.model,
+            &mut state.workbench,
+        );
+        let dialog = &mut state.design.replace_instance;
+        dialog.replacement = "primitive/diode".to_owned();
+        dialog.mark_edited();
+        for (every, choices) in [
+            (false, pairs(&[("+", "A")])),
+            (true, pairs(&[("+", "A"), ("-", "K")])),
+        ] {
+            state.design.replace_instance.every_instance = every;
+            assert_eq!(resolved(&state).review.target.pin_choices(), choices);
+        }
+
+        commit(&mut state);
+        assert_eq!(wired_pins(&state, ids[0]), ["A"]);
+        assert_eq!(wired_pins(&state, ids[1]), ["A", "K"]);
+    }
+
+    /// What the open form's draft is read as.
+    fn resolved(state: &DesignTestHost) -> Box<ResolvedReplacement> {
+        match validate_draft(
+            &state.design.replace_instance,
+            &state.design.property_registry,
+            &state.model,
+        ) {
+            ReplacementValidation::Resolved(resolved) => resolved,
+            ReplacementValidation::Invalid(why) => panic!("{why}"),
+        }
+    }
+
     /// A part that came with its drawing's own artwork draws the new part once
     /// it is replaced, and its wires end on the new part's pins: an imported
     /// built-in part and an imported cell, each replaced by a built-in part
@@ -1583,13 +1683,17 @@ pub(crate) mod tests {
 
     #[test]
     fn the_row_is_greyed_with_why_no_master_fits_rather_than_opening_nothing() {
-        let mut state = wired_unique_block();
+        let mut state = block_with_strayed_wires();
         assert!(
-            replace_instance_available(&state.design.property_registry, &state.model),
+            replace_instance_available(&state.model),
             "other masters exist"
         );
         assert!(
-            replacement_authority(&state.design.property_registry, &state.model).is_ok(),
+            replacement_authority(
+                &instance_catalog(&state.design.property_registry, &state.model),
+                &state.model
+            )
+            .is_ok(),
             "the instance itself is a valid source"
         );
         assert_eq!(
@@ -1598,7 +1702,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             NoReplacement::LosesConnections.reason(),
-            "no other master keeps every connection"
+            "no other part can take its wires"
         );
 
         let source = placed_source("");
@@ -1755,10 +1859,7 @@ pub(crate) mod tests {
             .selection
             .select_only_component(id);
 
-        assert!(replace_instance_available(
-            &state.design.property_registry,
-            &state.model
-        ));
+        assert!(replace_instance_available(&state.model));
         open_replace_instance_dialog(
             &mut state.design.replace_instance,
             &state.design.property_registry,
@@ -1780,10 +1881,10 @@ pub(crate) mod tests {
     }
 
     /// Each converter is offered for the other, never for itself at another
-    /// width, and is refused where a wired pin has no counterpart. The other
-    /// converter has a different pin count and is still the opening choice.
+    /// width. The other converter has a different pin count and is still the
+    /// opening choice where it keeps the wired pins.
     #[test]
-    fn a_converter_is_offered_where_it_keeps_the_wired_pins() {
+    fn a_converter_is_offered_for_the_other_one() {
         use crate::state::{Wire, WireConnection};
         use rspice_design::schematic::converter_catalog::{
             conform_converter, converter_library_binding, converter_part,
@@ -1819,24 +1920,26 @@ pub(crate) mod tests {
                     .push(WireConnection::new(900, 0, id, pin));
             }
             schematic.session.editor.selection.select_only_component(id);
-            let registry = &state.design.property_registry;
-            let authority =
-                replacement_authority(registry, &state.model).expect("a replaceable part");
-            let ranked = ranked_replacements(registry, &state.model, &authority);
+            let (authority, ranked) = ranked(&state);
             let opening = best_replacement(&state.model, &authority, &ranked)
                 .ok()
-                .map(|best| best.identity);
+                .map(|best| ranked[best].entry.identity.clone());
             let converters = ranked
                 .into_iter()
-                .map(|ranked| ranked.entry.identity)
-                .filter(|identity| identity.starts_with("rspice.converter."))
+                .map(|ranked| (ranked.entry.identity, ranked.review.target))
+                .filter(|(identity, _)| identity.starts_with("rspice.converter."))
+                .map(|(identity, target)| (identity, target.pin_choices().len()))
                 .collect::<Vec<_>>();
             (converters, opening)
         };
         let dac = || "rspice.converter.dac".to_owned();
-        assert_eq!(offered(None), (vec![dac()], Some(dac())));
-        assert_eq!(offered(Some("D9")), (vec![dac()], Some(dac())));
-        assert!(offered(Some("IN")).0.is_empty(), "a DAC has no IN");
+        assert_eq!(offered(None), (vec![(dac(), 0)], Some(dac())));
+        assert_eq!(offered(Some("D9")), (vec![(dac(), 0)], Some(dac())));
+        assert_eq!(
+            offered(Some("IN")).0,
+            [(dac(), 1)],
+            "a DAC has no IN, so the reader picks its pin"
+        );
     }
 
     #[test]

@@ -94,6 +94,24 @@ impl SchematicState {
         Ok(edit.value)
     }
 
+    /// What replacing every part `authorities` names with `target` makes of
+    /// their pins and parameters, before any wire is moved.
+    pub fn review_replacement(
+        &self,
+        authorities: &[SchematicReplacementAuthority],
+        target: &SchematicReplacementTargetSpec,
+    ) -> Result<SchematicReplacementReview, SchematicReplacementError> {
+        if self.session.read_only {
+            return Err(SchematicReplacementError::ReadOnly);
+        }
+        replacement_edit::review_replacement(
+            self.design.document(),
+            self.topology_version(),
+            authorities,
+            target,
+        )
+    }
+
     /// Analyze the exact candidate against current selection and topology.
     pub fn preview_instance_replacement(
         &self,

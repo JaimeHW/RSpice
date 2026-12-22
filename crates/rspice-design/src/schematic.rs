@@ -52,6 +52,7 @@ pub mod redrawn_pins;
 pub mod removed_parts;
 pub mod replacement;
 pub mod replacement_edit;
+mod replacement_pins;
 pub mod rotation;
 pub mod select_same;
 pub mod selection;

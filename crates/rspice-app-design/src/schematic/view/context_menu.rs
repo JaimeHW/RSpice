@@ -1924,15 +1924,15 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             writable && !stale_instances(state).is_empty(),
             "Every instance matches its master's current interface",
         ),
-        // The command owns whether a replacement can be made at all — one
-        // instance, editable, and a different ready master that preserves the
-        // connected terminal contract. Restating any of that here would offer
-        // the row where the dialog would immediately refuse.
+        // The command owns whether a replacement can be made at all: one
+        // editable instance, and another part that can take its wires.
+        // Restating any of that here would offer the row where the dialog
+        // would immediately refuse.
         ContextAction::ReplaceInstance => {
-            if !replace_instance_available(&state.design.property_registry, state.model) {
+            if !replace_instance_available(state.model) {
                 (
                     false,
-                    "Select one editable instance that a different ready master can stand in for",
+                    "Select one editable part that is not a ground or a port",
                 )
             } else {
                 match replace_instance_refusal(&state.design.property_registry, state.model) {

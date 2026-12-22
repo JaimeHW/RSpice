@@ -734,7 +734,7 @@ fn the_replace_instance_row_is_offered_and_runs_only_for_one_replaceable_instanc
     assert!(action_availability(ContextAction::ReplaceInstance, &app.state).0);
     assert_eq!(
         action_availability(ContextAction::ReplaceInstance, &app.state).0,
-        replace_instance_available(&app.state.design.property_registry, &app.state.model),
+        replace_instance_available(&app.state.model),
         "the row must answer with the command's own predicate"
     );
 

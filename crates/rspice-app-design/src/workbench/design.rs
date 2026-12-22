@@ -307,12 +307,9 @@ impl CommandSet for DesignCommand {
             Self::ReplaceInstance | Self::CreateHierarchy if !schematic => {
                 Some("open an editable schematic or testbench")
             }
-            // An instance some other master could stand in for is greyed
-            // with why none passes the form's checks, rather than opening
-            // nothing.
-            Self::ReplaceInstance
-                if replace_instance_available(&reads.state.property_registry, reads.model) =>
-            {
+            // An instance no other part can stand in for is greyed with why
+            // none passes the form's checks, rather than opening nothing.
+            Self::ReplaceInstance if replace_instance_available(reads.model) => {
                 replace_instance_refusal(&reads.state.property_registry, reads.model)
                     .map(NoReplacement::reason)
             }

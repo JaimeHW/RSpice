@@ -6,10 +6,12 @@ use super::replacement::{
     default_component_terminals, format_replacement_parameters,
     parse_replacement_parameters_strict, valid_replacement_parameter_name,
 };
+use super::replacement_pins::{OpenPins, PartPins, match_pins};
 use super::{
     component::Component, component_type::ComponentType, rotation::Rotation, wire::WireConnection,
 };
 use rspice_design_model::{Point, port::PortDirection};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Current editor selection and topology counter used to check retained review authority.
@@ -60,6 +62,42 @@ pub fn replacement_authority_with_spec(
         drives_as: source_component.kind,
         source_component,
         source_spec,
+    })
+}
+
+/// What replacing every part `authorities` names with `target` makes of
+/// their pins and parameters, before any wire is moved. A wired pin `target`
+/// has no pin of that name for goes to the one `target` chooses for it, or
+/// without a choice to the likeliest free one; the same for every part.
+pub fn review_replacement(
+    document: &SchematicDocument,
+    topology_version: u64,
+    authorities: &[SchematicReplacementAuthority],
+    target: &SchematicReplacementTargetSpec,
+) -> Result<SchematicReplacementReview, SchematicReplacementError> {
+    let parts = authorities
+        .iter()
+        .map(|authority| {
+            let context = ReplacementContext {
+                selected_component: Some(authority.component_id),
+                topology_version,
+            };
+            ReplacedPart::read(document, context, authority, target)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let open = parts
+        .iter()
+        .map(ReplacedPart::open_pins)
+        .reduce(OpenPins::and)
+        .ok_or(SchematicReplacementError::NoChanges)?;
+    let choices = open.place(target.pin_choices())?;
+    Ok(SchematicReplacementReview {
+        parts: parts
+            .iter()
+            .map(|part| part.compatibility(&part.matches(&choices)))
+            .collect(),
+        free_pins: open.free(),
+        target: target.clone().with_pin_choices(choices),
     })
 }
 
@@ -181,27 +219,136 @@ impl<'a> InstanceReplacement<'a> {
     }
 }
 
+/// One part to replace, read against what replaces it.
+struct ReplacedPart<'a> {
+    source: &'a Component,
+    source_terminals: Vec<TerminalPlacement<'a>>,
+    connected: HashSet<String>,
+    source_pins: PartPins<'a>,
+    target: Cow<'a, SchematicReplacementTargetSpec>,
+    parameters: ParameterMapResult,
+}
+
+type PinMatches = Vec<Option<(usize, SchematicReplacementMappingStatus)>>;
+
+impl<'a> ReplacedPart<'a> {
+    fn read(
+        document: &SchematicDocument,
+        context: ReplacementContext,
+        authority: &'a SchematicReplacementAuthority,
+        target: &'a SchematicReplacementTargetSpec,
+    ) -> Result<Self, SchematicReplacementError> {
+        validate_authority(document, context, authority)?;
+        validate_target_spec(target)?;
+
+        let source = &authority.source_component;
+        // A follower's type is its stimulus's: another type here would be a
+        // drawing the line it writes does not match. The authority says which
+        // type that is, since the drawn one can lag a retyped stimulus.
+        if source.follows.is_some() && target.kind() != authority.drives_as {
+            return Err(SchematicReplacementError::FollowsStimulus {
+                reference: source.name.clone(),
+            });
+        }
+        let parameters = map_parameters(
+            &authority.source_spec,
+            &parse_replacement_parameters_strict(&source.params)?,
+            target.parameters(),
+            parse_replacement_parameters_strict(target.default_params())?,
+        )?;
+        let target = match shaped_converter_target(target, &parameters.values)? {
+            Some(shaped) => Cow::Owned(shaped),
+            None => Cow::Borrowed(target),
+        };
+        let terminals = authority.source_spec.terminals();
+        let source_terminals = terminal_placements(source, terminals)?;
+        Ok(Self {
+            connected: connected_source_terminals(document, source, &source_terminals)?,
+            source,
+            source_terminals,
+            source_pins: PartPins::new(source.kind, source.library_cell.as_ref(), terminals),
+            target,
+            parameters,
+        })
+    }
+
+    fn target_pins(&self) -> PartPins<'_> {
+        PartPins::new(
+            self.target.kind(),
+            self.target.library_binding(),
+            self.target.terminals(),
+        )
+    }
+
+    fn matches(&self, choices: &[(String, String)]) -> PinMatches {
+        match_pins(&self.source_pins, &self.target_pins(), choices)
+    }
+
+    fn is_connected(&self, pin: &SchematicReplacementTerminal) -> bool {
+        self.connected.contains(&normalized(pin.name()))
+    }
+
+    fn open_pins(&self) -> OpenPins {
+        OpenPins::of(&self.source_pins, &self.target_pins(), |pin| {
+            self.is_connected(pin)
+        })
+    }
+
+    fn compatibility(&self, matches: &PinMatches) -> SchematicReplacementCompatibility {
+        let targets = self.target.terminals();
+        let terminal_mappings = self
+            .source_terminals
+            .iter()
+            .zip(matches)
+            .map(|(source, mapped)| {
+                let target = mapped.map(|(index, _)| &targets[index]);
+                SchematicReplacementTerminalMapping {
+                    source: source.terminal.name().to_owned(),
+                    target: target.map(|target| target.name().to_owned()),
+                    status: mapped
+                        .map_or(SchematicReplacementMappingStatus::Unmapped, |(_, how)| how),
+                    connected: self.is_connected(source.terminal),
+                    direction_compatible: target.is_none_or(|target| {
+                        directions_compatible(source.terminal.direction(), target.direction())
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        SchematicReplacementCompatibility {
+            component_id: self.source.id,
+            source_terminal_count: self.source_terminals.len(),
+            target_terminal_count: targets.len(),
+            mapped_terminal_count: matches.iter().flatten().count(),
+            connected_terminal_count: terminal_mappings
+                .iter()
+                .filter(|mapping| mapping.connected)
+                .count(),
+            new_terminals: targets
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !matches.iter().flatten().any(|(taken, _)| taken == index))
+                .map(|(_, terminal)| terminal.name().to_owned())
+                .collect(),
+            terminal_mappings,
+            source_parameter_count: self.parameters.source_count,
+            target_parameter_count: self.target.parameters().len(),
+            mapped_parameter_count: self.parameters.mapped_count,
+            parameter_mappings: self.parameters.mappings.clone(),
+        }
+    }
+}
+
 fn build_instance_replacement(
     document: &SchematicDocument,
     context: ReplacementContext,
     authority: &SchematicReplacementAuthority,
     target: &SchematicReplacementTargetSpec,
 ) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
-    validate_authority(document, context, authority)?;
-    validate_target_spec(target)?;
-
-    let source = &authority.source_component;
-    let shaped = shaped_converter_target(authority, target)?;
-    let target = shaped.as_ref().unwrap_or(target);
-    // A follower's type is its stimulus's: another type here would be a
-    // drawing the line it writes does not match. The authority says which
-    // type that is, since the drawn one can lag a retyped stimulus.
-    if source.follows.is_some() && target.kind() != authority.drives_as {
-        return Err(SchematicReplacementError::FollowsStimulus {
-            reference: source.name.clone(),
-        });
-    }
-    let source_terminals = terminal_placements(source, authority.source_spec.terminals())?;
+    let part = ReplacedPart::read(document, context, authority, target)?;
+    let source = part.source;
+    let target = part.target.as_ref();
+    let source_terminals = &part.source_terminals;
+    let compatibility = part.compatibility(&part.matches(target.pin_choices()));
 
     let mut replacement = source.clone();
     replacement.kind = target.kind();
@@ -211,61 +358,30 @@ fn build_instance_replacement(
     replacement.library_cell = target.library_binding().cloned();
 
     let target_terminals = terminal_placements(&replacement, target.terminals())?;
-    let target_lookup = terminal_lookup(target.terminals())?;
-    let connected_source_names = connected_source_terminals(document, source, &source_terminals)?;
-
-    let mut terminal_mappings = Vec::with_capacity(source_terminals.len());
+    let terminal_mappings = &compatibility.terminal_mappings;
     let mut terminal_map = HashMap::<String, &TerminalPlacement<'_>>::new();
-    let mut used_targets = HashSet::new();
-    for source_terminal in &source_terminals {
-        let source_key = normalized(source_terminal.terminal.name());
-        let connected = connected_source_names.contains(&source_key);
-        let mapped = target_lookup.get(&source_key).copied();
-        let (target_terminal, status, direction_compatible) = match mapped {
-            Some((target_index, status)) => {
-                if !used_targets.insert(target_index) {
-                    let name = target
-                        .terminals()
-                        .get(target_index)
-                        .map_or("target terminal", SchematicReplacementTerminal::name)
-                        .to_owned();
-                    return Err(SchematicReplacementError::AmbiguousTerminalAlias { name });
-                }
-                let target_terminal = target_terminals.get(target_index).ok_or_else(|| {
-                    SchematicReplacementError::InvalidTargetContract {
-                        reason: "terminal placement index is inconsistent".to_owned(),
-                    }
-                })?;
-                let direction_compatible = directions_compatible(
-                    source_terminal.terminal.direction(),
-                    target_terminal.terminal.direction(),
-                );
-                terminal_map.insert(source_key, target_terminal);
-                (
-                    Some(target_terminal.terminal.name().to_owned()),
-                    status,
-                    direction_compatible,
-                )
+    for mapping in terminal_mappings {
+        let placed = mapping.target.as_ref().and_then(|name| {
+            target_terminals
+                .iter()
+                .find(|placed| placed.terminal.name() == name)
+        });
+        match placed {
+            Some(placed) => {
+                terminal_map.insert(normalized(&mapping.source), placed);
             }
-            None if connected => {
+            None if mapping.connected => {
                 return Err(SchematicReplacementError::UnmappedConnectedTerminal {
-                    terminal: source_terminal.terminal.name().to_owned(),
+                    terminal: mapping.source.clone(),
                 });
             }
-            None => (None, SchematicReplacementMappingStatus::Unmapped, true),
-        };
-        terminal_mappings.push(SchematicReplacementTerminalMapping {
-            source: source_terminal.terminal.name().to_owned(),
-            target: target_terminal,
-            status,
-            connected,
-            direction_compatible,
-        });
+            None => {}
+        }
     }
     validate_target_terminal_contacts(
         document,
         source,
-        &source_terminals,
+        source_terminals,
         &target_terminals,
         &terminal_map,
     )?;
@@ -281,15 +397,7 @@ fn build_instance_replacement(
         })
         .len();
 
-    let source_params = parse_replacement_parameters_strict(&source.params)?;
-    let target_defaults = parse_replacement_parameters_strict(target.default_params())?;
-    let parameter_result = map_parameters(
-        &authority.source_spec,
-        &source_params,
-        target.parameters(),
-        target_defaults,
-    )?;
-    replacement.params = format_replacement_parameters(&parameter_result.values);
+    replacement.params = format_replacement_parameters(&part.parameters.values);
     // Artwork the old part drew, brought by its drawing or made for a
     // converter's settings, stands on the old part's pins.
     replacement.clear_source_symbol();
@@ -303,38 +411,10 @@ fn build_instance_replacement(
         super::redrawn_pins::draw(&mut replacement);
     }
 
-    let wire_result = build_wire_edits(document, source, &source_terminals, &terminal_map)?;
+    let wire_result = build_wire_edits(document, source, source_terminals, &terminal_map)?;
     validate_replacement_geometry(document, source, &replacement)?;
 
-    let model_status = model_status(source, &replacement);
-    let netlist_status = netlist_status(
-        source,
-        &replacement,
-        authority.source_spec.terminals(),
-        target,
-    );
-    let mapped_terminal_count = terminal_mappings
-        .iter()
-        .filter(|mapping| mapping.target.is_some())
-        .count();
-    let compatibility = SchematicReplacementCompatibility {
-        component_id: source.id,
-        source_terminal_count: source_terminals.len(),
-        target_terminal_count: target_terminals.len(),
-        mapped_terminal_count,
-        connected_terminal_count: terminal_mappings
-            .iter()
-            .filter(|mapping| mapping.connected)
-            .count(),
-        source_parameter_count: parameter_result.source_count,
-        target_parameter_count: target.parameters().len(),
-        mapped_parameter_count: parameter_result.mapped_count,
-        terminal_mappings,
-        parameter_mappings: parameter_result.mappings,
-        model_status,
-        netlist_status,
-    };
-    let label_moves = label_moves(document, &source_terminals, &terminal_map);
+    let label_moves = label_moves(document, source_terminals, &terminal_map);
     let connections_changed = wire_result.connections.iter().any(|candidate| {
         document.connections.iter().find(|connection| {
             connection.component_id == source.id
@@ -346,8 +426,8 @@ fn build_instance_replacement(
         component_id: source.id,
         preserved_connections: wire_result.connections.len(),
         relocated_wire_points: wire_result.relocated_points,
-        preserved_parameters: parameter_result.preserved_value_count,
-        dropped_parameters: parameter_result.dropped_value_count,
+        preserved_parameters: part.parameters.preserved_value_count,
+        dropped_parameters: part.parameters.dropped_value_count,
         dropped_no_connects,
         topology_changed: replacement != *source
             || !wire_result.edits.is_empty()
@@ -364,12 +444,12 @@ fn build_instance_replacement(
     })
 }
 
-/// A converter target with the pins the settings it takes over from the
-/// source ask for: a 12-bit ADC becomes a 12-bit DAC, not one of the default
-/// width. None for any other target.
+/// A converter target with the pins that `settings`, those it takes over from
+/// the source, ask for: a 12-bit ADC becomes a 12-bit DAC, not one of the
+/// default width. None for any other target.
 fn shaped_converter_target(
-    authority: &SchematicReplacementAuthority,
     target: &SchematicReplacementTargetSpec,
+    settings: &HashMap<String, String>,
 ) -> Result<Option<SchematicReplacementTargetSpec>, SchematicReplacementError> {
     use super::converter_catalog::{
         converter_binding, converter_shape, validate_converter_binding,
@@ -382,14 +462,7 @@ fn shaped_converter_target(
     };
     let refused = |reason| SchematicReplacementError::InvalidTargetContract { reason };
     let (descriptor, _) = validate_converter_binding(binding).map_err(refused)?;
-    let carried = map_parameters(
-        &authority.source_spec,
-        &parse_replacement_parameters_strict(&authority.source_component.params)?,
-        target.parameters(),
-        parse_replacement_parameters_strict(target.default_params())?,
-    )?;
-    let settings =
-        crate::parameters::parse_params_string(&format_replacement_parameters(&carried.values));
+    let settings = crate::parameters::parse_params_string(&format_replacement_parameters(settings));
     let shape = converter_shape(descriptor.kind, &settings).map_err(refused)?;
     let binding = converter_binding(descriptor, shape);
     let directions = binding.terminal_dirs.clone();
@@ -410,7 +483,8 @@ fn shaped_converter_target(
             .with_default_params(target.default_params())
             .with_symbol_variant(target.symbol_variant().map(str::to_owned))
             .with_terminals(terminals)
-            .with_parameters(target.parameters().to_vec()),
+            .with_parameters(target.parameters().to_vec())
+            .with_pin_choices(target.pin_choices().to_vec()),
     ))
 }
 
@@ -533,7 +607,7 @@ fn map_parameters(
                     source: source_key.clone(),
                     target: Some(target_parameter.name().to_owned()),
                     status,
-                    has_authored_value: authored_value.is_some(),
+                    value: authored_value.cloned(),
                 });
             }
             None => {
@@ -542,7 +616,7 @@ fn map_parameters(
                     source: source_key.clone(),
                     target: None,
                     status: SchematicReplacementMappingStatus::Unmapped,
-                    has_authored_value: authored_value.is_some(),
+                    value: authored_value.cloned(),
                 });
             }
         }
@@ -1388,46 +1462,6 @@ fn directions_compatible(source: Option<PortDirection>, target: Option<PortDirec
             source == target || source == PortDirection::InOut || target == PortDirection::InOut
         }
         _ => true,
-    }
-}
-
-fn model_status(source: &Component, target: &Component) -> SchematicReplacementSemanticStatus {
-    let same_binding = match (&source.library_cell, &target.library_cell) {
-        (Some(source), Some(target)) => {
-            source.library.eq_ignore_ascii_case(&target.library)
-                && source.cell.eq_ignore_ascii_case(&target.cell)
-                && source.view.eq_ignore_ascii_case(&target.view)
-                && source.module_name == target.module_name
-        }
-        (None, None) => source.kind == target.kind && source.value == target.value,
-        _ => false,
-    };
-    if same_binding {
-        SchematicReplacementSemanticStatus::Preserved
-    } else {
-        SchematicReplacementSemanticStatus::CompatibleChange
-    }
-}
-
-fn netlist_status(
-    source: &Component,
-    target: &Component,
-    source_terminals: &[SchematicReplacementTerminal],
-    target_spec: &SchematicReplacementTargetSpec,
-) -> SchematicReplacementSemanticStatus {
-    let source_names: Vec<_> = source_terminals
-        .iter()
-        .map(|terminal| normalized(terminal.name()))
-        .collect();
-    let target_names: Vec<_> = target_spec
-        .terminals()
-        .iter()
-        .map(|terminal| normalized(terminal.name()))
-        .collect();
-    if source.kind == target.kind && source_names == target_names {
-        SchematicReplacementSemanticStatus::Preserved
-    } else {
-        SchematicReplacementSemanticStatus::CompatibleChange
     }
 }
 

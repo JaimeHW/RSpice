@@ -114,8 +114,8 @@ pub use probe::{DifferenceEnd, SchematicProbe};
 pub use replacement::parse_replacement_parameters_strict;
 pub use replacement::{
     SchematicReplacementAuthority, SchematicReplacementError, SchematicReplacementParameter,
-    SchematicReplacementPreview, SchematicReplacementSourceSpec, SchematicReplacementTargetSpec,
-    SchematicReplacementTerminal,
+    SchematicReplacementPreview, SchematicReplacementReview, SchematicReplacementSourceSpec,
+    SchematicReplacementTargetSpec, SchematicReplacementTerminal,
 };
 pub use rotation::Rotation;
 #[cfg(any(test, feature = "test-support"))]
