@@ -168,6 +168,9 @@ impl Engine {
                     extra_gmin,
                     direct.then_some(&mut correction_rhs),
                 )?;
+                // Before the image the accepted trial restores.
+                #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+                circuit.hold_solved_module_charges();
                 let line_search_base_state = circuit.nonlinear_state_snapshot();
                 let line_search_vbic_cache = vbic_snapshot_cache.to_vec();
 

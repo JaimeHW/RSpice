@@ -360,7 +360,7 @@ fn out_index(result: &rspice_core::engine::TransientResult) -> usize {
         .expect("out node present")
 }
 
-fn assert_scheduled_deck_resumes_exactly(
+pub(crate) fn assert_scheduled_deck_resumes_exactly(
     label: &str,
     deck: &str,
     tstop: f64,

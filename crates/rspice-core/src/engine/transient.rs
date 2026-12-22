@@ -10594,6 +10594,8 @@ impl Engine {
                     .map_err(SimulationError::Circuit)?;
             }
             let mut converged = size == 0;
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+            circuit.forget_solved_module_charges();
             // Solver-owned count for this attempted timepoint. DampedNewton's
             // `nlStep_` is one-based; NOX iteration zero is the predictor
             // before any linear solve. The outer transient attempt counter is
@@ -11013,6 +11015,8 @@ impl Engine {
                 }
 
                 // Solve and check convergence
+                #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+                circuit.hold_solved_module_charges();
                 let newton_solve_start = DiagnosticTimer::start(diagnostic_timing_enabled);
                 // Xyce's DampedNewton linear system solves for a Newton search
                 // direction on every topology. Capacitors, inductors, promoted

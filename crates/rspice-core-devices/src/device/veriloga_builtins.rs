@@ -52,7 +52,9 @@ pub use rspice_veriloga_runtime::{
     GeneratedVerilogATerminalDirection, Value, arithmetic, integer,
 };
 #[cfg(feature = "veriloga-builtins-base")]
-use rspice_veriloga_runtime::{GeneratedParameterAssignment, GeneratedParameterOrigin};
+use rspice_veriloga_runtime::{
+    ChargeBalance, GeneratedParameterAssignment, GeneratedParameterOrigin,
+};
 
 #[cfg(feature = "veriloga-builtins-base")]
 /// What one generated Verilog-A stamp is being evaluated for: the analysis
@@ -451,7 +453,7 @@ impl SmallSignalCopy {
 /// no method that changes an instance can leave the store claiming it.
 #[cfg(feature = "veriloga-builtins-base")]
 mod instance_store {
-    use super::{BuiltinVerilogAInstance, GeneratedEvaluationKey, SmallSignalCopy};
+    use super::{BuiltinVerilogAInstance, ChargeBalance, GeneratedEvaluationKey, SmallSignalCopy};
 
     #[derive(Debug, Clone, Default)]
     pub(super) struct InstanceStore {
@@ -472,6 +474,14 @@ mod instance_store {
             self.holds_evaluation = false;
             self.small_signal.forget();
             &mut self.devices
+        }
+
+        /// The records of the instances' charges. They are no part of what an
+        /// evaluation leaves for others to read, so they do not end one.
+        pub(super) fn charge_balances(&mut self) -> impl Iterator<Item = &mut ChargeBalance> {
+            self.devices
+                .iter_mut()
+                .filter_map(|device| device.kind.charge_balance_mut())
         }
 
         /// The copy small-signal analyses stamp from; see
@@ -1115,6 +1125,32 @@ impl BuiltinVerilogADevices {
     #[doc(hidden)]
     pub fn operating_point_analysis_override(&self) -> Option<GeneratedAnalysisKind> {
         self.operating_point_analysis_override
+    }
+
+    /// A step's solve begins: no balance of it has been solved.
+    #[doc(hidden)]
+    pub fn forget_solved_charges(&mut self) {
+        self.devices
+            .charge_balances()
+            .for_each(ChargeBalance::forget_solved_load);
+    }
+
+    /// The linear system about to be solved holds every instance as its last
+    /// evaluation stamped it.
+    #[doc(hidden)]
+    pub fn hold_solved_charges(&mut self) {
+        self.devices
+            .charge_balances()
+            .for_each(ChargeBalance::hold_solved_load);
+    }
+
+    /// Keep, of every charge the evaluation at the accepted solution found,
+    /// the value the step's last solved balance held; see [`ChargeBalance`].
+    #[doc(hidden)]
+    pub fn settle_solved_charges(&mut self) {
+        for device in self.devices.get_mut() {
+            device.kind.settle_solved_charges();
+        }
     }
 
     /// Validate every generated instance before an accepted analysis point is

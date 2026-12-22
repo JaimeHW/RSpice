@@ -84,6 +84,14 @@ impl Engine {
         // step this accepts is over, so the next one starts from silence and
         // a failure that repeats at the next timepoint is reported again.
         circuit.clear_xspice_evaluation_warning();
+        // An event leaves from a state no balance of the step was solved at.
+        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+        if native
+            .as_ref()
+            .is_some_and(|native| native.snapshots.physical_event.is_some())
+        {
+            circuit.forget_solved_module_charges();
+        }
         let has_xspice = circuit.has_xspice_devices();
         let rollback = has_xspice.then(|| circuit.capture_xspice_acceptance());
         let mut projected = Vec::new();
@@ -124,6 +132,8 @@ impl Engine {
                         .evaluate_generated_veriloga_timepoint(matrix, solution)
                         .map_err(SimulationError::Circuit)?;
                 }
+                #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+                circuit.settle_solved_module_charges();
                 let static_history = if capture_static_history {
                     let mut history = if physical_event {
                         self.capture_xyce_static_residual_on_side(

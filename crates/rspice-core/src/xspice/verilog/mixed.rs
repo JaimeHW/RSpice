@@ -4636,6 +4636,21 @@ impl MixedSignalHost {
         self.stamp_classified(circuit_voltages, pass, matrix_add, rhs_add, classify)
     }
 
+    /// See [`VerilogADevice::forget_solved_charges`].
+    pub(crate) fn forget_solved_charges(&mut self) {
+        self.analog.make_mut().forget_solved_charges();
+    }
+
+    /// See [`VerilogADevice::hold_solved_charges`].
+    pub(crate) fn hold_solved_charges(&mut self) {
+        self.analog.make_mut().hold_solved_charges();
+    }
+
+    /// See [`VerilogADevice::settle_solved_charges`].
+    pub(crate) fn settle_solved_charges(&mut self) {
+        self.analog.make_mut().settle_solved_charges();
+    }
+
     fn stamp_classified<M, R>(
         &mut self,
         circuit_voltages: &[f64],

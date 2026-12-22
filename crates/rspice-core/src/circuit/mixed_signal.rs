@@ -1636,6 +1636,9 @@ impl CircuitData {
             trial.settle(abort, solution)?;
         }
         let discontinuity = trial.evaluate(solution)?;
+        for host in trial.hosts_mut() {
+            host.settle_solved_charges();
+        }
         // Reserve every HDL candidate before native state can be promoted.
         // Dropping these reservations on a callback error unwinds all hosts.
         let static_history = capture_static_history

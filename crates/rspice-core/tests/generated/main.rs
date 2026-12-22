@@ -16,6 +16,8 @@ mod ekv3_level301;
 #[cfg(feature = "veriloga-model-bsimsoi-va")]
 mod generated_bsimsoi461_routing;
 mod generated_bundle_manifest_eol;
+#[cfg(feature = "veriloga-model-juncap200")]
+mod generated_charge;
 #[cfg(any(
     feature = "veriloga-model-diode-cmc",
     feature = "veriloga-model-vbic13"

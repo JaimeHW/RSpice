@@ -5068,6 +5068,57 @@ impl CircuitData {
         Ok(())
     }
 
+    /// A step's solve begins: no balance of it has been solved, so none holds
+    /// a charge the step could keep.
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    pub(crate) fn forget_solved_module_charges(&mut self) {
+        #[cfg(feature = "veriloga-builtins-base")]
+        self.generated_veriloga_devices.forget_solved_charges();
+        #[cfg(feature = "veriloga")]
+        {
+            for device in self.veriloga_devices.iter_mut() {
+                device.forget_solved_charges();
+            }
+            for host in &mut self.mixed_signal_hosts {
+                host.forget_solved_charges();
+            }
+        }
+    }
+
+    /// The linear system about to be solved holds every module as its last
+    /// evaluation stamped it. Called at the solve, not at the load: a load
+    /// whose residual the globalization refuses is followed by another, and
+    /// the convergence proof evaluates again at the solution.
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    pub(crate) fn hold_solved_module_charges(&mut self) {
+        #[cfg(feature = "veriloga-builtins-base")]
+        self.generated_veriloga_devices.hold_solved_charges();
+        #[cfg(feature = "veriloga")]
+        {
+            for device in self.veriloga_devices.iter_mut() {
+                device.hold_solved_charges();
+            }
+            for host in &mut self.mixed_signal_hosts {
+                host.hold_solved_charges();
+            }
+        }
+    }
+
+    /// Keep the charges the step's last solved balance held as the history of
+    /// the next, in place of those the evaluation at the accepted solution
+    /// just found; see
+    /// [`rspice_veriloga::device::VerilogADevice::settle_solved_charges`].
+    /// A mixed host settles inside its acceptance trial.
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    pub(crate) fn settle_solved_module_charges(&mut self) {
+        #[cfg(feature = "veriloga-builtins-base")]
+        self.generated_veriloga_devices.settle_solved_charges();
+        #[cfg(feature = "veriloga")]
+        for device in self.veriloga_devices.iter_mut() {
+            device.settle_solved_charges();
+        }
+    }
+
     /// Prepare runtime-compiled Verilog-A devices for a transient timepoint.
     ///
     /// A zero interval is the t=0 static evaluation and carries no companion
