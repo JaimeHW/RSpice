@@ -1,0 +1,3 @@
+The modules in this folder are source an engineer places, opens and copies.
+They are compiled like a project's own modules, so the generator that builds
+the compact models into RSpice skips this folder.

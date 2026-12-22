@@ -30,6 +30,8 @@ mod analog_event_subscriptions;
 mod assertions;
 #[cfg(feature = "veriloga")]
 mod authored_connect_modules;
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+mod behavioral_library;
 #[cfg(feature = "veriloga")]
 mod boundary_supply_derivation;
 #[cfg(feature = "veriloga")]

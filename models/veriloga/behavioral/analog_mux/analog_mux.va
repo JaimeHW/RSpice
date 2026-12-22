@@ -1,0 +1,68 @@
+// Four-channel analog multiplexer.
+//
+// Four switches join one of s0 to s3 to the common terminal d. The channel is
+// the number a1 a0 reads, with a0 the low bit, while en is high; all four are
+// open while en is low. A signal passes either way through a closed switch.
+//
+//     a1 a0 = 0 0   0 1   1 0   1 1
+//     d     = s0    s1    s2    s3
+//
+// A closed switch has the resistance ron and an open one roff, and each carries
+// the thermal noise of its resistance. A switch opens toff after the address or
+// en calls for it and closes ton after. Its resistance takes tr to change, by
+// equal ratios in equal times, so with ton above toff + tr the old channel has
+// let go before the new one joins.
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+(* desc = "Analog multiplexer" *)
+module analog_mux(s0, s1, s2, s3, a0, a1, en, d);
+    inout s0, s1, s2, s3;
+    input a0, a1, en;
+    inout d;
+    electrical s0, s1, s2, s3, a0, a1, en, d;
+
+    (* desc = "On resistance", units = "Ohm" *)
+    parameter real ron = 100 from (0:inf);
+    (* desc = "Off resistance", units = "Ohm" *)
+    parameter real roff = 1e9 from (ron:inf);
+    (* desc = "Logic threshold of a0, a1 and en", units = "V" *)
+    parameter real vth = 2.5;
+    (* desc = "Delay before a switch closes", units = "s" *)
+    parameter real ton = 40n from [0:inf);
+    (* desc = "Delay before a switch opens", units = "s" *)
+    parameter real toff = 20n from [0:inf);
+    (* desc = "Time a switch takes to open or close", units = "s" *)
+    parameter real tr = 5n from [0:inf);
+
+    (* desc = "Channel joined to d, or -1 while en is low" *)
+    integer channel;
+    real goff, ratio, noise_on, noise_off, g0, g1, g2, g3;
+
+    analog begin
+        // A time point at each change of the address or en.
+        @(cross(V(a0) - vth) or cross(V(a1) - vth) or cross(V(en) - vth));
+        channel = V(en) > vth ? (V(a0) > vth) + 2 * (V(a1) > vth) : -1;
+
+        goff = 1 / roff;
+        ratio = ln(roff / ron);
+        g0 = goff * exp(ratio * transition(channel == 0, channel == 0 ? ton : toff, tr));
+        g1 = goff * exp(ratio * transition(channel == 1, channel == 1 ? ton : toff, tr));
+        g2 = goff * exp(ratio * transition(channel == 2, channel == 2 ? ton : toff, tr));
+        g3 = goff * exp(ratio * transition(channel == 3, channel == 3 ? ton : toff, tr));
+
+        I(s0, d) <+ g0 * V(s0, d);
+        I(s1, d) <+ g1 * V(s1, d);
+        I(s2, d) <+ g2 * V(s2, d);
+        I(s3, d) <+ g3 * V(s3, d);
+
+        // Thermal noise of each switch as it stands once it has settled.
+        noise_on = 4 * `P_K * $temperature / ron;
+        noise_off = 4 * `P_K * $temperature / roff;
+        I(s0, d) <+ white_noise(channel == 0 ? noise_on : noise_off, "s0 thermal");
+        I(s1, d) <+ white_noise(channel == 1 ? noise_on : noise_off, "s1 thermal");
+        I(s2, d) <+ white_noise(channel == 2 ? noise_on : noise_off, "s2 thermal");
+        I(s3, d) <+ white_noise(channel == 3 ? noise_on : noise_off, "s3 thermal");
+    end
+endmodule
