@@ -492,7 +492,9 @@ fn check_control(audit: &StampAudit, row: u32, col: u32, reference: f64, toleran
 fn hisim_sotb_conducts_at_equilibrium_without_a_dc_offset() {
     use rspice_core::{Engine, Netlist};
 
+    #[cfg(not(feature = "veriloga-builtins-models"))]
     if !builtins::builtin_names().contains(&"hisimsotb_va") {
+        eprintln!("skipping hisimsotb_va (requires rspice-core/veriloga-model-hisimsotb-va)");
         return;
     }
     catalog_sweep(|| {
@@ -588,7 +590,9 @@ fn hisim_sotb_conducts_at_equilibrium_without_a_dc_offset() {
 
 #[test]
 fn epfl_access_currents_are_resolved_inside_the_real_power_domain() {
+    #[cfg(not(feature = "veriloga-builtins-models"))]
     if !builtins::builtin_names().contains(&"EPFL_HEMT_10a") {
+        eprintln!("skipping EPFL_HEMT_10a (requires rspice-core/veriloga-model-epfl-hemt-10a)");
         return;
     }
     catalog_sweep(|| {
@@ -636,7 +640,9 @@ fn epfl_access_currents_are_resolved_inside_the_real_power_domain() {
 fn psp_nqs_accumulation_recovers_the_noise_capacitor_beside_the_shunt() {
     use rspice_core::{Engine, Netlist};
 
+    #[cfg(not(feature = "veriloga-builtins-models"))]
     if !builtins::builtin_names().contains(&"PSPNQS102EVA") {
+        eprintln!("skipping PSPNQS102EVA (requires rspice-core/veriloga-model-pspnqs102eva)");
         return;
     }
     catalog_sweep(|| {
