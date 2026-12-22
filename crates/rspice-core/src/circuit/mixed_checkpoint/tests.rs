@@ -111,7 +111,7 @@ fn step(circuit: &mut CircuitData, solution: &mut [f64], time: f64, dt: f64) {
             },
         )
         .unwrap();
-    rollback.resources().commit();
+    circuit.commit_xspice_acceptance(rollback);
 }
 
 fn next_hdl_time(circuit: &CircuitData) -> f64 {

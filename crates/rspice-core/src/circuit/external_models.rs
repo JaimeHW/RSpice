@@ -26,7 +26,10 @@ mod coupled;
 #[cfg(feature = "veriloga")]
 pub(crate) use coupled::{XspiceDigitalBindings, XspiceDigitalParticipant};
 mod instances;
-pub(crate) use instances::{InstanceSet as XspiceInstanceSet, XspiceInstances};
+use instances::InstanceRollback;
+pub(crate) use instances::{
+    InstanceSet as XspiceInstanceSet, XspiceInstanceImage, XspiceInstances,
+};
 
 use super::scheduler;
 use super::*;
@@ -211,8 +214,11 @@ impl XspiceActiveWave {
 
 /// Copy-on-write event/model state staged by circuit probe/acceptance transactions.
 /// Dispatch topology is immutable, and per-evaluation scratch is recomputed.
+///
+/// Ends in [`CircuitData::commit_xspice_acceptance`] or
+/// [`CircuitData::restore_xspice_acceptance`].
 pub(crate) struct XspiceAcceptanceRollback {
-    instances: Vec<SharedXspiceInstance>,
+    instances: InstanceRollback,
     values: SharedXspiceEventValues,
     queue: SharedXspiceEventQueue,
     error: Option<String>,
@@ -231,8 +237,8 @@ impl XspiceAcceptanceRollback {
 /// discard, so what it wrote has to be put back. The set it writes is this
 /// triple: the instances and their contexts, the six resolved-value maps, and
 /// the event scheduler. Each of the three is copy-on-write, so capturing them
-/// is three reference-count bumps and costs a real copy only where the trial
-/// actually writes.
+/// costs a real copy only where the trial actually writes, and the instances'
+/// handles too are saved only as they are written ([`InstanceRollback`]).
 ///
 /// The trial used to undo itself with a whole-circuit device image
 /// ([`CircuitData::nonlinear_state_snapshot`]) instead — every capacitor,
@@ -254,7 +260,7 @@ impl XspiceAcceptanceRollback {
 /// overwrite, and holding a reference here would make that write copy the
 /// whole instance only to drop the copy again at the restore.
 pub(crate) struct XspiceTrialState {
-    instances: Vec<Option<SharedXspiceInstance>>,
+    instances: InstanceRollback,
     values: SharedXspiceEventValues,
     queue: SharedXspiceEventQueue,
 }
@@ -2622,13 +2628,9 @@ impl CircuitData {
     }
 
     /// Capture the state a trial evaluation can write. See [`XspiceTrialState`].
-    pub(crate) fn capture_xspice_trial_state(&self) -> XspiceTrialState {
+    pub(crate) fn capture_xspice_trial_state(&mut self) -> XspiceTrialState {
         XspiceTrialState {
-            instances: self
-                .xspice_instances
-                .iter()
-                .map(|instance| (!instance.probes_on_live_instance()).then(|| instance.clone()))
-                .collect(),
+            instances: self.xspice_instances.open_rollback(true),
             values: self.scheduler.xspice_event_values.clone(),
             queue: self.scheduler.xspice_event_queue.clone(),
         }
@@ -2636,18 +2638,14 @@ impl CircuitData {
 
     /// Put back what a trial evaluation wrote.
     pub(crate) fn restore_xspice_trial_state(&mut self, trial: XspiceTrialState) {
-        for (index, image) in trial.instances.into_iter().enumerate() {
-            if let Some(image) = image {
-                self.xspice_instances.restore(index, image);
-            }
-        }
+        self.xspice_instances.restore_rollback(trial.instances);
         self.scheduler.xspice_event_values = trial.values;
         self.scheduler.xspice_event_queue = trial.queue;
     }
 
-    pub(crate) fn capture_xspice_acceptance(&self) -> XspiceAcceptanceRollback {
+    pub(crate) fn capture_xspice_acceptance(&mut self) -> XspiceAcceptanceRollback {
         XspiceAcceptanceRollback {
-            instances: self.xspice_instances.to_vec(),
+            instances: self.xspice_instances.open_rollback(false),
             values: self.scheduler.xspice_event_values.clone(),
             queue: self.scheduler.xspice_event_queue.clone(),
             error: self.xspice_evaluation_error.clone(),
@@ -2655,17 +2653,17 @@ impl CircuitData {
         }
     }
 
+    /// Keep what was staged since `rollback` was captured.
+    pub(crate) fn commit_xspice_acceptance(&mut self, rollback: XspiceAcceptanceRollback) {
+        self.xspice_instances.commit_rollback(rollback.instances);
+        rollback.resources.commit();
+    }
+
     pub(crate) fn restore_xspice_acceptance(
         &mut self,
         rollback: XspiceAcceptanceRollback,
     ) -> crate::xspice::CmResult<()> {
-        if self.xspice_instances.len() == rollback.instances.len() {
-            for (index, image) in rollback.instances.into_iter().enumerate() {
-                self.xspice_instances.restore(index, image);
-            }
-        } else {
-            self.xspice_instances = rollback.instances.into();
-        }
+        self.xspice_instances.restore_rollback(rollback.instances);
         self.scheduler.xspice_event_values = rollback.values;
         self.scheduler.xspice_event_queue = rollback.queue;
         self.xspice_evaluation_error = rollback.error;
@@ -2720,7 +2718,7 @@ impl CircuitData {
             return Err(error);
         }
         self.accept_xspice_timestep();
-        rollback.resources().commit();
+        self.commit_xspice_acceptance(rollback);
         Ok(())
     }
 

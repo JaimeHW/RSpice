@@ -869,7 +869,7 @@ impl Trial<'_> {
                 .map_err(shared_error)?;
         }
         if let Some(snapshot) = self.xspice.take() {
-            snapshot.resources().commit();
+            self.circuit.commit_xspice_acceptance(snapshot);
         }
         self.circuit.scheduler.note_equilibrium_commit();
         Ok(())

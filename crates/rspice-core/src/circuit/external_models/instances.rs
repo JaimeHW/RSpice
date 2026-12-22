@@ -24,6 +24,13 @@
 //! instance, and the next accepted point then visits every one. That is right
 //! where all of them are written, which is what building, binding and resuming
 //! a circuit do. A path that runs once per step writes by index.
+//!
+//! The same methods save an instance's handle for the rollbacks open at the
+//! time and note the write for the images taken before it; see [`images`].
+
+mod images;
+pub(crate) use images::{InstanceRollback, XspiceInstanceImage};
+use images::{Journal, UndoLog};
 
 use std::ops::{Deref, Index, IndexMut};
 use std::slice::SliceIndex;
@@ -180,12 +187,35 @@ fn at_rest(instance: &XspiceInstance) -> bool {
 
 /// The code-model instances of one circuit in registration order, with the
 /// record of the written ones; see the module.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct XspiceInstances {
     slots: Vec<SharedXspiceInstance>,
     /// Every instance written since it was last found at rest, and possibly
     /// some that are at rest again.
     written: InstanceSet,
+    /// What the open rollbacks put back.
+    undo: UndoLog,
+    /// What a whole-circuit image has missed since it was taken.
+    journal: Journal,
+}
+
+/// A copy is a list of its own: no rollback is open on it, and an image taken
+/// of the original does not know what was written to it.
+impl Clone for XspiceInstances {
+    fn clone(&self) -> Self {
+        let Self {
+            slots,
+            written,
+            undo: _,
+            journal: _,
+        } = self;
+        Self {
+            slots: slots.clone(),
+            written: written.clone(),
+            undo: UndoLog::default(),
+            journal: Journal::default(),
+        }
+    }
 }
 
 impl XspiceInstances {
@@ -201,18 +231,21 @@ impl XspiceInstances {
             self.written = InstanceSet::new(2 * self.slots.len());
             self.written.fill(self.slots.len());
         }
+        self.journal.forget();
     }
 
     #[inline]
     pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut SharedXspiceInstance> {
-        let slot = self.slots.get_mut(index)?;
-        self.written.insert(index);
-        Some(slot)
+        if index >= self.slots.len() {
+            return None;
+        }
+        self.touch(index);
+        Some(&mut self.slots[index])
     }
 
     /// Every instance, mutably. Registers all of them: see the module.
     pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, SharedXspiceInstance> {
-        self.written.fill(self.slots.len());
+        self.touch_all();
         self.slots.iter_mut()
     }
 
@@ -221,8 +254,8 @@ impl XspiceInstances {
     /// image shares, and putting it back is no write.
     #[inline]
     pub(crate) fn restore(&mut self, index: usize, image: SharedXspiceInstance) {
-        if !std::ptr::eq::<XspiceInstance>(&*self.slots[index], &*image) {
-            self.written.insert(index);
+        if !images::same_instance(&self.slots[index], &image) {
+            self.touch(index);
         }
         self.slots[index].restore(image);
     }
@@ -244,12 +277,11 @@ impl XspiceInstances {
         let mut from = 0;
         while let Some(index) = self.written.next_from(from) {
             from = index + 1;
-            let slot = &mut self.slots[index];
             // Re-advancing an instance nothing evaluated since its last commit
             // writes the same bytes back and is not worth a copy.
-            if !slot.accept_timestep_is_noop() {
-                slot.make_mut().accept_timestep();
-            } else if at_rest(slot) {
+            if !self.slots[index].accept_timestep_is_noop() {
+                self[index].make_mut().accept_timestep();
+            } else if at_rest(&self.slots[index]) {
                 self.written.remove(index);
             }
         }
@@ -275,7 +307,12 @@ impl From<Vec<SharedXspiceInstance>> for XspiceInstances {
     fn from(slots: Vec<SharedXspiceInstance>) -> Self {
         let mut written = InstanceSet::new(slots.len());
         written.fill(slots.len());
-        Self { slots, written }
+        Self {
+            slots,
+            written,
+            undo: UndoLog::default(),
+            journal: Journal::default(),
+        }
     }
 }
 
@@ -300,7 +337,7 @@ impl<I: SliceIndex<[SharedXspiceInstance]>> Index<I> for XspiceInstances {
 impl IndexMut<usize> for XspiceInstances {
     #[inline]
     fn index_mut(&mut self, index: usize) -> &mut SharedXspiceInstance {
-        self.written.insert(index);
+        self.touch(index);
         &mut self.slots[index]
     }
 }

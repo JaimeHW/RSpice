@@ -549,7 +549,7 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
             );
         } else {
             result.unwrap();
-            rollback.resources().commit();
+            circuit.commit_xspice_acceptance(rollback);
             circuit.drain_event_changes(&mut trace_points);
             assert!(
                 !trace_points.is_empty(),
@@ -644,7 +644,7 @@ fn coupled_acceptance_evaluates_each_model_once_across_a_voltage_projection() {
                 |_, _, _, _| Ok(()),
             )
             .unwrap();
-        rollback.resources().commit();
+        circuit.commit_xspice_acceptance(rollback);
         let counts = crate::xspice::settle_cost::counts();
         eprintln!("accepted step at t={time:e}: {counts:?}, projected={projected:?}");
         assert!(
@@ -750,7 +750,7 @@ fn a_quiet_endpoint_settle_answers_as_the_copying_one() {
                 |_, _, _, _| Ok(()),
             )
             .unwrap();
-        rollback.resources().commit();
+        circuit.commit_xspice_acceptance(rollback);
         crate::xspice::settle_cost::reset();
         let mut stamps = Vec::new();
         for level in [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0] {
@@ -1217,7 +1217,7 @@ endmodule
             |_, _, _, _| Ok(()),
         )
         .expect("the run's first point settles");
-    rollback.resources().commit();
+    circuit.commit_xspice_acceptance(rollback);
     circuit
 }
 
@@ -1832,7 +1832,7 @@ fn the_candidate_ledger_survives_a_rolled_back_probe() {
             );
         } else {
             result.expect("the retry is accepted");
-            rollback.resources().commit();
+            accepting.commit_xspice_acceptance(rollback);
             assert!(
                 accepting
                     .scheduler

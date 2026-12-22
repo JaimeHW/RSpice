@@ -9,7 +9,7 @@ use crate::device::behavioral::BehavioralSources;
 use crate::device::{Cccs, Ccvs, MatrixStamper, NonlinearConvergenceCriteria, Vccs, Vcvs};
 use crate::numerics::integration::CompanionCoefficients;
 use crate::solver::{CscIndex, StaticMatrix, TripletMatrix};
-use crate::xspice::{CodeModelRegistry, SharedXspiceInstance, XspiceInstance};
+use crate::xspice::{CodeModelRegistry, XspiceInstance};
 use crate::{NodeId, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

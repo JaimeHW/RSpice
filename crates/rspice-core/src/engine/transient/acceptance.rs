@@ -281,7 +281,7 @@ impl Engine {
         match (result, rollback) {
             (Ok(value), rollback) => {
                 if let Some(rollback) = rollback {
-                    rollback.resources().commit();
+                    circuit.commit_xspice_acceptance(rollback);
                 }
                 Ok(value)
             }
