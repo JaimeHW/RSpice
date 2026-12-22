@@ -2676,6 +2676,36 @@ impl StaticMatrix {
     /// known MNA component. It deliberately copies only the selected block;
     /// hot-path solves should continue to operate on the original matrix.
     pub fn principal_submatrix_is_singular(&self, indices: &[usize]) -> Result<bool, SolverError> {
+        let mut principal = self.principal_submatrix(indices)?;
+        match principal.solve(&vec![0.0; indices.len()]) {
+            Ok(_) => Ok(false),
+            Err(SolverError::SingularMatrix) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Solve this matrix's present values, with `value` added on the diagonal
+    /// of `rows`, against `rhs` in a copy. The matrix's own values and
+    /// factorization stay as they are.
+    ///
+    /// Like [`Self::principal_submatrix_is_singular`], a diagnostic: it
+    /// builds and factors a second matrix.
+    pub fn solve_in_a_copy_with_diagonal(
+        &self,
+        rows: &[usize],
+        value: Value,
+        rhs: &[Value],
+    ) -> Result<Vec<Value>, SolverError> {
+        let every: Vec<usize> = (0..self.nrows.min(self.ncols)).collect();
+        let mut copy = self.principal_submatrix(&every)?;
+        for &row in rows {
+            copy.add(row, row, value);
+        }
+        copy.solve(rhs)
+    }
+
+    /// A matrix of its own holding the rows and columns `indices` selects.
+    fn principal_submatrix(&self, indices: &[usize]) -> Result<Self, SolverError> {
         self.check_stamping_error()?;
         if indices.is_empty() {
             return Err(SolverError::InvalidCircuit(
@@ -2711,17 +2741,12 @@ impl StaticMatrix {
             }
         }
 
-        let mut principal = Self::from_triplets_with_options(
+        Self::from_triplets_with_options(
             indices.len(),
             indices.len(),
             &triplets,
             self.solver_options,
-        )?;
-        match principal.solve(&vec![0.0; indices.len()]) {
-            Ok(_) => Ok(false),
-            Err(SolverError::SingularMatrix) => Ok(true),
-            Err(error) => Err(error),
-        }
+        )
     }
 
     /// Get CSC index for (row, col) - for pre-indexed stamping

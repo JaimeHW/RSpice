@@ -39,9 +39,11 @@ impl Engine {
     /// dialect-specific capacitor-IC constraints all participate through
     /// their ordinary DC stamps. An authored RSHUNT remains in the physical
     /// system. A row is reported only when removing nodal GMIN moves that same
-    /// electrical KCL equation from accepted to rejected; reconstruction
-    /// mismatch therefore cannot be misclassified as topology. Device trial
-    /// state is restored after the probe.
+    /// electrical KCL equation from accepted to rejected, and the installed
+    /// circuit then either leaves its floating component singular or conducts
+    /// less at that bias than the GMIN does; reconstruction mismatch therefore
+    /// cannot be misclassified as topology. Device trial state is restored
+    /// after the probe.
     pub(in crate::engine) fn physical_dc_kcl_violation_nodes(
         &self,
         circuit: &mut CircuitData,
@@ -199,6 +201,11 @@ impl Engine {
         let node_count = circuit.num_nodes().min(solution.len());
         let physical =
             self.operating_point_node_residuals(circuit, probe, solution, rhs, direct)?;
+        if !physical.iter().enumerate().any(|(row, &residual)| {
+            residual > 1.0 && !circuit.is_non_electrical_state_matrix_index(row)
+        }) {
+            return Ok(Vec::new());
+        }
 
         let mut singular_components = Vec::new();
         for (row, normalized_residual) in physical.iter().copied().enumerate() {
@@ -220,6 +227,9 @@ impl Engine {
                 singular_components.push(component);
             }
         }
+
+        let outweighed =
+            Self::nodes_gmin_outweighs(circuit, probe, rhs, solution, gmin_floor, direct)?;
 
         Self::stamp_nodal_gmin(circuit, probe, gmin_floor);
         // Without a floor, each node held alone takes its GMIN here.
@@ -257,8 +267,10 @@ impl Engine {
                     && **conditioned <= 1.0
             })
             .filter_map(|(row, _)| {
-                let component = circuit.dc_floating_component_for_matrix_row(row)?;
-                if !singular_components.contains(&component) {
+                let left_singular = circuit
+                    .dc_floating_component_for_matrix_row(row)
+                    .is_some_and(|component| singular_components.contains(&component));
+                if !left_singular && !outweighed.get(row).copied().unwrap_or(false) {
                     return None;
                 }
                 let name = names
@@ -267,6 +279,51 @@ impl Engine {
                     .unwrap_or_else(|| format!("<node #{}>", row + 1));
                 Some(name)
             })
+            .collect())
+    }
+
+    /// The nodes whose accepted voltage rests on GMIN because the installed
+    /// circuit conducts less there than the GMIN does.
+    ///
+    /// `probe` holds the physical Jacobian at the accepted bias, before any
+    /// GMIN. One Newton step of the circuit that takes only a thousandth of
+    /// the GMIN moves a node of conductance `g` by about `gmin / g` of its
+    /// own voltage: hardly at all where the circuit sets the voltage, and by
+    /// more than all of it where GMIN does. The thousandth keeps the step
+    /// defined where a node conducts nothing at all, such as an unloaded
+    /// capacitor's, whose balanced row does not move.
+    fn nodes_gmin_outweighs(
+        circuit: &CircuitData,
+        probe: &StaticMatrix,
+        rhs: &[Value],
+        solution: &[Value],
+        gmin_floor: Value,
+        direct: bool,
+    ) -> Result<Vec<bool>, SolverError> {
+        let gmin = if gmin_floor > 0.0 {
+            gmin_floor
+        } else {
+            circuit.settled_node_gmin
+        };
+        if gmin == 0.0 {
+            return Ok(Vec::new());
+        }
+        let residual = if direct {
+            rhs.to_vec()
+        } else {
+            probe.residual_vector(solution, rhs)?
+        };
+        let nodes: Vec<usize> = (0..circuit.num_nodes().min(solution.len()))
+            .filter(|&row| !circuit.is_non_electrical_state_matrix_index(row))
+            .collect();
+        let step = probe.solve_in_a_copy_with_diagonal(&nodes, 1.0e-3 * gmin, &residual);
+        let Ok(step) = step else {
+            return Ok(Vec::new());
+        };
+        Ok(step
+            .iter()
+            .zip(solution)
+            .map(|(step, value)| !step.is_finite() || (*value != 0.0 && step.abs() >= value.abs()))
             .collect())
     }
 

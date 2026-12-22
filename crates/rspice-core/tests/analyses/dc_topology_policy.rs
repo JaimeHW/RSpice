@@ -1406,3 +1406,49 @@ fn an_expression_load_alone_on_a_driven_node_finds_its_bias() {
         );
     }
 }
+
+/// Started far beyond the answer, where the load carries less than the drive
+/// at any voltage, only the solver's GMIN can balance the node. That is no
+/// bias of the circuit, and the load's own conductance there, though far below
+/// GMIN, is not zero.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_bias_gmin_alone_carries_is_refused_or_solved_never_reported() {
+    for (load, expected) in SATURATING_LOADS {
+        match engine().run_dc_op(&driven_load(load, ".nodeset v(tj)=4e16")) {
+            Ok(result) => {
+                let found = voltage(&result, "tj");
+                assert!(
+                    (found - expected).abs() <= 1.0e-6 * expected,
+                    "{load}: {found} V, not {expected} V"
+                );
+            }
+            Err(error) => assert!(
+                error.to_string().contains("numerical nodal conditioning"),
+                "{load}: {error}"
+            ),
+        }
+    }
+}
+
+/// A node with a path of its own keeps its bias however weak the path is, as
+/// long as it conducts more than GMIN: the check is of what sets the voltage,
+/// not of how small the current is.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_weak_path_stronger_than_gmin_keeps_its_bias() {
+    for (resistance, drive) in [(1.0e12, 1.0e-9), (1.0e13, 1.0e-9)] {
+        let netlist = parse(&format!(
+            "Weak path\nI1 0 a dc {drive:e}\nR1 a 0 {resistance:e}\n.op\n.end\n"
+        ));
+        let result = engine()
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("{resistance:e} ohm: {error}"));
+        let expected = resistance * drive;
+        let found = voltage(&result, "a");
+        assert!(
+            (found - expected).abs() <= 0.02 * expected,
+            "{resistance:e} ohm: {found} V, not {expected} V"
+        );
+    }
+}
