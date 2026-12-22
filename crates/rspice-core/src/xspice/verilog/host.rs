@@ -991,7 +991,11 @@ impl DigitalHost {
     pub(super) fn capture_vcd(&mut self) -> Result<(), DigitalRunError> {
         self.effects
             .capture_vcd(&self.plan)
-            .map_err(|detail| DigitalRunError::Compile { detail })
+            .map_err(|detail| DigitalRunError::Compile { detail })?;
+        // The dump starts watching once time zero has settled, and reads every
+        // change from then on.
+        self.store.queue_every_change();
+        Ok(())
     }
 
     /// The run's file options, which the analog instances beside the

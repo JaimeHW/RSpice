@@ -2882,7 +2882,10 @@ fn observed_testbench_streams_sources_and_floor_aligned_time() {
         .map(|r| r.text.as_str())
         .collect();
     assert!(
-        vcd.contains("$scope module tb") && vcd.contains("#2\n") && !vcd.contains("#3\n"),
+        vcd.contains("$scope module tb")
+            && vcd.contains("#1\n1!")
+            && vcd.contains("#2\n0!")
+            && !vcd.contains("#3\n"),
         "{vcd}"
     );
 }
