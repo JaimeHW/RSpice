@@ -15,6 +15,7 @@ use rspice_design::hierarchy::HierarchySource;
 use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
 
 use crate::properties::PropertyEditorSchema;
+use crate::properties::property_bridge::get_primary_property_name;
 use crate::workbench::app::SchematicEditAuthority;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::schematic::instance_catalog::{
@@ -173,7 +174,8 @@ struct MappingLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReplacementEvidence {
     lines: Vec<MappingLine>,
-    dropped_parameters: usize,
+    /// The values the reader set that the new part does not keep.
+    lost_values: usize,
 }
 
 impl ReplacementEvidence {
@@ -198,8 +200,12 @@ impl ReplacementEvidence {
 /// reading of the two contracts. A replacement that does not resolve has no
 /// mapping to show; the footer says why. A parameter the instance never set
 /// loses nothing whichever master it lands on, so only authored ones are
-/// listed.
-fn replacement_evidence(validation: &ReplacementValidation) -> Option<ReplacementEvidence> {
+/// listed. `main` is the instance's own main value ([`main_value`]), which no
+/// replacement keeps.
+fn replacement_evidence(
+    validation: &ReplacementValidation,
+    main: Option<String>,
+) -> Option<ReplacementEvidence> {
     let ReplacementValidation::Valid(resolved) = validation else {
         return None;
     };
@@ -220,6 +226,12 @@ fn replacement_evidence(validation: &ReplacementValidation) -> Option<Replacemen
                 },
             ),
         });
+    let value = main.map(|name| MappingLine {
+        name,
+        kind: "Parameter",
+        outcome: "Not kept".to_owned(),
+    });
+    let lost_values = resolved.preview.impact.dropped_parameters + usize::from(value.is_some());
     let parameters = compatibility
         .parameter_mappings
         .iter()
@@ -228,12 +240,25 @@ fn replacement_evidence(validation: &ReplacementValidation) -> Option<Replacemen
             name: mapping.source.clone(),
             kind: "Parameter",
             outcome: carried_outcome(&mapping.source, mapping.target.as_deref())
-                .unwrap_or_else(|| "Value dropped".to_owned()),
+                .unwrap_or_else(|| "Not kept".to_owned()),
         });
     Some(ReplacementEvidence {
-        lines: pins.chain(parameters).collect(),
-        dropped_parameters: resolved.preview.impact.dropped_parameters,
+        lines: pins.chain(value).chain(parameters).collect(),
+        lost_values,
     })
+}
+
+/// What the main value of `component` is called, when it has one. A cell's is
+/// its name, which is not a value of its own.
+fn main_value(registry: &PropertyEditorSchema, component: &Component) -> Option<String> {
+    if component.kind == ComponentType::CellInstance || component.value.trim().is_empty() {
+        return None;
+    }
+    let name = registry
+        .get(component.kind)
+        .and_then(|sheet| sheet.get(get_primary_property_name(component.kind)))
+        .map_or("Value", |definition| definition.display_name.as_str());
+    Some(name.to_owned())
 }
 
 /// "Carried", or "Carried as <name>" when the new master names it otherwise.
@@ -247,12 +272,12 @@ fn carried_outcome(source: &str, target: Option<&str>) -> Option<String> {
 }
 
 /// What the replacement costs, stated in the footer before Replace is
-/// pressed: nothing, or the authored values it discards.
-fn dropped_parameter_consequence(dropped: usize) -> Option<String> {
-    match dropped {
+/// pressed: nothing, or the values it does not keep.
+fn lost_values_note(lost: usize) -> Option<String> {
+    match lost {
         0 => None,
-        1 => Some("1 authored parameter value is discarded.".to_owned()),
-        count => Some(format!("{count} authored parameter values are discarded.")),
+        1 => Some("1 value is not kept.".to_owned()),
+        count => Some(format!("{count} values are not kept.")),
     }
 }
 
@@ -388,10 +413,15 @@ impl ReplaceInstance<'_> {
             return;
         }
         let validation = validation_for_repaint(ctx, self.dialog, self.registry, self.model);
-        let evidence = replacement_evidence(&validation);
+        let main = self
+            .dialog
+            .replacement_authority
+            .as_ref()
+            .and_then(|authority| main_value(self.registry, authority.source_component()));
+        let evidence = replacement_evidence(&validation, main);
         let consequence = evidence
             .as_ref()
-            .and_then(|evidence| dropped_parameter_consequence(evidence.dropped_parameters));
+            .and_then(|evidence| lost_values_note(evidence.lost_values));
         let table = evidence.as_ref().map(ReplacementEvidence::table);
         // Every instance of the master, as KiCad's Change Symbols and
         // Virtuoso's Replace offer beside the selected one.
@@ -1839,7 +1869,7 @@ pub(crate) mod tests {
             &state.design.property_registry,
             &state.model,
         );
-        assert!(replacement_evidence(&validation).is_none());
+        assert!(replacement_evidence(&validation, None).is_none());
         assert!(matches!(
             validation,
             ReplacementValidation::Invalid(message) if message.contains("ambiguous")
@@ -1887,56 +1917,48 @@ pub(crate) mod tests {
         );
     }
 
-    /// The table names what is carried across and what is not. A summary
-    /// count cannot say which parameter loses its authored value, and that is
-    /// exactly the fact a reader needs before confirming; the footer states
-    /// the cost.
+    /// The table names what is kept and what is not, and the footer counts
+    /// the values that go: a parameter the new part does not have, and the
+    /// main value the drawing shows, whether or not it is the one a new part
+    /// starts with.
     #[test]
-    fn the_evidence_names_a_parameter_the_new_master_cannot_carry() {
-        let mut state = placed_source("legacy_tail=3n");
-        open_replace_instance_dialog(
-            &mut state.design.replace_instance,
-            &state.design.property_registry,
-            &state.model,
-            &mut state.workbench,
-        );
-        assert!(state.design.replace_instance.open);
-
-        let validation = validate_draft(
-            &state.design.replace_instance,
-            &state.design.property_registry,
-            &state.model,
-        );
-        assert!(
-            validation.can_commit(),
-            "the fixture resolves a replacement"
-        );
-        let evidence = replacement_evidence(&validation).expect("a valid replacement has evidence");
-
-        let dropped = evidence
-            .lines
-            .iter()
-            .find(|line| line.name == "legacy_tail")
-            .expect("the authored parameter is listed by name");
-        assert_eq!(dropped.kind, "Parameter");
-        assert_eq!(dropped.outcome, "Value dropped");
-        assert!(evidence.dropped_parameters >= 1);
-        assert!(
-            dropped_parameter_consequence(evidence.dropped_parameters)
-                .is_some_and(|consequence| consequence.contains("discarded"))
-        );
-        assert_eq!(dropped_parameter_consequence(0), None);
-        assert!(
-            evidence
-                .lines
-                .iter()
-                .any(|line| line.kind == "Pin" && line.outcome.starts_with("Carried")),
-            "a compatible replacement carries at least one pin across"
-        );
-
-        assert!(
-            replacement_evidence(&ReplacementValidation::Invalid("no".to_owned())).is_none(),
-            "an unresolved replacement has no mapping to show"
+    fn a_value_the_new_part_does_not_keep_is_named_and_counted() {
+        for value in ["5", "12"] {
+            let mut state = placed_source("legacy_tail=3n");
+            state.model.schematic.document_mut_for_test().components[0].value = value.to_owned();
+            open_replace_instance_dialog(
+                &mut state.design.replace_instance,
+                &state.design.property_registry,
+                &state.model,
+                &mut state.workbench,
+            );
+            let validation = validate_draft(
+                &state.design.replace_instance,
+                &state.design.property_registry,
+                &state.model,
+            );
+            assert!(validation.can_commit(), "the fixture can be replaced");
+            let main = main_value(
+                &state.design.property_registry,
+                &state.model.schematic.document().components[0],
+            );
+            let evidence =
+                replacement_evidence(&validation, main).expect("a replacement has a table");
+            let outcome = |name: &str| {
+                (evidence.lines.iter())
+                    .find(|line| line.name == name)
+                    .map(|line| (line.kind, line.outcome.as_str()))
+            };
+            assert_eq!(outcome("legacy_tail"), Some(("Parameter", "Not kept")));
+            assert_eq!(outcome("DC voltage"), Some(("Parameter", "Not kept")));
+            assert_eq!(evidence.lost_values, 2);
+            assert_eq!(outcome("+"), Some(("Pin", "Carried")));
+        }
+        assert_eq!(lost_values_note(0), None);
+        assert_eq!(lost_values_note(1).as_deref(), Some("1 value is not kept."));
+        assert_eq!(
+            lost_values_note(2).as_deref(),
+            Some("2 values are not kept.")
         );
     }
 
