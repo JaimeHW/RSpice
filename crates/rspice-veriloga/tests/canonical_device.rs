@@ -8489,6 +8489,13 @@ pub mod runtime {
     }
     pub use integration_state::*;
 
+    mod charge_balance {
+"#,
+    include_str!("../../rspice-veriloga-runtime/src/charge_balance.rs"),
+    r#"
+    }
+    pub use charge_balance::ChargeBalance;
+
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct GeneratedDdtCoefficients {
