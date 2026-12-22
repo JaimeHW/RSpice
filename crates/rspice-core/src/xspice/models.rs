@@ -76,8 +76,6 @@
 //! - **d_fdiv** - Digital frequency divider
 //! - **d_osc** / **d_pwm** - Controlled digital oscillators
 //! - **nco** - MIDI numerically controlled oscillator
-//! - **d_process** - External digital process co-simulation
-//! - **d_cosim** - External irreversible digital co-simulation
 //! - **d_dff** - D flip-flop
 //! - **d_jkff** - JK flip-flop
 //! - **d_tff** - T flip-flop
@@ -200,18 +198,16 @@ pub use digital_output::{XyceDAdd, XyceDGate, XyceDSequential, XyceDTff};
 pub(crate) use pspice_interface::{PspiceDInput, PspiceDOutput};
 
 pub use digital::{
-    DFlipFlop, DLatch, DigitalAnd, DigitalBuffer, DigitalCosim, DigitalFrequencyDivider,
+    DFlipFlop, DLatch, DigitalAnd, DigitalBuffer, DigitalFrequencyDivider,
     DigitalGenericLookupTable, DigitalInverter, DigitalLookupTable, DigitalNand, DigitalNor,
-    DigitalOpenCollector, DigitalOpenEmitter, DigitalOr, DigitalOscillator, DigitalProcess,
-    DigitalPulldown, DigitalPullup, DigitalPwmOscillator, DigitalRam, DigitalSource,
-    DigitalStateMachine, DigitalTristate, DigitalXnor, DigitalXor, JkFlipFlop,
-    NumericallyControlledOscillator, SrFlipFlop, SrLatch, TFlipFlop,
+    DigitalOpenCollector, DigitalOpenEmitter, DigitalOr, DigitalOscillator, DigitalPulldown,
+    DigitalPullup, DigitalPwmOscillator, DigitalRam, DigitalSource, DigitalStateMachine,
+    DigitalTristate, DigitalXnor, DigitalXor, JkFlipFlop, NumericallyControlledOscillator,
+    SrFlipFlop, SrLatch, TFlipFlop,
 };
 
 pub(crate) use digital::DigitalVcdSource;
 pub(crate) use digital::PspiceDigitalStimulus;
-#[doc(hidden)]
-pub use digital::unhosted_cosim_refusal;
 #[doc(hidden)]
 pub use digital::{vcd_source_digest, vcd_source_file};
 

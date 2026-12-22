@@ -1044,7 +1044,7 @@ mod tests {
                 XspicePort::DigitalVector(vec!["Y".to_string(), "QB".to_string()]),
             ],
             "A1",
-            "d_cosim",
+            "vector_probe",
         )
         .expect("omitted trailing nullable vector should default to null");
 
@@ -1065,7 +1065,7 @@ mod tests {
             &ports,
             &[XspicePort::Null, XspicePort::Digital("OUT".to_string())],
             "A2",
-            "d_cosim",
+            "vector_probe",
         )
         .expect("scalar output vector should not reserve a token for omitted nullable inout");
 
@@ -1086,7 +1086,7 @@ mod tests {
                 XspicePort::Digital("DOUT".to_string()),
             ],
             "A3",
-            "d_cosim",
+            "vector_probe",
         )
         .expect("ambiguous scalar vector tokens should use the largest feasible prefix");
 

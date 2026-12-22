@@ -3,7 +3,6 @@
 use crate::cli::{CheckArgs, CliError, Config};
 use rspice_core::{Engine, Netlist};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Validation result
 #[derive(Debug, Default)]
@@ -414,9 +413,9 @@ fn build_reference<'a>(
 /// Construct every deck so native and external models receive the same checks,
 /// and hand back the circuit when it builds.
 ///
-/// External runtimes are stubbed out, while device construction uses the
-/// resolved configuration for this coordinate. Cancellation is propagated as
-/// an interrupt rather than reported as a defect in the customer's deck.
+/// Device construction uses the resolved configuration for this coordinate.
+/// Cancellation is propagated as an interrupt rather than reported as a
+/// defect in the customer's deck.
 fn check_circuit_build(
     netlist: &Netlist,
     flattened: rspice_core::engine::FlattenedDeck<'_>,
@@ -424,7 +423,6 @@ fn check_circuit_build(
     engine: &Engine,
 ) -> Result<Option<rspice_core::circuit::CircuitData>, CliError> {
     let has_xspice = netlist_contains_xspice(netlist);
-    let _external_guard = has_xspice.then(XspiceCheckExternalRuntimeGuard::install);
     // A cached runtime still has to satisfy this invocation's source limits.
     // Use the same bounded discovery as `run` before accepting a cache hit.
     let build = engine
@@ -526,110 +524,6 @@ fn netlist_contains_xspice(netlist: &Netlist) -> bool {
             .subcircuits
             .iter()
             .any(|subckt| elements_contain_xspice(&subckt.elements))
-}
-
-struct XspiceCheckExternalRuntimeGuard {
-    previous_process: Option<Arc<dyn rspice_core::xspice::DigitalProcessRuntimeFactory>>,
-    previous_cosim: Option<Arc<dyn rspice_core::xspice::DigitalCosimRuntimeFactory>>,
-}
-
-impl XspiceCheckExternalRuntimeGuard {
-    fn install() -> Self {
-        let previous_process = rspice_core::xspice::set_digital_process_runtime_factory(Some(
-            Arc::new(CheckDigitalProcessFactory),
-        ));
-        let previous_cosim = rspice_core::xspice::set_digital_cosim_runtime_factory(Some(
-            Arc::new(CheckDigitalCosimFactory),
-        ));
-        Self {
-            previous_process,
-            previous_cosim,
-        }
-    }
-}
-
-impl Drop for XspiceCheckExternalRuntimeGuard {
-    fn drop(&mut self) {
-        let previous_process = self.previous_process.take();
-        let previous_cosim = self.previous_cosim.take();
-        let _ = rspice_core::xspice::set_digital_process_runtime_factory(previous_process);
-        let _ = rspice_core::xspice::set_digital_cosim_runtime_factory(previous_cosim);
-    }
-}
-
-struct CheckDigitalProcessFactory;
-
-impl rspice_core::xspice::DigitalProcessRuntimeFactory for CheckDigitalProcessFactory {
-    fn start(
-        &self,
-        _spec: &rspice_core::xspice::DigitalProcessSpec,
-    ) -> rspice_core::xspice::CmResult<Box<dyn rspice_core::xspice::DigitalProcessRuntime>> {
-        Ok(Box::new(CheckDigitalProcessRuntime))
-    }
-}
-
-struct CheckDigitalProcessRuntime;
-
-impl rspice_core::xspice::DigitalProcessRuntime for CheckDigitalProcessRuntime {
-    fn exchange(
-        &mut self,
-        _signed_time: rspice_core::Value,
-        _input_bytes: &[u8],
-        output_bytes: &mut [u8],
-    ) -> rspice_core::xspice::CmResult<()> {
-        output_bytes.fill(0);
-        Ok(())
-    }
-}
-
-struct CheckDigitalCosimFactory;
-
-impl rspice_core::xspice::DigitalCosimRuntimeFactory for CheckDigitalCosimFactory {
-    fn start(
-        &self,
-        spec: &rspice_core::xspice::DigitalCosimSpec,
-    ) -> rspice_core::xspice::CmResult<Box<dyn rspice_core::xspice::DigitalCosimRuntime>> {
-        Ok(Box::new(CheckDigitalCosimRuntime {
-            output_count: spec.output_count,
-            inout_count: spec.inout_count,
-        }))
-    }
-}
-
-struct CheckDigitalCosimRuntime {
-    output_count: usize,
-    inout_count: usize,
-}
-
-impl CheckDigitalCosimRuntime {
-    fn step_result(&self, time: rspice_core::Value) -> rspice_core::xspice::DigitalCosimStep {
-        rspice_core::xspice::DigitalCosimStep {
-            vtime: time,
-            outputs: vec![rspice_core::xspice::DigitalValue::default(); self.output_count],
-            inouts: vec![rspice_core::xspice::DigitalValue::default(); self.inout_count],
-        }
-    }
-}
-
-impl rspice_core::xspice::DigitalCosimRuntime for CheckDigitalCosimRuntime {
-    fn initialize(
-        &mut self,
-        time: rspice_core::Value,
-        _inputs: &[rspice_core::xspice::DigitalValue],
-        _inouts: &[rspice_core::xspice::DigitalValue],
-    ) -> rspice_core::xspice::CmResult<rspice_core::xspice::DigitalCosimStep> {
-        Ok(self.step_result(time))
-    }
-
-    fn step(
-        &mut self,
-        time: rspice_core::Value,
-        _inputs: &[rspice_core::xspice::DigitalValue],
-        _inouts: &[rspice_core::xspice::DigitalValue],
-        _events: &[rspice_core::xspice::DigitalCosimInputEvent],
-    ) -> rspice_core::xspice::CmResult<rspice_core::xspice::DigitalCosimStep> {
-        Ok(self.step_result(time))
-    }
 }
 
 /// Detect circuit topologies that make the MNA matrix singular:

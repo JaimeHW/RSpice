@@ -2465,7 +2465,6 @@ pub(crate) fn xspice_model_param_accepts_bare_string(name: &str) -> bool {
     normalized == "file"
         || normalized == "input_file"
         || normalized == "state_file"
-        || normalized == "process_file"
         || normalized == "simulation"
         || normalized == "table_values"
         || normalized == "family"

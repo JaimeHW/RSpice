@@ -200,8 +200,6 @@ impl CodeModelRegistry {
         self.register(Arc::new(super::models::DigitalOscillator));
         self.register(Arc::new(super::models::DigitalPwmOscillator));
         self.register(Arc::new(super::models::NumericallyControlledOscillator));
-        self.register(Arc::new(super::models::DigitalProcess));
-        self.register(Arc::new(super::models::DigitalCosim));
 
         // Flip-flops and latches
         self.register(Arc::new(super::models::DFlipFlop));
@@ -334,10 +332,6 @@ mod tests {
         "zener",
     ];
 
-    fn has_builtin_or_native_lowering(registry: &CodeModelRegistry, name: &str) -> bool {
-        registry.contains(name)
-    }
-
     #[test]
     fn static_builtin_catalog_matches_registered_model_names() {
         let registry = CodeModelRegistry::with_builtins();
@@ -402,19 +396,23 @@ mod tests {
         assert!(!registry.contains("d_rom"));
     }
 
+    /// Every model ngspice-46 ships either is registered or is refused with a
+    /// reason, and none is both.
     #[test]
     fn builtins_cover_official_ngspice_46_xspice_catalog() {
         let registry = CodeModelRegistry::with_builtins();
-        let missing: Vec<&str> = OFFICIAL_NGSPICE_46_XSPICE_MODELS
-            .iter()
-            .copied()
-            .filter(|name| !has_builtin_or_native_lowering(&registry, name))
-            .collect();
-
-        assert!(
-            missing.is_empty(),
-            "missing official ngspice 46 XSPICE models: {missing:?}"
-        );
+        for name in OFFICIAL_NGSPICE_46_XSPICE_MODELS {
+            let refused = crate::codemodels::outside_program_refusal(name).is_some();
+            assert_ne!(
+                registry.contains(name),
+                refused,
+                "{name} must be registered or refused with a reason, not both"
+            );
+            assert!(
+                crate::codemodels::is_builtin_model_name(name),
+                "{name} must be a known model name"
+            );
+        }
     }
 
     #[test]

@@ -832,8 +832,7 @@ fn hash_element_dependencies(
 
 fn model_string_is_dependency(name: &str) -> bool {
     let name = name.trim().to_ascii_lowercase();
-    name == "simulation"
-        || matches!(name.as_str(), "fxpdata" | "fxmdata")
+    matches!(name.as_str(), "fxpdata" | "fxmdata")
         || name.ends_with("file")
         || name.ends_with("_file")
         || name.ends_with("path")
@@ -890,13 +889,6 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     for model in models {
         for (name, path) in &model.string_params {
             if model_string_is_dependency(name) {
-                let path = if name.eq_ignore_ascii_case("process_file") {
-                    path.trim_end_matches('|')
-                } else {
-                    path
-                };
-                let virtual_aware = !name.eq_ignore_ascii_case("process_file")
-                    && !name.eq_ignore_ascii_case("simulation");
                 let dependency_source_path = if model_string_is_pem_table_dependency(name) {
                     // PEM paths have already been normalized by the parser and
                     // are consumed verbatim by the device builder.
@@ -904,7 +896,7 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
                 } else {
                     source_path
                 };
-                hash_dependency(hasher, path, dependency_source_path, virtual_aware);
+                hash_dependency(hasher, path, dependency_source_path, true);
             }
         }
 

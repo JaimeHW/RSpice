@@ -31,7 +31,6 @@ pub const BUILTIN_MODEL_NAMES: &[&str] = &[
     "cpmlin",
     "d_and",
     "d_buffer",
-    "d_cosim",
     "d_dff",
     "d_dlatch",
     "d_dt",
@@ -46,7 +45,6 @@ pub const BUILTIN_MODEL_NAMES: &[&str] = &[
     "d_open_e",
     "d_or",
     "d_osc",
-    "d_process",
     "d_pulldown",
     "d_pullup",
     "d_pwm",
@@ -173,12 +171,14 @@ pub fn outside_program_refusal(name: &str) -> Option<&'static str> {
         .map(|(_, reason)| *reason)
 }
 
-/// Check whether a name belongs to a built-in code model.
+/// Check whether a name belongs to a built-in code model, or to one of
+/// ngspice's that a deck is refused for by name ([`outside_program_refusal`]).
 #[doc(hidden)]
 pub fn is_builtin_model_name(name: &str) -> bool {
     BUILTIN_MODEL_NAMES
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(name))
+        || outside_program_refusal(name).is_some()
 }
 
 /// Check whether an ngspice `.codemodel` path names a built-in bundle.

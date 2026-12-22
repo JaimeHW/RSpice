@@ -3414,10 +3414,9 @@ impl Engine {
     /// A module that meets the analog solution nowhere is left to the device
     /// truncation as well: one whose ports are event nets it reads, or event
     /// nets it drives that reach no node another device uses, moves no node
-    /// voltage another device sees. A `d_process`
-    /// toggling a `dac_bridge` beside a Verilog observer of its output took
-    /// 232,985 points over 2 ms where the same deck without the observer took
-    /// 84,009. A module that reads a node voltage without dating a crossing
+    /// voltage another device sees. A code model toggling a `dac_bridge`
+    /// beside a Verilog observer of its output took 232,985 points over 2 ms
+    /// where the same deck without the observer took 84,009. A module that reads a node voltage without dating a crossing
     /// stays: C6's vams controller samples V(fb) on a timer, and left to the
     /// device truncation its output again moved 5.13 mV from the ngspice run.
     /// So does one whose output drives a node another device reads through

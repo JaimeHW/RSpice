@@ -3847,18 +3847,9 @@ fn normalize_source_spec_file_paths(spec: &mut SourceSpec, source_base_dir: &Pat
 }
 
 /// A model's file-valued string parameter as a deck read from `source_base_dir`
-/// resolves it: a relative path joins the directory, keeping a `d_process`
-/// program's `|`/`||` pipe suffix; an absolute path, a URL, an empty value,
-/// or a parameter that names no file is returned as written.
-///
-/// A `d_process` program named bare, with no directory separator, joins the
-/// directory only when a file of that name stands there. Otherwise it is
-/// returned as written, and the program is looked up on `PATH` when it
-/// starts, as `execvp(3)` and ngspice's Windows build (`_spawnvp`,
-/// `d_process/cfunc.mod:569`) find it. ngspice's POSIX build calls `execv`
-/// (`cfunc.mod:327`), which reads a bare name from the working directory
-/// and never searches `PATH`.
-pub fn normalize_model_string_path_value(
+/// resolves it: a relative path joins the directory; an absolute path, a URL,
+/// an empty value, or a parameter that names no file is returned as written.
+pub(crate) fn normalize_model_string_path_value(
     name: &str,
     value: &str,
     source_base_dir: Option<&Path>,
@@ -3866,65 +3857,26 @@ pub fn normalize_model_string_path_value(
     let Some(base_dir) = source_base_dir else {
         return value.to_string();
     };
-    if !model_string_param_resolves_relative(name, value) {
-        return value.to_string();
-    }
-
-    let (path_value, suffix) = split_process_file_suffix(name, value);
-    if path_value.trim().is_empty() || path_value.contains("://") {
-        return value.to_string();
-    }
-
-    let candidate = source_path_literal_to_host_path(path_value);
-    if candidate.is_absolute() {
-        return value.to_string();
-    }
-    if suffix.is_empty()
-        && name.eq_ignore_ascii_case("process_file")
-        && !path_value.contains(['/', '\\'])
-        && !base_dir.join(&candidate).is_file()
+    if !model_string_param_resolves_relative(name)
+        || value.trim().is_empty()
+        || value.contains("://")
     {
         return value.to_string();
     }
 
-    let mut resolved = base_dir.join(candidate).to_string_lossy().into_owned();
-    resolved.push_str(suffix);
-    resolved
+    let candidate = source_path_literal_to_host_path(value);
+    if candidate.is_absolute() {
+        return value.to_string();
+    }
+    base_dir.join(candidate).to_string_lossy().into_owned()
 }
 
-fn model_string_param_resolves_relative(name: &str, value: &str) -> bool {
+fn model_string_param_resolves_relative(name: &str) -> bool {
     let normalized = name.trim().to_ascii_lowercase();
-    if normalized == "simulation" {
-        return model_string_value_looks_path_like(value);
-    }
     normalized.ends_with("file")
         || normalized.ends_with("_file")
         || normalized.ends_with("path")
         || matches!(normalized.as_str(), "fxpdata" | "fxmdata")
-}
-
-fn model_string_value_looks_path_like(value: &str) -> bool {
-    let trimmed = value.trim();
-    let lowered = trimmed.to_ascii_lowercase();
-    trimmed.starts_with('.')
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || lowered.ends_with(".dll")
-        || lowered.ends_with(".so")
-        || lowered.ends_with(".dylib")
-}
-
-fn split_process_file_suffix<'a>(name: &str, value: &'a str) -> (&'a str, &'a str) {
-    if !name.eq_ignore_ascii_case("process_file") {
-        return (value, "");
-    }
-    if let Some(base) = value.strip_suffix("||") {
-        (base, "||")
-    } else if let Some(base) = value.strip_suffix('|') {
-        (base, "|")
-    } else {
-        (value, "")
-    }
 }
 
 /// One directive lifted out of a `.control` region, with the location of the
@@ -8838,40 +8790,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_process_program_joins_the_deck_directory_only_when_it_stands_there() {
-        let base = std::env::temp_dir().join(format!("rspice-bare-program-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join("beside"), "").unwrap();
-        let joined = |name: &str| base.join(name).to_string_lossy().into_owned();
-        // A file beside the deck shadows any program of that name on PATH.
-        assert_eq!(
-            normalize_model_string_path_value("process_file", "beside", Some(&base)),
-            joined("beside")
-        );
-        // A bare name nothing beside the deck answers to starts from PATH.
-        assert_eq!(
-            normalize_model_string_path_value("PROCESS_FILE", "python3", Some(&base)),
-            "python3"
-        );
-        // A path with a separator, and a FIFO pair, stay deck-relative. The
-        // deck's path joins component by component, in the host's separator.
-        assert_eq!(
-            normalize_model_string_path_value("process_file", "peers/toggle", Some(&base)),
-            base.join("peers").join("toggle").to_string_lossy()
-        );
-        assert_eq!(
-            normalize_model_string_path_value("process_file", "pipe|", Some(&base)),
-            format!("{}|", joined("pipe"))
-        );
-        // The rule is the program's alone; other file parameters still join.
-        assert_eq!(
-            normalize_model_string_path_value("FXPDATA", "python3", Some(&base)),
-            joined("python3")
-        );
-        std::fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
     fn pem_table_model_params_resolve_relative_to_their_source_file() {
         let base = Path::new("models/memristor");
         assert_eq!(
@@ -10153,7 +10071,7 @@ mod tests {
     }
 
     #[test]
-    fn xspice_top_level_external_paths_resolve_relative_without_rewriting_provider_ids() {
+    fn xspice_top_level_external_paths_resolve_relative() {
         let deck_path = std::env::temp_dir()
             .join("rspice-xspice-top-level-external-paths")
             .join("deck.cir");
@@ -10161,9 +10079,7 @@ mod tests {
         std::fs::create_dir_all(deck_dir).expect("create temp deck dir");
         let netlist = Netlist::parse_with_path(
             "xspice top-level external path params\n\
-             .model cosim_path d_cosim (simulation=\"./pwm\")\n\
-             .model cosim_provider d_cosim (simulation=\"ivlng\")\n\
-             .model proc d_process (process_file=\"worker|\")\n\
+             .model relative d_source (input_file=\"./pwm.stim\")\n\
              .model src d_source (input_file=\"virtual://xspice/stim\")\n\
              .end\n",
             &deck_path,
@@ -10186,13 +10102,8 @@ mod tests {
         };
 
         assert_eq!(
-            std::path::Path::new(string_param("cosim_path", "simulation")),
-            deck_dir.join("pwm").as_path()
-        );
-        assert_eq!(string_param("cosim_provider", "simulation"), "ivlng");
-        assert_eq!(
-            string_param("proc", "process_file"),
-            format!("{}|", deck_dir.join("worker").to_string_lossy())
+            std::path::Path::new(string_param("relative", "input_file")),
+            deck_dir.join("pwm.stim").as_path()
         );
         assert_eq!(string_param("src", "input_file"), "virtual://xspice/stim");
     }
@@ -10207,9 +10118,6 @@ mod tests {
         let netlist = Netlist::parse_with_path(
             "xspice instance external path params\n\
              Apath [d] src input_file=stim-dir/source.txt\n\
-             Aco_path [din] [dout] null co_path simulation=./pwm\n\
-             Aco_provider [din] [dout] null co_provider simulation=ivlng\n\
-             Aproc [din] [dout] proc process_file=worker|\n\
              Avirt [d] virt input_file=virtual://xspice/stim\n\
              .end\n",
             &deck_path,
@@ -10240,64 +10148,7 @@ mod tests {
             std::path::Path::new(string_param("src", "input_file")),
             deck_dir.join("stim-dir").join("source.txt").as_path()
         );
-        assert_eq!(
-            std::path::Path::new(string_param("co_path", "simulation")),
-            deck_dir.join("pwm").as_path()
-        );
-        assert_eq!(string_param("co_provider", "simulation"), "ivlng");
-        assert_eq!(
-            string_param("proc", "process_file"),
-            format!("{}|", deck_dir.join("worker").to_string_lossy())
-        );
         assert_eq!(string_param("virt", "input_file"), "virtual://xspice/stim");
-    }
-
-    #[test]
-    fn xspice_scoped_simulation_path_resolves_relative_but_provider_name_stays_symbolic() {
-        let deck_path = std::env::temp_dir()
-            .join("rspice-xspice-scoped-simulation-paths")
-            .join("deck.cir");
-        let deck_dir = deck_path.parent().expect("temp deck has parent");
-        std::fs::create_dir_all(deck_dir).expect("create temp deck dir");
-        let netlist = Netlist::parse_with_path(
-            "xspice scoped d_cosim simulation params\n\
-             .subckt cosim din dout sim=\"./pwm\"\n\
-             Aco [din] [dout] null co\n\
-             .model co d_cosim (simulation={sim})\n\
-             .ends cosim\n\
-             Xpath in1 out1 cosim sim=\"./pwm\"\n\
-             Xprovider in2 out2 cosim sim=\"ivlng\"\n\
-             .end\n",
-            &deck_path,
-        )
-        .expect("deck parses with path");
-
-        let flattened =
-            flatten_netlist_with_models(&netlist).expect("scoped d_cosim deck flattens");
-        let simulations = flattened
-            .scoped_models
-            .iter()
-            .filter(|model| model.model_type.eq_ignore_ascii_case("d_cosim"))
-            .filter_map(|model| {
-                model
-                    .string_params
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("simulation"))
-                    .map(|(_, value)| value.as_str())
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(simulations.len(), 2, "expected two scoped d_cosim models");
-        assert!(
-            simulations
-                .iter()
-                .any(|value| std::path::Path::new(value) == deck_dir.join("pwm").as_path()),
-            "path-like simulation should resolve relative to deck dir: {simulations:?}"
-        );
-        assert!(
-            simulations.contains(&"ivlng"),
-            "provider-style simulation id should remain symbolic: {simulations:?}"
-        );
     }
 
     #[test]

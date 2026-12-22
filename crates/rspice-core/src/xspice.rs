@@ -55,7 +55,6 @@ pub mod event_trace;
 // `engine` (rank 12) would be an upward edge from both. Rank 9 is the only
 // rank that can name `EventValue` and be named by everything that schedules.
 pub mod event_scheduler;
-mod external;
 mod instance;
 // The XSPICE twelve-state values against IEEE 1364 strengths, for the nets and
 // boundaries the native Verilog host shares with XSPICE.
@@ -133,11 +132,6 @@ pub use event::checkpoint as event_checkpoint;
 pub use event::{
     EventLoads, SharedXspiceEventQueue, SharedXspiceEventValues, XspiceEventScheduler,
     XspiceEventValues,
-};
-pub use external::{
-    DigitalCosimInputEvent, DigitalCosimRuntime, DigitalCosimRuntimeFactory, DigitalCosimSpec,
-    DigitalCosimStep, DigitalProcessRuntime, DigitalProcessRuntimeFactory, DigitalProcessSpec,
-    set_digital_cosim_runtime_factory, set_digital_process_runtime_factory,
 };
 pub(crate) use instance::EventSourceNodes;
 #[doc(hidden)]

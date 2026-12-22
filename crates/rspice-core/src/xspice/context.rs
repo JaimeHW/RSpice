@@ -75,9 +75,9 @@ pub enum CallType {
 
 /// Rollback/commit phase for a code-model evaluation.
 ///
-/// Most built-in models are pure and do not need this distinction. External
-/// co-simulation models need it to avoid mutating irreversible host state
-/// during Newton trial evaluations that may be rolled back.
+/// Most built-in models are pure and do not need this distinction. A model
+/// that keeps state between steps needs it to leave that state alone during
+/// Newton trial evaluations that may be rolled back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EvaluationPhase {
     /// Ordinary evaluation without transient rollback semantics.
@@ -3020,12 +3020,6 @@ impl CmContext {
 
     pub(crate) fn has_resource_transaction(&self) -> bool {
         self.resource_transaction.is_some()
-    }
-
-    pub(crate) fn poison_transactional_resource(&self, key: &str, reason: String) {
-        if let Some(entry) = self.resources.transactional.get(key) {
-            entry.poison(reason);
-        }
     }
 
     /// Fetch an ordinary typed resource. Transactional registrations require

@@ -409,10 +409,6 @@ fn apply_builtin_metadata(
             changed |= set_soft_range(params, "init_phase", -180.0, 360.0);
             changed |= set_soft_min_many(params, &["rise_delay", "fall_delay"], 0.0);
         }
-        "d_cosim" => {
-            changed |= set_min(params, "delay", 1.0e-12);
-            changed |= set_min(params, "queue_size", 1.0);
-        }
         "d_to_real" => {
             changed |= set_min(params, "delay", 1.0e-15);
         }
