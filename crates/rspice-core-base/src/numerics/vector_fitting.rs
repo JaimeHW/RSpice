@@ -20,7 +20,8 @@
 //!   the data's: fewer unknowns than equations.
 //! - **Delay** is taken out of the entries whose phase turns with frequency
 //!   when poles alone do not follow the data within the tolerance
-//!   ([`delay`]).
+//!   ([`delay`]), and where waves arrive apart from each other, as a long
+//!   line's echoes do, out of each arrival ([`arrivals`]).
 //! - **Passivity** of the model is checked by the Hamiltonian test and
 //!   enforced by small residue changes when they keep the model within its
 //!   tolerance of the fit ([`passivity`]).
@@ -28,6 +29,7 @@
 //! Frequencies are scaled by the top of the band before anything else, so
 //! every pole and residue is of order one; the realisation carries the scale.
 
+mod arrivals;
 mod basis;
 mod delay;
 mod dense;
@@ -35,10 +37,13 @@ mod passivity;
 #[cfg(test)]
 mod tests;
 
+use self::arrivals::{Arrivals, Found};
 use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
+use std::cell::Cell;
 
 pub use basis::Pole;
+use dense::Matrix;
 
 /// A sampled square response: one `ports`×`ports` matrix, stored by rows, per
 /// frequency.
@@ -85,9 +90,22 @@ impl Default for FitOptions {
     }
 }
 
+impl FitOptions {
+    /// These, with `scale` times the tolerance.
+    fn tighter(&self, scale: f64) -> Self {
+        Self {
+            relative_tolerance: self.relative_tolerance * scale,
+            absolute_tolerance: self.absolute_tolerance * scale,
+            ..*self
+        }
+    }
+}
+
 /// A fitted rational model in scaled frequency: entry `(k, j)` is
-/// `e^{-s·τ_kj}·(Σ_n c_kj,n·φ_n(s/ω₀) + d_kj)`, with `φ_n` the real
-/// partial-fraction basis of the poles ([`Pole`]).
+/// `Σ_m e^{-s·τ_m}·(Σ_n c_m,n·φ_n(s/ω₀) + d_m)` over its arrivals `m`, with
+/// `φ_n` the real partial-fraction basis of the poles ([`Pole`]). An entry
+/// has one arrival, most often without a delay, unless echoes along a line
+/// reach its port apart from each other.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RationalModel {
     pub ports: usize,
@@ -96,12 +114,13 @@ pub struct RationalModel {
     pub omega_scale: f64,
     /// The common poles, in scaled frequency.
     pub poles: Vec<Pole>,
-    /// Each entry's basis coefficients, entries by rows.
+    /// Each entry's basis coefficients, entries by rows: one for each state,
+    /// for each of the entry's arrivals in turn.
     pub coefficients: Vec<Vec<f64>>,
-    /// Each entry's constant term, entries by rows.
-    pub constant: Vec<f64>,
-    /// Each entry's delay, in seconds, entries by rows.
-    pub delays_s: Vec<f64>,
+    /// Each entry's constant terms, one for each arrival.
+    pub constants: Vec<Vec<f64>>,
+    /// Each entry's delays in seconds, ascending, one for each arrival.
+    pub delays_s: Vec<Vec<f64>>,
 }
 
 /// The realisation of a [`RationalModel`] for one input port `j`: states
@@ -139,15 +158,34 @@ impl RationalModel {
     pub fn evaluate(&self, s: Complex64) -> Vec<Complex64> {
         let mut basis = Vec::new();
         basis::evaluate(&self.poles, s / self.omega_scale, &mut basis);
-        self.coefficients
-            .iter()
-            .zip(&self.constant)
-            .zip(&self.delays_s)
-            .map(|((row, &d), &tau)| {
-                let sum: Complex64 = basis.iter().zip(row).map(|(phi, c)| phi * c).sum();
-                (sum + d) * (-s * tau).exp()
+        (0..self.coefficients.len())
+            .map(|entry| {
+                self.arrivals_of(entry)
+                    .map(|(tau, row, d)| {
+                        let sum: Complex64 = basis.iter().zip(row).map(|(phi, c)| phi * c).sum();
+                        (sum + d) * (-s * tau).exp()
+                    })
+                    .reduce(|sum, arrival| sum + arrival)
+                    .unwrap_or_default()
             })
             .collect()
+    }
+
+    /// Entry `entry`'s arrivals: each one's delay in seconds, coefficients and
+    /// constant term.
+    pub fn arrivals_of(&self, entry: usize) -> impl Iterator<Item = (f64, &[f64], f64)> {
+        let order = self.order();
+        let row = &self.coefficients[entry];
+        self.delays_s[entry]
+            .iter()
+            .zip(&self.constants[entry])
+            .enumerate()
+            .map(move |(m, (&tau, &d))| (tau, &row[m * order..(m + 1) * order], d))
+    }
+
+    /// Whether any arrival has a delay.
+    pub fn has_delay(&self) -> bool {
+        self.delays_s.iter().flatten().any(|&tau| tau > 0.0)
     }
 
     /// The model at `frequency_hz`.
@@ -171,11 +209,13 @@ impl RationalModel {
             a,
             b,
             arrivals: (0..self.coefficients.len())
-                .map(|entry| Arrival {
-                    entry,
-                    delay_s: self.delays_s[entry],
-                    c: self.coefficients[entry].clone(),
-                    d: self.constant[entry],
+                .flat_map(|entry| {
+                    self.arrivals_of(entry).map(move |(delay_s, c, d)| Arrival {
+                        entry,
+                        delay_s,
+                        c: c.to_vec(),
+                        d,
+                    })
                 })
                 .collect(),
         }
@@ -310,34 +350,52 @@ pub fn fit(
     // in the model, however slow the circuit around it, and outside the band
     // a model with delays can gain where its network cannot; so a delay is
     // taken out only of data that a few poles do not follow without it and
-    // do with it. A line whose reflection ripples with its round trip takes
-    // many poles either way, and is given them.
-    let plain = FitOptions {
-        extract_delay: false,
-        ..*options
-    };
-    let whole = |options| {
-        attempt(samples, options, None, abort)
+    // do with it: one of each entry, or, where waves arrive apart from each
+    // other, one for each arrival. Other data takes many poles either way,
+    // and is given them.
+    let few = Some(TRIAL_ORDER);
+    let whole = |extraction| {
+        attempt(samples, options, extraction, None, abort)
             .map(|attempt| attempt.expect("a fit without an order limit gives a model"))
     };
+    let served = |extraction| -> Result<Option<Attempt>, FitError> {
+        Ok(attempt(samples, options, extraction, few, abort)?
+            .filter(|outcome| outcome.serves(options)))
+    };
     let has_delay = options.extract_delay
-        && Problem::new(samples, options, None)?
+        && Problem::new(samples, options, Extraction::One, None)?
             .delays
             .iter()
+            .flatten()
             .any(|&tau| tau > 0.0);
-    let mut trials = [&plain, options].into_iter().filter(|_| has_delay);
-    let served = trials.find_map(
-        |trial| match attempt(samples, trial, Some(TRIAL_ORDER), abort) {
-            Ok(outcome) => outcome.filter(|outcome| outcome.serves(options)).map(Ok),
-            Err(error) => Some(Err(error)),
-        },
-    );
-    let outcome = match served {
-        Some(outcome) => outcome?,
+    let mut outcome = None;
+    // The search without a delay or a limit, where it has been made.
+    let mut plain = None;
+    if has_delay {
+        outcome = served(Extraction::None)?;
+        if outcome.is_none() {
+            outcome = served(Extraction::One)?;
+        }
+    } else if options.extract_delay && options.order.is_none() {
+        plain = match attempt(samples, options, Extraction::None, few, abort)? {
+            Some(outcome) if !outcome.limited => Some(outcome),
+            Some(outcome) if outcome.serves(options) => Some(whole(Extraction::None)?),
+            _ => None,
+        };
+        outcome = plain.take_if(|outcome| outcome.serves(options));
+    }
+    if outcome.is_none() && options.extract_delay && options.order.is_none() {
+        outcome = arriving(samples, options, abort)?;
+    }
+    let outcome = match outcome {
+        Some(outcome) => outcome,
         None => {
-            let mut outcome = whole(&plain)?;
+            let mut outcome = match plain {
+                Some(outcome) => outcome,
+                None => whole(Extraction::None)?,
+            };
             if has_delay && !outcome.serves(options) {
-                let delayed = whole(options)?;
+                let delayed = whole(Extraction::One)?;
                 if delayed.better_than(&outcome) {
                     outcome = delayed;
                 }
@@ -361,11 +419,198 @@ pub fn fit(
     }
 }
 
+/// The model whose entries are each a sum of their arrivals, when the data
+/// tells them apart and a few poles then follow it: within its tolerance, or
+/// down to its noise.
+///
+/// Two things ask for a closer look at the arrivals than the tolerance gives.
+/// One it hides over the band as a whole can be over it at the ends, where the
+/// fit then misses. And a line that loses little passes on no more of a wave
+/// than came in only when its smaller echoes are counted too: where the model
+/// is made passive only beyond the tolerance, or off the data's DC value, it
+/// is fitted again at half the tolerance, as in [`attempt`], with the arrivals
+/// over that.
+fn arriving(
+    samples: &Samples<'_>,
+    options: &FitOptions,
+    abort: &dyn AbortSignal,
+) -> Result<Option<Attempt>, FitError> {
+    let plain = Problem::new(samples, options, Extraction::None, None)?;
+    let Some(mut found) = plain.arrivals(abort)? else {
+        return Ok(None);
+    };
+    let count = |found: &[Found]| -> usize {
+        let delays = found.iter().map(|entry| entry.arrivals.delays.len());
+        delays.sum()
+    };
+    if count(&found) == found.len() {
+        return Ok(None);
+    }
+    let mut best: Option<Attempt> = None;
+    // How often the tolerance has been halved for the fit, and how often to
+    // look for arrivals.
+    let (mut tighter, mut deeper) = (0, 0);
+    // What the last fit at this tolerance missed it by.
+    let mut missed = f64::INFINITY;
+    loop {
+        let scale = 0.5_f64.powi(tighter);
+        let fitted = options.tighter(scale);
+        let all: Vec<Arrivals> = found.iter().map(|entry| entry.arrivals.clone()).collect();
+        let first = match follow(samples, &fitted, &quieter(&all, scale), None, abort)? {
+            Ok(first) => first,
+            // Once more arrivals bring the fit no closer, it is not they that
+            // are missing.
+            Err(miss) => {
+                if miss >= missed {
+                    break;
+                }
+                missed = miss;
+                let known = count(&found);
+                while count(&found) == known {
+                    deeper += 1;
+                    if !found.iter().any(|entry| entry.arrivals.deeper)
+                        || !plain.closer_arrivals(&mut found, 0.5_f64.powi(deeper), abort)?
+                    {
+                        return Ok(best.filter(|best| best.serves(options)));
+                    }
+                }
+                continue;
+            }
+        };
+        let poles = first.poles.clone();
+        let (fewest, model) = fewest_arrivals(samples, &fitted, scale, (&all, first), abort)?;
+        // Made passive, the fewest can miss what they met before.
+        let pruned = fewest
+            .iter()
+            .zip(&all)
+            .any(|(few, all)| few.delays.len() < all.delays.len());
+        let every = pruned.then_some((all, poles));
+        let mut settled = false;
+        for (arrivals, poles) in std::iter::once((fewest, model.poles)).chain(every) {
+            let below = match &best {
+                Some(best) if best.within() => best.gain,
+                _ => f64::INFINITY,
+            };
+            let extraction = Extraction::Each(&arrivals, &poles);
+            let limit = Some(TRIAL_ORDER);
+            let tried = attempt_at(samples, (&fitted, options), extraction, limit, below, abort)?;
+            let Tried::Model(candidate) = tried else {
+                continue;
+            };
+            settled = true;
+            if best.as_ref().is_none_or(|best| candidate.better_than(best)) {
+                best = Some(*candidate);
+            }
+            if best
+                .as_ref()
+                .is_some_and(|best| best.needs_no_other(options))
+            {
+                return Ok(best.filter(|best| best.serves(options)));
+            }
+        }
+        if !settled {
+            break;
+        }
+        tighter += 1;
+        missed = f64::INFINITY;
+        if deeper < tighter {
+            deeper = tighter;
+            plain.closer_arrivals(&mut found, 0.5_f64.powi(deeper), abort)?;
+        }
+    }
+    Ok(best.filter(|best| best.serves(options)))
+}
+
+/// The model of `arrivals` that follows `samples` within `options`, from poles
+/// `near` enough or from a search for them, or what it misses the tolerance
+/// by.
+fn follow(
+    samples: &Samples<'_>,
+    options: &FitOptions,
+    arrivals: &[Arrivals],
+    near: Option<&[Pole]>,
+    abort: &dyn AbortSignal,
+) -> Result<Result<RationalModel, f64>, FitError> {
+    let extraction = Extraction::Each(arrivals, &[]);
+    let problem = Problem::new(samples, options, extraction, Some(TRIAL_ORDER))?;
+    let fitted = match near {
+        Some(poles) => problem.settle_poles(&mut poles.to_vec(), 5, abort),
+        None => problem.fit_order(options, abort),
+    };
+    match fitted {
+        Ok((model, report)) if report.worst_error <= 1.0 => Ok(Ok(model)),
+        Ok((_, report)) => Ok(Err(report.worst_error)),
+        Err(FitError::NotReached { report, .. }) => Ok(Err(report.worst_error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// The fewest of the arrivals `found` that still follow `samples` within
+/// `options`, `scale` times what is asked of the model, with no more poles
+/// than `model` has: a time-domain run takes no step longer than the shortest
+/// delay.
+fn fewest_arrivals(
+    samples: &Samples<'_>,
+    options: &FitOptions,
+    scale: f64,
+    (found, mut model): (&[Arrivals], RationalModel),
+    abort: &dyn AbortSignal,
+) -> Result<(Vec<Arrivals>, RationalModel), FitError> {
+    let mut fewest = found.to_vec();
+    // The most arrivals to take away at once.
+    let mut most = usize::MAX;
+    loop {
+        // Every arrival after an entry's first, the least first.
+        let problem = Problem::new(samples, options, Extraction::Each(&fewest, &[]), None)?;
+        let mut later = problem.later_energies(&model);
+        let count = later.len().div_ceil(2).min(most);
+        if count == 0 {
+            return Ok((fewest, model));
+        }
+        later.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut dropped: Vec<(usize, usize)> = later[..count]
+            .iter()
+            .map(|&(_, entry, m)| (entry, m))
+            .collect();
+        dropped.sort_unstable();
+        let mut fewer = fewest.clone();
+        for (entry, m) in dropped.into_iter().rev() {
+            fewer[entry].delays.remove(m);
+        }
+        let near = Some(&model.poles[..]);
+        match follow(samples, options, &quieter(&fewer, scale), near, abort)? {
+            Ok(fitted) => {
+                model = fitted;
+                fewest = fewer;
+            }
+            Err(_) => most = count / 2,
+        }
+    }
+}
+
+/// `arrivals`, with `scale` times the noise: a tighter fit follows samples and
+/// noise alike more closely.
+fn quieter(arrivals: &[Arrivals], scale: f64) -> Vec<Arrivals> {
+    arrivals
+        .iter()
+        .map(|arrivals| Arrivals {
+            noise: arrivals.noise * scale,
+            ..arrivals.clone()
+        })
+        .collect()
+}
+
 /// One fit of the samples, its passivity settled.
 struct Attempt {
     model: RationalModel,
+    /// Whether the limit on the order kept the search from an order it would
+    /// have tried. Where it did not, this is what a search without one gives.
+    limited: bool,
     /// The final model's errors and passivity.
     report: FitReport,
+    /// The final model's largest error at a sample as a share of its
+    /// tolerance, or of its noise where that is more.
+    miss: f64,
     /// Whether the final model is within the tolerance, or the fixed order
     /// asked for was used.
     reached: bool,
@@ -381,17 +626,21 @@ impl Attempt {
     /// Within the tolerance, and passive where `options` and the data ask
     /// for it.
     fn serves(&self, options: &FitOptions) -> bool {
-        self.report.worst_error <= 1.0
-            && (self.within() || !options.enforce_passivity || !self.passive_data)
+        self.miss <= 1.0 && (self.within() || !options.enforce_passivity || !self.passive_data)
     }
 
     /// Passive, or made so, within the tolerance.
     fn within(&self) -> bool {
-        self.report.worst_error <= 1.0
+        self.miss <= 1.0
             && matches!(
                 self.report.passivity,
                 ModelPassivity::Passive | ModelPassivity::Enforced { .. }
             )
+    }
+
+    /// Whether a tighter fit has nothing to better: sound, or free to gain.
+    fn needs_no_other(&self, options: &FitOptions) -> bool {
+        self.sound() || !options.enforce_passivity || !self.passive_data
     }
 
     /// [`Self::within`], at the data's own DC value.
@@ -416,7 +665,7 @@ impl Attempt {
                 !attempt.within(),
                 !attempt.sound(),
                 matches!(attempt.report.passivity, ModelPassivity::NotPassive { .. }),
-                attempt.report.worst_error > 1.0,
+                attempt.miss > 1.0,
             )
         };
         let (mine, theirs) = (rank(self), rank(other));
@@ -426,9 +675,19 @@ impl Attempt {
         if self.within() {
             self.report.order < other.report.order
         } else {
-            self.report.worst_error < other.report.worst_error
+            self.miss < other.miss
         }
     }
+}
+
+/// What one fit came to.
+enum Tried {
+    Model(Box<Attempt>),
+    /// Out of reach within the limit on the order, or further from passive
+    /// than asked for.
+    Further {
+        limited: bool,
+    },
 }
 
 /// Fit the samples as `options` asks and settle the model's passivity. A
@@ -444,14 +703,19 @@ impl Attempt {
 fn attempt(
     samples: &Samples<'_>,
     options: &FitOptions,
+    extraction: Extraction<'_>,
     limit: Option<usize>,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Attempt>, FitError> {
+    let at = |fitted: &FitOptions, below| {
+        attempt_at(samples, (fitted, options), extraction, limit, below, abort)
+    };
     let any = f64::INFINITY;
-    let Some(mut best) = attempt_at(samples, options, options, limit, any, abort)? else {
+    let Tried::Model(best) = at(options, any)? else {
         return Ok(None);
     };
-    if options.order.is_some() || !options.enforce_passivity || !best.passive_data {
+    let mut best = *best;
+    if options.order.is_some() || best.needs_no_other(options) {
         return Ok(Some(best));
     }
     // A model made passive only beyond the tolerance is fitted again more
@@ -463,25 +727,28 @@ fn attempt(
     // tighter one cannot either. For a DC value alone, a tighter fit further
     // from passive than the one at hand is not worth its enforcement.
     let mut scale = 1.0;
+    let mut limited = best.limited;
     while !best.sound() {
         scale *= 0.5;
-        let tighter = FitOptions {
-            relative_tolerance: options.relative_tolerance * scale,
-            absolute_tolerance: options.absolute_tolerance * scale,
-            ..*options
-        };
+        let tighter = options.tighter(scale);
         let below = if best.within() { best.gain } else { any };
-        let Some(candidate) = attempt_at(samples, &tighter, options, limit, below, abort)? else {
-            break;
+        let candidate = match at(&tighter, below)? {
+            Tried::Model(candidate) => candidate,
+            Tried::Further { limited: held } => {
+                limited |= held;
+                break;
+            }
         };
+        limited |= candidate.limited;
         let fitted = candidate.fitted;
         if candidate.better_than(&best) {
-            best = candidate;
+            best = *candidate;
         }
         if !fitted {
             break;
         }
     }
+    best.limited = limited;
     Ok(Some(best))
 }
 
@@ -491,14 +758,25 @@ fn attempt(
 /// before it is made passive.
 fn attempt_at(
     samples: &Samples<'_>,
-    fitted: &FitOptions,
-    measured: &FitOptions,
+    (fitted, measured): (&FitOptions, &FitOptions),
+    extraction: Extraction<'_>,
     limit: Option<usize>,
     below: f64,
     abort: &dyn AbortSignal,
-) -> Result<Option<Attempt>, FitError> {
+) -> Result<Tried, FitError> {
     let options = fitted;
-    let mut problem = Problem::new(samples, options, limit)?;
+    let judged = extraction;
+    let quiet: Vec<Arrivals>;
+    let extraction = match extraction {
+        Extraction::Each(arrivals, poles) => {
+            let scale = fitted.absolute_tolerance.max(fitted.relative_tolerance)
+                / measured.absolute_tolerance.max(measured.relative_tolerance);
+            quiet = quieter(arrivals, scale);
+            Extraction::Each(&quiet, poles)
+        }
+        other => other,
+    };
+    let mut problem = Problem::new(samples, options, extraction, limit)?;
     let mut outcome = problem.fit_order(options, abort);
     // Far above the band a model is its constant term. A model of passive
     // data whose constant could gain there is fitted again around one that
@@ -517,8 +795,9 @@ fn attempt_at(
         }
     }
     let fitted = outcome.is_ok();
+    let limited = problem.limited.get();
     if limit.is_some() && matches!(outcome, Err(FitError::NotReached { .. })) {
-        return Ok(None);
+        return Ok(Tried::Further { limited });
     }
     let mut model = match outcome {
         Ok((model, _)) => model,
@@ -527,11 +806,15 @@ fn attempt_at(
     };
     let Some((passivity, gain)) = passivity::settle(&problem, &mut model, options, below, abort)?
     else {
-        return Ok(None);
+        return Ok(Tried::Further { limited });
     };
     let report = FitReport {
         passivity,
-        ..measure(samples, measured, &model)
+        ..measure(samples, measured, Extraction::None, &model)
+    };
+    let miss = match extraction {
+        Extraction::Each(..) => measure(samples, measured, judged, &model).worst_error,
+        _ => report.worst_error,
     };
     let report = match report.passivity {
         ModelPassivity::Enforced { dc_change, .. } => FitReport {
@@ -544,14 +827,16 @@ fn attempt_at(
         _ => report,
     };
     let reached = options.order.is_some() || report.worst_error <= 1.0;
-    Ok(Some(Attempt {
+    Ok(Tried::Model(Box::new(Attempt {
         model,
+        limited,
         report,
+        miss,
         reached,
         passive_data: problem.passive_data,
         fitted,
         gain,
-    }))
+    })))
 }
 
 /// How far under 1 passivity enforcement brings a singular value, as a
@@ -564,32 +849,64 @@ struct Problem {
     omega_scale: f64,
     /// Scaled sample frequencies, `s = j·ω/ω₀`.
     s: Vec<Complex64>,
-    /// Each entry's samples with its delay taken out, entries by rows.
+    /// Each entry's samples with its first delay taken out, entries by rows.
     responses: Vec<Vec<Complex64>>,
     /// Each sample's least-squares weight, the reciprocal of its tolerance.
     weights: Vec<Vec<f64>>,
     dc: Option<Vec<f64>>,
-    /// Each entry's delay in scaled time.
-    delays: Vec<f64>,
+    /// Each entry's delays in scaled time, ascending.
+    delays: Vec<Vec<f64>>,
+    /// The turn `e^{-s·(τ_m - τ_0)}` of each of an entry's arrivals after its
+    /// first, at every sample.
+    later: Vec<Vec<Vec<Complex64>>>,
     /// Whether no sample's largest singular value exceeds 1 by more than
     /// the relative tolerance.
     passive_data: bool,
     /// A constant term every model takes as given, poles and residues
     /// fitted around it; `None` fits it with them.
-    fixed_constant: Option<Vec<f64>>,
+    fixed_constant: Option<Vec<Vec<f64>>>,
     /// The most poles the automatic order may take, besides the data's own
     /// limit.
     order_limit: Option<usize>,
+    /// Whether [`Self::order_limit`] kept a search from an order it would
+    /// have tried.
+    limited: Cell<bool>,
+    /// The poles the search for the order starts from; none for its own.
+    start: Vec<Pole>,
     /// How far under 1 passivity enforcement brings a singular value: a
     /// tenth of the tolerance of a unit response, so the room it leaves
     /// above rounding costs a tenth of the accuracy at most.
     margin: f64,
 }
 
+/// Which delays a model takes out of its entries.
+#[derive(Clone, Copy)]
+enum Extraction<'a> {
+    /// None: poles alone follow the data.
+    None,
+    /// One of each entry whose phase only turns, where that saves poles.
+    One,
+    /// Those of each entry's arrivals, in scaled time: its waves arrive apart
+    /// from each other. The search for the order starts from these poles, or
+    /// from none.
+    Each(&'a [Arrivals], &'a [Pole]),
+}
+
+impl Extraction<'_> {
+    /// What the noise in entry `entry`'s samples is not expected to exceed.
+    fn noise(&self, entry: usize) -> f64 {
+        match self {
+            Extraction::Each(arrivals, _) => arrivals[entry].noise,
+            _ => 0.0,
+        }
+    }
+}
+
 impl Problem {
     fn new(
         samples: &Samples<'_>,
         options: &FitOptions,
+        extraction: Extraction<'_>,
         order_limit: Option<usize>,
     ) -> Result<Self, FitError> {
         let ports = samples.ports;
@@ -643,22 +960,30 @@ impl Problem {
         let s: Vec<Complex64> = omega.iter().map(|&w| Complex64::new(0.0, w)).collect();
         let mut responses = Vec::with_capacity(entries);
         let mut weights = Vec::with_capacity(entries);
-        let mut delays = Vec::with_capacity(entries);
+        let mut delays: Vec<Vec<f64>> = Vec::with_capacity(entries);
+        let mut later: Vec<Vec<Vec<Complex64>>> = Vec::with_capacity(entries);
         for entry in 0..entries {
             let values: Vec<Complex64> = samples.matrices.iter().map(|m| m[entry]).collect();
+            // No model that follows the network is nearer a sample than the
+            // sample's own noise.
+            let noise = extraction.noise(entry);
             weights.push(
                 values
                     .iter()
                     .map(|v| {
                         1.0 / (options.relative_tolerance * v.norm() + options.absolute_tolerance)
+                            .max(noise)
                     })
                     .collect(),
             );
-            let tau = if options.extract_delay {
-                delay::estimate(&omega, &values, options.absolute_tolerance)
-            } else {
-                0.0
+            let taus = match extraction {
+                Extraction::None => vec![0.0],
+                Extraction::One => {
+                    vec![delay::estimate(&omega, &values, options.absolute_tolerance)]
+                }
+                Extraction::Each(arrivals, _) => arrivals[entry].delays.clone(),
             };
+            let tau = taus[0];
             responses.push(
                 values
                     .iter()
@@ -666,18 +991,24 @@ impl Problem {
                     .map(|(v, s)| v * (s * tau).exp())
                     .collect(),
             );
-            delays.push(tau);
+            later.push(
+                taus[1..]
+                    .iter()
+                    .map(|after| s.iter().map(|s| (-s * (after - tau)).exp()).collect())
+                    .collect(),
+            );
+            delays.push(taus);
         }
         // The poles are common to every entry, so the order follows the
         // entry that turns most. Delays are taken out only when that lowers
         // it: one entry's delay is no help while another turns as often.
-        if delays.iter().any(|&tau| tau > 0.0) {
+        if matches!(extraction, Extraction::One) && delays.iter().flatten().any(|&tau| tau > 0.0) {
             let plain: Vec<Vec<Complex64>> = (0..entries)
                 .map(|entry| samples.matrices.iter().map(|m| m[entry]).collect())
                 .collect();
             if turns(&responses, &weights) >= turns(&plain, &weights) {
                 responses = plain;
-                delays.iter_mut().for_each(|tau| *tau = 0.0);
+                delays.iter_mut().flatten().for_each(|tau| *tau = 0.0);
             }
         }
         let limit = passive_limit(options.relative_tolerance);
@@ -715,22 +1046,198 @@ impl Problem {
             weights,
             dc,
             delays,
+            later,
             passive_data,
             fixed_constant: None,
             order_limit,
+            limited: Cell::new(false),
+            start: match extraction {
+                Extraction::Each(_, poles) => poles.to_vec(),
+                _ => Vec::new(),
+            },
             margin,
         })
+    }
+
+    /// The arrivals of every entry within the tolerance; `None` when the
+    /// samples are too far apart to tell them.
+    fn arrivals(&self, abort: &dyn AbortSignal) -> Result<Option<Vec<Found>>, FitError> {
+        let omega: Vec<f64> = self.s.iter().map(|s| s.im).collect();
+        let mut found = Vec::with_capacity(self.responses.len());
+        for (response, weights) in self.responses.iter().zip(&self.weights) {
+            poll(abort)?;
+            let Some(arrivals) = arrivals::find(&omega, response, weights) else {
+                return Ok(None);
+            };
+            found.push(arrivals);
+        }
+        Ok(self.tells(&omega, &found).then_some(found))
+    }
+
+    /// Look for more arrivals than are in `found`, at `level` times the
+    /// tolerance; false, with `found` as it was, when the samples are too far
+    /// apart to tell what is there.
+    fn closer_arrivals(
+        &self,
+        found: &mut Vec<Found>,
+        level: f64,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, FitError> {
+        let omega: Vec<f64> = self.s.iter().map(|s| s.im).collect();
+        let mut more = found.clone();
+        for (entry, arrivals) in more.iter_mut().enumerate() {
+            poll(abort)?;
+            let (response, weights) = (&self.responses[entry], &self.weights[entry]);
+            if arrivals.closer(&omega, response, weights, level).is_none() {
+                return Ok(false);
+            }
+        }
+        let tells = self.tells(&omega, &more);
+        if tells {
+            *found = more;
+        }
+        Ok(tells)
+    }
+
+    /// Whether samples at `omega` tell the arrivals `found` from later ones.
+    /// What crosses to another port can come back, and an echo later than the
+    /// samples tell would read as an early one.
+    fn tells(&self, omega: &[f64], found: &[Found]) -> bool {
+        let across = (0..found.len())
+            .filter(|entry| entry / self.ports != entry % self.ports)
+            .flat_map(|entry| &found[entry].arrivals.delays)
+            .fold(0.0_f64, |most, &delay| most.max(delay));
+        2.0 * across <= arrivals::longest(omega)
     }
 
     fn sample_count(&self) -> usize {
         self.s.len()
     }
 
+    /// Where to hold a model with poles `poles` above the band, where there is
+    /// no data: a log grid up to a decade past the furthest pole, as many
+    /// points as the band has samples, each with the poles' basis there.
+    fn beyond(&self, poles: &[Pole]) -> Vec<(f64, Vec<Complex64>)> {
+        let furthest = poles.iter().fold(1.0_f64, |m, p| m.max(p.value().norm()));
+        let count = self.sample_count().max(1);
+        (1..=count)
+            .map(|i| {
+                let omega = ((10.0 * furthest).ln() * i as f64 / count as f64).exp();
+                let mut row = Vec::new();
+                basis::evaluate(poles, Complex64::new(0.0, omega), &mut row);
+                (omega, row)
+            })
+            .collect()
+    }
+
+    /// What asks an arrival to be small above the band, a unit response there
+    /// counting as one tolerance at a sample: the triangle `R`, one column
+    /// for each coefficient and one for the constant term, for which
+    /// `|R·(c, d)|²` is the sum of its squares over [`Self::beyond`]. `None`
+    /// where every entry is one arrival, whose poles the band alone decides.
+    ///
+    /// The band says little of what a long line does above it, and a model
+    /// that rises there gains at every ripple.
+    fn held(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Option<Matrix>, FitError> {
+        if !self.has_arrivals() {
+            return Ok(None);
+        }
+        let beyond = self.beyond(poles);
+        let order = basis::order(poles);
+        let mut rows = Matrix::zeros((2 * beyond.len()).max(order + 1), order + 1);
+        for (i, (_, row)) in beyond.iter().enumerate() {
+            for (n, phi) in row.iter().enumerate() {
+                rows.set(2 * i, n, phi.re);
+                rows.set(2 * i + 1, n, phi.im);
+            }
+            rows.set(2 * i, order, 1.0);
+        }
+        dense::householder(&mut rows, None, abort)?;
+        Ok(Some(rows))
+    }
+
     /// The most poles the data supports: the relocation's unknowns per entry,
-    /// two per pole and the constant, fewer than its equations, two per
-    /// sample.
+    /// one per pole and a constant for each arrival and one more per pole,
+    /// fewer than its equations, two per sample.
     fn largest_order(&self) -> usize {
-        self.sample_count().saturating_sub(2)
+        let arrivals = self.delays.iter().map(Vec::len).max().unwrap_or(1);
+        (2 * self.sample_count()).saturating_sub(arrivals + 3) / (arrivals + 1)
+    }
+
+    /// Entry `entry`'s basis at sample `i` over all its coefficients, from
+    /// the poles' basis there, `row`: each arrival's turned by its delay
+    /// after the first.
+    fn entry_row<'r>(
+        &self,
+        entry: usize,
+        i: usize,
+        row: &'r [Complex64],
+    ) -> std::borrow::Cow<'r, [Complex64]> {
+        let later = &self.later[entry];
+        if later.is_empty() {
+            return row.into();
+        }
+        let mut whole = Vec::with_capacity((later.len() + 1) * row.len());
+        whole.extend_from_slice(row);
+        for turn in later {
+            whole.extend(row.iter().map(|phi| phi * turn[i]));
+        }
+        whole.into()
+    }
+
+    /// What entry `entry`'s constant terms `constants` add up to at sample
+    /// `i`, its first delay taken out.
+    fn constant_at(&self, entry: usize, i: usize, constants: &[f64]) -> Complex64 {
+        self.later[entry]
+            .iter()
+            .zip(&constants[1..])
+            .fold(Complex64::from(constants[0]), |sum, (turn, d)| {
+                sum + turn[i] * d
+            })
+    }
+
+    /// `model`'s entry `entry` at sample `i`, its first delay taken out, from
+    /// the poles' basis there.
+    fn fitted(
+        &self,
+        model: &RationalModel,
+        entry: usize,
+        i: usize,
+        row: &[Complex64],
+    ) -> Complex64 {
+        let mut arrivals = model.arrivals_of(entry).map(|(_, coefficients, d)| {
+            row.iter()
+                .zip(coefficients)
+                .map(|(phi, c)| phi * c)
+                .sum::<Complex64>()
+                + d
+        });
+        let first = arrivals.next().unwrap_or_default();
+        arrivals
+            .zip(&self.later[entry])
+            .fold(first, |sum, (value, turn)| sum + turn[i] * value)
+    }
+
+    /// What each arrival after its entry's first weighs over the samples,
+    /// against their tolerances, with its entry and its place there.
+    fn later_energies(&self, model: &RationalModel) -> Vec<(f64, usize, usize)> {
+        let rows = self.basis_rows(&model.poles);
+        let mut energies = Vec::new();
+        for entry in 0..self.responses.len() {
+            for (m, (_, coefficients, d)) in model.arrivals_of(entry).enumerate().skip(1) {
+                let energy = rows
+                    .iter()
+                    .zip(&self.weights[entry])
+                    .map(|(row, w)| {
+                        let value: Complex64 =
+                            row.iter().zip(coefficients).map(|(phi, c)| phi * c).sum();
+                        ((value + d) * w).norm_sqr()
+                    })
+                    .sum();
+                energies.push((energy, entry, m));
+            }
+        }
+        energies
     }
 
     /// The model the coefficients make, in seconds and scaled frequency.
@@ -738,18 +1245,18 @@ impl Problem {
         &self,
         poles: Vec<Pole>,
         coefficients: Vec<Vec<f64>>,
-        constant: Vec<f64>,
+        constants: Vec<Vec<f64>>,
     ) -> RationalModel {
         RationalModel {
             ports: self.ports,
             omega_scale: self.omega_scale,
             poles,
             coefficients,
-            constant,
+            constants,
             delays_s: self
                 .delays
                 .iter()
-                .map(|tau| tau / self.omega_scale)
+                .map(|delays| delays.iter().map(|tau| tau / self.omega_scale).collect())
                 .collect(),
         }
     }
@@ -782,12 +1289,23 @@ impl Problem {
             });
         }
         // The search starts with a pole for each turn the data makes: a
-        // response that ripples across the band gains little from fewer.
-        let mut poles = self.starting_poles(self.turns().clamp(2, largest.max(2)).min(largest));
+        // response that ripples across the band gains little from fewer. Where
+        // the ripple is one arrival against another their delays make it, and
+        // the search starts with a pair.
+        let turns = if self.has_arrivals() { 2 } else { self.turns() };
+        let mut poles = self.starting_poles(turns.clamp(2, largest.max(2)).min(largest));
+        if largest < supported && turns > largest {
+            self.limited.set(true);
+        }
         // Each round's worst and root-mean-square errors.
         let mut history: Vec<(f64, f64)> = Vec::new();
         // The largest order known to miss the tolerance.
         let mut short = 0;
+        if !self.start.is_empty() {
+            // No fewer were enough where these come from.
+            poles = self.start.clone();
+            short = basis::order(&poles) - 1;
+        }
         loop {
             let iterations = if history.is_empty() { 10 } else { 5 };
             let (model, report) = self.settle_poles(&mut poles, iterations, abort)?;
@@ -813,6 +1331,9 @@ impl Problem {
                 let (worst_before, rms_before) = history[history.len() - 5];
                 worst > 0.9 * worst_before && rms > 0.9 * rms_before
             };
+            if largest < supported && !stalled && order + 2 * (order / 4).max(1) > largest {
+                self.limited.set(true);
+            }
             if order >= largest || stalled {
                 return Err(FitError::NotReached {
                     model: Box::new(best_model),
@@ -865,9 +1386,15 @@ impl Problem {
             for pole in poles {
                 let span = column..column + width(pole);
                 let mut energy = 0.0;
-                for (coefficients, weights) in best.0.coefficients.iter().zip(&self.weights) {
-                    for (row, w) in rows.iter().zip(weights) {
-                        let term: Complex64 = span.clone().map(|n| row[n] * coefficients[n]).sum();
+                for (entry, weights) in self.weights.iter().enumerate() {
+                    for (i, (row, w)) in rows.iter().zip(weights).enumerate() {
+                        let mut arrivals = best.0.arrivals_of(entry).map(|(_, c, _)| {
+                            span.clone().map(|n| row[n] * c[n]).sum::<Complex64>()
+                        });
+                        let first = arrivals.next().unwrap_or_default();
+                        let term = arrivals
+                            .zip(&self.later[entry])
+                            .fold(first, |sum, (term, turn)| sum + turn[i] * term);
                         energy += (term * w).norm_sqr();
                     }
                 }
@@ -984,12 +1511,7 @@ impl Problem {
             basis::evaluate(&model.poles, s, &mut basis);
             let mut error = 0.0_f64;
             for (entry, response) in self.responses.iter().enumerate() {
-                let fitted: Complex64 = basis
-                    .iter()
-                    .zip(&model.coefficients[entry])
-                    .map(|(phi, c)| phi * c)
-                    .sum::<Complex64>()
-                    + model.constant[entry];
+                let fitted = self.fitted(model, entry, i, &basis);
                 error = error.max((fitted - response[i]).norm() * self.weights[entry][i]);
             }
             worst.push((error, s.im));
@@ -1022,26 +1544,42 @@ impl Problem {
     /// poles. A fixed constant term is taken out of each entry first and the
     /// rest fitted without one, so the model tends to it far above the band.
     fn relocate(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Vec<Pole>, FitError> {
-        use dense::Matrix;
         let order = basis::order(poles);
         let samples = self.sample_count();
         let width = order + 1;
-        // The numerator's columns: the basis, and its constant when free.
-        let numerator = order + usize::from(self.fixed_constant.is_none());
+        // Each arrival's columns in the numerator: the basis, and its
+        // constant when free.
+        let columns = order + usize::from(self.fixed_constant.is_none());
         let rows = self.responses.len() * width + 1;
         let basis_rows = self.basis_rows(poles);
+        let held = self.held(poles, abort)?;
         let mut stacked = Matrix::zeros(rows, width);
         let mut energy = 0.0;
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
-            let offset = self
-                .fixed_constant
-                .as_ref()
-                .map_or(0.0, |constant| constant[entry]);
-            let mut a = Matrix::zeros(2 * samples, numerator + width);
+            let later = &self.later[entry];
+            let numerator = (later.len() + 1) * columns;
+            let above = if held.is_some() {
+                numerator / columns * width
+            } else {
+                0
+            };
+            let mut a = Matrix::zeros(2 * samples + above, numerator + width);
+            if let Some(held) = &held {
+                for m in 0..=later.len() {
+                    for r in 0..width {
+                        for n in r..columns {
+                            a.set(2 * samples + m * width + r, m * columns + n, held.at(r, n));
+                        }
+                    }
+                }
+            }
             for i in 0..samples {
                 let w = weights[i];
-                let f = response[i] - offset;
+                let f = match &self.fixed_constant {
+                    Some(constant) => response[i] - self.constant_at(entry, i, &constant[entry]),
+                    None => response[i],
+                };
                 for (n, phi) in basis_rows[i].iter().enumerate() {
                     let phi = phi * w;
                     a.set(i, n, phi.re);
@@ -1050,8 +1588,21 @@ impl Problem {
                     a.set(i, numerator + n, g.re);
                     a.set(samples + i, numerator + n, g.im);
                 }
-                if numerator > order {
+                if columns > order {
                     a.set(i, order, w);
+                }
+                for (m, turn) in later.iter().enumerate() {
+                    let first = (m + 1) * columns;
+                    let turn = turn[i] * w;
+                    for (n, phi) in basis_rows[i].iter().enumerate() {
+                        let phi = phi * turn;
+                        a.set(i, first + n, phi.re);
+                        a.set(samples + i, first + n, phi.im);
+                    }
+                    if columns > order {
+                        a.set(i, first + order, turn.re);
+                        a.set(samples + i, first + order, turn.im);
+                    }
                 }
                 let g = -(f * w);
                 a.set(i, numerator + order, g.re);
@@ -1107,7 +1658,19 @@ impl Problem {
         Ok(basis::poles_from_eigenvalues(&eigenvalues)
             .into_iter()
             .map(Pole::stabilized)
+            .map(|pole| {
+                if self.has_arrivals() {
+                    past_the_band(pole)
+                } else {
+                    pole
+                }
+            })
             .collect())
+    }
+
+    /// Whether an entry has more than one arrival.
+    fn has_arrivals(&self) -> bool {
+        self.later.iter().any(|later| !later.is_empty())
     }
 
     /// Every sample's basis row.
@@ -1131,7 +1694,7 @@ impl Problem {
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
         match &self.fixed_constant {
-            Some(constant) => self.identify_with_constant(poles, constant, abort),
+            Some(constants) => self.identify_with_constant(poles, constants, abort),
             None => self.identify_damped(poles, RESIDUE_DAMPING, abort),
         }
     }
@@ -1144,26 +1707,62 @@ impl Problem {
         damping: f64,
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
-        use dense::Matrix;
         let order = basis::order(poles);
         let samples = self.sample_count();
         let basis_rows = self.basis_rows(poles);
         let mut at_dc = Vec::new();
         basis::evaluate(poles, Complex64::new(0.0, 0.0), &mut at_dc);
         let free_constant = self.dc.is_none();
-        let width = order + usize::from(free_constant);
+        let held = self.held(poles, abort)?;
         let mut coefficients = Vec::with_capacity(self.responses.len());
-        let mut constant = Vec::with_capacity(self.responses.len());
+        let mut constants = Vec::with_capacity(self.responses.len());
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
             let target_dc = self.dc.as_ref().map(|dc| dc[entry]);
+            // The first arrival's coefficients and, when free, its constant;
+            // then each later one's coefficients and constant.
+            let later = &self.later[entry];
+            let first = order + usize::from(free_constant);
+            let width = first + later.len() * (order + 1);
             if width == 0 {
                 coefficients.push(Vec::new());
-                constant.push(target_dc.unwrap_or(0.0));
+                constants.push(vec![target_dc.unwrap_or(0.0)]);
                 continue;
             }
-            let mut a = Matrix::zeros(2 * samples, width);
-            let mut b = Matrix::zeros(2 * samples, 1);
+            let above = if held.is_some() {
+                (later.len() + 1) * (order + 1)
+            } else {
+                0
+            };
+            let mut a = Matrix::zeros(2 * samples + above, width);
+            let mut b = Matrix::zeros(2 * samples + above, 1);
+            if let Some(held) = &held {
+                for r in 0..=order {
+                    // The first arrival's constant, when it is not free, is
+                    // what the rest leaves of the DC value.
+                    let left = if free_constant {
+                        0.0
+                    } else {
+                        held.at(r, order)
+                    };
+                    for (n, phi) in at_dc.iter().enumerate() {
+                        a.set(2 * samples + r, n, held.at(r, n) - left * phi.re);
+                    }
+                    if free_constant {
+                        a.set(2 * samples + r, order, held.at(r, order));
+                    }
+                    b.set(2 * samples + r, 0, -left * target_dc.unwrap_or(0.0));
+                    for m in 0..later.len() {
+                        let column = first + m * (order + 1);
+                        for n in 0..=order {
+                            let at_dc = at_dc.get(n).map_or(1.0, |phi| phi.re);
+                            a.set(2 * samples + r, column + n, -left * at_dc);
+                            let row = 2 * samples + (m + 1) * (order + 1) + r;
+                            a.set(row, column + n, held.at(r, n));
+                        }
+                    }
+                }
+            }
             for i in 0..samples {
                 let w = weights[i];
                 for n in 0..order {
@@ -1177,40 +1776,62 @@ impl Problem {
                 if free_constant {
                     a.set(i, order, w);
                 }
+                // The first constant makes up the DC value, so whatever a
+                // later arrival adds there it takes away.
+                for (m, turn) in later.iter().enumerate() {
+                    let column = first + m * (order + 1);
+                    for n in 0..=order {
+                        let phi = basis_rows[i].get(n).copied().unwrap_or(Complex64::ONE);
+                        let phi = match target_dc {
+                            Some(_) => {
+                                turn[i] * phi - at_dc.get(n).copied().unwrap_or(Complex64::ONE)
+                            }
+                            None => turn[i] * phi,
+                        } * w;
+                        a.set(i, column + n, phi.re);
+                        a.set(samples + i, column + n, phi.im);
+                    }
+                }
                 let f = (response[i] - target_dc.unwrap_or(0.0)) * w;
                 b.set(i, 0, f.re);
                 b.set(samples + i, 0, f.im);
             }
             let x = dense::damped_least_squares(a, b, damping, abort)?;
-            let row: Vec<f64> = (0..order).map(|n| x.at(n, 0)).collect();
+            let mut row: Vec<f64> = (0..order).map(|n| x.at(n, 0)).collect();
+            let mut after = Vec::with_capacity(later.len());
+            for m in 0..later.len() {
+                let column = first + m * (order + 1);
+                row.extend((0..order).map(|n| x.at(column + n, 0)));
+                after.push(x.at(column + order, 0));
+            }
             let d = match target_dc {
                 Some(dc) => {
                     dc - row
                         .iter()
-                        .zip(&at_dc)
+                        .zip(at_dc.iter().cycle())
                         .map(|(c, phi)| c * phi.re)
                         .sum::<f64>()
+                        - after.iter().sum::<f64>()
                 }
                 None => x.at(order, 0),
             };
             coefficients.push(row);
-            constant.push(d);
+            constants.push(std::iter::once(d).chain(after).collect());
         }
-        let model = self.model(poles.to_vec(), coefficients, constant);
+        let model = self.model(poles.to_vec(), coefficients, constants);
         let report = self.assess(&model, &basis_rows);
         Ok((model, report))
     }
 
-    /// The residues for fixed `poles` and a fixed constant term `constant`,
+    /// The residues for fixed `poles` and fixed constant terms `constants`,
     /// by weighted least squares per entry, with the DC value held exactly
     /// when it is given; and how close the model comes.
     fn identify_with_constant(
         &self,
         poles: &[Pole],
-        constant: &[f64],
+        constants: &[Vec<f64>],
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
-        use dense::Matrix;
         let order = basis::order(poles);
         let samples = self.sample_count();
         let basis_rows = self.basis_rows(poles);
@@ -1220,36 +1841,67 @@ impl Problem {
         // With a DC value, the residue whose basis weighs most at DC is
         // eliminated by `Σ c·φ(0) = dc - d`.
         let pivot = (0..order).max_by(|&a, &b| h[a].abs().total_cmp(&h[b].abs()));
+        let above_band = self.held(poles, abort)?;
         let mut coefficients = Vec::with_capacity(self.responses.len());
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
-            let d = constant[entry];
-            let held = self.dc.as_ref().map(|dc| dc[entry] - d);
+            let constants = &constants[entry];
+            let width = constants.len() * order;
+            let held = self
+                .dc
+                .as_ref()
+                .map(|dc| dc[entry] - constants.iter().sum::<f64>());
             let eliminated = match (held, pivot) {
                 (Some(_), Some(p)) if h[p] != 0.0 => Some(p),
                 _ => None,
             };
-            let free: Vec<usize> = (0..order).filter(|&n| Some(n) != eliminated).collect();
+            let free: Vec<usize> = (0..width).filter(|&n| Some(n) != eliminated).collect();
             if free.is_empty() {
-                let mut row = vec![0.0; order];
+                let mut row = vec![0.0; width];
                 if let (Some(p), Some(r)) = (eliminated, held) {
                     row[p] = r / h[p];
                 }
                 coefficients.push(row);
                 continue;
             }
-            let mut a = Matrix::zeros(2 * samples, free.len());
-            let mut b = Matrix::zeros(2 * samples, 1);
+            let above = if above_band.is_some() {
+                constants.len() * (order + 1)
+            } else {
+                0
+            };
+            let mut a = Matrix::zeros(2 * samples + above, free.len());
+            let mut b = Matrix::zeros(2 * samples + above, 1);
+            if let Some(above_band) = &above_band {
+                for (m, d) in constants.iter().enumerate() {
+                    for r in 0..=order {
+                        let row = 2 * samples + m * (order + 1) + r;
+                        let at = |n: usize| above_band.at(r, n);
+                        let mut f = -d * at(order);
+                        if let (Some(p), Some(r), 0) = (eliminated, held, m) {
+                            f -= at(p) * (r / h[p]);
+                        }
+                        for (column, &n) in free.iter().enumerate() {
+                            let mut value = if n / order == m { at(n % order) } else { 0.0 };
+                            if let (Some(p), 0) = (eliminated, m) {
+                                value -= at(p) * (h[n % order] / h[p]);
+                            }
+                            a.set(row, column, value);
+                        }
+                        b.set(row, 0, f);
+                    }
+                }
+            }
             for i in 0..samples {
                 let w = weights[i];
-                let mut f = response[i] - d;
+                let basis_row = self.entry_row(entry, i, &basis_rows[i]);
+                let mut f = response[i] - self.constant_at(entry, i, constants);
                 if let (Some(p), Some(r)) = (eliminated, held) {
-                    f -= basis_rows[i][p] * (r / h[p]);
+                    f -= basis_row[p] * (r / h[p]);
                 }
                 for (column, &n) in free.iter().enumerate() {
-                    let mut phi = basis_rows[i][n];
+                    let mut phi = basis_row[n];
                     if let Some(p) = eliminated {
-                        phi -= basis_rows[i][p] * (h[n] / h[p]);
+                        phi -= basis_row[p] * (h[n % order] / h[p]);
                     }
                     let phi = phi * w;
                     a.set(i, column, phi.re);
@@ -1260,17 +1912,17 @@ impl Problem {
                 b.set(samples + i, 0, f.im);
             }
             let x = dense::damped_least_squares(a, b, RESIDUE_DAMPING, abort)?;
-            let mut row = vec![0.0; order];
+            let mut row = vec![0.0; width];
             for (column, &n) in free.iter().enumerate() {
                 row[n] = x.at(column, 0);
             }
             if let (Some(p), Some(r)) = (eliminated, held) {
-                let rest: f64 = free.iter().map(|&n| h[n] * row[n]).sum();
+                let rest: f64 = free.iter().map(|&n| h[n % order] * row[n]).sum();
                 row[p] = (r - rest) / h[p];
             }
             coefficients.push(row);
         }
-        let model = self.model(poles.to_vec(), coefficients, constant.to_vec());
+        let model = self.model(poles.to_vec(), coefficients, constants.to_vec());
         let report = self.assess(&model, &basis_rows);
         Ok((model, report))
     }
@@ -1285,17 +1937,12 @@ impl Problem {
             worst_entry: (0, 0),
             rms_error: 0.0,
             passivity: ModelPassivity::Passive,
-            delay_extracted: self.delays.iter().any(|&tau| tau > 0.0),
+            delay_extracted: self.delays.iter().flatten().any(|&tau| tau > 0.0),
         };
         let mut squares = 0.0;
         for (entry, response) in self.responses.iter().enumerate() {
             for (i, row) in basis_rows.iter().enumerate() {
-                let fitted: Complex64 = row
-                    .iter()
-                    .zip(&model.coefficients[entry])
-                    .map(|(phi, c)| phi * c)
-                    .sum::<Complex64>()
-                    + model.constant[entry];
+                let fitted = self.fitted(model, entry, i, row);
                 let error = (fitted - response[i]).norm() * self.weights[entry][i];
                 squares += error * error;
                 if error > report.worst_error || !error.is_finite() {
@@ -1317,8 +1964,13 @@ impl Problem {
 }
 
 /// How far `model` is from `samples`, as a share of each sample's tolerance
-/// in `options`.
-fn measure(samples: &Samples<'_>, options: &FitOptions, model: &RationalModel) -> FitReport {
+/// in `options`, or of the noise `extraction` found in it where that is more.
+fn measure(
+    samples: &Samples<'_>,
+    options: &FitOptions,
+    extraction: Extraction<'_>,
+    model: &RationalModel,
+) -> FitReport {
     let mut report = FitReport {
         order: model.order(),
         worst_error: 0.0,
@@ -1326,13 +1978,13 @@ fn measure(samples: &Samples<'_>, options: &FitOptions, model: &RationalModel) -
         worst_entry: (0, 0),
         rms_error: 0.0,
         passivity: ModelPassivity::Passive,
-        delay_extracted: model.delays_s.iter().any(|&tau| tau > 0.0),
+        delay_extracted: model.has_delay(),
     };
     let mut squares = 0.0;
     for (&frequency, data) in samples.frequencies_hz.iter().zip(samples.matrices) {
         for (entry, (value, target)) in model.at_frequency(frequency).iter().zip(data).enumerate() {
-            let error = (value - target).norm()
-                / (options.relative_tolerance * target.norm() + options.absolute_tolerance);
+            let tolerance = options.relative_tolerance * target.norm() + options.absolute_tolerance;
+            let error = (value - target).norm() / tolerance.max(extraction.noise(entry));
             squares += error * error;
             if error > report.worst_error || !error.is_finite() {
                 report.worst_error = if error.is_finite() {
@@ -1386,6 +2038,27 @@ fn turns(responses: &[Vec<Complex64>], weights: &[Vec<f64>]) -> usize {
         }
     }
     most
+}
+
+/// `pole`, or for one past the band, whose top is 1, that peaks there, the one
+/// as far from the band's top whose terms do not. The data tells a pole past
+/// the band by that distance alone, not how it is damped, and a model with
+/// delays turns a peak into gain at every ripple. A pole falls as far to the
+/// left as it is up peaks nowhere; one nearer than that is put straight left
+/// of the band's top.
+fn past_the_band(pole: Pole) -> Pole {
+    let top = Complex64::new(0.0, 1.0);
+    match pole {
+        Pole::Pair(value) if value.im > 1.0 && value.im > -value.re => {
+            let far = (value - top).norm();
+            Pole::Pair(if far * far > 0.5 {
+                Complex64::new(-1.0, 1.0) * 0.5 * (1.0 + (2.0 * far * far - 1.0).sqrt())
+            } else {
+                top - far
+            })
+        }
+        _ => pole,
+    }
 }
 
 /// The largest relative move between two pole lists, or infinity when they

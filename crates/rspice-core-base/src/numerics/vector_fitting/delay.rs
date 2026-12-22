@@ -29,6 +29,29 @@ const STEADY_FLOOR: f64 = 0.8;
 /// `omega` (ascending, normalised) with values `values`; zero when none is.
 /// Readings where the entry is below `floor` are not used.
 pub(super) fn estimate(omega: &[f64], values: &[Complex64], floor: f64) -> f64 {
+    let top = omega.iter().copied().fold(0.0, f64::max);
+    match self::floor(omega, values, floor) {
+        Some(Floor { delay, median })
+            if delay > 0.0
+                && delay * top >= std::f64::consts::PI
+                && delay >= STEADY_FLOOR * median =>
+        {
+            delay
+        }
+        _ => 0.0,
+    }
+}
+
+/// The floor of an entry's group delay across the band.
+pub(super) struct Floor {
+    pub delay: f64,
+    pub median: f64,
+}
+
+/// The floor of the group delay of an entry sampled at `omega` with values
+/// `values`, from the readings where it is not below `floor`; `None` without
+/// two of them.
+pub(super) fn floor(omega: &[f64], values: &[Complex64], floor: f64) -> Option<Floor> {
     let largest = values.iter().map(|v| v.norm()).fold(0.0, f64::max);
     let threshold = floor.max(1e-3 * largest);
     let mut readings = Vec::new();
@@ -49,17 +72,14 @@ pub(super) fn estimate(omega: &[f64], values: &[Complex64], floor: f64) -> f64 {
         previous = Some((w, phase));
     }
     if readings.len() < 2 {
-        return 0.0;
+        return None;
     }
     readings.sort_by(f64::total_cmp);
     let percentile = |share: f64| readings[((readings.len() - 1) as f64 * share).round() as usize];
-    let delay = percentile(FLOOR_PERCENTILE);
-    let top = omega.iter().copied().fold(0.0, f64::max);
-    if delay <= 0.0 || delay * top < std::f64::consts::PI || delay < STEADY_FLOOR * percentile(0.5)
-    {
-        return 0.0;
-    }
-    delay
+    Some(Floor {
+        delay: percentile(FLOOR_PERCENTILE),
+        median: percentile(0.5),
+    })
 }
 
 #[cfg(test)]

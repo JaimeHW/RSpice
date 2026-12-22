@@ -12,8 +12,9 @@
 //! Cholesky factor, far cheaper than finding its largest singular value,
 //! which is found only where the test fails. The grid alone searches a model
 //! still being changed; the Hamiltonian confirms one the grid passes. A
-//! model with delays has no finite Hamiltonian; the grid, dense enough to
-//! follow its delays, stands alone.
+//! model with delays has no finite Hamiltonian. It is searched from DC up
+//! at points as close as it takes for none of its gain to fit between two
+//! ([`delayed_points`]).
 //!
 //! **Enforcing.** For any unit vectors `u` and `v` and any frequency,
 //! `Re(uᴴ·S·v)` is at most the largest singular value of `S` and is linear
@@ -108,12 +109,7 @@ pub(super) fn settle(
     below: f64,
     abort: &dyn AbortSignal,
 ) -> Result<Option<(ModelPassivity, f64)>, FitError> {
-    // The sampled grid first; the Hamiltonian, which finds every crossing
-    // however narrow, only when the grid passes the model.
-    let mut violations = find(problem, model, false, abort)?;
-    if violations.is_empty() {
-        violations = find(problem, model, true, abort)?;
-    }
+    let violations = find(problem, model, abort)?;
     let Some(worst) = violations
         .iter()
         .max_by(|a, b| a.top.value.total_cmp(&b.top.value))
@@ -181,13 +177,108 @@ fn top_at(model: &RationalModel, omega: f64) -> TopSingular {
     top_singular(&matrix, model.ports)
 }
 
-/// Every band where the model is not passive, at its peak.
+/// Bands where the model is not passive, each at its peak; none only for a
+/// model that is passive at every frequency, but where its constant terms
+/// could gain on their own ([`bounded_constant`]).
+///
+/// The sampled grid is searched first, and by the Hamiltonian, which finds
+/// every crossing however narrow, only a model the grid passes: what the grid
+/// shows is enough to go on with, though it need not be the highest.
 fn find(
+    problem: &Problem,
+    model: &RationalModel,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Violation>, FitError> {
+    if !model.has_delay() {
+        let violations = peaks(model, sampled_points(problem, model, false, abort)?, abort)?;
+        if !violations.is_empty() {
+            return Ok(violations);
+        }
+    }
+    find_every(problem, model, abort)
+}
+
+/// [`find`], with every band there is.
+fn find_every(
+    problem: &Problem,
+    model: &RationalModel,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Violation>, FitError> {
+    let points = if model.has_delay() {
+        delayed_points(model, abort)?
+    } else {
+        sampled_points(problem, model, true, abort)?
+    };
+    peaks(model, points, abort)
+}
+
+/// The peak of each band of `model`'s gain that `points` show.
+fn peaks(
+    model: &RationalModel,
+    (points, gaining): (Vec<f64>, Vec<bool>),
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Violation>, FitError> {
+    let mut values = vec![f64::NEG_INFINITY; points.len()];
+    for i in 0..points.len() {
+        if i % 64 == 0 {
+            poll(abort)?;
+        }
+        if gaining[i.saturating_sub(1)..=(i + 1).min(points.len() - 1)]
+            .iter()
+            .any(|&g| g)
+        {
+            values[i] = top_at(model, points[i]).value;
+        }
+    }
+    let mut violations: Vec<Violation> = Vec::new();
+    for i in 0..points.len() {
+        let here = values[i];
+        if !gaining[i] || here <= 1.0 + ROUNDING {
+            continue;
+        }
+        let left = if i > 0 {
+            values[i - 1]
+        } else {
+            f64::NEG_INFINITY
+        };
+        let right = values.get(i + 1).copied().unwrap_or(f64::NEG_INFINITY);
+        if here < left || here < right {
+            continue;
+        }
+        let lo = if i > 0 { points[i - 1] } else { points[i] };
+        let hi = points.get(i + 1).copied().unwrap_or(points[i]);
+        poll(abort)?;
+        let omega = refine_peak(model, lo, points[i], hi);
+        let top = top_at(model, omega);
+        let top = if top.value >= here {
+            top
+        } else {
+            top_at(model, points[i])
+        };
+        let omega = if top.value >= here { omega } else { points[i] };
+        if violations
+            .iter()
+            .any(|v| (v.omega - omega).abs() <= 1e-9 * omega.max(1e-9))
+        {
+            continue;
+        }
+        violations.push(Violation {
+            omega,
+            top,
+            beside: [lo, hi],
+        });
+    }
+    Ok(violations)
+}
+
+/// The points at which a model without delays is searched, and whether it gains
+/// at each.
+fn sampled_points(
     problem: &Problem,
     model: &RationalModel,
     hamiltonian: bool,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Violation>, FitError> {
+) -> Result<(Vec<f64>, Vec<bool>), FitError> {
     let mut points: Vec<f64> = problem.s.iter().map(|s| s.im).collect();
     let low = problem.lowest_omega();
     // A log grid from a decade under the band to a decade past the
@@ -199,20 +290,9 @@ fn find(
     let grid = (4 * problem.sample_count()).max(400);
     let (start, end) = ((low / 10.0).ln(), (10.0 * furthest).ln());
     points.extend((0..=grid).map(|i| (start + (end - start) * i as f64 / grid as f64).exp()));
-    // A linear grid fine enough for the longest delay to turn an eighth of a
-    // turn between points.
-    let longest = model
-        .delays_s
-        .iter()
-        .fold(0.0_f64, |m, tau| m.max(tau * model.omega_scale));
-    if longest > 0.0 {
-        let step = std::f64::consts::PI / (4.0 * longest);
-        let count = (2.0 / step).ceil() as usize;
-        points.extend((0..=count).map(|i| i as f64 * step));
-    }
     points.push(0.0);
     // Far above the band only the constant term is left.
-    points.push(1e6);
+    points.push(FAR);
     let crossings = if hamiltonian {
         hamiltonian_crossings(model, abort)?
     } else {
@@ -242,53 +322,234 @@ fn find(
         let matrix = model.evaluate(Complex64::new(0.0, omega * model.omega_scale));
         gaining.push(!all_under(&matrix, model.ports, 1.0 + ROUNDING));
     }
-    let mut values = vec![f64::NEG_INFINITY; points.len()];
-    for i in 0..points.len() {
-        if gaining[i.saturating_sub(1)..=(i + 1).min(points.len() - 1)]
-            .iter()
-            .any(|&g| g)
-        {
-            values[i] = top_at(model, points[i]).value;
+    Ok((points, gaining))
+}
+
+/// Far above the band, where only the constant term of a model is left, in
+/// scaled frequency.
+const FAR: f64 = 1e6;
+
+/// An eighth of a turn: how far the longest delay of a model may turn between
+/// two points where it gains, for the peaks between them to be told apart.
+const EIGHTH_TURN: f64 = std::f64::consts::FRAC_PI_4;
+
+/// Scaled frequencies from DC up, ending with one without end, between which
+/// no pole's term of `model` turns by more than half of [`EIGHTH_TURN`]. The
+/// term turns as `atan((ω - β)/α)` does, so each pole's are even in that
+/// angle.
+fn pole_grid(model: &RationalModel) -> Vec<f64> {
+    let mut points = vec![0.0, f64::INFINITY];
+    for pole in &model.poles {
+        let value = pole.value();
+        for step in -3..=3 {
+            let angle = 0.5 * EIGHTH_TURN * f64::from(step);
+            points.push(value.im + value.re.abs() * angle.tan());
         }
     }
-    let mut violations: Vec<Violation> = Vec::new();
-    for i in 0..points.len() {
-        let here = values[i];
-        if !gaining[i] || here <= 1.0 + ROUNDING {
-            continue;
+    points.retain(|w| *w >= 0.0);
+    points.sort_by(f64::total_cmp);
+    points.dedup();
+    points
+}
+
+/// The most the second derivative of `model`'s matrix with respect to scaled
+/// frequency can be from `lo` to `hi`, as a singular value; `None` where the
+/// model cannot gain there, whatever the phases of its arrivals.
+///
+/// Each arrival is a delay times a sum of terms `r/(jω - p)`. Over the stretch
+/// a term is largest where it is nearest its pole, and so are its derivatives,
+/// which bounds the arrival's size and theirs. One delay taken out of the
+/// whole matrix changes no singular value; the mean of the delays, each
+/// weighted by its arrival's size, leaves the least of them.
+fn curvature(model: &RationalModel, lo: f64, hi: f64) -> Option<f64> {
+    let nearest: Vec<(f64, f64)> = model
+        .poles
+        .iter()
+        .map(|pole| {
+            let value = pole.value();
+            let from = |beta: f64| value.re.hypot(beta.clamp(lo, hi) - beta);
+            (from(value.im), from(-value.im))
+        })
+        .collect();
+    let middle = 0.5 * (lo + hi);
+    let mut basis = Vec::new();
+    if middle.is_finite() {
+        basis::evaluate(&model.poles, Complex64::new(0.0, middle), &mut basis);
+    }
+    // Every arrival's entry and delay, and the bounds on its size and on its
+    // first two derivatives.
+    let mut arrivals = Vec::new();
+    for entry in 0..model.coefficients.len() {
+        for (delay, row, d) in model.arrivals_of(entry) {
+            let (mut size, mut slope, mut bend) = (d.abs(), 0.0, 0.0);
+            let mut at = 0;
+            for (pole, &(near, mirrored)) in model.poles.iter().zip(&nearest) {
+                let (residue, distances) = match pole {
+                    Pole::Real(_) => (row[at].abs(), &[near][..]),
+                    Pole::Pair(_) => (row[at].hypot(row[at + 1]), &[near, mirrored][..]),
+                };
+                at += pole.width();
+                for distance in distances {
+                    size += residue / distance;
+                    slope += residue / distance.powi(2);
+                    bend += 2.0 * residue / distance.powi(3);
+                }
+            }
+            if middle.is_finite() {
+                let there: Complex64 = basis.iter().zip(row).map(|(phi, c)| phi * c).sum();
+                size = size.min((there + d).norm() + slope * (middle - lo));
+            }
+            arrivals.push((entry, delay * model.omega_scale, size, slope, bend));
         }
-        let left = if i > 0 {
-            values[i - 1]
-        } else {
-            f64::NEG_INFINITY
-        };
-        let right = values.get(i + 1).copied().unwrap_or(f64::NEG_INFINITY);
-        if here < left || here < right {
-            continue;
-        }
-        let lo = if i > 0 { points[i - 1] } else { points[i] };
-        let hi = points.get(i + 1).copied().unwrap_or(points[i]);
-        let omega = refine_peak(model, lo, points[i], hi);
-        let top = top_at(model, omega);
-        let top = if top.value >= here {
-            top
-        } else {
-            top_at(model, points[i])
-        };
-        let omega = if top.value >= here { omega } else { points[i] };
-        if violations
-            .iter()
-            .any(|v| (v.omega - omega).abs() <= 1e-9 * omega.max(1e-9))
-        {
-            continue;
-        }
-        violations.push(Violation {
-            omega,
-            top,
-            beside: [lo, hi],
+    }
+    let ports = model.ports;
+    let mut most = vec![Complex64::ZERO; ports * ports];
+    for &(entry, _, size, _, _) in &arrivals {
+        most[entry] += size;
+    }
+    if all_under(&most, ports, 1.0 + ROUNDING) {
+        return None;
+    }
+    let (turned, sizes) = arrivals
+        .iter()
+        .fold((0.0, 0.0), |(turned, sizes), &(_, delay, size, _, _)| {
+            (turned + size * delay, sizes + size)
         });
+    let mean = turned / sizes;
+    // No singular value is over the root of the largest row's sum times the
+    // largest column's.
+    let (mut rows, mut columns) = (vec![0.0; ports], vec![0.0; ports]);
+    for &(entry, delay, size, slope, bend) in &arrivals {
+        let left = (delay - mean).abs();
+        let bound = left * left * size + 2.0 * left * slope + bend;
+        rows[entry / ports] += bound;
+        columns[entry % ports] += bound;
     }
-    Ok(violations)
+    let largest = |sums: Vec<f64>| sums.into_iter().fold(0.0, f64::max);
+    Some((largest(rows) * largest(columns)).sqrt())
+}
+
+/// The points at which a model with delays, which no Hamiltonian confirms, is
+/// searched, and whether it gains at each: enough of them that a model that
+/// gains at none gains nowhere.
+///
+/// Let the largest singular value peak at `σ` between two points `h` apart.
+/// With that peak's singular vectors, `Re(uᴴ·S·v)` is at `σ` there, level, and
+/// nowhere above the largest singular value; so at the nearer point, `h/2`
+/// away at most, that is `σ - K·h²/8` at least, where `K` bounds the second
+/// derivative of `S` between them ([`curvature`]). Two points under `1 -
+/// K·h²/8` have no gain between them, and any others get a point halfway,
+/// until the model is seen to gain there.
+fn delayed_points(
+    model: &RationalModel,
+    abort: &dyn AbortSignal,
+) -> Result<(Vec<f64>, Vec<bool>), FitError> {
+    struct Point {
+        omega: f64,
+        matrix: Vec<Complex64>,
+        gains: bool,
+    }
+    let ports = model.ports;
+    let at = |omega: f64| {
+        let matrix = model.evaluate(Complex64::new(0.0, omega * model.omega_scale));
+        let gains = !all_under(&matrix, ports, 1.0 + ROUNDING);
+        Point {
+            omega,
+            matrix,
+            gains,
+        }
+    };
+    let longest = model
+        .delays_s
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, tau| m.max(tau * model.omega_scale));
+    let spacing = EIGHTH_TURN / longest;
+    let mut stretches = pole_grid(model);
+    // Above the poles their terms fall away, and what is left are the constant
+    // terms. Where those could gain on their own the search ends a decade past
+    // the furthest pole.
+    let end = if high_frequency_bound(&model.constants, ports, true) <= 1.0 + ROUNDING {
+        FAR
+    } else {
+        let furthest = model.poles.iter().map(|pole| pole.value().norm());
+        10.0 * furthest.fold(1.0, f64::max)
+    };
+    let first = at(0.0);
+    let (mut points, mut gaining) = (vec![0.0], vec![first.gains]);
+    let mut from = first;
+    let mut next = 1;
+    while from.omega < end && next < stretches.len() {
+        let mut to = stretches[next];
+        let mut most = curvature(model, from.omega, to);
+        if most.is_some() && to.is_infinite() {
+            // What is left of the poles' terms halves each time.
+            to = (2.0 * from.omega).max(1.0);
+            stretches.insert(next, to);
+            most = curvature(model, from.omega, to);
+        }
+        next += 1;
+        if to.is_infinite() {
+            break;
+        }
+        let mut rest = vec![(at(to), most)];
+        while let Some((to, most)) = rest.pop() {
+            if points.len() % 64 == 0 {
+                poll(abort)?;
+            }
+            let width = to.omega - from.omega;
+            let done = most.is_none_or(|most| {
+                if from.gains || to.gains {
+                    return width <= spacing;
+                }
+                let level = 1.0 + ROUNDING - most * width * width / 8.0;
+                level > 0.0
+                    && all_under(&from.matrix, ports, level)
+                    && all_under(&to.matrix, ports, level)
+            });
+            let middle = from.omega + 0.5 * width;
+            if done || middle <= from.omega || middle >= to.omega {
+                points.push(to.omega);
+                gaining.push(to.gains);
+                from = to;
+            } else {
+                // Over half of the way the bounds are closer.
+                let after = curvature(model, middle, to.omega);
+                let before = curvature(model, from.omega, middle);
+                rest.push((to, after));
+                rest.push((at(middle), before));
+            }
+        }
+    }
+    points.push(FAR.max(2.0 * from.omega));
+    gaining.push(at(points[points.len() - 1]).gains);
+    Ok((points, gaining))
+}
+
+/// The bands to cut of those in `violations`, ascending. Delays make a model
+/// ripple, and where it gains it can gain at every ripple; but over a stretch
+/// in which the poles' terms hold still, ripples that peak do so with the
+/// delays at the same angles, and one cut, the worst's, lowers them all.
+fn worst_of_each_stretch(model: &RationalModel, violations: Vec<Violation>) -> Vec<Violation> {
+    if !model.has_delay() {
+        return violations;
+    }
+    let grid = pole_grid(model);
+    let mut kept: Vec<Violation> = Vec::new();
+    let mut last = usize::MAX;
+    for violation in violations {
+        let stretch = grid.partition_point(|&w| w <= violation.omega);
+        match kept.last_mut() {
+            Some(worst) if stretch == last => {
+                if violation.top.value > worst.top.value {
+                    *worst = violation;
+                }
+            }
+            _ => kept.push(violation),
+        }
+        last = stretch;
+    }
+    kept
 }
 
 /// The peak of the largest singular value between `lo` and `hi`, by golden
@@ -330,22 +591,20 @@ fn hamiltonian_crossings(
     model: &RationalModel,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Vec<f64>>, FitError> {
-    if model.delays_s.iter().any(|&tau| tau > 0.0) || model.poles.is_empty() {
+    if model.has_delay() || model.poles.is_empty() {
         return Ok(None);
     }
     let ports = model.ports;
-    let d_complex: Vec<Complex64> = model
-        .constant
-        .iter()
-        .map(|&d| Complex64::new(d, 0.0))
-        .collect();
+    // Without a delay each entry has one arrival.
+    let constant: Vec<f64> = model.constants.iter().map(|d| d[0]).collect();
+    let d_complex: Vec<Complex64> = constant.iter().map(|&d| Complex64::new(d, 0.0)).collect();
     if top_singular(&d_complex, ports).value >= 1.0 {
         return Ok(None);
     }
     let (a_p, b_p) = basis::realisation(&model.poles);
     let width = b_p.len();
     let n = ports * width;
-    let d = |k: usize, j: usize| model.constant[k * ports + j];
+    let d = |k: usize, j: usize| constant[k * ports + j];
     let c = |k: usize, state: usize| model.coefficients[k * ports + state / width][state % width];
     let b = |state: usize, j: usize| {
         if state / width == j {
@@ -465,7 +724,7 @@ fn enforce(
             .0;
     }
     if model.order() == 0 {
-        return Ok(if find(problem, model, true, abort)?.is_empty() {
+        return Ok(if find_every(problem, model, abort)?.is_empty() {
             Ending::Cut
         } else {
             Ending::Failed
@@ -505,11 +764,6 @@ impl Closing {
         model: &mut RationalModel,
         abort: &dyn AbortSignal,
     ) -> Result<Ending, FitError> {
-        let delays: Vec<f64> = model
-            .delays_s
-            .iter()
-            .map(|tau| tau * model.omega_scale)
-            .collect();
         let accuracy = Accuracy::new(problem, model);
         // Each round's worst excess over 1, and its worst miss over the aim.
         let mut gains: Vec<f64> = Vec::new();
@@ -525,13 +779,7 @@ impl Closing {
         let mut most = f64::INFINITY;
         loop {
             poll(abort)?;
-            // Rounds search the sampled grid; the Hamiltonian, which finds
-            // every crossing however narrow, only confirms a model the grid
-            // passes.
-            let mut violations = find(problem, model, false, abort)?;
-            if violations.is_empty() {
-                violations = find(problem, model, true, abort)?;
-            }
+            let violations = find(problem, model, abort)?;
             let peaks = accuracy.peaks(model);
             if violations.is_empty() && peaks.is_empty() {
                 return Ok(Ending::Cut);
@@ -598,6 +846,7 @@ impl Closing {
             // peak pushed down at one frequency tends to reappear beside it.
             // Each sample that misses the aim most among its neighbours is
             // cut in the direction of its miss.
+            let violations = worst_of_each_stretch(model, violations);
             let mut beside: Vec<f64> = violations.iter().flat_map(|v| v.beside).collect();
             beside.sort_by(f64::total_cmp);
             beside.dedup();
@@ -609,7 +858,6 @@ impl Closing {
                     (violation.omega, 1.0 - margin),
                     margin,
                     &self.metric,
-                    &delays,
                 );
             }
             for omega in beside {
@@ -620,7 +868,6 @@ impl Closing {
                     (omega, 1.0 + ROUNDING),
                     margin,
                     &self.metric,
-                    &delays,
                 );
             }
             for peak in &peaks {
@@ -691,7 +938,7 @@ fn scale(
     model: &mut RationalModel,
     abort: &dyn AbortSignal,
 ) -> Result<Ending, FitError> {
-    let peak = find(problem, model, true, abort)?
+    let peak = find_every(problem, model, abort)?
         .iter()
         .map(|v| v.top.value)
         .fold(0.0_f64, f64::max);
@@ -710,8 +957,12 @@ fn scale(
         .iter_mut()
         .flatten()
         .for_each(|c| *c *= share);
-    model.constant.iter_mut().for_each(|d| *d *= share);
-    Ok(if find(problem, model, true, abort)?.is_empty() {
+    model
+        .constants
+        .iter_mut()
+        .flatten()
+        .for_each(|d| *d *= share);
+    Ok(if find_every(problem, model, abort)?.is_empty() {
         Ending::Scaled
     } else {
         Ending::Failed
@@ -771,12 +1022,7 @@ impl<'a> Accuracy<'a> {
 
     /// Entry `entry`'s weighted error at sample `i`.
     fn error(&self, model: &RationalModel, entry: usize, i: usize) -> Complex64 {
-        let value: Complex64 = self.rows[i]
-            .iter()
-            .zip(&model.coefficients[entry])
-            .map(|(phi, c)| phi * c)
-            .sum::<Complex64>()
-            + model.constant[entry];
+        let value = self.problem.fitted(model, entry, i, &self.rows[i]);
         (value - self.problem.responses[entry][i]) * self.problem.weights[entry][i]
     }
 
@@ -812,12 +1058,14 @@ impl<'a> Accuracy<'a> {
         let error = self.error(model, entry, i);
         let toward = error.conj() / error.norm();
         let weight = self.problem.weights[entry][i];
-        let row = self.rows[i]
+        let row = self
+            .problem
+            .entry_row(entry, i, &self.rows[i])
             .iter()
             .map(|phi| (toward * phi * weight).re)
             .collect();
-        let fixed =
-            (toward * (model.constant[entry] - self.problem.responses[entry][i]) * weight).re;
+        let constant = self.problem.constant_at(entry, i, &model.constants[entry]);
+        let fixed = (toward * (constant - self.problem.responses[entry][i]) * weight).re;
         (row, fixed)
     }
 }
@@ -886,7 +1134,6 @@ impl Cuts {
         (omega, floor): (f64, f64),
         margin: f64,
         metric: &Metric,
-        delays: &[f64],
     ) {
         let ports = model.ports;
         let s = Complex64::new(0.0, omega);
@@ -898,12 +1145,13 @@ impl Cuts {
         // A model that holds a DC value is that value and what its residues
         // add above DC, which near DC is far smaller than either.
         let mut basis = Vec::new();
+        let mut at_dc = Vec::new();
         if problem.dc.is_some() {
             basis::evaluate_from_dc(&model.poles, s, &mut basis);
+            basis::evaluate(&model.poles, Complex64::ZERO, &mut at_dc);
         } else {
             basis::evaluate(&model.poles, s, &mut basis);
         }
-        let fixed = problem.dc.as_ref().unwrap_or(&model.constant);
         // The share of the margin a change that keeps the DC value can reach
         // here: it grows as the square of the frequency up to the lowest pole,
         // and is never under what the DC value leaves.
@@ -923,15 +1171,34 @@ impl Cuts {
             for k in 0..ports {
                 for j in 0..ports {
                     let entry = k * ports + j;
-                    let factor =
-                        triplet.left[k].conj() * triplet.right[j] * (-s * delays[entry]).exp();
-                    constant += (factor * fixed[entry]).re;
-                    gradient.push(
-                        basis
-                            .iter()
-                            .map(|phi| (factor * phi).re)
-                            .collect::<Vec<f64>>(),
-                    );
+                    let delays = &problem.delays[entry];
+                    let constants = &model.constants[entry];
+                    let factor = triplet.left[k].conj() * triplet.right[j] * (-s * delays[0]).exp();
+                    let fixed = problem.dc.as_ref().map_or(constants[0], |dc| dc[entry]);
+                    constant += (factor * fixed).re;
+                    let mut row: Vec<f64> = basis.iter().map(|phi| (factor * phi).re).collect();
+                    for (delay, d) in delays[1..].iter().zip(&constants[1..]) {
+                        let angle = -omega * (delay - delays[0]);
+                        let turned = factor * Complex64::from_polar(1.0, angle);
+                        if problem.dc.is_some() {
+                            // The first constant makes up the DC value, so an
+                            // arrival counts by what it differs from its own
+                            // value there: `e^{jx} - 1`, exact near DC.
+                            let from_dc = factor
+                                * Complex64::new(-2.0 * (0.5 * angle).sin().powi(2), angle.sin());
+                            constant += (from_dc * d).re;
+                            row.extend(
+                                basis
+                                    .iter()
+                                    .zip(&at_dc)
+                                    .map(|(phi, at_dc)| (turned * phi + from_dc * at_dc).re),
+                            );
+                        } else {
+                            constant += (turned * d).re;
+                            row.extend(basis.iter().map(|phi| (turned * phi).re));
+                        }
+                    }
+                    gradient.push(row);
                 }
             }
             let gain = GainBound { constant, reach };
@@ -977,8 +1244,20 @@ impl Cuts {
 struct Metric {
     /// Each entry's inverse metric.
     inverses: Vec<Vec<Vec<f64>>>,
+    /// What keeps the DC value of an entry of several arrivals.
+    kept: Vec<Option<Kept>>,
     /// The equalities every change keeps.
     equalities: Vec<Equality>,
+}
+
+/// What takes from an entry's change the rounding that would move its DC value.
+/// The bases of arrivals that come close together are nearly one, and a change
+/// taken through an inverse metric that tells them apart loses many digits.
+struct Kept {
+    /// The basis at DC, `φ₀`.
+    at_dc: Vec<f64>,
+    /// `P·φ₀/(φ₀ᵀ·P·φ₀)`: the least change that moves the DC value by 1.
+    toward: Vec<f64>,
 }
 
 /// An equality `eᵀ·c = value` on the residues, scaled so that `eᵀ·P·e = 1`
@@ -996,11 +1275,12 @@ impl Metric {
         model: &RationalModel,
         abort: &dyn AbortSignal,
     ) -> Result<Option<Self>, FitError> {
-        let Some(inverses) = inverse_metrics(problem, model, abort)? else {
+        let Some((inverses, kept)) = inverse_metrics(problem, model, abort)? else {
             return Ok(None);
         };
         let mut metric = Self {
             inverses,
+            kept,
             equalities: Vec::new(),
         };
         if let Some(dc) = &problem.dc {
@@ -1074,15 +1354,22 @@ impl Metric {
     fn through_inverses(&self, gradient: &[Vec<f64>]) -> Vec<Vec<f64>> {
         gradient
             .iter()
-            .zip(&self.inverses)
-            .map(|(a, inverse)| {
+            .zip(self.inverses.iter().zip(&self.kept))
+            .map(|(a, (inverse, kept))| {
                 if a.is_empty() {
                     return Vec::new();
                 }
-                inverse
+                let mut change: Vec<f64> = inverse
                     .iter()
                     .map(|row| row.iter().zip(a).map(|(m, x)| m * x).sum())
-                    .collect()
+                    .collect();
+                if let Some(kept) = kept {
+                    let moved: f64 = change.iter().zip(&kept.at_dc).map(|(c, phi)| c * phi).sum();
+                    for (c, toward) in change.iter_mut().zip(&kept.toward) {
+                        *c -= moved * toward;
+                    }
+                }
+                change
             })
             .collect()
     }
@@ -1128,19 +1415,33 @@ fn lossless_at_dc(
             .collect();
     let mut slope = Vec::new();
     basis::slope_at_dc(&model.poles, &mut slope);
+    let mut at_dc = Vec::new();
+    basis::evaluate(&model.poles, Complex64::ZERO, &mut at_dc);
     let mut equalities = Vec::new();
     for (i, (ui, vi)) in whole.iter().enumerate() {
         for (uj, vj) in &whole[..i] {
             let mut gradient = Vec::with_capacity(ports * ports);
-            // A delay turns its entry's DC value too: its share of the slope
-            // is fixed.
+            // A delay turns its arrival's DC value too. The first arrival's is
+            // what the later ones leave of the entry's.
             let mut value = 0.0;
             for k in 0..ports {
                 for j in 0..ports {
                     let entry = k * ports + j;
                     let weight = ui[k] * vj[j] - uj[k] * vi[j];
-                    gradient.push(slope.iter().map(|x| weight * x).collect());
-                    value += weight * model.delays_s[entry] * model.omega_scale * dc[entry];
+                    let delays = &model.delays_s[entry];
+                    let mut row: Vec<f64> = slope.iter().map(|x| weight * x).collect();
+                    value += weight * delays[0] * model.omega_scale * dc[entry];
+                    for (delay, d) in delays[1..].iter().zip(&model.constants[entry][1..]) {
+                        let after = (delay - delays[0]) * model.omega_scale;
+                        row.extend(
+                            slope
+                                .iter()
+                                .zip(&at_dc)
+                                .map(|(x, phi)| weight * (x - after * phi.re)),
+                        );
+                        value += weight * after * d;
+                    }
+                    gradient.push(row);
                 }
             }
             equalities.push((gradient, value));
@@ -1414,46 +1715,61 @@ fn stalled(history: &[f64]) -> bool {
 /// `None` when its own cannot: the nearest to its own whose singular values
 /// are under 1, or with delays, which turn each entry independently, its
 /// own brought under 1 together.
-pub(super) fn bounded_constant(model: &RationalModel, margin: f64) -> Option<Vec<f64>> {
-    let delayed = model.delays_s.iter().any(|&tau| tau > 0.0);
-    let bound = high_frequency_bound(&model.constant, model.ports, delayed);
+pub(super) fn bounded_constant(model: &RationalModel, margin: f64) -> Option<Vec<Vec<f64>>> {
+    let delayed = model.has_delay();
+    let bound = high_frequency_bound(&model.constants, model.ports, delayed);
     if bound <= 1.0 + ROUNDING {
         return None;
     }
     if delayed {
         return Some(
             model
-                .constant
+                .constants
                 .iter()
-                .map(|d| d * (1.0 - margin) / bound)
+                .map(|constants| {
+                    constants
+                        .iter()
+                        .map(|d| d * (1.0 - margin) / bound)
+                        .collect()
+                })
                 .collect(),
         );
     }
     let matrix: Vec<Complex64> = model
-        .constant
+        .constants
         .iter()
-        .map(|&d| Complex64::new(d, 0.0))
+        .map(|d| Complex64::new(d[0], 0.0))
         .collect();
     // A real matrix's singular vectors share one phase, so the clipped
     // matrix is real.
     Some(
         clip_singular_values(&matrix, model.ports, 1.0 - margin)
             .into_iter()
-            .map(|value| value.re)
+            .map(|value| vec![value.re])
             .collect(),
     )
 }
 
-/// The largest singular value the constant term `constant` can reach far
-/// above the band: its own, or with delays, which turn each entry
-/// independently, that of its magnitudes.
-fn high_frequency_bound(constant: &[f64], ports: usize, delayed: bool) -> f64 {
-    let matrix: Vec<Complex64> = constant
+/// The largest singular value the constant terms `constants` can reach far
+/// above the band: their own, or with delays, which turn each arrival
+/// independently, that of what each entry's magnitudes add up to.
+fn high_frequency_bound(constants: &[Vec<f64>], ports: usize, delayed: bool) -> f64 {
+    let matrix: Vec<Complex64> = constants
         .iter()
-        .map(|&d| Complex64::new(if delayed { d.abs() } else { d }, 0.0))
+        .map(|d| {
+            let most = if delayed {
+                d.iter().map(|d| d.abs()).sum()
+            } else {
+                d[0]
+            };
+            Complex64::new(most, 0.0)
+        })
         .collect();
     top_singular(&matrix, ports).value
 }
+
+/// Every entry's inverse metric, by rows, and what keeps its DC value.
+type Inverses = (Vec<Vec<Vec<f64>>>, Vec<Option<Kept>>);
 
 /// Each entry's inverse metric for a residue change `δ`: the change's energy
 /// over the data's samples, each weighted by its tolerance,
@@ -1465,16 +1781,13 @@ fn inverse_metrics(
     problem: &Problem,
     model: &RationalModel,
     abort: &dyn AbortSignal,
-) -> Result<Option<Vec<Vec<Vec<f64>>>>, FitError> {
+) -> Result<Option<Inverses>, FitError> {
     let order = model.order();
     let basis_rows = problem.basis_rows(&model.poles);
     let mut at_dc = Vec::new();
     basis::evaluate(&model.poles, Complex64::new(0.0, 0.0), &mut at_dc);
     // The basis is real at DC.
     let at_dc: Vec<f64> = at_dc.iter().map(|phi| phi.re).collect();
-    let eye: Vec<Vec<f64>> = (0..order)
-        .map(|i| (0..order).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
-        .collect();
     // Above the band there is no data to keep, only passivity: a log grid up
     // to a decade past the furthest pole, as many points as the band has
     // samples, where a change counts against the bound itself, a change of
@@ -1482,26 +1795,32 @@ fn inverse_metrics(
     // barely sees would be free, and the least change could swing without
     // limit outside the band.
     let hold = 1.0;
-    let furthest = model
-        .poles
-        .iter()
-        .fold(1.0_f64, |m, p| m.max(p.value().norm()));
-    let count = problem.sample_count().max(1);
-    let beyond: Vec<Vec<Complex64>> = (1..=count)
-        .map(|i| {
-            let omega = ((10.0 * furthest).ln() * i as f64 / count as f64).exp();
-            let mut row = Vec::new();
-            basis::evaluate(&model.poles, Complex64::new(0.0, omega), &mut row);
-            row
-        })
-        .collect();
+    let beyond = problem.beyond(&model.poles);
     let mut inverses = Vec::with_capacity(problem.weights.len());
-    for weights in &problem.weights {
-        let mut gram = vec![vec![0.0; order]; order];
+    let mut kept = Vec::with_capacity(problem.weights.len());
+    for (entry, weights) in problem.weights.iter().enumerate() {
+        let delays = &problem.delays[entry];
+        let width = delays.len() * order;
+        // The basis at DC over every arrival's coefficients.
+        let at_dc: Vec<f64> = at_dc.iter().copied().cycle().take(width).collect();
+        let eye: Vec<Vec<f64>> = (0..width)
+            .map(|i| (0..width).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+            .collect();
+        let mut gram = vec![vec![0.0; width]; width];
         let rows = basis_rows
             .iter()
-            .zip(weights.iter().copied())
-            .chain(beyond.iter().map(|row| (row, hold)));
+            .enumerate()
+            .map(|(i, row)| (problem.entry_row(entry, i, row), weights[i]))
+            .chain(beyond.iter().map(|(omega, row)| {
+                if delays.len() == 1 {
+                    return (row.as_slice().into(), hold);
+                }
+                let turned = delays.iter().flat_map(|delay| {
+                    let turn = Complex64::from_polar(1.0, -omega * (delay - delays[0]));
+                    row.iter().map(move |phi| phi * turn)
+                });
+                (turned.collect::<Vec<_>>().into(), hold)
+            }));
         for (row, w) in rows {
             poll(abort)?;
             let w2 = w * w;
@@ -1511,13 +1830,14 @@ fn inverse_metrics(
                 }
             }
         }
-        let trace: f64 = (0..order).map(|i| gram[i][i]).sum();
+        let trace: f64 = (0..width).map(|i| gram[i][i]).sum();
         for (i, row) in gram.iter_mut().enumerate() {
-            row[i] += 1e-9 * trace / order as f64 + f64::MIN_POSITIVE;
+            row[i] += 1e-9 * trace / width as f64 + f64::MIN_POSITIVE;
         }
-        let Some(mut inverse) = solve_square(gram, eye.clone(), abort)? else {
+        let Some(mut inverse) = solve_square(gram, eye, abort)? else {
             return Ok(None);
         };
+        let mut keeps = None;
         if problem.dc.is_some() {
             let toward: Vec<f64> = inverse
                 .iter()
@@ -1530,11 +1850,16 @@ fn inverse_metrics(
                         *value -= ti * tj / along;
                     }
                 }
+                keeps = (delays.len() > 1).then(|| Kept {
+                    toward: toward.iter().map(|t| t / along).collect(),
+                    at_dc,
+                });
             }
         }
         inverses.push(inverse);
+        kept.push(keeps);
     }
-    Ok(Some(inverses))
+    Ok(Some((inverses, kept)))
 }
 
 /// The largest change between two models at the data's samples, as a share

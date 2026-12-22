@@ -393,7 +393,7 @@ fn circuit_4_a_distortionless_line_has_its_delay_taken_out_when_it_is_long() {
         assert_eq!(model.order(), 0, "{report:?}");
         // Every reading of a pure delay is the delay itself, to rounding.
         let delay = length * 5e-9;
-        let transmission_delay = model.delays_s[1];
+        let transmission_delay = model.delays_s[1][0];
         assert!(
             (transmission_delay - delay).abs() <= delay * 1e-9,
             "{transmission_delay}"
@@ -530,14 +530,72 @@ fn the_hamiltonian_finds_a_known_crossing() {
         omega_scale: 1.0,
         poles: vec![Pole::Real(-a)],
         coefficients: vec![vec![2.0 * a]],
-        constant: vec![0.0],
-        delays_s: vec![0.0],
+        constants: vec![vec![0.0]],
+        delays_s: vec![vec![0.0]],
     };
     let crossings = passivity::tests_support::crossings(&model);
     let expected = a * 3.0_f64.sqrt();
     assert!(
         crossings.iter().any(|w| (w - expected).abs() < 1e-9),
         "{crossings:?} vs {expected}"
+    );
+}
+
+/// Three arrivals whose waves add up at one frequency in a hundred turns of
+/// the longest delay, and gain a millionth there: the gain is a hundredth as
+/// wide as the grid that follows that delay, and is found.
+#[test]
+fn a_gain_between_two_turns_of_a_delay_is_found() {
+    // In phase where 17·ω is an odd number of half turns and 24·ω a whole
+    // number of turns: at ω = π first.
+    let model = RationalModel {
+        ports: 1,
+        omega_scale: 1.0,
+        poles: Vec::new(),
+        coefficients: vec![Vec::new()],
+        constants: vec![vec![0.5, -0.3, 0.2 + 1e-6]],
+        delays_s: vec![vec![0.0, 17.0, 24.0]],
+    };
+    let frequencies = linear_grid(0.01, 1.0, 100);
+    let matrices: Vec<_> = frequencies.iter().map(|&f| model.at_frequency(f)).collect();
+    let samples = Samples {
+        ports: 1,
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: None,
+    };
+    let options = FitOptions {
+        enforce_passivity: false,
+        ..FitOptions::default()
+    };
+    let problem = Problem::new(&samples, &options, Extraction::None, None).unwrap();
+    let settled = passivity::settle(
+        &problem,
+        &mut model.clone(),
+        &options,
+        f64::INFINITY,
+        &NoAbort,
+    );
+    let Ok(Some((
+        ModelPassivity::NotPassive {
+            worst_singular_value,
+            frequency_hz,
+            ..
+        },
+        _,
+    ))) = settled
+    else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        (worst_singular_value - 1.000_001).abs() < 1e-12,
+        "{worst_singular_value}"
+    );
+    // Every odd multiple of the first is as high.
+    let turns = 2.0 * frequency_hz;
+    assert!(
+        (turns - turns.round()).abs() < 1e-6 && turns.round() % 2.0 == 1.0,
+        "{turns}"
     );
 }
 
@@ -776,4 +834,262 @@ fn the_cholesky_test_agrees_with_the_largest_singular_value() {
     let largest = dense::top_singular(&matrix, 3).value;
     assert!(dense::all_under(&matrix, 3, largest * (1.0 + 1e-9)));
     assert!(!dense::all_under(&matrix, 3, largest * (1.0 - 1e-9)));
+}
+
+type Chain = [Complex64; 4];
+
+fn cascade(p: Chain, q: Chain) -> Chain {
+    [
+        p[0] * q[0] + p[1] * q[2],
+        p[0] * q[1] + p[1] * q[3],
+        p[2] * q[0] + p[3] * q[2],
+        p[2] * q[1] + p[3] * q[3],
+    ]
+}
+
+/// A connector: `l` in series, then `cap` to ground.
+fn connector(l: f64, cap: f64, f: f64) -> Chain {
+    let (one, s) = (c(1.0, 0.0), c(0.0, std::f64::consts::TAU * f));
+    [one + s * s * (l * cap), s * l, s * cap, one]
+}
+
+/// `metres` of cable with skin effect, 5 ns/m, `ohms` at high frequencies.
+fn cable(metres: f64, ohms: f64, f: f64) -> Chain {
+    let (l, cap) = (5e-9 * ohms, 5e-9 / ohms);
+    let s = c(0.0, std::f64::consts::TAU * f);
+    let series = (c(1.0, 0.0) + s / 2e7).sqrt() * 0.05 + s * l;
+    if f == 0.0 {
+        return [c(1.0, 0.0), series * metres, c(0.0, 0.0), c(1.0, 0.0)];
+    }
+    let shunt = s * cap;
+    let turn = (series * shunt).sqrt() * metres;
+    let z = (series / shunt).sqrt();
+    [turn.cosh(), z * turn.sinh(), turn.sinh() / z, turn.cosh()]
+}
+
+/// The scattering matrix, by rows, of a chain matrix between 50 ohms.
+fn from_chain([a, b, cc, d]: Chain) -> Vec<Complex64> {
+    let (b, cc) = (b / 50.0, cc * 50.0);
+    let delta = a + b + cc + d;
+    let across = c(2.0, 0.0) / delta;
+    vec![
+        (a + b - cc - d) / delta,
+        across,
+        across,
+        (b + d - a - cc) / delta,
+    ]
+}
+
+/// Two metres of cable between connectors that reflect: every arrival at a
+/// port is followed by echoes 20 ns apart.
+fn long_cable(f: f64) -> Vec<Complex64> {
+    let near = connector(0.5e-9, 0.3e-12, f);
+    let far = connector(0.6e-9, 0.2e-12, f);
+    from_chain(cascade(cascade(near, cable(2.0, 50.5, f)), far))
+}
+
+/// The largest gain of `model` on a grid of a hundredth of a turn of its
+/// longest delay, to ten times its furthest pole, and its DC gain.
+fn largest_gain_with_delays(model: &RationalModel) -> f64 {
+    let longest = model
+        .delays_s
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |most, &delay| most.max(delay));
+    let furthest = model
+        .poles
+        .iter()
+        .fold(1.0_f64, |most, pole| most.max(pole.value().norm()))
+        * model.omega_scale
+        / std::f64::consts::TAU;
+    let count = (10.0 * furthest * longest * 100.0).ceil();
+    (0..=count as usize)
+        .map(|k| {
+            let f = 10.0 * furthest * k as f64 / count;
+            largest_singular_value(&model.at_frequency(f), model.ports)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// `matrices` with a normal deviate of `sigma` in all added to every entry.
+fn with_noise(matrices: &[Vec<Complex64>], sigma: f64) -> Vec<Vec<Complex64>> {
+    let mut seed = 0_u64;
+    let mut draw = || {
+        seed += 1;
+        let bits = crate::numerics::split_mix64_at(11, seed);
+        (bits >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    matrices
+        .iter()
+        .map(|matrix| {
+            matrix
+                .iter()
+                .map(|value| {
+                    let size = sigma * (-(1.0 - draw()).ln()).sqrt();
+                    value + Complex64::from_polar(size, std::f64::consts::TAU * draw())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A long cable's waves arrive apart from each other: each reflection as the
+/// connector's own and the far end's 20 ns later, each transmission once
+/// within the tolerance. A few poles follow them, each arrival with its delay,
+/// and the model is passive at the file's own DC value.
+#[test]
+fn a_long_cables_echoes_each_have_their_delay() {
+    let frequencies = linear_grid(5e6, 4e9, 800);
+    let matrices: Vec<_> = frequencies.iter().map(|&f| long_cable(f)).collect();
+    let dc: Vec<f64> = long_cable(0.0).iter().map(|v| v.re).collect();
+    let (model, report) = fit_within(
+        &frequencies,
+        &matrices,
+        2,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(report.order <= TRIAL_ORDER, "{report:?}");
+    assert!(
+        matches!(
+            report.passivity,
+            ModelPassivity::Passive | ModelPassivity::Enforced { .. }
+        ),
+        "{report:?}"
+    );
+    // A delay is never more than the wave's own, and less by at most a turn
+    // of the band's top.
+    let early = 1.0 / 4e9;
+    for (entry, delays) in [
+        (0, &[0.0, 20e-9][..]),
+        (1, &[10e-9]),
+        (2, &[10e-9]),
+        (3, &[0.0, 20e-9]),
+    ] {
+        let found = &model.delays_s[entry];
+        assert_eq!(found.len(), delays.len(), "{entry}: {found:?}");
+        for (found, delay) in found.iter().zip(delays) {
+            assert!(
+                found <= &(delay * 1.001) && *found >= delay - early,
+                "{entry}: {found:e}"
+            );
+        }
+    }
+    let gain = largest_gain_with_delays(&model);
+    assert!(gain <= 1.0 + 1e-9, "{gain}");
+}
+
+/// Noise as large as the small echoes' tolerance does not move the delays, and
+/// a file with too few points for its delay gives none.
+#[test]
+fn noise_does_not_move_an_arrival_and_too_few_points_give_none() {
+    let options = FitOptions::default();
+    let delays = |points: usize, sigma: f64| -> Option<Vec<Vec<f64>>> {
+        let frequencies = linear_grid(5e6, 4e9, points);
+        let matrices: Vec<_> = frequencies.iter().map(|&f| long_cable(f)).collect();
+        let matrices = with_noise(&matrices, sigma);
+        let samples = Samples {
+            ports: 2,
+            frequencies_hz: &frequencies,
+            matrices: &matrices,
+            dc: None,
+        };
+        let problem = Problem::new(&samples, &options, Extraction::None, None).unwrap();
+        let omega: Vec<f64> = problem.s.iter().map(|s| s.im).collect();
+        problem
+            .responses
+            .iter()
+            .zip(&problem.weights)
+            .map(|(response, weights)| {
+                arrivals::find(&omega, response, weights).map(|found| {
+                    found
+                        .arrivals
+                        .delays
+                        .iter()
+                        .map(|tau| tau / problem.omega_scale)
+                        .collect()
+                })
+            })
+            .collect()
+    };
+    let clean = delays(800, 0.0).expect("the points tell the echoes apart");
+    for sigma in [1e-3, 3.2e-3] {
+        let noisy = delays(800, sigma).expect("noise leaves the echoes");
+        for (noisy, clean) in noisy.iter().zip(&clean) {
+            assert_eq!(noisy.len(), clean.len(), "{sigma}: {noisy:?} {clean:?}");
+            for (noisy, clean) in noisy.iter().zip(clean) {
+                assert!(
+                    (noisy - clean).abs() < 0.1 / 4e9,
+                    "{sigma}: {noisy:e} {clean:e}"
+                );
+            }
+        }
+    }
+    // 40 MHz apart, the samples repeat after 25 ns, and an echo later than
+    // half of that could be one from the period before.
+    assert_eq!(delays(100, 0.0), None);
+}
+
+/// A line's series resistance reflects at low frequencies alone, where a
+/// window over the whole band shows nothing. The echo is found there, and the
+/// line, sixty wavelengths long, takes a few poles.
+#[test]
+fn an_echo_that_only_low_frequencies_carry_is_found() {
+    let frequencies = linear_grid(5e6, 6e9, 1200);
+    let at = |f: f64| line_of(2.0, 2.5, 0.0, f);
+    let matrices: Vec<_> = frequencies.iter().map(|&f| at(f)).collect();
+    let dc = [5.0 / 105.0, 100.0 / 105.0, 100.0 / 105.0, 5.0 / 105.0];
+    let (model, report) = fit_within(
+        &frequencies,
+        &matrices,
+        2,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(report.order <= TRIAL_ORDER, "{report:?}");
+    for (entry, count) in [(0, 2), (1, 1), (2, 1), (3, 2)] {
+        assert_eq!(model.delays_s[entry].len(), count, "{:?}", model.delays_s);
+    }
+    let gain = largest_gain_with_delays(&model);
+    assert!(gain <= 1.0 + 1e-9, "{gain}");
+}
+
+/// What crosses a 60 ohm cable between 50 ohm ports comes again two passes
+/// later, 0.8 % as high and more at the top of the band, where the connectors
+/// reflect too: under the 1 % tolerance over the band as a whole and over it
+/// there. No model follows the file without that echo, and one with it is
+/// passive.
+#[test]
+fn an_echo_over_the_tolerance_at_the_top_of_the_band_is_found() {
+    let frequencies = linear_grid(10e6, 4e9, 300);
+    let sixty_ohm = |f: f64| {
+        let near = connector(0.5e-9, 0.3e-12, f);
+        let far = connector(0.6e-9, 0.2e-12, f);
+        from_chain(cascade(cascade(near, cable(1.0, 60.0, f)), far))
+    };
+    let matrices: Vec<_> = frequencies.iter().map(|&f| sixty_ohm(f)).collect();
+    let dc: Vec<f64> = sixty_ohm(0.0).iter().map(|v| v.re).collect();
+    let samples = Samples {
+        ports: 2,
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: Some(&dc),
+    };
+    let options = FitOptions::default();
+    let problem = Problem::new(&samples, &options, Extraction::None, None).unwrap();
+    let found = problem
+        .arrivals(&NoAbort)
+        .unwrap()
+        .expect("the points tell the echoes apart");
+    assert_eq!(found[1].arrivals.delays.len(), 1);
+    let made = arriving(&samples, &options, &NoAbort)
+        .unwrap()
+        .expect("a few poles follow them");
+    assert_eq!(made.model.delays_s[1].len(), 2, "{:?}", made.model.delays_s);
+    assert!(made.report.worst_error <= 1.0, "{:?}", made.report);
+    for (got, want) in made.model.dc().iter().zip(&dc) {
+        assert!((got - want).abs() < 1e-12, "{got} {want}");
+    }
+    let gain = largest_gain_with_delays(&made.model);
+    assert!(gain <= 1.0 + 1e-9, "{gain}");
 }
