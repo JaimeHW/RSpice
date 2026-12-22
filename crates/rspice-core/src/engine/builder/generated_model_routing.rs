@@ -545,6 +545,16 @@ pub(super) fn generated_card_module(
     })
 }
 
+/// Whether a resistor card runs on a generated module. Each of them, R2_CMC,
+/// R2_ET_CMC and R3_CMC, multiplies its drawn geometry by `$simparam("scale")`
+/// itself.
+pub(super) fn is_generated_resistor(netlist: &ModelResolution<'_>, model_name: &str) -> bool {
+    generated_resistor_target(model_name, find_model_def(netlist, model_name))
+        .ok()
+        .flatten()
+        .is_some_and(GeneratedTarget::is_available)
+}
+
 fn generated_resistor_target(
     model_name: &str,
     model_def: Option<&ModelDef>,

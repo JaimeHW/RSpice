@@ -9,7 +9,9 @@
 //!   MOS9, BSIM1/2, BSIM3-SOI and VDMOS setters never read the factor.
 //!   QSPICE agrees on every family it implements.
 //! - The `W`/`L` of a resistor or capacitor in the ngspice dialect only
-//!   (`resparam.c`, `capparam.c`); QSPICE leaves them alone.
+//!   (`resparam.c`, `capparam.c`); QSPICE leaves them alone. A resistor on
+//!   a generated module, such as R2_CMC, is never scaled here: the module
+//!   reads the factor itself, in every dialect.
 //! - In the Xyce dialect, Xyce's MOS levels 1, 2, 3, 6, 9, 49, 10, 14, 54
 //!   and 18, and nothing else.
 //!
@@ -49,6 +51,9 @@ pub(super) fn scale_instance_geometry(
                 scale_named(instance_params, MOS_AREAS, scale * scale);
             }
             ElementKind::Resistor {
+                model: Some(model), ..
+            } if runs_on_generated_module(&cards, model) => {}
+            ElementKind::Resistor {
                 instance_params, ..
             }
             | ElementKind::Capacitor {
@@ -58,6 +63,20 @@ pub(super) fn scale_instance_geometry(
             }
             _ => {}
         }
+    }
+}
+
+/// Whether a resistor's card runs on a generated module, which scales its
+/// own geometry. A build without the modules has none.
+fn runs_on_generated_module(cards: &ModelResolution<'_>, model: &str) -> bool {
+    #[cfg(feature = "veriloga-builtins-base")]
+    {
+        generated_model_routing::is_generated_resistor(cards, model)
+    }
+    #[cfg(not(feature = "veriloga-builtins-base"))]
+    {
+        let _ = (cards, model);
+        false
     }
 }
 
@@ -196,6 +215,34 @@ re e 0 1k
             let drawn = op_voltages(&deck(".options scale=1e-6"), dialect, &["d"]);
             let unscaled = op_voltages(&deck(""), dialect, &["d"]);
             assert_eq!(drawn, unscaled, "{dialect:?}");
+        }
+    }
+
+    /// R2_CMC reads the factor itself, so the deck gives it the drawn
+    /// numbers: the length is scaled once in every dialect. `xw`, in
+    /// microns, makes the resistance depend on the width itself.
+    #[cfg(feature = "veriloga-model-r2-cmc")]
+    #[test]
+    fn options_scale_reaches_a_generated_resistor_once() {
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            for card in ["r2_cmc rsh=100 xw=0.5", "r level=1002 rsh=100 xw=0.5"] {
+                let deck = |scale: &str, geometry: &str| {
+                    format!(
+                        "scaled resistor\n{scale}\nvdd vdd 0 5\nr1 vdd d rm {geometry}\n\
+                         r2 d 0 10k\n.model rm {card}\n.end\n"
+                    )
+                };
+                let drawn = op_voltages(&deck(".options scale=1e-6", "l=100 w=2"), dialect, &["d"]);
+                let metres = op_voltages(&deck("", "l=100u w=2u"), dialect, &["d"]);
+                assert!(
+                    (drawn[0] - metres[0]).abs() <= 1e-9 && drawn[0] > 3.0 && drawn[0] < 4.0,
+                    "{dialect:?} {card}: {drawn:?} V vs {metres:?} V"
+                );
+            }
         }
     }
 
