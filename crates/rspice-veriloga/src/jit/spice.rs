@@ -235,6 +235,7 @@ pub enum ExtendedFunction {
 impl ExtendedFunction {
     const SCALED: usize = ScaledOp::ALL.len() * Part::ALL.len();
     const RULES: usize = SpiceRule::ALL.len() * Part::ALL.len();
+    #[cfg(any(feature = "native", target_arch = "wasm32", test))]
     const ORDERS: [Self; 3] = [Self::Less, Self::Greater, Self::Equal];
 
     /// How many functions there are.
