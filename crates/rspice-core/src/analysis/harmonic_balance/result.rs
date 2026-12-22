@@ -73,6 +73,9 @@ pub enum HbContinuationLimitation {
     ClassicMosChargeHistoryNotRetained,
     /// A phase projection omits the pre-origin travelling-wave delay window.
     TransmissionLineHistoryNotRetained,
+    /// Harmonic balance reads an N-port's file, so its solution has no
+    /// values for the states of the rational model a transient runs.
+    NPortStatesNotRetained,
 }
 
 /// One reactive element evaluated at a carrier phase.

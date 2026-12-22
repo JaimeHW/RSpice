@@ -3201,6 +3201,7 @@ pub enum HbContinuationLimitationTag {
     Bsim4ChargeHistoryNotRetained,
     ClassicMosChargeHistoryNotRetained,
     TransmissionLineHistoryNotRetained,
+    NPortStatesNotRetained,
 }
 
 impl From<&HbContinuationLimitation> for HbContinuationLimitationTag {
@@ -3215,6 +3216,7 @@ impl From<&HbContinuationLimitation> for HbContinuationLimitationTag {
             HbContinuationLimitation::TransmissionLineHistoryNotRetained => {
                 Self::TransmissionLineHistoryNotRetained
             }
+            HbContinuationLimitation::NPortStatesNotRetained => Self::NPortStatesNotRetained,
             HbContinuationLimitation::ClassicMosChargeHistoryNotRetained => {
                 Self::ClassicMosChargeHistoryNotRetained
             }
@@ -3246,6 +3248,7 @@ impl From<HbContinuationLimitationTag> for HbContinuationLimitation {
             HbContinuationLimitationTag::TransmissionLineHistoryNotRetained => {
                 Self::TransmissionLineHistoryNotRetained
             }
+            HbContinuationLimitationTag::NPortStatesNotRetained => Self::NPortStatesNotRetained,
             HbContinuationLimitationTag::ClassicMosChargeHistoryNotRetained => {
                 Self::ClassicMosChargeHistoryNotRetained
             }

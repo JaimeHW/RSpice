@@ -157,6 +157,11 @@ impl CircuitData {
                 );
             }
         }
+        for port in &self.nports {
+            for &(pos, neg) in &port.terminals {
+                Self::add_force_accept_topology_edge(&mut graph, pos, neg);
+            }
+        }
         for diode in &self.diodes.devices {
             Self::add_force_accept_topology_edge(&mut graph, diode.node_anode, diode.node_cathode);
         }
@@ -314,6 +319,15 @@ impl CircuitData {
         let mut mask = vec![false; self.num_nodes()];
         let ground_reachable = self.force_accept_ground_reachable_nodes();
 
+        // The states and delayed waves of an N-port's rational model.
+        for wave in self
+            .nports
+            .iter()
+            .filter_map(|port| port.time_domain.as_ref())
+            .flat_map(crate::device::nport::TimeDomain::wave_nodes)
+        {
+            Self::mark_force_accept_protected_node(&mut mask, wave);
+        }
         for binding in &self.xyce_memristors {
             Self::mark_force_accept_protected_node(&mut mask, binding.node_x);
         }

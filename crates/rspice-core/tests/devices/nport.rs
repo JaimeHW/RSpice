@@ -757,97 +757,473 @@ fn switch_event_pnoise_refuses_a_noisy_block_by_name() {
     );
     assert!(error.contains("isnoisy=no"), "{error}");
 }
-/// PAC and PNOISE on a shooting orbit read the block's file at every
-/// sideband, as on a harmonic-balance carrier. Two clipping diodes ahead of
-/// a resistive pad mix the input onto the even sidebands; the pad's file is
-/// exact at every frequency, so the block's transfers and noise are the
-/// pad's to rounding.
+
+/// What the small-signal analyses answer at `out` on the shooting orbit of a
+/// 1 MHz clipped sine, at offsets of 0.5 and 1.5 MHz.
+struct OrbitSmallSignal {
+    /// PAC's transfers from V1 to sidebands -2 to 2, offset by offset.
+    transfers: Vec<Complex64>,
+    /// PXF's transfers from V1 at sideband 1 to sideband -1.
+    paths: Vec<Complex64>,
+    /// PSTB's return ratios at Vprobe.
+    loop_gains: Vec<Complex64>,
+    /// PNOISE's output noise at 0.5 MHz.
+    noise: f64,
+}
+
+/// Two clipping diodes ahead of `network`, which stands between p1 and p2
+/// and mixes the input onto the other sidebands, and a 50 Ω load behind a
+/// probe.
+fn clipped(network: &str) -> Netlist {
+    Netlist::parse(&format!(
+        "clipped sine\nV1 in 0 SIN(0 5 1meg) AC 1\nRs in p1 50\nD1 p1 0 dclip\n\
+         D2 0 p1 dclip\n{network}Vprobe p2 out 0\nRL out 0 50\n\
+         .model dclip D IS=1e-14 N=1\n.options reltol=1e-6\n.end\n"
+    ))
+    .expect("deck parses")
+}
+
+fn orbit_small_signal(netlist: &Netlist) -> OrbitSmallSignal {
+    use rspice_core::analysis::{PacConfig, PacSweepType, PssConfig};
+    use rspice_core::netlist::{
+        FreqVariation, PeriodicSourceSelector, PeriodicSweep, PstbCard, PxfCard, StbLoopGain,
+    };
+    let engine = engine();
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            netlist,
+            PssConfig::new(1e6)
+                .with_tstab_periods(20)
+                .with_tolerance(1e-9),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    let sweep = || PeriodicSweep {
+        variation: FreqVariation::Lin,
+        points: 2,
+        start_freq: 0.5e6,
+        stop_freq: 1.5e6,
+    };
+    let pac = engine
+        .run_pac_from_pss_with_abort(
+            netlist,
+            PacConfig::new()
+                .with_sweep(0.5e6, 1.5e6, 2)
+                .with_sweep_type(PacSweepType::Linear)
+                .with_sidebands(-2, 2)
+                .with_input_source("V1")
+                .with_output_node("out"),
+            &point,
+            &NoAbort,
+        )
+        .expect("PAC runs on the orbit");
+    let out = pac.result.node_index("out").expect("v(out) is solved");
+    let transfers = (0..2)
+        .flat_map(|index| (-2..=2).map(move |sideband| (index, sideband)))
+        .map(|(index, sideband)| {
+            pac.result
+                .get_sideband_data(index, sideband)
+                .expect("the sideband is published")
+                .node_voltages[out]
+        })
+        .collect();
+    let paths = engine
+        .run_pxf_card_from_pss_with_abort(
+            netlist,
+            &PxfCard {
+                sweep: sweep(),
+                input_source: "V1".to_owned(),
+                input_sideband: 1,
+                output_node: "out".to_owned(),
+                output_ref: None,
+                output_sideband: -1,
+                max_sideband: 2,
+                reltol: 1e-6,
+                abstol: 1e-12,
+                source: PeriodicSourceSelector::Pss,
+            },
+            &point,
+            &NoAbort,
+        )
+        .expect("PXF runs on the orbit")
+        .points
+        .iter()
+        .map(|point| point.transfer)
+        .collect();
+    let loop_gains = engine
+        .run_pstb_card_from_pss_with_abort(
+            netlist,
+            &PstbCard {
+                sweep: sweep(),
+                probe: "Vprobe".to_owned(),
+                pair: None,
+                compute_nyquist: false,
+                loop_gain: StbLoopGain::ReturnRatio,
+            },
+            &point,
+            &NoAbort,
+        )
+        .expect("PSTB runs on the orbit")
+        .loop_gains
+        .clone();
+    let noise = engine
+        .run_pnoise_from_pss_with_abort(netlist, &[0.5e6], "out", None, None, 3, &point, &NoAbort)
+        .expect("PNOISE runs on the orbit")
+        .output_noise[0];
+    OrbitSmallSignal {
+        transfers,
+        paths,
+        loop_gains,
+        noise,
+    }
+}
+
+/// Hold the block's answers to its network's, each to `share` of the largest
+/// of its kind.
+fn same_small_signal(label: &str, got: &OrbitSmallSignal, want: &OrbitSmallSignal, share: f64) {
+    let largest = |values: &[Complex64]| values.iter().fold(0.0_f64, |m, v| m.max(v.norm()));
+    let scale = largest(&want.transfers);
+    let mixed = want
+        .transfers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % 5 != 2)
+        .fold(0.0_f64, |m, (_, value)| m.max(value.norm()));
+    assert!(
+        mixed > 1e-3 * scale,
+        "{label}: the diodes mix the input onto other sidebands: {mixed:e} against {scale:e}"
+    );
+    for (kind, got, want) in [
+        ("PAC transfer", &got.transfers, &want.transfers),
+        ("PXF transfer", &got.paths, &want.paths),
+        ("PSTB return ratio", &got.loop_gains, &want.loop_gains),
+    ] {
+        assert_eq!(got.len(), want.len(), "{label}: {kind}");
+        let scale = largest(want);
+        for (index, (got, want)) in got.iter().zip(want).enumerate() {
+            assert!(
+                (got - want).norm() <= share * scale,
+                "{label}: {kind} {index}: block {got}, network {want}"
+            );
+        }
+    }
+    assert!(
+        (got.noise - want.noise).abs() <= 2.0 * share * want.noise,
+        "{label}: output noise: block {:e}, network {:e}",
+        got.noise,
+        want.noise
+    );
+}
+
+/// The small-signal analyses on a shooting orbit read the block's file at
+/// every sideband, as on a harmonic-balance carrier. A resistive pad's file
+/// is exact at every frequency, so the block's answers are the pad's to
+/// rounding.
 #[test]
 fn periodic_small_signal_on_a_shooting_orbit_reads_the_file_at_every_sideband() {
-    use rspice_core::analysis::{PacConfig, PacSweepType, PssConfig};
     let file = DataFile::new(
         "nport-shooting-pi.s2p",
         &touchstone(&[1e6, 1e8], pi_pad, ""),
     );
-    let deck = |network: &str| {
-        Netlist::parse(&format!(
-            "clipped sine\nV1 in 0 SIN(0 5 1meg) AC 1\nRs in p1 50\nD1 p1 0 dclip\n\
-             D2 0 p1 dclip\n{network}RL p2 0 50\n.model dclip D IS=1e-14 N=1\n.end\n"
-        ))
-        .expect("deck parses")
-    };
-    let run = |netlist: &Netlist| {
-        let engine = engine();
-        let point = engine
-            .run_pss_operating_point_with_abort(
-                netlist,
-                PssConfig::new(1e6).with_tstab_periods(20),
-                &NoAbort,
-            )
-            .expect("the orbit certifies");
-        let pac = engine
-            .run_pac_from_pss_with_abort(
-                netlist,
-                PacConfig::new()
-                    .with_sweep(0.5e6, 1.5e6, 2)
-                    .with_sweep_type(PacSweepType::Linear)
-                    .with_sidebands(-2, 2)
-                    .with_input_source("V1")
-                    .with_output_node("p2"),
-                &point,
-                &NoAbort,
-            )
-            .expect("PAC runs on the orbit");
-        let out = pac.result.node_index("p2").expect("v(p2) is solved");
-        let transfers: Vec<Complex64> = (0..2)
-            .flat_map(|index| (-2..=2).map(move |sideband| (index, sideband)))
-            .map(|(index, sideband)| {
-                pac.result
-                    .get_sideband_data(index, sideband)
-                    .expect("the sideband is published")
-                    .node_voltages[out]
-            })
-            .collect();
-        let noise = engine
-            .run_pnoise_from_pss_with_abort(
-                netlist,
-                &[0.5e6],
-                "p2",
-                None,
-                None,
-                3,
-                &point,
-                &NoAbort,
-            )
-            .expect("PNOISE runs on the orbit")
-            .output_noise[0];
-        (transfers, noise)
-    };
-    let (want, want_noise) = run(&deck(PI_PAD));
-    let (got, got_noise) = run(&deck(&format!(
+    let want = orbit_small_signal(&clipped(PI_PAD));
+    let got = orbit_small_signal(&clipped(&format!(
         "S1 p1 p2 0 pi\n.model pi S TSTONEFILE={}\n",
         file.0
     )));
-    let scale = want
-        .iter()
-        .fold(0.0_f64, |largest, value| largest.max(value.norm()));
-    let mixed = want
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| index % 5 != 2)
-        .fold(0.0_f64, |largest, (_, value)| largest.max(value.norm()));
-    assert!(
-        mixed > 1e-3 * scale,
-        "the diodes mix the input onto other sidebands: {mixed:e} against {scale:e}"
+    same_small_signal("pad", &got, &want, 1e-9);
+}
+
+/// The orbit of a block with states, or with a delay, holds unknowns of its
+/// rational model that the small-signal circuit, which reads the file, does
+/// not have; the analyses leave exactly those out and answer as the network
+/// does. The file gives the network at every frequency the analyses read, so
+/// what is left is the orbit's own difference, a part in 10⁴ of the
+/// amplitude (see the steady state above): on a diode's 0.7 V that moves its
+/// small-signal conductance, and with it a transfer, by 0.07 mV over the
+/// thermal voltage, 26 mV, three parts in a thousand.
+#[test]
+fn periodic_small_signal_on_a_shooting_orbit_leaves_out_the_blocks_own_unknowns() {
+    let low_pass = DataFile::new(
+        "nport-shooting-filter.s2p",
+        &touchstone(
+            &(0..=200).map(|k| k as f64 * 0.5e6).collect::<Vec<_>>(),
+            butterworth,
+            "",
+        ),
     );
-    for (index, (got, want)) in got.iter().zip(&want).enumerate() {
+    // A matched line of 100 ns, twenty turns by 200 MHz: too long for poles
+    // alone, so its model keeps the delay.
+    let line = DataFile::new("nport-shooting-line.s2p", &long_line_file());
+    for (label, network, file) in [
+        (
+            "low-pass",
+            BUTTERWORTH.replace(" a ", " p1 ").replace(" b ", " p2 "),
+            &low_pass,
+        ),
+        ("line", "T1 p1 0 p2 0 Z0=50 TD=100n\n".to_owned(), &line),
+    ] {
+        let want = orbit_small_signal(&clipped(&network));
+        let got = orbit_small_signal(&clipped(&format!(
+            "S1 p1 p2 0 net relerr=1e-6 abserr=1e-9\n.model net S TSTONEFILE={}\n",
+            file.0
+        )));
+        same_small_signal(label, &got, &want, 3e-3);
+    }
+}
+
+/// A file of a matched lossless line of 100 ns at 50 Ω, every 0.5 MHz from
+/// DC to 200 MHz. Its transmission turns twenty times, more than poles alone
+/// follow, so a time-domain model keeps the delay.
+fn long_line_file() -> String {
+    let frequencies: Vec<f64> = (0..=400).map(|k| k as f64 * 0.5e6).collect();
+    touchstone(
+        &frequencies,
+        |f| {
+            let turn = Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 100e-9);
+            [c(0.0, 0.0), turn, turn, c(0.0, 0.0)]
+        },
+        "",
+    )
+}
+
+/// A passive network's file that reads over 1 by less than the fit
+/// tolerance, as measured files do, is a passive network's still: the block
+/// has the network's thermal noise.
+#[test]
+fn a_file_a_little_over_one_keeps_its_thermal_noise() {
+    let nearly = |f: f64| {
+        if f > 5e8 {
+            // Lossless but for a gain of 1.0005.
+            [c(0.0, 0.0), c(1.0005, 0.0), c(1.0005, 0.0), c(0.0, 0.0)]
+        } else {
+            pi_pad(f)
+        }
+    };
+    let file = DataFile::new(
+        "nport-noise-nearly.s2p",
+        &touchstone(&[1e6, 1e7, 1e8, 1e9], nearly, ""),
+    );
+    let lumped = output_noise(&driven(PI_PAD));
+    let block = output_noise(&driven(&format!(
+        "S1 p1 p2 0 pi\n.model pi S TSTONEFILE={}\n",
+        file.0
+    )));
+    for (want, got) in lumped.iter().zip(&block) {
         assert!(
-            (got - want).norm() <= 1e-9 * scale,
-            "transfer {index}: block {got}, pad {want}"
+            (got - want).abs() < 1e-9 * want,
+            "output noise: block {got} V²/Hz, network {want} V²/Hz"
         );
     }
-    assert!(
-        (got_noise - want_noise).abs() <= 1e-9 * want_noise,
-        "output noise: block {got_noise:e}, pad {want_noise:e}"
+}
+
+/// `.op` and a transient's first point agree when the file's DC value reads
+/// over 1 by less than the fit tolerance: both take it at 1.
+#[test]
+fn a_dc_value_a_little_over_one_is_one_value_everywhere() {
+    let over = |_: f64| [c(0.0, 0.0), c(1.0005, 0.0), c(1.0005, 0.0), c(0.0, 0.0)];
+    let file = DataFile::new(
+        "nport-dc-over-one.s2p",
+        &touchstone(&megahertz(20), over, ""),
     );
+    let netlist = driven(&format!(
+        "S1 p1 p2 0 thru\n.model thru S TSTONEFILE={}\n",
+        file.0
+    ));
+    let op = engine().run_dc_op(&netlist).expect(".OP runs");
+    let (_, values) = waveform(&netlist, "p2", 10e-9, 1e-9);
+    // A thru: the source's 1 V over 50 Ω and 75 Ω.
+    let want = 75.0 / 125.0;
+    let got = op.try_voltage_named("p2").expect("p2 has a voltage");
+    assert!((got - want).abs() < 1e-9, ".op gives {got}, a thru {want}");
+    assert!(
+        (values[0] - got).abs() < 1e-12,
+        "the transient starts at {}, .op gives {got}",
+        values[0]
+    );
+}
+
+/// A short connector does not hold a slow circuit to steps of its own delay:
+/// a 1 kHz sine over 1 ms takes about as many steps through the file of a
+/// 100 ps line as through a wire, not the ten million of 100 ps each.
+#[test]
+fn a_short_connector_does_not_hold_a_slow_circuit_to_its_delay() {
+    let frequencies: Vec<f64> = (0..=400).map(|k| k as f64 * 50e6).collect();
+    let file = DataFile::new(
+        "nport-slow-connector.s2p",
+        &touchstone(
+            &frequencies,
+            |f| {
+                let turn = Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 100e-12);
+                [c(0.0, 0.0), turn, turn, c(0.0, 0.0)]
+            },
+            "",
+        ),
+    );
+    let deck = |network: &str| {
+        Netlist::parse(&format!(
+            "slow\nV1 src 0 SIN(0 1 1k)\nRs src p1 50\n{network}RL p2 0 1k\nCL p2 0 100n\n.end\n"
+        ))
+        .expect("deck parses")
+    };
+    let (wire, wired) = waveform(&deck("Rw p1 p2 1m\n"), "p2", 1e-3, 10e-6);
+    let (times, values) = waveform(
+        &deck(&format!(
+            "S1 p1 p2 0 line\n.model line S TSTONEFILE={}\n",
+            file.0
+        )),
+        "p2",
+        1e-3,
+        10e-6,
+    );
+    eprintln!("steps: wire {}, connector {}", wire.len(), times.len());
+    assert!(
+        times.len() <= 2 * wire.len(),
+        "{} points through the connector, {} through a wire",
+        times.len(),
+        wire.len()
+    );
+    // The two differ by the integration tolerance, a part in a thousand.
+    for (&time, &want) in wire.iter().zip(&wired) {
+        let got = at(&times, &values, time);
+        assert!(
+            (got - want).abs() < 2e-3,
+            "v(p2) at {time:e} s: connector {got}, wire {want}"
+        );
+    }
+}
+
+/// A delayed block's transient, checkpointed inside its window and resumed,
+/// takes the uninterrupted run's steps to the bit, the line's history
+/// included. The pulse's corner puts the uninterrupted run on the
+/// checkpoint's time too, with an earlier edge still inside the line.
+#[test]
+fn a_delayed_blocks_run_resumes_from_a_checkpoint_onto_the_uninterrupted_steps() {
+    use rspice_core::engine::{TransientResult, TransientStartupMode};
+    let file = DataFile::new("nport-checkpoint-line.s2p", &long_line_file());
+    let netlist = Netlist::parse(&format!(
+        "delayed\nV1 src 0 PWL(0 0 10n 1 60n 0.2 400n 0.7)\nRs src p1 50\n\
+         S1 p1 p2 0 line\n.model line S TSTONEFILE={}\nRL p2 0 75\n.end\n",
+        file.0
+    ))
+    .expect("deck parses");
+    let (stop, step, checkpoint_at) = (400e-9, 5e-9, 60e-9);
+    let engine = engine();
+    let mode = TransientStartupMode::OperatingPoint;
+    let whole = engine
+        .run_tran_with_startup_mode_and_abort(&netlist, stop, step, mode, &NoAbort)
+        .expect("the run completes");
+    let delayed = whole
+        .node_names
+        .iter()
+        .any(|name| name.to_ascii_lowercase().contains(".__dly"));
+    assert!(delayed, "the model keeps the line's delay");
+    let (first, end) = engine
+        .run_tran_checkpointed_at_with_startup_mode_and_abort(
+            &netlist,
+            (stop, step),
+            checkpoint_at,
+            mode,
+            &NoAbort,
+        )
+        .expect("the run stops at its checkpoint");
+    let checkpoint = end.into_checkpoint().expect("the run keeps a checkpoint");
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&netlist, &checkpoint, stop, step, &NoAbort)
+        .expect("the run resumes");
+    let columns = |run: &TransientResult| -> Vec<Vec<u64>> {
+        std::iter::once(&run.time)
+            .chain(&run.voltages)
+            .chain(&run.branch_currents)
+            .map(|column| column.iter().map(|value| value.to_bits()).collect())
+            .collect()
+    };
+    let joined: Vec<Vec<u64>> = columns(&first)
+        .into_iter()
+        .zip(columns(&resumed))
+        .map(|(mut head, tail)| {
+            head.extend_from_slice(&tail[1..]);
+            head
+        })
+        .collect();
+    assert_eq!(joined, columns(&whole));
+}
+
+/// No unknown of the block's realisation is a net or a current of the
+/// deck's: its nodes are marked as private, and its only branches are its
+/// ports'.
+#[test]
+fn a_transient_lists_none_of_the_blocks_own_unknowns() {
+    let file = DataFile::new("nport-private-line.s2p", &long_line_file());
+    let netlist = driven(&format!(
+        "S1 p1 p2 0 line\n.model line S TSTONEFILE={}\n",
+        file.0
+    ));
+    let run = engine()
+        .run_tran(&netlist, 50e-9, 5e-9)
+        .expect("the transient runs");
+    let mut own = 0;
+    for (name, kind) in run.node_names.iter().zip(&run.instance_unknowns) {
+        if name.contains("__") {
+            own += 1;
+            assert_eq!(
+                *kind,
+                Some(rspice_core::solver::InstanceUnknown::Private),
+                "{name}"
+            );
+        } else {
+            assert_eq!(*kind, None, "{name}");
+        }
+    }
+    assert!(own > 0, "the model has unknowns of its own");
+    let mut currents = run.branch_names.clone();
+    currents.sort();
+    assert_eq!(currents, ["S1#p1", "S1#p2", "V1"]);
+}
+
+/// Pole-zero analysis refuses a block whose model keeps a delay, by the
+/// block's name and in words that say what to do.
+#[test]
+fn pole_zero_refuses_a_delayed_block_by_name() {
+    let file = DataFile::new("nport-pz-line.s2p", &long_line_file());
+    let netlist = Netlist::parse(&format!(
+        "pole-zero\nV1 in 0 AC 1\nRs in a 50\nS1 a b 0 line\n.model line S TSTONEFILE={}\n\
+         RL b 0 50\n.pz in 0 b 0 vol pz\n.end\n",
+        file.0
+    ))
+    .expect("deck parses");
+    let error = engine()
+        .run_pz_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+        .expect_err("a delay has no finite set of poles")
+        .to_string();
+    assert!(error.contains("S1") && error.contains("delay"), "{error}");
+    assert!(!error.contains(".__t"), "{error}");
+}
+
+/// A block with gain can hold a node above every supply, so the bias search
+/// does not keep the circuit's nodes within them: 5 V through a matched
+/// amplifier of 12 dB is 20 V behind 50 Ω, against a diode and 1 kΩ.
+#[test]
+fn a_block_with_gain_biases_a_node_above_the_supply() {
+    let amplifier = |_: f64| [c(0.0, 0.0), c(0.0, 0.0), c(4.0, 0.0), c(0.0, 0.0)];
+    let file = DataFile::new(
+        "nport-bias-amp.s2p",
+        &touchstone(&megahertz(10), amplifier, ""),
+    );
+    let bias = |deck: String| {
+        let netlist = Netlist::parse(&deck).expect("deck parses");
+        engine()
+            .run_dc_op(&netlist)
+            .expect(".OP runs")
+            .try_voltage_named("out")
+            .expect("out has a voltage")
+    };
+    let tail = "D1 out k dx\nR1 k 0 1k\n.model dx D IS=1e-14\n.options reltol=1e-6\n.end\n";
+    let want = bias(format!("stand-in\nV1 s 0 20\nRs s out 50\n{tail}"));
+    let got = bias(format!(
+        "amplifier\nV1 s 0 5\nRs s in 50\nS1 in out 0 amp\n.model amp S TSTONEFILE={}\n{tail}",
+        file.0
+    ));
+    assert!(want > 15.0, "{want}");
+    // Each solves to a part in 10⁶ of its 19 V.
+    assert!((got - want).abs() < 4e-5, "block {got}, stand-in {want}");
 }

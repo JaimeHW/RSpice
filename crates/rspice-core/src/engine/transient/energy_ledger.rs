@@ -65,6 +65,7 @@ const COVERED_FAMILIES: &[&str] = &[
     "jfet",
     "memristor",
     "tline",
+    "nport",
     "vswitch",
     "iswitch",
     "switch",
@@ -476,8 +477,24 @@ impl EnergyMeter {
             self.part(device, Tap::Jfet { index }, true);
         }
         for (index, line) in circuit.tlines.iter().enumerate() {
+            // A line of an N-port's rational model carries waves.
+            if !electrical(line.node1_pos) {
+                continue;
+            }
             let device = self.device(&line.name, LedgerKind::Device, false);
             self.part(device, Tap::Tline { index }, true);
+        }
+        for port in &circuit.nports {
+            let device = self.device(&port.name, LedgerKind::Device, false);
+            for (k, (&(pos, neg), &branch)) in port.terminals.iter().zip(&port.branches).enumerate()
+            {
+                let tap = Tap::Branch {
+                    pos,
+                    neg,
+                    unknown: unknown(branch),
+                };
+                self.part(device, tap, k == 0);
+            }
         }
         for family in StampedFamily::ALL {
             for index in 0..circuit.stamped_count(family) {

@@ -721,9 +721,10 @@ pub struct CircuitData {
     /// Node IDs occupied by private non-electrical DAE state variables.
     /// Maintained alongside node remapping so hot solver classification is O(1).
     pub(crate) non_electrical_state_nodes: HashSet<NodeId>,
-    /// The nodes a Verilog-A instance creates for its own solver unknowns
-    /// rather than for nets, by the name each was created under: names, not
-    /// IDs, because a ground remap renumbers nodes after the builder is done.
+    /// The nodes a Verilog-A instance, or an N-port's rational model, creates
+    /// for its own solver unknowns rather than for nets, by the name each was
+    /// created under: names, not IDs, because a ground remap renumbers nodes
+    /// after the builder is done.
     pub(crate) veriloga_instance_unknowns: Vec<(String, crate::solver::InstanceUnknown)>,
     /// The nodes a Verilog-A port or internal node gives a potential that is
     /// not a voltage, with its units (`K` on a thermal net), by name for the

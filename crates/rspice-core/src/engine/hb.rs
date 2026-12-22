@@ -1460,8 +1460,25 @@ impl Engine {
         )?;
         #[cfg(not(feature = "veriloga-builtins-base"))]
         let sites: Vec<(String, Vec<Complex64>)> = Vec::new();
+        // The orbit was solved with each N-port's rational model, whose own
+        // states, delayed waves and launching currents are nodes this
+        // circuit, which reads the block's file, does not have: they alone
+        // are left out.
+        let left_out = result
+            .node_names
+            .iter()
+            .filter(|name| {
+                circuit
+                    .nports
+                    .iter()
+                    .any(|port| port.owns_realisation_unknown(name))
+                    && !node_names
+                        .iter()
+                        .any(|target| target.eq_ignore_ascii_case(name))
+            })
+            .count();
         for (kind, count, expected) in [
-            ("node", result.waveforms.len(), node_names.len()),
+            ("node", result.waveforms.len() - left_out, node_names.len()),
             (
                 "branch",
                 result.branch_waveforms.len(),

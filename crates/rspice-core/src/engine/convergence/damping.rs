@@ -64,6 +64,9 @@ impl NoGainVoltageBox {
             || !circuit.jiles_atherton_inductors.is_empty()
             || !circuit.xyce_core_groups.is_empty()
             || !circuit.xyce_memristors.is_empty()
+            // An N-port's file can have gain, and even a passive one
+            // transforms a voltage up; its model's states are waves.
+            || !circuit.nports.is_empty()
             || circuit.has_xspice_devices()
             || circuit.has_any_veriloga_devices()
             // Self-heating and SOI body/temperature states are not potentials.

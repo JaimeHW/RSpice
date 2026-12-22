@@ -5,7 +5,7 @@ use super::model_resolution::find_model_def;
 use crate::abort_signal::AbortSignal;
 use crate::device::nport::{
     DELAY_LINE_OHMS, DcExtrapolation, DelayedEntry, HfExtrapolation, Interpolation, NPort,
-    NPortNoise, NetworkData, TimeDomain, noise::TwoPortNoise,
+    NPortNoise, NetworkData, TimeDomain, noise::TwoPortNoise, time_domain::names,
 };
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
@@ -580,17 +580,28 @@ fn say_fit(name: &str, shown: &str, report: &FitReport, settings: &NPortSettings
 }
 
 /// Add `port`'s realisation of `model` to `circuit`: its state nodes and their
-/// capacitors, and each delayed entry's launching branch and line.
+/// capacitors, and each delayed entry's launching current and line.
 fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel>) {
     let n = port.ports();
     let name = port.name.clone();
     let realisation = model.state_space();
     let order = realisation.b.len();
     let capacitance = 1.0 / realisation.time_scale;
+    // Its states, delayed waves and launching currents are not potentials,
+    // and nets of nobody's: no GMIN, shunt or voltage limit reaches them, and
+    // no result lists them.
+    let wave = |circuit: &mut CircuitData, name: String| {
+        let node = circuit.get_or_create_node(&name);
+        circuit.non_electrical_state_nodes.insert(node);
+        circuit
+            .veriloga_instance_unknowns
+            .push((name, crate::solver::InstanceUnknown::Private));
+        node
+    };
     let mut states = Vec::with_capacity(n * order);
     for j in 1..=n {
         for state in 1..=order {
-            let node = circuit.get_or_create_node(&format!("{name}.__x{j}_{state}"));
+            let node = wave(circuit, names::state(&name, j, state));
             circuit.capacitors.add_internal(
                 format!("{name}.__cx{j}_{state}"),
                 node,
@@ -606,11 +617,11 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
             continue;
         }
         let (k, j) = (entry / n + 1, entry % n + 1);
-        let launch = circuit.get_or_create_node(&format!("{name}.__dly{k}_{j}"));
-        let far = circuit.get_or_create_node(&format!("{name}.__dlo{k}_{j}"));
-        let branch = circuit.allocate_branch_named(&format!("{name}#d{k}_{j}"));
+        let launch = wave(circuit, names::launch(&name, k, j));
+        let far = wave(circuit, names::far(&name, k, j));
+        let launch_current = wave(circuit, names::launch_current(&name, k, j));
         circuit.tlines.push(crate::device::TransmissionLine::new(
-            format!("{name}.__t{k}_{j}"),
+            names::line(&name, k, j),
             launch,
             0,
             far,
@@ -621,7 +632,7 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
         delayed.push(DelayedEntry {
             entry,
             launch,
-            branch,
+            launch_current,
             far,
         });
     }

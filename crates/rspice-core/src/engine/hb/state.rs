@@ -1052,6 +1052,11 @@ impl Engine {
                 .continuation_limitations
                 .push(HbContinuationLimitation::TransmissionLineHistoryNotRetained);
         }
+        if !circuit.nports.is_empty() {
+            result
+                .continuation_limitations
+                .push(HbContinuationLimitation::NPortStatesNotRetained);
+        }
         if circuit.capacitors.has_solution_dependent_values() {
             result
                 .continuation_limitations

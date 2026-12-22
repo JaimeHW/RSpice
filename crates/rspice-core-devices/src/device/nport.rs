@@ -75,6 +75,23 @@ impl NPort {
         self.terminals.len()
     }
 
+    /// Whether `name` is a node or a branch this block's realisation adds
+    /// to a circuit built for a time-domain analysis.
+    pub fn owns_realisation_unknown(&self, name: &str) -> bool {
+        time_domain::names::is_unknown_of(&self.name, self.ports(), name)
+    }
+
+    /// The longest delay its realisation applies, in seconds; `None` when it
+    /// has no realisation or the model no delay.
+    pub fn longest_model_delay(&self) -> Option<f64> {
+        let delays = &self.time_domain.as_ref()?.realisation.delays_s;
+        delays
+            .iter()
+            .copied()
+            .filter(|delay| *delay > 0.0)
+            .reduce(f64::max)
+    }
+
     /// The scattering matrix at `frequency_hz`, by rows (the real DC matrix
     /// at 0 Hz), from the file or its rational model. A negative frequency
     /// gives the conjugate, as a real network does.

@@ -230,7 +230,7 @@ impl CircuitData {
     /// Every constant entry of N-port `port`'s realisation `time_domain`,
     /// handed to `add` by 0-based row and column: each port's current in the
     /// KCL rows of its terminals, the branch rows that read the states and
-    /// the waves, the state rows, and each delayed entry's launching branch
+    /// the waves, the state rows, and each delayed entry's launching current
     /// and line termination.
     pub(crate) fn nport_realisation_entries(
         &self,
@@ -300,7 +300,7 @@ impl CircuitData {
         }
         for delayed in &time_domain.delayed {
             let j = delayed.entry % n;
-            let row = branch(delayed.branch);
+            let row = delayed.launch_current - 1;
             let launch = delayed.launch - 1;
             add(launch, row, 1.0);
             add(row, launch, 1.0);
