@@ -20,6 +20,7 @@ pub(super) fn plan_conversions(
     metadata: &BTreeMap<usize, XspiceAutoBridgeNodeMetadata>,
     supplies: &boundary_supply::BoundarySupplies,
     rules: &connect_modules::DesignConnectRules,
+    template_cards: &TemplateCards,
 ) -> Result<Vec<PlannedXspiceAutoBridge>, SimulationError> {
     if circuit.mixed_signal_hosts.is_empty() {
         return Ok(Vec::new());
@@ -256,6 +257,9 @@ pub(super) fn plan_conversions(
         }
     }
 
+    // A template card already in the deck connects the event node an earlier
+    // build of this deck gave its bridge, which takes that name again.
+    let mut carded = template_cards.event_nodes();
     let mut bridges = Vec::with_capacity(pending.len());
     for (members, mut name, split, mut bridge) in pending {
         // Only the ports feeding this converter share a real net. Check it
@@ -268,14 +272,16 @@ pub(super) fn plan_conversions(
                 Some((port.node, host.instance_name(), signal, resolution, drives))
             }))?;
         }
-        if circuit.get_node_by_name(&name).is_some() {
+        let mut taken =
+            |name: &str| !carded.remove(name) && circuit.get_node_by_name(name).is_some();
+        if taken(&name) {
             // HDL identifiers differing only by case need distinct private
             // nodes after SPICE folding. Also leave authored deck nodes alone.
             let base = name;
             let mut suffix = 1;
             loop {
                 name = format!("{base}__{suffix}");
-                if circuit.get_node_by_name(&name).is_none() {
+                if !taken(&name) {
                     break;
                 }
                 suffix += 1;
@@ -295,6 +301,7 @@ pub(super) fn plan_conversions(
         bridge.event_node = Some(event_node);
         bridges.push(bridge);
     }
+    template_cards.leave_unserved(circuit, &mut bridges);
     Ok(bridges)
 }
 
@@ -503,9 +510,17 @@ fn split_segments(
 /// the threshold the ports' own A/Ds read it at. On a node one module port
 /// drives alone, the code model stays on the digital segment and reads the
 /// driver itself, as Verilog-AMS keeps a digital receiver on the digital net.
-pub(super) fn shared_segment_nodes(circuit: &CircuitData) -> BTreeSet<usize> {
+///
+/// A template's card is a converter, though it is built with the deck's own.
+pub(super) fn shared_segment_nodes(
+    circuit: &CircuitData,
+    template_cards: &TemplateCards,
+) -> BTreeSet<usize> {
     let mut driven = BTreeSet::new();
     for instance in &circuit.xspice_instances {
+        if template_cards.wrote(&instance.name) {
+            continue;
+        }
         for (port_index, port) in instance.ports().iter().enumerate() {
             if port.direction == crate::xspice::PortDirection::In {
                 continue;

@@ -159,6 +159,145 @@ fn a_long_name_gives_the_bits_of_its_ngspice_name() {
     }
 }
 
+/// A deck whose digital net `mix`, which a buffer drives from a pulse, meets
+/// analog parts, so the build puts a bridge there.
+fn bridged_deck(options: &str, digital: &str, bridge: &str) -> String {
+    format!(
+        "* bridge\n.param vcc=5\n{options}\nvin a 0 pulse(0 5 2u 10n 10n 5u 10u)\n\
+         aadc [a] [gate] adc\n.model adc adc_bridge(in_low=2 in_high=3)\n\
+         abuf gate {digital} buf\n.model buf d_buffer(rise_delay=1n fall_delay=1n)\n\
+         rload mix 0 1k\ncload mix 0 100p\n{bridge}\n.end\n"
+    )
+}
+
+/// `V(mix)` at each time point of a transient.
+fn mix_wave(netlist: &Netlist, label: &str) -> Vec<(f64, f64)> {
+    let result = Engine::default()
+        .run_tran(netlist, 12e-6, 1e-7)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let mix = &result.voltages[node(&result.node_names, "mix")];
+    result
+        .time
+        .iter()
+        .copied()
+        .zip(mix.iter().copied())
+        .collect()
+}
+
+/// Both waves hold the same bits, or the first point where they part.
+fn assert_same_wave(label: &str, left: &[(f64, f64)], right: &[(f64, f64)]) {
+    let bits = |&(time, value): &(f64, f64)| (time.to_bits(), value.to_bits());
+    for (index, (one, other)) in left.iter().zip(right).enumerate() {
+        assert_eq!(
+            bits(one),
+            bits(other),
+            "{label}, point {index}: {one:?}, {other:?}"
+        );
+    }
+    assert_eq!(left.len(), right.len(), "{label}: points");
+}
+
+/// An auto-bridge template writes A-cards as a deck does, and gets a deck's
+/// answers from them: a template subcircuit gives the bits of the same
+/// subcircuit placed on the net by hand, whether the card in it has no
+/// memory, has a state, or stays on the code model.
+#[test]
+fn a_template_subcircuit_gives_the_bits_of_the_same_card_in_the_deck() {
+    let directory =
+        std::env::temp_dir().join(format!("rspice-template-cards-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory for the include file");
+    let path = directory.join("main.cir");
+    for (label, card) in [
+        (
+            "gain",
+            "acard m a law\n.model law gain(gain={vcc/10} out_offset=0.1)",
+        ),
+        (
+            "s_xfer",
+            "acard m a law\n.model law s_xfer(gain=1 num_coeff=[1] den_coeff=[1e-6 1] int_ic=[0])",
+        ),
+        (
+            "controlled delay",
+            "acard m a m law\n.model law delay(delay=1u has_delay_cnt=TRUE delmin=0.1u delmax=1u)",
+        ),
+    ] {
+        std::fs::write(
+            directory.join("bridge.sub"),
+            format!(
+                ".subckt tmpl d a vcc=3\nadac [d] [m] dm\n\
+                 .model dm dac_bridge(out_low=0 out_high={{vcc}} t_rise=10n t_fall=10n)\n\
+                 rm m 0 {{vcc*1k}}\n{card}\n.ends\n"
+            ),
+        )
+        .expect("the include file");
+        let parse = |deck: &str| {
+            Netlist::parse_with_path(deck, &path)
+                .unwrap_or_else(|error| panic!("{label}: {error}\n{deck}"))
+        };
+        let template = parse(&bridged_deck(
+            "",
+            "mix",
+            ".control\nset auto_bridge_d_out = ( \".include bridge.sub\" \
+             \"xtb%d %s %s tmpl vcc=%g\" 1 )\n.endc",
+        ));
+        let by_hand = parse(&bridged_deck(
+            "",
+            "mix",
+            ".include bridge.sub\nxtb mix mix tmpl vcc=5",
+        ));
+        let (template, by_hand) = (mix_wave(&template, label), mix_wave(&by_hand, label));
+        assert!(
+            by_hand.iter().any(|&(_, v)| v > 0.5),
+            "{label} drives the net"
+        );
+        assert_same_wave(label, &template, &by_hand);
+    }
+    std::fs::remove_dir_all(&directory).expect("remove the include file");
+}
+
+/// A template of one card alone gives the bits of that card in the deck, too.
+/// The card's output is the net its input reads, so each holds itself: the
+/// deck by hand keeps the digital net apart, where no bridge is wanted.
+#[test]
+fn a_single_card_template_gives_the_bits_of_the_same_card_in_the_deck() {
+    for (label, options, model, card) in [
+        ("gain", "", "gain(gain=0.5 out_offset=1)", "%s %s"),
+        (
+            "int",
+            "",
+            "int(gain=-1e6 in_offset=-1 out_ic=0.25 out_lower_limit=-10 out_upper_limit=10 \
+             limit_range=1e-3)",
+            "%s %s",
+        ),
+        (
+            "ramped capacitoric",
+            ".options ramptime=1u",
+            "capacitoric(c=1n ic=2)",
+            "%s 0",
+        ),
+    ] {
+        let template = parse(&bridged_deck(
+            options,
+            "mix",
+            &format!(
+                ".control\nset auto_bridge_d_out = ( \".model law {model}\" \
+                 \"atb%d {card} law\" 1 )\n.endc"
+            ),
+        ));
+        let card = card.replace("%s", "mix");
+        let by_hand = parse(&bridged_deck(
+            options,
+            "apart",
+            &format!("atb {card} law\n.model law {model}"),
+        ));
+        assert_same_wave(
+            label,
+            &mix_wave(&template, label),
+            &mix_wave(&by_hand, label),
+        );
+    }
+}
+
 /// A translated `s_xfer` is its rational transfer in harmonic balance too:
 /// the fundamental of a second-order Butterworth low-pass at 1 kHz equals the
 /// same deck's AC answer, both from the same native elements.

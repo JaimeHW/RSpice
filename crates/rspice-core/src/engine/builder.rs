@@ -58,6 +58,7 @@ mod parameter_reference;
 mod resistor_conditioning;
 mod resistor_currents;
 mod special_function;
+mod template_cards;
 mod terminal_probes;
 mod variable_delay;
 use model_resolution::*;
@@ -70,6 +71,7 @@ pub use model_resolution::{
 pub(in crate::engine) use model_resolution::{
     model_card_parameter, resolved_element_value_expression,
 };
+use template_cards::{Elaborated, Settled, TemplateCards, TemplateScope};
 mod behavioral;
 mod boundary_supply;
 mod builtin_models;
@@ -3851,6 +3853,7 @@ fn plan_xspice_auto_bridges(
     bridge_metadata: &BTreeMap<usize, XspiceAutoBridgeNodeMetadata>,
     supplies: &boundary_supply::BoundarySupplies,
     module_nodes: &BTreeSet<usize>,
+    template_cards: &TemplateCards,
 ) -> Vec<PlannedXspiceAutoBridge> {
     if circuit.xspice_instances.is_empty() {
         return Vec::new();
@@ -3867,9 +3870,13 @@ fn plan_xspice_auto_bridges(
     // (`module_nodes`, `mixed_boundaries::shared_segment_nodes`) is the
     // module route's to split (`mixed_boundaries::plan_conversions`), so no
     // bridge is planned here. A code model that only reads a net several
-    // module ports convert on is bridged here like any other.
+    // module ports convert on is bridged here like any other. A template's
+    // card is a bridge itself, and its own nets are not bridged.
 
     for instance in &circuit.xspice_instances {
+        if template_cards.wrote(&instance.name) {
+            continue;
+        }
         let explicit_digital_bridge = is_xspice_digital_bridge_model(instance.model_name());
         let explicit_real_bridge = is_xspice_real_bridge_model(instance.model_name());
         for (port_idx, port) in instance.ports().iter().enumerate() {
@@ -3994,6 +4001,7 @@ fn plan_xspice_auto_bridges(
             bridge.port = owners.get(&bridge.node).cloned();
         }
     }
+    template_cards.leave_unserved(circuit, &mut planned);
     planned
 }
 
@@ -5433,23 +5441,16 @@ struct XspiceAutoBridgeContext<'a> {
     resource_limits: ResourceLimits,
 }
 
-fn add_generated_xspice_auto_bridge_instance(
-    circuit: &mut CircuitData,
+/// The code model a template's A-card names, with its parameters, resolved in
+/// the deck the template made.
+fn resolve_generated_xspice_model(
+    circuit: &CircuitData,
     generated: &ModelResolution<'_>,
     element: &Element,
     template_key: &str,
-    context: XspiceAutoBridgeContext<'_>,
-) -> Result<(), SimulationError> {
-    let XspiceAutoBridgeContext {
-        temperature,
-        ramptime,
-        digital_delay_type,
-        resource_limits,
-        ..
-    } = context;
+) -> Result<ResolvedXspiceModel, SimulationError> {
     let ElementKind::Xspice {
         model,
-        ports,
         params,
         expr_params,
         string_params,
@@ -5461,13 +5462,9 @@ fn add_generated_xspice_auto_bridge_instance(
         ..
     } = &element.kind
     else {
-        return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' generated non-XSPICE element '{}'",
-            template_key, element.name
-        )));
+        return Err(unsupported_template_element(template_key, &element.name));
     };
-
-    let resolved_model = resolve_xspice_model_instance(
+    resolve_xspice_model_instance(
         generated,
         &circuit.xspice_registry,
         model,
@@ -5490,7 +5487,35 @@ fn add_generated_xspice_auto_bridge_instance(
             "Failed to resolve generated XSPICE auto-bridge model '{}' for template '{}': {}",
             model, template_key, e
         ))
-    })?;
+    })
+}
+
+/// The refusal of an element a template may not write.
+fn unsupported_template_element(template_key: &str, element: &str) -> SimulationError {
+    SimulationError::Circuit(format!(
+        "XSPICE auto-bridge template '{template_key}' generated unsupported element '{element}'; \
+         RSpice supports R/C/L passives and XSPICE A-device cards in generated bridges"
+    ))
+}
+
+fn add_generated_xspice_auto_bridge_instance(
+    circuit: &mut CircuitData,
+    generated: &ModelResolution<'_>,
+    element: &Element,
+    template_key: &str,
+    context: XspiceAutoBridgeContext<'_>,
+) -> Result<(), SimulationError> {
+    let XspiceAutoBridgeContext {
+        temperature,
+        ramptime,
+        digital_delay_type,
+        resource_limits,
+        ..
+    } = context;
+    let resolved_model = resolve_generated_xspice_model(circuit, generated, element, template_key)?;
+    let ElementKind::Xspice { ports, .. } = &element.kind else {
+        return Err(unsupported_template_element(template_key, &element.name));
+    };
 
     let ports_spec = resolved_model.code_model.ports().to_vec();
     let connections = coerce_xspice_connections(
@@ -5539,26 +5564,29 @@ fn add_generated_xspice_auto_bridge_instance(
     Ok(())
 }
 
-fn add_generated_xspice_auto_bridge_subcircuit(
-    circuit: &mut CircuitData,
-    generated: &Netlist,
+/// The elements one template card is: itself, or its subcircuit's body, whose
+/// own model cards join those of `generated`.
+fn flatten_generated_xspice_auto_bridge(
+    generated: &mut Netlist,
     template: &XspiceAutoBridgeTemplate,
-    context: XspiceAutoBridgeContext<'_>,
+    is_subcircuit: bool,
+    limits: &ResourceLimits,
     abort: &dyn AbortSignal,
-) -> Result<(), SimulationError> {
-    let XspiceAutoBridgeContext {
-        temperature,
-        ramptime: _,
-        digital_delay_type: _,
-        spice_dialect,
-        resource_limits: _,
-        ..
-    } = context;
+) -> Result<Vec<Element>, SimulationError> {
+    if !is_subcircuit {
+        if generated.elements.len() != 1 {
+            return Err(SimulationError::Circuit(format!(
+                "XSPICE auto-bridge template '{}' must generate exactly one XSPICE A-device card",
+                template.key
+            )));
+        }
+        return Ok(generated.elements.clone());
+    }
     let flattened = flatten_netlist_with_models_config_with_abort(
         generated,
         FlattenerConfig {
-            max_depth: context.resource_limits.max_hierarchy_depth,
-            max_elements: context.resource_limits.max_flattened_elements,
+            max_depth: limits.max_hierarchy_depth,
+            max_elements: limits.max_flattened_elements,
             ..Default::default()
         },
         abort,
@@ -5570,20 +5598,35 @@ fn add_generated_xspice_auto_bridge_subcircuit(
             template.key
         )));
     }
+    if !flattened
+        .elements
+        .iter()
+        .any(|element| matches!(element.kind, ElementKind::Xspice { .. }))
+    {
+        return Err(SimulationError::Circuit(format!(
+            "XSPICE auto-bridge template '{}' generated no XSPICE A-device cards",
+            template.key
+        )));
+    }
+    generated.models.extend(flattened.scoped_models);
+    Ok(flattened.elements)
+}
 
-    let mut effective_generated;
-    let generated = if flattened.scoped_models.is_empty() {
-        generated
-    } else {
-        effective_generated = generated.clone();
-        effective_generated.models.extend(flattened.scoped_models);
-        &effective_generated
-    };
-
-    let resolution = ModelResolution::new(generated, abort);
-    let generated = &resolution;
-    let mut added_xspice = false;
-    for element in &flattened.elements {
+/// Insert the elements one template card is.
+fn add_generated_xspice_auto_bridge_elements(
+    circuit: &mut CircuitData,
+    generated: &ModelResolution<'_>,
+    elements: &[Element],
+    template: &XspiceAutoBridgeTemplate,
+    context: XspiceAutoBridgeContext<'_>,
+    abort: &dyn AbortSignal,
+) -> Result<(), SimulationError> {
+    let XspiceAutoBridgeContext {
+        temperature,
+        spice_dialect,
+        ..
+    } = context;
+    for element in elements {
         check_build_abort(abort)?;
         match &element.kind {
             ElementKind::Resistor { .. } => {
@@ -5621,22 +5664,9 @@ fn add_generated_xspice_auto_bridge_subcircuit(
                     &template.key,
                     context,
                 )?;
-                added_xspice = true;
             }
-            _ => {
-                return Err(SimulationError::Circuit(format!(
-                    "XSPICE auto-bridge template '{}' generated unsupported subcircuit element '{}'; RSpice supports R/C/L passives and XSPICE A-device cards in generated bridge subcircuits",
-                    template.key, element.name
-                )));
-            }
+            _ => return Err(unsupported_template_element(&template.key, &element.name)),
         }
-    }
-
-    if !added_xspice {
-        return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' generated no XSPICE A-device cards",
-            template.key
-        )));
     }
     Ok(())
 }
@@ -5646,14 +5676,13 @@ fn add_template_xspice_auto_bridge(
     bridges: &[&PlannedXspiceAutoBridge],
     template: &XspiceAutoBridgeTemplate,
     context: XspiceAutoBridgeContext<'_>,
+    deck: &[Element],
+    kept: &mut TemplateCards,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     let XspiceAutoBridgeContext {
         source_path,
-        temperature: _,
-        ramptime: _,
-        digital_delay_type: _,
-        spice_dialect: _,
+        temperature,
         node_names,
         resource_limits,
         ..
@@ -5746,7 +5775,7 @@ fn add_template_xspice_auto_bridge(
 
     let generated_deck =
         format!("RSpice generated XSPICE auto bridge\n{setup_card}\n{device_card}\n.end\n");
-    let generated = parse_generated_xspice_auto_bridge_deck(
+    let mut generated = parse_generated_xspice_auto_bridge_deck(
         &generated_deck,
         source_path,
         setup_is_include,
@@ -5763,6 +5792,33 @@ fn add_template_xspice_auto_bridge(
             template.key, error
         )),
     })?;
+    let written = generated.clone();
+    let flatten = |generated: &mut Netlist| {
+        flatten_generated_xspice_auto_bridge(
+            generated,
+            template,
+            device_is_subcircuit,
+            &resource_limits,
+            abort,
+        )
+    };
+    let mut elements = flatten(&mut generated)?;
+    let translates = {
+        let resolution = ModelResolution::new(&generated, abort);
+        elements
+            .iter()
+            .any(|element| code_model_translation::translates(&resolution, element))
+    };
+    // The native elements and nodes of a card that translates are named after
+    // it, so two cards a template names alike take names of their own.
+    if translates && let Some(card) = written.elements.first() {
+        let name = kept.free_name(&card.name, deck);
+        if name != card.name {
+            generated = written;
+            generated.elements[0].name = name;
+            elements = flatten(&mut generated)?;
+        }
+    }
     let card = generated.elements.first();
     let instance = card.map_or_else(|| template.key.clone(), |element| element.name.clone());
     let module = match card.map(|element| &element.kind) {
@@ -5794,44 +5850,47 @@ fn add_template_xspice_auto_bridge(
             record
         })
         .collect();
-    if device_is_subcircuit {
-        add_generated_xspice_auto_bridge_subcircuit(circuit, &generated, template, context, abort)?;
-        let stated = crate::log_scope::stating(|| {
-            say_bridge_inserted(crate::circuit::record_text(&records));
-        });
-        boundary_supply::report_template_static(&records, stated);
-        circuit.converter_insertions.extend(records);
-        if node_names.is_some() {
-            log::debug!("Generated XSPICE auto-bridge card: {}", device_card);
-        }
-        return Ok(());
+    let resolution = ModelResolution::new(&generated, abort);
+    if translates {
+        kept.keep(
+            circuit,
+            &resolution,
+            elements,
+            TemplateScope {
+                key: &template.key,
+                temperature,
+                abort,
+            },
+            bridges,
+            records,
+        )?;
+    } else {
+        add_generated_xspice_auto_bridge_elements(
+            circuit,
+            &resolution,
+            &elements,
+            template,
+            context,
+            abort,
+        )?;
+        record_template_converters(circuit, records);
     }
-
-    if generated.elements.len() != 1 {
-        return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' must generate exactly one XSPICE A-device card",
-            template.key
-        )));
+    if node_names.is_some() {
+        log::debug!("Generated XSPICE auto-bridge card: {}", device_card);
     }
+    Ok(())
+}
 
-    let element = &generated.elements[0];
-    add_generated_xspice_auto_bridge_instance(
-        circuit,
-        &ModelResolution::new(&generated, abort),
-        element,
-        &template.key,
-        context,
-    )?;
-
+/// State the converters one template card is, and keep their records.
+fn record_template_converters(
+    circuit: &mut CircuitData,
+    records: Vec<crate::circuit::ConverterInsertion>,
+) {
     let stated = crate::log_scope::stating(|| {
         say_bridge_inserted(crate::circuit::record_text(&records));
     });
     boundary_supply::report_template_static(&records, stated);
     circuit.converter_insertions.extend(records);
-    if node_names.is_some() {
-        log::debug!("Generated XSPICE auto-bridge card: {}", device_card);
-    }
-    Ok(())
 }
 
 /// State one bridge the builder inserted, once per run: a run elaborates the
@@ -5866,11 +5925,16 @@ fn say_bridge_inserted(line: String) {
     }
 }
 
+/// Insert the planned bridges. The cards of a template that writes one with a
+/// native translation go to `kept` instead, named apart from `deck`'s
+/// elements, for the next build of the deck; see [`template_cards`].
 fn add_planned_xspice_auto_bridges(
     circuit: &mut CircuitData,
     bridges: &[PlannedXspiceAutoBridge],
     templates: &[XspiceAutoBridgeTemplate],
     context: XspiceAutoBridgeContext<'_>,
+    deck: &[Element],
+    kept: &mut TemplateCards,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     let XspiceAutoBridgeContext {
@@ -5899,7 +5963,6 @@ fn add_planned_xspice_auto_bridges(
             add_planned_xspice_auto_bridge(
                 circuit,
                 bridge,
-                &[],
                 XspiceAutoBridgeContext {
                     node_names: node_names.as_deref(),
                     ..context
@@ -5959,6 +6022,8 @@ fn add_planned_xspice_auto_bridges(
                 node_names: node_names.as_deref(),
                 ..context
             },
+            deck,
+            kept,
             abort,
         )?;
     }
@@ -5984,9 +6049,8 @@ fn xspice_auto_bridge_template_group_compatible(
 fn add_planned_xspice_auto_bridge(
     circuit: &mut CircuitData,
     bridge: &PlannedXspiceAutoBridge,
-    templates: &[XspiceAutoBridgeTemplate],
     context: XspiceAutoBridgeContext<'_>,
-    abort: &dyn AbortSignal,
+    #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))] abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     use crate::xspice::PortConnection;
 
@@ -5994,17 +6058,10 @@ fn add_planned_xspice_auto_bridge(
         temperature,
         ramptime,
         digital_delay_type,
-        spice_dialect: _,
-        family_enabled,
         node_names,
         resource_limits,
         ..
     } = context;
-
-    if let Some(template) = find_xspice_auto_bridge_template(templates, bridge, family_enabled) {
-        let bridges = [bridge];
-        return add_template_xspice_auto_bridge(circuit, &bridges, template, context, abort);
-    }
 
     #[cfg(feature = "veriloga")]
     if let Some(selected) = &bridge.connect_module
@@ -7095,7 +7152,9 @@ impl Engine {
     /// A deck that names no node 0 is built as written first. Only when
     /// nothing in that circuit references node 0 either is it built once more,
     /// with the reference that build chose aliased to node 0 before any node
-    /// exists; see [`ground_reference`].
+    /// exists; see [`ground_reference`]. A deck whose auto-bridge templates
+    /// write cards that translate is built again with them; see
+    /// [`template_cards`].
     ///
     /// The elaboration hands its circuit back boxed. This frame stays on the
     /// stack under every elaboration, a deeply nested expression's included,
@@ -7123,31 +7182,22 @@ impl Engine {
                 .map(super::small_signal_state::TransientStateBias::transient_stop)
         });
         let _elaboration_timer = self.phase_timings().map(ElaborationTimer::start);
-        let (built, reference) = self.elaborate_circuit(
-            netlist,
-            default_ports,
-            transient_stop_time,
-            None,
-            false,
-            flattened,
-            request,
-            abort,
-        )?;
-        let built = match reference {
-            None => built,
-            Some(reference) => {
-                drop(built);
-                self.elaborate_circuit(
-                    netlist,
-                    default_ports,
-                    transient_stop_time,
-                    Some(&reference),
-                    false,
-                    None,
-                    request,
-                    abort,
-                )?
-                .0
+        let mut settled = Settled::default();
+        let mut flattened = flattened;
+        let built = loop {
+            match self.elaborate_circuit(
+                netlist,
+                default_ports,
+                transient_stop_time,
+                &settled,
+                false,
+                flattened.take(),
+                request,
+                abort,
+            )? {
+                Elaborated::Circuit(built) => break built,
+                Elaborated::Reference(reference) => settled.reference = Some(reference),
+                Elaborated::TemplateCards(cards) => settled.template_cards.append(cards),
             }
         };
         #[cfg(feature = "veriloga")]
@@ -7186,13 +7236,14 @@ impl Engine {
         Ok(*built)
     }
 
-    /// One elaboration of the deck, with `reference`, when given, aliased to
-    /// node 0 before any node exists.
+    /// One elaboration of the deck, with what earlier ones settled: the
+    /// reference, when given, aliased to node 0 before any node exists, and
+    /// the template cards built with the deck's own.
     ///
-    /// Without one, it also returns the reference the deck should take
-    /// instead: set only when the deck names no node 0, has a voltage source
-    /// to take one from, and nothing in the circuit just built references
-    /// node 0.
+    /// Without a reference, it returns the one the deck should take instead of
+    /// a circuit: only when the deck names no node 0, has a voltage source to
+    /// take one from, and nothing in the circuit just built references node 0.
+    /// It returns template cards when a template wrote some that translate.
     ///
     /// A refusal of an instance the flattener left to the builder names the
     /// card that wrote that instance, unless its site knew a narrower place.
@@ -7202,7 +7253,7 @@ impl Engine {
         netlist: &Netlist,
         default_ports: &[crate::analysis::s_param::Port],
         transient_stop_time: Option<Value>,
-        reference: Option<&str>,
+        settled: &Settled,
         // Whether `netlist` already carries the SPICE leaves of its HDL
         // designs as cards (`hdl_spice_leaves`).
         leaves_built: bool,
@@ -7211,14 +7262,14 @@ impl Engine {
         flattened: Option<FlattenedDeck<'_>>,
         request: Option<BranchRequest<'_>>,
         abort: &dyn AbortSignal,
-    ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
+    ) -> Result<Elaborated, SimulationError> {
         let mut instance_cards = HashMap::new();
         let built = self
             .elaborate_circuit_unlocated(
                 netlist,
                 default_ports,
                 transient_stop_time,
-                reference,
+                settled,
                 leaves_built,
                 flattened,
                 request,
@@ -7241,13 +7292,18 @@ impl Engine {
         netlist: &Netlist,
         default_ports: &[crate::analysis::s_param::Port],
         transient_stop_time: Option<Value>,
-        reference: Option<&str>,
+        settled: &Settled,
         leaves_built: bool,
         flattened: Option<FlattenedDeck<'_>>,
         request: Option<BranchRequest<'_>>,
         instance_cards: &mut HashMap<String, crate::netlist::NetlistSourceLocation>,
         abort: &dyn AbortSignal,
-    ) -> Result<(Box<BuiltRfCircuit>, Option<String>), SimulationError> {
+    ) -> Result<Elaborated, SimulationError> {
+        let Settled {
+            reference,
+            template_cards,
+        } = settled;
+        let reference = reference.as_deref();
         self.ensure_valid_configuration()?;
         check_build_abort(abort)?;
         check_netlist_source_resource_limits(self, netlist, abort)?;
@@ -7471,6 +7527,11 @@ impl Engine {
             abort,
         )?
         .report();
+        template_cards.join(
+            &mut flat_elements,
+            &mut scoped_models,
+            &self.config.resource_limits,
+        )?;
         abort.observe_phase(crate::abort_signal::EnginePhase::Preparing {
             devices: flat_elements.len(),
         });
@@ -7593,6 +7654,8 @@ impl Engine {
                 circuit.reference_ground_at(reference);
                 None
             }
+            // The build that wrote the cards found the deck's own.
+            None if !template_cards.is_empty() => None,
             None => ground_reference::automatic(&flat_elements, translations.name_ground)
                 .map(str::to_owned),
         };
@@ -7895,7 +7958,7 @@ impl Engine {
                     &deck,
                     default_ports,
                     transient_stop_time,
-                    reference,
+                    settled,
                     true,
                     None,
                     request,
@@ -7988,9 +8051,10 @@ impl Engine {
         // mixed instances the element loop creates below and by the XSPICE
         // auto-bridge planner after it. Built from the same flattened elements
         // the DC topology walk above reads.
+        let deck_elements = template_cards.deck_elements(&flat_elements);
         let boundary_supplies = boundary_supply::BoundarySupplies::new(
             netlist,
-            &flat_elements,
+            &deck_elements,
             reference,
             &flattened.functional_drive_hints,
         );
@@ -12299,7 +12363,7 @@ impl Engine {
         // The nets a module's ports share with code models on one digital
         // segment, taken before any converter's ports join them.
         #[cfg(feature = "veriloga")]
-        let shared_segments = mixed_boundaries::shared_segment_nodes(&circuit);
+        let shared_segments = mixed_boundaries::shared_segment_nodes(&circuit, template_cards);
         #[cfg(not(feature = "veriloga"))]
         let shared_segments = BTreeSet::new();
         #[cfg_attr(not(feature = "veriloga"), allow(unused_mut))]
@@ -12309,7 +12373,10 @@ impl Engine {
             &scoped_auto_bridge_metadata,
             &boundary_supplies,
             &shared_segments,
+            template_cards,
         );
+        template_cards.record_converters(&mut circuit);
+        let mut new_cards = TemplateCards::default();
         // Clause 7 runs over the boundaries the one planner found, never
         // instead of it. A design with no `connectrules` block leaves every
         // planned bridge exactly as it was planned.
@@ -12345,6 +12412,8 @@ impl Engine {
                         node_names: None,
                         resource_limits: self.config.resource_limits,
                     },
+                    &flat_elements,
+                    &mut new_cards,
                     abort,
                 )?;
             } else {
@@ -12361,6 +12430,7 @@ impl Engine {
                 &scoped_auto_bridge_metadata,
                 &boundary_supplies,
                 &design_connect_rules,
+                template_cards,
             )?;
             if !bridges.is_empty() {
                 if !netlist.options.auto_bridge.unwrap_or(true) {
@@ -12389,9 +12459,20 @@ impl Engine {
                         node_names: None,
                         resource_limits: self.config.resource_limits,
                     },
+                    &flat_elements,
+                    &mut new_cards,
                     abort,
                 )?;
             }
+        }
+
+        // The deck is built again with these cards, once its reference is
+        // known: their node names are read in the numbering it settles.
+        if !new_cards.is_empty() {
+            return Ok(match reference {
+                Some(reference) => Elaborated::Reference(reference),
+                None => Elaborated::TemplateCards(new_cards),
+            });
         }
 
         // The run says where it converted, by kind of boundary, and warns
@@ -12893,14 +12974,14 @@ impl Engine {
             capture.owners = flat_elements;
         }
         circuit.name_metered_discrete_ports_after_their_nets();
-        Ok((
-            Box::new(BuiltRfCircuit {
-                circuit,
-                rf_ports,
-                rf_port_origin,
-            }),
-            reference,
-        ))
+        if let Some(reference) = reference {
+            return Ok(Elaborated::Reference(reference));
+        }
+        Ok(Elaborated::Circuit(Box::new(BuiltRfCircuit {
+            circuit,
+            rf_ports,
+            rf_port_origin,
+        })))
     }
 }
 
@@ -15466,6 +15547,107 @@ set auto_bridge_d_out = ( \".model grouped_dac dac_bridge(out_low = -0.25 out_hi
             ),
             "grouped template should generate a two-node analog output vector"
         );
+    }
+
+    /// A template's cards translate as the deck's own do, and two cards the
+    /// template names alike keep their elements and private nodes apart.
+    #[test]
+    fn auto_bridge_template_cards_translate_under_names_of_their_own() {
+        use std::collections::BTreeSet;
+
+        let directory = std::env::temp_dir().join(format!(
+            "rspice-auto-bridge-translate-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        std::fs::write(
+            directory.join("filtered.sub"),
+            "\
+.subckt filtered d a vcc=5
+adac [d] [m] dm
+.model dm dac_bridge(out_low=0 out_high={vcc})
+afilter m a law
+.model law s_xfer(gain=1 num_coeff=[1] den_coeff=[1e-12 1e-6 1])
+.ends
+",
+        )
+        .expect("write include file");
+        let build = |card: &str| {
+            let netlist = Netlist::parse_with_path(
+                &format!(
+                    "\
+* two nets take one template
+.param vcc=4
+rload0 mix0 0 1k
+rload1 mix1 0 1k
+.model pull d_pullup
+apull0 [mix0] pull
+apull1 [mix1] pull
+.control
+set auto_bridge_d_out = ( \".include filtered.sub\" \"xbridge%d %s %s filtered vcc=%g\" 1 )
+.endc
+.subckt lone p n
+r1 p n 1k
+.ends
+{card}
+.end
+"
+                ),
+                &directory.join("main.cir"),
+            )
+            .expect("deck parses");
+            Engine::default()
+                .build_circuit(&netlist)
+                .expect("circuit builds")
+        };
+        // The bridges by the boundary each serves, each a filter of its own.
+        let bridges = |circuit: &CircuitData| {
+            assert_eq!(xspice_model_count(circuit, "s_xfer"), 0);
+            assert_eq!(xspice_model_count(circuit, "dac_bridge"), 2);
+            let instances: Vec<_> = circuit
+                .converter_insertions()
+                .iter()
+                .map(|record| {
+                    (
+                        record.boundary.clone(),
+                        record.instance.to_ascii_uppercase(),
+                    )
+                })
+                .collect();
+            let owners: BTreeSet<_> = circuit
+                .translated_code_model_elements
+                .iter()
+                .map(|name| name.to_ascii_uppercase())
+                .map(|name| name.split(".__").next().expect("a name").to_owned())
+                .collect();
+            assert_eq!(
+                owners,
+                instances
+                    .iter()
+                    .map(|(_, instance)| format!("{instance}.AFILTER"))
+                    .collect()
+            );
+            instances
+        };
+
+        let written = bridges(&build(""));
+        let [(mix0, first), (mix1, second)] = &written[..] else {
+            panic!("two bridges: {written:?}");
+        };
+        assert_eq!((mix0.as_str(), mix1.as_str()), ("MIX0", "MIX1"));
+        assert_ne!(first, second);
+
+        // A name the deck itself uses is the deck's.
+        let renamed = bridges(&build(&format!("{first} mix1 0 lone")));
+        assert_eq!(
+            renamed,
+            [
+                (mix0.clone(), format!("{first}_2")),
+                (mix1.clone(), second.clone())
+            ]
+        );
+
+        std::fs::remove_dir_all(directory).expect("remove temp dir");
     }
 
     #[test]

@@ -194,6 +194,11 @@ struct TranslatedInstance {
     connects_ground: bool,
 }
 
+/// Whether `element` is an A-card whose code model this module translates.
+pub(super) fn translates(netlist: &ModelResolution<'_>, element: &Element) -> bool {
+    translatable_model_type(netlist, element).is_some()
+}
+
 /// The code model an A-card names, when it is one this module translates.
 fn translatable_model_type<'a>(
     netlist: &'a ModelResolution<'_>,
