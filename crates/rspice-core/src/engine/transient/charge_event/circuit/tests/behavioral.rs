@@ -356,19 +356,28 @@ fn prescribed_capacitor_physical_charge_partials_and_sampling_contract() {
         assert!(
             matches!(sampler.capacitor_values(0, 0.5, &small, &NoAbort), Err(SimulationError::ResourceLimit(error)) if error.requested>error.limit && error.limit==32_000)
         );
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct Cancel(AtomicUsize);
-        impl crate::abort_signal::AbortSignal for Cancel {
-            fn is_aborted(&self) -> bool {
-                self.0.fetch_add(1, Ordering::SeqCst) + 1 >= 6
-            }
+        // The inline Taylor kernel polls before and after evaluation.
+        // The interpreter also polls inside the walk. Exercise every
+        // cancellation point on the active route, including the last.
+        use crate::abort_signal::CountingAbort;
+        let expression = circuit.capacitors.value_expressions[0].as_ref().unwrap();
+        let (program, _) = expression.physical_time_program().unwrap();
+        let census = CountingAbort::new(usize::MAX);
+        assert_eq!(
+            sampler.capacitor_values(0, 0.5, &options, &census).unwrap(),
+            [7.5, 6.0]
+        );
+        // One sampler entry, two planning checks, then evaluation.
+        let minimum = if program.kernel().is_some() { 5 } else { 6 };
+        assert!(census.count() >= minimum);
+        for threshold in 0..census.count() {
+            let cancel = CountingAbort::new(threshold);
+            assert!(matches!(
+                sampler.capacitor_values(0, 0.5, &options, &cancel),
+                Err(SimulationError::Aborted)
+            ));
+            assert_eq!(cancel.count(), threshold + 1);
         }
-        let cancel = Cancel(AtomicUsize::new(0));
-        assert!(matches!(
-            sampler.capacitor_values(0, 0.5, &options, &cancel),
-            Err(SimulationError::Aborted)
-        ));
-        assert_eq!(cancel.0.load(Ordering::SeqCst), 6);
         assert_eq!(
             sampler
                 .capacitor_values(0, 0.5, &options, &NoAbort)
