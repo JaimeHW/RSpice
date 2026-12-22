@@ -166,6 +166,7 @@ mod xtradev;
 mod xtraevt;
 
 // XSPICE transmission-line models
+mod microstrip;
 mod tlines;
 
 // XSPICE debug/example models
@@ -226,10 +227,9 @@ pub use transfer::{SXfer, Xfer};
 
 pub use waveform::{SineOscillator, SquareOscillator, TriangleOscillator};
 
-pub use tlines::{
-    CoupledMicrostripLine, CoupledTransmissionLine, GenericTransmissionLine, MicrostripLine,
-    MicrostripOpenEnd,
-};
+pub use microstrip::{CoupledMicrostripLine, MicrostripLine, MicrostripOpenEnd};
+
+pub use tlines::{CoupledTransmissionLine, GenericTransmissionLine};
 
 #[doc(hidden)]
 pub use xtradev::XTRADEV_METER_MEASURED_VALUE_PARAM;

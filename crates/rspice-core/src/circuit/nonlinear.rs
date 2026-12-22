@@ -729,12 +729,10 @@ impl CircuitData {
     pub(crate) fn can_use_zero_bias_for_explicit_xspice_ac(&self) -> bool {
         !self.xspice_instances.is_empty()
             && !self.has_non_xspice_nonlinear_devices()
-            && self.xspice_instances.iter().all(|instance| {
-                matches!(
-                    instance.model_name(),
-                    "tline" | "mlin" | "cpline" | "cpmlin"
-                )
-            })
+            && self
+                .xspice_instances
+                .iter()
+                .all(|instance| matches!(instance.model_name(), "tline" | "cpline"))
     }
 
     /// Check if circuit has any nonlinear devices requiring Newton-Raphson
