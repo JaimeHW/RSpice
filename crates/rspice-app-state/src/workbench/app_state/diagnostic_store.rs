@@ -358,15 +358,6 @@ pub struct DiagnosticRecord {
     /// What else the reader needs, shown on hover. Empty when the message is
     /// the whole finding.
     pub details: String,
-    /// What the rule itself requires, in the words the rule is written in.
-    ///
-    /// Not the message and not the fix: the message says what this instance
-    /// is, the details say what to do about it, and this says what the rule
-    /// demands of every design. Empty where the producer has no rule prose —
-    /// a run that failed to converge is not an instance of a rule — and a
-    /// surface that offers to explain a finding must offer nothing where this
-    /// is empty rather than restate the message under a different heading.
-    pub(in crate::workbench) rule: String,
     pub route: Option<DiagnosticRoute>,
     /// The verbs the producer names for its finding, where it names its own.
     /// The first is what following the finding does, by a click on its row or
@@ -475,7 +466,6 @@ impl DiagnosticRecord {
             subject,
             message: message.into(),
             details: String::new(),
-            rule: String::new(),
             route: None,
             verbs: Vec::new(),
             waiver_action: None,
@@ -516,12 +506,6 @@ impl DiagnosticRecord {
 
     pub fn with_details(mut self, details: impl Into<String>) -> Self {
         self.details = details.into();
-        self
-    }
-
-    /// State the rule this finding is an instance of, in the rule's own words.
-    pub fn with_rule(mut self, rule: impl Into<String>) -> Self {
-        self.rule = rule.into();
         self
     }
 

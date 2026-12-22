@@ -11,12 +11,11 @@ use super::*;
 /// that offer them.
 const NEVER_OFFERED: [&str; 4] = ["Follow", "Explain", "Hide rule", "Copy row"];
 
-/// The tooltip states the finding in full: its message, what to do about it,
-/// and the rule it is an instance of, by the rule table's title and in the
-/// rule's own words. The rule's code and who reported it are in the row, so
-/// the tooltip leaves them there.
+/// The tooltip states the finding and what to do about it, and no more: the
+/// rule's code and who reported it are in the row, and what the rule asks of
+/// every design is in the rule setup window.
 #[test]
-fn the_tooltip_states_the_finding_and_its_rule_in_its_own_words() {
+fn the_tooltip_states_the_finding_and_what_to_do_about_it() {
     let mut state = state_with_design_findings();
     let harness = Harness::new();
     harness.settle(&mut state);
@@ -24,14 +23,9 @@ fn the_tooltip_states_the_finding_and_its_rule_in_its_own_words() {
     let tooltip = hovered
         .tooltip()
         .unwrap_or_else(|| panic!("resting on the row shows its tooltip: {:?}", hovered.texts));
-    let rule = DrcViolationType::MissingParameter;
     assert_eq!(
         tooltip,
-        format!(
-            "R1 has no resistance\n\n{}\n\nMissing parameter\n{}",
-            rule.suggested_fix(),
-            rule.rule().explanation,
-        ),
+        "R1 has no resistance\n\nSet the required parameter value",
     );
 }
 
@@ -525,13 +519,10 @@ fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
     harness.settle(&mut state);
     let hovered = harness.hover(&mut state, "12 zener diodes");
     let tooltip = hovered.tooltip().expect("the tooltip is shown");
-    assert!(
-        tooltip.starts_with(&format!("{message}\n\n{advice}\n\n")),
-        "{tooltip:?}"
-    );
-    assert!(
-        !tooltip.contains("also has no model"),
-        "no zener has a line of its own: {tooltip:?}",
+    assert_eq!(
+        tooltip,
+        format!("{message}\n\n{advice}"),
+        "no zener has a line of its own",
     );
     let menu = harness.open_menu(&mut state, "12 zener diodes");
     assert!(menu.exact("Select all").is_some(), "{:?}", menu.texts);

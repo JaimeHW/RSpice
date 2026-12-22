@@ -739,6 +739,7 @@ mod tests {
             assert!(!entry.title.is_empty(), "{rule:?}");
             assert!(entry.explanation.len() > 80, "{rule:?}");
             assert!(!entry.explanation.contains("  "), "{rule:?}");
+            assert!(!rule.suggested_fix().is_empty(), "{rule:?}");
             assert!(entry.default_severity >= entry.floor.deck, "{rule:?}");
             assert!(entry.default_severity <= entry.max_severity, "{rule:?}");
             assert!(

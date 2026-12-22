@@ -232,21 +232,20 @@ pub(super) struct Printed {
 }
 
 /// The whole finding, for a reader who stopped on its row: its message, then
-/// what the row does not already say. That is what to do about it, the rule
-/// it is an instance of in the rule's own words, then whatever qualifies it —
-/// the waiver recorded against it, what moved under it, and why its route
-/// cannot be followed (`refusal`). The places it names that cannot be gone to
-/// are stated last; the menu offers the rest. Nothing is said twice.
+/// what the row does not already say. That is what to do about it, whichever
+/// of its names the row cuts or leaves out, then whatever qualifies it — the
+/// waiver recorded against it, what moved under it, and why its route cannot
+/// be followed (`refusal`). The places it names that cannot be gone to are
+/// stated last; the menu offers the rest.
+///
+/// What a design rule asks of every design is not about this finding: the
+/// rule setup window explains it.
 pub(super) fn tooltip(row: &DiagnosticRow<'_>, printed: Printed, refusal: Option<&str>) -> String {
     let mut paragraphs = vec![row.message.to_owned()];
-    paragraphs.extend(unsaid(&paragraphs, row.details));
-    let rule = rule_reference(row, printed)
-        .into_iter()
-        .chain(unsaid(&paragraphs, row.rule))
-        .collect::<Vec<_>>();
-    if !rule.is_empty() {
-        paragraphs.push(rule.join("\n"));
+    if !says(row.message, row.details) {
+        paragraphs.push(row.details.to_owned());
     }
+    paragraphs.extend(unprinted_names(row, printed));
     // A finding about a netlist that was never built is not about where the
     // Netlist workspace opens instead, which only the reader who follows it
     // asks.
@@ -286,60 +285,26 @@ pub(super) fn tooltip(row: &DiagnosticRow<'_>, printed: Printed, refusal: Option
     paragraphs.join("\n\n")
 }
 
-/// `text` without the sentences `paragraphs` say already, each compared
-/// without its case or the stop that ends it. `None` where they say it all.
-fn unsaid(paragraphs: &[String], text: &str) -> Option<String> {
-    let said = paragraphs.join("\n").to_lowercase();
-    let left = sentences(text)
-        .filter(|sentence| !said.contains(&sentence.trim_end_matches('.').to_lowercase()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!left.is_empty()).then_some(left)
+/// Whether `message` says all of `advice` already, whatever its case and the
+/// stop that ends it: some messages close with what to do.
+fn says(message: &str, advice: &str) -> bool {
+    let advice = advice.trim().trim_end_matches('.').to_lowercase();
+    message.to_lowercase().contains(&advice)
 }
 
-/// The sentences of `text`: what a full stop ends where a capital begins the
-/// next, so the stop in `e.g. a name` or `1.5 V` ends none.
-fn sentences(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text.trim();
-    std::iter::from_fn(move || {
-        let end = rest
-            .match_indices(". ")
-            .map(|(at, _)| at + 1)
-            .find(|end| rest[*end..].trim_start().starts_with(char::is_uppercase))
-            .unwrap_or(rest.len());
-        let (sentence, after) = rest.split_at(end);
-        rest = after.trim_start();
-        (!sentence.is_empty()).then_some(sentence)
-    })
-}
-
-/// The rule the finding is an instance of, and who reported it, less what the
-/// row prints. `None` where the row prints it all.
-///
-/// A design rule is named the way the rule table names it: by its title,
-/// which no row prints, and its code, which a deck and a waiver store it
-/// under. A finding whose code is not a design rule's, a parser's or a run's,
-/// is named by its code alone.
-fn rule_reference(row: &DiagnosticRow<'_>, printed: Printed) -> Option<String> {
-    let title = rspice_design::drc::DrcViolationType::from_rule_code(row.code)
-        .map(|rule| rule.rule().title.to_owned());
-    let code = (!printed.code).then(|| match title {
-        Some(_) => row.code.to_owned(),
-        None => format!("Rule {}", row.code),
-    });
-    let producer = (!printed.producer).then(|| {
-        let name = super::producer_name(row.producer);
-        if title.is_none() && code.is_none() {
-            format!("{} \u{00b7} {name}", ProblemColumn::Producer.label())
-        } else {
-            name.into_owned()
-        }
-    });
-    let named = [title, code, producer]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    (!named.is_empty()).then(|| named.join(" \u{00b7} "))
+/// The rule the finding is an instance of, by its code, and who reported it,
+/// less what the row prints. `None` where the row prints both.
+fn unprinted_names(row: &DiagnosticRow<'_>, printed: Printed) -> Option<String> {
+    let producer = super::producer_name(row.producer);
+    match (printed.code, printed.producer) {
+        (true, true) => None,
+        (false, true) => Some(format!("Rule {}", row.code)),
+        (true, false) => Some(format!(
+            "{} \u{00b7} {producer}",
+            ProblemColumn::Producer.label()
+        )),
+        (false, false) => Some(format!("Rule {} \u{00b7} {producer}", row.code)),
+    }
 }
 
 /// Where the finding's batch stands, where that is not simply current, and
@@ -551,7 +516,6 @@ mod tests {
             location: String::new(),
             message: "",
             details: "",
-            rule: "",
             related: &[],
             related_places: &[],
             log_place: None,
@@ -651,46 +615,33 @@ mod tests {
         producer: true,
     };
 
-    /// A design rule is referred to by its title, which no row prints. Any
-    /// rule's code and a finding's producer are said only where the row does
-    /// not print them whole.
+    /// A finding's rule and producer are said only where the row does not
+    /// print them whole, and a design rule's as any other's: by its code.
     #[test]
     fn a_rule_and_a_producer_are_named_only_where_the_row_does_not_print_them() {
-        let named = |finding: &DiagnosticRow<'_>, code, producer| {
-            rule_reference(finding, Printed { code, producer })
-        };
         let mut design = row(None);
         design.code = "DRC-FLOATING-NODE";
         design.producer = "rspice.design.drc";
-        let compiler = row(None);
-        for (code, producer, by_rule, by_code) in [
-            (true, true, "Floating node", None),
-            (
-                false,
-                true,
-                "Floating node \u{00b7} DRC-FLOATING-NODE",
-                Some("Rule VA-REDECLARED"),
-            ),
-            (
-                true,
-                false,
-                "Floating node \u{00b7} Design rules",
-                Some("Producer \u{00b7} Verilog-A compiler"),
-            ),
+        design.message = "Node 'out' has only 1 connection";
+        design.details = "Connect the node to another component or remove it";
+        for (code, producer, names) in [
+            (true, true, ""),
+            (false, true, "\n\nRule DRC-FLOATING-NODE"),
+            (true, false, "\n\nProducer \u{00b7} Design rules"),
             (
                 false,
                 false,
-                "Floating node \u{00b7} DRC-FLOATING-NODE \u{00b7} Design rules",
-                Some("Rule VA-REDECLARED \u{00b7} Verilog-A compiler"),
+                "\n\nRule DRC-FLOATING-NODE \u{00b7} Design rules",
             ),
         ] {
-            assert_eq!(named(&design, code, producer).as_deref(), Some(by_rule));
-            assert_eq!(named(&compiler, code, producer).as_deref(), by_code);
+            assert_eq!(
+                tooltip(&design, Printed { code, producer }, None),
+                format!("{}\n\n{}{names}", design.message, design.details),
+            );
         }
     }
 
-    /// A change the message already asks for, or a rule that asks for what
-    /// the advice did, adds nothing; one that says more is said.
+    /// Advice the message already gives adds nothing; any other is said.
     #[test]
     fn a_tooltip_says_nothing_twice() {
         let mut finding = row(None);
@@ -700,28 +651,10 @@ mod tests {
 
         finding.message = "Section ss is not in this file";
         finding.details = "Choose a section the file declares";
-        finding.rule = "A section is read by its name. Choose a section the file declares.";
         assert_eq!(
             tooltip(&finding, PRINTED, None),
-            "Section ss is not in this file\n\nChoose a section the file declares\n\n\
-             A section is read by its name."
+            "Section ss is not in this file\n\nChoose a section the file declares"
         );
-
-        for rule in rspice_design::drc::DrcViolationType::ALL {
-            finding.code = rule.rule_code();
-            finding.message = "R1 breaks the rule";
-            finding.details = rule.suggested_fix();
-            finding.rule = rule.rule().explanation;
-            let text = tooltip(&finding, PRINTED, None).to_lowercase();
-            let mut sentences = std::collections::HashSet::new();
-            for sentence in text.split(['.', '\n']).map(str::trim) {
-                assert!(
-                    sentence.is_empty() || sentences.insert(sentence),
-                    "{}: {sentence}",
-                    rule.rule_code()
-                );
-            }
-        }
     }
 
     /// Where a finding about the generated netlist would open is for the

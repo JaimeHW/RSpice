@@ -1270,7 +1270,6 @@ fn symbol_pin_records(
             )
             .keyed(key)
             .with_details(violation.violation_type.suggested_fix())
-            .with_rule(violation.violation_type.rule().explanation)
             .with_waiver_action(waivers::finding_waiver_action(subject, violation));
             // A pin the interface declares and the symbol lacks is drawn in
             // by Update pins: its row offers it beside Follow.

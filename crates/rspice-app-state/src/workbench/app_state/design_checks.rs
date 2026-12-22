@@ -1018,7 +1018,6 @@ fn design_rule_records(
             .drawn_in(drawn_in)
             .drawn_object(object)
             .with_details(violation.suggested_fix())
-            .with_rule(violation.violation_type.rule().explanation)
             .with_waiver_action(waivers::finding_waiver_action(subject, violation));
             // A kind of part that needs a model is one finding however many
             // parts it counts: its verbs reach them, and the canvas marks

@@ -2011,7 +2011,6 @@ fn bare_row(
         location: String::new(),
         message: "",
         details: "",
-        rule: "",
         related: &[],
         related_places: &[],
         log_place: None,

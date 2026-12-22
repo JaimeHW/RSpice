@@ -87,9 +87,6 @@ pub struct DiagnosticRow<'a> {
     pub message: &'a str,
     /// What else the reader needs, for the row's hover.
     pub details: &'a str,
-    /// What the rule requires, in its own words. Empty where the producer has
-    /// no rule prose to state.
-    pub rule: &'a str,
     /// The other places this finding names.
     pub related: &'a [DiagnosticRelatedLocation],
     /// The other drawn objects this finding involves. Each one's route is
@@ -465,7 +462,6 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                     .unwrap_or_default(),
                 message: record.message.as_str(),
                 details: record.details.as_str(),
-                rule: record.rule.as_str(),
                 related: record.canonical.related_locations.as_slice(),
                 related_places: if record.places_listed {
                     record.related_places.as_slice()
@@ -505,7 +501,6 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 location: netlist_location(diagnostic),
                 message: diagnostic.message.as_str(),
                 details: diagnostic.details.as_str(),
-                rule: "",
                 related: diagnostic.canonical.related_locations.as_slice(),
                 related_places: &[],
                 log_place: None,
@@ -538,7 +533,6 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 location: code_location(diagnostic),
                 message: diagnostic.message.as_ref(),
                 details: diagnostic.detail.as_ref(),
-                rule: "",
                 related: diagnostic.canonical.related_locations.as_slice(),
                 related_places: &[],
                 log_place: None,
