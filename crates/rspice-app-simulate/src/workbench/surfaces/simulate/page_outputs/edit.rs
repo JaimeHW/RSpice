@@ -176,13 +176,22 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
         SaveChoice::HdlSignals(signals) => {
             policy.hdl_signals = signals;
             match signals {
-                HdlSignals::Ports => "A run records the ports of each HDL design.".to_owned(),
+                HdlSignals::Ports => "A run records the ports of each digital module.".to_owned(),
                 HdlSignals::Every { depth: None } => {
-                    "A run records every signal inside each HDL design.".to_owned()
+                    "A run records every signal of each digital module.".to_owned()
                 }
-                HdlSignals::Every { depth: Some(depth) } => format!(
-                    "A run records every signal inside each HDL design to a depth of {depth}."
-                ),
+                // The depth counts the module's own level; the panel counts
+                // the levels below it.
+                HdlSignals::Every { depth: Some(depth) } => match depth.get() - 1 {
+                    0 => "A run records the top-level signals of each digital module.".to_owned(),
+                    1 => {
+                        "A run records the signals of each digital module to 1 level below its top."
+                            .to_owned()
+                    }
+                    below => format!(
+                        "A run records the signals of each digital module to {below} levels below its top."
+                    ),
+                },
             }
         }
         SaveChoice::KeptPoints(kept) => {
