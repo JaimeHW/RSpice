@@ -2348,6 +2348,22 @@ impl DigitalEnvironment for ConstantEnvironment {
     }
 }
 
+/// The operations of a function that has no control flow to follow, in
+/// order: one block, no function called and no branch inside an expression.
+fn straight_line(function: &CfgFunction) -> Option<&[super::cfg::CfgInstruction]> {
+    let [block] = function.blocks.as_slice() else {
+        return None;
+    };
+    (matches!(block.terminator, CfgTerminator::Return)
+        && !block.instructions.iter().any(|instruction| {
+            matches!(
+                function.value(instruction.result).kind,
+                CfgValueKind::DigitalCall { .. } | CfgValueKind::DigitalExpression { .. }
+            )
+        }))
+    .then_some(&block.instructions)
+}
+
 /// Evaluate a closed compiler expression through the process arithmetic rules.
 ///
 /// This is the compiler's own work: it runs once, when a parameter, a range
@@ -2389,17 +2405,34 @@ pub(crate) fn evaluate_constant_expression(
     };
     let mut environment = ConstantEnvironment::default();
     let mut scratch = DigitalEvalScratch::new();
-    let mut values = Vec::new();
-    let value = interpret_evaluation(
-        &evaluation,
-        Interpretation::Constant,
-        &mut environment,
-        &mut Vec::new(),
-        &mut scratch,
-        &mut values,
-    )?
-    .then(|| values.pop())
-    .flatten();
+    let value = if let Some(operations) = straight_line(&process.function) {
+        // Fold each operation once, where it stands.
+        let mut folder = Interpreter::with_function(
+            &plan,
+            &process,
+            (&process.function, process.time_scale),
+            &mut environment,
+            &mut scratch,
+            Interpretation::Constant,
+        );
+        for operation in operations {
+            let value = folder.compute(operation.result)?;
+            folder.scratch.table.define(operation.result, value);
+        }
+        Some(scratch.table.get(&process.function, result)?.into_owned())
+    } else {
+        let mut values = Vec::new();
+        interpret_evaluation(
+            &evaluation,
+            Interpretation::Constant,
+            &mut environment,
+            &mut Vec::new(),
+            &mut scratch,
+            &mut values,
+        )?
+        .then(|| values.pop())
+        .flatten()
+    };
     match value {
         Some(value) if !environment.wrote => Ok(value),
         _ => Err(DigitalEvalError::InvalidEventExpression {
