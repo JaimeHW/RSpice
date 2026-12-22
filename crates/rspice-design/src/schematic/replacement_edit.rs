@@ -428,23 +428,27 @@ fn build_instance_replacement(
         super::redrawn_pins::draw(&mut replacement);
     }
 
-    let mut wire_result = build_wire_edits(document, source, source_terminals, &terminal_map)?;
+    let records = part_connections(document, source, source_terminals);
+    let mut wire_result =
+        build_wire_edits(document, &records, source, source_terminals, &terminal_map)?;
     validate_replacement_geometry(document, source, &replacement)?;
 
     let label_moves = label_moves(document, source_terminals, &terminal_map);
     lay_wires(
         document,
+        &records,
         &replacement,
         &pins,
         &label_moves,
         &mut wire_result.edits,
     )?;
     let connections_changed = wire_result.connections.iter().any(|candidate| {
-        document.connections.iter().find(|connection| {
-            connection.component_id == source.id
-                && connection.wire_id == candidate.wire_id
-                && connection.point_index == candidate.point_index
-        }) != Some(candidate)
+        records.iter().any(|record| {
+            record.component_id == source.id
+                && record.wire_id == candidate.wire_id
+                && record.point_index == candidate.point_index
+                && record != candidate
+        })
     });
     let impact = SchematicReplacementImpact {
         component_id: source.id,
@@ -696,8 +700,49 @@ pub(super) struct WireBuildResult {
     relocated_points: usize,
 }
 
+/// The connection records of the wires on `source`, with one more for each
+/// wire end that stands on a pin and has none. The wire tool records no
+/// connection, yet a wire drawn to a pin is that pin's; the drawing itself is
+/// left without a record it never had.
+pub(super) fn part_connections(
+    document: &SchematicDocument,
+    source: &Component,
+    terminals: &[TerminalPlacement<'_>],
+) -> Vec<WireConnection> {
+    let mut wires = (document.connections.iter())
+        .filter(|record| record.component_id == source.id)
+        .map(|record| record.wire_id)
+        .collect::<HashSet<_>>();
+    let mut unrecorded = Vec::new();
+    for wire in &document.wires {
+        for (index, end) in [
+            (0, wire.start()),
+            (wire.points.len().saturating_sub(1), wire.end()),
+        ] {
+            let Some(pin) = terminals.iter().find(|pin| Some(pin.world) == end) else {
+                continue;
+            };
+            wires.insert(wire.id);
+            let recorded = (document.connections.iter())
+                .any(|record| record.wire_id == wire.id && record.point_index == index);
+            if !recorded {
+                let name = pin.terminal.name();
+                unrecorded.push(WireConnection::new(wire.id, index, source.id, name));
+            }
+        }
+    }
+    (document.connections.iter())
+        .filter(|record| wires.contains(&record.wire_id))
+        .cloned()
+        .chain(unrecorded)
+        .collect()
+}
+
+/// Where the wires of `source` go with its pins, which `records` says
+/// ([`part_connections`]).
 pub(super) fn build_wire_edits(
     state: &SchematicDocument,
+    records: &[WireConnection],
     source: &Component,
     source_terminals: &[TerminalPlacement<'_>],
     terminal_map: &HashMap<String, &TerminalPlacement<'_>>,
@@ -722,7 +767,7 @@ pub(super) fn build_wire_edits(
             .iter()
             .filter(|wire| wire.contains_point(source_terminal.world))
         {
-            let explicitly_owned = state.connections.iter().any(|connection| {
+            let explicitly_owned = records.iter().any(|connection| {
                 connection.component_id == source.id
                     && connection.wire_id == wire.id
                     && normalized(&connection.terminal_name) == source_key
@@ -738,8 +783,7 @@ pub(super) fn build_wire_edits(
             }
         }
     }
-    for connection in state
-        .connections
+    for connection in records
         .iter()
         .filter(|connection| connection.component_id == source.id)
     {
@@ -780,7 +824,7 @@ pub(super) fn build_wire_edits(
                     terminal: terminal(),
                 });
             }
-            if state.connections.iter().any(|other| {
+            if records.iter().any(|other| {
                 other.wire_id == connection.wire_id
                     && other.point_index == connection.point_index
                     && other.component_id != source.id
@@ -791,6 +835,7 @@ pub(super) fn build_wire_edits(
             }
             validate_movable_terminal_anchor(
                 state,
+                records,
                 source.id,
                 wire.id,
                 old,
@@ -955,6 +1000,7 @@ pub(super) fn connected_source_terminals(
 
 fn validate_movable_terminal_anchor(
     state: &SchematicDocument,
+    records: &[WireConnection],
     source_component_id: u64,
     owning_wire_id: u64,
     point: Point,
@@ -977,7 +1023,7 @@ fn validate_movable_terminal_anchor(
         if !wire.contains_point(point) {
             continue;
         }
-        let explicitly_owned = state.connections.iter().any(|connection| {
+        let explicitly_owned = records.iter().any(|connection| {
             connection.component_id == source_component_id
                 && connection.wire_id == wire.id
                 && wire

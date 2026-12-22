@@ -255,8 +255,10 @@ fn npn(id: u64, at: Point) -> Component {
 }
 
 fn drawing(parts: Vec<Component>, wires: &[&[(i32, i32)]]) -> SchematicDocument {
-    let mut document = SchematicDocument::default();
-    document.components = parts;
+    let mut document = SchematicDocument {
+        components: parts,
+        ..Default::default()
+    };
     for (index, points) in wires.iter().enumerate() {
         let points = points.iter().map(|(x, y)| Point::new(*x, *y)).collect();
         document.wires.push(Wire::new(10 + index as u64, points));
@@ -328,6 +330,12 @@ fn what_is_joined_along_a_wire_goes_with_it() {
     let pnp = primitive(ComponentType::PnpBjt);
     let (now, was) = replace(&document, &[1], &pnp).expect("each wire goes around");
     assert_eq!(now, was);
+
+    // The wire tool records no connection to the pin a wire is drawn to.
+    let records = std::mem::take(&mut document.connections);
+    let (now, was) = replace(&document, &[1], &pnp).expect("a drawn wire follows its pin");
+    assert_eq!(now, was);
+    document.connections = records;
 
     document.junctions[0].pos = Point::new(20, -40);
     assert!(matches!(

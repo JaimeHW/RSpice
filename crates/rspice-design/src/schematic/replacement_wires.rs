@@ -18,7 +18,7 @@ use super::movement::{
     simplify_orthogonal_route,
 };
 use super::replacement::{SchematicReplacementError, SchematicReplacementWireEdit};
-use super::wire::WireSegment;
+use super::wire::{WireConnection, WireSegment};
 use super::wire_edit::folds_back;
 use crate::connectivity::{extract, net_at_schematic_point};
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -230,15 +230,17 @@ fn doubles_back(route: &[Point]) -> bool {
 
 /// Lay the replaced part's wires so that each ends on the pin of `replacement`
 /// that takes its own over, from the rubber bands in `edits`, and check that
-/// no pin and no wire touches anything it did not touch before.
+/// no pin and no wire touches anything it did not touch before. `records`
+/// says which wires those are.
 pub(super) fn lay_wires(
     document: &SchematicDocument,
+    records: &[WireConnection],
     replacement: &Component,
     pins: &[MovedPin],
     label_moves: &[(u64, Point)],
     edits: &mut Vec<SchematicReplacementWireEdit>,
 ) -> Result<(), SchematicReplacementError> {
-    let own = own_wires(document, replacement.id, edits);
+    let own = own_wires(document, records, replacement.id, edits);
     let grid = document.grid_size.max(1);
     let reach = Reach::of(
         (own.iter())
@@ -360,11 +362,12 @@ pub(super) fn lay_wires(
 /// Every wire with an end on the part `id`, laid as `edits` has it.
 fn own_wires<'a>(
     document: &'a SchematicDocument,
+    records: &'a [WireConnection],
     id: u64,
     edits: &[SchematicReplacementWireEdit],
 ) -> Vec<OwnWire<'a>> {
     let mut own = Vec::<OwnWire<'a>>::new();
-    for connection in &document.connections {
+    for connection in records {
         if connection.component_id != id {
             continue;
         }
@@ -377,7 +380,7 @@ fn own_wires<'a>(
                 terminal: &connection.terminal_name,
                 drawn: &wire.points,
                 ends: [false; 2],
-                named: (document.connections.iter())
+                named: (records.iter())
                     .filter(|connection| connection.wire_id == wire.id)
                     .map(|connection| connection.point_index)
                     .collect(),
