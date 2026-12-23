@@ -569,8 +569,32 @@ impl CircuitData {
                     .map_err(|error| error.to_string())?;
             }
         }
+        if frequency == 0.0
+            && let Some(name) = self.source_integrating_small_signal()
+        {
+            return Err(format!(
+                "the gain through the integral in behavioral source '{name}' is infinite at 0 Hz, \
+                 so the circuit has no small-signal response there"
+            ));
+        }
         self.capacitors
             .prepare_solution_dependent_small_signal(dc_solution, frequency)
+    }
+
+    /// The name of a source that answers a small signal through an integral.
+    fn source_integrating_small_signal(&self) -> Option<&str> {
+        let sources = &self.behavioral_sources;
+        let voltages = sources
+            .voltage_sources
+            .iter()
+            .filter(|source| source.integrates_small_signal())
+            .map(|source| source.name.as_str());
+        let currents = sources
+            .current_sources
+            .iter()
+            .filter(|source| source.integrates_small_signal())
+            .map(|source| source.name.as_str());
+        voltages.chain(currents).next()
     }
 
     /// Linearize every behavioral source at an arbitrary state and active

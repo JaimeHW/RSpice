@@ -14,6 +14,8 @@ pub(crate) use periodic::{IntegralBindings, PeriodicExpressionSample};
 mod phases;
 mod prescribed;
 pub(crate) use prescribed::PrescribedIntegralRate;
+mod small_signal;
+pub(crate) use small_signal::IntegralSmallSignal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Input {

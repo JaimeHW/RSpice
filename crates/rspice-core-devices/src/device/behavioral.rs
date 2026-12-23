@@ -227,6 +227,9 @@ pub struct BehavioralVoltageSource {
     pub program: Arc<CompiledExpr>,
     /// Explicit accepted integral coordinates and their input equations.
     integral_equations: Option<integrals::IntegralEquations>,
+    /// What a small-signal analysis sees of them; see
+    /// [`Self::visit_small_signal_partials`].
+    integral_small_signal: Option<integrals::IntegralSmallSignal>,
     /// VM for evaluation
     vm: Vm,
     /// Compiled-expression node references mapped to circuit solution indices
@@ -291,6 +294,7 @@ impl Clone for BehavioralVoltageSource {
             ast,
             program,
             integral_equations,
+            integral_small_signal,
             vm,
             node_bindings,
             branch_bindings,
@@ -320,6 +324,7 @@ impl Clone for BehavioralVoltageSource {
             ast: Arc::clone(ast),
             program: Arc::clone(program),
             integral_equations: integral_equations.clone(),
+            integral_small_signal: integral_small_signal.clone(),
             vm: vm.clone(),
             node_bindings: node_bindings.clone(),
             branch_bindings: branch_bindings.clone(),
@@ -352,6 +357,7 @@ impl Clone for BehavioralVoltageSource {
             ast,
             program,
             integral_equations,
+            integral_small_signal,
             vm,
             node_bindings,
             branch_bindings,
@@ -380,6 +386,7 @@ impl Clone for BehavioralVoltageSource {
         self.ast.clone_from(ast);
         self.program.clone_from(program);
         self.integral_equations.clone_from(integral_equations);
+        self.integral_small_signal.clone_from(integral_small_signal);
         self.vm.clone_from(vm);
         self.node_bindings.clone_from(node_bindings);
         self.branch_bindings.clone_from(branch_bindings);
@@ -549,6 +556,7 @@ impl BehavioralVoltageSource {
             ast,
             program: Arc::new(program),
             integral_equations,
+            integral_small_signal: None,
             vm: Vm::new(),
             node_bindings: Vec::new(),
             branch_bindings: Vec::new(),
@@ -1100,8 +1108,9 @@ impl BehavioralVoltageSource {
         self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
     }
 
-    /// Linearize at a state, an instant and a frequency: an expression of
-    /// `time` takes its value at that instant, as on a periodic orbit.
+    /// Linearize at a state, an instant and a frequency for a small-signal
+    /// analysis: an expression of `time` takes its value at that instant, as
+    /// on a periodic orbit.
     #[doc(hidden)]
     pub fn linearize_at_state_time_and_frequency(
         &mut self,
@@ -1111,7 +1120,7 @@ impl BehavioralVoltageSource {
     ) -> Result<(), BehavioralEvaluationError> {
         self.set_frequency(frequency);
         self.linearize_expression(solution, time)?;
-        Ok(())
+        self.linearize_integrals(time)
     }
 
     /// Visit the cached linearized partials as `(solution_index, df/dx)`
@@ -1727,6 +1736,9 @@ pub struct BehavioralCurrentSource {
     pub program: Arc<CompiledExpr>,
     /// Explicit accepted integral coordinates and their input equations.
     integral_equations: Option<integrals::IntegralEquations>,
+    /// What a small-signal analysis sees of them; see
+    /// [`Self::visit_small_signal_partials`].
+    integral_small_signal: Option<integrals::IntegralSmallSignal>,
     /// VM for evaluation
     vm: Vm,
     /// Compiled-expression node references mapped to circuit solution indices
@@ -1781,6 +1793,7 @@ impl Clone for BehavioralCurrentSource {
             ast,
             program,
             integral_equations,
+            integral_small_signal,
             vm,
             node_bindings,
             branch_bindings,
@@ -1808,6 +1821,7 @@ impl Clone for BehavioralCurrentSource {
             ast: Arc::clone(ast),
             program: Arc::clone(program),
             integral_equations: integral_equations.clone(),
+            integral_small_signal: integral_small_signal.clone(),
             vm: vm.clone(),
             node_bindings: node_bindings.clone(),
             branch_bindings: branch_bindings.clone(),
@@ -1838,6 +1852,7 @@ impl Clone for BehavioralCurrentSource {
             ast,
             program,
             integral_equations,
+            integral_small_signal,
             vm,
             node_bindings,
             branch_bindings,
@@ -1864,6 +1879,7 @@ impl Clone for BehavioralCurrentSource {
         self.ast.clone_from(ast);
         self.program.clone_from(program);
         self.integral_equations.clone_from(integral_equations);
+        self.integral_small_signal.clone_from(integral_small_signal);
         self.vm.clone_from(vm);
         self.node_bindings.clone_from(node_bindings);
         self.branch_bindings.clone_from(branch_bindings);
@@ -1978,6 +1994,7 @@ impl BehavioralCurrentSource {
             ast,
             program: Arc::new(program),
             integral_equations,
+            integral_small_signal: None,
             vm: Vm::new(),
             node_bindings: Vec::new(),
             branch_bindings: Vec::new(),
@@ -2507,8 +2524,9 @@ impl BehavioralCurrentSource {
         self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
     }
 
-    /// Linearize at a state, an instant and a frequency: an expression of
-    /// `time` takes its value at that instant, as on a periodic orbit.
+    /// Linearize at a state, an instant and a frequency for a small-signal
+    /// analysis: an expression of `time` takes its value at that instant, as
+    /// on a periodic orbit.
     #[doc(hidden)]
     pub fn linearize_at_state_time_and_frequency(
         &mut self,
@@ -2518,7 +2536,7 @@ impl BehavioralCurrentSource {
     ) -> Result<(), BehavioralEvaluationError> {
         self.frequency = frequency;
         self.linearize_expression(solution, time)?;
-        Ok(())
+        self.linearize_integrals(time)
     }
 
     /// Visit the cached linearized partials as `(solution_index, df/dx)`

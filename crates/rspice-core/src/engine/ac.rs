@@ -74,12 +74,23 @@ fn try_stamp_behavioral_ac_coefficient(
     matrix: &mut ComplexMatrix,
     row: usize,
     column: usize,
-    coefficient: Value,
+    coefficient: impl Into<Complex64>,
     source_kind: &str,
     source_name: &str,
     frequency: Value,
 ) -> Result<(), SimulationError> {
-    matrix.try_add_real(row, column, coefficient).map_err(|error| {
+    let coefficient = coefficient.into();
+    let added = if coefficient.im == 0.0 {
+        matrix.try_add_real(row, column, coefficient.re)
+    } else {
+        matrix.try_add(row, column, coefficient)
+    };
+    added.map_err(|error| {
+        let coefficient = if coefficient.im == 0.0 {
+            coefficient.re.to_string()
+        } else {
+            coefficient.to_string()
+        };
         SimulationError::Circuit(format!(
             "behavioral {source_kind} source '{source_name}' stamp failed at time {time:.17e} s and frequency {frequency:.17e} Hz while adding matrix coefficient {coefficient}: {error}",
             time = 0.0,
@@ -2972,19 +2983,20 @@ impl Engine {
                 )?;
                 continue;
             }
-            for (global_idx, df) in source.linearized_partials() {
-                if df != 0.0 {
-                    try_stamp_behavioral_ac_coefficient(
-                        ac_matrix,
-                        br - 1,
-                        global_idx,
-                        -df,
-                        "voltage",
-                        &source.name,
-                        frequency_hz,
-                    )?;
+            source.visit_small_signal_partials(omega, |global_idx, df| {
+                if df == Complex64::ZERO {
+                    return Ok(());
                 }
-            }
+                try_stamp_behavioral_ac_coefficient(
+                    ac_matrix,
+                    br - 1,
+                    global_idx,
+                    -df,
+                    "voltage",
+                    &source.name,
+                    frequency_hz,
+                )
+            })?;
         }
         for (index, source) in circuit
             .behavioral_sources
@@ -3012,8 +3024,8 @@ impl Engine {
                 continue;
             }
             // KCL rows: I flows np -> nn, linearized I ≈ Σ (df/dx)·x.
-            let mut stamp = |global_idx: usize, df: Value| -> Result<(), SimulationError> {
-                if df == 0.0 {
+            let mut stamp = |global_idx: usize, df: Complex64| -> Result<(), SimulationError> {
+                if df == Complex64::ZERO {
                     return Ok(());
                 }
                 if np > 0 {
@@ -3046,20 +3058,18 @@ impl Engine {
                 // I = V G(x). AC= replaces only the direct G dV term.
                 // Keep Vbias dG, even if a control shares a terminal.
                 if np > 0 {
-                    stamp(np - 1, ac.recip())?;
+                    stamp(np - 1, ac.recip().into())?;
                 }
                 if nn > 0 {
-                    stamp(nn - 1, -ac.recip())?;
+                    stamp(nn - 1, (-ac.recip()).into())?;
                 }
                 let bias =
                     Self::ac_node_voltage(op_voltages, np) - Self::ac_node_voltage(op_voltages, nn);
-                for (column, dg) in resistor.law().linearized_partials() {
-                    stamp(column, bias * dg)?;
-                }
+                resistor
+                    .law()
+                    .visit_small_signal_partials(omega, |column, dg| stamp(column, dg * bias))?;
             } else {
-                for (column, df) in source.linearized_partials() {
-                    stamp(column, df)?;
-                }
+                source.visit_small_signal_partials(omega, stamp)?;
             }
         }
 
