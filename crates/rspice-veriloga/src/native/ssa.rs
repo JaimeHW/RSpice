@@ -32,6 +32,15 @@ use std::collections::{BinaryHeap, HashMap};
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 
+mod register_scan;
+
+#[cfg(test)]
+pub(crate) use register_scan::tangled_program_for_test;
+use register_scan::{
+    RegisterPlan, Timeline, marshals_its_operands, plan_registers, publishes_its_operand,
+    register_holding,
+};
+
 const MODEL: &str = "native-ssa";
 
 /// Hash a value through its `Debug` rendering.
@@ -1120,35 +1129,6 @@ impl Program {
         self.instructions
             .iter()
             .all(|instruction| instruction.effects.permits_result_sharing())
-    }
-
-    /// For every block parameter, the instruction boundary at which a backend
-    /// first writes it: the earliest predecessor terminator in layout order.
-    fn parameter_definition_positions(&self) -> JitResult<Vec<usize>> {
-        let mut positions = vec![None; self.block_parameters.len()];
-        for block in &self.blocks {
-            for edge in block.terminator.edges() {
-                let target = &self.blocks[edge.target.index()];
-                for position in &mut positions[target.parameter_start..target.parameter_end] {
-                    *position = Some(
-                        position
-                            .unwrap_or(block.instruction_end)
-                            .min(block.instruction_end),
-                    );
-                }
-            }
-        }
-        positions
-            .into_iter()
-            .enumerate()
-            .map(|(index, position)| {
-                position.ok_or_else(|| JitError::Verifier {
-                    model: MODEL.into(),
-                    detail: format!("SSA block parameter {index} has no binding predecessor")
-                        .into(),
-                })
-            })
-            .collect()
     }
 
     fn value_type_of(&self, value: ValueId) -> JitResult<ValueType> {
@@ -3329,11 +3309,7 @@ pub(crate) fn plan_shared_outputs(programs: &[Program]) -> Vec<SharedOutputGroup
     groups
 }
 
-/// Logical registers 0-9 hold allocated SSA values. Backends map this bank to
-/// caller- or callee-saved machine registers according to their host ABI. Six
-/// logical registers remain available for materializing the widest native
-/// operation's five spilled operands plus one instruction-specific scratch.
-pub(crate) const ALLOCATABLE_VALUE_REGISTERS: usize = 10;
+/// The most registers any backend's bank has, scratch registers included.
 pub(crate) const LOGICAL_VALUE_REGISTER_COUNT: usize = 21;
 
 /// How one backend's logical register bank maps onto its ABI's preservation
@@ -3350,6 +3326,9 @@ pub(crate) const LOGICAL_VALUE_REGISTER_COUNT: usize = 21;
 pub(crate) struct RegisterBank {
     count: usize,
     callee_saved_base: usize,
+    /// The registers the emitter can use for one instruction: the bank and
+    /// whatever it keeps beside it for operands it loads from memory.
+    reach: usize,
 }
 
 impl RegisterBank {
@@ -3361,6 +3340,7 @@ impl RegisterBank {
         Self {
             count,
             callee_saved_base: count,
+            reach: LOGICAL_VALUE_REGISTER_COUNT,
         }
     }
 
@@ -3378,11 +3358,22 @@ impl RegisterBank {
             } else {
                 count
             },
+            reach: LOGICAL_VALUE_REGISTER_COUNT,
         }
+    }
+
+    /// The same bank on a machine that has only `reach` registers in all, so
+    /// that the allocation leaves free what each instruction needs of them.
+    pub(crate) const fn reaching(self, reach: usize) -> Self {
+        Self { reach, ..self }
     }
 
     pub(crate) const fn count(&self) -> usize {
         self.count
+    }
+
+    const fn reach(&self) -> usize {
+        self.reach
     }
 
     const fn is_callee_saved(&self, register: usize) -> bool {
@@ -3398,12 +3389,22 @@ pub(crate) enum ValueLocation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AllocatedInstruction {
+    loads: Box<[EdgeMove]>,
     operands: Box<[ValueLocation]>,
     result: ValueLocation,
+    home: Option<usize>,
     live_register_mask: u32,
+    first_operand_ends: bool,
+    only_publishes: bool,
 }
 
 impl AllocatedInstruction {
+    /// The operands to load from their slots before the instruction runs.
+    /// They stay in those registers for later instructions.
+    pub(crate) fn loads(&self) -> &[EdgeMove] {
+        &self.loads
+    }
+
     pub(crate) fn operands(&self) -> &[ValueLocation] {
         &self.operands
     }
@@ -3412,8 +3413,26 @@ impl AllocatedInstruction {
         self.result
     }
 
+    /// The slot to write the result to: the only place it is in, or a second
+    /// one beside its register for when it has to leave that.
+    pub(crate) fn result_slot(&self) -> Option<usize> {
+        self.home
+    }
+
+    /// Whether the instruction only stores its operand and nothing reads the
+    /// value it passes on, whose place is then the operand's.
+    pub(crate) fn only_publishes(&self) -> bool {
+        self.only_publishes
+    }
+
+    /// The registers this instruction or a later one reads.
     pub(crate) fn live_register_mask(&self) -> u32 {
         self.live_register_mask
+    }
+
+    /// Whether the first operand's register is free for the result.
+    pub(crate) fn first_operand_ends(&self) -> bool {
+        self.first_operand_ends
     }
 }
 
@@ -3437,7 +3456,7 @@ pub(crate) enum MoveStep {
     },
 }
 
-/// One sequenced move a backend performs on a control-flow edge.
+/// One move a backend performs on a control-flow edge or before an instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EdgeMove {
     from: ValueLocation,
@@ -3457,13 +3476,9 @@ impl EdgeMove {
 /// Reduce a sequenced parallel move to plain moves, realizing the
 /// cycle-breaking scratch as one reserved spill slot.
 ///
-/// On a forward edge no cycle can form: a block parameter takes its location
-/// at the earliest predecessor terminator that binds it, while every argument
-/// bound on that edge is still live and so still owns its own location, so no
-/// argument can already sit in a parameter's location. A loop back edge breaks
-/// that premise — a header parameter's location was fixed at the preheader and
-/// the latch's arguments are the parameters themselves — and `x, y = y, x`
-/// across one is a genuine permutation cycle.
+/// A parameter may take the register one predecessor has its argument in, so
+/// on another edge that register can hold a different argument, and `x, y =
+/// y, x` around a loop is a genuine permutation cycle.
 ///
 /// The scratch is a spill slot rather than a register because a spill slot is
 /// the one storage class all three backends already move to and from: x64 and
@@ -3513,25 +3528,13 @@ fn needs_scratch(steps: &[MoveStep]) -> bool {
 pub(crate) struct RegisterAllocation {
     instructions: Vec<AllocatedInstruction>,
     result: ValueLocation,
-    value_locations: Vec<ValueLocation>,
+    /// The place of each block's branch condition, where it has one.
+    conditions: Vec<Option<ValueLocation>>,
+    outputs: Vec<ValueLocation>,
     spill_slot_count: usize,
     used_register_count: usize,
     required_register_count: usize,
     edge_moves: Vec<Box<[Box<[EdgeMove]>]>>,
-}
-
-fn expire_owners(
-    register_owners: &mut [Option<ValueId>],
-    spill_slots: &mut SpillSlots<'_>,
-    last_use_position: &[usize],
-    position: usize,
-) {
-    for owner in register_owners.iter_mut() {
-        if owner.is_some_and(|value: ValueId| last_use_position[value.index()] < position) {
-            *owner = None;
-        }
-    }
-    spill_slots.expire(position);
 }
 
 /// The spill slots of one function and the values that hold them.
@@ -3598,46 +3601,6 @@ impl<'a> SpillSlots<'a> {
             }
         }
     }
-}
-
-fn select_location(
-    value: ValueId,
-    reusable_first: Option<usize>,
-    crosses_call: bool,
-    bank: RegisterBank,
-    register_owners: &[Option<ValueId>],
-    spill_slots: &mut SpillSlots<'_>,
-) -> ValueLocation {
-    if crosses_call {
-        // A caller-saved register does not survive the call this value is live
-        // across; a callee-saved one does, and costs the function one shared
-        // prologue save rather than a store here and a reload at every use.
-        // See [`RegisterBank`]. Reusing a dying operand's register is still
-        // preferable when that register is itself preserved.
-        return reusable_first
-            .filter(|register| bank.is_callee_saved(*register))
-            .or_else(|| {
-                register_owners
-                    .iter()
-                    .enumerate()
-                    .skip(bank.callee_saved_base)
-                    .find_map(|(register, owner)| owner.is_none().then_some(register))
-            })
-            .map_or_else(
-                || ValueLocation::Spill(spill_slots.allocate(value)),
-                ValueLocation::Register,
-            );
-    }
-    if let Some(register) = reusable_first {
-        return ValueLocation::Register(register);
-    }
-    register_owners
-        .iter()
-        .position(Option::is_none)
-        .map_or_else(
-            || ValueLocation::Spill(spill_slots.allocate(value)),
-            ValueLocation::Register,
-        )
 }
 
 /// Order one edge's simultaneous location assignments into machine moves.
@@ -3715,6 +3678,82 @@ fn sequence_parallel_move(pairs: &[(ValueLocation, ValueLocation)]) -> JitResult
     })
 }
 
+/// Give every value that needs one a stack slot, shared by values that are
+/// never alive together, and return how many slots there are.
+fn number_slots(program: &Program, plan: &RegisterPlan) -> JitResult<(Vec<Option<usize>>, usize)> {
+    let mut last_use: Vec<usize> = (0..program.value_count())
+        .map(|index| plan.timeline.last(ValueId(index as u32)).unwrap_or(0))
+        .collect();
+    // A slot is free again after its value's last use in *layout* order, which
+    // is its last use in execution order only while control runs forward. A
+    // value defined before a loop and read at its top is read again on the
+    // next iteration, after its slot has gone to something defined lower in
+    // the body. So every value that enters a loop already defined and is read
+    // in it keeps its slot to the loop's end.
+    let loops = program.loop_ranges()?;
+    if !loops.is_empty() {
+        // Which *block* defines each value: one defined inside a loop is
+        // defined anew on every iteration and needs no extension. A block with
+        // no instructions shares its boundary with its neighbours, so the
+        // position of a definition cannot tell the two apart.
+        let definition_block = program.definition_blocks();
+        // Extending one value across an inner loop can carry it into an
+        // enclosing one, so the sweep repeats until it is stable. Loops nest,
+        // so the number of rounds is bounded by the nesting depth and the
+        // bound below is only a backstop.
+        for _ in 0..=loops.len() {
+            let mut changed = false;
+            for range in &loops {
+                let header = &program.blocks[range.header().index()];
+                let latch = &program.blocks[range.latch().index()];
+                let start = Timeline::instruction(header.id, header.instruction_start);
+                let end = Timeline::instruction(latch.id, latch.instruction_end);
+                for (value, last) in last_use.iter_mut().enumerate() {
+                    if definition_block[value] < header.id && (start..end).contains(last) {
+                        *last = end;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    let mut slots = vec![None; program.value_count()];
+    let mut free = SpillSlots::new(&last_use);
+    for block in &program.blocks {
+        for index in block.instruction_start..block.instruction_end {
+            free.expire(Timeline::instruction(block.id, index));
+            let result = program.instructions[index].result;
+            if plan.in_memory[result.index()] {
+                slots[result.index()] = Some(free.allocate(result));
+            }
+        }
+        // A block parameter is written where the first predecessor in layout
+        // order leaves for its block.
+        free.expire(Timeline::instruction(block.id, block.instruction_end));
+        for edge in block.terminator.edges() {
+            for parameter in program.parameters(&program.blocks[edge.target.index()]) {
+                let index = parameter.value.index();
+                if plan.in_memory[index] && slots[index].is_none() {
+                    slots[index] = Some(free.allocate(parameter.value));
+                }
+            }
+        }
+    }
+    let count = free.owners.len();
+    Ok((slots, count))
+}
+
+fn register_allocation_error(detail: String) -> JitError {
+    JitError::RegisterAllocation {
+        model: MODEL.into(),
+        detail: detail.into(),
+    }
+}
+
 impl RegisterAllocation {
     pub(crate) fn build(program: &Program, bank: RegisterBank) -> JitResult<Self> {
         Self::build_with_output_uses(program, bank, &[])
@@ -3749,44 +3788,6 @@ impl RegisterAllocation {
             });
         }
         let instruction_count = program.instructions.len();
-        let value_count = program.value_count();
-        // A block parameter is available from the earliest predecessor
-        // terminator that binds it, because that is where the backend performs
-        // the edge's parallel move. Holding its location from that point keeps
-        // an intervening sibling block from clobbering it.
-        let parameter_definition = program.parameter_definition_positions()?;
-        // Positions before/after one instruction are distinct. An ordinary
-        // operand use is at 2*i; a source-order assignment publication is at
-        // 2*i+1. This prevents the allocator from overwriting a value with an
-        // instruction result before that value has been stored.
-        let mut last_use_position: Vec<usize> = (0..value_count)
-            .map(|index| {
-                if index < instruction_count {
-                    index * 2
-                } else {
-                    parameter_definition[index - instruction_count] * 2
-                }
-            })
-            .collect();
-        for (instruction_index, instruction) in program.instructions.iter().enumerate() {
-            for operand in instruction.operands.iter().copied() {
-                let operand_index = operand.0 as usize;
-                last_use_position[operand_index] =
-                    last_use_position[operand_index].max(instruction_index * 2);
-            }
-        }
-        for block in program.blocks() {
-            let terminator_position = block.instruction_end.checked_mul(2).ok_or_else(|| {
-                JitError::RegisterAllocation {
-                    model: MODEL.into(),
-                    detail: "SSA terminator liveness position overflow".into(),
-                }
-            })?;
-            for use_value in block.terminator.uses() {
-                last_use_position[use_value.index()] =
-                    last_use_position[use_value.index()].max(terminator_position);
-            }
-        }
         for &(instruction_end, value) in output_uses {
             if instruction_end == 0
                 || instruction_end > instruction_count
@@ -3801,295 +3802,127 @@ impl RegisterAllocation {
                     .into(),
                 });
             }
-            let use_position = (instruction_end - 1)
-                .checked_mul(2)
-                .and_then(|position| position.checked_add(1))
-                .ok_or_else(|| JitError::RegisterAllocation {
-                    model: MODEL.into(),
-                    detail: "SSA assignment-output liveness position overflow".into(),
-                })?;
-            last_use_position[value.index()] = last_use_position[value.index()].max(use_position);
+        }
+        if !output_uses.is_empty() && !program.is_single_block() {
+            return Err(register_allocation_error(
+                "assignment outputs are published from one straight-line block".into(),
+            ));
         }
 
-        // A linear scan expires a value after its last use in *layout* order,
-        // which is its last use in execution order only while control runs
-        // forward. Inside a loop it does not: a value defined before the loop
-        // and read at its top is read again on the next iteration, after the
-        // scan has already handed its register to something defined lower in
-        // the body. Extending every interval that reaches into a loop to the
-        // loop's end restores the invariant the scan needs — the standard
-        // treatment of loops in a linear-scan allocator — at the cost of
-        // holding a location across the whole loop, which is exactly what a
-        // value live around the back edge occupies anyway.
-        let loops = program.loop_ranges()?;
-        if !loops.is_empty() {
-            // Which *block* defines each value. A value defined inside a loop
-            // is redefined on every iteration and needs no extension; only one
-            // that enters the loop already defined can be read after the scan
-            // has released it.
-            //
-            // The block, not an instruction position, because a block with no
-            // instructions shares its instruction boundary with its
-            // neighbours. A block parameter's only position is a boundary —
-            // the earliest predecessor terminator that binds it — so when
-            // nothing between that terminator and the loop header emits an
-            // instruction, the parameter carries the header's own start
-            // position and reads as if it were defined *inside* the loop. It
-            // is not: it is read on every iteration, and the scan then hands
-            // its location to the first value defined after its last read.
-            // That was a miscompile. A 14,456-instruction cone of
-            // `hisimsotb_va` returned NaN where both the reference interpreter
-            // and a walk of the same block program returned zero, because a
-            // `MulConst` inherited the location of the parameter it reads and
-            // overwrote it for the next iteration.
-            let definition_block = program.definition_blocks();
-            let extent = |range: &LoopRange| {
-                let blocks = program.blocks();
-                (
-                    blocks[range.header().index()].instruction_start * 2,
-                    blocks[range.latch().index()].instruction_end * 2,
-                )
+        let plan = plan_registers(program, bank, output_uses)?;
+        let (slots, mut spill_slot_count) = number_slots(program, &plan)?;
+        let location =
+            |value: ValueId, register: Option<usize>| match (register, slots[value.index()]) {
+                (Some(register), _) => Ok(ValueLocation::Register(register)),
+                (None, Some(slot)) => Ok(ValueLocation::Spill(slot)),
+                (None, None) => Err(register_allocation_error(format!(
+                    "SSA value {} is in no register and has no slot",
+                    value.index()
+                ))),
             };
-            // Extending one value across an inner loop can carry it into an
-            // enclosing one, so the sweep repeats until it is stable. Loops
-            // nest, so the number of rounds is bounded by the nesting depth
-            // and the bound below is only a backstop.
-            for _ in 0..=loops.len() {
-                let mut changed = false;
-                for range in &loops {
-                    let (start, end) = extent(range);
-                    let header = range.header();
-                    for (value, position) in last_use_position.iter_mut().enumerate() {
-                        if definition_block[value] < header && *position >= start && *position < end
-                        {
-                            *position = end;
-                            changed = true;
-                        }
-                    }
-                }
-                if !changed {
-                    break;
-                }
-            }
-        }
 
-        let mut call_prefix = Vec::with_capacity(instruction_count + 1);
-        call_prefix.push(0_usize);
-        for instruction in &program.instructions {
-            let next = call_prefix
-                .last()
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(usize::from(instruction.effects.may_call()));
-            call_prefix.push(next);
-        }
-        // `bound` is the first instruction index at which the value already
-        // holds its definition: `i + 1` for instruction `i`, and the binding
-        // terminator's boundary for a block parameter.
-        let crosses_call = |value: ValueId| {
-            let position = last_use_position[value.index()];
-            let end_instruction = (position / 2).min(instruction_count);
-            let end_exclusive = end_instruction
-                .saturating_add(usize::from(position & 1 != 0))
-                .min(instruction_count);
-            let bound = if value.index() < instruction_count {
-                value.index() + 1
-            } else {
-                parameter_definition[value.index() - instruction_count]
-            };
-            end_exclusive > bound && call_prefix[end_exclusive] > call_prefix[bound]
-        };
-
-        let mut locations = vec![None; value_count];
-        let mut register_owners = vec![None; allocatable_register_count];
-        let mut spill_slots = SpillSlots::new(&last_use_position);
-        let mut instructions = Vec::with_capacity(instruction_count);
         let mut used_register_count = 0;
         let mut required_register_count = 0;
-        let mut move_plans: Vec<Vec<Vec<MoveStep>>> = Vec::with_capacity(program.blocks().len());
-
-        for block in program.blocks() {
-            expire_owners(
-                &mut register_owners,
-                &mut spill_slots,
-                &last_use_position,
-                block.instruction_start * 2,
-            );
-            for (instruction_index, instruction) in program.instructions
-                [block.instruction_start..block.instruction_end]
-                .iter()
-                .enumerate()
-                .map(|(offset, instruction)| (block.instruction_start + offset, instruction))
-            {
-                let instruction_position = instruction_index * 2;
-                expire_owners(
-                    &mut register_owners,
-                    &mut spill_slots,
-                    &last_use_position,
-                    instruction_position,
-                );
-                let live_register_mask = register_owners
-                    .iter()
-                    .enumerate()
-                    .fold(0_u32, |mask, (register, owner)| {
-                        mask | (u32::from(owner.is_some()) << register)
-                    });
-                let operands: Box<[ValueLocation]> = instruction
+        let mut instructions = Vec::with_capacity(instruction_count);
+        for (instruction, placed) in program.instructions.iter().zip(&plan.instructions) {
+            let operands = instruction
                 .operands
                 .iter()
-                .map(|operand| {
-                    locations[operand.0 as usize].ok_or_else(|| JitError::Verifier {
-                        model: MODEL.into(),
-                        detail: format!(
-                            "SSA allocator reached undefined operand {operand:?} at instruction {instruction_index}"
-                        )
-                        .into(),
+                .zip(&placed.operands)
+                .map(|(operand, register)| location(*operand, *register))
+                .collect::<JitResult<Box<[_]>>>()?;
+            let loads = placed
+                .loads
+                .iter()
+                .map(|&(value, register)| {
+                    Ok(EdgeMove {
+                        from: location(value, None)?,
+                        to: ValueLocation::Register(register),
                     })
                 })
-                .collect::<JitResult<Vec<_>>>()?
-                .into_boxed_slice();
-
-                let reusable_first = instruction
-                    .operands
-                    .first()
-                    .copied()
-                    .filter(|operand| last_use_position[operand.0 as usize] == instruction_position)
-                    .and_then(|operand| locations[operand.0 as usize])
-                    .and_then(|location| match location {
-                        ValueLocation::Register(register) => Some(register),
-                        ValueLocation::Spill(_) => None,
-                    });
-
-                let result = select_location(
-                    instruction.result,
-                    reusable_first,
-                    crosses_call(instruction.result),
-                    bank,
-                    &register_owners,
-                    &mut spill_slots,
-                );
-
-                for (operand, location) in instruction
-                    .operands
-                    .iter()
-                    .copied()
-                    .zip(operands.iter().copied())
-                {
-                    if last_use_position[operand.0 as usize] != instruction_position {
-                        continue;
-                    }
-                    match location {
-                        ValueLocation::Register(register)
-                            if result != ValueLocation::Register(register) =>
-                        {
-                            register_owners[register] = None;
-                        }
-                        ValueLocation::Spill(slot) if result != ValueLocation::Spill(slot) => {
-                            spill_slots.release(slot);
-                        }
-                        ValueLocation::Register(_) | ValueLocation::Spill(_) => {}
-                    }
-                }
-
-                match result {
-                    ValueLocation::Register(register) => {
-                        register_owners[register] = Some(instruction.result);
-                        used_register_count = used_register_count.max(register + 1);
-                    }
-                    ValueLocation::Spill(slot) => {
-                        debug_assert_eq!(spill_slots.owners[slot], Some(instruction.result));
-                    }
-                }
-                locations[instruction.result.0 as usize] = Some(result);
-                let allocated = AllocatedInstruction {
-                    operands,
-                    result,
-                    live_register_mask,
+                .collect::<JitResult<Box<[_]>>>()?;
+            let allocated = AllocatedInstruction {
+                result: if placed.only_publishes {
+                    operands[0]
+                } else {
+                    location(instruction.result, placed.result)?
+                },
+                loads,
+                operands,
+                home: slots[instruction.result.index()],
+                live_register_mask: placed.live,
+                first_operand_ends: placed.first_operand_ends,
+                only_publishes: placed.only_publishes,
+            };
+            let reached = allocated.live_register_mask
+                | match allocated.result {
+                    ValueLocation::Register(register) => 1 << register,
+                    ValueLocation::Spill(_) => 0,
                 };
-                required_register_count =
-                    required_register_count.max(instruction_required_register_count(
-                        &allocated,
-                        scratch_register_count(instruction.op),
-                    ));
-                instructions.push(allocated);
-            }
-
-            let terminator_position = block.instruction_end * 2;
-            expire_owners(
-                &mut register_owners,
-                &mut spill_slots,
-                &last_use_position,
-                terminator_position,
+            used_register_count =
+                used_register_count.max((u32::BITS - reached.leading_zeros()) as usize);
+            required_register_count = required_register_count.max(
+                instruction_required_register_count(&allocated, instruction.op),
             );
-            // The first predecessor in layout order owns the target's
-            // parameter locations; every later predecessor reuses them.
+            instructions.push(allocated);
+        }
+        for register in plan.parameters.iter().flatten() {
+            used_register_count = used_register_count.max(register + 1);
+        }
+
+        // Where control leaves a block, a value is where the walk left it.
+        let at_end = |block: &BasicBlock, value: ValueId| {
+            location(
+                value,
+                register_holding(&plan.block_ends[block.id.index()], value),
+            )
+        };
+        let mut conditions = Vec::with_capacity(program.blocks.len());
+        let mut move_plans: Vec<Vec<Vec<MoveStep>>> = Vec::with_capacity(program.blocks.len());
+        for block in &program.blocks {
+            conditions.push(match &block.terminator {
+                Terminator::Branch { condition, .. } => Some(at_end(block, *condition)?),
+                Terminator::Jump(_) | Terminator::Return(_) => None,
+            });
+            let mut plans = Vec::new();
             for edge in block.terminator.edges() {
-                let target = &program.blocks()[edge.target.index()];
-                for parameter in program.parameters(target) {
-                    if locations[parameter.value.index()].is_some() {
-                        continue;
+                let target = &program.blocks[edge.target.index()];
+                let mut pairs = Vec::with_capacity(edge.arguments.len());
+                let mut stores = Vec::new();
+                for (argument, index) in edge
+                    .arguments
+                    .iter()
+                    .zip(target.parameter_start..target.parameter_end)
+                {
+                    let parameter = program.block_parameters[index].value;
+                    let slot = slots[parameter.index()].map(ValueLocation::Spill);
+                    let register = plan.parameters[index].map(ValueLocation::Register);
+                    // A parameter in neither place is never read.
+                    if let Some(to) = register.or(slot) {
+                        pairs.push((at_end(block, *argument)?, to));
                     }
-                    let location = select_location(
-                        parameter.value,
-                        None,
-                        crosses_call(parameter.value),
-                        bank,
-                        &register_owners,
-                        &mut spill_slots,
-                    );
-                    match location {
-                        ValueLocation::Register(register) => {
-                            register_owners[register] = Some(parameter.value);
-                            used_register_count = used_register_count.max(register + 1);
-                        }
-                        ValueLocation::Spill(slot) => {
-                            debug_assert_eq!(spill_slots.owners[slot], Some(parameter.value));
-                        }
+                    if let (Some(from), Some(to)) = (register, slot) {
+                        stores.push(MoveStep::Move { from, to });
                     }
-                    locations[parameter.value.index()] = Some(location);
                 }
+                let mut steps = sequence_parallel_move(&pairs)?;
+                steps.extend(stores);
+                plans.push(steps);
             }
-            let mut block_edge_moves = Vec::new();
-            for edge in block.terminator.edges() {
-                let target = &program.blocks()[edge.target.index()];
-                let parameters = program.parameters(target);
-                let mut pairs = Vec::with_capacity(parameters.len());
-                for (argument, parameter) in edge.arguments.iter().copied().zip(parameters) {
-                    let from = locations[argument.index()].ok_or_else(|| JitError::Verifier {
-                        model: MODEL.into(),
-                        detail: format!(
-                            "SSA allocator reached unassigned edge argument {}",
-                            argument.index()
-                        )
-                        .into(),
-                    })?;
-                    let to =
-                        locations[parameter.value.index()].ok_or_else(|| JitError::Verifier {
-                            model: MODEL.into(),
-                            detail: format!(
-                                "SSA allocator reached unassigned block parameter {}",
-                                parameter.value.index()
-                            )
-                            .into(),
-                        })?;
-                    pairs.push((from, to));
-                }
-                block_edge_moves.push(sequence_parallel_move(&pairs)?);
-            }
-            move_plans.push(block_edge_moves);
+            move_plans.push(plans);
         }
 
         // One reserved slot serves every cycle in the function: the sequencer
         // keeps at most one value outstanding, and each edge's plan restores
         // it before the branch. Reserving it only when some plan asks keeps a
-        // program without a back edge on exactly the frame it had.
+        // program without a cycle on exactly the frame it had.
         let scratch_slot = move_plans
             .iter()
             .flatten()
             .any(|steps| needs_scratch(steps))
             .then(|| {
-                spill_slots.owners.push(None);
-                spill_slots.owners.len() - 1
+                spill_slot_count += 1;
+                spill_slot_count - 1
             });
         let edge_moves = move_plans
             .iter()
@@ -4102,28 +3935,18 @@ impl RegisterAllocation {
             })
             .collect::<JitResult<Vec<_>>>()?;
 
-        let required_register_count = required_register_count.max(used_register_count);
-        let result = locations[program.result().0 as usize].ok_or_else(|| JitError::Verifier {
-            model: MODEL.into(),
-            detail: "SSA allocator did not assign the validated return value".into(),
-        })?;
-
         Ok(Self {
             instructions,
-            result,
-            value_locations: locations
-                .into_iter()
-                .enumerate()
-                .map(|(index, location)| {
-                    location.ok_or_else(|| JitError::Verifier {
-                        model: MODEL.into(),
-                        detail: format!("SSA allocator did not assign value {index}").into(),
-                    })
-                })
+            result: at_end(&program.blocks[program.exit.index()], program.result())?,
+            conditions,
+            outputs: output_uses
+                .iter()
+                .zip(&plan.outputs)
+                .map(|((_, value), register)| location(*value, *register))
                 .collect::<JitResult<Vec<_>>>()?,
-            spill_slot_count: spill_slots.owners.len(),
+            spill_slot_count,
             used_register_count,
-            required_register_count,
+            required_register_count: required_register_count.max(used_register_count),
             edge_moves,
         })
     }
@@ -4153,15 +3976,22 @@ impl RegisterAllocation {
         self.result
     }
 
-    pub(crate) fn location(&self, value: ValueId) -> JitResult<ValueLocation> {
-        self.value_locations
-            .get(value.index())
+    /// Where the condition `block` branches on is when it branches.
+    pub(crate) fn condition(&self, block: BlockId) -> JitResult<ValueLocation> {
+        self.conditions
+            .get(block.index())
             .copied()
+            .flatten()
             .ok_or_else(|| JitError::Verifier {
                 model: MODEL.into(),
-                detail: format!("SSA allocation has no location for value {}", value.index())
+                detail: format!("SSA block {} branches on no allocated value", block.index())
                     .into(),
             })
+    }
+
+    /// Where each assignment output is when it is published, in their order.
+    pub(crate) fn outputs(&self) -> &[ValueLocation] {
+        &self.outputs
     }
 
     pub(crate) fn spill_slot_count(&self) -> usize {
@@ -4180,20 +4010,19 @@ impl RegisterAllocation {
 
 /// The scratch registers `op`'s legalization may take above its operands:
 /// two for the extended-range arithmetic, which keeps its plain result and
-/// that result's magnitude apart from its operands, and one for the rest.
+/// that result's magnitude apart from its operands, none where it only moves
+/// its operands, and one for the rest.
 fn scratch_register_count(op: NativeOp) -> usize {
     match op {
         NativeOp::SpiceCall(call) if matches!(call.function(), SpiceFunction::Scaled(_)) => 2,
+        op if marshals_its_operands(op) || publishes_its_operand(op) => 0,
         _ => 1,
     }
 }
 
-/// The registers `instruction` reaches: its live and allocated registers,
-/// one for each spilled operand or result it loads, and `scratch` more.
-fn instruction_required_register_count(
-    instruction: &AllocatedInstruction,
-    scratch: usize,
-) -> usize {
+/// The registers `instruction` reaches: its live and allocated registers, one
+/// for each operand and result it keeps in memory, and `op`'s scratch ones.
+fn instruction_required_register_count(instruction: &AllocatedInstruction, op: NativeOp) -> usize {
     let mut used = [false; LOGICAL_VALUE_REGISTER_COUNT];
     for (register, occupied) in used.iter_mut().enumerate() {
         *occupied = instruction.live_register_mask & (1_u32 << register) != 0;
@@ -4201,27 +4030,25 @@ fn instruction_required_register_count(
     if let ValueLocation::Register(register) = instruction.result {
         used[register] = true;
     }
-    for operand in &instruction.operands {
-        let register = match *operand {
-            ValueLocation::Register(register) => Some(register),
-            ValueLocation::Spill(_) => take_free_register(&mut used),
-        };
-        if let Some(register) = register {
-            used[register] = true;
+    let mut taken = scratch_register_count(op);
+    if !marshals_its_operands(op) && !instruction.only_publishes() {
+        // The first operand is loaded where the result goes.
+        for (index, operand) in instruction.operands.iter().enumerate().skip(1) {
+            if matches!(operand, ValueLocation::Spill(_))
+                && !instruction.operands[1..index].contains(operand)
+            {
+                taken += 1;
+            }
+        }
+        if matches!(instruction.result, ValueLocation::Spill(_)) && !instruction.first_operand_ends
+        {
+            taken += 1;
         }
     }
-    if matches!(instruction.result, ValueLocation::Spill(_)) {
-        let reuses_spilled_first =
-            matches!(instruction.operands.first(), Some(ValueLocation::Spill(_)));
-        if !reuses_spilled_first && let Some(register) = take_free_register(&mut used) {
-            used[register] = true;
-        }
-    }
-    // Legalization can request scratch registers immediately above the
-    // logical operands: the lowest free ones. Count them even when a
-    // particular opcode does not use them: on Win64, merely touching
-    // XMM6-XMM15 requires matching prologue and unwind preservation.
-    for _ in 0..scratch {
+    // Count the scratch registers even when a particular opcode does not use
+    // them: on Win64, merely touching XMM6-XMM15 requires matching prologue
+    // and unwind preservation.
+    for _ in 0..taken {
         if let Some(free) = take_free_register(&mut used) {
             used[free] = true;
         }
@@ -4576,23 +4403,21 @@ fn unary_math_uses_helper(op: UnaryMathOp) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::register_scan::assert_places_hold_their_values;
     use super::{
-        ALLOCATABLE_VALUE_REGISTERS, AllocatedInstruction, AssignmentProgram, BlockId,
-        BuilderTerminator, Edge, Effects, Instruction, MoveStep, Program, ProgramBuilder,
-        RegisterAllocation, RegisterBank, Terminator, ValueId, ValueLocation, ValueType,
-        instruction_required_register_count, plan_shared_outputs, scratch_register_count,
-        sequence_parallel_move,
+        AllocatedInstruction, AssignmentProgram, BlockId, BuilderTerminator, Edge, Effects,
+        Instruction, MoveStep, Program, ProgramBuilder, RegisterAllocation, RegisterBank,
+        Terminator, ValueId, ValueLocation, ValueType, instruction_required_register_count,
+        plan_shared_outputs, scratch_register_count, sequence_parallel_move,
     };
     use crate::jit::expr::{NativeOp, NativeProgram, native_op_stack_effect};
     use std::collections::HashMap;
 
     /// The bank as a backend that preserves no floating-point register sees
     /// it: AArch64 and System V x64.
-    const CALLER_SAVED_BANK: RegisterBank =
-        RegisterBank::all_caller_saved(ALLOCATABLE_VALUE_REGISTERS);
+    const CALLER_SAVED_BANK: RegisterBank = RegisterBank::all_caller_saved(10);
     /// The same bank as Win64 sees it, where XMM6-XMM9 survive a helper call.
-    const WIN64_BANK: RegisterBank =
-        RegisterBank::with_callee_saved_from(ALLOCATABLE_VALUE_REGISTERS, 6);
+    const WIN64_BANK: RegisterBank = RegisterBank::with_callee_saved_from(10, 6);
 
     fn program(ops: Vec<NativeOp>, max_stack_depth: usize) -> NativeProgram {
         NativeProgram::from_ops_for_test(ops, max_stack_depth, Vec::new(), Vec::new())
@@ -4949,11 +4774,8 @@ mod tests {
 
         let allocation = RegisterAllocation::build_for_assignments(&batch, CALLER_SAVED_BANK)
             .expect("batch allocation");
-        let first_location = allocation
-            .location(batch.outputs()[0].value())
-            .expect("first output location");
         assert_eq!(
-            first_location,
+            allocation.outputs()[0],
             allocation.instructions()[1].result(),
             "the first output must still occupy its assigned location at publication"
         );
@@ -5226,11 +5048,8 @@ mod tests {
         // System V x64 arrives here: it preserves no XMM register at all, so
         // its first nonvolatile index sits past every allocatable one and the
         // allocation it gets has to stay exactly what it was.
-        let system_v = RegisterBank::with_callee_saved_from(ALLOCATABLE_VALUE_REGISTERS, 16);
-        assert_eq!(
-            system_v,
-            RegisterBank::all_caller_saved(ALLOCATABLE_VALUE_REGISTERS)
-        );
+        let system_v = RegisterBank::with_callee_saved_from(10, 16);
+        assert_eq!(system_v, RegisterBank::all_caller_saved(10));
 
         let across_call = program_with_values_live_across_a_call(3);
         assert_eq!(
@@ -5243,13 +5062,17 @@ mod tests {
     #[test]
     fn legalization_reserves_a_register_result_before_loading_spilled_operands() {
         let instruction = AllocatedInstruction {
+            loads: Box::new([]),
             operands: Box::new([ValueLocation::Register(0), ValueLocation::Spill(0)]),
             result: ValueLocation::Register(1),
+            home: None,
             live_register_mask: 1,
+            first_operand_ends: false,
+            only_publishes: false,
         };
 
         assert_eq!(
-            instruction_required_register_count(&instruction, 1),
+            instruction_required_register_count(&instruction, NativeOp::Add),
             4,
             "register 1 is the future result, register 2 materializes the spill, and register 3 remains available for opcode legalization"
         );
@@ -5262,21 +5085,28 @@ mod tests {
         // registers 2-8 hold values live across it, so its two scratch
         // registers are 9 and 10, and a Win64 prologue must preserve both.
         let instruction = AllocatedInstruction {
+            loads: Box::new([]),
             operands: Box::new([ValueLocation::Register(0), ValueLocation::Register(1)]),
             result: ValueLocation::Register(0),
-            live_register_mask: 0b1_1111_1100,
+            home: None,
+            live_register_mask: 0b1_1111_1111,
+            first_operand_ends: true,
+            only_publishes: false,
         };
         for op in ScaledOp::ALL {
             let scaled = NativeOp::SpiceCall(SpiceCall::scaled(op));
             assert_eq!(scratch_register_count(scaled), 2, "{op:?}");
             assert_eq!(
-                instruction_required_register_count(&instruction, scratch_register_count(scaled)),
+                instruction_required_register_count(&instruction, scaled),
                 11,
                 "{op:?} writes registers 9 and 10 above its operands"
             );
         }
         assert_eq!(scratch_register_count(NativeOp::Add), 1);
-        assert_eq!(instruction_required_register_count(&instruction, 1), 10);
+        assert_eq!(
+            instruction_required_register_count(&instruction, NativeOp::Add),
+            10
+        );
     }
 
     // ---------------------------------------------------------------- blocks
@@ -5601,66 +5431,36 @@ mod tests {
     fn a_value_carried_into_a_loop_through_an_empty_block_keeps_its_location() {
         let program =
             Program::empty_block_loop_fixture_for_test(3.0).expect("build the empty-block loop");
-        let carried = program.parameters(&program.blocks()[1])[0].value();
-        let reader = program.instructions()[program.blocks()[3].instruction_start()]
-            .result
-            .index();
-        // Every bank a backend gives this allocator: System V x64's ten
-        // volatile registers, Win64's ten with four preserved, and AArch64's
-        // fifteen. The defect is in the liveness rather than in any bank, so
-        // it has to be absent from all three.
+        // Every bank a backend gives this allocator: ones that preserve none
+        // of their registers, and one that preserves some. The defect is in
+        // the liveness rather than in any bank.
         for bank in [
             CALLER_SAVED_BANK,
             WIN64_BANK,
             RegisterBank::all_caller_saved(15),
         ] {
             let allocation = RegisterAllocation::build(&program, bank).expect("allocate the loop");
-            let carried_at = allocation.location(carried).expect("carried location");
-            let reader_at = allocation
-                .location(ValueId::new(reader).expect("reader id"))
-                .expect("reader location");
-            assert_ne!(
-                carried_at, reader_at,
-                "the loop's carried value and the instruction that reads it share {carried_at:?}, \
-                 so the second iteration reads what the first wrote"
-            );
+            assert_places_hold_their_values(&program, bank, &allocation, &[]);
         }
     }
 
     #[test]
-    fn block_parameters_and_arguments_take_distinct_live_locations() {
+    fn a_block_parameter_takes_the_register_an_argument_is_in_already() {
         let split = conditional_with_a_failing_arm()
             .with_branching_conditionals()
             .expect("split conditional");
         let allocation =
             RegisterAllocation::build(&split, CALLER_SAVED_BANK).expect("register allocation");
-
-        let parameter = split.parameters(&split.blocks()[3])[0];
-        let parameter_location = allocation
-            .location(parameter.value())
-            .expect("allocated block parameter");
-        let then_plan = allocation
-            .edge_moves(BlockId(1), 0)
-            .expect("then edge move plan");
-        assert_eq!(then_plan.len(), 1);
-        assert_eq!(
-            then_plan[0].from(),
-            allocation
-                .location(ValueId(1))
-                .expect("allocated arm value")
-        );
-        assert_eq!(then_plan[0].to(), parameter_location);
-        assert_ne!(
-            then_plan[0].from(),
-            then_plan[0].to(),
-            "the parameter takes a location no live argument occupies"
-        );
-        assert!(
-            allocation
-                .edge_moves(BlockId(0), 0)
-                .expect("branch edges carry no arguments")
-                .is_empty()
-        );
+        assert_places_hold_their_values(&split, CALLER_SAVED_BANK, &allocation, &[]);
+        for (block, edge) in [(BlockId(0), 0), (BlockId(0), 1), (BlockId(1), 0)] {
+            assert!(
+                allocation
+                    .edge_moves(block, edge)
+                    .expect("edge move plan")
+                    .is_empty(),
+                "edge {edge} of {block:?} has nothing to move"
+            );
+        }
     }
 
     #[test]
@@ -5739,24 +5539,12 @@ mod tests {
     #[test]
     fn a_value_read_inside_a_loop_keeps_its_location_across_the_whole_loop() {
         // `k` is defined before the loop and last read in the middle of the
-        // body. Everything the body defines after that read would be free to
-        // take its register under a plain linear scan, and would then be
-        // reading its own result on the next iteration.
+        // body. What the body defines after that read must not take its slot,
+        // or the next iteration reads that instead.
         let program = Program::loop_fixture_for_test(20.0, 3.0).expect("validated loop program");
         let allocation =
             RegisterAllocation::build(&program, CALLER_SAVED_BANK).expect("allocated loop");
-        let scale = allocation
-            .location(ValueId::new(0).expect("k"))
-            .expect("k location");
-        for value in [1_usize, 5, 6, 7] {
-            let other = allocation
-                .location(ValueId::new(value).expect("value"))
-                .expect("value location");
-            assert_ne!(
-                other, scale,
-                "value {value} took the location a loop-carried read still needs"
-            );
-        }
+        assert_places_hold_their_values(&program, CALLER_SAVED_BANK, &allocation, &[]);
     }
 
     #[test]

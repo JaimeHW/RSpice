@@ -15,10 +15,9 @@
 use super::calling_convention::HOST_ABI;
 use super::encoder::{ConditionCode, Gpr, Rel32Patch, X64Encoder, Xmm};
 use super::ir::{
-    ALLOCATABLE_VALUE_REGISTERS, AllocatedInstruction, AssignmentProgram,
-    BasicBlock as X64BasicBlock, BlockId as X64BlockId, Effects as X64Effects, LoopRange,
-    Program as X64SsaProgram, RegisterAllocation, RegisterBank, Terminator as X64Terminator,
-    ValueLocation as X64ValueLocation, ValueType as X64ValueType,
+    AllocatedInstruction, AssignmentProgram, BasicBlock as X64BasicBlock, BlockId as X64BlockId,
+    Effects as X64Effects, LoopRange, Program as X64SsaProgram, RegisterAllocation, RegisterBank,
+    Terminator as X64Terminator, ValueLocation as X64ValueLocation, ValueType as X64ValueType,
     dynamic_variable_inline_supported, plan_shared_outputs,
 };
 use super::{
@@ -132,14 +131,16 @@ const INDEXED_ASSIGNMENT_SLOT_PTR_DISP: i32 = 0;
 const LOOP_POLL_INTERVAL: i32 = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL as i32;
 const MAX_EXPRESSION_STACK_DEPTH: usize = 4096;
 const CALLER_SAVED_XMM_COUNT: usize = HOST_ABI.caller_saved_xmm_count;
-/// XMM0-XMM9 hold allocated values, and everything from
-/// [`CALLER_SAVED_XMM_COUNT`] up is nonvolatile on the host ABI: XMM6-XMM9 on
-/// Win64, nothing at all on System V, whose first nonvolatile index sits past
-/// the end of the bank. Touching one obliges the prologue to preserve it,
-/// which [`callee_saved_xmm_count_for_allocation`] already derives from the
-/// highest register the allocation reaches.
+/// Every XMM register holds allocated values, and everything from
+/// [`CALLER_SAVED_XMM_COUNT`] up is nonvolatile on the host ABI: XMM6-XMM15 on
+/// Win64, nothing at all on System V. Touching one obliges the prologue to
+/// preserve it, which [`callee_saved_xmm_count_for_allocation`] derives from
+/// the highest register the allocation reaches. There is no register beside
+/// the bank, so the allocation leaves free what an instruction needs for the
+/// operands it loads and for its scratch values.
 pub(crate) const X64_VALUE_BANK: RegisterBank =
-    RegisterBank::with_callee_saved_from(ALLOCATABLE_VALUE_REGISTERS, CALLER_SAVED_XMM_COUNT);
+    RegisterBank::with_callee_saved_from(XMM_STACK.len(), CALLER_SAVED_XMM_COUNT)
+        .reaching(XMM_STACK.len());
 const XMM_STACK: [Xmm; 16] = [
     Xmm::Xmm0,
     Xmm::Xmm1,
@@ -602,6 +603,10 @@ struct FunctionCompiler {
     /// logical operand stack.  Liveness allocation can permute this window
     /// without making individual instruction encoders allocation-aware.
     register_stack: [Xmm; XMM_STACK.len()],
+    /// The end of the registers in `register_stack` that hold nothing live:
+    /// an instruction's scratch registers are the ones between its operands
+    /// and here.
+    scratch_end: usize,
     /// Number of live expression values currently resident in `register_stack`.
     depth: usize,
     /// Number of older live expression values in the fixed local spill area.
@@ -954,6 +959,7 @@ impl FunctionCompiler {
         let mut compiler = Self {
             encoder: X64Encoder::new(),
             register_stack: XMM_STACK,
+            scratch_end: XMM_STACK.len(),
             depth: 0,
             spilled_depth: 0,
             literals: Vec::new(),
@@ -1061,8 +1067,17 @@ impl FunctionCompiler {
                     });
                 }
                 let op = instruction.op();
+                for load in allocated.loads() {
+                    self.emit_location_move(load.from(), load.to())?;
+                }
                 if let Some(call) = operand_array_call(op)? {
                     self.emit_allocated_operand_array(allocated, &call)?;
+                } else if let Some(op) = BinaryOp::of(op) {
+                    self.emit_allocated_arithmetic(allocated, op)?;
+                } else if let Some((base, offset)) =
+                    self.publication_address(op, allocated, &mut context_pointer_cache)?
+                {
+                    self.emit_publication(allocated.result(), base, offset)?;
                 } else {
                     let result_register = self.prepare_allocated_instruction(allocated)?;
                     match op {
@@ -1209,10 +1224,9 @@ impl FunctionCompiler {
                         NativeOp::LoadMfactor => {
                             self.emit_context_f64_load(MFACTOR_OFFSET)?;
                         }
-                        NativeOp::Add => self.emit_binary_op(BinaryOp::Add)?,
-                        NativeOp::Sub => self.emit_binary_op(BinaryOp::Sub)?,
-                        NativeOp::Mul => self.emit_binary_op(BinaryOp::Mul)?,
-                        NativeOp::Div => self.emit_binary_op(BinaryOp::Div)?,
+                        NativeOp::Add | NativeOp::Sub | NativeOp::Mul | NativeOp::Div => {
+                            unreachable!("plain arithmetic reads its operands where they are")
+                        }
                         NativeOp::AddConst(value) => {
                             self.emit_literal_rhs_binary_op(value, BinaryOp::Add)?
                         }
@@ -1408,14 +1422,7 @@ impl FunctionCompiler {
                             .into(),
                         });
                     }
-                    if let X64ValueLocation::Spill(slot) = allocated.result() {
-                        let displacement = self.expression_spill_disp(slot)?;
-                        self.encoder.movsd_m64_base_disp32_xmm(
-                            Gpr::Rsp,
-                            displacement,
-                            result_register,
-                        );
-                    }
+                    self.emit_result_store(allocated, result_register)?;
                 }
                 if instruction.effects().needs_runtime_status_check() {
                     self.emit_helper_abort_if_failed()?;
@@ -1431,7 +1438,7 @@ impl FunctionCompiler {
                             break;
                         }
                         self.emit_assignment_location_store(
-                            allocation.location(output.value())?,
+                            allocation.outputs()[output_index],
                             output.variable_index(),
                         )?;
                         output_index += 1;
@@ -1498,9 +1505,9 @@ impl FunctionCompiler {
                 Ok(())
             }
             X64Terminator::Branch {
-                condition,
                 then_edge,
                 else_edge,
+                ..
             } => {
                 // Verilog-A truthiness is "not exactly zero", NaN included.
                 // Clearing the sign bit and testing the remaining payload
@@ -1510,7 +1517,7 @@ impl FunctionCompiler {
                 // against zero plus CMOVNE and CMOVP, and RAX is volatile
                 // under both supported ABIs and holds nothing at a block
                 // boundary.
-                match allocation.location(*condition)? {
+                match allocation.condition(block.id())? {
                     X64ValueLocation::Register(register) => {
                         self.encoder
                             .movq_r64_xmm(Gpr::Rax, allocated_xmm(register)?);
@@ -1606,7 +1613,7 @@ impl FunctionCompiler {
     /// Poll the run's abort hook from a loop's back edge.
     ///
     /// It runs once every [`LOOP_POLL_INTERVAL`] trips, so it can afford to be
-    /// general: every register of the value set is saved around the call,
+    /// general: every register the call may change is saved around it,
     /// whatever is live in it, and so are the entry arguments of a function
     /// that keeps them in the volatile registers they arrive in, which a
     /// helper-free loop does. The loop resumes exactly as it was. When the
@@ -1620,9 +1627,9 @@ impl FunctionCompiler {
             &[entry_ctx_arg_reg(), entry_vars_arg_reg()]
         };
         let frame_bytes =
-            call_frame_bytes_for_slots(ALLOCATABLE_VALUE_REGISTERS + volatile_arguments.len());
+            call_frame_bytes_for_slots(CALLER_SAVED_XMM_COUNT + volatile_arguments.len());
         self.encoder.sub_rsp_imm32(frame_bytes);
-        for index in 0..ALLOCATABLE_VALUE_REGISTERS {
+        for index in 0..CALLER_SAVED_XMM_COUNT {
             self.encoder.movsd_m64_base_disp32_xmm(
                 Gpr::Rsp,
                 call_spill_disp(index),
@@ -1632,7 +1639,7 @@ impl FunctionCompiler {
         for (offset, register) in volatile_arguments.iter().enumerate() {
             self.encoder.mov_m64_base_disp32_r64(
                 Gpr::Rsp,
-                call_spill_disp(ALLOCATABLE_VALUE_REGISTERS + offset),
+                call_spill_disp(CALLER_SAVED_XMM_COUNT + offset),
                 *register,
             );
         }
@@ -1646,7 +1653,7 @@ impl FunctionCompiler {
         );
         self.encoder.call_r64(Gpr::Rax);
         self.encoder.mov_r64_r64(Gpr::R10, Gpr::Rax);
-        for index in 0..ALLOCATABLE_VALUE_REGISTERS {
+        for index in 0..CALLER_SAVED_XMM_COUNT {
             self.encoder.movsd_xmm_m64_base_disp32(
                 allocated_xmm(index)?,
                 Gpr::Rsp,
@@ -1657,7 +1664,7 @@ impl FunctionCompiler {
             self.encoder.mov_r64_m64_base_disp32(
                 *register,
                 Gpr::Rsp,
-                call_spill_disp(ALLOCATABLE_VALUE_REGISTERS + offset),
+                call_spill_disp(CALLER_SAVED_XMM_COUNT + offset),
             );
         }
         self.encoder.add_rsp_imm32(frame_bytes);
@@ -1691,7 +1698,7 @@ impl FunctionCompiler {
                 let source = allocated_xmm(source)?;
                 let destination = allocated_xmm(destination)?;
                 if source != destination {
-                    self.encoder.movsd_xmm_xmm(destination, source);
+                    self.encoder.movaps_xmm_xmm(destination, source);
                 }
             }
             (X64ValueLocation::Register(source), X64ValueLocation::Spill(slot)) => {
@@ -1720,6 +1727,153 @@ impl FunctionCompiler {
                     .mov_r64_m64_base_disp32(Gpr::Rax, Gpr::Rsp, source);
                 self.encoder
                     .mov_m64_base_disp32_r64(Gpr::Rsp, destination, Gpr::Rax);
+            }
+        }
+        Ok(())
+    }
+
+    /// Write `register`, which holds the instruction's result, to the slot the
+    /// allocation wants it in as well.
+    fn emit_result_store(
+        &mut self,
+        allocated: &AllocatedInstruction,
+        register: Xmm,
+    ) -> JitResult<()> {
+        if let Some(slot) = allocated.result_slot() {
+            let displacement = self.expression_spill_disp(slot)?;
+            self.encoder
+                .movsd_m64_base_disp32_xmm(Gpr::Rsp, displacement, register);
+        }
+        Ok(())
+    }
+
+    /// `first op second`, with the second operand read where it is.
+    fn emit_allocated_arithmetic(
+        &mut self,
+        allocated: &AllocatedInstruction,
+        op: BinaryOp,
+    ) -> JitResult<()> {
+        let [first, second] = *allocated.operands() else {
+            return Err(register_allocation_error(format!(
+                "binary arithmetic was allocated {} operands",
+                allocated.operands().len()
+            )));
+        };
+        let mut used = allocated.live_register_mask();
+        let result = self.result_register(allocated, &mut used)?;
+        self.emit_operand_into(first, result)?;
+        match second {
+            X64ValueLocation::Register(register) => {
+                let right = allocated_xmm(register)?;
+                match op {
+                    BinaryOp::Add => self.encoder.addsd_xmm_xmm(result, right),
+                    BinaryOp::Sub => self.encoder.subsd_xmm_xmm(result, right),
+                    BinaryOp::Mul => self.encoder.mulsd_xmm_xmm(result, right),
+                    BinaryOp::Div => self.encoder.divsd_xmm_xmm(result, right),
+                }
+            }
+            X64ValueLocation::Spill(slot) => {
+                let right = self.expression_spill_disp(slot)?;
+                match op {
+                    BinaryOp::Add => {
+                        self.encoder
+                            .addsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
+                    }
+                    BinaryOp::Sub => {
+                        self.encoder
+                            .subsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
+                    }
+                    BinaryOp::Mul => {
+                        self.encoder
+                            .mulsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
+                    }
+                    BinaryOp::Div => {
+                        self.encoder
+                            .divsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
+                    }
+                }
+            }
+        }
+        self.emit_result_store(allocated, result)
+    }
+
+    /// The register an instruction computes its result in: the one it is
+    /// allocated, or for a result that only goes to its slot the first
+    /// operand's when nothing reads that later, or else a free one.
+    fn result_register(
+        &self,
+        allocated: &AllocatedInstruction,
+        used_register_mask: &mut u32,
+    ) -> JitResult<Xmm> {
+        let register = match (allocated.result(), allocated.operands().first()) {
+            (X64ValueLocation::Register(register), _) => allocated_xmm(register)?,
+            (X64ValueLocation::Spill(_), Some(X64ValueLocation::Register(register)))
+                if allocated.first_operand_ends() =>
+            {
+                allocated_xmm(*register)?
+            }
+            (X64ValueLocation::Spill(_), _) => take_temporary_xmm(used_register_mask)?,
+        };
+        *used_register_mask |= xmm_mask(register);
+        Ok(register)
+    }
+
+    fn emit_operand_into(&mut self, operand: X64ValueLocation, register: Xmm) -> JitResult<()> {
+        match operand {
+            X64ValueLocation::Register(source) => {
+                let source = allocated_xmm(source)?;
+                if source != register {
+                    self.encoder.movaps_xmm_xmm(register, source);
+                }
+            }
+            X64ValueLocation::Spill(slot) => self.encoder.movsd_xmm_m64_base_disp32(
+                register,
+                Gpr::Rsp,
+                self.expression_spill_disp(slot)?,
+            ),
+        }
+        Ok(())
+    }
+
+    /// Where `op` stores its operand, when it is a store and the value it
+    /// passes on needs no place of its own.
+    fn publication_address(
+        &mut self,
+        op: NativeOp,
+        allocated: &AllocatedInstruction,
+        context_pointer_cache: &mut Option<i32>,
+    ) -> JitResult<Option<(Gpr, i32)>> {
+        if !allocated.only_publishes() {
+            return Ok(None);
+        }
+        Ok(match op {
+            NativeOp::StoreVariable(index) => Some((self.vars_arg_reg(), byte_disp(index)?)),
+            NativeOp::StorePreludeSlot(index) => {
+                self.emit_context_pointer_load_cached(PRELUDE_SLOTS_OFFSET, context_pointer_cache);
+                Some((Gpr::Rax, byte_disp(index)?))
+            }
+            _ => None,
+        })
+    }
+
+    fn emit_publication(
+        &mut self,
+        value: X64ValueLocation,
+        base: Gpr,
+        offset: i32,
+    ) -> JitResult<()> {
+        match value {
+            X64ValueLocation::Register(register) => {
+                self.encoder
+                    .movsd_m64_base_disp32_xmm(base, offset, allocated_xmm(register)?);
+            }
+            X64ValueLocation::Spill(slot) => {
+                // R10 is volatile under both supported ABIs, and RAX may be
+                // the base.
+                let source = self.expression_spill_disp(slot)?;
+                self.encoder
+                    .mov_r64_m64_base_disp32(Gpr::R10, Gpr::Rsp, source);
+                self.encoder.mov_m64_base_disp32_r64(base, offset, Gpr::R10);
             }
         }
         Ok(())
@@ -1778,17 +1932,13 @@ impl FunctionCompiler {
             .movabs_r64_imm64(Gpr::Rax, call.helper as usize as u64);
         self.encoder.call_r64(Gpr::Rax);
         self.encoder.add_rsp_imm32(frame_bytes);
-        match allocated.result() {
-            X64ValueLocation::Register(register) => self
-                .encoder
-                .movsd_xmm_xmm(allocated_xmm(register)?, Xmm::Xmm0),
-            X64ValueLocation::Spill(slot) => self.encoder.movsd_m64_base_disp32_xmm(
-                Gpr::Rsp,
-                self.expression_spill_disp(slot)?,
-                Xmm::Xmm0,
-            ),
+        if let X64ValueLocation::Register(register) = allocated.result() {
+            let register = allocated_xmm(register)?;
+            if register != Xmm::Xmm0 {
+                self.encoder.movaps_xmm_xmm(register, Xmm::Xmm0);
+            }
         }
-        Ok(())
+        self.emit_result_store(allocated, Xmm::Xmm0)
     }
 
     fn prepare_allocated_instruction(
@@ -1805,49 +1955,32 @@ impl FunctionCompiler {
 
         self.reset_expression_state();
         let mut used_register_mask = allocated.live_register_mask();
-        if let X64ValueLocation::Register(register) = allocated.result() {
-            used_register_mask |= xmm_mask(allocated_xmm(register)?);
-        }
-        let mut operands = Vec::with_capacity(allocated.operands().len());
-        for location in allocated.operands() {
-            let register = match *location {
-                X64ValueLocation::Register(register) => allocated_xmm(register)?,
-                X64ValueLocation::Spill(slot) => {
-                    let register = take_temporary_xmm(&mut used_register_mask)?;
-                    self.encoder.movsd_xmm_m64_base_disp32(
-                        register,
-                        Gpr::Rsp,
-                        self.expression_spill_disp(slot)?,
-                    );
-                    register
-                }
-            };
-            used_register_mask |= xmm_mask(register);
-            operands.push(register);
-        }
-
-        let result_register = match allocated.result() {
-            X64ValueLocation::Register(register) => allocated_xmm(register)?,
-            X64ValueLocation::Spill(_) => match (allocated.operands().first(), operands.first()) {
-                (Some(X64ValueLocation::Spill(_)), Some(register)) => *register,
-                _ => take_temporary_xmm(&mut used_register_mask)?,
-            },
-        };
-        used_register_mask |= xmm_mask(result_register);
-
-        if let Some(first_operand) = operands.first()
-            && *first_operand != result_register
-        {
-            self.encoder.movsd_xmm_xmm(result_register, *first_operand);
-        }
-
+        let result_register = self.result_register(allocated, &mut used_register_mask)?;
         self.register_stack = XMM_STACK;
         self.register_stack[0] = result_register;
-        for (position, register) in operands.iter().copied().enumerate().skip(1) {
-            self.register_stack[position] = register;
+        let operand_count = allocated.operands().len();
+        for (index, location) in allocated.operands().iter().enumerate().skip(1) {
+            self.register_stack[index] = match *location {
+                X64ValueLocation::Register(register) => allocated_xmm(register)?,
+                X64ValueLocation::Spill(_) => {
+                    match allocated.operands()[1..index]
+                        .iter()
+                        .position(|earlier| earlier == location)
+                    {
+                        Some(earlier) => self.register_stack[earlier + 1],
+                        None => {
+                            let register = take_temporary_xmm(&mut used_register_mask)?;
+                            self.emit_operand_into(*location, register)?;
+                            register
+                        }
+                    }
+                }
+            };
+        }
+        if let Some(first) = allocated.operands().first() {
+            self.emit_operand_into(*first, result_register)?;
         }
 
-        let operand_count = operands.len();
         let mut scratch_position = operand_count.max(1);
         for register in XMM_STACK {
             if scratch_position == XMM_STACK.len() {
@@ -1858,6 +1991,7 @@ impl FunctionCompiler {
                 scratch_position += 1;
             }
         }
+        self.scratch_end = scratch_position;
         self.depth = operand_count;
         Ok(result_register)
     }
@@ -1867,7 +2001,7 @@ impl FunctionCompiler {
             X64ValueLocation::Register(register) => {
                 let source = allocated_xmm(register)?;
                 if source != Xmm::Xmm0 {
-                    self.encoder.movsd_xmm_xmm(Xmm::Xmm0, source);
+                    self.encoder.movaps_xmm_xmm(Xmm::Xmm0, source);
                 }
             }
             X64ValueLocation::Spill(slot) => {
@@ -1879,6 +2013,7 @@ impl FunctionCompiler {
             }
         }
         self.register_stack = XMM_STACK;
+        self.scratch_end = XMM_STACK.len();
         self.depth = 1;
         self.spilled_depth = 0;
         Ok(())
@@ -2529,7 +2664,7 @@ impl FunctionCompiler {
                 .movsd_m64_base_disp32_xmm(Gpr::Rsp, spill_disp, self.register_stack[0]);
             for index in 0..XMM_STACK.len() - 1 {
                 self.encoder
-                    .movsd_xmm_xmm(self.register_stack[index], self.register_stack[index + 1]);
+                    .movaps_xmm_xmm(self.register_stack[index], self.register_stack[index + 1]);
             }
             self.depth -= 1;
             self.spilled_depth += 1;
@@ -2579,7 +2714,7 @@ impl FunctionCompiler {
         while self.spilled_depth > 0 && self.depth < XMM_STACK.len() {
             for index in (0..self.depth).rev() {
                 self.encoder
-                    .movsd_xmm_xmm(self.register_stack[index + 1], self.register_stack[index]);
+                    .movaps_xmm_xmm(self.register_stack[index + 1], self.register_stack[index]);
             }
             let spill_index = self.spilled_depth - 1;
             let spill_disp = self.expression_spill_disp(spill_index)?;
@@ -2592,33 +2727,13 @@ impl FunctionCompiler {
     }
 
     fn scratch_register(&self) -> JitResult<Xmm> {
-        if self.depth >= XMM_STACK.len() {
+        if self.depth >= self.scratch_end {
             return Err(register_allocation_error(
                 "operation requires a scratch XMM register but all are live".to_string(),
             ));
         }
 
         Ok(self.register_stack[self.depth])
-    }
-
-    fn emit_binary_op(&mut self, op: BinaryOp) -> JitResult<()> {
-        if self.depth < 2 {
-            return Err(JitError::Encoding {
-                model: MODEL.into(),
-                detail: format!("binary op requires stack depth 2, found {}", self.depth).into(),
-            });
-        }
-
-        let left = self.register_stack[self.depth - 2];
-        let right = self.register_stack[self.depth - 1];
-        match op {
-            BinaryOp::Add => self.encoder.addsd_xmm_xmm(left, right),
-            BinaryOp::Sub => self.encoder.subsd_xmm_xmm(left, right),
-            BinaryOp::Mul => self.encoder.mulsd_xmm_xmm(left, right),
-            BinaryOp::Div => self.encoder.divsd_xmm_xmm(left, right),
-        }
-        self.drop_stack_values(1)?;
-        Ok(())
     }
 
     fn emit_literal_rhs_binary_op(&mut self, value: f64, op: BinaryOp) -> JitResult<()> {
@@ -2645,7 +2760,7 @@ impl FunctionCompiler {
         let target = self.register_stack[self.depth - 1];
         match op {
             BinaryOp::Sub | BinaryOp::Div => {
-                if self.depth < XMM_STACK.len() {
+                if self.depth < self.scratch_end {
                     let scratch = self.scratch_register()?;
                     self.emit_literal_lhs_scratch_binary_op(target, scratch, value, op);
                 } else {
@@ -2674,7 +2789,7 @@ impl FunctionCompiler {
                 unreachable!("literal LHS scratch lowering only accepts sub/div")
             }
         }
-        self.encoder.movsd_xmm_xmm(target, scratch);
+        self.encoder.movaps_xmm_xmm(target, scratch);
     }
 
     fn emit_literal_lhs_stack_binary_op(&mut self, target: Xmm, value: f64, op: BinaryOp) {
@@ -2841,9 +2956,9 @@ impl FunctionCompiler {
             .encoder
             .jcc_rel32_placeholder(ConditionCode::AboveOrEqual);
 
-        if self.depth < XMM_STACK.len() {
+        if self.depth < self.scratch_end {
             let original = self.scratch_register()?;
-            self.encoder.movsd_xmm_xmm(original, target);
+            self.encoder.movaps_xmm_xmm(original, target);
             self.emit_floor_or_ceil_adjust(target, direction, |compiler, target| {
                 compiler.encoder.ucomisd_xmm_xmm(target, original);
             })?;
@@ -2900,7 +3015,7 @@ impl FunctionCompiler {
         self.emit_call_frame_spills(self.depth, |_, register| register != target);
 
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, target);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, target);
         }
         self.encoder
             .movabs_r64_imm64(Gpr::Rax, helper as usize as u64);
@@ -2917,7 +3032,7 @@ impl FunctionCompiler {
         mut should_restore: impl FnMut(usize, Xmm) -> bool,
     ) {
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(target, Xmm::Xmm0);
+            self.encoder.movaps_xmm_xmm(target, Xmm::Xmm0);
         }
         for (index, register) in self
             .register_stack
@@ -2968,9 +3083,9 @@ impl FunctionCompiler {
         let target = self.register_stack[self.depth - 1];
         let base_disp = byte_disp(base)?;
 
-        if self.depth < XMM_STACK.len() {
+        if self.depth < self.scratch_end {
             let raw_index = self.scratch_register()?;
-            self.encoder.movsd_xmm_xmm(raw_index, target);
+            self.encoder.movaps_xmm_xmm(raw_index, target);
             let slow_jumps =
                 self.emit_dynamic_variable_address_inline(target, base_disp, len, lower)?;
             self.encoder.movsd_xmm_m64_base_disp32(target, Gpr::R11, 0);
@@ -3017,7 +3132,7 @@ impl FunctionCompiler {
         lower: i64,
     ) {
         if raw_index != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, raw_index);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, raw_index);
         }
         self.emit_dynamic_variable_error_call_from_xmm0(len, lower);
         let return_after_error = self.encoder.jmp_rel32_placeholder();
@@ -3158,7 +3273,7 @@ impl FunctionCompiler {
         );
 
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, target);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, target);
         }
         self.encoder
             .mov_r64_r64(dynamic_variable_ptr_arg_reg(), self.vars_arg_reg());
@@ -3321,7 +3436,7 @@ impl FunctionCompiler {
     /// left calls the helper, which returns the exact result or marks the
     /// evaluation wide.
     fn emit_scaled_arith(&mut self, op: ScaledOp, call: SpiceCall) -> JitResult<()> {
-        if self.depth < 2 || self.depth + 2 > XMM_STACK.len() {
+        if self.depth < 2 || self.depth + 2 > self.scratch_end {
             return Err(JitError::Encoding {
                 model: MODEL.into(),
                 detail: format!(
@@ -3335,13 +3450,13 @@ impl FunctionCompiler {
         let right = self.register_stack[self.depth - 1];
         let plain = self.register_stack[self.depth];
         let magnitude = self.register_stack[self.depth + 1];
-        self.encoder.movsd_xmm_xmm(plain, left);
+        self.encoder.movaps_xmm_xmm(plain, left);
         match op {
             ScaledOp::Add => self.encoder.addsd_xmm_xmm(plain, right),
             ScaledOp::Mul => self.encoder.mulsd_xmm_xmm(plain, right),
             ScaledOp::Div => self.encoder.divsd_xmm_xmm(plain, right),
         }
-        self.encoder.movsd_xmm_xmm(magnitude, plain);
+        self.encoder.movaps_xmm_xmm(magnitude, plain);
         self.emit_abs_register(magnitude);
         let mut slow = Vec::with_capacity(2);
         if op != ScaledOp::Add {
@@ -3354,7 +3469,7 @@ impl FunctionCompiler {
         if op == ScaledOp::Add {
             slow.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Parity));
         }
-        self.encoder.movsd_xmm_xmm(left, plain);
+        self.encoder.movaps_xmm_xmm(left, plain);
         let mut done = vec![self.encoder.jmp_rel32_placeholder()];
 
         for patch in slow {
@@ -3388,7 +3503,7 @@ impl FunctionCompiler {
             for patch in keep {
                 self.patch_rel32_to_current(patch)?;
             }
-            self.encoder.movsd_xmm_xmm(left, plain);
+            self.encoder.movaps_xmm_xmm(left, plain);
         }
         for patch in done {
             self.patch_rel32_to_current(patch)?;
@@ -3462,7 +3577,7 @@ impl FunctionCompiler {
         self.encoder.sub_rsp_imm32(frame_bytes);
         self.emit_call_frame_spills(self.depth, |_, register| register != target);
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, target);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, target);
         }
         self.encoder
             .mov_r64_r64(dynamic_variable_ptr_arg_reg(), self.ctx_arg_reg());
@@ -3619,7 +3734,7 @@ impl FunctionCompiler {
         self.emit_call_frame_spills(self.depth, |_, register| register != target);
 
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, target);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, target);
         }
         self.encoder
             .mov_r64_r64(context_filter_ctx_arg_reg(), self.ctx_arg_reg());
@@ -3649,7 +3764,7 @@ impl FunctionCompiler {
         self.emit_call_frame_spills(self.depth, |_, register| register != target);
 
         if target != Xmm::Xmm0 {
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, target);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, target);
         }
         self.encoder
             .mov_r64_r64(context_filter_ctx_arg_reg(), self.ctx_arg_reg());
@@ -4062,22 +4177,22 @@ impl FunctionCompiler {
             let swap_disp = call_spill_disp(self.depth);
             self.encoder
                 .movsd_m64_base_disp32_xmm(Gpr::Rsp, swap_disp, left);
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm1, right);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm1, right);
             self.encoder
                 .movsd_xmm_m64_base_disp32(Xmm::Xmm0, Gpr::Rsp, swap_disp);
         } else if left == Xmm::Xmm1 {
             // Preserve the first argument before assigning the second one.
-            self.encoder.movsd_xmm_xmm(Xmm::Xmm0, left);
+            self.encoder.movaps_xmm_xmm(Xmm::Xmm0, left);
             if right != Xmm::Xmm1 {
-                self.encoder.movsd_xmm_xmm(Xmm::Xmm1, right);
+                self.encoder.movaps_xmm_xmm(Xmm::Xmm1, right);
             }
         } else {
             // Preserve an XMM0 second argument before assigning XMM0.
             if right != Xmm::Xmm1 {
-                self.encoder.movsd_xmm_xmm(Xmm::Xmm1, right);
+                self.encoder.movaps_xmm_xmm(Xmm::Xmm1, right);
             }
             if left != Xmm::Xmm0 {
-                self.encoder.movsd_xmm_xmm(Xmm::Xmm0, left);
+                self.encoder.movaps_xmm_xmm(Xmm::Xmm0, left);
             }
         }
         self.encoder
@@ -4391,13 +4506,13 @@ impl FunctionCompiler {
         }
 
         let target = self.register_stack[self.depth - 1];
-        if self.depth < XMM_STACK.len() {
+        if self.depth < self.scratch_end {
             let left = self.scratch_register()?;
             self.emit_literal_load(left, value);
             self.emit_extremum_left_prelude(left);
             self.emit_extremum_register_op(left, target, op);
             self.emit_extremum_select_left_fixup(left, target);
-            self.encoder.movsd_xmm_xmm(target, left);
+            self.encoder.movaps_xmm_xmm(target, left);
         } else {
             self.encoder.sub_rsp_imm32(ROUND_TEMP_FRAME_BYTES);
             self.encoder.movsd_m64_base_disp32_xmm(Gpr::Rsp, 0, target);
@@ -5040,6 +5155,18 @@ enum BinaryOp {
     Div,
 }
 
+impl BinaryOp {
+    fn of(op: NativeOp) -> Option<Self> {
+        match op {
+            NativeOp::Add => Some(Self::Add),
+            NativeOp::Sub => Some(Self::Sub),
+            NativeOp::Mul => Some(Self::Mul),
+            NativeOp::Div => Some(Self::Div),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum RoundDirection {
     Floor,
@@ -5270,12 +5397,12 @@ fn callee_saved_xmm_frame_bytes(count: usize) -> i32 {
 }
 
 fn allocated_xmm(index: usize) -> JitResult<Xmm> {
-    if index >= ALLOCATABLE_VALUE_REGISTERS {
-        return Err(register_allocation_error(format!(
-            "allocated XMM register {index} exceeds the {ALLOCATABLE_VALUE_REGISTERS}-register value set"
-        )));
-    }
-    Ok(XMM_STACK[index])
+    XMM_STACK.get(index).copied().ok_or_else(|| {
+        register_allocation_error(format!(
+            "allocated XMM register {index} exceeds the {}-register value set",
+            XMM_STACK.len()
+        ))
+    })
 }
 
 fn xmm_mask(register: Xmm) -> u32 {
@@ -13858,7 +13985,7 @@ mod tests {
         push_abi_sentinel_const(&mut compiler, 3.0);
         push_abi_sentinel_const(&mut compiler, 4.0);
         compiler.emit_operand_context_filter_helper_call(input, 3, 11, helper);
-        compiler.encoder.movsd_xmm_xmm(Xmm::Xmm0, input);
+        compiler.encoder.movaps_xmm_xmm(Xmm::Xmm0, input);
         run_abi_sentinel_value(compiler, ctx)
     }
 
@@ -14782,64 +14909,129 @@ mod tests {
         }
     }
 
+    /// The machine code of programs with branches, loops and more values than
+    /// registers, against a direct evaluation of their SSA.
     #[test]
-    fn branch_lowering_moves_block_parameters_between_spill_slots() {
-        // Thirteen simultaneously live values leave the ten-register bank
-        // exhausted, so the conditional's condition, its argument, and the
-        // join block's parameter all land in spill slots: the edge move is
-        // memory to memory.
-        let mut ops = (0..13).map(NativeOp::LoadParam).collect::<Vec<_>>();
-        ops.push(NativeOp::IfElse);
-        ops.extend(vec![NativeOp::Add; 10]);
-        let program = NativeProgram::from_ops_for_test(ops, 13, Vec::new(), Vec::new());
+    fn tangled_programs_compute_what_their_ssa_says() {
+        use crate::jit::expr::{CompareOp, UnaryMathOp};
 
-        let split = branching_ssa(&program);
-        let allocation = super::RegisterAllocation::build(&split, super::X64_VALUE_BANK)
-            .expect("register allocation");
-        let spill_to_spill = split
-            .blocks()
-            .iter()
-            .flat_map(|block| {
-                let edge_count = match block.terminator() {
-                    super::X64Terminator::Return(_) => 0,
-                    super::X64Terminator::Jump(_) => 1,
-                    super::X64Terminator::Branch { .. } => 2,
+        let quotient = |operands: &[f64]| {
+            let call = super::operand_array_call(NativeOp::SumProductsDiv(2))
+                .expect("quotient call")
+                .expect("quotient helper");
+            // SAFETY: the helper reads the five operands and no context.
+            unsafe { (call.helper)(operands.as_ptr(), std::ptr::null(), call.descriptor) }
+        };
+        let evaluate = |program: &X64SsaProgram, variables: &[f64]| {
+            let mut values = vec![0.0_f64; program.value_count()];
+            let mut block = &program.blocks()[program.entry().index()];
+            loop {
+                for instruction in
+                    &program.instructions()[block.instruction_start()..block.instruction_end()]
+                {
+                    let operands: Vec<f64> = instruction
+                        .operands()
+                        .iter()
+                        .map(|operand| values[operand.index()])
+                        .collect();
+                    values[instruction.result().index()] = match (instruction.op(), &operands[..]) {
+                        (NativeOp::LoadVariable(index), _) => variables[index],
+                        (NativeOp::Const(value), _) => value,
+                        (NativeOp::Add, [left, right]) => left + right,
+                        (NativeOp::AddConst(right), [left]) => left + right,
+                        (NativeOp::Sub, [left, right]) => left - right,
+                        (NativeOp::Mul, [left, right]) => left * right,
+                        (NativeOp::Div, [left, right]) => left / right,
+                        (NativeOp::DivFromConst(left), [right]) => left / right,
+                        (NativeOp::Neg, [value]) => -value,
+                        (NativeOp::IfElse, [condition, then_value, else_value]) => {
+                            if *condition != 0.0 {
+                                *then_value
+                            } else {
+                                *else_value
+                            }
+                        }
+                        (NativeOp::Compare(CompareOp::Lt), [left, right]) => {
+                            f64::from(left < right)
+                        }
+                        (NativeOp::CompareConst(CompareOp::Lt, right), [left]) => {
+                            f64::from(*left < right)
+                        }
+                        (NativeOp::SumProductsDiv(2), operands) => quotient(operands),
+                        (NativeOp::UnaryMath(UnaryMathOp::Exp), [value]) => {
+                            crate::native::abi::rspice_exp(*value)
+                        }
+                        (op, _) => panic!("the fixture has no {op:?}"),
+                    };
+                }
+                let edge = match block.terminator() {
+                    super::X64Terminator::Return(value) => return values[value.index()],
+                    super::X64Terminator::Jump(edge) => edge,
+                    super::X64Terminator::Branch {
+                        condition,
+                        then_edge,
+                        else_edge,
+                    } => {
+                        if values[condition.index()] != 0.0 {
+                            then_edge
+                        } else {
+                            else_edge
+                        }
+                    }
                 };
-                (0..edge_count)
-                    .filter_map(|edge| allocation.edge_moves(block.id(), edge).ok())
-                    .flatten()
-            })
-            .any(|step| {
-                matches!(step.from(), super::X64ValueLocation::Spill(_))
-                    && matches!(step.to(), super::X64ValueLocation::Spill(_))
-            });
-        assert!(
-            spill_to_spill,
-            "this program is the fixture for the memory-to-memory edge move"
-        );
-
-        let select = ExecutableMemory::allocate(
-            &compile_value_function(&program).expect("compile the select form"),
-        )
-        .expect("allocate select leaf");
-        let branch = ExecutableMemory::allocate(&compile_branching_value_function(&program))
-            .expect("allocate branch leaf");
-        let select = value_entry(&select);
-        let branch = value_entry(&branch);
-        for condition in [0.0_f64, -0.0, 1.0, f64::NAN] {
-            let mut params = [1.0_f64; 13];
-            for (index, param) in params.iter_mut().enumerate() {
-                *param = index as f64 * 0.25 - 1.0;
+                let target = &program.blocks()[edge.target().index()];
+                let arguments: Vec<f64> = edge
+                    .arguments()
+                    .iter()
+                    .map(|argument| values[argument.index()])
+                    .collect();
+                for (parameter, argument) in program.parameters(target).iter().zip(arguments) {
+                    values[parameter.value().index()] = argument;
+                }
+                block = target;
             }
-            params[10] = condition;
-            let ctx = eval_context(&params, &[], &[], &[]);
-            let expected = select(&ctx, std::ptr::null());
-            let actual = branch(&ctx, std::ptr::null());
-            assert_eq!(
-                actual.to_bits(),
-                expected.to_bits(),
-                "spilled-parameter edge move disagrees at condition={condition}"
-            );
+        };
+
+        let inputs = [
+            [0.5, -1.25, 2.0, 0.125, -0.75, 1.5, 3.0, -0.0],
+            [1.0e-3, 4.0, -2.5, 0.0, 0.25, -1.0e-9, 1.0, 7.0],
+        ];
+        let mut finite = 0;
+        let mut slot_to_slot = 0;
+        for seed in 0..256 {
+            let program = crate::native::ssa::tangled_program_for_test(seed * 7 + 1);
+            let allocation = super::RegisterAllocation::build(&program, super::X64_VALUE_BANK)
+                .expect("register allocation");
+            slot_to_slot += program
+                .blocks()
+                .iter()
+                .flat_map(|block| {
+                    (0..2).filter_map(|edge| allocation.edge_moves(block.id(), edge).ok())
+                })
+                .flatten()
+                .filter(|step| {
+                    matches!(step.from(), super::X64ValueLocation::Spill(_))
+                        && matches!(step.to(), super::X64ValueLocation::Spill(_))
+                })
+                .count();
+            let bytes = compile_value_function_artifact_from_ssa(&program)
+                .unwrap_or_else(|error| panic!("seed {seed}: {error}"))
+                .bytes;
+            let memory = ExecutableMemory::allocate(&bytes).expect("allocate the program");
+            let compiled = value_entry(&memory);
+            for variables in &inputs {
+                let ctx = eval_context(&[], &[], &[], &[]);
+                let expected = evaluate(&program, variables);
+                let actual = compiled(&ctx, variables.as_ptr());
+                finite += usize::from(expected.is_finite());
+                assert!(
+                    actual.to_bits() == expected.to_bits()
+                        || (actual.is_nan() && expected.is_nan()),
+                    "seed {seed}: {actual:e} is not {expected:e}"
+                );
+            }
         }
+        assert!(finite > 100, "only {finite} of the results are numbers");
+        assert!(slot_to_slot > 0, "no edge moved a value from slot to slot");
     }
 }

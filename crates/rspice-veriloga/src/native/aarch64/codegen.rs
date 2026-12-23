@@ -957,15 +957,15 @@ impl FunctionCompiler {
                 Ok(())
             }
             Terminator::Branch {
-                condition,
                 then_edge,
                 else_edge,
+                ..
             } => {
                 // FCMP against zero leaves Z clear for every nonzero value and
                 // for an unordered compare, so NE is exactly Verilog-A
                 // truthiness: the same condition the select form hands to
                 // FCSEL.
-                let condition = match allocation.location(*condition)? {
+                let condition = match allocation.condition(block.id())? {
                     ValueLocation::Register(index) => logical_register(index)?,
                     ValueLocation::Spill(slot) => {
                         let mut used = A64_ALLOCATED_REGISTER_MASK;
@@ -1145,6 +1145,9 @@ impl FunctionCompiler {
                 instruction.value_type()
             )));
         }
+        for load in allocated.loads() {
+            self.emit_location_move(load.from(), load.to())?;
+        }
         if let Some(call) = operand_array_call(instruction.op())? {
             self.emit_operand_array_call(
                 &call,
@@ -1168,17 +1171,20 @@ impl FunctionCompiler {
             if instruction.effects().needs_runtime_status_check() {
                 self.emit_helper_abort_if_failed()?;
             }
-            return match allocated.result() {
-                ValueLocation::Register(register) => {
-                    self.encoder.fmov_d(logical_register(register)?, DReg::D0);
-                    Ok(())
-                }
-                ValueLocation::Spill(slot) => self.spill_store_d(DReg::D0, slot),
+            if let ValueLocation::Register(register) = allocated.result() {
+                self.encoder.fmov_d(logical_register(register)?, DReg::D0);
+            }
+            return match allocated.result_slot() {
+                Some(slot) => self.spill_store_d(DReg::D0, slot),
+                None => Ok(()),
             };
         }
         let mut prepared = self.prepare_instruction(allocated)?;
         self.emit_op(instruction.op(), &mut prepared)?;
-        if let ValueLocation::Spill(slot) = allocated.result() {
+        // A store passes on the value it was given, where it already is.
+        if !allocated.only_publishes()
+            && let Some(slot) = allocated.result_slot()
+        {
             self.spill_store_d(prepared.result, slot)?;
         }
         Ok(())
@@ -1330,7 +1336,7 @@ impl FunctionCompiler {
                 if output.instruction_end() != instruction_end {
                     break;
                 }
-                let location = allocation.location(output.value())?;
+                let location = allocation.outputs()[output_index];
                 let source = self.materialize_location(location, DReg::D31)?;
                 self.emit_array_store(source, self.variables_register(), output.variable_index())?;
                 output_index += 1;

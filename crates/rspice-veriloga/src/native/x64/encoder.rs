@@ -408,8 +408,12 @@ impl X64Encoder {
         offset
     }
 
-    pub(crate) fn movsd_xmm_xmm(&mut self, dst: Xmm, src: Xmm) {
-        self.emit_sse_reg_reg(0xF2, 0x10, dst, src);
+    /// Copy a whole register. A scalar move would keep the upper half of `dst`
+    /// and so wait for whatever wrote that last.
+    pub(crate) fn movaps_xmm_xmm(&mut self, dst: Xmm, src: Xmm) {
+        self.emit_rex(false, dst.code(), 0, src.code());
+        self.emit_all(&[0x0F, 0x28]);
+        self.emit_modrm(0b11, dst.code(), src.code());
     }
 
     pub(crate) fn xorpd_xmm_xmm(&mut self, dst: Xmm, src: Xmm) {
@@ -556,6 +560,10 @@ impl X64Encoder {
 
     pub(crate) fn mulsd_xmm_m64_rip_disp32(&mut self, dst: Xmm, disp: i32) -> usize {
         self.emit_sse_reg_rip_disp32(0xF2, 0x59, dst, disp)
+    }
+
+    pub(crate) fn addsd_xmm_m64_base_disp32(&mut self, dst: Xmm, base: Gpr, disp: i32) {
+        self.emit_sse_reg_base_disp32(0xF2, 0x58, dst, base, disp);
     }
 
     pub(crate) fn mulsd_xmm_m64_base_disp32(&mut self, dst: Xmm, base: Gpr, disp: i32) {
@@ -912,7 +920,7 @@ mod tests {
     fn encodes_scalar_register_and_memory_ops() {
         let mut encoder = X64Encoder::new();
         encoder.xorpd_xmm_xmm(Xmm::Xmm0, Xmm::Xmm0);
-        encoder.movsd_xmm_xmm(Xmm::Xmm1, Xmm::Xmm0);
+        encoder.movaps_xmm_xmm(Xmm::Xmm1, Xmm::Xmm0);
         encoder.addsd_xmm_xmm(Xmm::Xmm1, Xmm::Xmm0);
         encoder.subsd_xmm_xmm(Xmm::Xmm1, Xmm::Xmm0);
         encoder.mulsd_xmm_xmm(Xmm::Xmm1, Xmm::Xmm0);
@@ -923,9 +931,9 @@ mod tests {
         assert_eq!(
             encoder.into_bytes(),
             [
-                0x66, 0x0F, 0x57, 0xC0, 0xF2, 0x0F, 0x10, 0xC8, 0xF2, 0x0F, 0x58, 0xC8, 0xF2, 0x0F,
-                0x5C, 0xC8, 0xF2, 0x0F, 0x59, 0xC8, 0xF2, 0x0F, 0x5E, 0xC8, 0xF2, 0x0F, 0x11, 0x4A,
-                16, 0xC3,
+                0x66, 0x0F, 0x57, 0xC0, 0x0F, 0x28, 0xC8, 0xF2, 0x0F, 0x58, 0xC8, 0xF2, 0x0F, 0x5C,
+                0xC8, 0xF2, 0x0F, 0x59, 0xC8, 0xF2, 0x0F, 0x5E, 0xC8, 0xF2, 0x0F, 0x11, 0x4A, 16,
+                0xC3,
             ]
         );
     }
