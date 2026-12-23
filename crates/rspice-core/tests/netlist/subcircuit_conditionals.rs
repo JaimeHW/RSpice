@@ -296,41 +296,139 @@ R1 p n 2k
     );
 }
 
-/// By hand: 1 uF charged to the `.ic` of the taken branch, 1 V or 2 V, with
-/// 1 GOhm across it, is still there after 1 us.
-#[test]
-fn a_starting_voltage_in_a_branch_is_the_instances_own() {
-    let netlist = Netlist::parse(
-        "\
-starting voltages
-X1 rr MODE=1
-X2 rr MODE=2
-.subckt rr MODE=1
-C1 m 0 1u
-R1 m 0 1g
-.if (MODE==2)
-.ic v(m)=2
-.else
-.ic v(m)=1
-.endif
-.ends
-.tran 0.1u 1u
-.end
-",
-    )
-    .expect("the deck parses");
+/// The voltages of `nodes` at the end of a transient run of 1 us.
+fn voltages_after_1_us<const N: usize>(text: &str, nodes: [&str; N]) -> [f64; N] {
+    let netlist = Netlist::parse(text).expect("the deck parses");
     let result = Engine::new(SimulationConfig::default())
         .run_tran(&netlist, 1e-6, 1e-7)
         .expect("the transient runs");
-    for (node, expected) in [("X1.m", 1.0), ("X2.m", 2.0)] {
+    nodes.map(|node| {
         let at = result
             .node_names
             .iter()
             .position(|name| name.eq_ignore_ascii_case(node))
             .expect("the node is in the result");
-        let last = *result.voltages[at].last().expect("the run has points");
-        assert!((last - expected).abs() < 1e-6, "{node} is {last}");
+        *result.voltages[at].last().expect("the run has points")
+    })
+}
+
+/// The instance with MODE=1 and the one with MODE=2 of a cell with `cards`
+/// start a node `m` at the voltages `expected`: 1 uF with 1 GOhm across it
+/// still has them after 1 us.
+fn assert_starting_voltages(cards: &str, expected: [f64; 2]) {
+    let text = format!(
+        "starting voltages\nX1 rr MODE=1\nX2 rr MODE=2\n.subckt rr MODE=1\nC1 m 0 1u\nR1 m 0 1g\n\
+         {cards}.ends\n.tran 0.1u 1u\n.end\n"
+    );
+    let got = voltages_after_1_us(&text, ["X1.m", "X2.m"]);
+    for (got, expected) in got.into_iter().zip(expected) {
+        assert!(
+            (got - expected).abs() < 1e-6,
+            "{got}, not {expected}, with\n{cards}"
+        );
     }
+}
+
+/// By hand: the `.ic` of the taken branch.
+#[test]
+fn a_starting_voltage_in_a_branch_is_the_instances_own() {
+    assert_starting_voltages(
+        "\
+.if (MODE==2)
+.ic v(m)=2
+.else
+.ic v(m)=1
+.endif
+",
+        [1.0, 2.0],
+    );
+}
+
+/// As ngspice-46 gives, and as a deck with each instance's own cards written
+/// out: of the `.ic` cards an instance has, the last one counts, wherever
+/// the blocks stand.
+#[test]
+fn the_last_starting_voltage_an_instance_has_counts() {
+    assert_starting_voltages(
+        "\
+.ic v(m)=2
+.if (MODE==1)
+.ic v(m)=4
+.endif
+",
+        [4.0, 2.0],
+    );
+    assert_starting_voltages(
+        "\
+.if (MODE==1)
+.ic v(m)=4
+.endif
+.ic v(m)=2
+",
+        [2.0, 2.0],
+    );
+    assert_starting_voltages(
+        "\
+.if (MODE>=1)
+.ic v(m)=2
+.endif
+.if (MODE==1)
+.ic v(m)=4
+.endif
+",
+        [4.0, 2.0],
+    );
+}
+
+/// As ngspice-46 gives: the last `.nodeset` an instance has picks the state
+/// its latch settles in.
+#[test]
+fn the_last_nodeset_an_instance_has_counts() {
+    let netlist = Netlist::parse(
+        "\
+two latches
+Vdd vdd 0 3
+X1 a1 b1 vdd latch MODE=1
+X2 a2 b2 vdd latch MODE=2
+.subckt latch a b vdd MODE=1
+M1 a b 0 0 nm w=10u l=1u
+M2 b a 0 0 nm w=10u l=1u
+R1 vdd a 10k
+R2 vdd b 10k
+.nodeset v(a)=0 v(b)=3
+.if (MODE==1)
+.nodeset v(a)=3 v(b)=0
+.endif
+.ends
+.model nm nmos(level=1 vto=0.7 kp=100u)
+.op
+.end
+",
+    )
+    .expect("the deck parses");
+    let result = solve(&netlist);
+    assert!(voltage(&result, "a1") > voltage(&result, "b1") + 1.0);
+    assert!(voltage(&result, "b2") > voltage(&result, "a2") + 1.0);
+}
+
+/// As ngspice-46 gives: both instances start the node they share, and the
+/// last one counts.
+#[test]
+fn of_two_instances_that_start_one_node_the_last_counts() {
+    let text = "\
+one node, two instances
+X1 m rr V=1
+X2 m rr V=2
+C1 m 0 1u
+.subckt rr p V=1
+R1 p 0 1g
+.ic v(p)={V}
+.ends
+.tran 0.1u 1u
+.end
+";
+    let [got] = voltages_after_1_us(text, ["m"]);
+    assert!((got - 2.0).abs() < 1e-6, "the node is {got}");
 }
 
 /// By hand: the file each branch includes gives its 1k or 2k.

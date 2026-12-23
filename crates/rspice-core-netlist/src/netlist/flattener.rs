@@ -31,8 +31,12 @@ use super::model_bin::bin_family_names;
 use super::param_scope::ParamResolver;
 use super::parser::grouped_source_expression;
 use super::remove_unused::filter_elements_with_abort as filter_removeunused_elements_with_abort;
+use super::startup::{
+    StartupTarget, UnownedEntries, applied_entries, keep_last_writers, unowned_scoped_entries,
+};
 use super::{
     BodyCards, ElementParameterDirection, NetlistSourceLocation, ParameterDirectionCapture,
+    StartupDirectiveKind,
 };
 use super::{
     DeviceInitialConditionDirective, DeviceInitialConditionError, DeviceInitialConditionSource,
@@ -185,6 +189,8 @@ pub struct FlattenedNetlist {
     pub scoped_node_sets: Vec<NodeSet>,
     /// Per-instance startup provenance with concrete qualified nodes.
     pub scoped_startup_directives: Vec<StartupDirectiveRecord>,
+    /// Which of the deck's startup cards each of those is.
+    pub(super) scoped_startup_cards: Vec<usize>,
     pub xspice_auto_bridge_node_hints: Vec<XspiceAutoBridgeNodeHint>,
     /// The nets functional logic parts drive, at the levels each instance
     /// drives, in expansion order.
@@ -475,7 +481,14 @@ pub struct Flattener<'a> {
     scoped_initial_conditions: Vec<InitialCondition>,
     scoped_node_sets: Vec<NodeSet>,
     startup_directives: Vec<StartupDirectiveRecord>,
+    /// Where the startup cards of each subcircuit body, and of each of its
+    /// `.if` branches, are among those of the deck, by the name they are
+    /// filed under in upper case.
+    startup_cards_of: HashMap<String, Vec<usize>>,
+    /// The starting voltages there that no card wrote, by the same name.
+    unowned_startup_entries: HashMap<String, UnownedEntries>,
     scoped_startup_directives: Vec<StartupDirectiveRecord>,
+    scoped_startup_cards: Vec<usize>,
     /// Digital XSPICE nodes with the effective scope-local VCC value.
     xspice_auto_bridge_node_hints: Vec<XspiceAutoBridgeNodeHint>,
     /// See [`FlattenedNetlist::functional_drive_hints`].
@@ -592,7 +605,10 @@ impl<'a> Flattener<'a> {
             scoped_initial_conditions: Vec::new(),
             scoped_node_sets: Vec::new(),
             startup_directives: Vec::new(),
+            startup_cards_of: HashMap::new(),
+            unowned_startup_entries: HashMap::new(),
             scoped_startup_directives: Vec::new(),
+            scoped_startup_cards: Vec::new(),
             xspice_auto_bridge_node_hints: Vec::new(),
             functional_drive_hints: Vec::new(),
             external_instance_origins: HashMap::new(),
@@ -758,7 +774,22 @@ impl<'a> Flattener<'a> {
         self.scoped_initial_conditions.clear();
         self.scoped_node_sets.clear();
         self.startup_directives = netlist.startup_directives.clone();
+        self.startup_cards_of.clear();
+        for (card, record) in self.startup_directives.iter().enumerate() {
+            if let StartupDirectiveScope::Subcircuit {
+                qualified_definition,
+                ..
+            } = &record.scope
+            {
+                let cards = self
+                    .startup_cards_of
+                    .entry(qualified_definition.to_ascii_uppercase());
+                cards.or_default().push(card);
+            }
+        }
+        self.unowned_startup_entries = unowned_scoped_entries(netlist);
         self.scoped_startup_directives.clear();
+        self.scoped_startup_cards.clear();
         self.xspice_auto_bridge_node_hints.clear();
         self.functional_drive_hints.clear();
         self.external_instance_origins.clear();
@@ -2027,84 +2058,92 @@ impl<'a> Flattener<'a> {
         }
         self.expansion_stack.pop();
         self.taken_names.truncate(enclosing_names);
-        for (holder, cards) in body {
-            self.collect_scoped_startup_directives(
-                holder,
-                cards,
-                &new_prefix,
-                &node_map,
-                &param_scope,
-                abort,
-            )?;
-        }
-
-        Ok(())
+        let branches = taken.iter().map(|branch| branch.scope.as_str());
+        self.collect_scoped_startup_directives(
+            std::iter::once(subckt.name.as_str()).chain(branches),
+            &new_prefix,
+            &node_map,
+            &param_scope,
+            abort,
+        )
     }
 
-    fn collect_scoped_startup_directives(
+    /// Add the starting voltages the instance `prefix` has: those filed under
+    /// `holders`, its subcircuit and the `.if` branches it takes, each card
+    /// once and in the order the deck writes them.
+    fn collect_scoped_startup_directives<'h>(
         &mut self,
-        holder: &str,
-        cards: &BodyCards,
+        holders: impl Iterator<Item = &'h str>,
         prefix: &str,
         node_map: &HashMap<String, String>,
         scope: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
-        for (index, ic) in cards.initial_conditions.iter().enumerate() {
-            poll_parse_abort(abort, index)?;
-            self.scoped_initial_conditions.push(InitialCondition {
-                node: self.remap_node(&ic.node, prefix, node_map),
-                reference: ic
-                    .reference
-                    .as_ref()
-                    .map(|reference| self.remap_node(reference, prefix, node_map)),
-                voltage: self.resolve_startup_voltage(
-                    ic.voltage,
-                    ic.voltage_expr.as_deref(),
-                    scope,
-                    ".IC",
-                    &ic.node,
-                    abort,
-                )?,
-                voltage_expr: None,
-            });
+        if self.startup_cards_of.is_empty() && self.unowned_startup_entries.is_empty() {
+            return Ok(());
         }
-
-        for (index, nodeset) in cards.node_sets.iter().enumerate() {
-            poll_parse_abort(abort, index)?;
-            self.scoped_node_sets.push(NodeSet {
-                node: self.remap_node(&nodeset.node, prefix, node_map),
-                reference: nodeset
-                    .reference
-                    .as_ref()
-                    .map(|reference| self.remap_node(reference, prefix, node_map)),
-                voltage: self.resolve_startup_voltage(
-                    nodeset.voltage,
-                    nodeset.voltage_expr.as_deref(),
-                    scope,
-                    ".NODESET",
-                    &nodeset.node,
-                    abort,
-                )?,
-                voltage_expr: None,
-            });
-        }
-
-        for (index, record) in self
-            .startup_directives
+        let holders = holders.map(str::to_ascii_uppercase).collect::<Vec<_>>();
+        let of_holders = holders
             .iter()
-            .filter(|record| {
-                matches!(
-                    &record.scope,
-                    StartupDirectiveScope::Subcircuit {
-                        qualified_definition,
-                        ..
-                    } if qualified_definition.eq_ignore_ascii_case(holder)
-                ) && !matches!(record.disposition, StartupDirectiveDisposition::Ignored(_))
-            })
-            .enumerate()
-        {
+            .filter_map(|holder| self.startup_cards_of.get(holder));
+        let mut cards = of_holders.flatten().copied().collect::<Vec<_>>();
+        cards.sort_unstable();
+        cards.retain(|&card| {
+            let disposition = self.startup_directives[card].disposition;
+            !matches!(disposition, StartupDirectiveDisposition::Ignored(_))
+        });
+
+        for kind in [StartupDirectiveKind::Ic, StartupDirectiveKind::NodeSet] {
+            let records = cards.iter().map(|&card| &self.startup_directives[card]);
+            let authored = records
+                .filter(|record| record.kind == kind)
+                .flat_map(applied_entries)
+                .map(|entry| StartupTarget {
+                    node: &entry.execution_node,
+                    reference: entry.execution_reference.as_deref(),
+                    voltage: entry.voltage,
+                    expression: entry.voltage_expr.as_deref(),
+                });
+            let added = holders
+                .iter()
+                .filter_map(|holder| self.unowned_startup_entries.get(holder))
+                .flat_map(|entries| entries.of(kind));
+            for (index, target) in authored.chain(added).enumerate() {
+                poll_parse_abort(abort, index)?;
+                let node = self.remap_node(target.node, prefix, node_map);
+                let reference = target
+                    .reference
+                    .map(|reference| self.remap_node(reference, prefix, node_map));
+                let voltage = self.resolve_startup_voltage(
+                    target.voltage,
+                    target.expression,
+                    scope,
+                    kind.as_spice_directive(),
+                    target.node,
+                    abort,
+                )?;
+                match kind {
+                    StartupDirectiveKind::Ic => {
+                        self.scoped_initial_conditions.push(InitialCondition {
+                            node,
+                            reference,
+                            voltage,
+                            voltage_expr: None,
+                        });
+                    }
+                    StartupDirectiveKind::NodeSet => self.scoped_node_sets.push(NodeSet {
+                        node,
+                        reference,
+                        voltage,
+                        voltage_expr: None,
+                    }),
+                }
+            }
+        }
+
+        for (index, card) in cards.into_iter().enumerate() {
             poll_parse_abort(abort, index)?;
+            let record = &self.startup_directives[card];
             // The card is rebuilt for this one instance rather than cloned: a
             // card that an earlier elaboration already expanded carries every
             // instance and target of the deck, and copying those lists into
@@ -2143,16 +2182,25 @@ impl<'a> Flattener<'a> {
                     })
                 })
                 .collect::<Result<Vec<_>, ParseWithAbortError>>()?;
-            self.scoped_startup_directives.push(StartupDirectiveRecord {
+            let StartupDirectiveScope::Subcircuit {
+                qualified_definition,
+                ..
+            } = &record.scope
+            else {
+                continue;
+            };
+            let elaborated = StartupDirectiveRecord {
                 kind: record.kind,
                 origin: record.origin.clone(),
                 scope: StartupDirectiveScope::Subcircuit {
-                    qualified_definition: holder.to_string(),
+                    qualified_definition: qualified_definition.clone(),
                     qualified_instances: vec![prefix.replace(':', ".")],
                 },
                 entries,
                 disposition: record.disposition,
-            });
+            };
+            self.scoped_startup_directives.push(elaborated);
+            self.scoped_startup_cards.push(card);
         }
 
         Ok(())
@@ -6598,6 +6646,14 @@ pub fn flatten_netlist_with_parameter_direction(
     let mut flattener =
         Flattener::with_models_config(&netlist.subcircuits, &netlist.models, config);
     let elements = flattener.flatten_with_abort(netlist, abort)?;
+    // An instance expanded later can set the node of an earlier one, as a
+    // later card of the same instance can.
+    keep_last_writers(&mut flattener.scoped_initial_conditions, |entry| {
+        (&entry.node, entry.reference.as_deref())
+    });
+    keep_last_writers(&mut flattener.scoped_node_sets, |entry| {
+        (&entry.node, entry.reference.as_deref())
+    });
     Ok((
         FlattenedNetlist {
             elements,
@@ -6605,6 +6661,7 @@ pub fn flatten_netlist_with_parameter_direction(
             scoped_initial_conditions: flattener.scoped_initial_conditions,
             scoped_node_sets: flattener.scoped_node_sets,
             scoped_startup_directives: flattener.scoped_startup_directives,
+            scoped_startup_cards: flattener.scoped_startup_cards,
             xspice_auto_bridge_node_hints: flattener.xspice_auto_bridge_node_hints,
             functional_drive_hints: flattener.functional_drive_hints,
             external_instance_origins: flattener.external_instance_origins,

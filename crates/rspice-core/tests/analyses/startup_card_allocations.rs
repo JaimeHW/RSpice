@@ -61,11 +61,18 @@ fn four_times_more_startup_entries_use_near_linear_allocation_volume() {
     }
 }
 
-fn instanced_source(count: usize, directive: &str) -> String {
-    let mut source = String::from("Instanced startup card\n.subckt cell p\nR1 p x 1k\nR2 x 0 1k\n");
-    writeln!(source, "{directive} V(x)=1\n.ends").unwrap();
+/// `count` instances of a cell with one startup card. `blocks` more cards
+/// follow it, each in an `.if` block that no instance takes.
+fn instanced_source(count: usize, directive: &str, blocks: usize) -> String {
+    let mut source =
+        String::from("Instanced startup card\n.subckt cell p MODE=1\nR1 p x 1k\nR2 x 0 1k\n");
+    writeln!(source, "{directive} V(x)=1").unwrap();
+    for _ in 0..blocks {
+        writeln!(source, ".if (MODE==2)\n{directive} V(x)=2\n.endif").unwrap();
+    }
+    source.push_str(".ends\n");
     for index in 0..count {
-        writeln!(source, "X{index:04} N{index:04} cell").unwrap();
+        writeln!(source, "X{index:04} N{index:04} cell MODE=1").unwrap();
     }
     source.push_str(".end\n");
     source
@@ -83,8 +90,9 @@ fn instance_count(record: &StartupDirectiveRecord) -> usize {
 
 /// Bytes the elaboration of a subcircuit card over `count` instances
 /// allocates once parsing has merged every instance's target into the card.
-fn elaborated(count: usize, directive: &str) -> usize {
-    let parsed = rspice_core::Netlist::parse(&instanced_source(count, directive)).unwrap();
+fn elaborated(count: usize, directive: &str, blocks: usize) -> usize {
+    let source = instanced_source(count, directive, blocks);
+    let parsed = rspice_core::Netlist::parse(&source).unwrap();
     let card = &parsed.startup_directives()[0];
     assert_eq!(instance_count(card), count);
     assert_eq!(card.entries()[0].qualified_nodes().len(), count);
@@ -102,14 +110,17 @@ fn elaborated(count: usize, directive: &str) -> usize {
 
 #[test]
 fn four_times_more_instances_of_a_startup_card_use_near_linear_allocation_volume() {
-    for directive in [".IC", ".NODESET"] {
-        let small = elaborated(64, directive);
-        let large = elaborated(256, directive);
-        println!("{directive}: bytes64={small} bytes256={large}");
+    for (directive, blocks) in [(".IC", 0), (".NODESET", 0), (".IC", 3), (".NODESET", 3)] {
+        let small = elaborated(64, directive, blocks);
+        let large = elaborated(256, directive, blocks);
+        println!("{directive} blocks={blocks}: bytes64={small} bytes256={large}");
         // Each instance's card names one instance and one node. Building it
         // by copying the merged card, which names all of them, makes the
         // elaboration quadratic (approaching 16x); the 6x ceiling is the one
         // above.
-        assert!(large <= 6 * small, "{directive}: {small} -> {large}");
+        assert!(
+            large <= 6 * small,
+            "{directive} blocks={blocks}: {small} -> {large}"
+        );
     }
 }

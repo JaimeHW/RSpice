@@ -4,11 +4,11 @@ use crate::config::ExpressionDialect;
 use super::{
     BodyCards, InitialCondition, InstanceBodies, Netlist, NodeSet, ParseDiagnostic, ParseError,
     ParseWithAbortError, StartupConstraintConflictError, StartupDiagnostic, StartupDiagnosticCode,
-    StartupDirectiveConflictError, StartupDirectiveDisposition, StartupDirectiveKind,
-    StartupDirectiveRecord, StartupDirectiveScope, SubcircuitDef,
+    StartupDirectiveConflictError, StartupDirectiveDisposition, StartupDirectiveEntry,
+    StartupDirectiveKind, StartupDirectiveRecord, StartupDirectiveScope, SubcircuitDef,
     collect_output_node_namespace_from_elements_with_abort, ensure_parse_not_aborted,
-    finish_non_aborting_parse, flatten_netlist_with_models_with_abort, optional_names_eq,
-    poll_parse_abort, poll_parse_text,
+    finish_non_aborting_parse, flatten_netlist_with_models_with_abort, poll_parse_abort,
+    poll_parse_text,
 };
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -91,7 +91,12 @@ fn validate_candidate(
     match flatten_netlist_with_models_with_abort(netlist, abort) {
         Ok(mut flattened) => {
             ensure_parse_not_aborted(abort)?;
-            merge_qualified_expansions(netlist, &flattened.scoped_startup_directives, abort)?;
+            merge_qualified_expansions(
+                netlist,
+                &flattened.scoped_startup_directives,
+                &flattened.scoped_startup_cards,
+                abort,
+            )?;
             validate_xyce_mode_conflict(netlist)?;
             let choices = flattened.instance_choices.take();
             let namespace = collect_output_node_namespace_from_elements_with_abort(
@@ -101,7 +106,12 @@ fn validate_candidate(
             )?;
             let module_instances = BuildOwners::of(&flattened.elements);
             filter_unknown_entries(netlist, &namespace, &module_instances, abort)?;
-            supersede_redefined_targets(netlist, &mut flattened.scoped_startup_directives, abort)?;
+            supersede_redefined_targets(
+                netlist,
+                &mut flattened.scoped_startup_directives,
+                &flattened.scoped_startup_cards,
+                abort,
+            )?;
             validate_constraint_consistency(
                 netlist,
                 &flattened.scoped_startup_directives,
@@ -371,47 +381,49 @@ fn validate_xyce_mode_conflict(netlist: &Netlist) -> Result<(), ParseWithAbortEr
     Ok(())
 }
 
+/// Add to each subcircuit's startup card the instances that have it and the
+/// nodes it names there. `elaborated` holds the card of each such instance,
+/// and `cards` which of the deck's cards each of those is.
 fn merge_qualified_expansions(
     netlist: &mut Netlist,
     elaborated: &[StartupDirectiveRecord],
+    cards: &[usize],
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
+    for (index, (expansion, &card)) in elaborated.iter().zip(cards).enumerate() {
+        poll_parse_abort(abort, index)?;
+        let source = &mut netlist.startup_directives[card];
+        if let (
+            StartupDirectiveScope::Subcircuit {
+                qualified_instances,
+                ..
+            },
+            StartupDirectiveScope::Subcircuit {
+                qualified_instances: instances,
+                ..
+            },
+        ) = (&mut source.scope, &expansion.scope)
+        {
+            qualified_instances.extend(instances.iter().cloned());
+        }
+        for (entry, expanded_entry) in source.entries.iter_mut().zip(&expansion.entries) {
+            entry
+                .qualified_nodes
+                .extend(expanded_entry.qualified_nodes.iter().cloned());
+            entry
+                .qualified_references
+                .extend(expanded_entry.qualified_references.iter().cloned());
+        }
+    }
     for (record_index, source) in netlist.startup_directives.iter_mut().enumerate() {
         poll_parse_abort(abort, record_index)?;
         let StartupDirectiveScope::Subcircuit {
-            qualified_definition,
             qualified_instances,
+            ..
         } = &mut source.scope
         else {
             continue;
         };
-        for expansion in elaborated.iter().filter(|candidate| {
-            candidate.kind == source.kind
-                && candidate.origin == source.origin
-                && matches!(
-                    &candidate.scope,
-                    StartupDirectiveScope::Subcircuit {
-                        qualified_definition: candidate_definition,
-                        ..
-                    } if candidate_definition.eq_ignore_ascii_case(qualified_definition)
-                )
-        }) {
-            if let StartupDirectiveScope::Subcircuit {
-                qualified_instances: instances,
-                ..
-            } = &expansion.scope
-            {
-                qualified_instances.extend(instances.iter().cloned());
-            }
-            for (entry, expanded_entry) in source.entries.iter_mut().zip(&expansion.entries) {
-                entry
-                    .qualified_nodes
-                    .extend(expanded_entry.qualified_nodes.iter().cloned());
-                entry
-                    .qualified_references
-                    .extend(expanded_entry.qualified_references.iter().cloned());
-            }
-        }
         sort_dedup_case_insensitive(qualified_instances);
         for entry in &mut source.entries {
             sort_dedup_qualified_targets(
@@ -571,11 +583,49 @@ fn filter_unknown_entries(
     Ok(())
 }
 
+/// Starting voltages that no card of the deck wrote: a caller added them to
+/// what was parsed.
 #[derive(Default)]
+pub(super) struct UnownedEntries {
+    initial_conditions: Vec<InitialCondition>,
+    node_sets: Vec<NodeSet>,
+}
+
+/// One node a starting voltage is given, as its card names it.
+pub(super) struct StartupTarget<'a> {
+    pub(super) node: &'a str,
+    pub(super) reference: Option<&'a str>,
+    pub(super) voltage: Value,
+    pub(super) expression: Option<&'a str>,
+}
+
+impl UnownedEntries {
+    /// Those of `kind`, in the order added.
+    pub(super) fn of(&self, kind: StartupDirectiveKind) -> impl Iterator<Item = StartupTarget<'_>> {
+        let (initial_conditions, node_sets) = match kind {
+            StartupDirectiveKind::Ic => (self.initial_conditions.as_slice(), &[] as &[NodeSet]),
+            StartupDirectiveKind::NodeSet => (&[] as &[_], self.node_sets.as_slice()),
+        };
+        let initial_conditions = initial_conditions.iter().map(|entry| StartupTarget {
+            node: &entry.node,
+            reference: entry.reference.as_deref(),
+            voltage: entry.voltage,
+            expression: entry.voltage_expr.as_deref(),
+        });
+        initial_conditions.chain(node_sets.iter().map(|entry| StartupTarget {
+            node: &entry.node,
+            reference: entry.reference.as_deref(),
+            voltage: entry.voltage,
+            expression: entry.voltage_expr.as_deref(),
+        }))
+    }
+}
+
 struct UnownedStartupState {
-    top_initial_conditions: Vec<InitialCondition>,
-    top_node_sets: Vec<NodeSet>,
-    scoped: Vec<(String, Vec<InitialCondition>, Vec<NodeSet>)>,
+    top_level: UnownedEntries,
+    /// By the name the entries are filed under, a subcircuit's or that of one
+    /// of its `.if` branches, in upper case.
+    scoped: HashMap<String, UnownedEntries>,
 }
 
 /// Where each subcircuit is among those of the deck, by its name in upper
@@ -613,99 +663,126 @@ impl DefinitionPlaces {
 }
 
 fn extract_unowned_startup_state(netlist: &Netlist) -> UnownedStartupState {
-    let mut state = UnownedStartupState {
-        top_initial_conditions: netlist.initial_conditions.clone(),
-        top_node_sets: netlist.node_sets.clone(),
-        scoped: Vec::new(),
-    };
-    for definition in &netlist.subcircuits {
-        let first = state.scoped.len();
-        let cards = definition.scoped_cards().into_iter();
-        for (scope, cards) in cards.filter(|(_, cards)| {
-            !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty()
-        }) {
-            // The stretches of a body between its `.if` blocks are one scope.
-            let known = state.scoped[first..]
-                .iter()
-                .position(|(name, _, _)| name == scope);
-            let at = known.map_or_else(
-                || {
-                    state
-                        .scoped
-                        .push((scope.to_string(), Vec::new(), Vec::new()));
-                    state.scoped.len() - 1
-                },
-                |known| first + known,
-            );
-            let (_, initial_conditions, node_sets) = &mut state.scoped[at];
-            initial_conditions.extend(cards.initial_conditions.iter().cloned());
-            node_sets.extend(cards.node_sets.iter().cloned());
-        }
-    }
-    let mut places = HashMap::new();
-    for (place, (name, _, _)) in state.scoped.iter().enumerate() {
-        places.entry(name.to_ascii_uppercase()).or_insert(place);
-    }
+    let mut owned = OwnedEntries::default();
     for record in &netlist.startup_directives {
-        if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
-            continue;
+        if matches!(record.scope, StartupDirectiveScope::TopLevel) {
+            owned.add(record);
         }
-        let (initial_conditions, node_sets) = match &record.scope {
-            StartupDirectiveScope::TopLevel => {
-                (&mut state.top_initial_conditions, &mut state.top_node_sets)
-            }
-            StartupDirectiveScope::Subcircuit {
-                qualified_definition,
-                ..
-            } => {
-                let place = places.get(&qualified_definition.to_ascii_uppercase());
-                let Some(&place) = place else {
-                    continue;
-                };
-                let (_, initial_conditions, node_sets) = &mut state.scoped[place];
-                (initial_conditions, node_sets)
+    }
+    UnownedStartupState {
+        top_level: owned.others(&netlist.initial_conditions, &netlist.node_sets),
+        scoped: unowned_scoped_entries(netlist),
+    }
+}
+
+/// The starting voltages in the bodies of the deck's subcircuits that no card
+/// wrote, by the name they are filed under in upper case.
+pub(super) fn unowned_scoped_entries(netlist: &Netlist) -> HashMap<String, UnownedEntries> {
+    let filed = netlist
+        .subcircuits
+        .iter()
+        .flat_map(SubcircuitDef::scoped_cards)
+        .filter(|(_, cards)| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
+        .collect::<Vec<_>>();
+    if filed.is_empty() {
+        return HashMap::new();
+    }
+    let mut owned = HashMap::<String, OwnedEntries>::new();
+    for record in &netlist.startup_directives {
+        if let StartupDirectiveScope::Subcircuit {
+            qualified_definition,
+            ..
+        } = &record.scope
+        {
+            let owned = owned.entry(qualified_definition.to_ascii_uppercase());
+            owned.or_default().add(record);
+        }
+    }
+    let mut unowned = HashMap::<String, UnownedEntries>::new();
+    for (scope, cards) in filed {
+        let scope = scope.to_ascii_uppercase();
+        let mut others = owned
+            .entry(scope.clone())
+            .or_default()
+            .others(&cards.initial_conditions, &cards.node_sets);
+        if !others.initial_conditions.is_empty() || !others.node_sets.is_empty() {
+            let unowned = unowned.entry(scope).or_default();
+            unowned
+                .initial_conditions
+                .append(&mut others.initial_conditions);
+            unowned.node_sets.append(&mut others.node_sets);
+        }
+    }
+    unowned
+}
+
+/// How many of the entries that set each pair of terminals the deck's cards
+/// wrote.
+#[derive(Default)]
+struct OwnedEntries(HashMap<(StartupDirectiveKind, String, Option<String>), usize>);
+
+impl OwnedEntries {
+    fn add(&mut self, record: &StartupDirectiveRecord) {
+        for entry in applied_entries(record) {
+            let node = &entry.execution_node;
+            let key = Self::key(record.kind, node, entry.execution_reference.as_deref());
+            *self.0.entry(key).or_default() += 1;
+        }
+    }
+
+    fn key(
+        kind: StartupDirectiveKind,
+        node: &str,
+        reference: Option<&str>,
+    ) -> (StartupDirectiveKind, String, Option<String>) {
+        (
+            kind,
+            node.to_ascii_uppercase(),
+            reference.map(str::to_ascii_uppercase),
+        )
+    }
+
+    /// The entries left once each card has taken its own.
+    fn others(
+        &mut self,
+        initial_conditions: &[InitialCondition],
+        node_sets: &[NodeSet],
+    ) -> UnownedEntries {
+        let mut is_other = |kind, node: &str, reference: Option<&str>| {
+            let owned = self.0.get_mut(&Self::key(kind, node, reference));
+            match owned {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    false
+                }
+                _ => true,
             }
         };
-        for entry in &record.entries {
-            if matches!(entry.disposition, StartupDirectiveDisposition::Ignored(_)) {
-                continue;
-            }
-            match record.kind {
-                StartupDirectiveKind::Ic => {
-                    remove_matching_initial_condition(initial_conditions, entry)
-                }
-                StartupDirectiveKind::NodeSet => remove_matching_node_set(node_sets, entry),
-            }
+        UnownedEntries {
+            initial_conditions: initial_conditions
+                .iter()
+                .filter(|ic| is_other(StartupDirectiveKind::Ic, &ic.node, ic.reference.as_deref()))
+                .cloned()
+                .collect(),
+            node_sets: node_sets
+                .iter()
+                .filter(|set| {
+                    let reference = set.reference.as_deref();
+                    is_other(StartupDirectiveKind::NodeSet, &set.node, reference)
+                })
+                .cloned()
+                .collect(),
         }
     }
-    state
 }
 
-fn remove_matching_initial_condition(
-    entries: &mut Vec<InitialCondition>,
-    owned: &super::StartupDirectiveEntry,
-) {
-    if let Some(index) = entries.iter().position(|entry| {
-        entry.node.eq_ignore_ascii_case(&owned.execution_node)
-            && optional_names_eq(
-                entry.reference.as_deref(),
-                owned.execution_reference.as_deref(),
-            )
-    }) {
-        entries.remove(index);
-    }
-}
-
-fn remove_matching_node_set(entries: &mut Vec<NodeSet>, owned: &super::StartupDirectiveEntry) {
-    if let Some(index) = entries.iter().position(|entry| {
-        entry.node.eq_ignore_ascii_case(&owned.execution_node)
-            && optional_names_eq(
-                entry.reference.as_deref(),
-                owned.execution_reference.as_deref(),
-            )
-    }) {
-        entries.remove(index);
-    }
+/// The entries of `record` the run reads.
+pub(super) fn applied_entries(
+    record: &StartupDirectiveRecord,
+) -> impl Iterator<Item = &StartupDirectiveEntry> {
+    let counts = !matches!(record.disposition, StartupDirectiveDisposition::Ignored(_));
+    let entries = record.entries.iter().filter(move |_| counts);
+    entries.filter(|entry| matches!(entry.disposition, StartupDirectiveDisposition::Applied))
 }
 
 fn rebuild_effective_vectors(
@@ -755,16 +832,16 @@ fn rebuild_effective_vectors(
     }
     netlist
         .initial_conditions
-        .extend(unowned.top_initial_conditions.iter().cloned());
+        .extend(unowned.top_level.initial_conditions.iter().cloned());
     netlist
         .node_sets
-        .extend(unowned.top_node_sets.iter().cloned());
-    for (name, initial_conditions, node_sets) in &unowned.scoped {
+        .extend(unowned.top_level.node_sets.iter().cloned());
+    for (name, entries) in &unowned.scoped {
         if let Some(cards) = places.cards_mut(&mut netlist.subcircuits, name) {
             cards
                 .initial_conditions
-                .extend(initial_conditions.iter().cloned());
-            cards.node_sets.extend(node_sets.iter().cloned());
+                .extend(entries.initial_conditions.iter().cloned());
+            cards.node_sets.extend(entries.node_sets.iter().cloned());
         }
     }
     Ok(())
@@ -775,10 +852,7 @@ pub(super) fn append_applied_entries(
     initial_conditions: &mut Vec<InitialCondition>,
     node_sets: &mut Vec<NodeSet>,
 ) {
-    for entry in &record.entries {
-        if !matches!(entry.disposition, StartupDirectiveDisposition::Applied) {
-            continue;
-        }
+    for entry in applied_entries(record) {
         match record.kind {
             StartupDirectiveKind::Ic => initial_conditions.push(InitialCondition {
                 node: entry.execution_node.clone(),
@@ -805,154 +879,148 @@ fn sort_dedup_case_insensitive(values: &mut Vec<String>) {
     values.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
 }
 
-/// Identity of one authored `V(node)=value` assignment, stable across the
-/// top-level record and every per-instance elaboration flattening produced
-/// from it. A card's physical location plus the assignment's index within it
-/// is exactly what both collections preserve.
-type StartupEntryKey = (
-    StartupDirectiveKind,
-    Option<std::path::PathBuf>,
-    usize,
-    usize,
-);
-
-fn startup_entry_key(record: &StartupDirectiveRecord, entry_index: usize) -> StartupEntryKey {
-    (
-        record.kind,
-        record.origin.path.clone(),
-        record.origin.line,
-        entry_index,
-    )
-}
-
-/// The concrete nodes one entry pins against ground, or `None` when the entry
+/// The node an entry on these terminals pins against ground, or `None` when it
 /// is a genuine difference constraint and therefore not a per-node assignment.
 ///
 /// Ground may be authored as either terminal, so `V(a)`, `V(a,0)` and
 /// `V(0,a)` all assign the single node `a`. `V(0,0)` assigns nothing.
-fn single_ended_targets(entry: &super::StartupDirectiveEntry) -> Option<Vec<String>> {
-    let mut targets = Vec::with_capacity(entry.qualified_nodes.len());
-    for (node, reference) in entry
-        .qualified_nodes
-        .iter()
-        .zip(entry.qualified_references.iter())
-    {
-        let positive = canonical_symbol(node);
-        let negative = reference
-            .as_ref()
-            .map_or_else(|| "0".to_string(), |node| canonical_symbol(node));
-        match (positive == "0", negative == "0") {
-            (false, true) => targets.push(positive),
-            (true, false) => targets.push(negative),
-            _ => return None,
-        }
+fn single_ended_target(node: &str, reference: Option<&str>) -> Option<String> {
+    let positive = canonical_symbol(node);
+    let negative = reference.map_or_else(|| "0".to_string(), canonical_symbol);
+    match (positive == "0", negative == "0") {
+        (false, true) => Some(positive),
+        (true, false) => Some(negative),
+        _ => None,
     }
-    (!targets.is_empty()).then_some(targets)
+}
+
+/// Keep the last of `entries` that sets each node, and every difference
+/// constraint. `terminals` tells what an entry is on.
+pub(super) fn keep_last_writers<T>(
+    entries: &mut Vec<T>,
+    terminals: impl Fn(&T) -> (&str, Option<&str>),
+) {
+    let mut set = HashSet::new();
+    let from_last = entries.iter().rev().map(|entry| {
+        let (node, reference) = terminals(entry);
+        single_ended_target(node, reference).is_none_or(|target| set.insert(target))
+    });
+    let mut kept = from_last.collect::<Vec<_>>();
+    entries.retain(|_| kept.pop().expect("one for each entry"));
 }
 
 /// Give a startup target that several cards assign to its last writer.
 ///
 /// Both reference simulators store a single-ended `.IC`/`.NODESET`
-/// assignment in a per-node map — Xyce 7.10 writes `op_data[lid] = value` in
+/// assignment in a per-node map: Xyce 7.10 writes `op_data[lid] = value` in
 /// `N_IO_InitialConditions.C` and ngspice 46 writes `node->ic = value` in
-/// `CKTsetNodPm` — so the last card naming a node owns it and neither
-/// simulator reports a diagnostic. Both reference dialects therefore define
-/// the resolution, and RSpice applies it in every dialect rather than turning
-/// a redefinition into a typed conflict.
+/// `CKTsetNodPm`. The last card naming a node owns it and neither simulator
+/// reports a diagnostic. Both reference dialects therefore define the
+/// resolution, and RSpice applies it in every dialect rather than turning a
+/// redefinition into a typed conflict.
 ///
-/// The earlier assignment becomes [`StartupDirectiveDisposition::Superseded`]:
-/// it keeps its provenance but never reaches the executable vectors. Removing
-/// it is what makes the value correct as well as the diagnostic — the engine's
-/// constraint reduction keeps the first edge it walks, so leaving both in
-/// place would silently elect the *first* card.
+/// A subcircuit's card is one card in each instance that has it, as if the
+/// deck wrote the instances out: `scoped` holds those, and `cards` which of
+/// the deck's cards each of them is. A later card takes the node in the
+/// instances that have both, and only there, because an `.if` block can give
+/// one instance a card that another does not have. The deck's own card
+/// becomes [`StartupDirectiveDisposition::Superseded`] once it is in every
+/// instance: it keeps its provenance but never reaches the executable
+/// vectors. The flattener drops the others where it writes the instances out.
+/// Removing them is what makes the value correct as well as the diagnostic,
+/// since the engine's constraint reduction keeps the first edge it walks.
 ///
-/// Only complete redefinition is resolved. An entry is superseded when later
-/// entries own every concrete target it names; a partially overwritten entry
-/// still contradicts, and a differential `V(positive,negative)` constraint is
-/// not a per-node assignment in either reference simulator — Xyce rejects the
-/// syntax outright — so both keep the typed conflict error below.
+/// A differential `V(positive,negative)` constraint is not a per-node
+/// assignment in either reference simulator, and Xyce rejects the syntax
+/// outright, so those keep the typed conflict error below.
 fn supersede_redefined_targets(
     netlist: &mut Netlist,
     scoped: &mut [StartupDirectiveRecord],
+    cards: &[usize],
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
+    /// The nodes `record` assigns, each with the entry that does.
+    fn assigned(record: &StartupDirectiveRecord) -> Vec<(usize, String)> {
+        if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
+            return Vec::new();
+        }
+        let entries = record.entries.iter().enumerate();
+        entries
+            .filter(|(_, entry)| matches!(entry.disposition, StartupDirectiveDisposition::Applied))
+            .filter_map(|(index, entry)| {
+                let node = entry.qualified_nodes.first()?;
+                let reference = entry.qualified_references.first()?.as_deref();
+                Some((index, single_ended_target(node, reference)?))
+            })
+            .collect()
+    }
+
     // Top-level cards are read before subcircuit cards, matching both the
     // order `validate_constraint_consistency` walks and the reference
     // simulators, which resolve a subcircuit's assignments after the
     // top-level netlist has been read.
+    let is_top_level =
+        |record: &StartupDirectiveRecord| matches!(record.scope, StartupDirectiveScope::TopLevel);
+    let mut last = HashMap::<(StartupDirectiveKind, String), (usize, usize)>::new();
+    let mut assignments = Vec::with_capacity(scoped.len());
     let top_level = netlist
         .startup_directives
         .iter()
-        .filter(|record| matches!(record.scope, StartupDirectiveScope::TopLevel));
-    let mut order: Vec<StartupEntryKey> = Vec::new();
-    let mut targets_by_key: std::collections::HashMap<StartupEntryKey, BTreeSet<String>> =
-        std::collections::HashMap::new();
-    let mut owner: std::collections::HashMap<(StartupDirectiveKind, String), StartupEntryKey> =
-        std::collections::HashMap::new();
-
-    for (record_index, record) in top_level.chain(scoped.iter()).enumerate() {
-        poll_parse_abort(abort, record_index)?;
-        if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
-            continue;
+        .filter(|record| is_top_level(record));
+    for (at, record) in top_level.chain(scoped.iter()).enumerate() {
+        poll_parse_abort(abort, at)?;
+        let assigned = assigned(record);
+        for (entry, target) in &assigned {
+            last.insert((record.kind, target.clone()), (at, *entry));
         }
-        for (entry_index, entry) in record.entries.iter().enumerate() {
-            if !matches!(entry.disposition, StartupDirectiveDisposition::Applied) {
-                continue;
-            }
-            let Some(targets) = single_ended_targets(entry) else {
-                continue;
-            };
-            let key = startup_entry_key(record, entry_index);
-            let known = targets_by_key.entry(key.clone()).or_insert_with(|| {
-                order.push(key.clone());
-                BTreeSet::new()
-            });
-            for target in targets {
-                known.insert(target.clone());
-                owner.insert((record.kind, target), key.clone());
-            }
-        }
+        assignments.push(assigned);
     }
 
-    let superseded = order
-        .into_iter()
-        .filter(|key| {
-            targets_by_key.get(key).is_some_and(|targets| {
-                targets.iter().all(|target| {
-                    owner
-                        .get(&(key.0, target.clone()))
-                        .is_some_and(|current| current != key)
-                })
-            })
-        })
-        .collect::<HashSet<_>>();
-    if superseded.is_empty() {
-        return Ok(());
-    }
-
-    for record in netlist
+    let top_level = netlist
         .startup_directives
         .iter_mut()
+        .filter(|record| is_top_level(record));
+    let mut any = false;
+    for (at, (record, assigned)) in top_level
         .chain(scoped.iter_mut())
+        .zip(assignments)
+        .enumerate()
     {
-        if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
-            continue;
-        }
-        let kind = record.kind;
-        let path = record.origin.path.clone();
-        let line = record.origin.line;
+        poll_parse_abort(abort, at)?;
         let mut changed = false;
-        for (entry_index, entry) in record.entries.iter_mut().enumerate() {
-            if matches!(entry.disposition, StartupDirectiveDisposition::Applied)
-                && superseded.contains(&(kind, path.clone(), line, entry_index))
-            {
-                entry.disposition = StartupDirectiveDisposition::Superseded;
+        for (entry, target) in assigned {
+            if last.get(&(record.kind, target)) != Some(&(at, entry)) {
+                record.entries[entry].disposition = StartupDirectiveDisposition::Superseded;
                 changed = true;
             }
         }
         if changed {
             record.disposition = resolved_record_disposition(record);
+            any = true;
         }
+    }
+    if !any {
+        return Ok(());
+    }
+
+    let mut stands = HashMap::<(usize, usize), bool>::new();
+    for (record, &card) in scoped.iter().zip(cards) {
+        for (entry, copy) in record.entries.iter().enumerate() {
+            let stands = stands.entry((card, entry)).or_default();
+            *stands |= copy.disposition != StartupDirectiveDisposition::Superseded;
+        }
+    }
+    let mut changed = BTreeSet::new();
+    for ((card, entry), stands) in stands {
+        let entry = &mut netlist.startup_directives[card].entries[entry];
+        if !stands && entry.disposition == StartupDirectiveDisposition::Applied {
+            entry.disposition = StartupDirectiveDisposition::Superseded;
+            changed.insert(card);
+        }
+    }
+    for card in changed {
+        let record = &mut netlist.startup_directives[card];
+        record.disposition = resolved_record_disposition(record);
     }
     Ok(())
 }
