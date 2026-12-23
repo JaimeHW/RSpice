@@ -1571,12 +1571,16 @@ pub(super) fn parse_inductor(
 /// LTspice's `Rser=` and `Cpar=` on a voltage source: a resistance in series
 /// with it and a capacitance across its terminals. They are taken off the line
 /// before the source specification is read, so every waveform form keeps them.
+///
+/// A value written with a parameter of the subcircuit the source stands in is
+/// each instance's own, so it goes to the element that carries it as text.
 fn take_voltage_source_parasitics(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,
     name: &str,
-) -> Result<(Option<Value>, Option<Value>), ParseError> {
+    in_subcircuit: bool,
+) -> Result<[Option<DeferrableValue>; 2], ParseError> {
     let mut rser = None;
     let mut cpar = None;
     loop {
@@ -1604,28 +1608,32 @@ fn take_voltage_source_parasitics(
             }
         }
         let Some((index, key)) = found else {
-            return Ok((rser, cpar));
+            return Ok([rser, cpar]);
         };
         let mut probe = stream.clone();
         probe.restore_checkpoint(base + index + 2);
-        let value = expect_value(&mut probe, line_num, params).map_err(|_| ParseError::Syntax {
-            line: line_num,
-            message: format!(
-                "Voltage source '{name}' {key}= needs a value known where the source is read;                  declare the parasitic as an explicit element instead"
-            ),
-        })?;
-        if !value.is_finite() || value < 0.0 {
-            return Err(ParseError::Syntax {
+        let value = take_deferrable_value(&mut probe, params, in_subcircuit).ok_or_else(|| {
+            ParseError::Syntax {
                 line: line_num,
-                message: format!(
-                    "Voltage source '{name}' {key}={value} must be finite and non-negative"
-                ),
-            });
-        }
+                message: format!("Voltage source '{name}' {key}= needs a value"),
+            }
+        })?;
+        let value = match value {
+            DeferrableValue::Resolved(value) if !value.is_finite() || value < 0.0 => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "Voltage source '{name}' {key}={value} must be finite and non-negative"
+                    ),
+                });
+            }
+            DeferrableValue::Resolved(0.0) => None,
+            value => Some(value),
+        };
         let end = probe.checkpoint();
         stream.remove_tokens(base + index..end);
         let slot = if key == "RSER" { &mut rser } else { &mut cpar };
-        *slot = (value > 0.0).then_some(value);
+        *slot = value;
     }
 }
 
@@ -1640,13 +1648,18 @@ pub(super) fn parse_voltage_source(
     let name = expect_element_name(stream, line_num)?;
     let mut node_pos = expect_node(stream, line_num)?;
     let node_neg = expect_node(stream, line_num)?;
-    let (rser, cpar) = take_voltage_source_parasitics(stream, line_num, params, &name)?;
-    if let Some(cpar) = cpar {
+    let [rser, cpar] =
+        take_voltage_source_parasitics(stream, line_num, params, &name, defer_source_spec)?;
+    let split = |value: DeferrableValue| match value {
+        DeferrableValue::Resolved(value) => (value, None),
+        DeferrableValue::Deferred(text) => (Value::NAN, Some(text)),
+    };
+    if let Some((cpar, cpar_expr)) = cpar.map(split) {
         elements.push(Element {
             name: format!("C{}#PAR", name.to_ascii_uppercase()),
             kind: ElementKind::Capacitor {
                 value: cpar,
-                value_expr: None,
+                value_expr: cpar_expr,
                 initial_voltage: None,
                 model: None,
                 instance_params: Vec::new(),
@@ -1659,7 +1672,7 @@ pub(super) fn parse_voltage_source(
             },
         });
     }
-    if let Some(rser) = rser {
+    if let Some((rser, rser_expr)) = rser.map(split) {
         let tag = name.to_ascii_uppercase();
         let internal = format!("{tag}#SER");
         let outer = std::mem::replace(&mut node_pos, internal.clone());
@@ -1667,7 +1680,7 @@ pub(super) fn parse_voltage_source(
             name: format!("R{tag}#SER"),
             kind: ElementKind::Resistor {
                 value: rser,
-                value_expr: None,
+                value_expr: rser_expr,
                 model: None,
                 instance_params: Vec::new(),
                 deferred_params: Vec::new(),

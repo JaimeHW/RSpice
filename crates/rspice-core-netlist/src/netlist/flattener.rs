@@ -950,16 +950,7 @@ impl<'a> Flattener<'a> {
                     &multiplicity,
                     &|value| resolve_parametric_value(value, scope, &self.random, abort),
                 )
-                .map_err(|error| match error {
-                    ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => {
-                        ParseError::Syntax {
-                            line: 0,
-                            message: format!("in subcircuit instance '{prefix}', {message}"),
-                        }
-                        .into()
-                    }
-                    error => error,
-                })?;
+                .map_err(|error| in_instance(prefix, error))?;
                 for generated in realized {
                     let flattened = self.remap_element(&generated, prefix, node_map);
                     self.push_flattened_element(output, flattened)?;
@@ -1033,6 +1024,13 @@ impl<'a> Flattener<'a> {
                 }
             }
             _ => {
+                if let super::ElementProvenance::GeneratedPassiveHelper { owner, role } =
+                    &element.provenance
+                    && !parasitic_is_built(&element.kind, owner, *role)
+                        .map_err(|error| in_instance(prefix, error.into()))?
+                {
+                    return Ok(());
+                }
                 // Regular element - remap nodes and add to output
                 let new_element = self.remap_element(element, prefix, node_map);
                 if let ElementKind::Xspice { model, .. } = &new_element.kind {
@@ -6436,6 +6434,51 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
         }
         _ => {}
     }
+}
+
+/// `error`, a refusal of a card, naming the instance at `path` whose values
+/// the card was refused for. Its line is found as every expansion error's is.
+fn in_instance(path: &str, error: ParseWithAbortError) -> ParseWithAbortError {
+    match error {
+        ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) if !path.is_empty() => {
+            ParseError::Syntax {
+                line: 0,
+                message: format!("in subcircuit instance '{path}', {message}"),
+            }
+            .into()
+        }
+        error => error,
+    }
+}
+
+/// Whether the parasitic of `owner` that `kind` carries is there, once its
+/// value is known. A parallel resistance of zero says there is none, as it
+/// does when the card gives the number; a voltage source takes no negative
+/// series resistance or parallel capacitance.
+fn parasitic_is_built(
+    kind: &ElementKind,
+    owner: &str,
+    role: super::GeneratedPassiveHelperRole,
+) -> Result<bool, ParseError> {
+    use super::GeneratedPassiveHelperRole as Role;
+    let (ElementKind::Resistor { value, .. } | ElementKind::Capacitor { value, .. }) = kind else {
+        return Ok(true);
+    };
+    let key = match role {
+        Role::ParallelResistance => return Ok(value.is_nan() || *value > 0.0),
+        Role::SeriesResistance => "RSER",
+        Role::ParallelCapacitance => "CPAR",
+        Role::SeriesInductance => return Ok(true),
+    };
+    if *value < 0.0 && owner.starts_with(['V', 'v']) {
+        return Err(ParseError::Syntax {
+            line: 0,
+            message: format!(
+                "Voltage source '{owner}' {key}={value} must be finite and non-negative"
+            ),
+        });
+    }
+    Ok(true)
 }
 
 /// Fold a multiplicity factor into an instance-parameter list, composing
