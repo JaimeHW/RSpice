@@ -1177,6 +1177,8 @@ use state::{
     AcceptedJunctionHistoryRestart, MosfetCompanionBranchTerms, MosfetGateCompanionCharges,
 };
 mod carried_error;
+#[cfg(feature = "veriloga")]
+mod derivative_chains;
 mod energy_ledger;
 mod interpolant;
 mod state_advanced_mos;
@@ -1191,6 +1193,8 @@ pub(in crate::engine) mod switch_crossing;
 mod trapezoid_step;
 mod wave_out;
 use carried_error::CarriedErrors;
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) use derivative_chains::third_derivatives;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
     canonical_transient_step_time_with_device_event, fit_physical_event_approach,
@@ -8293,6 +8297,7 @@ impl Engine {
         let carried_errors = CarriedErrors::default();
         #[cfg(feature = "veriloga")]
         let mut carried_errors = {
+            self.warn_of_third_derivatives(&circuit);
             if resume_is_restart_normalized {
                 carried_error::release(&mut circuit);
             }

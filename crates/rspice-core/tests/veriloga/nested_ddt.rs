@@ -515,6 +515,79 @@ fn a_settled_third_derivative_comes_to_rest() {
     }
 }
 
+/// A run warns before its first step of each instance that takes a third
+/// derivative, wherever the `ddt`s before its own stand, and of no other.
+#[test]
+fn a_run_warns_of_a_third_derivative_however_it_is_formed() {
+    let folder = Fixture::new("va_chain");
+    let modules = [
+        ("va_rate", "i, o, n", "", "V(o, n) <+ 1e-7 * ddt(V(i, n));"),
+        (
+            "va_filtered",
+            "i, o, n",
+            "",
+            "V(o, n) <+ V(i, n) - 1e-7 * ddt(V(o, n));",
+        ),
+        (
+            "va_smoothed",
+            "i, o, n",
+            "",
+            "V(o, n) <+ idt(ddt(V(i, n)), 0.0);",
+        ),
+        (
+            "va_current",
+            "i, o, n",
+            "",
+            "I(n, o) <+ 1e-10 * ddt(V(i, n));",
+        ),
+        (
+            "va_second",
+            "p, n",
+            "",
+            "I(p, n) <+ 1e-20 * ddt(ddt(V(p, n)));",
+        ),
+        (
+            "va_third",
+            "p, n",
+            "electrical m; ",
+            "V(m, n) <+ 1e-7 * ddt(V(p, n)); I(p, n) <+ 1e-20 * ddt(ddt(V(m, n)));",
+        ),
+    ]
+    .map(|(name, ports, inner, body)| write(&folder, name, ports, inner, body))
+    .concat();
+    for (circuit, warned) in [
+        ("x1 in 0 va_third", true),
+        ("x0 in m 0 va_rate\nx1 m 0 va_second", true),
+        ("x0 in m 0 va_rate\nvs m k 0\nx1 k 0 va_second", true),
+        ("x0 in m 0 va_rate\nes k 0 m 0 2\nx1 k 0 va_second", true),
+        ("x0 in m 0 va_rate\nbs k 0 v=2*v(m)\nx1 k 0 va_second", true),
+        ("bs k 0 v=1e-7*ddt(v(in))\nx1 k 0 va_second", true),
+        // The reference of `x1` is a net that nothing but a current sets.
+        ("rs s 0 1k\nx1 in s va_third", true),
+        ("x1 in 0 va_second", false),
+        ("x0 in m 0 va_filtered\nx1 m 0 va_second", false),
+        ("x0 in m 0 va_smoothed\nx1 m 0 va_second", false),
+        // What the resistor makes of the current depends on its value.
+        ("x0 in m 0 va_current\nrs m 0 1k\nx1 m 0 va_second", false),
+    ] {
+        let deck = format!(
+            "warned\nvin in 0 0.5\n{circuit}\n{modules}\
+             .options method=trap trtol=7 reltol=1e-3\n.end\n"
+        );
+        let (_, lines) = lines_logged(log::LevelFilter::Info, || {
+            run(&deck, 40.0e-9, 20.0e-9, None)
+        });
+        let told = about_ddt(&lines);
+        assert_eq!(told.len(), usize::from(warned), "{circuit}: {told:?}");
+        assert!(
+            told.iter().all(|line| line.contains("'x1'")
+                && line.contains("takes a third time derivative")
+                && line.contains(".va:4")),
+            "{circuit}: {told:?}"
+        );
+    }
+}
+
 /// What a run's log says of the nested `ddt`s of its instances.
 fn about_ddt(lines: &[String]) -> Vec<&String> {
     lines.iter().filter(|line| line.contains("ddt()")).collect()

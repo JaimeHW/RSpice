@@ -175,6 +175,8 @@ mod dcmatch_card;
 mod deferred_transfer;
 mod dialect_instances;
 mod dynamic_operators;
+#[doc(hidden)]
+pub use dynamic_operators::ddt_operand_source;
 mod elements;
 mod freq_synthesis;
 mod hb_card;

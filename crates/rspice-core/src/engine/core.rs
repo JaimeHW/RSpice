@@ -108,6 +108,9 @@ pub struct Engine {
     /// from this one, so an analysis made of many transients says it once.
     #[cfg(feature = "veriloga")]
     nested_ddt_told: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// The instances the run's log has warned of for a third derivative.
+    #[cfg(feature = "veriloga")]
+    third_derivative_told: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// The units each Verilog-A instance's module states for its variables,
     /// in the circuit this engine built last, so an output can give a column
     /// that reads one its quantity. Behind a lock, and shared with an engine
@@ -322,6 +325,8 @@ impl Engine {
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "veriloga")]
             nested_ddt_told: Default::default(),
+            #[cfg(feature = "veriloga")]
+            third_derivative_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -358,6 +363,8 @@ impl Engine {
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "veriloga")]
             nested_ddt_told: Default::default(),
+            #[cfg(feature = "veriloga")]
+            third_derivative_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -394,6 +401,8 @@ impl Engine {
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "veriloga")]
             nested_ddt_told: Default::default(),
+            #[cfg(feature = "veriloga")]
+            third_derivative_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -432,6 +441,8 @@ impl Engine {
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "veriloga")]
             nested_ddt_told: Default::default(),
+            #[cfg(feature = "veriloga")]
+            third_derivative_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -524,6 +535,43 @@ impl Engine {
                  step to step at t = {time:.6e} s under the trapezoidal rule. The nested ddt() \
                  goes on by Gear's rule, under which a resonance inside the model loses amplitude"
             );
+        }
+    }
+
+    /// Warn of each instance whose module takes a third time derivative,
+    /// before a transient takes its first step.
+    ///
+    /// A rate over steps of changing length is off by the square of the step,
+    /// and by another amount after each change. Two more `ddt`s divide that
+    /// difference by the square of the step again, so a third derivative is
+    /// off by a part of itself however short the steps are.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn warn_of_third_derivatives(&self, circuit: &CircuitData) {
+        let slots = super::transient::third_derivatives(circuit);
+        for (device, slot) in circuit.veriloga_analog_devices().zip(slots) {
+            let Some(slot) = slot else {
+                continue;
+            };
+            let name = device.name.to_string();
+            let first = self
+                .third_derivative_told
+                .lock()
+                .is_ok_and(|mut told| told.insert(name.clone()));
+            if first {
+                let place = device
+                    .analog_operator_origin("ddt", slot)
+                    .and_then(|origin| origin.location())
+                    .map(|place| format!(" at {place}"))
+                    .unwrap_or_default();
+                log::warn!(
+                    "Verilog-A instance '{name}' of model '{}' takes a third time derivative: its \
+                     ddt(){place} is applied to a quantity that already is a second time \
+                     derivative. A third derivative cannot be calculated reliably while the time \
+                     step changes, and the results of this run can be wrong by many orders of \
+                     magnitude.",
+                    device.model_name()
+                );
+            }
         }
     }
 
@@ -777,6 +825,7 @@ impl Engine {
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
+            resolved_engine.third_derivative_told = self.third_derivative_told.clone();
         }
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();
@@ -862,6 +911,7 @@ impl Engine {
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
+            resolved_engine.third_derivative_told = self.third_derivative_told.clone();
         }
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();

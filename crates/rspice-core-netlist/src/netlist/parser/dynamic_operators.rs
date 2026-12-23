@@ -209,6 +209,14 @@ fn varies_during_simulation(text: &str) -> bool {
     })
 }
 
+/// The source that drives the operand of a `ddt` call into the inductor
+/// `inductor`, by its name, where that inductor realizes such a call.
+#[doc(hidden)]
+pub fn ddt_operand_source(inductor: &str) -> Option<String> {
+    let (owner, ordinal) = inductor.rsplit_once(".__LDDT")?;
+    Some(format!("{owner}.__GDDT{ordinal}"))
+}
+
 /// Lower every `ddt`, `idt` and `delay` call in a behavioral expression owned
 /// by `owner`, appending the elements that realize them to `elements`, and seed
 /// every random function that names no seed with the deck's `seed`. Returns
