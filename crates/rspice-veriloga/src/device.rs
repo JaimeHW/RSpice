@@ -6004,6 +6004,25 @@ impl VerilogADevice {
         Ok(())
     }
 
+    /// [`Self::try_install_periodic_operator_frame`] to measure the noise of
+    /// this instance under: `solved` are the operators whose equations the
+    /// analysis solves, and `supplied` those whose output it only supplies.
+    ///
+    /// What a noise process adds to the input of a `solved` one is given in
+    /// [`EvaluatedNoiseProcess::operator_inputs`], by its place in `solved`,
+    /// and no gain goes through it.
+    pub fn try_install_periodic_noise_frame(
+        &mut self,
+        solved: &[crate::vm::PeriodicOperatorSite],
+        supplied: &[crate::vm::PeriodicOperatorSite],
+    ) -> Result<(), VmError> {
+        self.try_install_periodic_operator_frame(&[solved, supplied].concat())?;
+        if let Some(frame) = self.context.periodic_frame.as_deref_mut() {
+            frame.solve_first(solved.len());
+        }
+        Ok(())
+    }
+
     /// The operator derivative, if any, the instance's compiled code
     /// evaluates without the column a periodic frame needs.
     #[cfg(feature = "native")]
@@ -11574,38 +11593,6 @@ impl VerilogADevice {
                 "grouped-noise canonical runtime result shape changed after construction".into(),
             ));
         }
-        let circuit_node = |index: &StampIndex| -> Result<usize, VmError> {
-            match index {
-                StampIndex::Terminal(terminal) => self
-                    .node_mapping
-                    .get(*terminal)
-                    .copied()
-                    .ok_or_else(|| {
-                        VmError::InvalidModel(format!(
-                            "grouped-noise terminal endpoint {terminal} is outside the device mapping"
-                        ))
-                    }),
-                StampIndex::Internal(internal) => self
-                    .internal_node_indices
-                    .get(*internal)
-                    .copied()
-                    .ok_or_else(|| {
-                        VmError::InvalidModel(format!(
-                            "grouped-noise internal endpoint {internal} is outside the device mapping"
-                        ))
-                    }),
-                StampIndex::Branch(branch) => self
-                    .branch_current_indices
-                    .get(*branch)
-                    .copied()
-                    .ok_or_else(|| {
-                        VmError::InvalidModel(format!(
-                            "grouped-noise branch endpoint {branch} is outside the device mapping"
-                        ))
-                    }),
-                StampIndex::Ground => Ok(0),
-            }
-        };
         let mut processes = Vec::with_capacity(metadata.len());
         let mut gains = Vec::new();
         for (expected, metadata) in metadata.into_iter().enumerate() {
@@ -11642,37 +11629,12 @@ impl VerilogADevice {
                 // individual injection, not its numeric gain. A live zero
                 // gain must still validate the source's raw PSD.
                 any_active_injection = true;
-                let scales_as_current = Self::noise_scales_as_current(
-                    &self.model,
-                    injection.is_current,
-                    injection.branch_ordinal,
-                    injection.program_idx,
-                );
+                let (scales_as_current, node_pos, node_neg) =
+                    self.noise_injection_rows((expected, injection_index), injection)?;
                 let gain_scale = if scales_as_current {
                     multiplicity.sqrt()
                 } else {
                     multiplicity.sqrt().recip()
-                };
-                if !matches!(injection.rhs_sign, -1.0 | 1.0) {
-                    return Err(VmError::InvalidModel(format!(
-                        "noise process {expected} injection RHS sign must be +1 or -1, got {}",
-                        injection.rhs_sign
-                    )));
-                }
-                let (node_pos, node_neg) = match (scales_as_current, injection.branch_ordinal) {
-                    (false, Some(ordinal)) => {
-                        let branch_node = self
-                            .branch_current_indices
-                            .get(ordinal)
-                            .copied()
-                            .ok_or_else(|| {
-                                VmError::InvalidModel(format!(
-                                    "noise process {expected} injection {injection_index} branch ordinal {ordinal} is outside the device mapping"
-                                ))
-                            })?;
-                        (branch_node, 0)
-                    }
-                    _ => (circuit_node(&injection.pos)?, circuit_node(&injection.neg)?),
                 };
                 injections.push(EvaluatedNoiseInjection {
                     node_pos,
@@ -11715,6 +11677,7 @@ impl VerilogADevice {
                 table: source.table.clone(),
                 name,
                 injections,
+                operator_inputs: Vec::new(),
             });
             gains.extend(injection_gains);
         }
@@ -11723,6 +11686,180 @@ impl VerilogADevice {
             gains,
             variable_seed: self.context.variables.to_vec(),
         })
+    }
+
+    /// Whether `injection`, the one `place` counts as `(process, injection)`,
+    /// is a current of the instance rather than an equation of a branch, and
+    /// the circuit's one-based rows it enters with its gain and against it.
+    fn noise_injection_rows(
+        &self,
+        (process, index): (usize, usize),
+        injection: &crate::codegen::CompiledNoiseInjection,
+    ) -> Result<(bool, usize, usize), VmError> {
+        let outside = |endpoint: String| {
+            VmError::InvalidModel(format!(
+                "noise process {process} injection {index} {endpoint} is outside the device mapping"
+            ))
+        };
+        if !matches!(injection.rhs_sign, -1.0 | 1.0) {
+            return Err(VmError::InvalidModel(format!(
+                "noise process {process} injection {index} RHS sign must be +1 or -1, got {}",
+                injection.rhs_sign
+            )));
+        }
+        let scales_as_current = Self::noise_scales_as_current(
+            &self.model,
+            injection.is_current,
+            injection.branch_ordinal,
+            injection.program_idx,
+        );
+        let row = |index: &StampIndex| {
+            let (kind, at, rows) = match index {
+                StampIndex::Terminal(terminal) => ("terminal", *terminal, &self.node_mapping[..]),
+                StampIndex::Internal(node) => {
+                    ("internal node", *node, &self.internal_node_indices[..])
+                }
+                StampIndex::Branch(branch) => ("branch", *branch, &self.branch_current_indices[..]),
+                StampIndex::Ground => return Ok(0),
+            };
+            rows.get(at)
+                .copied()
+                .ok_or_else(|| outside(format!("{kind} {at}")))
+        };
+        Ok(match (scales_as_current, injection.branch_ordinal) {
+            (false, Some(ordinal)) => (false, row(&StampIndex::Branch(ordinal))?, 0),
+            _ => (
+                scales_as_current,
+                row(&injection.pos)?,
+                row(&injection.neg)?,
+            ),
+        })
+    }
+
+    /// How the module's equations, and the inputs of the operators its
+    /// periodic frame carries, move with the output of the frame's `site`,
+    /// where `outputs` are supplied: read along a noise process that moves the
+    /// site's input. The derivatives along an unknown tell it only of a site
+    /// whose input reads one. `None` when no noise moves the input.
+    ///
+    /// The gains of one process with the site's output moving by one for each
+    /// unit of it, less the same gains with the output held, are what the
+    /// output does. A gain is linear in its derivatives, so that is exact, and
+    /// it holds whether or not the process is on at this point.
+    pub fn try_periodic_output_partials(
+        &mut self,
+        circuit_voltages: &[f64],
+        outputs: &[f64],
+        site: usize,
+    ) -> Result<Option<PeriodicOutputPartials>, VmError> {
+        self.require_compiled_noise()?;
+        self.set_periodic_operator_outputs(outputs, None);
+        self.prepare_canonical_noise_operating_point(circuit_voltages)?;
+        let variable_seed = self.context.variables.to_vec();
+        let model = std::sync::Arc::clone(&self.model);
+        let mut failed = None;
+        for (process, source) in model.noise_sources.iter().enumerate() {
+            if !SourceAnalysis::Noise.includes(source) {
+                continue;
+            }
+            let mut injections = Vec::new();
+            let mut gains = Vec::new();
+            for (index, injection) in source.injections.iter().enumerate() {
+                if self.program_active.get(injection.program_idx) != Some(&true) {
+                    continue;
+                }
+                let (current, node_pos, node_neg) =
+                    self.noise_injection_rows((process, index), injection)?;
+                injections.push(EvaluatedNoiseInjection {
+                    node_pos,
+                    node_neg,
+                    gain: num_complex::Complex64::default(),
+                });
+                // The copies of the instance move together with the output.
+                let copies = if current {
+                    self.context.multiplicity
+                } else {
+                    1.0
+                };
+                gains.push(Some((process, index, injection.rhs_sign * copies)));
+            }
+            let plan = NoisePlan {
+                processes: vec![EvaluatedNoiseProcess {
+                    process_id: process,
+                    psd: 1.0,
+                    exponent: None,
+                    table: None,
+                    name: String::new(),
+                    injections,
+                    operator_inputs: Vec::new(),
+                }],
+                gains,
+                variable_seed: variable_seed.clone(),
+            };
+            let held = match self.output_gains(&plan, outputs, None) {
+                Ok(held) => held,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    continue;
+                }
+            };
+            if !held.inputs.contains_key(&(site, process)) {
+                continue;
+            }
+            let moved = self.output_gains(&plan, outputs, Some(site))?;
+            let mut equations = Vec::new();
+            for (held, moved) in held.injections.iter().zip(&moved.injections) {
+                let gain = moved.gain - held.gain;
+                for (row, sign) in [(held.node_pos, -1.0), (held.node_neg, 1.0)] {
+                    if row != 0 {
+                        equations.push((row - 1, sign * gain.re, sign * gain.im));
+                    }
+                }
+            }
+            let inputs = moved
+                .inputs
+                .iter()
+                .filter(|((_, along), _)| *along == process)
+                .map(|(&(reader, along), &partial)| {
+                    let held = held.inputs.get(&(reader, along)).copied().unwrap_or(0.0);
+                    (reader, partial - held)
+                })
+                .collect();
+            return Ok(Some(PeriodicOutputPartials { equations, inputs }));
+        }
+        failed.map_or(Ok(None), Err)
+    }
+
+    /// The gains of `plan`'s process with the frame's operators at `outputs`,
+    /// the `seeded` one's moving with it: a current in the real part, a charge
+    /// in the imaginary one.
+    fn output_gains(
+        &mut self,
+        plan: &NoisePlan,
+        outputs: &[f64],
+        seeded: Option<usize>,
+    ) -> Result<OutputGains, VmError> {
+        self.set_periodic_operator_outputs(outputs, seeded);
+        let (entries, gains) = self.linearize_noise_gains(plan)?;
+        let inputs = self
+            .periodic_operator_record()
+            .map(|record| record.noise_partials.clone())
+            .unwrap_or_default();
+        let noise =
+            crate::small_signal::SmallSignalNoise::new(plan.processes.clone(), entries, gains);
+        if !noise.gains_are_affine() {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "a noise gain of Verilog-A module '{}' is more than a current and a charge",
+                self.model.name
+            )));
+        }
+        // One radian a second, where `a + jω·b` is `a + j·b`.
+        let injections = noise
+            .processes_at(std::f64::consts::TAU.recip())?
+            .into_iter()
+            .flat_map(|process| process.injections)
+            .collect();
+        Ok(OutputGains { injections, inputs })
     }
 
     /// Evaluate coherent, frequency-dependent injections for every
@@ -11787,8 +11924,22 @@ impl VerilogADevice {
     /// [`Self::try_small_signal_noise`].
     fn measure_noise_plan(
         &mut self,
-        plan: NoisePlan,
+        mut plan: NoisePlan,
     ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
+        let (entries, gains) = self.linearize_noise_gains(&plan)?;
+        self.take_noise_into_operators(&mut plan.processes)?;
+        Ok(crate::small_signal::SmallSignalNoise::new(
+            plan.processes,
+            entries,
+            gains,
+        ))
+    }
+
+    /// Each injection's entry among the gains of `plan`, and those gains.
+    fn linearize_noise_gains(
+        &mut self,
+        plan: &NoisePlan,
+    ) -> Result<(Vec<Option<usize>>, crate::small_signal::SmallSignalModel), VmError> {
         let (programs, entries) = plan.gain_entries();
         let gains = if programs.is_empty() {
             crate::small_signal::SmallSignalModel::fixed(Vec::new(), Vec::new())
@@ -11804,11 +11955,48 @@ impl VerilogADevice {
                 ))
             })?
         };
-        Ok(crate::small_signal::SmallSignalNoise::new(
-            plan.processes,
-            entries,
-            gains,
-        ))
+        Ok((entries, gains))
+    }
+
+    /// Give each of `processes` what it adds to the inputs of the operators a
+    /// periodic frame carries, as the gains just measured recorded it.
+    ///
+    /// The `m` parallel copies of an instance are one instance here, whose
+    /// operator holds the mean of theirs, so each copy's own unit train adds
+    /// `1/m` of itself and all of them together `1/sqrt(m)`.
+    fn take_noise_into_operators(
+        &self,
+        processes: &mut [EvaluatedNoiseProcess],
+    ) -> Result<(), VmError> {
+        let Some(record) = self.periodic_operator_record() else {
+            return Ok(());
+        };
+        if record.noisy_parameter.is_some() {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "a noise source of Verilog-A module '{}' moves the initial condition, the \
+                 modulus or the delay of an operator, which a periodic analysis holds",
+                self.model.name
+            )));
+        }
+        if let Some((&(_, process), partial)) = record
+            .noise_partials
+            .iter()
+            .find(|(_, partial)| !partial.is_finite())
+        {
+            return Err(VmError::InvalidNumericResult(format!(
+                "noise process {process} adds {partial} to the input of an operator"
+            )));
+        }
+        let scale = self.context.multiplicity.sqrt().recip();
+        for process in processes {
+            process.operator_inputs = record
+                .noise_partials
+                .iter()
+                .filter(|&(&(_, id), &partial)| id == process.process_id && partial != 0.0)
+                .map(|(&(site, _), &partial)| (site, partial * scale))
+                .collect();
+        }
+        Ok(())
     }
 
     /// The noise processes at `circuit_voltages` before their gains.
@@ -12000,6 +12188,8 @@ impl VerilogADevice {
 
         let operating_point = self.context.variables.clone();
         let mut cut_capacity = 0;
+        // What the first run found each process to add to a solved operator.
+        let mut into_operators = None;
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
             device.context.variables.clear();
             device.context.variables.extend_from_slice(variable_seed);
@@ -12017,6 +12207,16 @@ impl VerilogADevice {
                 return Err(error);
             }
             cut_capacity = tape.cuts.len();
+            if let Some(record) = device.periodic_operator_record() {
+                let first = into_operators.get_or_insert_with(|| record.noise_partials.clone());
+                if *first != record.noise_partials {
+                    return Err(VmError::InvalidRuntimeConfiguration(format!(
+                        "a noise source of Verilog-A module '{}' reaches the input of an operator \
+                         through a gain that varies with frequency",
+                        device.model.name
+                    )));
+                }
+            }
             Ok(Run { entries, tape })
         };
         let measured = (|| {
@@ -12124,7 +12324,12 @@ impl VerilogADevice {
         );
         let model = &device.model;
         let mut vm = Vm::new(&mut device.context);
-        Self::replay_live_assignments(&mut vm, model.noise_assignment_replay(), &live)?;
+        Self::replay_live_assignments(
+            &mut vm,
+            &model.variable_names,
+            model.noise_assignment_replay(),
+            &live,
+        )?;
         gains
             .iter()
             .map(|&(source, injection, scale)| {
@@ -12136,7 +12341,10 @@ impl VerilogADevice {
                         "noise gain names no compiled injection",
                     ))?
                     .gain_program;
-                Ok(vm.execute(program)? * scale)
+                vm.context.derivative_column = crate::vm::DerivativeColumn::Noise(source);
+                let gain = vm.execute(program);
+                vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
+                Ok(gain? * scale)
             })
             .collect()
     }
@@ -12146,6 +12354,7 @@ impl VerilogADevice {
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     fn replay_live_assignments(
         vm: &mut Vm<'_>,
+        names: &[SmolStr],
         steps: &[crate::codegen::AssignmentStep],
         live: &[bool],
     ) -> Result<(), VmError> {
@@ -12154,6 +12363,15 @@ impl VerilogADevice {
         if live.is_empty() {
             return Ok(());
         }
+        let execute_along = |vm: &mut Vm<'_>, slot: usize, program: &BytecodeProgram| {
+            vm.context.derivative_column = names
+                .get(slot)
+                .map(|name| crate::vm::assignment_column(name))
+                .unwrap_or_default();
+            let value = vm.execute(program);
+            vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
+            value
+        };
         for step in steps {
             if !assignment_step_is_live(step, live, AssignmentEffects::SkipTasks) {
                 continue;
@@ -12161,7 +12379,7 @@ impl VerilogADevice {
             match step {
                 AssignmentStep::Task(_) | AssignmentStep::Initialization { .. } => {}
                 AssignmentStep::Assign(assignment) => {
-                    let value = vm.execute(&assignment.program)?;
+                    let value = execute_along(vm, assignment.var_index, &assignment.program)?;
                     *vm.context.variables.get_mut(assignment.var_index).ok_or(
                         VmError::InvalidInstruction(
                             "assignment target variable is outside runtime storage",
@@ -12177,7 +12395,7 @@ impl VerilogADevice {
                     ..
                 } => {
                     let slot = Vm::array_slot(vm.execute(index)?, *base, *len, *lower)?;
-                    let value = vm.execute(value)?;
+                    let value = execute_along(vm, *base, value)?;
                     *vm.context
                         .variables
                         .get_mut(slot)
@@ -12188,7 +12406,7 @@ impl VerilogADevice {
                 AssignmentStep::Loop { condition, body } => {
                     let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
                     while vm.execute(condition)? != 0.0 {
-                        Self::replay_live_assignments(vm, body, live)?;
+                        Self::replay_live_assignments(vm, names, body, live)?;
                         until_poll -= 1;
                         if until_poll == 0 {
                             if rspice_veriloga_runtime::loop_abort::aborted() {
@@ -12354,6 +12572,7 @@ impl VerilogADevice {
                 table: scalar.table,
                 name: scalar.name,
                 injections,
+                operator_inputs: Vec::new(),
             });
             gains.extend(injection_gains);
         }
@@ -12805,6 +13024,30 @@ pub struct EvaluatedNoiseProcess {
     pub table: Option<(Vec<(f64, f64)>, bool)>,
     pub name: String,
     pub injections: Vec<EvaluatedNoiseInjection>,
+    /// What the process adds to the input of each operator whose equation a
+    /// periodic analysis solves, by the operator's place in the frame (see
+    /// [`VerilogADevice::try_install_periodic_noise_frame`]). The injections
+    /// then hold those operators' outputs still. Empty without a frame.
+    pub operator_inputs: Vec<(usize, f64)>,
+}
+
+/// How a module moves with the output of one operator of its periodic frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodicOutputPartials {
+    /// Zero-based rows of the circuit, each with what the module adds to its
+    /// residual, the currents leaving a node: a current, and a charge whose
+    /// rate is one. A row can be named more than once.
+    pub equations: Vec<(usize, f64, f64)>,
+    /// Each operator of the frame whose input noise moves, by its place in
+    /// the frame, with what the output adds to that input.
+    pub inputs: Vec<(usize, f64)>,
+}
+
+/// One process's gains under a periodic frame, and what it adds to each
+/// operator's input by `(site, process)`.
+struct OutputGains {
+    injections: Vec<EvaluatedNoiseInjection>,
+    inputs: std::collections::BTreeMap<(usize, usize), f64>,
 }
 
 /// Where each entry of a small-signal run is stamped, and which equation

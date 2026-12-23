@@ -93,16 +93,6 @@ pub enum PeriodicOperatorAxis {
     Branch(usize),
 }
 
-impl PeriodicOperatorAxis {
-    pub(crate) fn of(axis: Axis) -> Option<Self> {
-        match axis {
-            Axis::Node(node) => Some(Self::Node(node)),
-            Axis::Branch(branch) => Some(Self::Branch(branch)),
-            Axis::Noise(_) => None,
-        }
-    }
-}
-
 /// What one evaluation under a frame saw, indexed like the frame's sites.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PeriodicOperatorRecord {
@@ -115,8 +105,14 @@ pub struct PeriodicOperatorRecord {
     /// `d input / d axis` for each site along each column a derivative
     /// program evaluated it.
     pub input_partials: BTreeMap<(usize, PeriodicOperatorAxis), f64>,
-    /// Sites whose initial condition or delay has a nonzero derivative.
+    /// `d input / d n` for each site along the unit train `n` of each noise
+    /// process, by its `process_id`, a noise gain evaluated it for.
+    pub noise_partials: BTreeMap<(usize, usize), f64>,
+    /// Sites whose initial condition or delay has a nonzero derivative along
+    /// an unknown.
     pub dependent_parameters: Vec<bool>,
+    /// A site whose initial condition, modulus or delay a noise process moves.
+    pub noisy_parameter: Option<usize>,
     /// `d initial condition / d axis` for each `idt` site along each column
     /// a derivative program found it nonzero: the condition's derivative,
     /// for the DC row LRM 2.4 section 4.5.4 gives an `idt`, whose output its
@@ -128,6 +124,11 @@ pub struct PeriodicOperatorRecord {
 #[derive(Clone, Debug)]
 pub(crate) struct PeriodicOperatorFrame {
     sites: Arc<[PeriodicOperatorSite]>,
+    /// How many of the sites, from the first, the analysis solves an equation
+    /// of. What a noise process adds to the input of one of them drives that
+    /// equation; the output of any other is only supplied, and a noise gain
+    /// goes through it as it does without a frame.
+    solved: usize,
     outputs: Vec<f64>,
     seed: Option<usize>,
     /// Whether the instance evaluates under this frame on the interpreter
@@ -147,6 +148,7 @@ impl PeriodicOperatorFrame {
         let count = sites.len();
         Self {
             sites,
+            solved: count,
             outputs: vec![0.0; count],
             seed: None,
             #[cfg(feature = "frame-oracle")]
@@ -202,6 +204,17 @@ impl PeriodicOperatorFrame {
             .position(|site| site.kind == kind && site.slot == slot)
     }
 
+    /// The site a noise process stops at, if the analysis solves its equation
+    /// (see [`Self::solved`](PeriodicOperatorFrame#structfield.solved)).
+    pub(crate) fn solved_site(&self, kind: PeriodicOperatorKind, slot: usize) -> Option<usize> {
+        self.site(kind, slot).filter(|&site| site < self.solved)
+    }
+
+    /// See [`Self::solved`](PeriodicOperatorFrame#structfield.solved).
+    pub(crate) fn solve_first(&mut self, sites: usize) {
+        self.solved = sites.min(self.sites.len());
+    }
+
     /// The output supplied for `site`.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(crate) fn output(&self, site: usize) -> f64 {
@@ -231,18 +244,29 @@ impl PeriodicOperatorFrame {
     pub(crate) fn derivative(
         &mut self,
         site: usize,
-        column: Option<PeriodicOperatorAxis>,
+        column: DerivativeColumn,
         input_derivative: f64,
         parameter_derivative: f64,
     ) -> f64 {
-        if let Some(column) = column {
-            self.record
-                .input_partials
-                .insert((site, column), input_derivative);
+        match column {
+            DerivativeColumn::Unknown(axis) => {
+                self.record
+                    .input_partials
+                    .insert((site, axis), input_derivative);
+            }
+            DerivativeColumn::Noise(process) => {
+                self.record
+                    .noise_partials
+                    .insert((site, process), input_derivative);
+                if parameter_derivative != 0.0 {
+                    self.record.noisy_parameter = Some(site);
+                }
+            }
+            DerivativeColumn::Value | DerivativeColumn::Limiter => {}
         }
-        if parameter_derivative != 0.0 {
+        if parameter_derivative != 0.0 && !matches!(column, DerivativeColumn::Noise(_)) {
             self.record.dependent_parameters[site] = true;
-            if let Some(column) = column
+            if let DerivativeColumn::Unknown(column) = column
                 && self.sites[site].kind == PeriodicOperatorKind::Integral
             {
                 self.record
@@ -265,16 +289,9 @@ pub(crate) enum DerivativeColumn {
     Limiter,
     /// An unknown of the module.
     Unknown(PeriodicOperatorAxis),
-}
-
-impl DerivativeColumn {
-    /// The column a periodic frame records along; it takes no displacement.
-    pub(crate) fn unknown(self) -> Option<PeriodicOperatorAxis> {
-        match self {
-            Self::Unknown(axis) => Some(axis),
-            Self::Value | Self::Limiter => None,
-        }
-    }
+    /// The unit train of the noise process with this `process_id`: a noise
+    /// gain.
+    Noise(usize),
 }
 
 impl From<&crate::codegen::ColumnAxis> for DerivativeColumn {
@@ -288,7 +305,7 @@ impl From<&crate::codegen::ColumnAxis> for DerivativeColumn {
 
 /// The column an assignment to the variable named `name` differentiates
 /// along: a first-order shadow's axis. Nothing else (a primal, a higher-order
-/// shadow, a noise axis) holds a first derivative along a column.
+/// shadow) holds a first derivative along a column.
 pub(crate) fn assignment_column(name: &str) -> DerivativeColumn {
     // A `ddx` write goes through temporaries, whose own name holds a `@d`.
     let name = match name.strip_prefix("@ddx_update") {
@@ -304,19 +321,26 @@ pub(crate) fn assignment_column(name: &str) -> DerivativeColumn {
     if axis == "L" || axis.starts_with("L[") {
         return DerivativeColumn::Limiter;
     }
-    shadow_axis(name)
-        .and_then(PeriodicOperatorAxis::of)
-        .map_or(DerivativeColumn::Value, DerivativeColumn::Unknown)
+    match shadow_axis(name) {
+        Some(Axis::Node(node)) => DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(node)),
+        Some(Axis::Branch(branch)) => {
+            DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch))
+        }
+        Some(Axis::Noise(process)) => DerivativeColumn::Noise(process),
+        None => DerivativeColumn::Value,
+    }
 }
 
 /// A derivative column as compiled code carries it, one `f64` operand: a node
-/// as its index, a branch `b` as `-(b + 1)`, and the two columns no index
-/// encodes as one half and one quarter below zero.
+/// as its index, a branch `b` as `-(b + 1)`, a noise process `p` as `p + 1/2`,
+/// and the two columns no index encodes as one half and one quarter below
+/// zero.
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) fn encode_derivative_column(column: DerivativeColumn) -> f64 {
     match column {
         DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(node)) => node as f64,
         DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch)) => -((branch + 1) as f64),
+        DerivativeColumn::Noise(process) => process as f64 + 0.5,
         DerivativeColumn::Limiter => -0.5,
         DerivativeColumn::Value => -0.25,
     }
@@ -339,6 +363,8 @@ pub(crate) fn decode_derivative_column(tag: f64) -> DerivativeColumn {
         })
     } else if tag == -0.5 {
         DerivativeColumn::Limiter
+    } else if tag == index as f64 + 0.5 {
+        DerivativeColumn::Noise(index.unsigned_abs() as usize)
     } else {
         DerivativeColumn::Value
     }
@@ -351,6 +377,8 @@ impl PeriodicOperatorRecord {
             initial_conditions: vec![None; count],
             delays: vec![None; count],
             input_partials: BTreeMap::new(),
+            noise_partials: BTreeMap::new(),
+            noisy_parameter: None,
             dependent_parameters: vec![false; count],
             initial_condition_partials: BTreeMap::new(),
         }
@@ -378,6 +406,8 @@ mod shadow_axis_tests {
             DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(7)),
             DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(0)),
             DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(12)),
+            DerivativeColumn::Noise(0),
+            DerivativeColumn::Noise(7),
         ] {
             let tag = encode_derivative_column(column);
             assert_eq!(decode_derivative_column(tag), column);
@@ -396,7 +426,7 @@ mod shadow_axis_tests {
             ("x@dI2", branch(2)),
             ("x@dL", DerivativeColumn::Limiter),
             ("a@dL[4]", DerivativeColumn::Limiter),
-            ("x@dN7", DerivativeColumn::Value),
+            ("x@dN7", DerivativeColumn::Noise(7)),
             ("x@d1@d2", DerivativeColumn::Value),
             ("@ddx_update3", DerivativeColumn::Value),
             ("@ddx_update3@d0", node(0)),

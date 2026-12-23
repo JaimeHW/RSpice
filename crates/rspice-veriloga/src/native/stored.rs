@@ -44,8 +44,9 @@ use std::sync::OnceLock;
 /// 16 names the variables an evaluation writes and the Jacobian entries that
 /// are not always zero, computes once what the
 /// derivatives of a CFG entry share, and gives up the register that is read
-/// last.
-const STORED_IMAGE_FORMAT: u32 = 16;
+/// last. 17 passes an operator's derivative inside a noise gain the noise
+/// process it is along.
+const STORED_IMAGE_FORMAT: u32 = 17;
 
 /// A compiled native image another process can install.
 ///

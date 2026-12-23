@@ -13,7 +13,7 @@ use super::context::{
     INTEGRATION_CANDIDATE_FAILED, INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE,
     INTEGRATION_CANDIDATE_VALID,
 };
-use super::{PeriodicOperatorKind, VmContext, VmError};
+use super::{DerivativeColumn, PeriodicOperatorKind, VmContext, VmError};
 use crate::array_index::{ArrayIndexError, checked_array_slot, saturated_array_upper};
 use crate::codegen::{BytecodeProgram, Instruction};
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
@@ -215,6 +215,19 @@ pub(crate) fn execute_zi_state_derivative(
 }
 
 impl<'a> Vm<'a> {
+    /// Whether the derivative running is along a noise process and of an
+    /// operator whose equation the periodic analysis solves. A noise gain
+    /// stops there: what the process adds to the operator's input drives that
+    /// equation, so no small-signal tape cuts it.
+    fn frames_noise(&self, kind: PeriodicOperatorKind, slot: usize) -> bool {
+        matches!(self.context.derivative_column, DerivativeColumn::Noise(_))
+            && self
+                .context
+                .periodic_frame
+                .as_deref()
+                .is_some_and(|frame| frame.solved_site(kind, slot).is_some())
+    }
+
     #[cfg(any(
         feature = "native",
         not(all(feature = "wasm-jit", target_arch = "wasm32"))
@@ -948,7 +961,9 @@ impl<'a> Vm<'a> {
             Instruction::DdtDerivativeState(idx) => {
                 let input = self.pop()?;
                 let primal = self.pop()?;
-                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                if !self.frames_noise(PeriodicOperatorKind::Derivative, *idx)
+                    && let Some(tape) = self.context.small_signal_tape.as_deref_mut()
+                {
                     let output = tape.cut(Cut::Derivative(*idx), input);
                     self.stack.push(output);
                     return Ok(());
@@ -975,7 +990,7 @@ impl<'a> Vm<'a> {
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Derivative, *idx)
                 {
-                    let column = self.context.derivative_column.unknown();
+                    let column = self.context.derivative_column;
                     let tangent = frame.derivative(site, column, input, 0.0);
                     self.stack.push(tangent);
                     return Ok(());
@@ -1020,7 +1035,14 @@ impl<'a> Vm<'a> {
                 let offset = if wrapped { self.pop()? } else { 0.0 };
                 let modulus = if wrapped { self.pop()? } else { 1.0 };
                 let value = self.pop()?;
-                if let Some(tape) = self.context.small_signal_tape.as_deref() {
+                let kind = if wrapped {
+                    PeriodicOperatorKind::WrappedIntegral
+                } else {
+                    PeriodicOperatorKind::Integral
+                };
+                if !self.frames_noise(kind, *idx)
+                    && let Some(tape) = self.context.small_signal_tape.as_deref()
+                {
                     let origin = tape.origin(*idx).or_else(|| {
                         self.context
                             .idtmod_origins
@@ -1071,11 +1093,6 @@ impl<'a> Vm<'a> {
                         "integral derivative operands must be finite".into(),
                     ));
                 }
-                let kind = if wrapped {
-                    PeriodicOperatorKind::WrappedIntegral
-                } else {
-                    PeriodicOperatorKind::Integral
-                };
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(kind, *idx)
                 {
@@ -1088,7 +1105,7 @@ impl<'a> Vm<'a> {
                     } else {
                         ic_derivative
                     };
-                    let column = self.context.derivative_column.unknown();
+                    let column = self.context.derivative_column;
                     let tangent = frame.derivative(site, column, input_derivative, parameter);
                     self.stack.push(tangent);
                     return Ok(());
@@ -1431,7 +1448,9 @@ impl<'a> Vm<'a> {
                 let delay_time = self.pop()?;
                 let input_derivative = self.pop()?;
                 let input = self.pop()?;
-                if self.context.small_signal_tape.is_some() {
+                if self.context.small_signal_tape.is_some()
+                    && !self.frames_noise(PeriodicOperatorKind::Delay, *buffer_id)
+                {
                     let delay = self
                         .context
                         .delay_buffers
@@ -1477,7 +1496,7 @@ impl<'a> Vm<'a> {
                     let tangent = if mixed {
                         0.0
                     } else {
-                        let column = self.context.derivative_column.unknown();
+                        let column = self.context.derivative_column;
                         frame.derivative(site, column, input_derivative, delay_derivative)
                     };
                     self.stack.push(tangent);
@@ -1965,7 +1984,9 @@ impl<'a> Vm<'a> {
             // Static DAE observations retain only the direct input action.
             Instruction::LaplaceStateDerivative(filter_id) => {
                 let input_derivative = self.pop()?;
-                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                if !self.frames_noise(PeriodicOperatorKind::Laplace, *filter_id)
+                    && let Some(tape) = self.context.small_signal_tape.as_deref_mut()
+                {
                     let output = tape.cut(Cut::Laplace(*filter_id), input_derivative);
                     self.stack.push(output);
                     return Ok(());
@@ -1973,7 +1994,7 @@ impl<'a> Vm<'a> {
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Laplace, *filter_id)
                 {
-                    let column = self.context.derivative_column.unknown();
+                    let column = self.context.derivative_column;
                     let tangent = frame.derivative(site, column, input_derivative, 0.0);
                     self.stack.push(tangent);
                     return Ok(());

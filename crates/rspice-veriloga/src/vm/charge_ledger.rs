@@ -84,7 +84,7 @@ impl ChargeLedger {
             DerivativeColumn::Unknown(PeriodicOperatorAxis::Node(node)) => node,
             DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch)) => self.nodes + branch,
             DerivativeColumn::Limiter => self.unknowns,
-            DerivativeColumn::Value => {
+            DerivativeColumn::Value | DerivativeColumn::Noise(_) => {
                 partials[slot] = f64::NAN;
                 return;
             }

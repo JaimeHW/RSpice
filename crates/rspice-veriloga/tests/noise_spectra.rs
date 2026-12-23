@@ -359,3 +359,88 @@ fn malformed_spectra_identify_the_filename_and_the_offending_cell() {
     let zero = measured("'{0,1}", true, "").unwrap_err().to_string();
     assert!(zero.contains("positive"), "{zero}");
 }
+
+/// A phase that no unknown moves still moves the module's equations, by what
+/// a periodic analysis reads along the noise in its input: a current of every
+/// copy, a charge, a branch equation, which the copies share, and the input of
+/// another operator. It is the same where the noise is switched off.
+#[test]
+fn what_a_noisy_phase_moves_is_read_along_its_noise() {
+    use rspice_veriloga::vm::PeriodicOperatorKind;
+    const COPIES: f64 = 3.0;
+    let source = r#"
+        module dut(a, b, c); inout a, b, c; electrical a, b, c; real w, y, z;
+        analog begin
+            if (V(a) > 0) w = white_noise(1e-12, "fm"); else w = 0;
+            y = idtmod(1e3 + w, 0.25, 1.0);
+            z = idt(4.0 * y, 0.0);
+            I(a) <+ 2.0 * sin(y) + 5.0 * w;
+            I(a, c) <+ ddt(3e-9 * y * y);
+            V(b) <+ 0.5 * y;
+            I(c) <+ 1e-3 * z;
+        end endmodule"#;
+    let runtime = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    let mut device = VerilogADevice::try_new_with_canonical_ir(
+        "X",
+        runtime.model,
+        &runtime.canonical_ir,
+        &[1, 2, 3],
+    )
+    .unwrap();
+    device.set_branch_current_indices(&[4]);
+    device.set_multiplicity(COPIES);
+    device.try_set_analysis_type(2).unwrap();
+    let sites = device.periodic_operator_sites();
+    device.try_install_periodic_operator_frame(&sites).unwrap();
+    let place = |kind| sites.iter().position(|site| site.kind == kind).unwrap();
+    let phase = place(PeriodicOperatorKind::WrappedIntegral);
+    let integral = place(PeriodicOperatorKind::Integral);
+    let mut outputs = [0.0; 2];
+    (outputs[phase], outputs[integral]) = (0.3, 0.1);
+    for on in [1.0, -1.0] {
+        let voltages = [on, 0.15, 0.0, 0.0];
+        let moved = device
+            .try_periodic_output_partials(&voltages, &outputs, phase)
+            .unwrap()
+            .expect("noise moves the phase");
+        let mut rows = [(0.0, 0.0); 4];
+        for (row, current, charge) in moved.equations {
+            rows[row].0 += current;
+            rows[row].1 += charge;
+        }
+        let charge = COPIES * 6e-9 * 0.3;
+        let expected = [
+            (COPIES * 2.0 * 0.3_f64.cos(), charge),
+            (0.0, 0.0),
+            (0.0, -charge),
+            (-0.5, 0.0),
+        ];
+        for (row, (actual, expected)) in rows.into_iter().zip(expected).enumerate() {
+            for (actual, expected) in [(actual.0, expected.0), (actual.1, expected.1)] {
+                assert!(
+                    (actual - expected).abs() <= 1e-14 * f64::abs(expected),
+                    "V(a) = {on}, row {row}: {actual:e}, not {expected:e}"
+                );
+            }
+        }
+        assert_eq!(
+            moved.inputs.iter().find(|&&(site, _)| site == integral),
+            Some(&(integral, 4.0)),
+            "V(a) = {on}"
+        );
+    }
+    // The other integral reads the phase alone, whose output is held.
+    let moved = device
+        .try_periodic_output_partials(&[1.0, 0.15, 0.0, 0.0], &outputs, integral)
+        .unwrap()
+        .expect("noise is differentiated through the integral's input");
+    let current: f64 = moved
+        .equations
+        .iter()
+        .filter(|&&(row, ..)| row == 2)
+        .map(|&(_, current, _)| current)
+        .sum();
+    assert!((current - COPIES * 1e-3).abs() <= 1e-14 * COPIES * 1e-3);
+}

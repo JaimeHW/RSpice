@@ -2474,7 +2474,8 @@ fn lower_noise_gains(
     collect_assignment_dependencies(&replay, &mut replay_reads);
     let mut gains = Vec::with_capacity(model.noise_sources.len());
     let mut gain_reads = Vec::with_capacity(model.noise_sources.len());
-    for source in &model.noise_sources {
+    for (process, source) in model.noise_sources.iter().enumerate() {
+        let limits = limits.with_derivative_column(crate::vm::DerivativeColumn::Noise(process));
         let mut programs = Vec::with_capacity(source.injections.len());
         let mut reads = Vec::with_capacity(source.injections.len());
         for injection in &source.injections {

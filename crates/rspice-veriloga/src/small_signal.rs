@@ -670,6 +670,18 @@ impl SmallSignalNoise {
         self.processes.is_empty()
     }
 
+    /// Whether every injection gain is `a + jω·b`: no operator but a `ddt`
+    /// shapes one, and no `ddt` inside another.
+    pub fn gains_are_affine(&self) -> bool {
+        match &self.gains.dynamics {
+            Dynamics::Static => true,
+            Dynamics::Flat { classes } => classes
+                .iter()
+                .all(|class| !class.reached || matches!(class.transfer, Transfer::Derivative)),
+            Dynamics::Nested { .. } => false,
+        }
+    }
+
     /// The processes with their injection gains at `frequency_hz`.
     pub fn processes_at(&self, frequency_hz: f64) -> Result<Vec<EvaluatedNoiseProcess>, VmError> {
         if !frequency_hz.is_finite() || frequency_hz < 0.0 {

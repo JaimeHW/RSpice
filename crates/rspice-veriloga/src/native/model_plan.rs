@@ -219,10 +219,9 @@ impl NativeModelPlan {
     /// Both routes tag every such derivative as they lower it, so this finds
     /// nothing unless a lowering path lost a column: a compiler defect. Such
     /// a derivative would leave its term out of the frame's record, and so
-    /// out of the periodic solver's Jacobian.
-    ///
-    /// The noise programs are not walked: they run under the small-signal
-    /// tape, which every operator derivative answers before a frame.
+    /// out of the periodic solver's Jacobian; in a noise gain, the small-signal
+    /// tape would answer it instead, and the noise would miss the operator's
+    /// own equation.
     pub(crate) fn untagged_carried_derivative(
         &self,
         model: &CompiledModel,
@@ -297,7 +296,7 @@ impl NativeModelPlan {
             published_current_pairs: _,
             current_dependencies: _,
             assignment_coverage: _,
-            noise: _,
+            noise,
             // Nothing of it runs under a periodic frame.
             setup: _,
         } = self;
@@ -321,6 +320,14 @@ impl NativeModelPlan {
                     .chain(reactive_jacobians.iter().flatten())
                     .find_map(program)
             })
+            // The metadata holds powers, which nothing differentiates.
+            .or_else(|| {
+                noise
+                    .replay
+                    .iter()
+                    .find_map(|inner| assignment_defect(inner, &postfix))
+            })
+            .or_else(|| noise.gains.iter().flatten().find_map(program))
     }
 
     /// The Jacobian entries of each stamp program that can be other than zero,

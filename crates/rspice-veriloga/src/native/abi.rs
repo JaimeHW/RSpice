@@ -4330,11 +4330,12 @@ pub(crate) fn table_derivative_helper(
 /// ([`crate::vm::encode_derivative_column`]), and `packed` the operator and its slot
 /// ([`crate::jit::expr::FramedOperator::pack`]).
 ///
-/// Under a periodic frame that lists the site (and no small-signal tape,
-/// which comes first, as in the interpreter) the frame records the input's
+/// Under a periodic frame that lists the site the frame records the input's
 /// and the parameter's derivatives along the column and supplies the
 /// output's tangent, exactly as the interpreter's frame does; anywhere else
-/// the operator's own derivative helper runs on the leading operands.
+/// the operator's own derivative helper runs on the leading operands. A
+/// small-signal tape comes before the frame, but not along a noise process,
+/// whose gains stop at the operators the analysis solves the equations of.
 ///
 /// # Safety
 /// `operands` points to the operator's operands and the column, and `ctx`
@@ -4351,14 +4352,21 @@ pub unsafe extern "C" fn rspice_framed_derivative_native(
         set_native_context_error_ptr(ctx, "native framed derivative names no operator");
         return 0.0;
     };
+    let column =
+        || crate::vm::decode_derivative_column(unsafe { *operands.add(operator.operands()) });
     if !operands.is_null()
         && let Some(context) = unsafe { ctx.as_ref() }
-        && context.small_signal_tape.is_null()
         && let Some(frame) = unsafe { context.periodic_frame.as_mut() }
-        && let Some(site) = frame.site(operator.kind(), slot)
+        && let Some(site) = if context.small_signal_tape.is_null() {
+            frame.site(operator.kind(), slot)
+        } else if matches!(column(), crate::vm::DerivativeColumn::Noise(_)) {
+            frame.solved_site(operator.kind(), slot)
+        } else {
+            None
+        }
     {
         let operands = unsafe { std::slice::from_raw_parts(operands, operator.operands() + 1) };
-        let column = crate::vm::decode_derivative_column(operands[operator.operands()]).unknown();
+        let column = column();
         return match operator {
             FramedOperator::Ddt => {
                 if !operands[0].is_finite() || !operands[1].is_finite() {
