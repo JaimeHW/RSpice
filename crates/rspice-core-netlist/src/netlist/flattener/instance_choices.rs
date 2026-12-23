@@ -95,6 +95,8 @@ pub struct InstanceBodies<'n> {
     lines: RefCell<Option<LineByLine<'n>>>,
     /// The scopes of every branch.
     branches: OnceCell<HashSet<&'n str>>,
+    /// The X lines of the deck's top level, by name in upper case.
+    top_level: OnceCell<HashMap<String, &'n Element>>,
     /// Whether any subcircuit of the deck leaves its instances a choice.
     choosing: bool,
 }
@@ -106,6 +108,7 @@ impl<'n> InstanceBodies<'n> {
             choices: OnceCell::new(),
             lines: RefCell::new(None),
             branches: OnceCell::new(),
+            top_level: OnceCell::new(),
             choosing: netlist.instances_choose(),
         }
     }
@@ -122,6 +125,22 @@ impl<'n> InstanceBodies<'n> {
 
     pub fn netlist(&self) -> &'n Netlist {
         self.netlist
+    }
+
+    /// The X line `name` of the deck's top level. A caller that follows many
+    /// names down the hierarchy starts here, not at the list of the elements.
+    pub fn top_level_instance(&self, name: &str) -> Option<&'n Element> {
+        let lines = self.top_level.get_or_init(|| {
+            let mut lines = HashMap::new();
+            for element in &self.netlist.elements {
+                if matches!(element.kind, ElementKind::Subcircuit { .. }) {
+                    let name = element.name.to_ascii_uppercase();
+                    lines.entry(name).or_insert(element);
+                }
+            }
+            lines
+        });
+        lines.get(&name.to_ascii_uppercase()).copied()
     }
 
     /// The elements the instance `path` (`X1.X2`) has of `definition`, the

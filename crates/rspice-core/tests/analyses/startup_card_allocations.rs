@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::{StartupDirectiveRecord, StartupDirectiveScope};
 
 use super::allocations;
@@ -122,5 +123,28 @@ fn four_times_more_instances_of_a_startup_card_use_near_linear_allocation_volume
             large <= 6 * small,
             "{directive} blocks={blocks}: {small} -> {large}"
         );
+    }
+}
+
+/// Bytes an operating point of `count` instances with a startup card each
+/// allocates.
+fn solved(count: usize, directive: &str) -> usize {
+    let source = instanced_source(count, directive, 0);
+    let parsed = rspice_core::Netlist::parse(&source).unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let (result, bytes) = allocations::measured(|| engine.run_dc_op(&parsed));
+    result.unwrap();
+    bytes
+}
+
+#[test]
+fn four_times_more_startup_nodes_are_found_with_near_linear_allocation_volume() {
+    for directive in [".IC", ".NODESET"] {
+        let small = solved(256, directive);
+        let large = solved(1024, directive);
+        println!("{directive}: bytes256={small} bytes1024={large}");
+        // A list of the deck's elements for each node that is looked up is
+        // quadratic (approaching 16x); the 6x ceiling is the one above.
+        assert!(large <= 6 * small, "{directive}: {small} -> {large}");
     }
 }

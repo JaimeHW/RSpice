@@ -1074,20 +1074,23 @@ impl Engine {
         local_node: &str,
     ) -> Option<String> {
         let netlist = bodies.netlist();
-        let mut elements: Vec<_> = netlist.elements.iter().map(Cow::Borrowed).collect();
         let root_subcircuits = netlist.subcircuits.as_slice();
-        let mut subcircuits = root_subcircuits;
+        let mut around: Option<&SubcircuitDef> = None;
         let mut prefix = String::new();
         let mut node_map: HashMap<String, String> = HashMap::new();
 
         for instance_name in instance_names {
-            let instance = elements.iter().find(|element| {
-                element.name.eq_ignore_ascii_case(instance_name)
-                    && matches!(element.kind, ElementKind::Subcircuit { .. })
-            })?;
+            let instance = match around {
+                None => Cow::Borrowed(bodies.top_level_instance(instance_name)?),
+                Some(subckt) => bodies.elements(&prefix, subckt).find(|element| {
+                    element.name.eq_ignore_ascii_case(instance_name)
+                        && matches!(element.kind, ElementKind::Subcircuit { .. })
+                })?,
+            };
             let ElementKind::Subcircuit { subckt_name, .. } = &instance.kind else {
                 return None;
             };
+            let subcircuits = around.map_or(root_subcircuits, |subckt| &subckt.nested_subcircuits);
             let subckt = Self::find_subcircuit_definition(subcircuits, subckt_name)
                 .or_else(|| Self::find_subcircuit_definition(root_subcircuits, subckt_name))?;
 
@@ -1110,8 +1113,7 @@ impl Engine {
                 format!("{}.{}", prefix, instance.name)
             };
             node_map = child_node_map;
-            elements = bodies.elements(&prefix, subckt).collect();
-            subcircuits = subckt.nested_subcircuits.as_slice();
+            around = Some(subckt);
         }
 
         Some(Self::remap_hierarchical_node_name(
@@ -1127,6 +1129,15 @@ impl Engine {
         circuit: &crate::CircuitData,
         node_name: &str,
     ) -> Option<usize> {
+        // The first candidate is the name as it is written, which most
+        // startup cards spell as the circuit does. The others take a walk
+        // down the hierarchy.
+        let ground_policy = bodies.netlist().ground_policy();
+        if ground_policy.canonical_node(node_name) != "0"
+            && let Some(node) = circuit.get_node_by_name(node_name)
+        {
+            return Some(node);
+        }
         Self::node_lookup_candidates_in(bodies, node_name)
             .into_iter()
             .find_map(|candidate| circuit.get_node_by_name(&candidate))

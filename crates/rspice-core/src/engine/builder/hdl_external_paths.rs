@@ -23,19 +23,30 @@ use std::collections::HashMap;
 
 use crate::circuit::CircuitData;
 use crate::engine::SimulationError;
-use crate::netlist::{Element, ElementKind, InstanceBodies, Netlist};
+use crate::netlist::{Element, ElementKind, InstanceBodies, Netlist, SubcircuitDef};
 
 /// One scope of the deck's hierarchy: the root, or a subcircuit instance.
 struct Scope<'a> {
     /// Its flattened path; empty at the root.
     path: String,
-    /// The elements the instance has.
-    elements: Vec<Cow<'a, Element>>,
+    /// What it is an instance of; none at the root.
+    definition: Option<&'a SubcircuitDef>,
     /// Its ports, each with the flattened net the instance connects it to.
     ports: Vec<(&'a str, String)>,
 }
 
-impl Scope<'_> {
+impl<'a> Scope<'a> {
+    /// The elements it has.
+    fn elements<'s>(
+        &'s self,
+        bodies: &'s InstanceBodies<'a>,
+    ) -> Box<dyn Iterator<Item = Cow<'a, Element>> + 's> {
+        match self.definition {
+            None => Box::new(bodies.netlist().elements.iter().map(Cow::Borrowed)),
+            Some(definition) => Box::new(bodies.elements(&self.path, definition)),
+        }
+    }
+
     /// The flattened name of `local`, a net named inside this scope.
     fn net(&self, netlist: &Netlist, local: &str) -> String {
         if let Some((_, actual)) = self
@@ -60,26 +71,27 @@ impl Scope<'_> {
 
     /// The nets its definition names, ports first, each once, as a refusal
     /// lists them: in lower case, as the deck's names are case-insensitive.
-    fn net_names(&self, netlist: &Netlist) -> Vec<String> {
+    fn net_names(&self, bodies: &InstanceBodies<'a>) -> Vec<String> {
+        let ground_policy = bodies.netlist().ground_policy();
         let mut names: Vec<String> = self
             .ports
             .iter()
             .map(|(port, _)| port.to_ascii_lowercase())
             .collect();
-        for node in self.elements.iter().flat_map(|element| &element.nodes) {
-            if !netlist.ground_policy().is_ground(node)
-                && !names.iter().any(|name| name.eq_ignore_ascii_case(node))
-            {
-                names.push(node.to_ascii_lowercase());
+        for element in self.elements(bodies) {
+            for node in &element.nodes {
+                if !ground_policy.is_ground(node)
+                    && !names.iter().any(|name| name.eq_ignore_ascii_case(node))
+                {
+                    names.push(node.to_ascii_lowercase());
+                }
             }
         }
         names
     }
 
-    fn element(&self, name: &str) -> Option<&Element> {
-        self.elements
-            .iter()
-            .map(Cow::as_ref)
+    fn element(&self, bodies: &InstanceBodies<'a>, name: &str) -> Option<Cow<'a, Element>> {
+        self.elements(bodies)
             .find(|element| element.name.eq_ignore_ascii_case(name))
     }
 
@@ -112,14 +124,18 @@ fn deepest_scope<'a>(bodies: &InstanceBodies<'a>, segments: &[&str]) -> (Scope<'
     let netlist = bodies.netlist();
     let mut scope = Scope {
         path: String::new(),
-        elements: netlist.elements.iter().map(Cow::Borrowed).collect(),
+        definition: None,
         ports: Vec::new(),
     };
     let mut at = 0;
     'descend: while segments.len() - at > 1 {
         for len in (1..segments.len() - at).rev() {
             let name = segments[at..at + len].join(".");
-            let Some(element) = scope.element(&name) else {
+            let element = match scope.definition {
+                None => bodies.top_level_instance(&name).map(Cow::Borrowed),
+                Some(_) => scope.element(bodies, &name),
+            };
+            let Some(element) = element else {
                 continue;
             };
             let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
@@ -144,8 +160,8 @@ fn deepest_scope<'a>(bodies: &InstanceBodies<'a>, segments: &[&str]) -> (Scope<'
                 format!("{}.{}", scope.path, element.name)
             };
             scope = Scope {
-                elements: bodies.elements(&path, definition).collect(),
                 path,
+                definition: Some(definition),
                 ports,
             };
             at += len;
@@ -190,10 +206,10 @@ fn resolve_node(
     if !scope.path.is_empty() {
         detail.push_str(&format!(
             "; its nodes are {}",
-            scope.net_names(netlist).join(", ")
+            scope.net_names(bodies).join(", ")
         ));
     }
-    if scope.element(&leaf).is_some() {
+    if scope.element(bodies, &leaf).is_some() {
         detail.push_str(&format!(
             "; `{leaf}` is an element, whose current `\"flow\"` reads"
         ));
@@ -211,9 +227,10 @@ fn resolve_branch(
     let segments: Vec<&str> = flat.split('.').collect();
     let (scope, at) = deepest_scope(bodies, &segments);
     let leaf = segments[at..].join(".");
-    let element = scope.element(&leaf);
-    let capacitor =
-        element.is_some_and(|element| matches!(element.kind, ElementKind::Capacitor { .. }));
+    let element = scope.element(bodies, &leaf);
+    let capacitor = element
+        .as_ref()
+        .is_some_and(|element| matches!(element.kind, ElementKind::Capacitor { .. }));
     if !capacitor && let Some(branch) = circuit.get_branch_by_name(&flat) {
         return Ok(circuit.get_branch_matrix_index(branch));
     }
@@ -226,8 +243,7 @@ fn resolve_branch(
     let mut detail = format!("{} has no element `{leaf}`", scope.describe());
     if !scope.path.is_empty() {
         let names: Vec<String> = scope
-            .elements
-            .iter()
+            .elements(bodies)
             .map(|element| element.name.to_ascii_lowercase())
             .collect();
         detail.push_str(&format!("; its elements are {}", names.join(", ")));
