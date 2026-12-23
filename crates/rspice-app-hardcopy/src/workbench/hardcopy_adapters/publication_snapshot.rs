@@ -449,9 +449,7 @@ pub fn engineering_publication(
 fn model_reference(component: &crate::state::Component) -> Option<ModelReference> {
     let binding = component.library_cell.as_ref()?;
     let name = binding
-        .generated_veriloga
-        .as_ref()
-        .map(|generated| generated.model_name.as_str())
+        .part_name()
         .or(binding.module_name.as_deref())
         .unwrap_or(binding.cell.as_str());
     Some(ModelReference {

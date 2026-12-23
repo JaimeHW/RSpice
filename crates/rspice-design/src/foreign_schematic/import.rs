@@ -3356,8 +3356,6 @@ fn draw_rspice_glyph_at_the_source_pin_span(
     tie: Option<(&str, &str)>,
 ) -> bool {
     use crate::symbol_artwork::SymbolLibrary;
-    static ARTWORK: std::sync::LazyLock<Option<SymbolLibrary>> =
-        std::sync::LazyLock::new(|| SymbolLibrary::load_embedded().ok());
     let pins = terminals.iter().map(|(_, pin)| *pin).collect::<Vec<_>>();
     let offsets = |candidate: &Component| -> Vec<Point> {
         let placed = candidate.terminal_positions();
@@ -3394,9 +3392,7 @@ fn draw_rspice_glyph_at_the_source_pin_span(
     turned.pos = Point::default();
     turned.rotation = rotation;
     turned.mirror_h = mirrored;
-    let Some(runs) = ARTWORK
-        .as_ref()
-        .and_then(|library| library.placed_artwork(&turned))
+    let Some(runs) = SymbolLibrary::embedded().and_then(|library| library.placed_artwork(&turned))
     else {
         return false;
     };

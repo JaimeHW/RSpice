@@ -174,9 +174,9 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         }
         if binding.is_generated_veriloga() {
             return match crate::state::validate_generated_veriloga_binding(binding) {
-                Ok(descriptor) => ComponentModelEvidence::resolved(descriptor.model_name),
+                Ok(_) => ComponentModelEvidence::resolved(binding.master_name()),
                 Err(error) => ComponentModelEvidence::failed(
-                    binding.cell.clone(),
+                    binding.master_name(),
                     Problem::Failure,
                     format!("Model invalid: {error}"),
                 ),

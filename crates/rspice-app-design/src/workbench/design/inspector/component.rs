@@ -104,35 +104,11 @@ pub(super) fn containing_occurrence_path(model: &Model) -> String {
 }
 
 /// What a component is, for its title and wherever a part's kind is named:
-/// a built-in's catalog name, a generated module's name, a cell instance's
-/// cell, else the name of the palette row that places its device in its
-/// drawing ("Zener Diode").
+/// a built-in's catalog name ("BSIM-BULK"), a cell instance's cell, else the
+/// name of the palette row that places its device in its drawing ("Zener
+/// Diode").
 pub fn component_title_kind(component: &Component) -> String {
-    let binding = component.library_cell.as_ref();
-    if let Some((descriptor, _)) = binding
-        .filter(|binding| binding.is_builtin_converter())
-        .and_then(|binding| {
-            rspice_design::schematic::converter_catalog::validate_converter_binding(binding).ok()
-        })
-    {
-        return descriptor.display_name.to_owned();
-    }
-    if binding.is_some_and(|binding| binding.is_builtin_nport()) {
-        return rspice_design::schematic::nport_catalog::NPORT_DISPLAY_NAME.to_owned();
-    }
-    if let Some(descriptor) = binding
-        .filter(|binding| binding.is_builtin_functional())
-        .and_then(|binding| crate::state::validate_builtin_functional_binding(binding).ok())
-    {
-        return descriptor.display_name.to_owned();
-    }
-    if let Some(descriptor) = binding
-        .filter(|binding| binding.is_generated_veriloga())
-        .and_then(|binding| crate::state::validate_generated_veriloga_binding(binding).ok())
-    {
-        return descriptor.module_name.to_owned();
-    }
-    binding.map_or_else(
+    component.library_cell.as_ref().map_or_else(
         || {
             rspice_schematic_editor::part_kind_name(
                 component.kind,
@@ -140,7 +116,7 @@ pub fn component_title_kind(component: &Component) -> String {
             )
             .into_owned()
         },
-        |binding| binding.cell.clone(),
+        |binding| binding.master_name().to_owned(),
     )
 }
 

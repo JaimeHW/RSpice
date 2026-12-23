@@ -198,7 +198,14 @@ impl Walk<'_> {
                     .tree
                     .is_expanded(&NavigatorTreeNode::Occurrence(path.fold_key())));
         let mut matched = !filtering
-            || matches_query(self.source.query, &[label.as_str(), &master.display_path()]);
+            || matches_query(
+                self.source.query,
+                &[
+                    label.as_str(),
+                    &master.display_path(),
+                    master_name(&master.library, &master.cell),
+                ],
+            );
         let mut children = Vec::new();
         if unfold {
             matched |= self.visit_children(path, &master, ancestry, budget, &mut children);
@@ -255,7 +262,11 @@ impl Walk<'_> {
             if filtering
                 && !matches_query(
                     self.source.query,
-                    &[placed.name.as_str(), &placed.requested.display_path()],
+                    &[
+                        placed.name.as_str(),
+                        &placed.requested.display_path(),
+                        master_name(&placed.requested.library, &placed.requested.cell),
+                    ],
                 )
             {
                 continue;
@@ -323,6 +334,12 @@ pub fn authored_view(libraries: &LibraryManager, reference: &CellViewRef) -> boo
         .and_then(|library| library.get_cell(&reference.cell))
         .and_then(|cell| cell.get_view(&reference.view))
         .is_some()
+}
+
+/// The name a reader knows the master `library`/`cell` by: a built-in part's
+/// own, else the cell's.
+fn master_name<'a>(library: &str, cell: &'a str) -> &'a str {
+    LibraryCellInstance::part_name_of(library, cell).unwrap_or(cell)
 }
 
 /// Whether a master places anything at all. This is what decides a disclosure
@@ -420,6 +437,7 @@ pub fn declared_masters(
                 reference.library.as_str(),
                 reference.cell.as_str(),
                 reference.view.as_str(),
+                master_name(&reference.library, &reference.cell),
             ],
         ) {
             continue;
@@ -745,7 +763,7 @@ pub(super) fn masters_section(
                         fold: RailFold::Tree(cell_node.clone()),
                     }),
                     icon: WorkbenchIcon::Design,
-                    label: cell.as_str(),
+                    label: master_name(library, cell),
                     mono: false,
                     meta: Some(view_count.as_str()),
                     alert: false,
@@ -989,7 +1007,8 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 let note = row
                     .state
                     .note()
-                    .map_or_else(|| row.master.cell.clone(), str::to_owned);
+                    .unwrap_or_else(|| master_name(&row.master.library, &row.master.cell))
+                    .to_owned();
                 let mut response = tree_row(
                     ui,
                     TreeRow {

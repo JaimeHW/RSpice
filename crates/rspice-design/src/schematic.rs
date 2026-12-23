@@ -32,6 +32,7 @@ pub mod ground_names;
 pub mod hierarchy;
 pub mod history;
 pub mod identity;
+pub(crate) mod ink;
 pub mod interface_repair;
 pub mod junction_candidates;
 pub mod junction_edit;
@@ -58,6 +59,8 @@ mod replacement_wires;
 pub mod rotation;
 pub mod select_same;
 pub mod selection;
+#[cfg(test)]
+mod shelf_sweep;
 pub mod spice_directive;
 pub mod stretch;
 pub mod terminal_connection;

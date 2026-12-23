@@ -12,7 +12,6 @@ use super::parts::{CanvasFacts, CanvasParts};
 use crate::state::part_placement::PartPlacement;
 use crate::state::{
     ComponentType, LibraryCellInstance, NetLabel, NetLabelKind, PendingStimulusPlacement, Point,
-    functional_part,
 };
 
 use super::selection_transform::SelectionTransform;
@@ -120,14 +119,10 @@ impl SchematicShelfDragPayload {
         match self {
             Self::FolderPart { part, .. } => part.placement_label(),
             Self::Primitive(kind) => rspice_schematic_editor::primitive_name(*kind).to_owned(),
-            Self::LibraryCell(binding) => binding
-                .builtin_functional
-                .as_ref()
-                .and_then(|contract| functional_part(&contract.stable_id))
-                .map_or_else(
-                    || format!("{}/{}", binding.library, binding.cell),
-                    |part| part.display_name.to_owned(),
-                ),
+            Self::LibraryCell(binding) => binding.part_name().map_or_else(
+                || format!("{}/{}", binding.library, binding.cell),
+                str::to_owned,
+            ),
             Self::Stimulus(placement) => placement.definition().to_owned(),
             // The row's own name, and the card when it carries one: "Zener
             // Diode", "Diode 1N4148".

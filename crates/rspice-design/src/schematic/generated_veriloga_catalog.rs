@@ -18,8 +18,12 @@ use super::{
 };
 
 mod device_glyph;
+mod models;
 
 pub use device_glyph::{DeviceGlyph, GlyphName, compact_model_glyph};
+pub use models::{
+    BUILTIN_VERILOGA_MODELS, BuiltinVerilogAClass, BuiltinVerilogAModel, builtin_veriloga_model,
+};
 
 const GENERATED_VERILOGA_BINDING_SCHEMA_REVISION: u32 = 2;
 

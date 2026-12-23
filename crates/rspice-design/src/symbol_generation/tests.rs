@@ -308,9 +308,10 @@ fn rails_stand_a_grid_beyond_the_side_pins() {
         vec![Point::new(-30, 3), Point::new(-26, 0), Point::new(-30, -3)],
         false
     )));
-    // The labels clear the rail terminals.
-    assert_eq!(symbol.name_anchor(), Point::new(-30, -58));
-    assert_eq!(symbol.value_anchor(), Point::new(-30, 58));
+    // The labels start right of the rails' leads, whose wires would run
+    // through a long one lettered over the body.
+    assert_eq!(symbol.name_anchor(), Point::new(4, -48));
+    assert_eq!(symbol.value_anchor(), Point::new(4, 48));
 }
 
 /// A block's box is generated as the rectangle kind, the same box the

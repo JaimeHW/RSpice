@@ -629,6 +629,12 @@ pub(crate) struct PatternRow {
     pub(crate) key: u64,
 }
 
+/// What the page calls the cell `library`/`cell`: a built-in part by its own
+/// name, since its cell is the model or subcircuit a deck calls.
+pub(crate) fn cell_name<'a>(library: &str, cell: &'a str) -> &'a str {
+    crate::state::LibraryCellInstance::part_name_of(library, cell).unwrap_or(cell)
+}
+
 /// One row of the Cells table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CellTableRow {

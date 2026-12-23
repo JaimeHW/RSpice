@@ -865,7 +865,7 @@ impl<'a> NetlistGenerator<'a> {
                             "Generated Verilog-A instance '{}' expects {} nodes for model '{}', found {} ({})",
                             component.name,
                             descriptor.terminals.len(),
-                            descriptor.model_name,
+                            binding.master_name(),
                             bound_nodes,
                             super::vector_nets::width_contributions(&binding.terminal_order)
                         ));

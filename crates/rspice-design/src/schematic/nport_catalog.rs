@@ -25,6 +25,8 @@ use crate::symbol_generation::{
 /// The part's durable identity on the shelf and in a placement.
 pub const NPORT_STABLE_ID: &str = "rspice.rf.s-parameter-block";
 pub const NPORT_DISPLAY_NAME: &str = "S-Parameter Block";
+/// The cell every placement of it binds.
+pub const NPORT_CELL: &str = "s-parameter-block";
 /// What a reader may type for the part besides its name.
 pub const NPORT_KEYWORDS: &[&str] = &[
     "s parameters",
@@ -409,7 +411,7 @@ fn nport_ports(shape: NPortShape) -> Vec<PortSpec> {
 pub fn nport_binding(shape: NPortShape) -> LibraryCellInstance {
     let ports = nport_ports(shape);
     let roles = vec![PinRole::Bidirectional; ports.len()];
-    let mut binding = LibraryCellInstance::new("rspice", "s-parameter-block", "nport");
+    let mut binding = LibraryCellInstance::new("rspice", NPORT_CELL, "nport");
     binding.reference_prefix = Some("S".to_owned());
     binding.parameter_order = SETTINGS
         .iter()

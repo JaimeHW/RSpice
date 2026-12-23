@@ -1737,14 +1737,14 @@ pub fn functional_block_symbol(binding: &LibraryCellInstance) -> Option<Generate
     })
 }
 
-/// The value a new placement of `binding` shows: a functional part's name,
-/// else the cell it places.
+/// The value a new placement of `binding` shows: a functional part's or a
+/// built-in model's name, else the cell it places.
 pub fn placement_value(binding: &LibraryCellInstance) -> String {
-    binding
-        .builtin_functional
-        .as_ref()
-        .and_then(|contract| functional_part(&contract.stable_id))
-        .map_or_else(|| binding.cell.clone(), |part| part.display_name.to_owned())
+    if binding.is_builtin_functional() || binding.is_generated_veriloga() {
+        binding.master_name().to_owned()
+    } else {
+        binding.cell.clone()
+    }
 }
 
 /// The part a functional placement still is, or why it no longer binds.

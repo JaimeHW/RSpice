@@ -8,6 +8,7 @@ use super::*;
 use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey};
 use crate::workbench::project::configuration_state::{
     CellTableRow, ConfigurationPageState, ConfigurationRow, ConfigurationTables, INHERITED,
+    cell_name,
 };
 
 use super::instances::{TableAction, answer, ident, lead_follows, table_height, view_list};
@@ -83,7 +84,7 @@ fn cell_cells(row: &CellTableRow, inherited: &str) -> Vec<Cell> {
     };
     vec![
         ident(&row.library),
-        ident(&row.cell),
+        ident(cell_name(&row.library, &row.cell)),
         row.target
             .as_deref()
             .map_or_else(|| Cell::faint(INHERITED), ident),

@@ -414,9 +414,12 @@ impl GeneratedSymbol {
 
     /// Where the instance name goes: on the body's left edge, the line it is
     /// centred on far enough up that its letters end a gutter above the
-    /// topmost thing the symbol draws. An amplifier and a MOSFET letter it
-    /// beside their bodies instead, as [`Self::amplifier_label_anchors`] and
-    /// [`Self::mosfet_label_anchors`] say.
+    /// topmost thing the symbol draws. Where leads leave the block above, a
+    /// long name would run across them and the wires that go on from them, so
+    /// it stands right of the last, just above the body. An amplifier and a
+    /// MOSFET letter it beside their bodies instead, as
+    /// [`Self::amplifier_label_anchors`] and [`Self::mosfet_label_anchors`]
+    /// say.
     pub fn name_anchor(&self) -> Point {
         match self.body {
             GeneratedBody::Block => {}
@@ -424,6 +427,12 @@ impl GeneratedSymbol {
             GeneratedBody::Mosfet(_) => return self.mosfet_label_anchors().0,
         }
         let (min, _) = self.body_extent;
+        if let Some(x) = self.right_of_leads(SymbolPinSide::Top) {
+            return Point::new(
+                x,
+                min.y - GENERATED_LABEL_GUTTER - INSTANCE_LABEL_HALF_HEIGHT,
+            );
+        }
         let top = self
             .pins
             .iter()
@@ -439,8 +448,8 @@ impl GeneratedSymbol {
 
     /// Where the cell name goes: on the body's left edge, its letters
     /// starting a gutter below the lowest terminal or body edge. A block with
-    /// one level pin below letters it right of that pin's lead, just under
-    /// the body, where the wire that leaves the pin runs past it. An amplifier
+    /// leads below letters it right of the last, just under the body, where
+    /// the wires that leave its pins run past it. An amplifier
     /// and a MOSFET letter it beside their bodies instead, as
     /// [`Self::amplifier_label_anchors`] and [`Self::mosfet_label_anchors`]
     /// say.
@@ -451,13 +460,9 @@ impl GeneratedSymbol {
             GeneratedBody::Mosfet(_) => return self.mosfet_label_anchors().1,
         }
         let (min, max) = self.body_extent;
-        if let Some(index) = self
-            .labels
-            .iter()
-            .position(|label| *label == PinLabel::Level)
-        {
+        if let Some(x) = self.right_of_leads(SymbolPinSide::Bottom) {
             return Point::new(
-                self.pins[index].offset.x + GENERATED_LABEL_GUTTER,
+                x,
                 max.y + GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT,
             );
         }
@@ -472,6 +477,16 @@ impl GeneratedSymbol {
             min.x,
             bottom + GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT,
         )
+    }
+
+    /// The first place right of every lead that leaves the body by `side`;
+    /// `None` where none does.
+    fn right_of_leads(&self, side: SymbolPinSide) -> Option<i32> {
+        self.pins
+            .iter()
+            .filter(|pin| pin.side == side)
+            .map(|pin| pin.offset.x + GENERATED_LABEL_GUTTER)
+            .max()
     }
 
     /// Where an amplifier letters its name and its value: right of the two

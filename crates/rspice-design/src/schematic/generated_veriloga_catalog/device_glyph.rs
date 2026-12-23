@@ -555,6 +555,20 @@ impl DeviceGlyph {
             .collect()
     }
 
+    /// Where a transistor's glyph has its source or emitter, the third of its
+    /// terminals; `None` for a glyph with two ends.
+    pub fn source_offset(&self) -> Option<Point> {
+        let two_ended = matches!(
+            self.model.core,
+            Core::Diode | Core::Resistor | Core::Varactor
+        );
+        self.model
+            .placement
+            .get(2)
+            .filter(|_| !two_ended)
+            .map(|terminal| self.centred(terminal.at()))
+    }
+
     /// The extras drawn beside the core artwork, as line segments in symbol
     /// coordinates.
     pub fn extra_segments(&self) -> Vec<(Point, Point)> {

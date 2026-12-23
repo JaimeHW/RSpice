@@ -26,7 +26,7 @@ use crate::ui::widgets::table::{
 use crate::workbench::app_state::model::UnreadLibrary;
 use crate::workbench::project::configuration_state::{
     ConfigurationPageState, ConfigurationRow, ConfigurationTab, ConfigurationTables, INHERITED,
-    InstanceRow, PatternRow, instance_key,
+    InstanceRow, PatternRow, cell_name, instance_key,
 };
 
 /// What the reader asked of the tables this frame.
@@ -454,7 +454,11 @@ fn instance_cells(
     };
     vec![
         instance,
-        ident(format!("{}/{}", placed.library, placed.cell)),
+        ident(format!(
+            "{}/{}",
+            placed.library,
+            cell_name(&placed.library, &placed.cell)
+        )),
         if binding.placed.is_some() {
             ident(format!("{}/{}", reference.library, reference.cell))
         } else {

@@ -56,6 +56,15 @@ impl SymbolLibrary {
         }
     }
 
+    /// The embedded artwork, read once for the whole process: what judges
+    /// where a part's drawing lies reads it here. None when an asset does
+    /// not parse, which [`load_embedded`](Self::load_embedded) reports.
+    pub fn embedded() -> Option<&'static Self> {
+        static ARTWORK: std::sync::LazyLock<Option<SymbolLibrary>> =
+            std::sync::LazyLock::new(|| SymbolLibrary::load_embedded().ok());
+        ARTWORK.as_ref()
+    }
+
     /// Load all embedded SVG symbols from the assets directory.
     /// Returns the library with all symbols loaded, or an error if any fail.
     pub fn load_embedded() -> Result<Self, SymbolError> {

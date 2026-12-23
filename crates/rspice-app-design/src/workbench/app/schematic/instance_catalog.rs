@@ -14,6 +14,8 @@ use crate::state::{
     generated_veriloga_library_binding, library_cell_placement_candidates,
 };
 
+use rspice_design::schematic::functional_catalog::placement_value;
+
 use crate::properties::PropertyEditorSchema;
 use crate::workbench::app_state::Model;
 
@@ -179,12 +181,15 @@ fn generated_veriloga_entries() -> Vec<InstanceCatalogEntry> {
                 .map(|parameter| SchematicReplacementParameter::new(parameter.name))
                 .collect();
             let terminal_names = binding.terminal_order.clone();
+            // What a model placed from the shelf shows.
+            let value = placement_value(&binding);
+            let title = format!("{value} · built-in Verilog-A");
             let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
                 .with_library_cell(binding);
-            template.value = descriptor.model_name.to_owned();
+            template.value = value;
             Some(InstanceCatalogEntry {
                 identity,
-                title: format!("{} · built-in Verilog-A", descriptor.model_name),
+                title,
                 template,
                 terminal_names,
                 parameters,
@@ -236,7 +241,7 @@ fn converter_entries() -> Vec<InstanceCatalogEntry> {
         .map(|descriptor| {
             let binding = converter_library_binding(descriptor);
             let terminal_names = binding.terminal_order.clone();
-            let value = rspice_design::schematic::functional_catalog::placement_value(&binding);
+            let value = placement_value(&binding);
             let mut template = Component::new(0, ComponentType::CellInstance, Point::origin())
                 .with_library_cell(binding);
             template.value = value;

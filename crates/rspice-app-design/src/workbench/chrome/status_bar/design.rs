@@ -375,11 +375,11 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
             }
             // A built-in part reads by its name, as its shelf row and its
             // inspector title do, not by the subcircuit or code model it
-            // binds.
-            pending
-                .binding
-                .part_name()
-                .map_or_else(|| pending.binding.cell.clone(), in_running_text)
+            // binds. A compact model's name is its own, as written.
+            match pending.binding.part_name() {
+                Some(part) if !pending.binding.is_generated_veriloga() => in_running_text(part),
+                _ => pending.binding.master_name().to_owned(),
+            }
         }),
         ComponentType::Port => editor
             .pending_port_sequence

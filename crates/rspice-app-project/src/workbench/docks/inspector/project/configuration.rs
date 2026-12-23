@@ -16,7 +16,8 @@ use crate::workbench::design_system::{property_row, property_row_wrapped};
 use crate::workbench::project::configuration_state::{
     BindingChange, ConfigurationPageState, ConfigurationResolution, ConfigurationRow,
     ConfigurationSelection, FieldEdit, ONLY_ON, apply_binding_change, apply_cell_binding_change,
-    cell_binding, cell_view_names, inherited_views, instance_binding, only_on_label, used_for_runs,
+    cell_binding, cell_name, cell_view_names, inherited_views, instance_binding, only_on_label,
+    used_for_runs,
 };
 
 const NO_STOP: &str = "None";
@@ -241,7 +242,8 @@ fn instance(
             // cell's place; the instance still inherits as the placed cell.
             let reference = &resolved.reference;
             let placed = resolved.placed.as_ref().unwrap_or(reference);
-            property_row(ui, "Cell", &format!("{}/{}", placed.library, placed.cell));
+            let name = cell_name(&placed.library, &placed.cell);
+            property_row(ui, "Cell", &format!("{}/{name}", placed.library));
             if resolved.placed.is_some() {
                 property_row(
                     ui,
@@ -348,7 +350,11 @@ fn cell_facts(
         })
     });
     section_header(ui, "Cell", None);
-    property_row(ui, "Cell", &format!("{library}/{cell}"));
+    property_row(
+        ui,
+        "Cell",
+        &format!("{library}/{}", cell_name(library, cell)),
+    );
     match row {
         Some(row) => {
             property_row(ui, "Instances", &row.instances.to_string());

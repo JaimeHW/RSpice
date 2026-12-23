@@ -22,6 +22,8 @@ use super::{
 };
 use crate::symbol::SymbolDocument;
 
+mod instance;
+
 /// An instance name's type size, in world units.
 pub const INSTANCE_NAME_WORLD: f32 = 10.0;
 /// An instance value's type size, in world units.
@@ -199,63 +201,11 @@ pub fn instance_value_class(component: &Component) -> ValueClass {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TerminalAxis {
-    Horizontal,
-    Vertical,
-    Mixed,
-}
-
-/// The dominant terminal direction after the instance's turn. Mirroring
-/// never changes an axis span and a quarter turn swaps the spans, so this
-/// reads the static offsets and allocates nothing.
-fn infer_terminal_axis(component: &Component) -> TerminalAxis {
-    let offsets = component.kind.terminal_offsets();
-    if offsets.len() < 2 {
-        return TerminalAxis::Mixed;
-    }
-
-    let mut min_x = i32::MAX;
-    let mut max_x = i32::MIN;
-    let mut min_y = i32::MAX;
-    let mut max_y = i32::MIN;
-
-    for (_, p) in offsets {
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
-    }
-
-    let mut span_x = max_x - min_x;
-    let mut span_y = max_y - min_y;
-    if component.rotation.is_vertical() {
-        std::mem::swap(&mut span_x, &mut span_y);
-    }
-
-    // One grid of hysteresis keeps a near-square span from flapping.
-    const AXIS_HYSTERESIS: i32 = 10;
-    if span_x > span_y + AXIS_HYSTERESIS {
-        TerminalAxis::Horizontal
-    } else if span_y > span_x + AXIS_HYSTERESIS {
-        TerminalAxis::Vertical
-    } else {
-        TerminalAxis::Mixed
-    }
-}
-
-/// Where an instance's name and value stand, clear of its turned body: above
-/// and below when its pins run across, left and right when they run up and
-/// down, and name above with value beside the body for a tall device.
-///
-/// A tall device's value reads away from its gate (or base): it stands on
-/// the side its unturned body's right-hand side faces, so an instance
-/// mirrored or turned end for end letters its value on the left, ending at
-/// the body, instead of across the gate lead and the wire that leaves it.
-/// Unless the device is turned a quarter, the value hangs just off the
-/// body's middle on its drain's (or collector's) side, clear of the bulk (or
-/// substrate) lead that runs out along the middle on that side and of the
-/// tie that turns from it toward the source. The text itself stays upright.
+/// Where an instance's name and value stand, clear of its turned body, of its
+/// leads and of a wire running on from any of them: above and below when its
+/// pins run across, left and right when they run up and down, and one over
+/// the other on the drain's side of an unturned transistor. The text itself
+/// stays upright, and no place depends on what either text says.
 ///
 /// Linear in `origin` and `scale`: `origin` is the instance's position and
 /// `scale` the size of one world unit in the caller's space, so the canvas
@@ -267,7 +217,7 @@ pub fn instance_label_layout(
     scale: f32,
     component: &Component,
 ) -> InstanceLabelLayout {
-    let mut layout = automatic_instance_label_layout(origin, scale, component);
+    let mut layout = instance::automatic(origin, scale, component);
     if let Some(name) = component.name_label_pos.placed_text(origin, scale) {
         layout.name = name;
     }
@@ -277,202 +227,9 @@ pub fn instance_label_layout(
     layout
 }
 
-fn automatic_instance_label_layout(
-    origin: LayoutPoint,
-    scale: f32,
-    component: &Component,
-) -> InstanceLabelLayout {
-    use TextEdge::{Center, End, Start};
-
-    let (width, height) = component.symbol_dimensions();
-    let (eff_w, eff_h) = if component.rotation.is_vertical() {
-        (height as f32, width as f32)
-    } else {
-        (width as f32, height as f32)
-    };
-
-    let is_tall_device = matches!(
-        component.kind,
-        ComponentType::NpnBjt
-            | ComponentType::PnpBjt
-            | ComponentType::NpnBjt4
-            | ComponentType::PnpBjt4
-            | ComponentType::NpnBjt5
-            | ComponentType::PnpBjt5
-            | ComponentType::Nmos
-            | ComponentType::Pmos
-            | ComponentType::Njfet
-            | ComponentType::Pjfet
-            | ComponentType::Nmesfet
-            | ComponentType::Pmesfet
-            | ComponentType::NVdmos
-            | ComponentType::PVdmos
-            | ComponentType::NmosSoi
-            | ComponentType::PmosSoi
-    );
-
-    let margin = 4.0 * scale;
-    let half_w = (eff_w / 2.0) * scale;
-    let half_h = (eff_h / 2.0) * scale;
-    let (x, y) = (origin.x, origin.y);
-    let above = PlacedText::new(LayoutPoint::new(x, y - half_h - margin), Center, End);
-
-    if is_tall_device {
-        let faces_left = component.transform_point(Point::new(1, 0)).x < 0;
-        let (value_x, horizontal) = if faces_left {
-            (x - half_w - margin, End)
-        } else {
-            (x + half_w + margin, Start)
-        };
-        // Unturned, the gate (or base) and the bulk run their leads across
-        // the body's middle, so the value hangs just off that axis rather
-        // than across a wire leaving either one. A bulk is tied toward its
-        // source (its own, or the rail beside it), so the value takes the
-        // drain's side, where no tie runs. Turned a quarter, those leads run
-        // up and down and the middle is clear.
-        let source_below = component
-            .kind
-            .terminal_offsets()
-            .iter()
-            .find(|(terminal, _)| matches!(*terminal, "S" | "E"))
-            .is_some_and(|(_, at)| component.transform_point(*at).y > 0);
-        let (value_y, vertical) = if component.rotation.is_vertical() {
-            (y, Center)
-        } else if source_below {
-            (y - margin, End)
-        } else {
-            (y + margin, Start)
-        };
-        return InstanceLabelLayout {
-            name: above,
-            value: PlacedText::new(LayoutPoint::new(value_x, value_y), horizontal, vertical),
-        };
-    }
-    // A mixed axis falls back to the turned body's aspect ratio.
-    let use_left_right = match infer_terminal_axis(component) {
-        TerminalAxis::Vertical => true,
-        TerminalAxis::Mixed => eff_h > eff_w,
-        TerminalAxis::Horizontal => false,
-    };
-    // A text that would stand on a lead leaving the middle of its side (an
-    // amplifier's supply pins, a potentiometer's wiper) steps off the lead:
-    // beside it to the right above or below the body, and above it on
-    // either side of the body.
-    let leads = middle_leads(component, eff_w / 2.0, eff_h / 2.0);
-    if use_left_right {
-        let beside = |side: bool, x: f32, horizontal: TextEdge| {
-            if side {
-                PlacedText::new(LayoutPoint::new(x, y - margin), horizontal, End)
-            } else {
-                PlacedText::new(LayoutPoint::new(x, y), horizontal, Center)
-            }
-        };
-        InstanceLabelLayout {
-            name: beside(leads.left, x - half_w - margin, End),
-            value: beside(leads.right, x + half_w + margin, Start),
-        }
-    } else {
-        let off_axis = |side: bool, y: f32, vertical: TextEdge| {
-            if side {
-                PlacedText::new(LayoutPoint::new(x + margin, y), Start, vertical)
-            } else {
-                PlacedText::new(LayoutPoint::new(x, y), Center, vertical)
-            }
-        };
-        // A value read off to one side below the body looks astray where the
-        // body has a side no lead leaves: it stands beside that side instead.
-        let value = if leads.bottom && !leads.any_right {
-            PlacedText::new(LayoutPoint::new(x + half_w + margin, y), Start, Center)
-        } else if leads.bottom && !leads.any_left {
-            PlacedText::new(LayoutPoint::new(x - half_w - margin, y), End, Center)
-        } else {
-            off_axis(leads.bottom, y + half_h + margin, Start)
-        };
-        InstanceLabelLayout {
-            name: off_axis(leads.top, y - half_h - margin, End),
-            value,
-        }
-    }
-}
-
-/// The sides of a turned body whose middle a lead leaves from, and whether
-/// one leaves the left or the right side anywhere.
-#[derive(Debug, Clone, Copy, Default)]
-struct MiddleLeads {
-    top: bool,
-    bottom: bool,
-    left: bool,
-    right: bool,
-    any_left: bool,
-    any_right: bool,
-}
-
-/// Which sides of `component`'s turned body a lead leaves from the middle
-/// of, given the body's half extents in world units. A terminal counts when
-/// it lies on or past that side within half a grid of its middle.
-fn middle_leads(component: &Component, half_w: f32, half_h: f32) -> MiddleLeads {
-    const NEAR_MIDDLE: f32 = 5.0;
-    const ON_SIDE: f32 = 0.5;
-    let mut leads = MiddleLeads::default();
-    let mut mark = |local: Point| {
-        let turned = component.transform_point(local);
-        let (x, y) = (turned.x as f32, turned.y as f32);
-        if x.abs() <= NEAR_MIDDLE {
-            leads.top |= y <= -half_h + ON_SIDE;
-            leads.bottom |= y >= half_h - ON_SIDE;
-        }
-        leads.any_left |= x <= -half_w + ON_SIDE;
-        leads.any_right |= x >= half_w - ON_SIDE;
-        if y.abs() <= NEAR_MIDDLE {
-            leads.left |= x <= -half_w + ON_SIDE;
-            leads.right |= x >= half_w - ON_SIDE;
-        }
-    };
-    if component.library_cell.is_some() {
-        for (_, local) in component.instance_pin_layout() {
-            mark(local);
-        }
-    } else {
-        for (_, local) in component.kind.terminal_offsets() {
-            mark(*local);
-        }
-    }
-    leads
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
-    use crate::schematic::rotation::Rotation;
-
-    fn op_amp(rotation: Rotation) -> Component {
-        let descriptor = functional_part("rspice.functional.opamp").expect("the shipped op-amp");
-        let mut part = Component::new(1, ComponentType::CellInstance, Point::new(0, 0));
-        part.name = "U1".to_owned();
-        part.value = "Op-Amp".to_owned();
-        part.rotation = rotation;
-        part.library_cell = Some(functional_library_binding(descriptor));
-        part
-    }
-
-    fn crosses(rect: LayoutRect, from: Point, to: Point) -> bool {
-        let (x0, x1) = (from.x.min(to.x) as f32, from.x.max(to.x) as f32);
-        let (y0, y1) = (from.y.min(to.y) as f32, from.y.max(to.y) as f32);
-        rect.min.x <= x1 && rect.max.x >= x0 && rect.min.y <= y1 && rect.max.y >= y0
-    }
-
-    /// The wire a lead takes on from its pin, a grid outward from the body.
-    fn wire_from(part: &Component, pin: Point) -> (Point, Point) {
-        let local = Point::new(pin.x - part.pos.x, pin.y - part.pos.y);
-        let out = Point::new(local.x.signum() * 20, local.y.signum() * 20);
-        let along = if local.x.abs() > local.y.abs() {
-            Point::new(out.x, 0)
-        } else {
-            Point::new(0, out.y)
-        };
-        (pin, Point::new(pin.x + along.x, pin.y + along.y))
-    }
 
     /// A connector whose name reads left of its point stands its tab at the
     /// far end of the name, clear of the point and the pin or wire there,
@@ -517,28 +274,6 @@ mod tests {
             tab.min.x > layout.corner.x,
             "read right, the tab follows the name"
         );
-    }
-
-    #[test]
-    fn an_amplifiers_name_and_value_stand_clear_of_its_supply_leads() {
-        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
-            let part = op_amp(rotation);
-            let name = instance_text_placement(&part, None, InstanceText::Name);
-            let value = instance_text_placement(&part, None, InstanceText::Value);
-            let name = text_box(name, &part.name, INSTANCE_NAME_WORLD);
-            let value = text_box(value, &part.value, INSTANCE_VALUE_WORLD);
-            for (pin, at) in part.terminal_positions_resolved(None) {
-                let (from, to) = wire_from(&part, at);
-                assert!(
-                    !crosses(name, from, to),
-                    "{rotation:?}: the name {name:?} stands on pin {pin}'s lead {from:?}-{to:?}"
-                );
-                assert!(
-                    !crosses(value, from, to),
-                    "{rotation:?}: the value {value:?} stands on pin {pin}'s lead {from:?}-{to:?}"
-                );
-            }
-        }
     }
 }
 
