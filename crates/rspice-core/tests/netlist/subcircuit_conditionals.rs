@@ -151,6 +151,33 @@ R1 p n {RV}
     );
 }
 
+/// By hand: a default of the `.subckt` line reads what the instance's own
+/// branch sets, a number or an expression, and the deck's values without
+/// one. ngspice-46 and QSPICE give the first instance's 6 to both.
+#[test]
+fn a_default_reads_what_the_instances_own_branch_sets() {
+    for branch in [
+        ".param tox={c*2} dl=2\n",
+        ".param tox={c*3}\n",
+        ".param tox=6\n",
+    ] {
+        assert_resistances(
+            &["MODE=1", "MODE=2"],
+            &format!(
+                "\
+.param tox=2 dl=0 c=2
+.subckt rr p n MODE=1 RV={{(tox+dl)*1k}}
+.if (MODE==1)
+{branch}.endif
+R1 p n {{RV}}
+.ends
+"
+            ),
+            &[6.0, 2.0],
+        );
+    }
+}
+
 /// By hand: f(1k) is 1k or 2k. ngspice-46 gives 1 and 1, QSPICE 2 and 2.
 #[test]
 fn a_function_the_branches_define_is_the_instances_own() {

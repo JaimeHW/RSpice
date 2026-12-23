@@ -65,8 +65,9 @@ pub(super) struct InstanceScope<'a, 'b> {
 struct Definition<'a> {
     name: &'a str,
     expression: &'a str,
-    /// Whether the `.SUBCKT` line defines it. Its defaults are evaluated
-    /// ahead of the body's expressions and read none of them.
+    /// Whether the `.SUBCKT` line defines it. The defaults are evaluated
+    /// ahead of the body's expressions, and again when a branch sets what
+    /// they read.
     is_default: bool,
     /// The uniforms the value took from the random stream.
     drew: Range<u64>,
@@ -107,13 +108,6 @@ struct Readers {
     parameters: FxHashMap<String, Vec<usize>>,
     /// The expressions that call each function, themselves or through others.
     functions: FxHashMap<String, Vec<usize>>,
-}
-
-/// A name whose value changes.
-struct Changed {
-    name: String,
-    /// Whether a default of the `.SUBCKT` line reads the new value.
-    seen_by_defaults: bool,
 }
 
 impl<'a, 'b> InstanceScope<'a, 'b> {
@@ -262,25 +256,22 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
 
         let constants = values.iter().map(|(name, _)| name);
         let constants = constants.chain(strings.iter().map(|(name, _)| name));
-        let mut changed = constants
-            .map(|name| Changed {
-                name: name.to_ascii_uppercase(),
-                seen_by_defaults: true,
-            })
-            .chain(expressions.iter().map(|definition| Changed {
-                name: definition.name.to_ascii_uppercase(),
-                seen_by_defaults: false,
-            }))
+        let set = constants
+            .map(|name| name.to_ascii_uppercase())
+            .chain(
+                expressions
+                    .iter()
+                    .map(|definition| definition.name.to_ascii_uppercase()),
+            )
             .collect::<Vec<_>>();
-        for Changed { name, .. } in &changed {
+        for name in &set {
             if let Some(Some(earlier)) = self.defined.insert(name.clone(), None) {
                 self.definitions[earlier].state = State::Replaced;
                 self.forget_draws(earlier);
             }
         }
-        let set = changed.iter().map(|changed| changed.name.clone());
-        let set = set.collect::<Vec<_>>();
-        changed.retain(|changed| self.scope.gives_value(&changed.name));
+        let changed = set.iter().filter(|name| self.scope.gives_value(name));
+        let changed = changed.cloned().collect::<Vec<_>>();
         let functions = cards
             .functions
             .iter()
@@ -338,12 +329,8 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         again.sort_unstable();
         again.dedup();
         again.retain(|&id| !self.definitions[id].is_replaced());
-        let (defaults, mut body) = again
-            .into_iter()
-            .partition::<Vec<_>, _>(|&id| self.definitions[id].is_default);
-        body.extend(first_new..self.definitions.len());
-        self.settle(defaults)?;
-        self.settle(body)
+        again.extend(first_new..self.definitions.len());
+        self.settle(again)
     }
 
     /// The scope over all the cards added.
@@ -414,7 +401,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
     /// one of `functions`, in the order written.
     fn readers_of(
         &mut self,
-        mut changed: Vec<Changed>,
+        mut changed: Vec<String>,
         functions: &[&str],
     ) -> Result<Vec<usize>, ParseWithAbortError> {
         if changed.is_empty() && functions.is_empty() {
@@ -426,32 +413,22 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         }
         let readers = self.readers.as_ref().expect("filled above");
         let mut found = FxHashSet::default();
-        let mut follow = |id: usize, seen_by_defaults: bool, changed: &mut Vec<Changed>| {
+        let mut follow = |id: usize, changed: &mut Vec<String>| {
             let definition: &Definition<'_> = &self.definitions[id];
-            if !definition.is_replaced()
-                && (seen_by_defaults || !definition.is_default)
-                && found.insert(id)
-            {
-                changed.push(Changed {
-                    name: definition.name.to_ascii_uppercase(),
-                    seen_by_defaults: definition.is_default,
-                });
+            if !definition.is_replaced() && found.insert(id) {
+                changed.push(definition.name.to_ascii_uppercase());
             }
         };
         for name in functions {
             let callers = readers.functions.get(&name.to_ascii_uppercase());
             for &id in callers.into_iter().flatten() {
-                follow(id, true, &mut changed);
+                follow(id, &mut changed);
             }
         }
-        while let Some(Changed {
-            name,
-            seen_by_defaults,
-        }) = changed.pop()
-        {
+        while let Some(name) = changed.pop() {
             for name in ParamContext::names_following(&name) {
                 for &id in readers.parameters.get(name).into_iter().flatten() {
-                    follow(id, seen_by_defaults, &mut changed);
+                    follow(id, &mut changed);
                 }
             }
         }
@@ -514,10 +491,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
                     }
                 }
             }
-            released.retain(|&id| {
-                let definition = &self.definitions[id];
-                matches!(definition.state, State::NoValue(_)) && !definition.is_default
-            });
+            released.retain(|&id| matches!(self.definitions[id].state, State::NoValue(_)));
             if missing.len() == tried && released.is_empty() {
                 self.leave_without_value(missing);
                 return Ok(());
