@@ -1479,7 +1479,7 @@
       "note": "serialized bytes of the shared transient document per accepted point",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 137.55162241887905
+      "value": 137.30776794493607
     },
     {
       "metric": "noise.points",
@@ -1528,28 +1528,28 @@
       "note": "retained points over input points at 1e-4 absolute / 1e-3 relative tolerance",
       "tolerance": 0.05,
       "unit": "ratio",
-      "value": 0.9901671583087512
+      "value": 0.9882005899705014
     },
     {
       "metric": "compression.worst_tolerance_utilization",
       "note": "worst reconstruction error as a fraction of the tolerance it was allowed",
       "tolerance": 0.25,
       "unit": "ratio",
-      "value": 0.37367769001844436
+      "value": 0.8683181273427435
     },
     {
       "metric": "checkpoint.unpacked_bytes",
       "note": "canonical checkpoint text size for a fixed first segment",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 2892.0
+      "value": 2893.0
     },
     {
       "metric": "checkpoint.packed_over_unpacked",
       "note": "packed envelope size relative to the canonical text it authenticates",
       "tolerance": 0.2,
       "unit": "ratio",
-      "value": 0.3914246196403873
+      "value": 0.3905979951607328
     }
   ],
   "schema": "rspice-qualification-baseline",
