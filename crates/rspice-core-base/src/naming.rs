@@ -22,6 +22,51 @@ pub fn is_spice_ground_name(name: &str) -> bool {
     name.trim() == "0"
 }
 
+/// The position among `names`, each a `(device, parameter)`, of the value
+/// `parameter` of `device`: spelled so first, then in any case.
+///
+/// A device's name has no case. A Verilog-A module tells `gm` from `GM`, and
+/// may declare both.
+#[doc(hidden)]
+pub fn device_value_position<'n>(
+    names: impl Iterator<Item = (&'n str, &'n str)> + Clone,
+    device: &str,
+    parameter: &str,
+) -> Option<usize> {
+    names
+        .clone()
+        .position(|(known, value)| value == parameter && known.eq_ignore_ascii_case(device))
+        .or_else(|| {
+            names.clone().position(|(known, value)| {
+                known.eq_ignore_ascii_case(device) && value.eq_ignore_ascii_case(parameter)
+            })
+        })
+}
+
+/// The device and the parameter a device value's name holds: `X1:gm` and
+/// `@X1[gm]`.
+#[doc(hidden)]
+pub fn device_value_name(name: &str) -> Option<(&str, &str)> {
+    let (device, parameter) = match name.strip_prefix('@') {
+        Some(rest) => rest.strip_suffix(']')?.split_once('[')?,
+        None if name.contains(['(', '[']) => return None,
+        None => name.rsplit_once(':')?,
+    };
+    (!device.is_empty() && !parameter.is_empty()).then_some((device, parameter))
+}
+
+/// Whether two device values' names differ at most in the case of the
+/// device: `x1:gm` and `X1:gm`, not `X1:GM`.
+#[doc(hidden)]
+pub fn same_device_value(first: &str, second: &str) -> bool {
+    first.starts_with('@') == second.starts_with('@')
+        && device_value_name(first)
+            .zip(device_value_name(second))
+            .is_some_and(|(first, second)| {
+                first.1 == second.1 && first.0.eq_ignore_ascii_case(second.0)
+            })
+}
+
 /// The file a path written in a deck names on this host: an `.include`, a
 /// PWL or code-model data file, a Verilog source, an HDL run directory.
 ///

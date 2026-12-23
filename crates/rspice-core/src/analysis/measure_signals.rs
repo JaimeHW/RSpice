@@ -110,22 +110,9 @@ fn insert_exact_parameter_spellings<'a>(
     key: &str,
     waveform: &'a [Value],
 ) {
-    let (device, parameter) = if let Some(inner) = key
-        .strip_prefix('@')
-        .and_then(|rest| rest.strip_suffix(']'))
-        && let Some((device, parameter)) = inner.split_once('[')
-    {
-        (device, parameter)
-    } else if let Some((device, parameter)) = key.rsplit_once(':')
-        && !key.contains(['(', '['])
-    {
-        (device, parameter)
-    } else {
+    let Some((device, parameter)) = crate::naming::device_value_name(key) else {
         return;
     };
-    if device.is_empty() || parameter.is_empty() {
-        return;
-    }
     for device in [
         device.to_owned(),
         device.to_ascii_lowercase(),
@@ -457,9 +444,9 @@ struct IndexedMeasureSignal<'a> {
     waveform: &'a [Value],
     first_name: String,
     conflicting_name: Option<String>,
-    /// Every other name that normalizes here with another waveform, so a
-    /// request spelled exactly as one of them reads it: a module's `GM` and
-    /// its internal node `gm`.
+    /// Every other name that normalizes here, where the names are not all of
+    /// one waveform, so a request spelled exactly as one of them reads it: a
+    /// module's `GM` and its internal node `gm`.
     others: Vec<(String, &'a [Value])>,
 }
 
@@ -485,6 +472,7 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
         for (name, waveform) in signals {
             index.insert(name, waveform);
         }
+        index.keep_shared_spellings(signals);
         index
     }
 
@@ -501,6 +489,7 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
             super::measure::continuous::poll(abort, work)?;
             index.insert(name, waveform);
         }
+        index.keep_shared_spellings(signals);
         Ok(index)
     }
 
@@ -530,7 +519,6 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
                     existing
                         .conflicting_name
                         .get_or_insert_with(|| name.to_string());
-                    existing.others.push((name.to_string(), waveform));
                 }
             })
             .or_insert_with(|| IndexedMeasureSignal {
@@ -539,6 +527,26 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
                 conflicting_name: None,
                 others: Vec::new(),
             });
+    }
+
+    /// Keep each spelling of a name that several signals normalize to: which
+    /// of them a request means is a matter of its exact spelling.
+    fn keep_shared_spellings(&mut self, signals: &HashMap<String, &'a [Value]>) {
+        if self
+            .signals
+            .values()
+            .all(|indexed| indexed.conflicting_name.is_none())
+        {
+            return;
+        }
+        for (name, waveform) in signals {
+            if let Some(indexed) = self.signals.get_mut(&canonical_measure_signal_name(name))
+                && indexed.conflicting_name.is_some()
+                && indexed.first_name != *name
+            {
+                indexed.others.push((name.clone(), waveform));
+            }
+        }
     }
 
     fn get(&self, requested: &str) -> Result<Option<&'a [Value]>, String> {
@@ -559,31 +567,31 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
             if indexed.first_name == requested {
                 return Ok(Some(indexed.waveform));
             }
-            if let Some((_, waveform)) = indexed.others.iter().find(|(name, waveform)| {
-                name == requested
-                    && indexed
-                        .others
-                        .iter()
-                        .filter(|(other, _)| other == requested)
-                        .all(|(_, other)| std::ptr::eq(other.as_ptr(), waveform.as_ptr()))
-            }) {
+            if let Some((_, waveform)) = indexed.others.iter().find(|(name, _)| name == requested) {
                 return Ok(Some(waveform));
             }
-            // Spelled as one of them but for case, keeping its separator:
+            // Spelled as one of them but for the case of the device, whose
+            // name has none, then but for any case, keeping its separator:
             // `X1:gm` is the variable `X1:GM`, not the node `X1.gm`.
-            let mut folded = std::iter::once((&indexed.first_name, indexed.waveform))
-                .chain(
-                    indexed
-                        .others
-                        .iter()
-                        .map(|(name, waveform)| (name, *waveform)),
-                )
-                .filter(|(name, _)| name.eq_ignore_ascii_case(requested))
-                .map(|(_, waveform)| waveform);
-            if let Some(first) = folded.next()
-                && folded.all(|other| std::ptr::eq(other.as_ptr(), first.as_ptr()))
+            let one_of = |same: fn(&str, &str) -> bool| {
+                let mut alike = std::iter::once((&indexed.first_name, indexed.waveform))
+                    .chain(
+                        indexed
+                            .others
+                            .iter()
+                            .map(|(name, waveform)| (name, *waveform)),
+                    )
+                    .filter(|(name, _)| same(name, requested))
+                    .map(|(_, waveform)| waveform);
+                let first = alike.next()?;
+                alike
+                    .all(|other| std::ptr::eq(other.as_ptr(), first.as_ptr()))
+                    .then_some(first)
+            };
+            if let Some(waveform) = one_of(crate::naming::same_device_value)
+                .or_else(|| one_of(str::eq_ignore_ascii_case))
             {
-                return Ok(Some(first));
+                return Ok(Some(waveform));
             }
             return Err(format!(
                 "measurement signal '{requested}' is ambiguous: '{}' and '{}' normalize to '{canonical}'",
@@ -6057,10 +6065,11 @@ impl DcSweepSeries {
 
         // Parameter sweeps can rebuild the circuit at every point and may
         // change the lowering topology (for example, a resistor can cross the
-        // threshold between nodal and explicit-branch forms). Form a
-        // case-insensitive union before requiring a complete waveform so a
-        // name first introduced after row zero is not silently omitted.
-        let mut observable_names = Vec::<String>::new();
+        // threshold between nodal and explicit-branch forms). Form a union
+        // before requiring a complete waveform so a name first introduced
+        // after row zero is not silently omitted.
+        let mut observable_names = Vec::<&str>::new();
+        let mut known_names = HashSet::<&str>::new();
         for (row, (_sweep_value, result)) in sweep.iter().map(DcRow::row).enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -6069,15 +6078,13 @@ impl DcSweepSeries {
                 if index.is_multiple_of(64) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                if !observable_names
-                    .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
-                {
-                    observable_names.push(name.clone());
+                if known_names.insert(name) {
+                    observable_names.push(name);
                 }
             }
         }
-        let mut observables = Vec::new();
+        let mut observables = Vec::<(String, Vec<Value>)>::new();
+        let mut alike = HashMap::<String, Vec<usize>>::new();
         for (index, name) in observable_names.into_iter().enumerate() {
             if index.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -6088,14 +6095,25 @@ impl DcSweepSeries {
                 if row.is_multiple_of(64) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                let Some(value) = result.try_dc_observable_named(&name) else {
+                let Some(value) = result.try_dc_observable_named(name) else {
                     complete = false;
                     break;
                 };
                 values.push(value);
             }
-            if complete {
-                observables.push((name, values));
+            if !complete {
+                continue;
+            }
+            // Two names alike but for case are one signal a deck spells two
+            // ways, unless a module declares both and gives each its values.
+            let alike = alike.entry(name.to_ascii_lowercase()).or_default();
+            let same_values = |&known: &usize| {
+                let known = observables[known].1.iter().map(|value| value.to_bits());
+                known.eq(values.iter().map(|value| value.to_bits()))
+            };
+            if !alike.iter().any(same_values) {
+                alike.push(observables.len());
+                observables.push((name.to_owned(), values));
             }
         }
 
@@ -6130,6 +6148,16 @@ impl DcSweepSeries {
                 && !signals.contains_key(&alias)
             {
                 insert_case_variants(&mut signals, &alias, series.as_slice());
+            }
+        }
+        // Of two variables alike but for case, each is read by its own name.
+        let mut alike = HashMap::<String, usize>::new();
+        for (name, _) in &self.observables {
+            *alike.entry(name.to_ascii_lowercase()).or_default() += 1;
+        }
+        for (name, series) in &self.observables {
+            if alike[&name.to_ascii_lowercase()] > 1 {
+                insert_exact_parameter_spellings(&mut signals, name, series.as_slice());
             }
         }
         signals

@@ -161,7 +161,8 @@ impl SimulationResult {
         self.dc_observable_index = OnceLock::new();
     }
 
-    /// Look up a converged DC observable by its SPICE probe name.
+    /// Look up a converged DC observable by its SPICE probe name: spelled so
+    /// first, then in any case. A Verilog-A module tells `gm` from `GM`.
     pub fn try_dc_observable_named(&self, name: &str) -> Option<Value> {
         // Most results are never asked, and a large one publishes several
         // names per device, so the index is built at the first lookup.
@@ -174,9 +175,14 @@ impl SimulationResult {
         if index.len() == self.dc_observables.len() && !index.is_empty() {
             return index.get(&name.to_ascii_lowercase()).copied();
         }
-        self.dc_observables
-            .iter()
-            .find_map(|(candidate, value)| candidate.eq_ignore_ascii_case(name).then_some(*value))
+        let find = |same: fn(&str, &str) -> bool| {
+            self.dc_observables
+                .iter()
+                .find_map(|(candidate, value)| same(candidate, name).then_some(*value))
+        };
+        find(|candidate, name| candidate == name)
+            .or_else(|| find(crate::naming::same_device_value))
+            .or_else(|| find(str::eq_ignore_ascii_case))
     }
 
     /// Which event domain owns a node identity outright, if one does.
