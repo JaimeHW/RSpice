@@ -329,6 +329,9 @@ pub struct TransmissionLine {
     /// exceed for its arrival to be an event ([`Self::set_arrival_tolerances`]).
     arrival_reltol: Value,
     arrival_vntol: Value,
+    /// Whether steps are limited by the waves under way
+    /// ([`Self::set_looks_ahead`]).
+    looks_ahead: bool,
     /// Relative derivative tolerance for ngspice-style LTRA breakpoints.
     ltra_breakpoint_reltol: Value,
     /// Absolute derivative tolerance for ngspice-style LTRA breakpoints.
@@ -890,6 +893,7 @@ impl TransmissionLine {
             lossless_interpolation_mode: DelayedInterpolationMode::Quadratic,
             arrival_reltol: 0.0,
             arrival_vntol: 0.0,
+            looks_ahead: false,
             ltra_breakpoint_reltol: 1.0,
             ltra_breakpoint_abstol: 1.0,
             ltra_history_compaction: false,
@@ -1559,6 +1563,20 @@ impl TransmissionLine {
         self.arrival_vntol = vntol;
         // The tolerances judge which held events launch a wave.
         self.index_launching_events();
+    }
+
+    /// Limit steps by the waves that are due at the ports
+    /// ([`Self::arriving_wave_step_limit`]) instead of ending one where a
+    /// corner arrives.
+    ///
+    /// For a line fed by a filter, whose waves have no corners. The test for
+    /// one takes each turning point of a wave for a corner
+    /// ([`Self::launched_corner_arrival`]), and the integration starts anew
+    /// at each arrival, which disturbs what the ports launch then. Between
+    /// lines of different delays that share their ports, each arrival makes
+    /// more than one new one, and the steps shrink without end.
+    pub fn set_looks_ahead(&mut self) {
+        self.looks_ahead = true;
     }
 
     #[doc(hidden)]
@@ -2366,6 +2384,9 @@ impl TransmissionLine {
     /// at the other port ([`Self::arrival_matters`]): a reflection that has
     /// shrunk below it does not count.
     pub fn launched_corner_arrival(&self) -> Option<Value> {
+        if self.looks_ahead {
+            return None;
+        }
         let arrival = |history: &DelayBuffer| {
             let corner = history.last_corner()?;
             let (slope_in, slope_out) = (corner.slope_in, corner.slope_out);
@@ -2389,6 +2410,77 @@ impl TransmissionLine {
     pub(super) fn arrival_matters(&self, scale: Value, jump: Value, turn: Value) -> bool {
         let tolerance = self.arrival_reltol * scale + self.arrival_vntol;
         !(jump.abs() <= tolerance && 0.25 * turn.abs() * self.td <= tolerance)
+    }
+
+    /// The longest step from `start` that the waves due at the ports allow,
+    /// if it is shorter than `dt`. If it is not, the longest that the step
+    /// after it could have, but no less than `dt`. `None` where they set no
+    /// limit, and for a line that does not look ahead
+    /// ([`Self::set_looks_ahead`]).
+    ///
+    /// A step takes a wave for a straight line between its ends. What
+    /// arrives during it was launched before it, so the history says how far
+    /// that is from the truth: `factor` times the deck's tolerance is
+    /// allowed. No arrival is stepped over, however short and however long
+    /// the ports were quiet.
+    pub fn arriving_wave_step_limit(
+        &self,
+        start: Value,
+        dt: Value,
+        factor: Value,
+    ) -> Option<Value> {
+        if !self.looks_ahead {
+            return None;
+        }
+        let limit = |start: Value, dt: Value| {
+            [true, false]
+                .into_iter()
+                .filter_map(|forward| self.straight_for(forward, start, dt, factor))
+                .reduce(Value::min)
+        };
+        limit(start, dt).or_else(|| limit(start + dt, 2.0 * dt).map(|next| next.max(dt)))
+    }
+
+    /// How long from `start` a wave due at a port stays straight within
+    /// `factor` times the deck's tolerance, if that is less than `dt`.
+    fn straight_for(&self, forward: bool, start: Value, dt: Value, factor: Value) -> Option<Value> {
+        let newest = self.state_history.back()?.time;
+        let (from, to) = (start - self.td, (start + dt - self.td).min(newest));
+        let due = |clock: Value| {
+            let side = TransmissionLineTimeSide::Outgoing;
+            self.lossless_wave_on_side(clock + self.td, forward, side)
+        };
+        let (first, last) = (due(from), due(to));
+        let scale = first.abs().max(last.abs());
+        let tolerance = factor * (self.arrival_reltol * scale + self.arrival_vntol);
+        // The slopes a line from the start may have and pass every sample so
+        // far within the tolerance.
+        let mut slopes = [Value::NEG_INFINITY, Value::INFINITY];
+        let mut straight = None;
+        let samples = (self
+            .state_history
+            .partition_point(|sample| sample.time <= from)..)
+            .map_while(|index| self.state_history.get(index))
+            .take_while(|sample| sample.time < to)
+            .map(|sample| {
+                let (v, i) = if forward {
+                    (sample.v1, sample.i1)
+                } else {
+                    (sample.v2, sample.i2)
+                };
+                (sample.time - from, v + self.z0 * i - first)
+            });
+        for (after, change) in samples {
+            if (slopes[0]..=slopes[1]).contains(&(change / after)) {
+                straight = Some(after);
+            }
+            slopes[0] = slopes[0].max((change - tolerance) / after);
+            slopes[1] = slopes[1].min((change + tolerance) / after);
+        }
+        let slope = (last - first) / (to - from);
+        (to > from && !(slopes[0]..=slopes[1]).contains(&slope))
+            .then_some(straight)
+            .flatten()
     }
 
     /// Reset for new simulation
@@ -2420,6 +2512,80 @@ impl TransmissionLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line of 1 s that looks ahead, whose port 1 launched `wave` at `clocks`.
+    fn line_that_looks_ahead(
+        clocks: impl IntoIterator<Item = f64>,
+        wave: impl Fn(f64) -> f64,
+    ) -> TransmissionLine {
+        let mut line = TransmissionLine::new("T1".into(), 1, 0, 2, 0, 50.0, 1.0);
+        line.set_arrival_tolerances(1e-3, 1e-6);
+        line.set_looks_ahead();
+        for clock in clocks {
+            line.update_history(clock, wave(clock), 0.0, 0.0, 0.0);
+        }
+        line
+    }
+
+    #[test]
+    fn a_line_that_looks_ahead_steps_over_no_arrival() {
+        // Quiet but for a triangle of 0.02 s that starts at 0.7 s.
+        let clocks = (0..=100).map(|i| f64::from(i) * 0.01);
+        let line = line_that_looks_ahead(clocks, |t| (1.0 - (t - 0.71).abs() / 0.01).max(0.0));
+        assert_eq!(line.launched_corner_arrival(), None);
+        // A step over all of it, both ends of which see nothing, may go to
+        // where it starts to arrive.
+        let limit = line.arriving_wave_step_limit(1.2, 0.8, 7.0).unwrap();
+        assert!((limit - 0.5).abs() < 1e-9, "{limit}");
+        // One that ends before it leaves the next to be shorter.
+        let limit = line.arriving_wave_step_limit(1.2, 0.45, 7.0).unwrap();
+        assert_eq!(limit, 0.45);
+        // The rise is straight, but the step after this one would pass the
+        // peak. The quiet at the end is straight as far as it is known.
+        let limit = line.arriving_wave_step_limit(1.7, 0.005, 7.0).unwrap();
+        assert!((limit - 0.005).abs() < 1e-9, "{limit}");
+        assert_eq!(line.arriving_wave_step_limit(1.73, 0.2, 7.0), None);
+        // A line that does not look ahead sets no limit.
+        let mut plain = line.clone();
+        plain.looks_ahead = false;
+        assert_eq!(plain.arriving_wave_step_limit(1.2, 0.8, 7.0), None);
+    }
+
+    #[test]
+    fn a_line_that_looks_ahead_takes_no_noise_for_a_signal() {
+        // Steps of a millionth of the others after 0.5 s, and rounding that
+        // changes sign at each.
+        let clocks: Vec<f64> = (0..=50)
+            .map(|i| f64::from(i) * 0.01)
+            .chain((1..=40).map(|i| 0.5 + f64::from(i) * 1e-8))
+            .chain((1..=49).map(|i| 0.5 + f64::from(i) * 0.01))
+            .collect();
+        let sign = std::cell::Cell::new(1.0);
+        let line = line_that_looks_ahead(clocks, |t| {
+            sign.set(-sign.get());
+            t + 1e-9 * sign.get()
+        });
+        assert_eq!(line.arriving_wave_step_limit(1.3, 0.3, 7.0), None);
+        assert_eq!(line.arriving_wave_step_limit(1.5, 0.1, 7.0), None);
+        assert_eq!(line.arriving_wave_step_limit(1.5 + 5e-8, 0.1, 7.0), None);
+    }
+
+    #[test]
+    fn a_line_that_looks_ahead_follows_a_sine_as_closely_as_the_deck_asks() {
+        const BETWEEN_SAMPLES: f64 = 0.02;
+        let line = line_that_looks_ahead((0..=1000).map(|i| f64::from(i) * 1e-3), |t| {
+            (BETWEEN_SAMPLES * 1e3 * t).cos()
+        });
+        let limit = line.arriving_wave_step_limit(1.0, 0.5, 7.0).unwrap();
+        // The chord from a peak over the angle `h` is off by up to
+        // `h²/8·cos(h/2)`, at its middle. The step ends on a sample, so its
+        // angle is as large as the tolerance allows but for one spacing.
+        let off = |h: f64| h * h / 8.0 * (h / 2.0).cos();
+        let angle = limit * BETWEEN_SAMPLES * 1e3;
+        let allowed = 7.0 * (1e-3 + 1e-6);
+        assert!(off(angle) <= allowed * (1.0 + angle * angle), "{angle}");
+        assert!(off(angle + BETWEEN_SAMPLES) > allowed, "{angle}");
+    }
 
     #[test]
     fn ideal_edge_interpolation_restarts_on_the_outgoing_side() {

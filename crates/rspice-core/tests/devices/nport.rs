@@ -378,19 +378,21 @@ fn a_transient_through_the_block_of_a_line_is_the_lines() {
     }
 }
 
-/// A cable of 55 Ω and 10 ns whose loss grows with the root of the frequency,
-/// as a conductor's does, and with the frequency, as an insulator's.
-fn lossy_cable(f: f64) -> [Complex64; 4] {
+/// A cable of 55 Ω and `delay` seconds whose loss grows with the root of the
+/// frequency, as a conductor's does, and with the frequency, as an
+/// insulator's.
+fn lossy_cable(delay: f64, f: f64) -> [Complex64; 4] {
     let ghz = c(0.0, f / 1e9);
-    let turn = c(0.0, std::f64::consts::TAU * f * 10e-9);
+    let turn = c(0.0, std::f64::consts::TAU * f * delay);
     let line = turn + ghz.sqrt() * 0.1 + 0.03 * f / 1e9;
     let (sh, ch) = (line.sinh(), line.cosh());
     from_chain(ch, sh * 55.0, sh / 55.0, ch)
 }
 
-fn lossy_cable_file(name: &str) -> DataFile {
+fn lossy_cable_file(name: &str, delay: f64) -> DataFile {
     let frequencies: Vec<f64> = (0..=200).map(|k| f64::from(k) * 1e7).collect();
-    DataFile::new(name, &touchstone(&frequencies, lossy_cable, ""))
+    let cable = |f| lossy_cable(delay, f);
+    DataFile::new(name, &touchstone(&frequencies, cable, ""))
 }
 
 /// Between ends of the file's own 50 Ω a source of `Vs` puts `S21·Vs/2` at the
@@ -401,7 +403,7 @@ fn lossy_cable_file(name: &str) -> DataFile {
 #[test]
 fn a_pulse_through_the_block_of_a_lossy_cable_arrives_as_the_cable_passes_it() {
     const EDGE: f64 = 4e-9;
-    let file = lossy_cable_file("nport-lossy-cable.s2p");
+    let file = lossy_cable_file("nport-lossy-cable.s2p", 10e-9);
     let netlist = Netlist::parse(&format!(
         "cable\nV1 src 0 PULSE(0 1 1n {EDGE} {EDGE} 10n)\nR1 src p1 50\nR2 p2 0 50\n\
          S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n.end\n",
@@ -421,7 +423,7 @@ fn a_pulse_through_the_block_of_a_lossy_cable_arrives_as_the_cable_passes_it() {
             let sine = |t: f64| (std::f64::consts::PI * f * t).sin();
             let edge = sine(EDGE) / (std::f64::consts::PI * f * EDGE);
             let entering = edge * sine(WIDTH) / (std::f64::consts::PI * f) / PERIOD;
-            (f, entering, lossy_cable(f)[2] * entering)
+            (f, entering, lossy_cable(10e-9, f)[2] * entering)
         })
         .collect();
     // The fit follows the file within 1 %. Above the file's last frequency
@@ -454,10 +456,11 @@ fn a_pulse_through_the_block_of_a_lossy_cable_arrives_as_the_cable_passes_it() {
 }
 
 /// Edges far faster than the file reaches, into every kind of end: each run
-/// comes to its last point, at the voltage a wire would have there.
+/// comes to its last point, at the voltage a wire would have there. The bound
+/// is the fit's 1 %, of the 1 V source.
 #[test]
 fn a_fast_pulse_through_the_block_of_a_lossy_cable_settles_at_any_end() {
-    let file = lossy_cable_file("nport-lossy-cable-ends.s2p");
+    let file = lossy_cable_file("nport-lossy-cable-ends.s2p", 10e-9);
     for (end, settled) in [("R2 p2 0 50\n", 0.5), ("", 1.0), ("R2 p2 0 1u\n", 0.0)] {
         for edge in ["100p", "10p"] {
             let netlist = Netlist::parse(&format!(
@@ -571,6 +574,29 @@ fn a_pair_driven_alike_settles_to_its_even_mode() {
     assert!(from_transient < steps, "{from_transient} V, past {steps}");
     // The fit follows the file within 1 %.
     assert!(from_line < 0.01 + steps, "{from_line} V");
+}
+
+/// What two cables of different lengths pass on arrives after two delays.
+/// A sine has no corners, and its arrivals ask for no steps of their own,
+/// whatever the steps they were launched with.
+#[test]
+fn a_sine_through_two_cables_takes_the_steps_it_is_given() {
+    let files = [
+        lossy_cable_file("nport-longer-cable.s2p", 10e-9),
+        lossy_cable_file("nport-shorter-cable.s2p", 8.3e-9),
+    ];
+    let netlist = Netlist::parse(&format!(
+        "cables\nV1 src 0 SIN(0 2 0.5g)\nR1 src p1 50\nR2 p2 0 50\nS1 p1 p2 0 longer\n\
+         S2 p1 p2 0 shorter\n.model longer S TSTONEFILE={}\n\
+         .model shorter S TSTONEFILE={}\n.end\n",
+        files[0].0, files[1].0
+    ))
+    .expect("deck parses");
+    const PERIOD: f64 = 2e-9;
+    let (times, _) = waveform(&netlist, "p2", 40.0 * PERIOD, PERIOD / 100.0);
+    let settled = times.len() - times.partition_point(|&time| time < 30.0 * PERIOD);
+    // Landing on each arrival took twice the steps.
+    assert!(settled < 1_500, "{settled} steps in ten periods of 100");
 }
 
 /// A source whose gain on itself reaches 1 leaves its node without an

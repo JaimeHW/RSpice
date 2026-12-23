@@ -642,7 +642,7 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
         let launch = wave(circuit, names::launch(&name, at));
         let far = wave(circuit, names::far(&name, at));
         let launch_current = wave(circuit, names::launch_current(&name, at));
-        circuit.tlines.push(crate::device::TransmissionLine::new(
+        let mut line = crate::device::TransmissionLine::new(
             names::line(&name, at),
             launch,
             0,
@@ -650,7 +650,11 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
             0,
             DELAY_LINE_OHMS,
             arrival.delay_s,
-        ));
+        );
+        if arrival.c.iter().any(|&c| c != 0.0) {
+            line.set_looks_ahead();
+        }
+        circuit.tlines.push(line);
         delayed.push(DelayLine {
             arrival: index,
             launch,

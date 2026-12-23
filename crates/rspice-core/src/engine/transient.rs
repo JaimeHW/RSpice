@@ -12498,6 +12498,11 @@ impl Engine {
             } else {
                 None
             };
+            let arriving_wave_limit = circuit
+                .tlines
+                .iter()
+                .filter_map(|line| line.arriving_wave_step_limit(t, dt, self.transient_trtol()))
+                .reduce(Value::min);
             let cpl_interpolation_limit = circuit
                 .coupled_tlines
                 .iter()
@@ -12535,7 +12540,7 @@ impl Engine {
             };
             let non_charge_truncation_limit = Self::min_truncation_limit(
                 Self::min_truncation_limit(ltra_truncation_limit, cpl_interpolation_limit),
-                activity_limit,
+                Self::min_truncation_limit(arriving_wave_limit, activity_limit),
             );
             // Filter output error is independent of charge LTE coverage.
             // Retain its limit for both retries and post-promotion growth.
