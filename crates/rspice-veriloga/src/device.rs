@@ -9922,6 +9922,12 @@ impl VerilogADevice {
         result
     }
 
+    /// Whether the instance is set to solve a time step, not a static point.
+    #[inline]
+    pub fn takes_time_step(&self) -> bool {
+        self.context.analysis_type == 2 && self.context.timestep() > 0.0
+    }
+
     /// Whether a second evaluation at the point of the last one, with nothing
     /// set in between, finds what that one found and leaves the instance as
     /// it is, in any mode that evaluates the dynamic operators.

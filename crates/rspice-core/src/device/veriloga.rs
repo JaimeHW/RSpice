@@ -129,13 +129,14 @@ fn stamp_failure(
 pub struct VerilogADevices {
     /// Device instances
     devices: Instances,
-    /// The linear model each device's latest limited Newton stamp put on its
-    /// terminal rows, one per device, while [`Self::newton_models_current`]
-    /// says that stamp was the latest; the buffers are kept across other
-    /// stamps so a Newton iteration allocates nothing.
+    /// The linear model each device's latest limited Newton stamp of an
+    /// operating point put on its terminal rows, one per device, while
+    /// [`Self::newton_models_current`] says that stamp was the latest; the
+    /// buffers are kept across other stamps so a Newton iteration allocates
+    /// nothing.
     newton_models: Vec<TerminalCurrentModel>,
-    /// Whether the latest stamp was a limited Newton stamp, so
-    /// [`Self::newton_models`] describes it.
+    /// Whether the latest stamp was a limited Newton stamp of an operating
+    /// point, so [`Self::newton_models`] describes it.
     newton_models_current: bool,
     /// Whether the operating-point iterate solved from those stamps moves some
     /// terminal current by more than the tolerance allows.
@@ -175,7 +176,10 @@ impl Clone for VerilogADevices {
             source_corner,
         } = source;
         self.devices.clone_from(devices);
-        self.newton_models.clone_from(newton_models);
+        // Models that describe no current stamp are never read.
+        if *newton_models_current {
+            self.newton_models.clone_from(newton_models);
+        }
         self.newton_models_current = *newton_models_current;
         self.newton_currents_unsettled = *newton_currents_unsettled;
         self.source_corner = *source_corner;
@@ -731,7 +735,14 @@ impl VerilogADevices {
         R: FnMut(usize, Value),
     {
         self.newton_currents_unsettled = false;
-        self.newton_models_current = mode == VerilogAEvaluationMode::NewtonLimited;
+        // Only an operating point is judged by its terminal currents
+        // ([`Self::settle_newton_currents`]); a time step has a residual
+        // proof of its own, and its stamps are not recorded.
+        self.newton_models_current = mode == VerilogAEvaluationMode::NewtonLimited
+            && self
+                .devices
+                .first()
+                .is_some_and(|device| !device.takes_time_step());
         if !self.newton_models_current {
             for device in self.devices.edit() {
                 device
