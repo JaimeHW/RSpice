@@ -361,11 +361,9 @@ pub(crate) fn finite_fourier_degree(
         return Some(0.0);
     }
     let degree = |expr: &Expr| finite_fourier_degree(expr, period, context);
-    let power = |base: &Expr, exponent: &Expr| {
-        let exponent = constant_value(exponent, context)?;
-        (exponent >= 0.0 && exponent.fract() == 0.0)
-            .then(|| degree(base).map(|value| value * exponent))
-            .flatten()
+    let power = |function: Function, base: &Expr, exponent: &Expr| {
+        let exponent = polynomial_exponent(function, exponent, context)?;
+        degree(base).map(|value| value * exponent)
     };
     match expr {
         Expr::Unary {
@@ -378,26 +376,15 @@ pub(crate) fn finite_fourier_degree(
             BinaryOp::Div if constant_value(right, context).is_some_and(|value| value != 0.0) => {
                 degree(left)
             }
-            BinaryOp::Pow => power(left, right),
+            BinaryOp::Pow => power(Function::Pow, left, right),
             _ => None,
         },
         Expr::Function { func, args } => match (func, args.as_slice()) {
             (Function::Sin | Function::Cos, [phase]) => {
                 Some(affine_time_increment(phase, period, context)?.abs() / std::f64::consts::TAU)
             }
-            (Function::Pow, [base, exponent]) => power(base, exponent),
-            (Function::Pwr, [base, exponent])
-                if context.expression_dialect == crate::config::ExpressionDialect::Xyce
-                    || constant_value(exponent, context)
-                        .is_some_and(|value| value.rem_euclid(2.0) == 1.0) =>
-            {
-                power(base, exponent)
-            }
-            (Function::Pwrs, [base, exponent])
-                if constant_value(exponent, context)
-                    .is_some_and(|value| value.rem_euclid(2.0) == 1.0) =>
-            {
-                power(base, exponent)
+            (Function::Pow | Function::Pwr | Function::Pwrs, [base, exponent]) => {
+                power(*func, base, exponent)
             }
             (Function::SpiceSin, _) => {
                 let values = args
@@ -411,6 +398,25 @@ pub(crate) fn finite_fourier_degree(
         },
         _ => None,
     }
+}
+
+/// The exponent of a power that is a polynomial of its base: a constant whole
+/// number, and an odd one where `function` gives a negative base's power the
+/// base's sign. Every other power has a corner or a pole at a zero of its base.
+/// The operator `**` is [`Function::Pow`].
+pub(super) fn polynomial_exponent(
+    function: Function,
+    exponent: &Expr,
+    context: &Context<'_>,
+) -> Option<Value> {
+    let exponent = constant_value(exponent, context)?;
+    let keeps_sign = match function {
+        Function::Pwrs => true,
+        Function::Pwr => context.expression_dialect != crate::config::ExpressionDialect::Xyce,
+        _ => false,
+    };
+    (exponent >= 0.0 && exponent.fract() == 0.0 && (!keeps_sign || exponent % 2.0 == 1.0))
+        .then_some(exponent)
 }
 
 pub(crate) fn needs_time_features(expr: &Expr, period: Value, context: &Context<'_>) -> bool {
