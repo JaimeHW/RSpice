@@ -138,6 +138,71 @@ fn rc_decay_values_charge_and_energy_follow_the_accepted_mesh() {
     }
 }
 
+/// The trapezoid leaves the current of a capacitor that has settled beside a
+/// slower one alternating about its true value. That is no curvature: read as
+/// one, it held this ladder's steps down for the rest of the run, at 21,825
+/// points for the thousand its maximum step asks for and no more accuracy.
+#[test]
+fn a_settled_capacitors_ripple_does_not_hold_the_step_down() {
+    let deck = Netlist::parse(
+        "* RC ladder
+C1 a 0 1p
+R1 a b 100
+C2 b 0 1p
+R2 b c 100
+C3 c 0 1p
+R3 c 0 1
+C4 d 0 1n
+R4 d c 100k
+.ic v(a)=1 v(b)=0 v(c)=0 v(d)=1
+.tran 1n 1m
+.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1e-3, 1e-6).unwrap();
+    assert!(result.time.len() <= 2_000, "{} points", result.time.len());
+    // The slow capacitor discharges through 100k and the ladder's 1 ohm.
+    let slow = result.try_voltage_waveform_named("d").unwrap();
+    for (t, v) in result.time.iter().zip(slow) {
+        let exact = (-t / (1e-9 * 100_001.0)).exp();
+        assert!((v - exact).abs() <= 1e-4, "{v} for {exact} at {t:e}");
+    }
+}
+
+/// An `.ic` the operating point meets anyway leaves a run of logic no longer:
+/// it once put this run under a step rule of linear circuits, and took it from
+/// 1,042 points to 627,980.
+#[test]
+fn an_initial_condition_does_not_make_a_logic_chain_crawl() {
+    let points = |ic: &str| {
+        let deck = Netlist::parse(&format!(
+            "* CMOS chain
+VDD vdd 0 3.3
+VIN n0 0 PULSE(0 3.3 0.1n 50p 50p 1n 10n)
+.subckt inv a y vdd
+MP y a vdd vdd pm W=4u L=0.5u
+MN y a 0 0 nm W=2u L=0.5u
+CL y 0 10f
+.ends
+X1 n0 n1 vdd inv
+X2 n1 n2 vdd inv
+X3 n2 n3 vdd inv
+X4 n3 n4 vdd inv
+.model nm NMOS(LEVEL=1 VTO=0.7 KP=110u GAMMA=0.4 LAMBDA=0.04 PHI=0.7 TOX=10n CGSO=200p CGDO=200p)
+.model pm PMOS(LEVEL=1 VTO=-0.8 KP=50u GAMMA=0.5 LAMBDA=0.05 PHI=0.8 TOX=10n CGSO=200p CGDO=200p)
+{ic}
+.tran 10p 3n
+.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 3e-9, 10e-12).unwrap();
+        assert_eq!(result.time.last(), Some(&3e-9));
+        result.time.len()
+    };
+    let (free, held) = (points(""), points(".ic v(n4)=0"));
+    assert!(held <= 2 * free, "{held} points with .ic, {free} without");
+}
+
 #[test]
 fn restarting_on_an_accepted_rc_step_keeps_the_interpolation_control() {
     use rspice_core::{NoAbort, engine::TransientStartupMode};

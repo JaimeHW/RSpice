@@ -325,6 +325,12 @@ impl NgspiceChargeTruncationContext {
     /// h^2 |q''| / 8 at its midpoint. Use the two companion derivatives to
     /// estimate that error on smooth native trapezoidal intervals. The
     /// relative budget scales like LTE^(2/3), since LTE is cubic in h here.
+    ///
+    /// The trapezoid can also leave a companion derivative alternating about
+    /// its true value, by an amount no shorter step makes smaller: read as
+    /// curvature, it would shorten every step after it. It cancels between
+    /// two successive charge differences, so the curvature is no more than
+    /// theirs.
     #[inline]
     fn storage_limit(
         &self,
@@ -334,7 +340,10 @@ impl NgspiceChargeTruncationContext {
     ) -> Option<Value> {
         let limit = self.limit(samples)?;
         if let Some((rel, abs)) = interpolation {
-            let change = (samples.cq_curr - samples.cq_prev).abs();
+            let earlier = (samples.q_prev - samples.q_prev_prev) / self.prev_dt;
+            let latest = (samples.q_curr - samples.q_prev) / self.dt;
+            let between = 2. * self.dt * (latest - earlier).abs() / (self.dt + self.prev_dt);
+            let change = (samples.cq_curr - samples.cq_prev).abs().min(between);
             let budget = 8.
                 * (rel * samples.q_curr.abs().max(samples.q_prev.abs()) + abs * coefficient.abs());
             // A step grows at most twofold. Also limit the proposed next

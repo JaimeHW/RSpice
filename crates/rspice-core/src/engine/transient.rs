@@ -7481,11 +7481,12 @@ impl Engine {
             })
             .unwrap_or((None, None));
         let mut locked_cursor = 0usize;
-        // Unforced relaxation from an imposed initial condition has no
-        // source-activity bound. A one-way event bridge drives the same
-        // native storage as an independent source, even though the bridge
-        // participates in Newton. Keep compact models and switches on
-        // their existing grids for ordinary driven nonlinear circuits.
+        // A linear circuit's steps are also held to what a straight line
+        // between its points can miss of each stored charge. A one-way event
+        // bridge drives the same native storage as an independent source,
+        // even though the bridge participates in Newton. Compact models and
+        // switches keep the grids of their own charge estimates, with an
+        // initial condition as without one.
         let native_storage = !circuit.capacitors.is_empty() || !circuit.inductors.is_empty();
         let adaptive_storage =
             self.config.spice_dialect == SpiceDialect::BestAvailable && locked_grid.is_none();
@@ -7494,18 +7495,8 @@ impl Engine {
             && (is_strictly_linear_transient
                 || (circuit.supports_native_storage_interpolation()
                     && !Self::xspice_state_escapes_device_truncation(&circuit)));
-        let passive_interpolation_relative = (smooth_storage
-            || (adaptive_storage
-                && native_storage
-                && (uic_requested
-                    || !netlist.initial_conditions.is_empty()
-                    || circuit
-                        .capacitors
-                        .ic
-                        .iter()
-                        .chain(&circuit.inductors.ic)
-                        .any(Option::is_some))))
-        .then(|| transient_lte_reltol.powf(2. / 3.));
+        let storage_interpolation_relative =
+            smooth_storage.then(|| transient_lte_reltol.powf(2. / 3.));
         // A segment run from a live image (a PSS event-shooting traversal)
         // continues the run the image was captured from: its locked mesh
         // fixes where it lands, but a landing on a source breakpoint is
@@ -12156,16 +12147,12 @@ impl Engine {
                 } else {
                     None
                 };
-            let interpolation_relative = if passive_interpolation_relative.is_some()
-                && effective_companion_method == IntegrationMethod::Trapezoidal
-                && !first_accepted_transient_step
-                && !at_breakpoint
-                && !breakpoints.crosses_edge_from(t)
-            {
-                passive_interpolation_relative
-            } else {
-                None
-            };
+            let interpolation_relative = storage_interpolation_relative.filter(|_| {
+                effective_companion_method == IntegrationMethod::Trapezoidal
+                    && !first_accepted_transient_step
+                    && !at_breakpoint
+                    && !breakpoints.crosses_edge_from(t)
+            });
             let capacitor_truncation_limit = if use_ngspice_charge_truncation
                 && !first_accepted_transient_step
                 && !circuit.capacitors.is_empty()
@@ -12433,14 +12420,12 @@ impl Engine {
                     &circuit,
                     &new_solution,
                     #[cfg(feature = "veriloga")]
-                    interpolation_relative
-                        .filter(|_| smooth_storage)
-                        .map(|relative| truncation::ChargeInterpolation {
-                            relative,
-                            voltage_abstol: transient_lte_abstol,
-                            accepted: &solution,
-                            candidate: &new_solution,
-                        }),
+                    interpolation_relative.map(|relative| truncation::ChargeInterpolation {
+                        relative,
+                        voltage_abstol: transient_lte_abstol,
+                        accepted: &solution,
+                        candidate: &new_solution,
+                    }),
                     truncation_step,
                     mosfet_history.accepted_dt_prev,
                     mosfet_history.accepted_dt_prev_prev,
