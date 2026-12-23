@@ -230,8 +230,8 @@ impl HbSolver {
             .prescribed_integral_rates()
             .map_err(HbError::InvalidCircuit)?;
         let mut sums = vec![0.0; self.behavioral_phases.len()];
-        for sample in 0..count {
-            let time = period * sample as Value / count as Value;
+        let times = (0..count).map(|sample| period * sample as Value / count as Value);
+        for (sample, time) in times.enumerate() {
             for (ports, sum) in self.behavioral_phases.iter().zip(&mut sums) {
                 *sum += rates[ports.phase.coordinate]
                     .sample_with_coordinates(
