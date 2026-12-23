@@ -199,7 +199,7 @@ fn explicit_meter_and_behavioral_read_see_the_complete_outer_terminal() {
     let engine = Engine::default();
     for (name, body, expected) in [
         ("L1", "L1 out 0 1m Rser=10 Rpar=10", 1. / 15.),
-        ("C1", "C1 out 0 1u Lser=100n Rser=10 Rpar=10", 1. / 30.),
+        ("C1", "C1 out 0 1u Lser=100n Rser=10 Rpar=10", 1. / 20.),
     ] {
         for pin in 0..2 {
             let mut netlist = Netlist::parse(&format!(
@@ -257,12 +257,12 @@ fn capacitor_parasitics_match_explicit_copies() {
         let mut network = String::new();
         for i in 1..=copies {
             network.push_str(&format!(
-                "L{i} out a{i} 100n\nRs{i} a{i} p{i} 10\nRp{i} p{i} 0 10\nC{i} p{i} 0 1u\n"
+                "L{i} out a{i} 100n\nRs{i} a{i} p{i} 10\nRp{i} out 0 10\nC{i} p{i} 0 1u\n"
             ));
         }
         let explicit = circuit(&network);
         let op = engine.run_dc_op(&compact).unwrap();
-        let expected = 2. / (2. + copies as f64);
+        let expected = 1. / (1. + copies as f64);
         assert!((op.try_voltage_named("out").unwrap() - expected).abs() < 1e-9);
         assert!((op.branch_current_named("V1").unwrap() + (1. - expected) / 10.).abs() < 1e-9);
         compare_ac(&compact, &explicit, &frequencies);
