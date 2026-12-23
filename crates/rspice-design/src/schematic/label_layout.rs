@@ -507,26 +507,7 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
     }
     let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD;
     let Some(direction) = label.kind.supply_direction() else {
-        let (across, down) = (NET_LABEL_OFFSET.x, -NET_LABEL_OFFSET.y);
-        return match label.side {
-            NetLabelSide::Right => LayoutPoint::new(x + across, y - down),
-            NetLabelSide::Left => LayoutPoint::new(x - across - width, y - down),
-            NetLabelSide::Above
-            | NetLabelSide::RisingAbove
-            | NetLabelSide::RisingBelow
-            | NetLabelSide::RisingBeside => LayoutPoint::new(x - width * 0.5, y - down),
-            NetLabelSide::Below => LayoutPoint::new(
-                x - width * 0.5,
-                y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM,
-            ),
-            NetLabelSide::BelowRight => {
-                LayoutPoint::new(x + across, y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM)
-            }
-            NetLabelSide::BelowLeft => LayoutPoint::new(
-                x - across - width,
-                y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM,
-            ),
-        };
+        return net_name_corner(LayoutPoint::new(x, y), label.side, width);
     };
     // Past the bar or arrow, level, wherever the symbol points.
     let reach = SUPPLY_STEM_WORLD + SUPPLY_NAME_GAP_WORLD;
@@ -536,6 +517,25 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
         SupplyDirection::Down => LayoutPoint::new(x - width * 0.5, y + reach + height),
         SupplyDirection::Right => LayoutPoint::new(x + reach, y + height * 0.5),
         SupplyDirection::Left => LayoutPoint::new(x - reach - width, y + height * 0.5),
+    }
+}
+
+/// The bottom-left corner of a net name `width` wide that stands on `side` of
+/// its point `at`.
+fn net_name_corner(at: LayoutPoint, side: NetLabelSide, width: f32) -> LayoutPoint {
+    let LayoutPoint { x, y } = at;
+    let (across, down) = (NET_LABEL_OFFSET.x, -NET_LABEL_OFFSET.y);
+    let below = y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM;
+    match side {
+        NetLabelSide::Right => LayoutPoint::new(x + across, y - down),
+        NetLabelSide::Left => LayoutPoint::new(x - across - width, y - down),
+        NetLabelSide::Above
+        | NetLabelSide::RisingAbove
+        | NetLabelSide::RisingBelow
+        | NetLabelSide::RisingBeside => LayoutPoint::new(x - width * 0.5, y - down),
+        NetLabelSide::Below => LayoutPoint::new(x - width * 0.5, below),
+        NetLabelSide::BelowRight => LayoutPoint::new(x + across, below),
+        NetLabelSide::BelowLeft => LayoutPoint::new(x - across - width, below),
     }
 }
 

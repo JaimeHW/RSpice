@@ -13,7 +13,7 @@ use super::{
     component_display::SchematicParameterLabelVisibility,
     design_note::DesignNote,
     documentation_shape::DocumentationShape,
-    ink::{self, Ink},
+    ink::{self, Ink, grown, wider},
     label_layout::{
         CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LINE_BOX_EM, LayoutPoint, LayoutRect,
         NET_LABEL_FONT_WORLD, NET_LABEL_GLYPH_WIDTH_WORLD, NET_LABEL_OFFSET,
@@ -29,9 +29,12 @@ use crate::fast_hash::FastMap;
 use crate::resolved_symbol::ResolvedCellSymbol;
 use rspice_design_model::Point;
 
-/// The air a name keeps before and after it from what stands on its line,
+/// The air a name keeps before and after it from what is drawn on its line,
 /// while some side has it.
 const AIR_ACROSS: f32 = 2.0;
+/// The air it keeps so from other lettering, less of which would run the two
+/// together as one word: a letter's width.
+const LETTER_AIR: f32 = NET_LABEL_GLYPH_WIDTH_WORLD;
 /// The side of a square of the sheet its ink is found by.
 const SQUARE: f32 = 120.0;
 /// The most squares one object is filed under; one that spans more is looked
@@ -133,11 +136,12 @@ impl Name<'_> {
     /// What the label inks: its name, its connector's tab, its supply symbol
     /// and the diamond at its point.
     fn ink(&self) -> impl Iterator<Item = Ink> {
-        let diamond = net_label_layout(self.label).diamond_half;
+        let half = net_label_layout(self.label).diamond_half;
+        let diamond = Ink::Area(point_box(self.label.pos, half, half));
         boxes_on(self.label, self.side.get())
             .into_iter()
-            .chain([point_box(self.label.pos, diamond, diamond)])
-            .map(Ink::Area)
+            .map(Ink::Letters)
+            .chain([diamond])
     }
 }
 
@@ -164,7 +168,7 @@ pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
     let tab = CONNECTOR_TAB_GAP_WORLD + CONNECTOR_TAB_WIDTH_WORLD;
     point_box(
         label.pos,
-        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + AIR_ACROSS,
+        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + LETTER_AIR,
         -NET_LABEL_OFFSET.y + NET_LABEL_FONT_WORLD * LINE_BOX_EM + 1.0,
     )
 }
@@ -276,20 +280,24 @@ where
         found
     }
 
-    /// How much of `label`'s name, on `side` and with `air` before and after
-    /// it, what the sheet draws covers.
-    fn covered(&self, label: &NetLabel, side: NetLabelSide, air: f32) -> f32 {
-        let boxes = boxes_on(label, side)
-            .into_iter()
-            .map(|name| LayoutRect {
-                min: LayoutPoint::new(name.min.x - air, name.min.y),
-                max: LayoutPoint::new(name.max.x + air, name.max.y),
-            })
-            .collect::<Vec<_>>();
+    /// How much of `label`'s name, on `side`, what the sheet draws covers:
+    /// `air` before and after the name counts as part of it, and `letter_air`
+    /// where it is lettering that would cover it.
+    fn covered(&self, label: &NetLabel, side: NetLabelSide, air: f32, letter_air: f32) -> f32 {
+        let boxes = boxes_on(label, side);
         let Some(area) = boxes.iter().copied().reduce(ink::joined) else {
             return 0.0;
         };
-        let covers = |ink: Ink| boxes.iter().map(|name| ink.covers(*name)).sum::<f32>();
+        let area = wider(area, air.max(letter_air));
+        let covers = |ink: Ink| {
+            let air = match ink {
+                Ink::Letters(_) => letter_air,
+                _ => air,
+            };
+            (boxes.iter())
+                .map(|name| ink.covers(wider(*name, air)))
+                .sum::<f32>()
+        };
         let mut covered = 0.0;
         for index in self.near(area) {
             let index = index as usize;
@@ -320,14 +328,16 @@ where
         if !is_offered_sides(label) {
             return first;
         }
-        if let Some(side) =
-            sides_from(first, away).find(|side| self.covered(label, *side, AIR_ACROSS) <= 0.0)
-        {
-            return side;
+        for letter_air in [LETTER_AIR, AIR_ACROSS] {
+            let clear =
+                |side: &NetLabelSide| self.covered(label, *side, AIR_ACROSS, letter_air) <= 0.0;
+            if let Some(side) = sides_from(first, away).find(clear) {
+                return side;
+            }
         }
         let mut least = (f32::INFINITY, first);
         for side in sides_from(first, away) {
-            let covered = self.covered(label, side, 0.0);
+            let covered = self.covered(label, side, 0.0, 0.0);
             if covered < least.0 {
                 least = (covered, side);
             }
@@ -363,14 +373,14 @@ where
                 let symbol = (self.symbol)(part);
                 let mut ink = ink::part_ink(part, symbol);
                 ink.extend(ink::pin_mark_ink(part, symbol));
-                ink.extend(self.texts_of(part).into_iter().map(Ink::Area));
+                ink.extend(self.texts_of(part).into_iter().map(Ink::Letters));
                 ink
             }
             Drawn::Wire(points) => ink::wire_ink(points),
             Drawn::Bus(bus) => ink::bus_ink(bus),
             Drawn::Tap(tap) => ink::tap_ink(tap),
             Drawn::Junction(dot) => vec![ink::junction_ink(dot)],
-            Drawn::Note(note) => vec![Ink::Area(ink::note_box(note, note.pos))],
+            Drawn::Note(note) => vec![Ink::Letters(ink::note_box(note, note.pos))],
             Drawn::Shape(shape) => ink::shape_ink(shape),
             Drawn::Probe(probe) => ink::probe_ink(probe),
         }
@@ -410,13 +420,6 @@ fn may_reach(part: &Component, area: LayoutRect) -> bool {
     let letters = part.name.len() + part.value.len() + 2 * part.params.len();
     let reach = BODY + 20.0 * pins as f32 + LETTER * letters as f32;
     ink::overlaps(point_box(part.pos, reach, reach), area)
-}
-
-fn grown(area: LayoutRect, by: f32) -> LayoutRect {
-    LayoutRect {
-        min: LayoutPoint::new(area.min.x - by, area.min.y - by),
-        max: LayoutPoint::new(area.max.x + by, area.max.y + by),
-    }
 }
 
 fn ink_bounds(ink: &[Ink]) -> Option<LayoutRect> {

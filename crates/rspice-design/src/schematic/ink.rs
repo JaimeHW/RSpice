@@ -32,7 +32,7 @@ use super::value_label::{cell_instance_value, value_pieces};
 use crate::resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolSource};
 use crate::symbol::{SymbolDocument, SymbolShape, arrow_corners, symbol_text_hang};
 #[cfg(feature = "symbol-artwork")]
-use crate::symbol_artwork::{PlacedRun, SymbolLibrary};
+use crate::symbol_artwork::{PlacedRun, Symbol, SymbolLibrary};
 use crate::symbol_generation::GENERATED_PIN_LABEL_SIZE;
 
 /// How far a symbol's stroke inks either side of its line.
@@ -42,11 +42,28 @@ pub(crate) fn overlaps(a: LayoutRect, b: LayoutRect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 
-/// What a body draws, for a text to keep off: a box it fills, or a
-/// stroke from end to end.
+/// `area` with `by` more on every side.
+pub(super) const fn grown(area: LayoutRect, by: f32) -> LayoutRect {
+    LayoutRect {
+        min: LayoutPoint::new(area.min.x - by, area.min.y - by),
+        max: LayoutPoint::new(area.max.x + by, area.max.y + by),
+    }
+}
+
+/// `area` with `by` more before and after it.
+pub(super) const fn wider(area: LayoutRect, by: f32) -> LayoutRect {
+    LayoutRect {
+        min: LayoutPoint::new(area.min.x - by, area.min.y),
+        max: LayoutPoint::new(area.max.x + by, area.max.y),
+    }
+}
+
+/// What a body draws, for a text to keep off: a box it fills, the box of
+/// what it letters, or a stroke from end to end.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Ink {
     Area(LayoutRect),
+    Letters(LayoutRect),
     Stroke(LayoutPoint, LayoutPoint),
 }
 
@@ -55,7 +72,7 @@ impl Ink {
     /// width.
     pub(crate) fn meets(self, text: LayoutRect) -> bool {
         match self {
-            Self::Area(area) => overlaps(text, area),
+            Self::Area(area) | Self::Letters(area) => overlaps(text, area),
             Self::Stroke(start, end) => stroke_within(start, end, widened(text)).is_some(),
         }
     }
@@ -64,11 +81,11 @@ impl Ink {
     /// meet it, and for a stroke the strip its line runs through the box.
     pub(super) fn covers(self, text: LayoutRect) -> f32 {
         match self {
-            Self::Area(area) if overlaps(text, area) => {
+            Self::Area(area) | Self::Letters(area) if overlaps(text, area) => {
                 (text.max.x.min(area.max.x) - text.min.x.max(area.min.x))
                     * (text.max.y.min(area.max.y) - text.min.y.max(area.min.y))
             }
-            Self::Area(_) => 0.0,
+            Self::Area(_) | Self::Letters(_) => 0.0,
             Self::Stroke(start, end) => {
                 stroke_within(start, end, widened(text)).map_or(0.0, |(from, to)| {
                     let length = (end.x - start.x).hypot(end.y - start.y);
@@ -81,7 +98,7 @@ impl Ink {
     /// The box this ink stands in, a stroke's width included.
     pub(super) fn bounds(self) -> LayoutRect {
         match self {
-            Self::Area(area) => area,
+            Self::Area(area) | Self::Letters(area) => area,
             Self::Stroke(start, end) => widened(joined(
                 LayoutRect {
                     min: start,
@@ -123,7 +140,7 @@ fn builtin_ink(component: &Component, asset: &str) -> Vec<Ink> {
             .into_iter()
             .map(|(edge, terminal)| Ink::Stroke(at(edge), at(terminal))),
     );
-    ink.extend(artwork_name_boxes(component).into_iter().map(Ink::Area));
+    ink.extend(artwork_name_boxes(component).into_iter().map(Ink::Letters));
     ink
 }
 
@@ -159,18 +176,48 @@ fn asset_ink(component: &Component, asset: &str) -> Vec<Ink> {
         component,
         &symbol.placed_runs(width, height, turn, mirror_h, mirror_v),
     );
-    let (x, y) = (component.pos.x as f32, component.pos.y as f32);
-    ink.extend(
-        symbol
-            .placed_letters(width, height, turn, mirror_h, mirror_v)
-            .into_iter()
-            .map(|letters| {
-                let mut placed = letters.placed;
-                placed.anchor = LayoutPoint::new(placed.anchor.x + x, placed.anchor.y + y);
-                Ink::Area(text_box(placed, &letters.text, letters.size))
-            }),
-    );
+    ink.extend(placed_letter_boxes(component, symbol).map(Ink::Letters));
     ink
+}
+
+/// The boxes of what `symbol`, the catalog artwork `component` draws, letters.
+#[cfg(feature = "symbol-artwork")]
+fn placed_letter_boxes(
+    component: &Component,
+    symbol: &Symbol,
+) -> impl Iterator<Item = LayoutRect> + use<> {
+    let (width, height) = component.artwork_dimensions();
+    let (x, y) = (component.pos.x as f32, component.pos.y as f32);
+    symbol
+        .placed_letters(
+            width as f32,
+            height as f32,
+            component.rotation.degrees(),
+            component.mirror_h,
+            component.mirror_v,
+        )
+        .into_iter()
+        .map(move |letters| {
+            let mut placed = letters.placed;
+            placed.anchor = LayoutPoint::new(placed.anchor.x + x, placed.anchor.y + y);
+            text_box(placed, &letters.text, letters.size)
+        })
+}
+
+/// The boxes of what `component`'s catalog artwork letters: a thermistor's
+/// temperature sign, a gate's function.
+#[cfg(feature = "symbol-artwork")]
+pub(super) fn artwork_letter_boxes(component: &Component) -> Vec<LayoutRect> {
+    component
+        .builtin_artwork()
+        .and_then(|asset| SymbolLibrary::embedded()?.get_asset(asset))
+        .map(|symbol| placed_letter_boxes(component, symbol).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(not(feature = "symbol-artwork"))]
+pub(super) fn artwork_letter_boxes(_: &Component) -> Vec<LayoutRect> {
+    Vec::new()
 }
 
 #[cfg(not(feature = "symbol-artwork"))]
@@ -214,7 +261,7 @@ fn symbol_ink(component: &Component, symbol: &ResolvedCellSymbol) -> Vec<Ink> {
                     upward: *rotation
                         == rspice_design_model::symbol_geometry::SymbolTextRotation::R90,
                 };
-                ink.push(Ink::Area(text_box(placed, text, size.height() as f32)));
+                ink.push(Ink::Letters(text_box(placed, text, size.height() as f32)));
             }
             _ => {}
         }
@@ -246,7 +293,7 @@ fn symbol_ink(component: &Component, symbol: &ResolvedCellSymbol) -> Vec<Ink> {
         } else {
             crate::symbol_generation::fit_pin_name(&pin.name)
         };
-        ink.push(Ink::Area(text_box(
+        ink.push(Ink::Letters(text_box(
             placed,
             &name,
             document.pin_name_world(),
