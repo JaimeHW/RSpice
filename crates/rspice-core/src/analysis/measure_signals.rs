@@ -6111,8 +6111,10 @@ impl DcSweepSeries {
             // ways, unless a module declares both and gives each its values.
             let alike = alike.entry(name.to_ascii_lowercase()).or_default();
             let same_values = |&known: &usize| {
-                let known = observables[known].1.iter().map(|value| value.to_bits());
-                known.eq(values.iter().map(|value| value.to_bits()))
+                observables.get(known).is_some_and(|(_, known)| {
+                    let known = known.iter().map(|value| value.to_bits());
+                    known.eq(values.iter().map(|value| value.to_bits()))
+                })
             };
             if !alike.iter().any(same_values) {
                 alike.push(observables.len());
@@ -6159,7 +6161,8 @@ impl DcSweepSeries {
             *alike.entry(name.to_ascii_lowercase()).or_default() += 1;
         }
         for (name, series) in &self.observables {
-            if alike[&name.to_ascii_lowercase()] > 1 {
+            let sharing = alike.get(&name.to_ascii_lowercase());
+            if sharing.is_some_and(|names| *names > 1) {
                 insert_exact_parameter_spellings(&mut signals, name, series.as_slice());
             }
         }
