@@ -285,6 +285,40 @@ impl<'a> ElementDetails<'a> {
                     multiplicity
                 )
             }
+            DeferredTransfer {
+                source_line: _,
+                input_expression,
+                transfer:
+                    TransferSpec::Frequency {
+                        table,
+                        units,
+                        delay,
+                    },
+                voltage_output,
+                multiplicity,
+            } => {
+                let units = match units {
+                    FreqTableUnits::Rectangular => "real and imaginary",
+                    FreqTableUnits::Polar { decibels, degrees } => match (decibels, degrees) {
+                        (true, true) => "decibels and degrees",
+                        (true, false) => "decibels and radians",
+                        (false, true) => "magnitude and degrees",
+                        (false, false) => "magnitude and radians",
+                    },
+                };
+                let table: Vec<_> = table.iter().map(parametric_value).collect();
+                let delay = parametric_value(delay);
+                let multiplicity = describe_multiplicity(multiplicity);
+                record!(
+                    "frequency_table_source",
+                    input_expression,
+                    table,
+                    units,
+                    delay,
+                    voltage_output,
+                    multiplicity
+                )
+            }
             BehavioralVoltage {
                 expression,
                 tc1,

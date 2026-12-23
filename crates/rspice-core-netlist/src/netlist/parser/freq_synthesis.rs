@@ -16,7 +16,8 @@
 
 use super::{DelayTime, Element, ParseError, delay_line, synthesize_rational_transfer};
 use crate::netlist::{
-    ElementKind, ElementProvenance, FrequencyResponse, SourceMultiplicity, SynthesizedTransferForm,
+    ElementKind, ElementProvenance, FreqTableUnits, FrequencyResponse, SourceMultiplicity,
+    SynthesizedTransferForm,
 };
 use num_complex::Complex64;
 
@@ -24,16 +25,6 @@ use num_complex::Complex64;
 const FIT_TOLERANCE: f64 = 5e-3;
 /// Highest denominator order tried.
 const MAX_ORDER: usize = 12;
-
-/// How a table states its gain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FreqTableUnits {
-    /// Magnitude in dB (`DB`, the default) or as a ratio (`MAG`), with phase
-    /// in degrees (`DEG`, the default) or radians (`RAD`).
-    Polar { decibels: bool, degrees: bool },
-    /// Real and imaginary parts (`R_I`).
-    Rectangular,
-}
 
 /// Minimum-norm least squares by Householder QR; `rows` are `[a.., rhs]`.
 fn least_squares(mut rows: Vec<Vec<f64>>, unknowns: usize) -> Option<Vec<f64>> {

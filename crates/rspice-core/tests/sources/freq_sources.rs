@@ -332,3 +332,47 @@ E1 out 0 FREQ {V(in)} = (100,0,0) (1k,-6,-170) (2k,-6,170)
     let error = Netlist::parse(deck).expect_err("refused").to_string();
     assert!(error.contains("no stable rational transfer"), "{error}");
 }
+
+/// `A/(1 + jf/FE)` sampled at 0 Hz and at its corner, where it is
+/// `A/sqrt(2)` at -45 degrees: `A/2 (1 - j)`.
+#[test]
+fn a_table_in_a_subcircuit_takes_each_instances_values() {
+    let deck = "* tables
+vin in 0 dc 1 ac 1
+X1 in b cell A=2 FE=1k
+X2 in c cell
+rb b 0 1k
+rc c 0 1k
+.subckt cell p q A=1 FE=500 PH=45
+E1 q 0 FREQ {V(p)} MAG = (0,A,0) ({FE},{A/sqrt(2)},-{PH})
+.ends
+.end
+";
+    assert!((ac(deck, "b", 1e3) - Complex64::new(1.0, -1.0)).norm() < 1e-9);
+    assert!((ac(deck, "c", 500.0) - Complex64::new(0.5, -0.5)).norm() < 1e-9);
+}
+
+/// A table of unit gain whose phase is a delay of `TD` alone, which `DELAY`
+/// says: a ramp of 1 V/ms comes out `TD` later, so it reads 2 V less one
+/// for each millisecond of delay at 2 ms.
+#[test]
+fn a_tables_delay_in_a_subcircuit_is_the_instances() {
+    let deck = "* delays
+vin in 0 pwl(0 0 10m 10)
+X1 in b cell TD=0.5m
+X2 in c cell
+rb b 0 1k
+rc c 0 1k
+.subckt cell p q TD=0.25m
+E1 q 0 FREQ {V(p)} = (0,0,0) (100,0,{-360*100*TD}) (1k,0,{-360*1k*TD}) DELAY={TD}
+.ends
+.end
+";
+    for (node, expected) in [("b", 1.5), ("c", 1.75)] {
+        let (time, value) = transient(deck, node);
+        let k = time.partition_point(|&t| t < 2e-3).max(1);
+        let along = (2e-3 - time[k - 1]) / (time[k] - time[k - 1]);
+        let got = value[k - 1] + along * (value[k] - value[k - 1]);
+        assert!((got - expected).abs() < 1e-3, "V({node}) is {got}");
+    }
+}

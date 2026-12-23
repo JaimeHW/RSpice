@@ -85,6 +85,21 @@ pub(in crate::netlist) fn realize_deferred_transfer(
             *voltage_output,
             *source_line,
         )?,
+        TransferSpec::Frequency {
+            table,
+            units,
+            delay,
+        } => synthesize_freq(
+            name,
+            node_pos,
+            node_neg,
+            input,
+            &table.iter().map(value).collect::<Result<Vec<_>, _>>()?,
+            *units,
+            value(delay)?,
+            *voltage_output,
+            *source_line,
+        )?,
     };
     set_owner_multiplicity(&mut realized, name, multiplicity);
     Ok(realized)

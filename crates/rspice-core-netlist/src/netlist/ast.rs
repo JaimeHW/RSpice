@@ -516,6 +516,13 @@ pub enum TransferSpec {
         ripple_db: ParametricValue,
         stop_db: ParametricValue,
     },
+    /// PSpice `FREQ`: the entries of the table one after another, and the
+    /// transport delay their phase includes.
+    Frequency {
+        table: Vec<ParametricValue>,
+        units: FreqTableUnits,
+        delay: ParametricValue,
+    },
 }
 
 impl TransferSpec {
@@ -524,8 +531,19 @@ impl TransferSpec {
         match self {
             Self::Laplace { .. } => SynthesizedTransferForm::Laplace,
             Self::Chebyshev { .. } => SynthesizedTransferForm::Chebyshev,
+            Self::Frequency { .. } => SynthesizedTransferForm::Frequency,
         }
     }
+}
+
+/// How a `FREQ` table states its gain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreqTableUnits {
+    /// Magnitude in dB (`DB`, the default) or as a ratio (`MAG`), with phase
+    /// in degrees (`DEG`, the default) or radians (`RAD`).
+    Polar { decibels: bool, degrees: bool },
+    /// Real and imaginary parts (`R_I`).
+    Rectangular,
 }
 
 /// Types of circuit elements

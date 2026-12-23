@@ -4,7 +4,8 @@ use super::pspice_hdl;
 use super::*;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
-    ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole, PspiceHdlDevice, XspicePort,
+    ElectronicLoadMode, ElementProvenance, FreqTableUnits, GeneratedPassiveHelperRole,
+    PspiceHdlDevice, XspicePort,
 };
 
 /// Reads `Rname node node value` straight from its fields when the value is
@@ -6152,6 +6153,24 @@ fn parse_ic_vector(
     Ok(())
 }
 
+/// A number a card gives, kept as it is written where the instances of the
+/// subcircuit the card stands in each give it a value of their own.
+fn take_instance_value(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+    in_subcircuit: bool,
+) -> Result<ParametricValue, ParseError> {
+    match in_subcircuit
+        .then(|| take_deferrable_value(stream, params, true))
+        .flatten()
+    {
+        Some(DeferrableValue::Resolved(value)) => Ok(ParametricValue::Resolved(value)),
+        Some(DeferrableValue::Deferred(text)) => Ok(ParametricValue::Expression(text)),
+        None => expect_value(stream, line_num, params).map(ParametricValue::Resolved),
+    }
+}
+
 fn take_ic_value(
     stream: &mut TokenStream,
     line_num: usize,
@@ -10094,7 +10113,10 @@ fn parse_voltage_controlled_source(
             }
             stream.consume(&TokenKind::Equals);
             let mut table = Vec::new();
-            let mut delay = 0.0;
+            let mut delay = ParametricValue::Resolved(0.0);
+            let number = |stream: &mut TokenStream| {
+                take_instance_value(stream, line_num, params, defer_simple_param_refs)
+            };
             while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
                 match &stream.peek().kind {
                     TokenKind::Comma | TokenKind::LParen | TokenKind::RParen => {
@@ -10106,13 +10128,19 @@ fn parse_voltage_controlled_source(
                     {
                         stream.advance();
                         stream.advance();
-                        delay = expect_value(stream, line_num, params)?;
+                        delay = number(stream)?;
                     }
                     TokenKind::Minus => {
                         stream.advance();
-                        table.push(-expect_value(stream, line_num, params)?);
+                        table.push(match number(stream)? {
+                            ParametricValue::Expression(text) => {
+                                ParametricValue::Expression(format!("-({text})"))
+                            }
+                            ParametricValue::Resolved(value) => ParametricValue::Resolved(-value),
+                            other => other,
+                        });
                     }
-                    _ => table.push(expect_value(stream, line_num, params)?),
+                    _ => table.push(number(stream)?),
                 }
             }
             let units = if rectangular {
@@ -10120,17 +10148,43 @@ fn parse_voltage_controlled_source(
             } else {
                 FreqTableUnits::Polar { decibels, degrees }
             };
-            elements.extend(synthesize_freq(
-                &name,
-                &node_pos,
-                &node_neg,
-                &input_expr,
-                &table,
-                units,
-                delay,
-                is_voltage_output,
-                line_num,
-            )?);
+            let resolved = |value: &ParametricValue| match value {
+                ParametricValue::Resolved(value) => Some(*value),
+                _ => None,
+            };
+            if let (Some(table), Some(delay)) = (
+                table.iter().map(resolved).collect::<Option<Vec<_>>>(),
+                resolved(&delay),
+            ) {
+                elements.extend(synthesize_freq(
+                    &name,
+                    &node_pos,
+                    &node_neg,
+                    &input_expr,
+                    &table,
+                    units,
+                    delay,
+                    is_voltage_output,
+                    line_num,
+                )?);
+            } else {
+                elements.push(Element {
+                    name,
+                    kind: ElementKind::DeferredTransfer {
+                        source_line: line_num,
+                        input_expression: input_expr,
+                        transfer: TransferSpec::Frequency {
+                            table,
+                            units,
+                            delay,
+                        },
+                        voltage_output: is_voltage_output,
+                        multiplicity: SourceMultiplicity::default(),
+                    },
+                    nodes: vec![node_pos, node_neg],
+                    provenance: crate::netlist::ElementProvenance::Authored,
+                });
+            }
         }
         None => {
             if is_voltage_output
