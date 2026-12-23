@@ -578,18 +578,24 @@ fn build(
         let code = compile_text(what, &bound)?;
         let mut operands = vec![Operand::Ground; code.node_map.len()];
         for (node, local) in &code.node_map {
-            // Node names fold to upper case, as every node table matches them.
-            let node = node.to_ascii_uppercase();
-            operands[*local] = if node == state_node.to_ascii_uppercase() {
+            operands[*local] = if node.eq_ignore_ascii_case(&state_node) {
                 Operand::State
-            } else if crate::naming::is_spice_ground_name(&node) {
+            } else if crate::naming::is_spice_ground_name(node) {
                 Operand::Ground
-            } else if circuit.get_node_by_name(&node).is_none() {
-                return Err(fail(format!(
-                    "{what} '{text}' reads node {node}, which no element connects"
-                )));
             } else {
-                Operand::Input(input_index(Input::Node(node)))
+                // The circuit's own spelling names the input: a net inside an
+                // instance keeps the case the instance is written in, and a
+                // port under any other spelling would connect a new net.
+                let spelled = circuit
+                    .get_node_by_name(node)
+                    .and_then(|id| circuit.node_name_by_id(id))
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "{what} '{text}' reads node {}, which no element connects",
+                            node.to_ascii_uppercase()
+                        ))
+                    })?;
+                Operand::Input(input_index(Input::Node(spelled.to_string())))
             };
         }
         let mut currents = vec![0; code.branch_map.len()];

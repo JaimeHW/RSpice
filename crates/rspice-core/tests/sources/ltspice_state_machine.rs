@@ -610,3 +610,113 @@ R2 3 0 1K
     assert_crossings("I(Vs)", &run.crossings("2", 0.5), &[500.166667e-6], 5e-9);
     assert_crossings("I(L1)", &run.crossings("3", 0.5), &[400.500002e-6], 5e-9);
 }
+
+/// Machines that read their own subcircuit's nets, the current of its source
+/// and of its resistor, another machine's output and a net one level down,
+/// with the instances written as `outer` and `inner`.
+fn machines_in_instances(outer: &str, inner: &str) -> String {
+    format!(
+        "* machines in instances
+Vin in 0 PULSE(0 1 10n 1n 1n 50n 200n) AC 1
+{outer} in q pair high=2
+Rtop top 0 1k
+.machine
+.state idle 0
+.state seen 3
+.rule idle seen V({outer}.{inner}.ctl)>0.6
+.output (top) state
+.endmachine
+.subckt pair in q high=1
+{inner} in mid cell high={{high}}
+Rq q 0 1k
+.machine
+.state low 0
+.state up 1
+.rule low up V(mid)>0.5
+.rule up low V(mid)<0.5
+.output (q,0) state*V(mid)
+.endmachine
+.ends
+.subckt cell in out high=1
+Vs in s 0
+Rs s ctl 1k
+Cs ctl 0 1p
+Rout out 0 1k
+.machine
+.state Off 0
+.state On {{high}}
+.rule off on (I(Vs)>0.4m) & (I(Rs)>0.4m)
+.rule on off (V(CTL)<0.4) & (I(Rs)<0)
+.output (out,0) state
+.endmachine
+.ends
+.end
+"
+    )
+}
+
+#[test]
+fn a_machine_runs_alike_however_its_instance_is_spelled() {
+    let results = |outer: &str, inner: &str| {
+        let netlist = parse(&machines_in_instances(outer, inner));
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&netlist).expect("operating point solves");
+        let ac = engine.run_ac(&netlist, &[1e6, 1e9]).expect("ac solves");
+        let tran = engine
+            .run_tran(&netlist, 200e-9, 0.5e-9)
+            .expect("transient solves");
+        let peak = |node: &str| {
+            tran.try_voltage_waveform_named(node)
+                .expect("waveform")
+                .iter()
+                .copied()
+                .fold(0.0, f64::max)
+        };
+        // Every machine fires, the ones that read the lower levels included.
+        for (node, high) in [("q", 2.0), ("top", 3.0)] {
+            assert!(
+                (peak(node) - high).abs() < 1e-9,
+                "{outer}: V({node}) peaks at {}",
+                peak(node)
+            );
+        }
+        let last = *tran
+            .try_voltage_waveform_named("q")
+            .and_then(|wave| wave.last())
+            .expect("waveform");
+        assert!(last.abs() < 1e-9, "{outer}: V(q) ends at {last}");
+        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let folded = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| name.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+        };
+        (
+            (folded(&op.node_names), bits(&op.node_voltages)),
+            ac.iter()
+                .map(|point| {
+                    let parts = point.voltages.iter().flat_map(|v| [v.re, v.im]);
+                    (
+                        folded(&point.node_names),
+                        bits(&parts.collect::<Vec<f64>>()),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            (
+                bits(&tran.time),
+                tran.voltages
+                    .iter()
+                    .map(|wave| bits(wave))
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    };
+    let upper = results("XU1", "XU2");
+    for (outer, inner) in [("xu1", "xu2"), ("Xu1", "XU2"), ("XU1", "xU2")] {
+        assert!(
+            results(outer, inner) == upper,
+            "{outer}.{inner} differs from XU1.XU2"
+        );
+    }
+}
