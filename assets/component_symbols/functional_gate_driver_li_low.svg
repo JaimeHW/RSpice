@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Half-bridge gate driver: block with every pin named inside it and a buffer
+     driving each output, the low-side input inverted. Box 80x120, pins hi(0,50), li(0,90), vdd(40,0),
+     vss(40,120), hb(80,30), ho(80,50), hs(80,70), lo(80,90). -->
+<svg viewBox="0 0 80 120" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,50 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,90 H 4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 4,90 A 3,3 0 0 1 10,90 A 3,3 0 0 1 4,90" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 40,0 V 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 40,120 V 110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 70,30 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 70,50 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 70,70 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 70,90 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10,10 H 70 V 110 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 36,46 L 44,50 L 36,54 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 36,86 L 44,90 L 36,94 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500" data-turned-size="6.6">
+    <text x="12" y="50" dominant-baseline="central">HI</text>
+    <text x="12" y="90" dominant-baseline="central">LI</text>
+    <text x="68" y="30" text-anchor="end" dominant-baseline="central">HB</text>
+    <text x="68" y="50" text-anchor="end" dominant-baseline="central">HO</text>
+    <text x="68" y="70" text-anchor="end" dominant-baseline="central">HS</text>
+    <text x="68" y="90" text-anchor="end" dominant-baseline="central">LO</text>
+    <text x="40" y="12.4" text-anchor="middle" dominant-baseline="hanging" data-turned="40 11.4">VDD</text>
+    <text x="40" y="107.6" text-anchor="middle" data-turned="40 108.6">VSS</text>
+  </g>
+</svg>

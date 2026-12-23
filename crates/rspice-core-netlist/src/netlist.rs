@@ -4821,6 +4821,7 @@ mod tests {
                 "RSPICE_FN_THERMISTOR",
                 "RSPICE_FN_SHUNTREG",
                 "RSPICE_FN_LINREG",
+                "RSPICE_FN_GATEDRV",
                 "RSPICE_FN_MLIN",
                 "RSPICE_FN_CPMLIN",
                 "RSPICE_FN_MSOPEN",

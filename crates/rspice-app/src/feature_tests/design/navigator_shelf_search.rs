@@ -59,6 +59,7 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("voltage regulator", &["Linear Regulator"]),
     ("ldo", &["Linear Regulator"]),
     ("adjustable zener", &["Shunt Regulator"]),
+    ("gate driver", &["Half-Bridge Gate Driver"]),
     ("vcvs", &["VCVS (E)"]),
     ("switch", &["V-Switch (S)"]),
     ("s/h", &["Sample & Hold"]),

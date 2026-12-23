@@ -987,3 +987,48 @@ fn a_placed_thermistor_follows_the_law_of_its_type() {
     let expected = 1e-3 / (1.0 / 200.0 + 1.0 / 1.4e6);
     assert!((ptc / expected - 1.0).abs() < 1e-3, "{ptc} vs {expected}");
 }
+
+#[test]
+fn a_placed_gate_driver_turns_on_the_output_its_inputs_ask_for() {
+    let mut bench = Bench::default();
+    for (net, volts) in [("vdd", "12"), ("hs", "100"), ("hb", "112"), ("on", "5")] {
+        let source = format!("V{net}");
+        bench.primitive(ComponentType::VoltageSource, &source, volts, &[net, "0"]);
+    }
+    // The first is asked for its high side. The second reads both inputs low,
+    // which turns its low side on because LI is active low. The third leaves
+    // its high side unused, with every pin of it on ground.
+    bench.part(
+        "rspice.functional.half_bridge_gate_driver",
+        "X1",
+        "RBOOT=2 RSRC=5",
+        &["on", "0", "vdd", "0", "hb", "ho1", "hs", "lo1"],
+    );
+    bench.part(
+        "rspice.functional.half_bridge_gate_driver",
+        "X2",
+        "LIPOL=\"Active low\" BOOT=\"Built in\" RBOOT=2",
+        &["0", "0", "vdd", "0", "hb", "ho2", "hs", "lo2"],
+    );
+    bench.part(
+        "rspice.functional.half_bridge_gate_driver",
+        "X3",
+        "",
+        &["0", "on", "vdd", "0", "0", "0", "0", "lo3"],
+    );
+    let drive = |name: &str| {
+        let card = bench.card(name);
+        let (_, drive) = card.split_once(" RSPICE_FN_GATEDRV").expect("a driver");
+        drive.to_owned()
+    };
+    assert_eq!(drive("X1"), " RSRC=5");
+    assert_eq!(drive("X2"), " LIPOL=0 BOOT=1 RBOOT=2");
+    let nodes = ["ho1", "lo1", "ho2", "lo2", "lo3"];
+    for ((node, volts), expected) in nodes
+        .iter()
+        .zip(bench.operating_points(&nodes))
+        .zip([112.0, 0.0, 100.0, 12.0, 12.0])
+    {
+        assert!((volts - expected).abs() < 1e-2, "{node}: {volts}");
+    }
+}

@@ -353,6 +353,78 @@ fn choosing_a_functional_preset_inline_fills_its_parameters() {
     );
 }
 
+/// The inspector lists the settings a part's type reads and no others, also
+/// when a preset has filled the others in; the component editor draws the
+/// same form.
+#[test]
+fn the_inspector_lists_only_the_settings_a_type_reads() {
+    let mut app = RSpiceApp::test_instance();
+    let mut placed = |stable_id: &str| {
+        let part = rspice_app_state::state::functional_part(stable_id).expect("catalog part");
+        let id = app.state.model.schematic.add_library_cell_component(
+            rspice_app_state::state::Point::origin(),
+            rspice_app_state::state::functional_library_binding(part),
+        );
+        app.state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == id)
+            .cloned()
+            .expect("placed")
+    };
+    let thermistor = placed("rspice.functional.thermistor");
+    let regulator = placed("rspice.functional.linear_regulator");
+    let driver = placed("rspice.functional.half_bridge_gate_driver");
+    let after = |component: &rspice_app_state::state::Component, setting: &str, choice: &str| {
+        let edited = prepare_field_edit(
+            &app.state.design,
+            &app.state.model,
+            &app.state.workbench,
+            component,
+            &InlineEditField::Parameter(setting.to_owned()),
+            choice,
+        )
+        .expect("a valid edit");
+        let declared = rspice_design::parameters::parse_params_string(&edited.params);
+        rspice_app_design::workbench::design::inspector::component::inline_parameter_contract(
+            &app.state.design,
+            &app.state.model,
+            &edited,
+            &declared,
+        )
+        .into_iter()
+        .map(|row| row.key)
+        .filter(|key| {
+            [
+                "BETA", "TREF", "ALPHA", "RMAX", "VOUT", "VREF", "VHALF", "ISC", "IQ", "IMIN",
+                "IADJ", "RBOOT",
+            ]
+            .contains(&key.as_str())
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(after(&thermistor, "KIND", "5 Ω inrush NTC"), ["BETA"]);
+    assert_eq!(
+        after(&thermistor, "KIND", "10 Ω overload PTC"),
+        ["TREF", "ALPHA", "RMAX"]
+    );
+    assert_eq!(after(&thermistor, "TYPE", "PTC"), ["TREF", "ALPHA", "RMAX"]);
+    assert_eq!(after(&regulator, "PROT", "Foldback"), ["VOUT", "ISC", "IQ"]);
+    assert_eq!(
+        after(&regulator, "TYPE", "Adjustable"),
+        ["VREF", "VHALF", "IMIN", "IADJ"]
+    );
+    assert_eq!(after(&driver, "BOOT", "None"), ["IQ"]);
+    assert_eq!(after(&driver, "BOOT", "Built in"), ["RBOOT", "IQ"]);
+    assert_eq!(
+        after(&driver, "BOOT", "Built in, on with LO"),
+        ["RBOOT", "IQ"]
+    );
+}
+
 /// A placement that keeps text an earlier RSpice wrote runs that text, so
 /// the inspector lists the parameters it declares with the defaults it gives
 /// them, one this build's part no longer has among them.

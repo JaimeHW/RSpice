@@ -1,11 +1,11 @@
-//! The regulators.
+//! The regulators and the half-bridge gate driver.
 
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use super::{
     ComponentCategory, FunctionalArtwork, FunctionalBlock, FunctionalParameter,
-    FunctionalPartDescriptor, FunctionalPin, In, InOut, Out, SettingArtwork, Supply, choice,
-    number, pin, selector,
+    FunctionalPartDescriptor, FunctionalPin, FunctionalPreset, FunctionalPresetChoice, In, InOut,
+    Out, SettingArtwork, Supply, choice, logic_pin, number, pin, selector,
 };
 
 const SHUNT_REGULATOR_PINS: &[FunctionalPin] = &[pin("K", InOut), pin("REF", In), pin("A", InOut)];
@@ -300,5 +300,253 @@ pub(super) const LINEAR_REGULATOR: FunctionalPartDescriptor = FunctionalPartDesc
             "functional_linear_regulator_adjustable.svg",
         )
         .naming(&[("GND", "ADJ")])],
+    }),
+};
+
+const GATE_DRIVER_PINS: &[FunctionalPin] = &[
+    logic_pin("HI", In),
+    logic_pin("LI", In),
+    pin("VDD", Supply),
+    pin("VSS", Supply),
+    pin("HB", Supply),
+    pin("HO", Out),
+    pin("HS", InOut),
+    pin("LO", Out),
+];
+
+/// Each input level with the output it drives, and the high side's own
+/// supply above and return below its output.
+const GATE_DRIVER_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 80,
+    height: 120,
+    pins: &[
+        (SymbolPinSide::Left, -40, -10),
+        (SymbolPinSide::Left, -40, 30),
+        (SymbolPinSide::Top, 0, -60),
+        (SymbolPinSide::Bottom, 0, 60),
+        (SymbolPinSide::Right, 40, -30),
+        (SymbolPinSide::Right, 40, -10),
+        (SymbolPinSide::Right, 40, 10),
+        (SymbolPinSide::Right, 40, 30),
+    ],
+};
+
+const GATE_DRIVER_PARAMETERS: &[FunctionalParameter] = &[
+    selector(
+        "LIPOL",
+        "LI input",
+        "Active high",
+        "Active high: LO follows LI. Active low: LO is on while LI is low, so one signal can drive both inputs.",
+        &[choice("Active high", "1"), choice("Active low", "0")],
+    ),
+    number(
+        "VTH",
+        "Input threshold",
+        "V",
+        "1.6",
+        "Input voltage above which an input is high.",
+    ),
+    number(
+        "TPD",
+        "Propagation delay",
+        "s",
+        "100n",
+        "Time from an input to its output, rising and falling.",
+    ),
+    number(
+        "DT",
+        "Dead time",
+        "s",
+        "150n",
+        "Time both outputs stay off between one turning off and the other turning on. 0 leaves the outputs independent, and both can be on together.",
+    ),
+    number(
+        "UVON",
+        "VDD undervoltage turn-on",
+        "V",
+        "8.9",
+        "Voltage from VDD to VSS at which the driver starts to work.",
+    ),
+    number(
+        "UVOFF",
+        "VDD undervoltage turn-off",
+        "V",
+        "8.4",
+        "Voltage from VDD to VSS at which both outputs are held off again.",
+    ),
+    number(
+        "UVBON",
+        "HB undervoltage turn-on",
+        "V",
+        "8.2",
+        "Voltage from HB to HS at which the high side starts to work.",
+    ),
+    number(
+        "UVBOFF",
+        "HB undervoltage turn-off",
+        "V",
+        "7.3",
+        "Voltage from HB to HS at which HO is held off again.",
+    ),
+    selector(
+        "BOOT",
+        "Bootstrap diode",
+        "None",
+        "None: the circuit needs a diode from VDD to HB. Built in: the driver has that diode, and only the capacitor from HB to HS is outside. Built in, on with LO: it conducts only while LO is on.",
+        &[
+            choice("None", "0"),
+            choice("Built in", "1"),
+            choice("Built in, on with LO", "2"),
+        ],
+    ),
+    number(
+        "RBOOT",
+        "Bootstrap resistance",
+        "Ω",
+        "0.55",
+        "Resistance in series with the bootstrap diode.",
+    )
+    .when("BOOT", &["Built in", "Built in, on with LO"]),
+    number(
+        "RSRC",
+        "Pull-up resistance",
+        "Ω",
+        "3",
+        "Resistance of an output while it is high.",
+    ),
+    number(
+        "RSNK",
+        "Pull-down resistance",
+        "Ω",
+        "1.5",
+        "Resistance of an output while it is low.",
+    ),
+    number(
+        "ISRC",
+        "Peak source current",
+        "A",
+        "1.8",
+        "Largest current an output delivers to turn a gate on.",
+    ),
+    number(
+        "ISNK",
+        "Peak sink current",
+        "A",
+        "2.8",
+        "Largest current an output takes to turn a gate off.",
+    ),
+    number(
+        "IQ",
+        "VDD quiescent current",
+        "A",
+        "190u",
+        "Current from VDD to VSS besides the gate charge.",
+    ),
+    number(
+        "IQB",
+        "HB quiescent current",
+        "A",
+        "65u",
+        "Current from HB to HS besides the gate charge; it discharges the bootstrap capacitor.",
+    ),
+];
+
+const GATE_DRIVER_PRESET: FunctionalPreset = FunctionalPreset {
+    name: "KIND",
+    label: "Kind",
+    description: "Fills the parameters below with typical values for a driver of that kind; each stays editable.",
+    choices: &[
+        FunctionalPresetChoice {
+            label: "Dead time built in",
+            values: &[
+                ("LIPOL", "Active high"),
+                ("VTH", "1.6"),
+                ("TPD", "100n"),
+                ("DT", "150n"),
+                ("UVON", "8.9"),
+                ("UVOFF", "8.4"),
+                ("UVBON", "8.2"),
+                ("UVBOFF", "7.3"),
+                ("BOOT", "None"),
+                ("RBOOT", "0.55"),
+                ("RSRC", "3"),
+                ("RSNK", "1.5"),
+                ("ISRC", "1.8"),
+                ("ISNK", "2.8"),
+                ("IQ", "190u"),
+                ("IQB", "65u"),
+            ],
+        },
+        FunctionalPresetChoice {
+            label: "Fast, no dead time",
+            values: &[
+                ("LIPOL", "Active high"),
+                ("VTH", "1.95"),
+                ("TPD", "20n"),
+                ("DT", "0"),
+                ("UVON", "7"),
+                ("UVOFF", "6.5"),
+                ("UVBON", "6.7"),
+                ("UVBOFF", "5.6"),
+                ("BOOT", "Built in"),
+                ("RBOOT", "0.55"),
+                ("RSRC", "1.1"),
+                ("RSNK", "0.7"),
+                ("ISRC", "3.7"),
+                ("ISNK", "4.5"),
+                ("IQ", "110u"),
+                ("IQB", "65u"),
+            ],
+        },
+        FunctionalPresetChoice {
+            label: "LI active low",
+            values: &[
+                ("LIPOL", "Active low"),
+                ("VTH", "1.5"),
+                ("TPD", "125n"),
+                ("DT", "320n"),
+                ("UVON", "9.5"),
+                ("UVOFF", "8"),
+                ("UVBON", "9"),
+                ("UVBOFF", "8"),
+                ("BOOT", "Built in, on with LO"),
+                ("RBOOT", "120"),
+                ("RSRC", "30"),
+                ("RSNK", "13"),
+                ("ISRC", "0.29"),
+                ("ISNK", "0.43"),
+                ("IQ", "380u"),
+                ("IQB", "190u"),
+            ],
+        },
+    ],
+};
+
+pub(super) const GATE_DRIVER: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    stable_id: "rspice.functional.half_bridge_gate_driver",
+    display_name: "Half-Bridge Gate Driver",
+    subcircuit: "RSPICE_FN_GATEDRV",
+    pins: GATE_DRIVER_PINS,
+    symbol_asset: "functional_gate_driver.svg",
+    block: Some(GATE_DRIVER_BLOCK),
+    keywords: &[
+        "gate driver",
+        "half bridge driver",
+        "mosfet driver",
+        "high side driver",
+        "bootstrap",
+        "dead time",
+        "level shifter",
+    ],
+    category: ComponentCategory::RegulatorsDrivers,
+    parameters: GATE_DRIVER_PARAMETERS,
+    preset: Some(GATE_DRIVER_PRESET),
+    inputs: None,
+    artwork: Some(FunctionalArtwork {
+        parameter: "LIPOL",
+        settings: &[SettingArtwork::new(
+            "Active low",
+            "functional_gate_driver_li_low.svg",
+        )],
     }),
 };

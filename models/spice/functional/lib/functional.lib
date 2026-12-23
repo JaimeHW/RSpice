@@ -704,6 +704,61 @@ CF IN OUT {CFT}
 RO OUT COM 100Meg NOISY=0
 .ends RSPICE_FN_LINREG
 
+* Half-bridge gate driver. Pins: HI LI VDD VSS HB HO HS LO.
+* An output turns on once its own input asks for it, the other has been
+* released for DT, and its supply is up: VDD for both, on at UVON and off at
+* UVOFF, and HB above HS for the high side, on at UVBON and off at UVBOFF.
+* Each input crosses VTH and arrives TPD later. With DT=0 the outputs are
+* independent and may be on together. LIPOL=0 makes LI active low. HO stands
+* between HB and HS and LO between VDD and VSS, each pulled up through RSRC to
+* at most ISRC and down through RSNK to at most ISNK. BOOT=1 puts a diode with
+* RBOOT in series from VDD to HB, and BOOT=2 one that conducts only while LO
+* is on; BOOT=0 leaves the diode to the circuit. HI and the HB supply reach
+* their gates through a source each, because a gate ignores an input tied to
+* its common: either may be tied to VSS. The defaults are a high-voltage
+* driver's.
+.subckt RSPICE_FN_GATEDRV HI LI VDD VSS HB HO HS LO LIPOL=1 VTH=1.6 TPD=100n DT=150n
++ UVON=8.9 UVOFF=8.4 UVBON=8.2 UVBOFF=7.3 BOOT=0 RBOOT=0.55 RSRC=3 RSNK=1.5 ISRC=1.8
++ ISNK=2.8 IQ=190u IQB=65u
+.func lim(x) {x-0.1*ln(1+exp(min((x-1)/0.1,200)))-0.1*uramp((x-1)/0.1-200)}
+ELN NLN VSS LI VSS {2*LIPOL-1}
+VLN NLI NLN {2*VTH*(1-LIPOL)}
+EHI NHI VSS HI VSS 1
+AH1 NHI VSS VSS VSS VSS VSS NH1 VSS BUF VHIGH=1 VLOW=0 REF={VTH} TD={TPD/4}
+AH2 NH1 VSS VSS VSS VSS VSS NH2 VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+AH3 NH2 VSS VSS VSS VSS VSS NH3 VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+AH4 NH3 VSS VSS VSS VSS VSS NHC VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+AL1 NLI VSS VSS VSS VSS VSS NL1 VSS BUF VHIGH=1 VLOW=0 REF={VTH} TD={TPD/4}
+AL2 NL1 VSS VSS VSS VSS VSS NL2 VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+AL3 NL2 VSS VSS VSS VSS VSS NL3 VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+AL4 NL3 VSS VSS VSS VSS VSS NLC VSS BUF VHIGH=1 VLOW=0 REF=0.5 TD={TPD/4}
+EHX NHX VSS NHC VSS {if(DT>0,1,0)}
+ELX NLX VSS NLC VSS {if(DT>0,1,0)}
+AHD NHX VSS VSS VSS VSS NHB VSS VSS BUF VHIGH=1 VLOW=0 REF=0.5 TRISE={max(2*DT,1n)} TFALL=1n
+ALD NLX VSS VSS VSS VSS NLB VSS VSS BUF VHIGH=1 VLOW=0 REF=0.5 TRISE={max(2*DT,1n)} TFALL=1n
+AU1 VDD VSS VSS VSS VSS VSS NUV VSS SCHMITT VT={(UVON+UVOFF)/2} VH={(UVON-UVOFF)/2} VHIGH=1 VLOW=0
+EUB NBS VSS HB HS 1
+AU2 NBS VSS VSS VSS VSS VSS NUB VSS SCHMITT VT={(UVBON+UVBOFF)/2} VH={(UVBON-UVBOFF)/2} VHIGH=1 VLOW=0
+AGH NHC NLB NUV NUB VSS VSS NGH VSS AND VHIGH=1 VLOW=-1 REF=0.5 TRISE=12n TFALL=12n
+AGL NLC NHB NUV VSS VSS VSS NGL VSS AND VHIGH=1 VLOW=-1 REF=0.5 TRISE=12n TFALL=12n
+RGH NGH VSS 1Meg NOISY=0
+RGL NGL VSS 1Meg NOISY=0
+BHP HB HO I=ISRC*uramp(V(NGH,VSS))*lim(V(HB,HO)/(RSRC*ISRC))
+BHN HO HS I=ISNK*uramp(V(VSS,NGH))*lim(V(HO,HS)/(RSNK*ISNK))
+BLP VDD LO I=ISRC*uramp(V(NGL,VSS))*lim(V(VDD,LO)/(RSRC*ISRC))
+BLN LO VSS I=ISNK*uramp(V(VSS,NGL))*lim(V(LO,VSS)/(RSNK*ISNK))
+DBT VDD NBD DBOOT
+.model DBOOT D IS=11.8f N=1.1
+RBD VDD NBD {if(BOOT==0,1k,1G)} NOISY=0
+BBT NBD HB I=V(NBD,HB)*{if(BOOT==0,1e-12,1/RBOOT)}*if(BOOT==2,uramp(V(NGL,VSS))+1e-9,1)
+BQ VDD VSS I=IQ*tanh(V(VDD,VSS))
+BQB HB HS I=IQB*tanh(V(HB,HS))
+RHS HS VSS 100Meg NOISY=0
+RHB HB HS 100Meg NOISY=0
+RHO HO HS 1Meg NOISY=0
+RLO LO VSS 1Meg NOISY=0
+.ends RSPICE_FN_GATEDRV
+
 * Microstrip line. Pins: P1 G1 P2 G2.
 * A strip of width W and length L on a substrate of thickness H and relative
 * permittivity ER over a ground plane, each port between its strip pin and
