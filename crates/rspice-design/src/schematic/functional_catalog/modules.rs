@@ -99,8 +99,6 @@ pub(super) const ANALOG_MUX: FunctionalPartDescriptor = FunctionalPartDescriptor
         "demux",
         "analog switch",
         "channel selector",
-        "cd4052",
-        "adg704",
         "behavioral",
         "verilog-a",
     ],
