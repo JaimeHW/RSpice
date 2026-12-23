@@ -62,6 +62,7 @@ use crate::device::veriloga::framed::{
 use rspice_veriloga::vm::{PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite};
 
 use super::HbOperatorTransfer;
+use super::wrapped_phases::{Wrap, WrappedPhase};
 
 /// One operator site's unknowns and what fixes them.
 #[derive(Debug, Clone)]
@@ -80,27 +81,6 @@ struct HbOperatorPorts {
     wrap: Option<Wrap>,
     /// The operator as a message names it.
     label: String,
-}
-
-/// An `idtmod` site's modulus and offset, fixed by constants and parameters,
-/// and `k·M/T`, the mean rate of the `k` whole turns its integral makes in a
-/// period.
-#[derive(Debug, Clone, Copy)]
-struct Wrap {
-    modulus: Value,
-    offset: Value,
-    rate: Value,
-}
-
-/// An `idtmod` site as the solver closes it: its rows, its wrap, the rate of
-/// its turns, and the instance a message names.
-#[derive(Debug, Clone)]
-pub(super) struct WrappedPhase {
-    pub(super) input: usize,
-    pub(super) output: usize,
-    pub(super) modulus: Value,
-    pub(super) rate: Value,
-    pub(super) instance: String,
 }
 
 /// One operator site's output over a solved orbit: the zero-based row that
@@ -479,8 +459,7 @@ impl HbVerilogADevice {
         }
         for (ports, sum) in self.operators.iter_mut().zip(sums) {
             if let Some(wrap) = &mut ports.wrap {
-                let turns = (sum / count.max(1) as Value * period / wrap.modulus).round();
-                wrap.rate = turns * wrap.modulus / period;
+                wrap.turn_at(sum / count.max(1) as Value, period);
             }
         }
         Ok(())
@@ -505,8 +484,7 @@ impl HbVerilogADevice {
                         ports.label
                     ))
                 })?;
-                let turns = (mean * period / wrap.modulus).round();
-                wrap.rate = turns * wrap.modulus / period;
+                wrap.turn_at(mean, period);
             }
         }
         Ok(())
@@ -531,43 +509,13 @@ impl HbVerilogADevice {
         if !self.has_wrapped_phases() {
             return Ok(());
         }
-        let integral = |solution: &[Value], wrap: &Wrap, ports: &HbOperatorPorts, time: Value| {
-            wrap.rate.mul_add(time, solution[ports.output])
-        };
         let mut instants = Vec::new();
         for (index, ports) in self.operators.iter().enumerate() {
             let Some(wrap) = ports.wrap else {
                 continue;
             };
-            let turn = |time: Value| {
-                ((integral(&at(time), &wrap, ports, time) - wrap.offset) / wrap.modulus).floor()
-            };
-            for sample in 0..samples {
-                let (start, end) = (
-                    period * sample as Value / samples as Value,
-                    period * (sample + 1) as Value / samples as Value,
-                );
-                let (first, last) = (turn(start), turn(end));
-                let (low, high) = (first.min(last), first.max(last));
-                let mut level = low + 1.0;
-                while level <= high {
-                    let target = level.mul_add(wrap.modulus, wrap.offset);
-                    let below = |time: Value| {
-                        (integral(&at(time), &wrap, ports, time) < target) == (first < last)
-                    };
-                    let (mut lo, mut hi) = (start, end);
-                    while hi - lo > Value::EPSILON * period {
-                        let mid = 0.5 * (lo + hi);
-                        if below(mid) {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    instants.push((index, 0.5 * (lo + hi)));
-                    level += 1.0;
-                }
-            }
+            let crossings = wrap.crossings(|time| at(time)[ports.output], (period, samples));
+            instants.extend(crossings.into_iter().map(|time| (index, time)));
         }
         let tolerances = RowTolerances {
             reltol,

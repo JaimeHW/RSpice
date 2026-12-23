@@ -34,6 +34,8 @@ mod result_builder;
 mod veriloga;
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 mod veriloga_integrals;
+#[cfg(feature = "veriloga")]
+mod wrapped_phases;
 
 /// The transfer a Verilog-A operator site carried as unknowns of its own
 /// applies at each harmonic.
