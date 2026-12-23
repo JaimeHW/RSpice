@@ -178,6 +178,28 @@ R1 p n {{RV}}
     }
 }
 
+/// As ngspice-46 and QSPICE give: a default reads what the body sets in a
+/// cell without a block too, and in one whose block the deck decides.
+#[test]
+fn a_default_reads_what_the_body_sets() {
+    for (deck_values, body) in [
+        (".param tox=2 dl=0 c=2\n", ".param tox={c*2} dl=2\n"),
+        (".param c=2 dl=0\n", ".param tox={c*3}\n"),
+        (
+            ".param tox=2 dl=0 c=2\n",
+            ".if (MODE==1)\n.param tox={c*2} dl=2\n.endif\n",
+        ),
+    ] {
+        assert_resistances(
+            &[""],
+            &format!(
+                "{deck_values}.subckt rr p n MODE=1 RV={{(tox+dl)*1k}}\n{body}R1 p n {{RV}}\n.ends\n"
+            ),
+            &[6.0],
+        );
+    }
+}
+
 /// By hand: f(1k) is 1k or 2k. ngspice-46 gives 1 and 1, QSPICE 2 and 2.
 #[test]
 fn a_function_the_branches_define_is_the_instances_own() {

@@ -43,8 +43,6 @@ pub(super) struct InstanceScope<'a, 'b> {
     random: &'b RandomState,
     abort: &'b dyn AbortSignal,
     scope: ParamContext,
-    /// Whether `.if` blocks add to the first cards.
-    divided: bool,
     /// The names the X line sets, which no card of the subcircuit changes.
     /// Every name here is in upper case.
     on_line: FxHashSet<String>,
@@ -66,8 +64,7 @@ struct Definition<'a> {
     name: &'a str,
     expression: &'a str,
     /// Whether the `.SUBCKT` line defines it. The defaults are evaluated
-    /// ahead of the body's expressions, and again when a branch sets what
-    /// they read.
+    /// ahead of the body's expressions, except those that read one.
     is_default: bool,
     /// The uniforms the value took from the random stream.
     drew: Range<u64>,
@@ -190,7 +187,6 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
             random,
             abort,
             scope,
-            divided: subckt.body.has_blocks(),
             on_line,
             defined: FxHashMap::default(),
             definitions: Vec::new(),
@@ -211,7 +207,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         definitions.extend(body.map(|definition| Definition::of(definition, false)));
         definitions.retain(|definition| !built.on_line.contains(&upper(definition.name)));
         built.definitions = definitions;
-        if built.divided {
+        if subckt.body.has_blocks() {
             let names = defaults.into_iter().chain(in_body);
             built.defined = names.map(|name| (name, None)).collect();
             for (id, definition) in built.definitions.iter().enumerate() {
@@ -223,12 +219,41 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
             .iter()
             .position(|definition| !definition.is_default)
             .unwrap_or(built.definitions.len());
-        built.settle((0..first_of_body).collect())?;
-        if !built.divided {
-            built.refuse_missing()?;
+        let after_body = built.defaults_after_the_body(first_of_body)?;
+        let ahead = (0..first_of_body).filter(|id| !after_body.contains(id));
+        built.settle(ahead.collect())?;
+        for &id in &after_body {
+            built.scope.forget_parameter(built.definitions[id].name);
         }
         built.settle((first_of_body..built.definitions.len()).collect())?;
+        built.settle(after_body)?;
         Ok(built)
+    }
+
+    /// Those of the first `count` definitions, the defaults, that read a name
+    /// an expression of the body defines and that has another value until
+    /// then. A default that this expression reads in turn takes that value.
+    fn defaults_after_the_body(&mut self, count: usize) -> Result<Vec<usize>, ParseWithAbortError> {
+        let mut after = Vec::new();
+        let in_body = self.definitions[count..].iter();
+        let mut later = in_body
+            .filter(|definition| self.scope.gives_value(definition.name))
+            .map(|definition| definition.name.to_ascii_uppercase())
+            .collect::<FxHashSet<_>>();
+        if later.is_empty() {
+            return Ok(after);
+        }
+        for id in 0..count {
+            let name = self.definitions[id].name.to_ascii_uppercase();
+            if self.reads(self.definitions[id].expression, |read, is_call| {
+                !is_call && later.contains(&read.to_ascii_uppercase())
+            })? && !self.readers_of(vec![name.clone()], &[])?.contains(&id)
+            {
+                later.insert(name);
+                after.push(id);
+            }
+        }
+        Ok(after)
     }
 
     /// Add `cards`, which follow all those added so far.
@@ -505,9 +530,6 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
     /// Leave the expressions `ids`, none of which can be evaluated, for what
     /// a later card may define.
     fn leave_without_value(&mut self, ids: Vec<usize>) {
-        if !self.divided {
-            return;
-        }
         for &id in &ids {
             self.scope.forget_parameter(self.definitions[id].name);
         }
