@@ -54,6 +54,8 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("bsource", &["Behavioral Source"]),
     ("expression", &["Behavioral Source"]),
     ("pot", &["Potentiometer"]),
+    ("ntc", &["Thermistor"]),
+    ("resettable fuse", &["Thermistor"]),
     ("voltage regulator", &["Linear Regulator"]),
     ("ldo", &["Linear Regulator"]),
     ("adjustable zener", &["Shunt Regulator"]),

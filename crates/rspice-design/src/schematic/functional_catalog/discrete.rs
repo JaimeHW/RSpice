@@ -7,9 +7,9 @@ use rspice_design_model::symbol_pin::SymbolPinSide;
 use crate::symbol_generation::GENERATED_WIDTH;
 
 use super::{
-    ComponentCategory, FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor,
-    FunctionalPin, FunctionalPreset, FunctionalPresetChoice, In, InOut, Out, choice, number, pin,
-    selector,
+    ComponentCategory, FunctionalArtwork, FunctionalBlock, FunctionalParameter,
+    FunctionalPartDescriptor, FunctionalPin, FunctionalPreset, FunctionalPresetChoice, In, InOut,
+    Out, SettingArtwork, choice, number, pin, selector,
 };
 
 /// Two terminals on the block's centre line, one each side.
@@ -81,6 +81,173 @@ pub(super) const POTENTIOMETER: FunctionalPartDescriptor = FunctionalPartDescrip
     preset: None,
     inputs: None,
     artwork: None,
+};
+
+/// The resistor's block with room under the zigzag for the bar's foot and the
+/// lettering.
+const THERMISTOR_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: GENERATED_WIDTH,
+    height: 40,
+    pins: &[(SymbolPinSide::Left, -30, 0), (SymbolPinSide::Right, 30, 0)],
+};
+
+/// A 10 kΩ sensing NTC.
+const THERMISTOR_PARAMETERS: &[FunctionalParameter] = &[
+    selector(
+        "TYPE",
+        "Type",
+        "NTC",
+        "NTC: the resistance falls as it warms, following the B value. PTC: the resistance stays low until the switching temperature and then rises steeply.",
+        &[choice("NTC", "0"), choice("PTC", "1")],
+    ),
+    number(
+        "R25",
+        "Resistance at 25 °C",
+        "Ω",
+        "10k",
+        "Resistance at 25 °C with no self-heating.",
+    ),
+    number(
+        "BETA",
+        "B value",
+        "K",
+        "3977",
+        "The resistance at absolute temperature T is R25·exp(B·(1/T - 1/298.15)).",
+    )
+    .when("TYPE", &["NTC"]),
+    number(
+        "TREF",
+        "Switching temperature",
+        "°C",
+        "120",
+        "Temperature at which the resistance is twice the resistance at 25 °C.",
+    )
+    .when("TYPE", &["PTC"]),
+    number(
+        "ALPHA",
+        "Temperature coefficient",
+        "%/K",
+        "16",
+        "How fast the resistance rises beyond the switching temperature.",
+    )
+    .when("TYPE", &["PTC"]),
+    number(
+        "RMAX",
+        "Largest resistance",
+        "Ω",
+        "1.4Meg",
+        "Resistance the rise levels off at.",
+    )
+    .when("TYPE", &["PTC"]),
+    number(
+        "DISS",
+        "Dissipation factor",
+        "W/K",
+        "7m",
+        "Power that warms the thermistor by one kelvin once settled.",
+    ),
+    number(
+        "TAU",
+        "Thermal time constant",
+        "s",
+        "15",
+        "Time the thermistor's temperature takes to settle to 63 %. Its heat capacity is DISS·TAU.",
+    ),
+    number(
+        "DTEMP",
+        "Temperature offset",
+        "°C",
+        "0",
+        "Added to the circuit temperature, to warm or cool this part alone.",
+    ),
+];
+
+/// Each kind's values are read from one data sheet: in order, those of the
+/// NTCLE100E3 10 kΩ, the S237 5 Ω, the C850 120 °C and the MF-R050.
+const THERMISTOR_PRESET: FunctionalPreset = FunctionalPreset {
+    name: "KIND",
+    label: "Kind",
+    description: "Fills the parameters below with a typical thermistor of that kind; each stays editable.",
+    choices: &[
+        FunctionalPresetChoice {
+            label: "10 kΩ sensing NTC",
+            values: &[
+                ("TYPE", "NTC"),
+                ("R25", "10k"),
+                ("BETA", "3977"),
+                ("TREF", "120"),
+                ("ALPHA", "16"),
+                ("RMAX", "1.4Meg"),
+                ("DISS", "7m"),
+                ("TAU", "15"),
+            ],
+        },
+        FunctionalPresetChoice {
+            label: "5 Ω inrush NTC",
+            values: &[
+                ("TYPE", "NTC"),
+                ("R25", "5"),
+                ("BETA", "2900"),
+                ("TREF", "120"),
+                ("ALPHA", "16"),
+                ("RMAX", "1.4Meg"),
+                ("DISS", "17m"),
+                ("TAU", "90"),
+            ],
+        },
+        FunctionalPresetChoice {
+            label: "10 Ω overload PTC",
+            values: &[
+                ("TYPE", "PTC"),
+                ("R25", "10"),
+                ("BETA", "3977"),
+                ("TREF", "120"),
+                ("ALPHA", "16"),
+                ("RMAX", "1.4Meg"),
+                ("DISS", "12m"),
+                ("TAU", "100"),
+            ],
+        },
+        FunctionalPresetChoice {
+            label: "0.5 A resettable fuse",
+            values: &[
+                ("TYPE", "PTC"),
+                ("R25", "0.6"),
+                ("BETA", "3977"),
+                ("TREF", "100"),
+                ("ALPHA", "30"),
+                ("RMAX", "1Meg"),
+                ("DISS", "7.4m"),
+                ("TAU", "24"),
+            ],
+        },
+    ],
+};
+
+pub(super) const THERMISTOR: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    stable_id: "rspice.functional.thermistor",
+    display_name: "Thermistor",
+    subcircuit: "RSPICE_FN_THERMISTOR",
+    pins: TWO_TERMINAL_PINS,
+    symbol_asset: "functional_thermistor.svg",
+    block: Some(THERMISTOR_BLOCK),
+    keywords: &[
+        "thermistor",
+        "ntc",
+        "ptc",
+        "temperature sensor",
+        "inrush current limiter",
+        "resettable fuse",
+        "pptc",
+    ],
+    category: ComponentCategory::Passives,
+    parameters: THERMISTOR_PARAMETERS,
+    preset: Some(THERMISTOR_PRESET),
+    inputs: None,
+    artwork: Some(FunctionalArtwork {
+        parameter: "TYPE",
+        settings: &[SettingArtwork::new("PTC", "functional_thermistor_ptc.svg")],
+    }),
 };
 
 /// A 10 MHz AT-cut fundamental crystal.

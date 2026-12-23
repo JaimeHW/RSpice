@@ -110,6 +110,7 @@ pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> S
     match descriptor.stable_id {
         "rspice.functional.potentiometer" => ShelfGlyph::Text("RV"),
         "rspice.functional.crystal" => ShelfGlyph::Text("Y"),
+        "rspice.functional.thermistor" => ShelfGlyph::Text("RT"),
         "rspice.functional.ideal_diode" => ShelfGlyph::Text("D"),
         _ => category_glyph(descriptor.category),
     }

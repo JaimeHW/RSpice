@@ -950,3 +950,40 @@ fn a_placed_linear_regulator_holds_its_output_fixed_or_by_two_resistors() {
     let expected = 4.0 * (1.2 - 8e-3 * set / 50.0) + 100e-6 * 720.0;
     assert!((set - expected).abs() < 2e-3, "{set} vs {expected}");
 }
+
+#[test]
+fn a_placed_thermistor_follows_the_law_of_its_type() {
+    let mut bench = Bench::default();
+    // DISS=1 leaves the measuring current's own heating out. The circuit
+    // stands at 27 °C, so DTEMP takes one to 50 °C and one to 120 °C.
+    bench.part(
+        "rspice.functional.thermistor",
+        "X1",
+        "R25=10k BETA=3977 ALPHA=16 DISS=1 DTEMP=23",
+        &["ntc", "0"],
+    );
+    bench.part(
+        "rspice.functional.thermistor",
+        "X2",
+        "TYPE=PTC R25=100 BETA=3977 TREF=120 DISS=1 DTEMP=93",
+        &["ptc", "0"],
+    );
+    bench.primitive(ComponentType::CurrentSource, "I1", "10u", &["0", "ntc"]);
+    bench.primitive(ComponentType::CurrentSource, "I2", "1m", &["0", "ptc"]);
+    assert_eq!(
+        bench.card("X1"),
+        "X1 ntc 0 RSPICE_FN_THERMISTOR R25=10k BETA=3977 DISS=1 DTEMP=23"
+    );
+    assert_eq!(
+        bench.card("X2"),
+        "X2 ptc 0 RSPICE_FN_THERMISTOR TYPE=1 R25=100 TREF=120 DISS=1 DTEMP=93"
+    );
+    let [ntc, ptc] = bench.operating_points(&["ntc", "ptc"])[..] else {
+        unreachable!()
+    };
+    let expected = 10e-6 * 10e3 * (3977.0_f64 * (1.0 / 323.15 - 1.0 / 298.15)).exp();
+    assert!((ntc / expected - 1.0).abs() < 1e-3, "{ntc} vs {expected}");
+    // Twice its resistance at 25 °C, beside the resistance it levels off at.
+    let expected = 1e-3 / (1.0 / 200.0 + 1.0 / 1.4e6);
+    assert!((ptc / expected - 1.0).abs() < 1e-3, "{ptc} vs {expected}");
+}

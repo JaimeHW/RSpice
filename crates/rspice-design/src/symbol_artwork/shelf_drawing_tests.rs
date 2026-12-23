@@ -40,6 +40,7 @@ const CUSTOMARY_LEADS: &[&str] = &[
     "Memristor",
     "Potentiometer",
     "Crystal",
+    "Thermistor",
     "Battery",
     "Electronic Load",
     "Diode",

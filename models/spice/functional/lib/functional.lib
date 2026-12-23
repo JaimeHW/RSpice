@@ -608,6 +608,24 @@ CGC G C {CRES}
 CCE C E {COES-CRES}
 .ends RSPICE_FN_IGBT
 
+* Thermistor. Pins: A B.
+* A resistance that follows its own temperature: the circuit's, plus DTEMP,
+* plus the rise its dissipation causes through the dissipation factor DISS,
+* settling with the time constant TAU. With TYPE=0 it is an NTC following the
+* B law from R25 at 25 C. With TYPE=1 it is a PTC: R25 while cold, twice that
+* at the switching temperature TREF, rising by ALPHA percent per kelvin beyond
+* it, up to RMAX. It carries the thermal noise of its resistance at the
+* circuit temperature. The defaults are a 10 kOhm, 3977 K sensing NTC.
+.subckt RSPICE_FN_THERMISTOR A B TYPE=0 R25=10k BETA=3977 TREF=120 ALPHA=16 RMAX=1.4Meg
++ DISS=7m TAU=15 DTEMP=0
+VS A N1 0
+RT N1 B R={if(TYPE==0, R25*exp(min(BETA*(1/max(TEMPER+DTEMP+V(NT)+273.15,50)-1/298.15),80)),
++ 1/(1/(R25*(1+exp(min(ALPHA/100*(TEMPER+DTEMP+V(NT)-TREF),80))))+1/RMAX))}
+BH 0 NT I=V(N1,B)*I(VS)
+RH NT 0 {1/DISS} NOISY=0
+CH NT 0 {DISS*TAU}
+.ends RSPICE_FN_THERMISTOR
+
 * Shunt regulator. Pins: K REF A.
 * A transconductance stage compares REF with the reference voltage and drives
 * a 10 pF node Miller-coupled to the cathode, whose voltage sets the cathode

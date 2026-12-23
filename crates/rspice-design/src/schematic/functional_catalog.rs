@@ -1220,6 +1220,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     power::LINEAR_REGULATOR,
     power::SHUNT_REGULATOR,
     discrete::POTENTIOMETER,
+    discrete::THERMISTOR,
     discrete::CRYSTAL,
     discrete::VARISTOR,
     discrete::FUSE,
@@ -2321,6 +2322,12 @@ mod tests {
                 }
             }
         }
+        let thermistor = functional_part("rspice.functional.thermistor").expect("catalog part");
+        assert_eq!(
+            functional_instance_parameters(thermistor, "BETA=3400 RMAX=1k").as_deref(),
+            Ok(" BETA=3400"),
+            "a selector the instance does not set holds its default"
+        );
     }
 
     /// A logic part's logic pins are the ones that read or drive a level: a
