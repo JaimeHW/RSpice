@@ -293,6 +293,17 @@ impl PreparationError {
         self
     }
 
+    /// The same failure, its [`finding`](Self::finding) what the parser says
+    /// is wrong: a syntax error's words, or why a capability is refused.
+    pub(crate) fn finding_of(self, failure: &rspice_core::netlist::ParseError) -> Self {
+        use rspice_core::netlist::ParseError;
+        match failure {
+            ParseError::Syntax { message: words, .. }
+            | ParseError::UnsupportedCapability { detail: words, .. } => self.finding_ending(words),
+            _ => self,
+        }
+    }
+
     pub const fn stage(&self) -> PreparationStage {
         self.stage
     }
@@ -320,9 +331,9 @@ impl PreparationError {
         self.line
     }
 
-    /// What is wrong, without where: for a syntax error the parser's own
-    /// words, which a caller that names the [`line`](Self::line) puts after
-    /// it; else the whole message.
+    /// What is wrong, without where: for a syntax error or a refused
+    /// capability the parser's own words, which a caller that names the
+    /// [`line`](Self::line) puts after it; else the whole message.
     pub fn finding(&self) -> &str {
         usize::try_from(self.finding_from)
             .ok()
@@ -406,10 +417,7 @@ impl PreparationError {
                         failure = failure.written_at(origin.clone());
                     }
                 }
-                match &error {
-                    ParseError::Syntax { message, .. } => failure.finding_ending(message),
-                    _ => failure,
-                }
+                failure.finding_of(&error)
             }
         }
     }

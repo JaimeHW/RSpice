@@ -247,5 +247,11 @@ fn a_model_that_runs_an_outside_program_is_refused_as_a_missing_capability() {
             error.message().contains("RSpice runs no outside program"),
             "{error}"
         );
+        // What a caller that names the line puts after it.
+        assert!(
+            error.finding().starts_with("in ngspice, the code model"),
+            "{}",
+            error.finding()
+        );
     }
 }

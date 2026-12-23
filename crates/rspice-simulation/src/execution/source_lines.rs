@@ -171,15 +171,12 @@ pub(crate) fn located_parse_failure(
     failure: &rspice_core::netlist::ParseError,
     lines: &ExpandedLineMap,
 ) -> PreparationError {
-    let refusal = PreparationError::new(
+    PreparationError::new(
         PreparationStage::SourceChecks,
         located_parse_message(failure.to_string(), lines),
     )
-    .at_line(crate::execution::parse_error_line(failure));
-    match failure {
-        rspice_core::netlist::ParseError::Syntax { message, .. } => refusal.finding_ending(message),
-        _ => refusal,
-    }
+    .at_line(crate::execution::parse_error_line(failure))
+    .finding_of(failure)
 }
 
 /// `failure`, on a line of the deck as its run expanded it, named by the
