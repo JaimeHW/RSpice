@@ -12,8 +12,10 @@
 //!   of the column maximum, which keeps the pivot sequence reusable);
 //! * **refactor** — the hot path: values-only replay over the frozen
 //!   L/U pattern with the stored pivots — no symbolic work, no pivot
-//!   search, no allocation. A pivot-growth alarm falls back to a fresh
-//!   full factorization (and the caller may fall back further).
+//!   search, no allocation. Factors with heavy fill are replayed in blocks
+//!   ([`supernodes`]), the rest column by column. A pivot-growth alarm
+//!   falls back to a fresh full factorization (and the caller may fall back
+//!   further).
 //!
 //! This is the default real-valued backend (`RSPICE_SOLVER=faer` opts
 //! out). Kernel conventions, all benchmark-gated (`rspice-bench klu`):
@@ -25,6 +27,10 @@
 //! allocation-free solve path.
 
 use crate::{SolverError, Value};
+
+mod supernodes;
+
+use supernodes::{BlockPlan, larger, scaled_entry};
 
 #[inline]
 fn finite_reciprocal_scale(max_abs: Value) -> Value {
@@ -206,6 +212,20 @@ impl KluNumericCheckpoint {
     }
 }
 
+/// How values-only refactorizations replay the current L/U pattern.
+#[derive(Debug, Default)]
+enum Replay {
+    /// No refactorization has replayed this pattern yet.
+    #[default]
+    Undecided,
+    /// Column by column: the factors are sparse.
+    Columns,
+    /// In blocks from the next refactorization on. The first replay goes by
+    /// columns, so a pattern that is re-pivoted at once never pays for a plan.
+    BlocksNext,
+    Blocks(Box<BlockPlan>),
+}
+
 #[derive(Debug, Default)]
 struct FactorWorkspace {
     pinv: Vec<usize>,
@@ -330,6 +350,7 @@ pub struct KluSolver {
     /// ones a full factorization built, rather than a checkpoint's.
     searched_pattern: bool,
     factor_workspace: FactorWorkspace,
+    replay: Replay,
     /// Whether L/U currently hold a valid factorization.
     factored: bool,
     /// Whether the current factors replay pivots chosen for earlier values.
@@ -405,6 +426,7 @@ impl KluSolver {
         self.factored = true;
         self.pivots_reused = false;
         self.searched_pattern = false;
+        self.replay = Replay::Undecided;
         self.unit_row_scale = false;
         Ok(())
     }
@@ -529,6 +551,7 @@ impl KluSolver {
         self.factored = false;
         self.pivot_slot.clear();
         self.searched_pattern = false;
+        self.replay = Replay::Undecided;
         self.unit_row_scale = false;
     }
 
@@ -857,6 +880,7 @@ impl KluSolver {
             return Ok(());
         }
         self.searched_pattern = false;
+        self.replay = Replay::Undecided;
         if confirm_unscaled {
             self.update_row_scaling(values)?;
         }
@@ -1447,15 +1471,27 @@ impl KluSolver {
         // drift is caught by the pivot-growth test and triggers a fresh factor
         // (which recomputes max-row scaling). This avoids an extra random row
         // scatter over A on every Newton iteration.
+        if !CHECK_ABSOLUTE_PIVOT
+            && !self.direct_factorization_division
+            && let Some(plan) = self.block_plan()
+        {
+            return self.refactor_blocks(plan, values, relative_pivot_alarm);
+        }
         let n = self.n;
         let absolute_pivot_tolerance = self.absolute_pivot_tolerance;
-        let x = &mut self.work;
-        let col_ptr = &self.a_col_ptr;
+        // Slices held here, outside the vectors, stay in registers across the
+        // stores of the inner loops.
+        let x = self.work.as_mut_slice();
+        let col_ptr = self.a_col_ptr.as_slice();
+        let (l_col_ptr, l_rows) = (self.l_col_ptr.as_slice(), self.l_rows.as_slice());
+        let (u_col_ptr, u_rows) = (self.u_col_ptr.as_slice(), self.u_rows.as_slice());
+        let (l_vals, u_vals) = (self.l_vals.as_mut_slice(), self.u_vals.as_mut_slice());
         let mut use_diag_recip = true;
         let reciprocal_pivot_growth = self.diagnostics.reciprocal_pivot_growth;
         let mut min_abs_pivot = Value::INFINITY;
         let mut max_abs_pivot: Value = 0.0;
         let direct_factorization_division = self.direct_factorization_division;
+        let unit_row_scale = self.unit_row_scale;
         let mut lost_digits = false;
 
         for j in 0..n {
@@ -1465,82 +1501,77 @@ impl KluSolver {
             // row-index load, no permutation lookup.
             let (a_begin, a_end) = (col_ptr[a_col], col_ptr[a_col + 1]);
             let mut input_max = 0.0_f64;
-            for ((&slot, &scale), &v) in self.a_scatter[a_begin..a_end]
-                .iter()
-                .zip(&self.a_entry_scale[a_begin..a_end])
-                .zip(&values[a_begin..a_end])
-            {
-                if !v.is_finite() {
-                    self.factored = false;
-                    return Err(SolverError::Overflow);
+            // `value * 0.0` adds zero for a finite value and NaN for any
+            // other. An overflow stays non-finite until the column stores it
+            // in U or L, so one test per column finds it and the update loop
+            // needs none.
+            let mut poison = 0.0_f64;
+            let slots = &self.a_scatter[a_begin..a_end];
+            if unit_row_scale {
+                for (&slot, &v) in slots.iter().zip(&values[a_begin..a_end]) {
+                    x[slot as usize] = v;
+                    poison += v * 0.0;
+                    input_max = larger(input_max, v.abs());
                 }
-                let scaled = v * scale;
-                if !scaled.is_finite() || (scaled == 0.0 && v != 0.0) {
-                    self.factored = false;
-                    return Err(SolverError::PivotGrowth);
-                }
-                x[slot as usize] = scaled;
-                // `scaled` is finite here, so a plain compare does what
-                // `f64::max` does without its NaN handling.
-                if scaled.abs() > input_max {
-                    input_max = scaled.abs();
+            } else {
+                for ((&slot, &scale), &v) in slots
+                    .iter()
+                    .zip(&self.a_entry_scale[a_begin..a_end])
+                    .zip(&values[a_begin..a_end])
+                {
+                    let scaled = match scaled_entry(v, scale) {
+                        Ok(scaled) => scaled,
+                        Err(error) => {
+                            self.factored = false;
+                            return Err(error);
+                        }
+                    };
+                    x[slot as usize] = scaled;
+                    input_max = larger(input_max, scaled.abs());
                 }
             }
 
-            let u_begin = self.u_col_ptr[j];
-            let u_end = self.u_col_ptr[j + 1];
+            let (u_begin, u_end) = (u_col_ptr[j], u_col_ptr[j + 1]);
             // Off-diagonal U entries replay in stored elimination order;
             // the diagonal is the final slot.
             let mut col_max = 0.0_f64;
-            for ui in u_begin..u_end - 1 {
-                let k = self.u_rows[ui] as usize;
-                let alpha = x[k];
-                x[k] = 0.0;
-                if !alpha.is_finite() {
-                    self.factored = false;
-                    return Err(SolverError::Overflow);
-                }
-                self.u_vals[ui] = alpha;
-                col_max = col_max.max(alpha.abs());
+            for (&k, u) in u_rows[u_begin..u_end - 1]
+                .iter()
+                .zip(&mut u_vals[u_begin..u_end - 1])
+            {
+                let k = k as usize;
+                let alpha = std::mem::take(&mut x[k]);
+                poison += alpha * 0.0;
+                *u = alpha;
+                col_max = larger(col_max, alpha.abs());
                 if alpha != 0.0 {
-                    let (ls, le) = (self.l_col_ptr[k], self.l_col_ptr[k + 1]);
+                    let (ls, le) = (l_col_ptr[k], l_col_ptr[k + 1]);
                     // Paired slice iteration elides the per-element bounds
                     // checks on the index/value arrays. (A 2-way manual
                     // unroll was measured and rejected: −3% on the long
                     // expander columns but +7-9% on circuit-typical 3-5
                     // entry columns, where chunking overhead dominates.)
-                    for (&row, &lv) in self.l_rows[ls..le].iter().zip(&self.l_vals[ls..le]) {
-                        let updated = x[row as usize] - alpha * lv;
-                        if !updated.is_finite() {
-                            self.factored = false;
-                            return Err(SolverError::Overflow);
-                        }
-                        x[row as usize] = updated;
+                    for (&row, &lv) in l_rows[ls..le].iter().zip(&l_vals[ls..le]) {
+                        x[row as usize] -= alpha * lv;
                     }
                 }
             }
 
             let pivot = x[j];
             x[j] = 0.0;
-            let (ls, le) = (self.l_col_ptr[j], self.l_col_ptr[j + 1]);
-            {
-                let rows = &self.l_rows[ls..le];
-                let vals = &mut self.l_vals[ls..le];
-                for (&row, slot) in rows.iter().zip(vals.iter_mut()) {
-                    let r = row as usize;
-                    let v = x[r];
-                    x[r] = 0.0;
-                    if !v.is_finite() {
-                        self.factored = false;
-                        return Err(SolverError::Overflow);
-                    }
-                    col_max = col_max.max(v.abs());
-                    *slot = v; // scaled below once the pivot is validated
-                }
+            // Cache the pivot reciprocal for the optimized factor/solve path.
+            let pivot_recip = 1.0 / pivot;
+            let multiply = !direct_factorization_division && pivot_recip.is_finite();
+            let (ls, le) = (l_col_ptr[j], l_col_ptr[j + 1]);
+            for (&row, slot) in l_rows[ls..le].iter().zip(&mut l_vals[ls..le]) {
+                let v = std::mem::take(&mut x[row as usize]);
+                poison += v * 0.0;
+                col_max = larger(col_max, v.abs());
+                *slot = if multiply { v * pivot_recip } else { v / pivot };
             }
-            col_max = col_max.max(pivot.abs());
+            col_max = larger(col_max, pivot.abs());
 
-            if !pivot.is_finite() {
+            if poison != 0.0 || poison.is_nan() || !pivot.is_finite() {
                 self.factored = false;
                 return Err(SolverError::Overflow);
             }
@@ -1559,24 +1590,9 @@ impl KluSolver {
             min_abs_pivot = min_abs_pivot.min(pivot_abs);
             max_abs_pivot = max_abs_pivot.max(pivot_abs);
             lost_digits |= pivot_abs < CANCELLED_PIVOT_RATIO * input_max;
-            self.u_vals[u_end - 1] = pivot;
-            // Cache the pivot reciprocal for the optimized factor/solve path.
-            let pivot_recip = 1.0 / pivot;
+            u_vals[u_end - 1] = pivot;
             use_diag_recip &= pivot_recip.is_finite();
             self.u_diag_recip[j] = pivot_recip;
-            if direct_factorization_division {
-                for value in &mut self.l_vals[ls..le] {
-                    *value /= pivot;
-                }
-            } else if pivot_recip.is_finite() {
-                for value in &mut self.l_vals[ls..le] {
-                    *value *= pivot_recip;
-                }
-            } else {
-                for value in &mut self.l_vals[ls..le] {
-                    *value /= pivot;
-                }
-            }
         }
         self.use_diag_recip = use_diag_recip;
         self.lost_digits = Some(lost_digits);
@@ -1589,6 +1605,87 @@ impl KluSolver {
             },
             min_abs_pivot,
             max_abs_pivot,
+        };
+        self.pivots_reused = true;
+        Ok(())
+    }
+
+    /// The block plan of the current pattern, once a second refactorization
+    /// replays it and its fill makes blocks pay. A pattern whose plan cannot
+    /// be stored stays with the column loop.
+    fn block_plan(&mut self) -> Option<Box<BlockPlan>> {
+        match std::mem::take(&mut self.replay) {
+            Replay::Blocks(plan) => return Some(plan),
+            Replay::BlocksNext => {
+                let plan = BlockPlan::new(
+                    self.n,
+                    &self.l_col_ptr,
+                    &self.l_rows,
+                    &self.u_col_ptr,
+                    &self.u_rows,
+                );
+                if let Ok(plan) = plan {
+                    return Some(Box::new(plan));
+                }
+                self.replay = Replay::Columns;
+            }
+            Replay::Undecided => {
+                self.replay =
+                    if supernodes::blocks_pay(&self.l_col_ptr, &self.u_col_ptr, &self.u_rows) {
+                        Replay::BlocksNext
+                    } else {
+                        Replay::Columns
+                    };
+            }
+            Replay::Columns => self.replay = Replay::Columns,
+        }
+        None
+    }
+
+    fn refactor_blocks(
+        &mut self,
+        mut plan: Box<BlockPlan>,
+        values: &[Value],
+        relative_pivot_alarm: Value,
+    ) -> Result<(), SolverError> {
+        let outcome = plan.refactor(
+            &supernodes::Input {
+                col_ptr: &self.a_col_ptr,
+                col_perm: &self.col_perm,
+                scatter: &self.a_scatter,
+                entry_scale: &self.a_entry_scale,
+                values,
+            },
+            &mut supernodes::Factors {
+                l_col_ptr: &self.l_col_ptr,
+                l_rows: &self.l_rows,
+                l_vals: &mut self.l_vals,
+                u_col_ptr: &self.u_col_ptr,
+                u_rows: &self.u_rows,
+                u_vals: &mut self.u_vals,
+                u_diag_recip: &mut self.u_diag_recip,
+            },
+            relative_pivot_alarm,
+        );
+        self.replay = Replay::Blocks(plan);
+        let pivots = match outcome {
+            Ok(pivots) => pivots,
+            Err(error) => {
+                self.factored = false;
+                return Err(error);
+            }
+        };
+        self.use_diag_recip = pivots.finite_reciprocals;
+        self.lost_digits = Some(pivots.lost_digits);
+        self.diagnostics = KluDiagnostics {
+            reciprocal_pivot_growth: self.diagnostics.reciprocal_pivot_growth,
+            diagonal_rcond: if pivots.max_abs > 0.0 {
+                pivots.min_abs / pivots.max_abs
+            } else {
+                0.0
+            },
+            min_abs_pivot: pivots.min_abs,
+            max_abs_pivot: pivots.max_abs,
         };
         self.pivots_reused = true;
         Ok(())
