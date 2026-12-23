@@ -201,6 +201,7 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "",
         "conductance multiplier in the triode region",
     ),
+    p("NBV", 1.0, "", "body diode breakdown emission coefficient"),
     p("PB", 0.8, "V", "bulk junction potential"),
     p("PCHAN", 0.0, "", "nonzero for a p-channel part").aka(&["PCHANNEL", "PMOS"]),
     given(
@@ -225,13 +226,11 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "V",
         "shift of the weak-inversion gate axis",
     ),
-    p(
+    given(
         "TCVTH",
-        0.0,
         "V/K",
-        "linear temperature coefficient of the threshold voltage",
-    )
-    .aka(&["VTOTC"]),
+        "threshold drift; about −1 mV/K when not given",
+    ),
     given("TEXP0", "", "drain resistance temperature exponent"),
     p(
         "TEXP1",
@@ -260,6 +259,13 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "TOX",
         "m",
         "gate oxide thickness; KP and GAMMA come from it when they are not given",
+    ),
+    p("TRB1", 0.0, "1/K", "linear temperature coefficient of RB"),
+    p(
+        "TRB2",
+        0.0,
+        "1/K²",
+        "quadratic temperature coefficient of RB",
     ),
     p("TRD1", 0.0, "1/K", "linear temperature coefficient of RD"),
     p(
@@ -297,6 +303,12 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         1.7,
         "V",
         "gate voltage at the middle of the drain-induced threshold shift",
+    ),
+    p(
+        "VTOTC",
+        0.0,
+        "V/K",
+        "extra threshold drift; not read with TCVTH",
     ),
     p("W0", 1.0, "m", "channel width of a part that states none"),
     p("WGAMMAL", 0.0, "V^0.5·m", "width dependence of GAMMAL0"),
@@ -507,6 +519,7 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "",
         "conductance multiplier in the triode region",
     ),
+    p("NBV", 1.0, "", "body diode breakdown emission coefficient"),
     p("PB", 0.8, "V", "bulk junction potential"),
     p("PCHAN", 0.0, "", "nonzero for a p-channel part").aka(&["PCHANNEL", "PMOS"]),
     given(
@@ -566,6 +579,13 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "TOX",
         "m",
         "gate oxide thickness; KP and GAMMA come from it when they are not given",
+    ),
+    p("TRB1", 0.0, "1/K", "linear temperature coefficient of RB"),
+    p(
+        "TRB2",
+        0.0,
+        "1/K²",
+        "quadratic temperature coefficient of RB",
     ),
     p("TRD1", 0.0, "1/K", "linear temperature coefficient of RD"),
     p(
