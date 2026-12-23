@@ -157,14 +157,16 @@ impl Equation {
 macro_rules! small_signal_source {
     ($kind:ty) => {
         impl $kind {
-            /// Keep what [`Self::visit_small_signal_partials`] needs of the
-            /// integrals, at the point the source was just linearized at.
-            pub(in crate::device::behavioral) fn linearize_integrals(
+            /// Let the integrals answer in [`Self::visit_small_signal_partials`],
+            /// at the point the source was last linearized at. An analysis
+            /// that reads no such partial, or that solves each integral as an
+            /// unknown of its own, has no need of this.
+            #[doc(hidden)]
+            pub fn prepare_integral_small_signal(
                 &mut self,
                 time: Value,
             ) -> Result<(), BehavioralEvaluationError> {
-                self.integral_small_signal = None;
-                if !self.jacobian {
+                if !self.jacobian || self.integral_small_signal.is_some() {
                     return Ok(());
                 }
                 let Some(equations) = &self.integral_equations else {
@@ -222,8 +224,9 @@ macro_rules! small_signal_source {
 
             /// Visit this source's partials at angular frequency `omega` as
             /// `(solution index, d(value)/dx)`, every integral answering by
-            /// `1/(j omega)` of its input. At zero frequency the integrals
-            /// hold the values they have at the operating point.
+            /// `1/(j omega)` of its input once
+            /// [`Self::prepare_integral_small_signal`] has run. Before that,
+            /// and at zero frequency, the integrals hold their values.
             #[doc(hidden)]
             pub fn visit_small_signal_partials<E>(
                 &self,

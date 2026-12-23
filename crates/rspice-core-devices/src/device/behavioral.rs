@@ -1110,9 +1110,10 @@ impl BehavioralVoltageSource {
         self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
     }
 
-    /// Linearize at a state, an instant and a frequency for a small-signal
-    /// analysis: an expression of `time` takes its value at that instant, as
-    /// on a periodic orbit.
+    /// Linearize at a state, an instant and a frequency: an expression of
+    /// `time` takes its value at that instant, as on a periodic orbit. The
+    /// integrals are held until [`Self::prepare_integral_small_signal`] lets
+    /// them answer.
     #[doc(hidden)]
     pub fn linearize_at_state_time_and_frequency(
         &mut self,
@@ -1122,7 +1123,8 @@ impl BehavioralVoltageSource {
     ) -> Result<(), BehavioralEvaluationError> {
         self.set_frequency(frequency);
         self.linearize_expression(solution, time)?;
-        self.linearize_integrals(time)
+        self.integral_small_signal = None;
+        Ok(())
     }
 
     /// Visit the cached linearized partials as `(solution_index, df/dx)`
@@ -2528,9 +2530,10 @@ impl BehavioralCurrentSource {
         self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
     }
 
-    /// Linearize at a state, an instant and a frequency for a small-signal
-    /// analysis: an expression of `time` takes its value at that instant, as
-    /// on a periodic orbit.
+    /// Linearize at a state, an instant and a frequency: an expression of
+    /// `time` takes its value at that instant, as on a periodic orbit. The
+    /// integrals are held until [`Self::prepare_integral_small_signal`] lets
+    /// them answer.
     #[doc(hidden)]
     pub fn linearize_at_state_time_and_frequency(
         &mut self,
@@ -2540,7 +2543,8 @@ impl BehavioralCurrentSource {
     ) -> Result<(), BehavioralEvaluationError> {
         self.frequency = frequency;
         self.linearize_expression(solution, time)?;
-        self.linearize_integrals(time)
+        self.integral_small_signal = None;
+        Ok(())
     }
 
     /// Visit the cached linearized partials as `(solution_index, df/dx)`

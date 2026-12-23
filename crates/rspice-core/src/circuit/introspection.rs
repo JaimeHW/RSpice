@@ -569,6 +569,7 @@ impl CircuitData {
                     .map_err(|error| error.to_string())?;
             }
         }
+        self.prepare_integral_small_signals(self.small_signal_time)?;
         if frequency == 0.0
             && let Some(name) = self.source_integrating_small_signal()
         {
@@ -579,6 +580,30 @@ impl CircuitData {
         }
         self.capacitors
             .prepare_solution_dependent_small_signal(dc_solution, frequency)
+    }
+
+    /// Let each source's integrals answer the small signal at the state it
+    /// was last linearized at.
+    fn prepare_integral_small_signals(&mut self, time: Value) -> Result<(), String> {
+        for source in &mut self.behavioral_sources.voltage_sources {
+            source
+                .prepare_integral_small_signal(time)
+                .map_err(|error| error.to_string())?;
+        }
+        for source in &mut self.behavioral_sources.current_sources {
+            source
+                .prepare_integral_small_signal(time)
+                .map_err(|error| error.to_string())?;
+        }
+        for resistor in self.behavioral_resistors.values_mut() {
+            if resistor.ac_resistance.is_some() {
+                resistor
+                    .conductance_mut()?
+                    .prepare_integral_small_signal(time)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     /// The name of a source that answers a small signal through an integral.
@@ -607,6 +632,7 @@ impl CircuitData {
         frequency: Value,
     ) -> Result<(), String> {
         self.linearize_behavioral_sources_at(state, 0.0, frequency)?;
+        self.prepare_integral_small_signals(0.0)?;
         self.capacitors
             .prepare_solution_dependent_small_signal(state, frequency)
     }
