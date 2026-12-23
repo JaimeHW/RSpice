@@ -945,7 +945,7 @@ impl CircuitData {
                 ) {
                     return Err(port_discipline_refusal(
                         host.instance_name(),
-                        "a real-valued HDL port and a four-state XSPICE event port require explicit domain conversion",
+                        "a real-valued HDL port and a four-state event port require explicit domain conversion",
                     ));
                 }
             }
@@ -968,7 +968,7 @@ impl CircuitData {
                     host.instance_name(),
                     format!(
                         "connects its discrete port '{signal}' to node '{node_name}', \
-                         which carries {} event-driven XSPICE values. This connection requires \
+                         which carries {} event-driven values. This connection requires \
                          an explicit shared conversion contract for continuous loading or unlike \
                          event domains; direct shared resolution currently requires a digital-only net",
                         kind.description(),

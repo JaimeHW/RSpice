@@ -47,7 +47,7 @@ pub(super) fn materialize(
     let law = connect_modules::real_converter_law(selected, bridge.kind)?;
     let stock = |name: &str| {
         circuit.xspice_registry.running(name).ok_or_else(|| {
-            SimulationError::Circuit(format!("Failed to resolve the stock XSPICE model '{name}'"))
+            SimulationError::Circuit(format!("Failed to resolve the stock code model '{name}'"))
         })
     };
 

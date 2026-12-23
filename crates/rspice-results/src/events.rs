@@ -156,7 +156,7 @@ pub fn core_event_traces(
             let value = DigitalValue::from_event_code(point.value_code).ok_or_else(|| {
                 format!(
                     "node '{}' records event code {} at {} s, which is not one of the thirteen \
-                     XSPICE event codes",
+                     digital values",
                     trace.node_name, point.value_code, point.time_s
                 )
             })?;
@@ -426,7 +426,7 @@ pub fn validate_event_history(
             rspice_core::xspice::DigitalValue::from_event_code(point.value_code).is_none()
         }) {
             return Err(format!(
-                "event node '{}' has a value outside the XSPICE 12-state encoding",
+                "event node '{}' has a value outside the 12-state encoding",
                 trace.node_name
             ));
         }

@@ -382,7 +382,7 @@ fn translate_instance(
     )
     .map_err(|error| match error {
         SimulationError::Circuit(message) => SimulationError::Circuit(format!(
-            "Failed to resolve XSPICE model '{}' for element {}: {}",
+            "Failed to resolve code model '{}' for element {}: {}",
             model, element.name, message
         )),
         error => error,
@@ -523,7 +523,7 @@ fn validated_instance(
     )
     .map_err(|error| {
         xspice_creation_error(
-            format!("Failed to create XSPICE instance '{}'", element.name),
+            format!("Failed to create code-model instance '{}'", element.name),
             error,
         )
     })?;
@@ -532,7 +532,7 @@ fn validated_instance(
         .check(&element.name, &resolved.code_model)
         .map_err(|error| {
             SimulationError::Circuit(format!(
-                "Failed to initialize XSPICE instance '{}': {}",
+                "Failed to initialize code-model instance '{}': {}",
                 element.name, error
             ))
         })?;
@@ -768,7 +768,7 @@ impl Ports<'_> {
                 Some(_) => "has a connection type no analog element reads",
             };
             SimulationError::Circuit(format!(
-                "XSPICE instance '{owner}' ({model}) cannot be simulated: its port '{port}' \
+                "Code-model instance '{owner}' ({model}) cannot be simulated: its port '{port}' \
                  {reason}"
             ))
         })
@@ -1014,7 +1014,7 @@ fn reject_hidden_node_collisions(
             let node = node.to_ascii_lowercase();
             if node.starts_with(&private) && authored.contains(&node) {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE instance '{owner}' needs a private node '{node}', which the deck \
+                    "Code-model instance '{owner}' needs a private node '{node}', which the deck \
                      already uses"
                 )));
             }
@@ -1057,7 +1057,7 @@ fn translate_summer(
     for (name, values) in [("in_gain", in_gain), ("in_offset", in_offset)] {
         if let Some(index) = values.iter().position(|value| !value.is_finite()) {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE instance '{}' (summer): {name}[{index}] is not a finite number",
+                "Code-model instance '{}' (summer): {name}[{index}] is not a finite number",
                 emitter.owner
             )));
         }
@@ -1154,7 +1154,7 @@ fn translate_meter(
     let value = instance.param("gain") * measured;
     if !value.is_finite() {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE instance '{}' ({model}): its gain times the value it measures is not a \
+            "Code-model instance '{}' ({model}): its gain times the value it measures is not a \
              finite number",
             emitter.owner
         )));
@@ -1243,12 +1243,12 @@ fn translate_s_xfer(
             // `init` refused these first.
             other => {
                 return SimulationError::Circuit(format!(
-                    "XSPICE instance '{owner}' (s_xfer): {other}"
+                    "Code-model instance '{owner}' (s_xfer): {other}"
                 ));
             }
         };
         SimulationError::Circuit(format!(
-            "XSPICE instance '{owner}' (s_xfer) cannot be realized: {what} is outside the \
+            "Code-model instance '{owner}' (s_xfer) cannot be realized: {what} is outside the \
              double-precision range even after its transfer is balanced"
         ))
     })?;
@@ -1527,7 +1527,7 @@ fn translate_filesource(
     let table = crate::xspice::models::file_source_table(instance, outputs.len(), resource_limits)
         .map_err(|error| {
             SimulationError::Circuit(format!(
-                "Failed to initialize XSPICE instance '{owner}': {error}"
+                "Failed to initialize code-model instance '{owner}': {error}"
             ))
         })?;
     let rows = table.times.len();
@@ -1601,7 +1601,7 @@ fn translate_cpline(
             }) if same(&sense_pos, pos) && same(&sense_neg, neg) => {}
             _ => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE instance '{owner}' (cpline): its voltage-sense ports p1s to p4s must \
+                    "Code-model instance '{owner}' (cpline): its voltage-sense ports p1s to p4s must \
                      connect to its own p1 to p4 terminals"
                 )));
             }
@@ -1707,7 +1707,7 @@ fn translate_tline(
         ) if same(&s1p, &p1) && same(&s1n, &n1) && same(&s2p, &p2) && same(&s2n, &n2) => {}
         _ => {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE instance '{}' (tline): its voltage-sense ports V1sens and V2sens must \
+                "Code-model instance '{}' (tline): its voltage-sense ports V1sens and V2sens must \
                  connect to its own in and out terminals",
                 emitter.owner
             )));

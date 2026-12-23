@@ -427,7 +427,7 @@ fn split_segments(
                 return Err(crate::ElaborationError::new(
                     crate::ElaborationErrorKind::PortDiscipline,
                     format!(
-                        "connects its {} port '{signal}' to node '{node_label}', where XSPICE \
+                        "connects its {} port '{signal}' to node '{node_label}', where \
                          code models carry {} event-driven values and analog elements read the \
                          node's voltage. The net splits into an event segment and its \
                          electrical node only when every event port on it shares one domain; \

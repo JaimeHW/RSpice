@@ -37,7 +37,7 @@ impl HbCodeModel {
             .instance
             .sample_memoryless_currents(solution, time)
             .map_err(|error| {
-                HbError::InvalidCircuit(format!("XSPICE instance '{}': {error}", self.name()))
+                HbError::InvalidCircuit(format!("Code-model instance '{}': {error}", self.name()))
             })?;
         for output in currents {
             f.stamp_rhs(output.pos, -output.current);
@@ -59,7 +59,7 @@ impl HbCodeModel {
         self.instance
             .sample_memoryless_currents(solution, 0.0)
             .map_err(|error| {
-                HbError::InvalidCircuit(format!("XSPICE instance '{}': {error}", self.name()))
+                HbError::InvalidCircuit(format!("Code-model instance '{}': {error}", self.name()))
             })?;
         Ok(self.instance.port_noise_currents())
     }
@@ -175,7 +175,7 @@ impl HbSolver {
     pub(crate) fn add_code_model(&mut self, instance: XspiceInstance) -> Result<(), HbError> {
         if let Some(reason) = instance.memoryless_sampling_refusal() {
             return Err(HbError::InvalidCircuit(format!(
-                "XSPICE instance '{}': {reason}",
+                "Code-model instance '{}': {reason}",
                 instance.name
             )));
         }
@@ -194,7 +194,7 @@ impl HbSolver {
         nodes.dedup();
         if nodes.iter().any(|&node| node > self.num_nodes) {
             return Err(HbError::InvalidCircuit(format!(
-                "XSPICE instance '{}' has unregistered periodic nodes",
+                "Code-model instance '{}' has unregistered periodic nodes",
                 instance.name
             )));
         }

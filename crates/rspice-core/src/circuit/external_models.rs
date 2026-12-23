@@ -78,7 +78,7 @@ impl<'a> ScheduleOwner<'a> {
     /// deck.
     pub(super) fn code_model(name: &'a str) -> Self {
         Self {
-            kind: "XSPICE code-model instance",
+            kind: "code-model instance",
             name,
         }
     }
@@ -822,7 +822,7 @@ fn xspice_event_settling_message(
     use crate::xspice::event_scheduler::{OscillationCause, SchedulerError};
 
     let SchedulerError::Oscillation(diagnostic) = error else {
-        return format!("XSPICE event scheduling failed at time {time:e}: {error}");
+        return format!("event scheduling failed at time {time:e}: {error}");
     };
     let ceiling = match diagnostic.cause {
         // ngspice's `max_event_passes`.
@@ -857,7 +857,7 @@ fn xspice_event_settling_message(
         drivers.join(", ")
     };
     format!(
-        "XSPICE event network did not settle at time {time:e} within {ceiling} \
+        "event network did not settle at time {time:e} within {ceiling} \
          after {} and {} ({busiest})",
         counted(u64::from(diagnostic.delta_cycles), "pass", "passes"),
         counted(diagnostic.events_executed, "event", "events"),
@@ -934,7 +934,7 @@ impl CircuitData {
         let shared = match (&self.scheduler.mixed_xspice_bindings, coordinator) {
             (Some(bindings), Some(owner)) => bindings.checkpoint_observations(owner)?,
             (Some(_), None) => {
-                return Err("shared XSPICE checkpoint has no restored HDL owner".into());
+                return Err("shared code-model checkpoint has no restored HDL owner".into());
             }
             (None, _) => Vec::new(),
         };
@@ -1432,7 +1432,7 @@ impl CircuitData {
     /// (see [`Self::clear_xspice_evaluation_warning`]).
     fn warn_xspice_evaluation(&mut self, time: Value, error: &crate::xspice::CmError) {
         self.warn_xspice_once(format!(
-            "XSPICE evaluation error at the trial iterate t={time:.6e} s: {error}"
+            "Code-model evaluation error at the trial iterate t={time:.6e} s: {error}"
         ));
     }
 
@@ -1555,7 +1555,7 @@ impl CircuitData {
     ) -> crate::xspice::CmResult<()> {
         if self.has_coupled_event_nets() {
             return Err(crate::xspice::CmError::EvaluationError(
-                "enrolled XSPICE drivers require the joint circuit candidate".into(),
+                "enrolled code-model drivers require the joint circuit candidate".into(),
             ));
         }
         let mut wave = self.begin_xspice_active_wave(time, timestep, analysis, phase, companion)?;
@@ -1681,7 +1681,7 @@ impl CircuitData {
         debug_assert_eq!(
             self.xspice_dispatch_pending.capacity(),
             self.xspice_instances.len(),
-            "XSPICE analog-input dispatch marks dropped: {} pending slot(s) for {} instance(s)",
+            "Code-model analog-input dispatch marks dropped: {} pending slot(s) for {} instance(s)",
             self.xspice_dispatch_pending.capacity(),
             self.xspice_instances.len()
         );
@@ -1959,7 +1959,7 @@ impl CircuitData {
                 for skipped in &instances[from..next.unwrap_or(instances.len())] {
                     assert!(
                         !skipped.event_inputs_dirty() && skipped.supports_event_dirty_dispatch(),
-                        "XSPICE instance '{}' is owed an evaluation the opening pass skips",
+                        "code-model instance '{}' is owed an evaluation the opening pass skips",
                         skipped.name
                     );
                     skipped.debug_assert_event_inputs_quiet(
@@ -2722,7 +2722,7 @@ impl CircuitData {
                 matrix.add(row, col, value);
             } else {
                 log::debug!(
-                    "XSPICE stamp ({}, {}) missing from matrix topology",
+                    "Code-model stamp ({}, {}) missing from matrix topology",
                     row,
                     col
                 );
@@ -2734,7 +2734,11 @@ impl CircuitData {
             if let Some(entry) = rhs.get_mut(index) {
                 *entry += value;
             } else {
-                log::debug!("XSPICE RHS stamp {} outside RHS size {}", index, rhs.len());
+                log::debug!(
+                    "Code-model RHS stamp {} outside RHS size {}",
+                    index,
+                    rhs.len()
+                );
             }
         }
 
@@ -3090,7 +3094,7 @@ impl CircuitData {
             *skipped = Some((
                 instance.name.clone(),
                 format!(
-                    "XSPICE instance '{}' output port '{}' evaluated {quantity} to {value} at a \
+                    "code-model instance '{}' output port '{}' evaluated {quantity} to {value} at a \
                      trial iterate",
                     instance.name, port.name
                 ),
@@ -3297,7 +3301,11 @@ impl CircuitData {
             let br_mna = num_nodes + branch_ordinal;
             let br = br_mna - 1;
             if br >= rhs.len() {
-                log::debug!("XSPICE branch row {} outside RHS size {}", br, rhs.len());
+                log::debug!(
+                    "Code-model branch row {} outside RHS size {}",
+                    br,
+                    rhs.len()
+                );
                 return;
             }
             if pos > 0 {
@@ -3332,7 +3340,11 @@ impl CircuitData {
             let br_mna = num_nodes + branch_ordinal;
             let br = br_mna - 1;
             if br >= rhs.len() {
-                log::debug!("XSPICE branch row {} outside RHS size {}", br, rhs.len());
+                log::debug!(
+                    "Code-model branch row {} outside RHS size {}",
+                    br,
+                    rhs.len()
+                );
                 return;
             }
 
@@ -3406,7 +3418,7 @@ impl CircuitData {
         for instance in &self.xspice_instances {
             debug_assert!(
                 instance.has_analog_stamp_surface() || !instance.has_deferred_contributions(),
-                "XSPICE instance '{}' has no analog terminal but queued explicit stamps",
+                "code-model instance '{}' has no analog terminal but queued explicit stamps",
                 instance.name
             );
         }
@@ -3684,7 +3696,7 @@ impl CircuitData {
                                 let br = br_mna - 1;
                                 if br >= rhs.len() {
                                     log::debug!(
-                                        "XSPICE branch row {} outside RHS size {}",
+                                        "Code-model branch row {} outside RHS size {}",
                                         br,
                                         rhs.len()
                                     );
@@ -4049,7 +4061,7 @@ impl CircuitData {
             non_finite_output = Some((
                 instance.name.clone(),
                 format!(
-                    "XSPICE instance '{}' output port '{}' evaluated to {value} {point}; it has \
+                    "code-model instance '{}' output port '{}' evaluated to {value} {point}; it has \
                          no projection into the candidate solution",
                     instance.name, port.name
                 ),
@@ -4070,7 +4082,7 @@ impl CircuitData {
                 instance.has_analog_stamp_surface()
                     || (0..instance.connections().len())
                         .all(|port| instance.branch_ordinal_at(port).is_none()),
-                "XSPICE instance '{}' drives a branch and has no analog terminal",
+                "code-model instance '{}' drives a branch and has no analog terminal",
                 instance.name
             );
         }
@@ -5630,7 +5642,7 @@ impl CircuitData {
     ) -> Result<(), String> {
         if self.xspice_instances.len() != checkpoints.len() {
             return Err(format!(
-                "checkpoint XSPICE shape mismatch: {} instance state(s) captured, \
+                "checkpoint code-model shape mismatch: {} instance state(s) captured, \
                  circuit has {} instance(s)",
                 checkpoints.len(),
                 self.xspice_instances.len()
@@ -5700,7 +5712,7 @@ mod tests {
             name: "x1",
         };
         let code_model = ScheduleOwner {
-            kind: "XSPICE code-model instance",
+            kind: "code-model instance",
             name: "aring",
         };
         let generated = ScheduleOwner {
@@ -5709,7 +5721,7 @@ mod tests {
         };
 
         assert_eq!(mixed.subject(), "Verilog-A/AMS instance 'x1'");
-        assert_eq!(code_model.subject(), "XSPICE code-model instance 'aring'");
+        assert_eq!(code_model.subject(), "code-model instance 'aring'");
         assert_eq!(generated.subject(), "generated Verilog-A device 'n1'");
 
         let mut owner = None;
@@ -7320,7 +7332,7 @@ endmodule"#;
             .take_xspice_evaluation_error()
             .expect("non-settling XSPICE event networks must be reported");
 
-        assert!(err.contains("XSPICE event network did not settle"), "{err}");
+        assert!(err.contains("event network did not settle"), "{err}");
         assert!(
             err.contains("within 2 passes (its event outputs and one more"),
             "the ceiling that tripped must be named: {err}"

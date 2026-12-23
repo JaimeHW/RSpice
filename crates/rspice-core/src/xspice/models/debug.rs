@@ -12,7 +12,7 @@ impl CodeModel for PrintParamTypes {
     }
 
     fn description(&self) -> &str {
-        "ngspice example model that accepts every XSPICE parameter channel"
+        "ngspice example model that accepts every parameter channel"
     }
 
     fn ports(&self) -> &[PortSpec] {

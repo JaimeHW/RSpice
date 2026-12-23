@@ -3943,7 +3943,7 @@ impl<'a> Flattener<'a> {
             .map_err(|error| match error {
                 super::expr::ParameterResolutionError::Aborted => ParseWithAbortError::Aborted,
                 error => {
-                    ParseError::InvalidValue(format!("XSPICE model '{model_name}': {error}")).into()
+                    ParseError::InvalidValue(format!("Code model '{model_name}': {error}")).into()
                 }
             })?;
             resolved.retain_instance_expressions(scope);
@@ -4430,7 +4430,7 @@ impl<'a> Flattener<'a> {
                     .map(ToString::to_string)
                     .ok_or_else(|| {
                         ParseError::InvalidValue(format!(
-                            "XSPICE instance string parameter '{}' for element '{}' could not resolve string parameter '{}'",
+                            "Code-model instance string parameter '{}' for element '{}' could not resolve string parameter '{}'",
                             name, element_path, expr
                         ))
                     })?;
@@ -4504,7 +4504,7 @@ impl<'a> Flattener<'a> {
             } else {
                 // Known aliases were classified before numeric binding.
                 return Err(ParseError::InvalidValue(format!(
-                    "XSPICE instance string-vector parameter '{name}' for element '{element_path}' could not resolve string parameter '{expr}'"
+                    "Code-model instance string-vector parameter '{name}' for element '{element_path}' could not resolve string parameter '{expr}'"
                 )).into());
             };
             match merged
@@ -4611,7 +4611,7 @@ impl<'a> Flattener<'a> {
         .map_err(|err| {
             map_resolution_error(err, |err| {
                 ParseError::InvalidValue(format!(
-                    "XSPICE instance complex parameter '{}' for element '{}' could not resolve {} expression '{}': {}",
+                    "Code-model instance complex parameter '{}' for element '{}' could not resolve {} expression '{}': {}",
                     param_name, element_path, component, expr, err
                 ))
             })
@@ -4694,7 +4694,7 @@ impl<'a> Flattener<'a> {
         .map_err(|err| {
             map_resolution_error(err, |err| {
                 ParseError::InvalidValue(format!(
-                    "XSPICE model '{}' complex parameter '{}' for scoped instance '{}' could not resolve {} expression '{}': {}",
+                    "Code model '{}' complex parameter '{}' for scoped instance '{}' could not resolve {} expression '{}': {}",
                     parameter.model, parameter.parameter, element_path, component, expr, err
                 ))
             })
@@ -5473,7 +5473,7 @@ fn device_initial_condition_element_type(kind: &ElementKind) -> &'static str {
             "behavioral source"
         }
         ElementKind::TransmissionLine { .. } => "transmission line",
-        ElementKind::Xspice { .. } => "XSPICE instance",
+        ElementKind::Xspice { .. } => "code-model instance",
         _ => "device",
     }
 }
@@ -6219,7 +6219,7 @@ fn parse_scoped_model_vector_string(
     let trimmed = value.trim();
     if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
         return Err(ParseError::InvalidValue(format!(
-            "XSPICE scoped model parameter '{}' for element '{}' has malformed vector string '{}'",
+            "Code-model parameter '{}' for element '{}' has malformed vector string '{}'",
             name, element_path, value
         )));
     }
@@ -6228,7 +6228,7 @@ fn parse_scoped_model_vector_string(
     let fields = split_vector_fields(inner);
     if fields.is_empty() {
         return Err(ParseError::InvalidValue(format!(
-            "XSPICE scoped model parameter '{}' for element '{}' has an empty vector",
+            "Code-model parameter '{}' for element '{}' has an empty vector",
             name, element_path
         )));
     }

@@ -59,9 +59,7 @@ fn gate_inertial_delay_enabled(ctx: &CmContext) -> CmResult<bool> {
         Some(value) => {
             return Err(CmError::InvalidParameter {
                 name: "digital_delay_type".to_string(),
-                message: format!(
-                    "digital_delay_type must be 0, 1, 2, or 3 for XSPICE gates, got {value}"
-                ),
+                message: format!("digital_delay_type must be 0, 1, 2, or 3 for gates, got {value}"),
             });
         }
         None => param_enabled,

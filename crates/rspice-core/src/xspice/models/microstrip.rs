@@ -114,7 +114,7 @@ fn require_geometry(ctx: &CmContext, sizes: &[&str], choices: &[&str]) -> CmResu
 pub(super) fn mlin() -> CodeModelDeclaration {
     CodeModelDeclaration {
         name: "mlin",
-        description: "Official XSPICE microstrip transmission line",
+        description: "ngspice's microstrip transmission line",
         ports: line_ports(
             &[
                 ("port1", "Input microstrip terminal"),
@@ -142,7 +142,7 @@ pub(super) fn mlin() -> CodeModelDeclaration {
 pub(super) fn cpmlin() -> CodeModelDeclaration {
     CodeModelDeclaration {
         name: "cpmlin",
-        description: "Official XSPICE coupled microstrip transmission line",
+        description: "ngspice's coupled microstrip transmission line",
         ports: line_ports(
             &[
                 ("p1", "Line 1 input terminal"),
@@ -175,7 +175,7 @@ pub(super) fn cpmlin() -> CodeModelDeclaration {
 pub(super) fn msopen() -> CodeModelDeclaration {
     CodeModelDeclaration {
         name: "msopen",
-        description: "Official XSPICE microstrip open end",
+        description: "ngspice's microstrip open end",
         ports: vec![port(
             "p1",
             PortDirection::InOut,

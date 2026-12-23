@@ -360,7 +360,7 @@ fn a_coupled_code_model_event_is_a_scheduled_activation_named_as_a_code_model() 
     assert_eq!(target, queued, "the earliest activation owns the point");
     assert_eq!(
         owner.as_deref(),
-        Some("XSPICE code-model instance 'aring'"),
+        Some("code-model instance 'aring'"),
         "the code model is named as a code model, not as a Verilog-A/AMS instance"
     );
 }
@@ -1362,10 +1362,7 @@ fn one_fold_answers_the_activation_each_caller_used_to_fold_for_itself() {
     );
     assert_eq!(
         folded(&circuit, ActivationLanes::scheduled(0.0)),
-        Some((
-            Some("XSPICE code-model instance 'aring'".to_string()),
-            earlier
-        )),
+        Some((Some("code-model instance 'aring'".to_string()), earlier)),
         "the earliest activation owns the point, and carries its own noun"
     );
     assert_eq!(
@@ -1392,10 +1389,7 @@ fn one_fold_answers_the_activation_each_caller_used_to_fold_for_itself() {
     // whatever the floor is.
     assert_eq!(
         folded(&circuit, ActivationLanes::landing(0.0, wheel * 4.0)),
-        Some((
-            Some("XSPICE code-model instance 'aring'".to_string()),
-            earlier
-        )),
+        Some((Some("code-model instance 'aring'".to_string()), earlier)),
         "the floor filter drops the wheel's lane and only the wheel's lane: a \
          coupled code model's event is landed whatever the floor is"
     );

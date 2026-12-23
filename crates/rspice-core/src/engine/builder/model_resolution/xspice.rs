@@ -19,13 +19,13 @@ pub(in crate::engine::builder) enum NativeXtradevReactiveModel {
 fn unknown_xspice_model_error(model_name: &str, alias: Option<(&str, &str)>) -> SimulationError {
     let subject = match alias {
         Some((alias_name, model_type)) => format!(
-            "Unknown XSPICE model '{model_name}' (alias '{alias_name}' resolves to \
+            "Unknown code model '{model_name}' (alias '{alias_name}' resolves to \
              unregistered code model '{model_type}')"
         ),
-        None => format!("Unknown XSPICE model '{model_name}'"),
+        None => format!("Unknown code model '{model_name}'"),
     };
     SimulationError::Circuit(format!(
-        "{subject}. RSpice registers the ngspice-46 built-in XSPICE catalog \
+        "{subject}. RSpice registers the ngspice-46 built-in code-model catalog \
          in-process; standard built-in .cm bundle directives ({}) are accepted \
          as compatibility no-ops, but arbitrary external .cm/MIF code-model \
          libraries are not loaded.",
@@ -120,7 +120,7 @@ fn digit_string_from_real_vector(
     for value in values {
         if !value.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE model '{}' scalar string parameter '{}' got non-finite vector entry {}",
+                "Code model '{}' scalar string parameter '{}' got non-finite vector entry {}",
                 code_model.name(),
                 name,
                 value
@@ -130,7 +130,7 @@ fn digit_string_from_real_vector(
         let integral_tolerance = f64::EPSILON * rounded.abs().max(1.0);
         if (*value - rounded).abs() > integral_tolerance || !(0.0..=9.0).contains(&rounded) {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE model '{}' scalar string parameter '{}' expected digit vector entries, got {}",
+                "Code model '{}' scalar string parameter '{}' expected digit vector entries, got {}",
                 code_model.name(),
                 name,
                 value
@@ -208,7 +208,7 @@ fn reject_param_names_for_vector_specs<'a>(
             )
         {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE model '{}' vector parameter '{}' was given a {} value",
+                "Code model '{}' vector parameter '{}' was given a {} value",
                 code_model.name(),
                 name,
                 channel
@@ -251,14 +251,14 @@ fn resolve_scalar_expression_params(
                 | crate::xspice::ParamType::Boolean => {}
                 crate::xspice::ParamType::Complex => {
                     return Err(SimulationError::Circuit(format!(
-                        "XSPICE model '{}' parameter '{}' expects Complex, got expression value",
+                        "Code model '{}' parameter '{}' expects Complex, got expression value",
                         code_model.name(),
                         name
                     )));
                 }
                 crate::xspice::ParamType::String => {
                     return Err(SimulationError::Circuit(format!(
-                        "XSPICE model '{}' parameter '{}' expects String, got expression value",
+                        "Code model '{}' parameter '{}' expects String, got expression value",
                         code_model.name(),
                         name
                     )));
@@ -268,7 +268,7 @@ fn resolve_scalar_expression_params(
                 | crate::xspice::ParamType::IntegerVector
                 | crate::xspice::ParamType::ComplexVector => {
                     return Err(SimulationError::Circuit(format!(
-                        "XSPICE model '{}' vector parameter '{}' was given an expression value",
+                        "Code model '{}' vector parameter '{}' was given an expression value",
                         code_model.name(),
                         name
                     )));
@@ -279,7 +279,7 @@ fn resolve_scalar_expression_params(
         let value = ctx.real_model_expression(name, expr).map_err(|error| {
             map_model_expression_error(error, |err| {
                 format!(
-                    "XSPICE model '{}' expression parameter '{}' could not be resolved: {}",
+                    "Code model '{}' expression parameter '{}' could not be resolved: {}",
                     code_model.name(),
                     name,
                     err
@@ -288,7 +288,7 @@ fn resolve_scalar_expression_params(
         })?;
         if !value.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE model '{}' expression parameter '{}' resolved to non-finite value {}",
+                "Code model '{}' expression parameter '{}' resolved to non-finite value {}",
                 code_model.name(),
                 name,
                 value
@@ -339,14 +339,14 @@ fn validate_xspice_expression_param_type(
             | crate::xspice::ParamType::Boolean => {}
             crate::xspice::ParamType::Complex => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' parameter '{}' expects Complex, got expression value",
+                    "Code model '{}' parameter '{}' expects Complex, got expression value",
                     code_model.name(),
                     name
                 )));
             }
             crate::xspice::ParamType::String => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' parameter '{}' expects String, got expression value",
+                    "Code model '{}' parameter '{}' expects String, got expression value",
                     code_model.name(),
                     name
                 )));
@@ -356,7 +356,7 @@ fn validate_xspice_expression_param_type(
             | crate::xspice::ParamType::IntegerVector
             | crate::xspice::ParamType::ComplexVector => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' vector parameter '{}' was given an expression value",
+                    "Code model '{}' vector parameter '{}' was given an expression value",
                     code_model.name(),
                     name
                 )));
@@ -392,7 +392,7 @@ fn resolve_scalar_instance_expression_params(
     )
     .map_err(|error| match error {
         crate::netlist::expr::ParameterResolutionError::Aborted => SimulationError::Aborted,
-        error => SimulationError::Circuit(format!("XSPICE model '{model_name}' {error}")),
+        error => SimulationError::Circuit(format!("Code model '{model_name}' {error}")),
     })
 }
 
@@ -434,7 +434,7 @@ fn resolve_instance_string_expression_params(
         }
         let value = netlist.params.get_string(expr).ok_or_else(|| {
             SimulationError::Circuit(format!(
-                "XSPICE model '{}' instance string parameter '{}' could not resolve string parameter '{}'",
+                "Code model '{}' instance string parameter '{}' could not resolve string parameter '{}'",
                 model_name, name, expr
             ))
         })?;
@@ -455,12 +455,12 @@ fn resolve_instance_complex_value(
     let evaluate = |expression: &str, component: &str| {
         let value = context.evaluate_real(parameter, expression, abort).map_err(|error| {
             map_model_expression_error(error, |error| format!(
-                "XSPICE model '{model_name}' instance complex parameter '{parameter}' could not resolve {component} expression '{expression}': {error}"
+                "Code model '{model_name}' instance complex parameter '{parameter}' could not resolve {component} expression '{expression}': {error}"
             ))
         })?;
         if !value.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE model '{model_name}' instance complex parameter '{parameter}' {component} expression '{expression}' resolved to non-finite value {value}"
+                "Code model '{model_name}' instance complex parameter '{parameter}' {component} expression '{expression}' resolved to non-finite value {value}"
             )));
         }
         Ok(value)
@@ -496,13 +496,13 @@ fn resolve_instance_real_vector_expression_params(
         for expr in exprs {
             let value = ctx.evaluate_real(name, expr, netlist.abort).map_err(|error| {
                 map_model_expression_error(error, |err| format!(
-                    "XSPICE model '{}' instance vector parameter '{}' could not resolve expression '{}': {}",
+                    "Code model '{}' instance vector parameter '{}' could not resolve expression '{}': {}",
                     model_name, name, expr, err
                 ))
             })?;
             if !value.is_finite() {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' instance vector parameter '{}' expression '{}' resolved to non-finite value {}",
+                    "Code model '{}' instance vector parameter '{}' expression '{}' resolved to non-finite value {}",
                     model_name, name, expr, value
                 )));
             }
@@ -533,7 +533,7 @@ fn resolve_model_real_vector_expression_params(
         for expr in exprs {
             let value = ctx.evaluate(expr).map_err(|error| {
                 map_model_expression_error(error, |err| format!(
-                    "XSPICE model '{}' vector parameter '{}' could not resolve expression '{}': {}",
+                    "Code model '{}' vector parameter '{}' could not resolve expression '{}': {}",
                     code_model.name(),
                     name,
                     expr,
@@ -542,7 +542,7 @@ fn resolve_model_real_vector_expression_params(
             })?;
             if !value.is_finite() {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' vector parameter '{}' expression '{}' resolved to non-finite value {}",
+                    "Code model '{}' vector parameter '{}' expression '{}' resolved to non-finite value {}",
                     code_model.name(),
                     name,
                     expr,
@@ -604,7 +604,7 @@ fn resolve_instance_string_vector_expression_params(
         }
         // Bound aliases were classified into their typed channels first.
         return Err(SimulationError::Circuit(format!(
-            "XSPICE model '{model_name}' instance string-vector parameter '{name}' could not resolve string parameter '{expr}'"
+            "Code model '{model_name}' instance string-vector parameter '{name}' could not resolve string parameter '{expr}'"
         )));
     }
 
@@ -631,7 +631,7 @@ fn resolve_vector_params(
                 for value in values {
                     if !value.is_finite() {
                         return Err(SimulationError::Circuit(format!(
-                            "XSPICE model '{}' integer-vector parameter '{}' expected finite value, got {}",
+                            "Code model '{}' integer-vector parameter '{}' expected finite value, got {}",
                             code_model.name(),
                             name,
                             value
@@ -646,7 +646,7 @@ fn resolve_vector_params(
             }
             Some(other) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' parameter '{}' expects {:?}, got real-vector value",
+                    "Code model '{}' parameter '{}' expects {:?}, got real-vector value",
                     code_model.name(),
                     name,
                     other
@@ -679,7 +679,7 @@ fn resolve_string_vector_params(
             }
             Some(other) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE model '{}' parameter '{}' expects {:?}, got string-vector value",
+                    "Code model '{}' parameter '{}' expects {:?}, got string-vector value",
                     code_model.name(),
                     name,
                     other
@@ -734,7 +734,7 @@ fn validate_native_xtradev_param_name(
         Ok(())
     } else {
         Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' uses \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' uses \
              unsupported parameter '{name}' (supported: {})",
             native_xtradev_param_list(kind)
         )))
@@ -751,7 +751,7 @@ fn validate_native_xtradev_numeric_params(
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         if !value.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+                "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
                  '{name}' resolved to non-finite value {value}"
             )));
         }
@@ -768,35 +768,35 @@ fn reject_native_xtradev_non_scalar_params(
     if let Some((name, _)) = model_def.string_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = model_def.string_vector_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = model_def.real_vector_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = model_def.real_vector_expr_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = model_def.integer_vector_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
@@ -834,42 +834,42 @@ fn reject_native_xtradev_instance_string_params(
     if let Some((name, _)) = string_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = string_expr_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = string_vector_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = string_vector_expr_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = real_vector_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
     if let Some((name, _)) = real_vector_expr_params.first() {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         return Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
              '{name}' must be a scalar numeric value"
         )));
     }
@@ -891,14 +891,16 @@ fn resolve_native_xtradev_expr_params(
     for (name, expr) in &model_def.expr_params {
         validate_native_xtradev_param_name(kind, element_name, model_name, name)?;
         let value = ctx.real_model_expression(name, expr).map_err(|error| {
-                map_model_expression_error(error, |err| format!(
-                "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+            map_model_expression_error(error, |err| {
+                format!(
+                    "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
                  '{name}' could not be resolved: {err}"
-            ))
+                )
+            })
         })?;
         if !value.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
+                "xtradev {kind} instance '{element_name}' model '{model_name}' parameter \
                  '{name}' resolved to non-finite value {value}"
             )));
         }
@@ -931,7 +933,7 @@ fn resolve_native_xtradev_instance_expr_params(
     .map_err(|error| match error {
         crate::netlist::expr::ParameterResolutionError::Aborted => SimulationError::Aborted,
         error => SimulationError::Circuit(format!(
-            "XSPICE xtradev {kind} instance '{element_name}' model '{model_name}': {error}"
+            "xtradev {kind} instance '{element_name}' model '{model_name}': {error}"
         )),
     })
 }
@@ -1043,13 +1045,13 @@ pub(in crate::engine::builder) fn resolve_native_xtradev_reactive_model(
         "capacitoric" => {
             let capacitance = model_param(&params, &["C"]).ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    "XSPICE xtradev capacitoric instance '{element_name}' model '{model_name}' \
+                    "xtradev capacitoric instance '{element_name}' model '{model_name}' \
                      requires C"
                 ))
             })?;
             if !capacitance.is_finite() {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE xtradev capacitoric instance '{element_name}' model '{model_name}' \
+                    "xtradev capacitoric instance '{element_name}' model '{model_name}' \
                      resolved to invalid capacitance C={capacitance}"
                 )));
             }
@@ -1058,13 +1060,13 @@ pub(in crate::engine::builder) fn resolve_native_xtradev_reactive_model(
         "inductoric" => {
             let inductance = model_param(&params, &["L"]).ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    "XSPICE xtradev inductoric instance '{element_name}' model '{model_name}' \
+                    "xtradev inductoric instance '{element_name}' model '{model_name}' \
                      requires L"
                 ))
             })?;
             if !inductance.is_finite() {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE xtradev inductoric instance '{element_name}' model '{model_name}' \
+                    "xtradev inductoric instance '{element_name}' model '{model_name}' \
                      resolved to invalid inductance L={inductance}"
                 )));
             }
@@ -1085,7 +1087,7 @@ pub(in crate::engine::builder) fn resolve_xspice_model_instance(
         .materialize_deferred_values(&netlist.params, model_def, netlist.abort)
         .map_err(|error| {
             map_build_parse_error(
-                &format!("XSPICE model '{model_name}' instance parameters"),
+                &format!("Code model '{model_name}' instance parameters"),
                 error,
             )
         })?;

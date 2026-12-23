@@ -64,13 +64,13 @@ fn remaining_budget(
 ) -> Result<ContextCheckpointLimits, String> {
     let used = count
         .checked_mul(2)
-        .ok_or("XSPICE signature dimensions overflow")?;
+        .ok_or("code-model signature dimensions overflow")?;
     Ok(ContextCheckpointLimits {
         max_items: limits
             .context
             .max_items
             .checked_sub(used)
-            .ok_or("XSPICE signature checkpoint limit exceeded")?,
+            .ok_or("code-model signature checkpoint limit exceeded")?,
         ..limits.context
     })
 }
@@ -167,7 +167,7 @@ impl XspiceInstance {
 
     fn require_runtime_checkpoint_support(&self) -> Result<(), String> {
         if !self.initialized {
-            return Err("XSPICE runtime checkpoint requires an initialized model".into());
+            return Err("code-model runtime checkpoint requires an initialized model".into());
         }
         let support = catch_unwind(AssertUnwindSafe(|| {
             self.model.checkpoint_support(&self.context)
@@ -184,7 +184,7 @@ impl XspiceInstance {
                 if self.context.has_owned_runtime_checkpoint_state() =>
             {
                 Err(
-                    "XSPICE model declared stateless checkpoint support but owns context history"
+                    "code model declared stateless checkpoint support but owns context history"
                         .into(),
                 )
             }
@@ -200,22 +200,22 @@ impl XspiceInstance {
                     .is_some_and(|t| !t.is_finite() || t < 0.0 || t > accepted)
             })
         {
-            return Err("invalid XSPICE checkpoint input-signature time".into());
+            return Err("invalid code-model checkpoint input-signature time".into());
         }
         if self.should_track_event_input_signature(AnalysisType::Transient) {
             if self.event_inputs_dirty || self.last_event_input_signature.is_none() {
-                return Err("XSPICE checkpoint has an unfinished event-input dispatch".into());
+                return Err("code-model checkpoint has an unfinished event-input dispatch".into());
             }
             self.refresh_event_input_signature();
             if self.last_event_input_signature.as_deref()
                 != Some(self.event_input_signature_scratch.as_slice())
             {
                 return Err(
-                    "XSPICE checkpoint signature differs from its context observations".into(),
+                    "code-model checkpoint signature differs from its context observations".into(),
                 );
             }
         } else if self.last_event_input_signature.is_some() || !self.event_inputs_dirty {
-            return Err("XSPICE checkpoint has dispatch state for a non-skipping model".into());
+            return Err("code-model checkpoint has dispatch state for a non-skipping model".into());
         }
         self.event_input_signature_scratch.clear();
         Ok(())
@@ -230,7 +230,7 @@ impl XspiceInstance {
     ) -> Result<InstanceRuntimeCheckpoint, String> {
         self.require_runtime_checkpoint_support()?;
         if self.solution_num_nodes > matrix_size {
-            return Err("XSPICE checkpoint MNA dimensions differ".into());
+            return Err("code-model checkpoint MNA dimensions differ".into());
         }
         let context_limits = remaining_budget(
             self.last_event_input_signature.as_ref().map_or(0, Vec::len),
@@ -281,7 +281,7 @@ impl XspiceInstance {
             // changed model (an HDL port's built-in converter, say) differs
             // here and nowhere earlier.
             return Err(format!(
-                "XSPICE checkpoint instance {}({}) differs from the image: its model, its \
+                "code-model checkpoint instance {}({}) differs from the image: its model, its \
                  elaboration or the MNA dimensions changed since the image was taken",
                 self.name,
                 self.model_name()
@@ -305,7 +305,7 @@ impl XspiceInstance {
             )
             .map_err(|error| {
                 format!(
-                    "XSPICE checkpoint instance {}({}): {error}",
+                    "code-model checkpoint instance {}({}): {error}",
                     self.name,
                     self.model_name()
                 )
@@ -359,7 +359,9 @@ impl XspiceInstance {
                     };
                     if load.to_bits() != events.event_total_loads.get(node).unwrap_or(0.0).to_bits()
                     {
-                        return Err("XSPICE checkpoint event-node load differs from circuit".into());
+                        return Err(
+                            "code-model checkpoint event-node load differs from circuit".into()
+                        );
                     }
                     if !input {
                         return Ok(());
@@ -378,7 +380,9 @@ impl XspiceInstance {
                                 && self.context.input_real_event_time(&port.name)
                                     != events.real_event_times.get(&node).copied())
                         {
-                            return Err("XSPICE checkpoint real input differs from circuit".into());
+                            return Err(
+                                "code-model checkpoint real input differs from circuit".into()
+                            );
                         }
                         return Ok(());
                     }
@@ -411,7 +415,9 @@ impl XspiceInstance {
                     if observed != Some(expected)
                         || time != events.digital_event_times.get(&node).copied()
                     {
-                        return Err("XSPICE checkpoint digital input differs from circuit".into());
+                        return Err(
+                            "code-model checkpoint digital input differs from circuit".into()
+                        );
                     }
                     if port.direction == PortDirection::InOut {
                         let id = (self.name.clone(), port.name.clone(), index);
@@ -423,7 +429,7 @@ impl XspiceInstance {
                         if self.context.committed_digital_output(&port.name, index)
                             != Some(polarity(committed))
                         {
-                            return Err("XSPICE checkpoint committed inout contribution differs from circuit".into());
+                            return Err("code-model checkpoint committed inout contribution differs from circuit".into());
                         }
                         let target = super::super::event_scheduler::EventTarget {
                             node_id: node,
@@ -448,7 +454,7 @@ impl XspiceInstance {
                             != Some(polarity(other))
                         {
                             return Err(
-                                "XSPICE checkpoint other-driver observation differs from circuit"
+                                "code-model checkpoint other-driver observation differs from circuit"
                                     .into(),
                             );
                         }

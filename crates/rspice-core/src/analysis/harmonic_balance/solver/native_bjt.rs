@@ -999,7 +999,7 @@ impl HbSolver {
                 continue;
             }
             device.stamp_periodic_f(solution, time, f)?;
-            NativeStamp::verdict(f, q, || format!("XSPICE instance '{}'", device.name()))?;
+            NativeStamp::verdict(f, q, || format!("Code-model instance '{}'", device.name()))?;
         }
         let prescribed = if let Some(prescribed) = &self.quasi_prescribed_integrals {
             prescribed.sample(

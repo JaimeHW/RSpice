@@ -1718,7 +1718,7 @@ impl Engine {
                 }
                 Err(err) => {
                     log::warn!(
-                        "Could not collect the transient breakpoints of XSPICE model '{}': {}",
+                        "Could not collect the transient breakpoints of code model '{}': {}",
                         instance.model_name(),
                         err
                     );

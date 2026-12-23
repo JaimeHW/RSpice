@@ -132,7 +132,7 @@ fn require_own_senses(
             }) if same(&sense_pos, pos) && same(&sense_neg, neg) => {}
             _ => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE instance '{owner}' ({model}): its voltage-sense port {sense} must \
+                    "Code-model instance '{owner}' ({model}): its voltage-sense port {sense} must \
                      connect to the terminals of its port {port}"
                 )));
             }

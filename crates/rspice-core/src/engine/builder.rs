@@ -2949,13 +2949,13 @@ fn xtradev_two_terminal_nodes(
             match (pos, neg) {
                 (Some(pos), Some(neg)) => Ok((pos.to_string(), neg.to_string())),
                 _ => Err(SimulationError::Circuit(format!(
-                    "XSPICE xtradev {model_type} instance '{element_name}' model '{model_name}' \
+                    "xtradev {model_type} instance '{element_name}' model '{model_name}' \
                      expects one differential terminal pair or two bare analog nodes"
                 ))),
             }
         }
         _ => Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev {model_type} instance '{element_name}' model '{model_name}' \
+            "xtradev {model_type} instance '{element_name}' model '{model_name}' \
              expects one differential terminal pair or two bare analog nodes"
         ))),
     }
@@ -2996,11 +2996,11 @@ fn xspice_meter_input_node<'a>(
         Some(XspicePort::Analog(node)) => Ok(node),
         Some(XspicePort::DifferentialVoltage { pos, .. }) => Ok(pos),
         Some(other) => Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev meter instance '{element_name}' model '{model_name}' expects first \
+            "xtradev meter instance '{element_name}' model '{model_name}' expects first \
              port to be voltage or differential voltage input, got {other:?}"
         ))),
         None => Err(SimulationError::Circuit(format!(
-            "XSPICE xtradev meter instance '{element_name}' model '{model_name}' requires an input port"
+            "xtradev meter instance '{element_name}' model '{model_name}' requires an input port"
         ))),
     }
 }
@@ -4557,7 +4557,7 @@ fn reject_disabled_xspice_auto_bridge(
         let node_names = circuit.node_names_sorted();
         let node_label = xspice_auto_bridge_node_label(Some(&node_names), bridge.node);
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge insertion is disabled, but node '{}' is mixed-type and needs a {} bridge",
+            "Auto-bridge insertion is disabled, but node '{}' is mixed-type and needs a {} bridge",
             node_label,
             xspice_auto_bridge_kind_label(bridge.kind)
         )));
@@ -4715,7 +4715,7 @@ fn parse_xspice_auto_bridge_printf_spec(
     loop {
         let Some(&ch) = chars.peek() else {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE auto-bridge template '{template_key}' has a trailing '%' in format card"
+                "Auto-bridge template '{template_key}' has a trailing '%' in format card"
             )));
         };
         match ch {
@@ -4743,7 +4743,7 @@ fn parse_xspice_auto_bridge_printf_spec(
     if chars.peek() == Some(&'*') {
         placeholder.push('*');
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{template_key}' uses unsupported dynamic-width format placeholder {placeholder}"
+            "Auto-bridge template '{template_key}' uses unsupported dynamic-width format placeholder {placeholder}"
         )));
     }
 
@@ -4765,7 +4765,7 @@ fn parse_xspice_auto_bridge_printf_spec(
 
     let Some(specifier) = chars.next() else {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{template_key}' has a trailing '%' in format card"
+            "Auto-bridge template '{template_key}' has a trailing '%' in format card"
         )));
     };
     placeholder.push(specifier);
@@ -5029,7 +5029,7 @@ fn format_xspice_auto_bridge_template_card(
 
         let Some(next) = chars.peek().copied() else {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE auto-bridge template '{template_key}' has a trailing '%' in format card"
+                "Auto-bridge template '{template_key}' has a trailing '%' in format card"
             )));
         };
         if next == '%' {
@@ -5042,7 +5042,7 @@ fn format_xspice_auto_bridge_template_card(
 
         let Some(arg) = args.get(arg_index) else {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE auto-bridge template '{template_key}' has too many {} placeholders",
+                "Auto-bridge template '{template_key}' has too many {} placeholders",
                 spec.placeholder
             )));
         };
@@ -5060,13 +5060,13 @@ fn format_xspice_auto_bridge_template_card(
             }
             ('d' | 'i' | 'u' | 'o' | 'x' | 'X' | 's' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G', _) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE auto-bridge template '{template_key}' placeholder {} has the wrong argument type",
+                    "Auto-bridge template '{template_key}' placeholder {} has the wrong argument type",
                     spec.placeholder
                 )));
             }
             _ => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE auto-bridge template '{template_key}' uses unsupported format placeholder {}",
+                    "Auto-bridge template '{template_key}' uses unsupported format placeholder {}",
                     spec.placeholder
                 )));
             }
@@ -5104,7 +5104,7 @@ fn assign_xspice_output_branches(
                 None => instance.set_output_branch(port_idx, branch),
             };
             result.map_err(|error| SimulationError::Circuit(format!(
-                "Failed to assign branch for XSPICE instance '{instance_name}' port '{port_name}': {error}"
+                "Failed to assign branch for code-model instance '{instance_name}' port '{port_name}': {error}"
             )))
         };
         match &connection {
@@ -5165,13 +5165,13 @@ fn add_generated_xspice_auto_bridge_resistor(
     } = &element.kind
     else {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge element '{}' is not a resistor",
+            "Generated auto-bridge element '{}' is not a resistor",
             element.name
         )));
     };
     if element.nodes.len() != 2 {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge resistor '{}' requires 2 nodes",
+            "Generated auto-bridge resistor '{}' requires 2 nodes",
             element.name
         )));
     }
@@ -5180,7 +5180,7 @@ fn add_generated_xspice_auto_bridge_resistor(
         .is_some_and(expression_references_circuit_state)
     {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge resistor '{}' cannot use a circuit-state expression",
+            "Generated auto-bridge resistor '{}' cannot use a circuit-state expression",
             element.name
         )));
     }
@@ -5209,7 +5209,7 @@ fn add_generated_xspice_auto_bridge_resistor(
     if resistance.is_finite() && resistance.abs() <= zero_resistance_tol {
         if !small_signal_resistance.is_finite() {
             return Err(SimulationError::Circuit(format!(
-                "Generated XSPICE auto-bridge resistor '{}' resolved to non-finite branch-form small-signal resistance {}",
+                "Generated auto-bridge resistor '{}' resolved to non-finite branch-form small-signal resistance {}",
                 element.name, small_signal_resistance
             )));
         }
@@ -5288,13 +5288,13 @@ fn add_generated_xspice_auto_bridge_capacitor(
     } = &element.kind
     else {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge element '{}' is not a capacitor",
+            "Generated auto-bridge element '{}' is not a capacitor",
             element.name
         )));
     };
     if element.nodes.len() != 2 {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge capacitor '{}' requires 2 nodes",
+            "Generated auto-bridge capacitor '{}' requires 2 nodes",
             element.name
         )));
     }
@@ -5418,13 +5418,13 @@ fn add_generated_xspice_auto_bridge_inductor(
     } = &element.kind
     else {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge element '{}' is not an inductor",
+            "Generated auto-bridge element '{}' is not an inductor",
             element.name
         )));
     };
     if element.nodes.len() != 2 {
         return Err(SimulationError::Circuit(format!(
-            "Generated XSPICE auto-bridge inductor '{}' requires 2 nodes",
+            "Generated auto-bridge inductor '{}' requires 2 nodes",
             element.name
         )));
     }
@@ -5517,7 +5517,7 @@ fn resolve_generated_xspice_model(
             return e;
         }
         SimulationError::Circuit(format!(
-            "Failed to resolve generated XSPICE auto-bridge model '{}' for template '{}': {}",
+            "Failed to resolve generated auto-bridge model '{}' for template '{}': {}",
             model, template_key, e
         ))
     })
@@ -5541,8 +5541,8 @@ fn running_code_model(
 /// The refusal of an element a template may not write.
 fn unsupported_template_element(template_key: &str, element: &str) -> SimulationError {
     SimulationError::Circuit(format!(
-        "XSPICE auto-bridge template '{template_key}' generated unsupported element '{element}'; \
-         RSpice supports R/C/L passives and XSPICE A-device cards in generated bridges"
+        "Auto-bridge template '{template_key}' generated unsupported element '{element}'; \
+         RSpice supports R/C/L passives and A-device cards in generated bridges"
     ))
 }
 
@@ -5588,10 +5588,7 @@ fn add_generated_xspice_auto_bridge_instance(
     )
     .map_err(|e| {
         xspice_creation_error(
-            format!(
-                "Failed to create generated XSPICE auto-bridge '{}'",
-                element.name
-            ),
+            format!("Failed to create generated auto-bridge '{}'", element.name),
             e,
         )
     })?;
@@ -5603,7 +5600,7 @@ fn add_generated_xspice_auto_bridge_instance(
     assign_xspice_output_branches(circuit, &mut instance, &element.name)?;
     instance.init().map_err(|e| {
         SimulationError::Circuit(format!(
-            "Failed to initialize generated XSPICE auto-bridge '{}': {}",
+            "Failed to initialize generated auto-bridge '{}': {}",
             element.name, e
         ))
     })?;
@@ -5624,7 +5621,7 @@ fn flatten_generated_xspice_auto_bridge(
     if !is_subcircuit {
         if generated.elements.len() != 1 {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE auto-bridge template '{}' must generate exactly one XSPICE A-device card",
+                "Auto-bridge template '{}' must generate exactly one A-device card",
                 template.key
             )));
         }
@@ -5639,10 +5636,10 @@ fn flatten_generated_xspice_auto_bridge(
         },
         abort,
     )
-    .map_err(|error| map_build_parse_error("generated XSPICE auto-bridge hierarchy", error))?;
+    .map_err(|error| map_build_parse_error("generated auto-bridge hierarchy", error))?;
     if !flattened.scoped_initial_conditions.is_empty() || !flattened.scoped_node_sets.is_empty() {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' generated subcircuit startup directives; RSpice supports device/model cards in this path",
+            "Auto-bridge template '{}' generated subcircuit startup directives; RSpice supports device/model cards in this path",
             template.key
         )));
     }
@@ -5652,7 +5649,7 @@ fn flatten_generated_xspice_auto_bridge(
         .any(|element| matches!(element.kind, ElementKind::Xspice { .. }))
     {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' generated no XSPICE A-device cards",
+            "Auto-bridge template '{}' generated no A-device cards",
             template.key
         )));
     }
@@ -5814,7 +5811,7 @@ fn add_template_xspice_auto_bridge(
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".model"))
     {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' setup card must be a .model or .include card",
+            "Auto-bridge template '{}' setup card must be a .model or .include card",
             template.key
         )));
     }
@@ -5826,7 +5823,7 @@ fn add_template_xspice_auto_bridge(
         .is_some_and(|ch| ch.eq_ignore_ascii_case(&'a') || ch.eq_ignore_ascii_case(&'x'))
     {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE auto-bridge template '{}' device card must be an XSPICE A-device card or subcircuit X-device card",
+            "Auto-bridge template '{}' device card must be an A-device card or subcircuit X-device card",
             template.key
         )));
     }
@@ -5851,7 +5848,7 @@ fn add_template_xspice_auto_bridge(
     }
 
     let generated_deck =
-        format!("RSpice generated XSPICE auto bridge\n{setup_card}\n{device_card}\n.end\n");
+        format!("RSpice generated auto bridge\n{setup_card}\n{device_card}\n.end\n");
     let mut generated = parse_generated_xspice_auto_bridge_deck(
         &generated_deck,
         source_path,
@@ -5865,7 +5862,7 @@ fn add_template_xspice_auto_bridge(
             SimulationError::ResourceLimit(error)
         }
         ParseWithAbortError::Parse(error) => SimulationError::Circuit(format!(
-            "Failed to parse generated XSPICE auto-bridge template '{}': {}",
+            "Failed to parse generated auto-bridge template '{}': {}",
             template.key, error
         )),
     })?;
@@ -5953,7 +5950,7 @@ fn add_template_xspice_auto_bridge(
         record_template_converters(circuit, records);
     }
     if node_names.is_some() {
-        log::debug!("Generated XSPICE auto-bridge card: {}", device_card);
+        log::debug!("Generated auto-bridge card: {}", device_card);
     }
     Ok(())
 }
@@ -6295,7 +6292,7 @@ fn add_planned_xspice_auto_bridge(
         } else {
             circuit.xspice_registry.running(model_name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    "Failed to resolve generated XSPICE auto-bridge model '{}'",
+                    "Failed to resolve generated auto-bridge model '{}'",
                     model_name
                 ))
             })?
@@ -6318,10 +6315,7 @@ fn add_planned_xspice_auto_bridge(
     )
     .map_err(|e| {
         xspice_creation_error(
-            format!(
-                "Failed to create generated XSPICE auto-bridge '{}'",
-                instance_name
-            ),
+            format!("Failed to create generated auto-bridge '{}'", instance_name),
             e,
         )
     })?;
@@ -6340,7 +6334,7 @@ fn add_planned_xspice_auto_bridge(
                     .set_output_branch(port_idx, branch_ordinal)
                     .map_err(|e| {
                         SimulationError::Circuit(format!(
-                            "Failed to assign branch for generated XSPICE auto-bridge '{}': {}",
+                            "Failed to assign branch for generated auto-bridge '{}': {}",
                             instance_name, e
                         ))
                     })?;
@@ -6355,7 +6349,7 @@ fn add_planned_xspice_auto_bridge(
                     .set_output_vector_branch(port_idx, element_idx, branch_ordinal)
                     .map_err(|e| {
                         SimulationError::Circuit(format!(
-                            "Failed to assign branch for generated XSPICE auto-bridge '{}': {}",
+                            "Failed to assign branch for generated auto-bridge '{}': {}",
                             instance_name, e
                         ))
                     })?;
@@ -6365,7 +6359,7 @@ fn add_planned_xspice_auto_bridge(
 
     instance.init().map_err(|e| {
         SimulationError::Circuit(format!(
-            "Failed to initialize generated XSPICE auto-bridge '{}': {}",
+            "Failed to initialize generated auto-bridge '{}': {}",
             instance_name, e
         ))
     })?;
@@ -6429,7 +6423,7 @@ fn add_planned_xspice_auto_bridge(
         if let Some(card) =
             xspice_auto_bridge_generated_card(bridge, &instance_name, &node_label, &event_label)
         {
-            log::debug!("Generated XSPICE auto-bridge card: {card}");
+            log::debug!("Generated auto-bridge card: {card}");
         }
     }
     circuit.add_xspice_instance(instance);
@@ -12361,7 +12355,7 @@ impl Engine {
                     )
                     .map_err(|error| match error {
                         SimulationError::Circuit(message) => SimulationError::Circuit(format!(
-                            "Failed to resolve XSPICE model '{}' for element {}: {}",
+                            "Failed to resolve code model '{}' for element {}: {}",
                             model, element.name, message
                         )),
                         // Parsing, cancellation and other typed failures retain
@@ -12390,7 +12384,7 @@ impl Engine {
                     )
                     .map_err(|e| {
                         xspice_creation_error(
-                            format!("Failed to create XSPICE instance '{}'", element.name),
+                            format!("Failed to create code-model instance '{}'", element.name),
                             e,
                         )
                     })?;
@@ -12404,7 +12398,7 @@ impl Engine {
 
                     instance.init().map_err(|e| {
                         SimulationError::Circuit(format!(
-                            "Failed to initialize XSPICE instance '{}': {}",
+                            "Failed to initialize code-model instance '{}': {}",
                             element.name, e
                         ))
                     })?;
@@ -12423,7 +12417,7 @@ impl Engine {
                     }
                     circuit.add_xspice_instance(instance);
                     log::debug!(
-                        "Created XSPICE instance {}: model={}, ports={}",
+                        "Created code-model instance {}: model={}, ports={}",
                         element.name,
                         model,
                         ports.len()
@@ -15504,7 +15498,7 @@ apull [y] pull
         assert_eq!(
             single_xspice_param(&circuit, "dac_bridge", "out_high"),
             5.0,
-            "generated dac_bridge should use the deepest connected XSPICE subckt vcc, not the top-level vcc"
+            "generated dac_bridge should use the deepest connected code-model subckt vcc, not the top-level vcc"
         );
     }
 
@@ -16382,7 +16376,7 @@ apull [mix] pull
                 false,
             ),
             (
-                "a discrete port and an XSPICE digital port",
+                "a discrete port and a code-model digital port",
                 format!("X1 q driver\napull [q] pull\n.model pull d_pullup()\n.va \"{driver}\"\n"),
                 "q",
                 true,
@@ -16390,7 +16384,7 @@ apull [mix] pull
                 false,
             ),
             (
-                "a discrete port and an XSPICE analog port",
+                "a discrete port and a code-model analog port",
                 format!(
                     "X1 q driver\nA1 q qo amp\n.model amp gain(gain=1)\nR2 qo 0 1k\n.va \"{driver}\"\n"
                 ),

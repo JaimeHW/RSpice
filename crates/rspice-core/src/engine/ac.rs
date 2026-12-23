@@ -904,7 +904,7 @@ impl Engine {
         if !complex_is_finite(value) {
             let element = output_index.map_or_else(String::new, |index| format!("[{index}]"));
             return Err(SimulationError::Circuit(format!(
-                "XSPICE instance '{}' output '{output_port}{element}' has a non-finite small-signal coefficient ({value}) at {frequency_hz:.16e} Hz",
+                "Code-model instance '{}' output '{output_port}{element}' has a non-finite small-signal coefficient ({value}) at {frequency_hz:.16e} Hz",
                 instance.name
             )));
         }
@@ -3923,7 +3923,7 @@ mod tests {
                                     .expect_err("invalid coefficient must refuse assembly")
                                     .to_string();
                                 for expected in [
-                                    "XSPICE",
+                                    "Code-model instance",
                                     "A_CHECK",
                                     if vector { "out[1]" } else { "out" },
                                     "non-finite",

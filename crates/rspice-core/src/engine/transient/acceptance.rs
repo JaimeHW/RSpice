@@ -246,7 +246,7 @@ impl Engine {
                     )
                     .map_err(|error| {
                         SimulationError::Circuit(format!(
-                            "XSPICE candidate acceptance failed: {error}"
+                            "Code-model candidate acceptance failed: {error}"
                         ))
                     })?;
                 let num_nodes = circuit.num_nodes();
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(thermal_values(&circuit), accepted);
         assert_eq!(
             solution[p], 1.0,
-            "the XSPICE projection must undo with refused material values"
+            "the code-model projection must undo with refused material values"
         );
         assert_eq!(accepted_steps(&circuit), [1.0, 1.0]);
         for host in &circuit.mixed_signal_hosts {

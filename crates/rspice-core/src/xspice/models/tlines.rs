@@ -715,7 +715,7 @@ impl CodeModel for GenericTransmissionLine {
     }
 
     fn description(&self) -> &str {
-        "Official XSPICE generic transmission line"
+        "ngspice's generic transmission line"
     }
 
     fn ports(&self) -> &[PortSpec] {
@@ -815,7 +815,7 @@ impl CodeModel for CoupledTransmissionLine {
     }
 
     fn description(&self) -> &str {
-        "Official XSPICE coupled transmission line"
+        "ngspice's coupled transmission line"
     }
 
     fn ports(&self) -> &[PortSpec] {

@@ -3217,7 +3217,7 @@ fn a_loop_an_ad_opens_beside_a_design_is_refused_at_its_bound() {
         0.1e-9,
     );
     for expected in [
-        "XSPICE event network did not settle at time 0e0 within 5 passes",
+        "event network did not settle at time 0e0 within 5 passes",
         "AX.out fired",
         "A1.out fired",
         "A2.out fired",
@@ -6785,7 +6785,7 @@ fn a_coupled_code_model_ring_inside_the_floor_is_bounded_as_the_code_model_it_is
     );
     let lowered = error.to_lowercase();
     assert!(
-        !lowered.contains("missed xspice breakpoint"),
+        !lowered.contains("missed code-model breakpoint"),
         "an activation the stepper had no legal interval to is landed, not refused: {error}"
     );
     assert!(
@@ -6793,7 +6793,7 @@ fn a_coupled_code_model_ring_inside_the_floor_is_bounded_as_the_code_model_it_is
         "and the livelock detector stands aside from a schedule-paced point: {error}"
     );
     assert!(
-        lowered.contains("xspice code-model instance 'aring'"),
+        lowered.contains("code-model instance 'aring'"),
         "the bound must name the code model that holds the stepper, as the kind of thing it \
          is rather than as a Verilog-A module: {error}"
     );

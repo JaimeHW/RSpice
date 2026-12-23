@@ -1848,7 +1848,7 @@ impl Engine {
         }
         if let Some(message) = circuit.take_xspice_evaluation_error() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE evaluation failed: {message}"
+                "Code-model evaluation failed: {message}"
             )));
         }
         if let Some(linearize) = linearize {
@@ -2869,7 +2869,7 @@ impl Engine {
 
                 if let Some(message) = circuit.take_xspice_evaluation_error() {
                     return Err(SimulationError::Circuit(format!(
-                        "XSPICE evaluation failed: {message}"
+                        "Code-model evaluation failed: {message}"
                     )));
                 }
                 if let Some(linearize) = linearize.as_deref_mut() {

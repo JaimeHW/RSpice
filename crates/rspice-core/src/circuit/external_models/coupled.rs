@@ -46,14 +46,14 @@ impl XspiceDigitalBindings {
         let driver = self
             .drivers
             .get(target)
-            .ok_or("missing shared XSPICE driver")?;
+            .ok_or("missing shared code-model driver")?;
         if self.inout_observers.get(&driver.index()).map(|(_, t)| t) != Some(target) {
-            return Err("missing shared XSPICE inout observer".into());
+            return Err("missing shared code-model inout observer".into());
         }
         owner
             .checkpoint_other_drivers(*driver)
             .map(Some)
-            .ok_or_else(|| "restored HDL owner has no XSPICE inout observation".into())
+            .ok_or_else(|| "restored HDL owner has no code-model inout observation".into())
     }
 
     pub(super) fn checkpoint_observations(
@@ -67,7 +67,7 @@ impl XspiceDigitalBindings {
             .filter(|(node, _)| self.by_node.contains_key(node))
         {
             if bits.insert(node, value).is_some_and(|old| old != value) {
-                return Err("HDL aliases disagree at an XSPICE bit node".into());
+                return Err("HDL aliases disagree at a bit node".into());
             }
         }
         for (node, value) in owner
@@ -78,11 +78,11 @@ impl XspiceDigitalBindings {
                 .insert(node, value)
                 .is_some_and(|old: f64| old.to_bits() != value.to_bits())
             {
-                return Err("HDL aliases disagree at an XSPICE real node".into());
+                return Err("HDL aliases disagree at a real node".into());
             }
         }
         if bits.len() != self.by_node.len() || reals.len() != self.real_by_node.len() {
-            return Err("restored HDL owner is missing an XSPICE shared observation".into());
+            return Err("restored HDL owner is missing a shared observation".into());
         }
         Ok(bits
             .into_iter()
@@ -216,7 +216,7 @@ impl XspiceDigitalBindings {
         for &(node, net) in nets {
             if node == 0 || offered.insert(node, net).is_some() || !net_ids.insert(net) {
                 return Err(external_error(format!(
-                    "shared XSPICE connections require distinct non-ground circuit nodes and bit groups; node {node}, group {net}"
+                    "shared code-model connections require distinct non-ground circuit nodes and bit groups; node {node}, group {net}"
                 )));
             }
         }
@@ -640,7 +640,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
         };
         if !physical.is_finite() || physical > self.time || physical < self.time - self.timestep {
             return Err(external_error(format!(
-                "XSPICE Active work at {physical:.16e}s is outside candidate interval [{:.16e}, {:.16e}]s",
+                "code-model Active work at {physical:.16e}s is outside candidate interval [{:.16e}, {:.16e}]s",
                 self.time - self.timestep,
                 self.time,
             )));
@@ -650,7 +650,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
                 || self.wave.as_ref().is_some_and(|wave| physical < wave.time)
             {
                 return Err(external_error(
-                    "XSPICE physical time cannot advance with pending shared-net observations or move backwards within one candidate",
+                    "code-model physical time cannot advance with pending shared-net observations or move backwards within one candidate",
                 ));
             }
             // See `Self::event_was_reachable`: only an event the stepper had a
@@ -670,7 +670,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
                 && !(self.interpolating && physical - due <= self.interpolation_endpoint_window)
             {
                 return Err(external_error(format!(
-                    "missed XSPICE breakpoint at {due:.16e}s before shared Active work at {physical:.16e}s"
+                    "missed code-model breakpoint at {due:.16e}s before shared Active work at {physical:.16e}s"
                 )));
             }
             let mut wave = self
@@ -826,7 +826,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
                         .copied()
                         .ok_or_else(|| {
                             external_error(format!(
-                                "unbound XSPICE observation for bit group {}",
+                                "unbound code-model observation for bit group {}",
                                 change.net
                             ))
                         })?;
@@ -851,7 +851,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
                         .copied()
                         .ok_or_else(|| {
                             external_error(format!(
-                                "unbound XSPICE real observation for signal {signal}"
+                                "unbound code-model real observation for signal {signal}"
                             ))
                         })?;
                     observed_real.push((node, value));
@@ -924,7 +924,7 @@ impl XspiceDigitalResolver for SharedResolver<'_, '_> {
         for (target, value) in drivers {
             let Some(&id) = self.bindings.drivers.get(target) else {
                 return Err(model_error(format!(
-                    "undeclared XSPICE output driver {}.{}[{}] on shared node {}",
+                    "undeclared code-model output driver {}.{}[{}] on shared node {}",
                     target.instance, target.port_name, target.driver_index, target.node_id,
                 )));
             };
@@ -942,7 +942,7 @@ impl XspiceDigitalResolver for SharedResolver<'_, '_> {
                 .copied()
                 .ok_or_else(|| {
                     model_error(format!(
-                        "undeclared XSPICE real output driver {}.{}[{}]",
+                        "undeclared code-model real output driver {}.{}[{}]",
                         target.instance, target.port_name, target.driver_index
                     ))
                 })?;

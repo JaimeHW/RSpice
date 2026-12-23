@@ -55,7 +55,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
         && !port_spec_allows_type(port_spec, explicit_type)
     {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE port '{}' does not allow explicit {:?} connection {:?}",
+            "Code-model port '{}' does not allow explicit {:?} connection {:?}",
             port_spec.name, explicit_type, parsed_port
         )));
     }
@@ -117,7 +117,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
             }
         } else {
             Err(SimulationError::Circuit(format!(
-                "XSPICE port '{}' expects a scalar connection but got {} nodes",
+                "Code-model port '{}' expects a scalar connection but got {} nodes",
                 port_spec.name,
                 nodes.len()
             )))
@@ -129,7 +129,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
      -> Result<crate::xspice::PortConnection, SimulationError> {
         if !expects_event {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE inverted digital port '{}' requires an event-driven model port",
+                "Inverted digital port '{}' requires an event-driven model port",
                 port_spec.name
             )));
         }
@@ -148,7 +148,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
          -> Result<crate::xspice::PortConnection, SimulationError> {
             if !expects_event {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE inverted digital vector port '{}' requires an event-driven model port",
+                    "Inverted digital vector port '{}' requires an event-driven model port",
                     port_spec.name
                 )));
             }
@@ -174,7 +174,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
                 })
             } else {
                 Err(SimulationError::Circuit(format!(
-                    "XSPICE port '{}' expects a scalar connection but got {} nodes",
+                    "Code-model port '{}' expects a scalar connection but got {} nodes",
                     port_spec.name,
                     nodes.len()
                 )))
@@ -199,7 +199,7 @@ fn coerce_xspice_connection_named<N: XspicePortNumbering>(
             })
         }
         XspicePort::Digital(name) if expects_real => Err(SimulationError::Circuit(format!(
-            "XSPICE real port '{}' must use a bare real node name, got bracketed digital node '{}'",
+            "Real port '{}' must use a bare real node name, got bracketed digital node '{}'",
             port_spec.name, name
         ))),
         XspicePort::DigitalInverted(name) => convert_digital_inverted(circuit, name),
@@ -285,7 +285,7 @@ pub(in crate::engine::builder) fn coerce_xspice_connections<N: XspicePortNumberi
                 continue;
             }
             return Err(SimulationError::Circuit(format!(
-                "XSPICE element '{}' provides too few connections ({}) for model '{}' ports ({})",
+                "Code-model element '{}' provides too few connections ({}) for model '{}' ports ({})",
                 element_name,
                 parsed_ports.len(),
                 model_name,
@@ -323,13 +323,13 @@ pub(in crate::engine::builder) fn coerce_xspice_connections<N: XspicePortNumberi
                 &parsed_ports[cursor..],
             ) else {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE element '{}' vector port '{}' cannot be assigned connections compatible with model '{}'",
+                    "Code-model element '{}' vector port '{}' cannot be assigned connections compatible with model '{}'",
                     element_name, port_spec.name, model_name
                 )));
             };
             if take == 0 {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE element '{}' vector port '{}' has no connections",
+                    "Code-model element '{}' vector port '{}' has no connections",
                     element_name, port_spec.name
                 )));
             }
@@ -370,7 +370,7 @@ pub(in crate::engine::builder) fn coerce_xspice_connections<N: XspicePortNumberi
 
     if cursor != parsed_ports.len() {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE element '{}' provides more connections ({}) than model '{}' ports ({})",
+            "Code-model element '{}' provides more connections ({}) than model '{}' ports ({})",
             element_name,
             parsed_ports.len(),
             model_name,
@@ -555,7 +555,7 @@ fn reject_unsupported_event_port_type(
         crate::xspice::PortType::Integer | crate::xspice::PortType::UserDefined
     ) {
         return Err(SimulationError::Circuit(format!(
-            "XSPICE port '{}' uses unsupported {:?} event node type; RSpice supports digital and real XSPICE event nodes",
+            "Code-model port '{}' uses unsupported {:?} event node type; RSpice supports digital and real event nodes",
             port_spec.name, port_spec.default_type
         )));
     }
@@ -584,7 +584,7 @@ fn pack_scalar_vector_port(
             && !port_spec_allows_type(port_spec, explicit_type)
         {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE port '{}' does not allow explicit {:?} connection {:?}",
+                "Code-model port '{}' does not allow explicit {:?} connection {:?}",
                 port_spec.name, explicit_type, port
             )));
         }
@@ -618,7 +618,7 @@ fn pack_scalar_vector_port(
             }
             other => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE vector port '{}' cannot group connection {:?}",
+                    "Vector port '{}' cannot group connection {:?}",
                     port_spec.name, other
                 )));
             }
@@ -678,7 +678,7 @@ fn coerce_xspice_vector_connection<N: XspicePortNumbering>(
             && !port_spec_allows_type(port_spec, explicit_type)
         {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE port '{}' does not allow explicit {:?} connection {:?}",
+                "Code-model port '{}' does not allow explicit {:?} connection {:?}",
                 port_spec.name, explicit_type, port
             )));
         }
@@ -702,7 +702,7 @@ fn coerce_xspice_vector_connection<N: XspicePortNumbering>(
             }
             XspicePort::DigitalInverted(_) | XspicePort::DigitalVectorMixed(_) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE analog vector port '{}' cannot group inverted digital connection {:?}",
+                    "Analog vector port '{}' cannot group inverted digital connection {:?}",
                     port_spec.name, port
                 )));
             }
@@ -806,19 +806,19 @@ fn coerce_xspice_vector_connection<N: XspicePortNumbering>(
             }
             XspicePort::DigitalVector(_) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE analog vector port '{}' cannot group digital connection {:?}",
+                    "Analog vector port '{}' cannot group digital connection {:?}",
                     port_spec.name, port
                 )));
             }
             XspicePort::AnalogVector(_) => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE analog vector port '{}' cannot mix nested vector connection {:?}",
+                    "Analog vector port '{}' cannot mix nested vector connection {:?}",
                     port_spec.name, port
                 )));
             }
             XspicePort::Null => {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE analog vector port '{}' cannot group null connection",
+                    "Analog vector port '{}' cannot group null connection",
                     port_spec.name
                 )));
             }

@@ -411,7 +411,7 @@ rout out 0 1k
         .expect_err("a zero denormalization frequency is refused")
         .to_string();
     assert!(
-        error.contains("Failed to initialize XSPICE instance 'AFILT'")
+        error.contains("Failed to initialize code-model instance 'AFILT'")
             && error.contains("denormalized_freq must be finite and non-zero"),
         "{error}"
     );

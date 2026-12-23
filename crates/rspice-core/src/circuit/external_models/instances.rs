@@ -295,7 +295,7 @@ impl XspiceInstances {
         for (index, instance) in self.slots.iter().enumerate() {
             assert!(
                 self.written.contains(index) || at_rest(instance),
-                "XSPICE instance '{}' was written without being registered: a pass over the \
+                "code-model instance '{}' was written without being registered: a pass over the \
                  written instances would skip it",
                 instance.name
             );

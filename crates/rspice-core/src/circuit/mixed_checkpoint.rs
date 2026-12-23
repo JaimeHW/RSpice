@@ -157,7 +157,7 @@ impl CircuitData {
 
     fn validate_mixed_checkpoint_idle(&self) -> Result<(), String> {
         if self.xspice_evaluation_error.is_some() {
-            return Err("failed XSPICE execution cannot be checkpointed or resumed".into());
+            return Err("failed code-model execution cannot be checkpointed or resumed".into());
         }
         #[cfg(feature = "veriloga")]
         {
@@ -194,7 +194,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")] coordinator: Option<&MixedDigitalCoordinator>,
     ) -> Result<(), String> {
         if instance.checkpoint_analog_time() > analog_time {
-            return Err("XSPICE analog context is ahead of the accepted point".into());
+            return Err("code-model analog context is ahead of the accepted point".into());
         }
         instance
             .validate_runtime_event_observations(
@@ -212,7 +212,7 @@ impl CircuitData {
                         bindings.checkpoint_other_drivers(owner, target)
                     }
                     (None, _) => Ok(None),
-                    _ => Err("shared XSPICE checkpoint has no restored HDL owner".into()),
+                    _ => Err("shared code-model checkpoint has no restored HDL owner".into()),
                 },
                 #[cfg(not(feature = "veriloga"))]
                 |_| Ok(None),

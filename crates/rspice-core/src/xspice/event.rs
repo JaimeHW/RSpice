@@ -1182,7 +1182,7 @@ mod tests {
         );
         assert_eq!(
             diagnostic.tick, None,
-            "an XSPICE instant sits on no declared grid, so it names no tick"
+            "a code-model instant sits on no declared grid, so it names no tick"
         );
         assert_eq!(diagnostic.entities[0].0.instance, "an_oscillator");
         assert_eq!(diagnostic.delta_cycle_limit, 2);

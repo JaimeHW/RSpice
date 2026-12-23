@@ -1770,8 +1770,8 @@ impl XyceTestRunner {
         match self.create_xyce_engine().build_circuit(&netlist) {
             Err(SimulationError::Circuit(message))
                 if message.contains(&format!(
-                    "Failed to resolve XSPICE model 'USER!' for element {expected_element}"
-                )) && message.contains("Unknown XSPICE model 'USER!'") => {}
+                    "Failed to resolve code model 'USER!' for element {expected_element}"
+                )) && message.contains("Unknown code model 'USER!'") => {}
             Err(error) => {
                 return Err(format!(
                     "{label} produced the wrong typed build failure: {error:?}"

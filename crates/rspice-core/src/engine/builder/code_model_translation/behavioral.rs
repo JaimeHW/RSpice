@@ -62,7 +62,7 @@ fn finite(owner: &str, model: &str, what: &str, value: f64) -> Result<f64, Simul
         Ok(value)
     } else {
         Err(SimulationError::Circuit(format!(
-            "XSPICE instance '{owner}' ({model}): {what} is outside the double range"
+            "Code-model instance '{owner}' ({model}): {what} is outside the double range"
         )))
     }
 }
@@ -549,7 +549,9 @@ fn pwl_table(
         instance.param("limit") > 0.5,
     )
     .map_err(|message| {
-        SimulationError::Circuit(format!("XSPICE instance '{owner}' ({model}): {message}"))
+        SimulationError::Circuit(format!(
+            "Code-model instance '{owner}' ({model}): {message}"
+        ))
     })?;
     if law.breaks_half_rule
         && let Some(pair) = points
@@ -642,7 +644,7 @@ pub(super) fn translate_core(
         instance.param("fraction") > 0.5,
     )
     .map_err(|message| {
-        SimulationError::Circuit(format!("XSPICE instance '{owner}' (core): {message}"))
+        SimulationError::Circuit(format!("Code-model instance '{owner}' (core): {message}"))
     })?;
     let voltage = emitter.read(&Signal::Voltage {
         pos: pos.clone(),
@@ -1604,7 +1606,7 @@ pub(super) fn translate_hyst(
     }
     let (threshold, hysteresis) = switch_band(off, on).ok_or_else(|| {
         SimulationError::Circuit(format!(
-            "XSPICE instance '{owner}' (hyst): in_low and in_high leave its band no width a \
+            "Code-model instance '{owner}' (hyst): in_low and in_high leave its band no width a \
              switch holds"
         ))
     })?;

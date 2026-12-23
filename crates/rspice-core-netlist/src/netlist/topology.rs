@@ -143,7 +143,7 @@ fn refuse_model_specific_leads(element: &Element) -> Result<(), ConnectivityAnal
     if matches!(element.kind, ElementKind::Xspice { .. }) {
         return Err(ConnectivityAnalysisError {
             element: element.name.clone(),
-            reason: "XSPICE lead groups are model-specific".to_string(),
+            reason: "code-model lead groups are model-specific".to_string(),
         });
     }
     Ok(())
@@ -919,7 +919,7 @@ fn dc_conduction_groups(
         ElementKind::Xspice { .. } => {
             return Err(ConnectivityAnalysisError {
                 element: element.name.clone(),
-                reason: "XSPICE lead groups are model-specific".to_string(),
+                reason: "code-model lead groups are model-specific".to_string(),
             });
         }
         // A special function's inputs only sense; its outputs drive against
@@ -1027,7 +1027,7 @@ fn xyce_dc_lead_groups(element: &Element) -> Result<LeadGroups<'_>, Connectivity
         ElementKind::Xspice { .. } => {
             return Err(ConnectivityAnalysisError {
                 element: element.name.clone(),
-                reason: "XSPICE lead groups are model-specific".to_string(),
+                reason: "code-model lead groups are model-specific".to_string(),
             });
         }
         // A load's terminals are a pair, and its setpoint node only senses.

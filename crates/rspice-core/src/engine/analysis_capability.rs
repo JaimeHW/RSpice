@@ -79,8 +79,8 @@ impl CapabilityFamily {
     pub const fn label(self) -> &'static str {
         match self {
             Self::SpiceNative => "SPICE device",
-            Self::XspiceAnalog => "XSPICE analog code model",
-            Self::XspiceEvent => "XSPICE event-driven code model",
+            Self::XspiceAnalog => "analog code model",
+            Self::XspiceEvent => "event-driven code model",
             Self::VerilogARuntime => "Verilog-A instance",
             Self::VerilogAGenerated => "generated Verilog-A instance",
             Self::VerilogAmsMixed => "mixed Verilog-AMS instance",
@@ -1980,9 +1980,7 @@ pub(in crate::engine) fn mixed_replay_refusal(
                 }
             })
             .or_else(|| {
-                external.then_some(
-                    "an external XSPICE process or converter keeps its own event history",
-                )
+                external.then_some("an external process or converter keeps its own event history")
             })
             .or_else(|| {
                 off_grid

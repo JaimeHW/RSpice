@@ -8471,7 +8471,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("Unsupported XSPICE instance token ']'"),
+            message.contains("Unsupported code-model instance token ']'"),
             "unexpected error: {message}"
         );
     }
@@ -8487,7 +8487,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("XSPICE digital port requires a node name, found '<'"),
+            message.contains("digital port requires a node name, found '<'"),
             "unexpected error: {message}"
         );
     }
@@ -8503,7 +8503,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("XSPICE port requires a node name, found '<'"),
+            message.contains("code-model port requires a node name, found '<'"),
             "unexpected error: {message}"
         );
     }
@@ -8705,7 +8705,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("NULL connection found where not allowed in XSPICE array"),
+            message.contains("NULL connection found where not allowed in a port array"),
             "unexpected error: {message}"
         );
     }
@@ -8721,8 +8721,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message
-                .contains("NULL connection found where not allowed in compact XSPICE port vector"),
+            message.contains("NULL connection found where not allowed in a compact port vector"),
             "unexpected error: {message}"
         );
     }

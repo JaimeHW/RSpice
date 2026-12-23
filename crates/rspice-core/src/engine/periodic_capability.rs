@@ -191,7 +191,7 @@ impl PeriodicDeviceFamily {
             Self::JilesAthertonInductor => "Jiles-Atherton magnetic cores",
             Self::XyceCoreGroup => "shared Xyce magnetic cores",
             Self::BehavioralSource => "behavioral sources",
-            Self::XspiceInstance => "XSPICE devices",
+            Self::XspiceInstance => "code models",
             Self::RuntimeVerilogA => "runtime Verilog-A devices",
             Self::GeneratedVerilogA => "generated Verilog-A devices",
             Self::MixedSignalHost => "mixed Verilog-AMS modules",
@@ -918,7 +918,7 @@ fn xspice_gaps(
                 CapabilityGap::new(
                     PeriodicDeviceFamily::XspiceInstance,
                     format!(
-                        "XSPICE instance '{}' ({}): {reason}",
+                        "code-model instance '{}' ({}): {reason}",
                         instance.name,
                         instance.model_name()
                     ),
@@ -1737,7 +1737,7 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                                 gaps.push(CapabilityGap::new(
                                     family,
                                     format!(
-                                        "XSPICE instance '{}' ({}): {reason}",
+                                        "code-model instance '{}' ({}): {reason}",
                                         instance.name,
                                         instance.model_name()
                                     ),

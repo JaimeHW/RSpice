@@ -1515,7 +1515,7 @@ pub(super) fn model_panic_error(
     payload: Box<dyn Any + Send + 'static>,
 ) -> CmError {
     CmError::EvaluationError(format!(
-        "XSPICE code model '{model}' on instance '{name}' panicked during {phase}: {}",
+        "code model '{model}' on instance '{name}' panicked during {phase}: {}",
         panic_payload_message(payload.as_ref())
     ))
 }
@@ -1961,7 +1961,7 @@ impl XspiceInstance {
     ) -> Result<(), String> {
         if self.name != checkpoint.name || self.model_name() != checkpoint.model {
             return Err(format!(
-                "checkpoint XSPICE instance mismatch: checkpoint has {}({}), \
+                "checkpoint code-model instance mismatch: checkpoint has {}({}), \
                  circuit has {}({})",
                 checkpoint.name,
                 checkpoint.model,
@@ -3430,7 +3430,7 @@ impl XspiceInstance {
         assert_eq!(
             probe.last_event_input_signature.as_deref(),
             Some(probe.event_input_signature_scratch.as_slice()),
-            "XSPICE dispatch skipped {} ({}) as quiet, but its event inputs moved; \
+            "code-model dispatch skipped {} ({}) as quiet, but its event inputs moved; \
              the net-to-instance sensitivity map is missing one of its input nets",
             self.name,
             self.model.name(),
@@ -4300,7 +4300,7 @@ impl XspiceInstance {
                 return Ok(());
             }
             Err(CmError::InvalidPortConnection(format!(
-                "XSPICE instance '{instance_name}' references unknown branch or current source '{source_name}'"
+                "code-model instance '{instance_name}' references unknown branch or current source '{source_name}'"
             )))
         }
 
@@ -4319,7 +4319,7 @@ impl XspiceInstance {
                         };
                     } else {
                         return Err(CmError::InvalidPortConnection(format!(
-                            "XSPICE instance '{}' references unknown branch or current source '{}'",
+                            "code-model instance '{}' references unknown branch or current source '{}'",
                             self.name, source_name
                         )));
                     }

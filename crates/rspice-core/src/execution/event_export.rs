@@ -107,7 +107,7 @@ pub enum EventPlotError {
 
     /// A digital plot carries a value that is not an XSPICE event code.
     #[error(
-        "digital event plot for '{node}' carries {value} at t={time}, which is not one of the thirteen XSPICE event codes"
+        "digital event plot for '{node}' carries {value} at t={time}, which is not one of the thirteen digital values"
     )]
     DigitalCode {
         /// Node the plot carried.

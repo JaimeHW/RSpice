@@ -244,7 +244,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("XSPICE port requires a node name, found '<'"),
+                .contains("code-model port requires a node name, found '<'"),
             "unexpected error: {error}"
         );
     }

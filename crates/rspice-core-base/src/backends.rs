@@ -66,7 +66,7 @@ impl DigitalBackend {
     pub const fn label(self) -> &'static str {
         match self {
             Self::VerilogHost => "Verilog host",
-            Self::Xspice => "XSPICE",
+            Self::Xspice => "code models",
         }
     }
 }

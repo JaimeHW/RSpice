@@ -361,7 +361,7 @@ fn settle(
         *value = resolved_element_value_expression(generated, temperature, &expression)
             .ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    "Generated XSPICE auto-bridge element '{name}' value '{expression}' is not a \
+                    "Generated auto-bridge element '{name}' value '{expression}' is not a \
                      number the template settles"
                 ))
             })?;

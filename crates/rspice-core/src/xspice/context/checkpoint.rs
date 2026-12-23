@@ -49,7 +49,7 @@ impl ContextPortLayout {
     ) -> Result<Self, String> {
         use crate::xspice::{PortConnection as C, PortDirection as D};
         if ports.len() != connections.len() {
-            return Err("XSPICE context port/connection count differs".into());
+            return Err("code-model context port/connection count differs".into());
         }
         let mut layout = Self::default();
         for (port, connection) in ports.iter().zip(connections) {
@@ -83,14 +83,14 @@ impl ContextPortLayout {
                     )
                     .is_some()
             {
-                return Err("duplicate XSPICE context input port".into());
+                return Err("duplicate code-model context input port".into());
             }
             if matches!(port.direction, D::Out | D::InOut) {
                 let domain = match port.default_type {
                     PortType::Digital => 1,
                     PortType::Real => 2,
                     t if t.is_analog() && t != PortType::VoltageName => 0,
-                    _ => return Err("unsupported XSPICE context output domain".into()),
+                    _ => return Err("unsupported code-model context output domain".into()),
                 };
                 let shape = ContextPortShape {
                     domain,
@@ -98,7 +98,7 @@ impl ContextPortLayout {
                     width: if port.is_vector { width } else { 1 },
                 };
                 if layout.outputs.insert(port.name.clone(), shape).is_some() {
-                    return Err("duplicate XSPICE context output port".into());
+                    return Err("duplicate code-model context output port".into());
                 }
             }
         }
@@ -267,7 +267,7 @@ fn restored_map<T, U>(v: &Named<T>, f: impl Fn(&T) -> U) -> HashMap<String, U> {
 }
 fn ordered<T>(v: &Named<T>) -> Result<(), String> {
     if v.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-        return Err("unordered or duplicate XSPICE context key".into());
+        return Err("unordered or duplicate code-model context key".into());
     }
     Ok(())
 }
@@ -292,7 +292,7 @@ impl Budget {
             .items
             .checked_add(n)
             .filter(|n| *n <= self.limits.max_items)
-            .ok_or("XSPICE context checkpoint item limit exceeded")?;
+            .ok_or("code-model context checkpoint item limit exceeded")?;
         Ok(())
     }
     fn name(&mut self, name: &str) -> Result<(), String> {
@@ -301,7 +301,7 @@ impl Budget {
             .names
             .checked_add(name.len())
             .filter(|n| *n <= self.limits.max_name_bytes)
-            .ok_or("XSPICE context checkpoint name limit exceeded")?;
+            .ok_or("code-model context checkpoint name limit exceeded")?;
         Ok(())
     }
     fn map<'a, T: 'a>(
@@ -349,10 +349,10 @@ impl CmContext {
 
     fn portable_boundary(&self) -> Result<(), String> {
         if self.has_checkpoint_host_resources() {
-            return Err("XSPICE context has live host resources".into());
+            return Err("code-model context has live host resources".into());
         }
         if self.has_pending_events() || self.has_requested_breakpoints() {
-            return Err("XSPICE context events and breakpoint requests must be drained".into());
+            return Err("code-model context events and breakpoint requests must be drained".into());
         }
         Ok(())
     }
@@ -542,7 +542,7 @@ impl ContextRuntimeCheckpoint {
         ctx.portable_boundary()?;
         ctx.checkpoint_budget(limits)?;
         if ctx.analysis != AnalysisType::Transient {
-            return Err("XSPICE runtime image requires transient analysis".into());
+            return Err("code-model runtime image requires transient analysis".into());
         }
         let c = ctx.transient_companion;
         let image = Self {
@@ -753,7 +753,7 @@ impl ContextRuntimeCheckpoint {
         self.budget(limits)?;
         if self.version != 1 || self.identity != identity(ctx, ports, matrix_size) {
             return Err(
-                "XSPICE context checkpoint schema or receiving configuration differs".into(),
+                "code-model context checkpoint schema or receiving configuration differs".into(),
             );
         }
         if !accepted.is_finite()
@@ -770,13 +770,15 @@ impl ContextRuntimeCheckpoint {
                 .any(|v| !f64::from_bits(*v).is_finite())
             || f64::from_bits(self.companion[0]) <= 0.0
         {
-            return Err("invalid XSPICE context accepted clock, phase or integration rule".into());
+            return Err(
+                "invalid code-model context accepted clock, phase or integration rule".into(),
+            );
         }
         if self.state.len() != ctx.state.len()
             || self.state_prev.len() != ctx.state_prev.len()
             || self.int_state.len() != ctx.int_state.len()
         {
-            return Err("XSPICE context state shape differs from initialized model".into());
+            return Err("code-model context state shape differs from initialized model".into());
         }
         if self.inputs.len() != ports.inputs.len()
             || self.outputs.len() != ports.outputs.len()
@@ -789,7 +791,7 @@ impl ContextRuntimeCheckpoint {
                 .iter()
                 .any(|(name, v)| !port_matches(v, ports.outputs.get(name)))
         {
-            return Err("XSPICE context input/output port shape differs".into());
+            return Err("code-model context input/output port shape differs".into());
         }
         for (_, v) in self.inputs.iter().chain(&self.outputs) {
             let finite = match v {
@@ -800,21 +802,21 @@ impl ContextRuntimeCheckpoint {
                 _ => true, // Real event payloads retain all IEEE encodings.
             };
             if !finite {
-                return Err("nonfinite XSPICE analog port state".into());
+                return Err("nonfinite code-model analog port state".into());
             }
         }
         for (name, v) in &self.committed {
             let Some(shape) = ports.inputs.get(name) else {
-                return Err("unknown XSPICE inout observation".into());
+                return Err("unknown code-model inout observation".into());
             };
             if shape.domain != 1 || ports.outputs.get(name) != Some(shape) || v.len() != shape.width
             {
-                return Err("invalid XSPICE committed inout bank".into());
+                return Err("invalid code-model committed inout bank".into());
             }
         }
         for (name, v) in &self.other {
             let Some(shape) = ports.inputs.get(name) else {
-                return Err("unknown XSPICE other-driver observation".into());
+                return Err("unknown code-model other-driver observation".into());
             };
             if shape.domain != 1
                 || ports.outputs.get(name) != Some(shape)
@@ -823,7 +825,7 @@ impl ContextRuntimeCheckpoint {
                     .flatten()
                     .any(|(_, time)| !event_time(*time, accepted))
             {
-                return Err("invalid XSPICE other-driver bank".into());
+                return Err("invalid code-model other-driver bank".into());
             }
         }
         for (name, t) in &self.input_times {
@@ -837,7 +839,7 @@ impl ContextRuntimeCheckpoint {
                     .binary_search_by(|(input, _)| input.cmp(name))
                     .is_err()
             {
-                return Err("invalid XSPICE scalar input event time".into());
+                return Err("invalid code-model scalar input event time".into());
             }
         }
         for (name, v) in &self.vector_times {
@@ -848,7 +850,7 @@ impl ContextRuntimeCheckpoint {
                     .binary_search_by(|(input, _)| input.cmp(name))
                     .is_err()
             {
-                return Err("invalid XSPICE vector input event history".into());
+                return Err("invalid code-model vector input event history".into());
             }
         }
         if !revision_valid(
@@ -860,7 +862,7 @@ impl ContextRuntimeCheckpoint {
             &ctx.setup.real_vector_params,
             self.next_real_revision,
         ) {
-            return Err("invalid XSPICE parameter cache revision".into());
+            return Err("invalid code-model parameter cache revision".into());
         }
         for (_, history) in &self.histories {
             let mut previous = None;
@@ -871,7 +873,7 @@ impl ContextRuntimeCheckpoint {
                     || previous.is_some_and(|prior| prior >= time)
                     || v.iter().any(|v| !f64::from_bits(*v).is_finite())
                 {
-                    return Err("invalid XSPICE transient history".into());
+                    return Err("invalid code-model transient history".into());
                 }
                 previous = Some(time);
             }
@@ -880,12 +882,12 @@ impl ContextRuntimeCheckpoint {
             if !named_shape(&ports.inputs, name, 0, true, v.len())
                 || v.iter().flatten().any(|t| !transition_valid(t))
             {
-                return Err("invalid XSPICE analog input transition metadata".into());
+                return Err("invalid code-model analog input transition metadata".into());
             }
         }
         for (name, v) in &self.output_transitions {
             if ports.outputs.get(name).is_none_or(|p| p.domain != 0) || !transition_valid(v) {
-                return Err("invalid XSPICE analog output transition metadata".into());
+                return Err("invalid code-model analog output transition metadata".into());
             }
         }
         for (name, (when, _)) in &self.inertial {
@@ -894,17 +896,17 @@ impl ContextRuntimeCheckpoint {
                 || !time.is_finite()
                 || (time < 0.0 && time != -1.0)
             {
-                return Err("invalid XSPICE inertial output state".into());
+                return Err("invalid code-model inertial output state".into());
             }
         }
         for &(row, col, v) in self.stamps.iter().chain(&self.static_stamps) {
             if row >= matrix_size || col >= matrix_size || !f64::from_bits(v).is_finite() {
-                return Err("invalid XSPICE retained matrix contribution".into());
+                return Err("invalid code-model retained matrix contribution".into());
             }
         }
         for &(row, v) in self.rhs.iter().chain(&self.static_rhs) {
             if row >= matrix_size || !f64::from_bits(v).is_finite() {
-                return Err("invalid XSPICE retained RHS contribution".into());
+                return Err("invalid code-model retained RHS contribution".into());
             }
         }
         Ok(())

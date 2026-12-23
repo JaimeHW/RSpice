@@ -1945,7 +1945,7 @@ impl Engine {
                     &netlist.params,
                     params,
                     expr_params,
-                    &format!("XSPICE instance '{name}'"),
+                    &format!("code-model instance '{name}'"),
                 )?;
                 for (parameter, nominal_value) in &resolved_scalars {
                     if !Self::is_continuous_sensitivity_parameter(parameter, parameter_specs, false)
@@ -2003,7 +2003,7 @@ impl Engine {
                     &netlist.params,
                     &resolved_scalars,
                     real_vector_expr_params,
-                    &format!("XSPICE instance '{name}'"),
+                    &format!("code-model instance '{name}'"),
                 )? {
                     if !Self::is_continuous_sensitivity_parameter(&parameter, parameter_specs, true)
                     {
@@ -2487,7 +2487,7 @@ impl Engine {
                 } = &mut element.kind
                 else {
                     return Err(SimulationError::Circuit(format!(
-                        "Sensitivity target '{}' is not a named XSPICE parameter",
+                        "Sensitivity target '{}' is not a named code-model parameter",
                         target.vector_name
                     )));
                 };
@@ -2517,7 +2517,7 @@ impl Engine {
                 } = &mut element.kind
                 else {
                     return Err(SimulationError::Circuit(format!(
-                        "Sensitivity target '{}' is not an XSPICE vector parameter",
+                        "Sensitivity target '{}' is not a code-model vector parameter",
                         target.vector_name
                     )));
                 };
@@ -2556,7 +2556,7 @@ impl Engine {
                 } = &mut element.kind
                 else {
                     return Err(SimulationError::Circuit(format!(
-                        "Sensitivity target '{}' is not a named XSPICE vector parameter",
+                        "Sensitivity target '{}' is not a named code-model vector parameter",
                         target.vector_name
                     )));
                 };

@@ -2046,7 +2046,7 @@ impl CodeModel for Table2D {
     }
 
     fn description(&self) -> &str {
-        "File-backed two-dimensional XSPICE lookup table"
+        "File-backed two-dimensional lookup table"
     }
 
     fn ports(&self) -> &[PortSpec] {
@@ -2120,7 +2120,7 @@ impl CodeModel for Table3D {
     }
 
     fn description(&self) -> &str {
-        "File-backed three-dimensional XSPICE lookup table"
+        "File-backed three-dimensional lookup table"
     }
 
     fn ports(&self) -> &[PortSpec] {

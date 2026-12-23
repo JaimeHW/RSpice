@@ -286,7 +286,7 @@ impl XspiceEventDispatch {
                 .filter(|(_, instance)| instance.has_mixed_input_thresholds())
                 .map(|(index, _)| index as u32)
                 .eq(self.threshold_instances.iter().copied()),
-            "an input converter was bound after the XSPICE dispatch was built"
+            "an input converter was bound after the code-model dispatch was built"
         );
         &self.threshold_instances
     }

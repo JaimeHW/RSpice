@@ -90,7 +90,7 @@ impl Drop for InstanceRollback {
     fn drop(&mut self) {
         assert!(
             self.closed || std::thread::panicking(),
-            "a rollback of the XSPICE instances was dropped without being closed"
+            "a rollback of the code-model instances was dropped without being closed"
         );
     }
 }
@@ -272,7 +272,7 @@ impl XspiceInstances {
             for (index, (was, is)) in rollback.were.iter().zip(self.addresses()).enumerate() {
                 assert!(
                     *was == is || (closed.probe && self.slots[index].probes_on_live_instance()),
-                    "XSPICE instance '{}' was not put back",
+                    "code-model instance '{}' was not put back",
                     self.slots[index].name
                 );
             }
@@ -343,7 +343,7 @@ impl XspiceInstances {
             };
             assert!(
                 same,
-                "a refilled image holds XSPICE instance '{}' as it was before a write",
+                "a refilled image holds code-model instance '{}' as it was before a write",
                 slot.name
             );
         }

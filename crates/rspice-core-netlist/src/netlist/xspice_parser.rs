@@ -79,7 +79,7 @@ impl XspiceParseContext<'_> {
         .map_err(|error| match error {
             expr::ExpressionEvaluationError::Expression(error) => error,
             expr::ExpressionEvaluationError::Aborted => {
-                expr::ExprError::InvalidArgument("XSPICE numeric parsing cancelled".into())
+                expr::ExprError::InvalidArgument("numeric parsing cancelled".into())
             }
         })
     }
@@ -90,9 +90,7 @@ impl XspiceParseContext<'_> {
 
     fn check_abort(&self) -> Result<(), ParseError> {
         if self.abort.is_aborted() {
-            Err(ParseError::InvalidValue(
-                "XSPICE numeric parsing cancelled".into(),
-            ))
+            Err(ParseError::InvalidValue("numeric parsing cancelled".into()))
         } else {
             Ok(())
         }
@@ -193,7 +191,7 @@ pub(crate) fn parse_xspice(
                 } else {
                     // This is an analog node - add it as a port for now
                     // The last analog identifier will be extracted as model name
-                    let node_name = parse_node_name(stream, line_num, "XSPICE port")?;
+                    let node_name = parse_node_name(stream, line_num, "code-model port")?;
                     ports.push(XspicePort::Analog(node_name));
                 }
             }
@@ -207,7 +205,7 @@ pub(crate) fn parse_xspice(
             | TokenKind::Slash
             | TokenKind::AtSign
             | TokenKind::Other(_) => {
-                let node_name = parse_node_name(stream, line_num, "XSPICE port")?;
+                let node_name = parse_node_name(stream, line_num, "code-model port")?;
                 ports.push(XspicePort::Analog(node_name));
             }
 
@@ -217,8 +215,7 @@ pub(crate) fn parse_xspice(
                     stream.advance();
                     ports.push(XspicePort::Null);
                 } else {
-                    let node_name =
-                        parse_node_name(stream, line_num, "inverted XSPICE digital port")?;
+                    let node_name = parse_node_name(stream, line_num, "inverted digital port")?;
                     ports.push(XspicePort::DigitalInverted(node_name));
                 }
             }
@@ -227,7 +224,7 @@ pub(crate) fn parse_xspice(
                 return Err(ParseError::Syntax {
                     line: line_num,
                     message: format!(
-                        "Unsupported XSPICE instance token '{}'; expected port, model name, or NAME=value",
+                        "Unsupported code-model instance token '{}'; expected port, model name, or NAME=value",
                         other
                     ),
                 });
@@ -249,7 +246,7 @@ pub(crate) fn parse_xspice(
     } else {
         return Err(ParseError::Syntax {
             line: line_num,
-            message: format!("XSPICE element {} missing model name", name),
+            message: format!("Code-model element {} missing model name", name),
         });
     };
 
@@ -257,7 +254,7 @@ pub(crate) fn parse_xspice(
     if ports.is_empty() {
         return Err(ParseError::Syntax {
             line: line_num,
-            message: format!("XSPICE element {} has no ports", name),
+            message: format!("Code-model element {} has no ports", name),
         });
     }
 
@@ -368,7 +365,7 @@ fn parse_bracketed_ports(
             _ if is_xspice_null_token(stream.peek()) => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "NULL connection found where not allowed in XSPICE array".to_string(),
+                    message: "NULL connection found where not allowed in a port array".to_string(),
                 });
             }
             TokenKind::Ident(id) => {
@@ -378,7 +375,7 @@ fn parse_bracketed_ports(
                     ports.extend(parse_typed_ports(stream, line_num)?);
                 } else {
                     let node = XspiceDigitalNode::new(
-                        parse_node_name(stream, line_num, "XSPICE digital port")?,
+                        parse_node_name(stream, line_num, "digital port")?,
                         false,
                     );
                     if let Some(ports) = typed_ports.as_mut() {
@@ -398,7 +395,7 @@ fn parse_bracketed_ports(
             | TokenKind::Other(_) => {
                 // Allow numeric node names
                 let node = XspiceDigitalNode::new(
-                    parse_node_name(stream, line_num, "XSPICE digital port")?,
+                    parse_node_name(stream, line_num, "digital port")?,
                     false,
                 );
                 if let Some(ports) = typed_ports.as_mut() {
@@ -410,7 +407,7 @@ fn parse_bracketed_ports(
             TokenKind::Tilde => {
                 stream.advance();
                 let node = XspiceDigitalNode::new(
-                    parse_node_name(stream, line_num, "inverted XSPICE digital port")?,
+                    parse_node_name(stream, line_num, "inverted digital port")?,
                     true,
                 );
                 if let Some(ports) = typed_ports.as_mut() {
@@ -429,7 +426,7 @@ fn parse_bracketed_ports(
                 return Err(ParseError::Syntax {
                     line: line_num,
                     message: format!(
-                        "Unsupported XSPICE digital port token '{}'; expected node name or ']'",
+                        "Unsupported digital port token '{}'; expected node name or ']'",
                         other
                     ),
                 });
@@ -592,11 +589,7 @@ fn parse_typed_ports(
 
             match &stream.peek().kind {
                 _ if token_can_start_node_name(stream) => {
-                    nodes.push(parse_node_name(
-                        stream,
-                        line_num,
-                        "XSPICE differential port",
-                    )?);
+                    nodes.push(parse_node_name(stream, line_num, "differential port")?);
                 }
                 TokenKind::Newline | TokenKind::Eof => {
                     return Err(ParseError::Syntax {
@@ -611,7 +604,7 @@ fn parse_typed_ports(
                     return Err(ParseError::Syntax {
                         line: line_num,
                         message: format!(
-                            "Unsupported XSPICE differential port token '{}'; expected node name or '{}'",
+                            "Unsupported differential port token '{}'; expected node name or '{}'",
                             other, closing_name
                         ),
                     });
@@ -624,11 +617,7 @@ fn parse_typed_ports(
 
             match &stream.peek().kind {
                 _ if token_can_start_node_name(stream) => {
-                    nodes.push(parse_node_name(
-                        stream,
-                        line_num,
-                        "XSPICE differential port",
-                    )?);
+                    nodes.push(parse_node_name(stream, line_num, "differential port")?);
                 }
                 other => {
                     return Err(ParseError::Syntax {
@@ -694,7 +683,7 @@ fn parse_typed_port_prefix(
         }
         other => Err(ParseError::Syntax {
             line: line_num,
-            message: format!("Expected XSPICE typed port prefix, found '{}'", other),
+            message: format!("Expected typed port prefix, found '{}'", other),
         }),
     }
 }
@@ -738,29 +727,28 @@ fn parse_compact_typed_vector(
             _ if is_xspice_null_token(stream.peek()) => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message:
-                        "NULL connection found where not allowed in compact XSPICE port vector"
-                            .to_string(),
+                    message: "NULL connection found where not allowed in a compact port vector"
+                        .to_string(),
                 });
             }
             _ if token_can_start_node_name(stream) => {
                 nodes.push(parse_node_name(
                     stream,
                     line_num,
-                    "compact typed XSPICE port vector",
+                    "compact typed port vector",
                 )?);
             }
             TokenKind::Newline | TokenKind::Eof => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: format!("Unclosed compact typed XSPICE port vector {}", prefix),
+                    message: format!("Unclosed compact typed port vector {}", prefix),
                 });
             }
             other => {
                 return Err(ParseError::Syntax {
                     line: line_num,
                     message: format!(
-                        "Unsupported compact typed XSPICE port token '{}'; expected node name or ']'",
+                        "Unsupported compact typed port token '{}'; expected node name or ']'",
                         other
                     ),
                 });
@@ -771,10 +759,7 @@ fn parse_compact_typed_vector(
     if nodes.is_empty() {
         return Err(ParseError::Syntax {
             line: line_num,
-            message: format!(
-                "Compact typed XSPICE port vector {} cannot be empty",
-                prefix
-            ),
+            message: format!("Compact typed port vector {} cannot be empty", prefix),
         });
     }
 
@@ -783,10 +768,7 @@ fn parse_compact_typed_vector(
     } else {
         Err(ParseError::Syntax {
             line: line_num,
-            message: format!(
-                "Compact typed XSPICE port vector {} requires closing ')'",
-                prefix
-            ),
+            message: format!("Compact typed port vector {} requires closing ')'", prefix),
         })
     }
 }
@@ -820,7 +802,7 @@ fn nodes_to_typed_ports(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Compact differential XSPICE port vector {} requires node pairs, got {} nodes",
+                "Compact differential port vector {} requires node pairs, got {} nodes",
                 prefix,
                 nodes.len()
             ),
@@ -864,14 +846,12 @@ fn parse_single_typed_node(
     };
 
     let node = match &stream.peek().kind {
-        _ if token_can_start_node_name(stream) => {
-            parse_node_name(stream, line_num, "typed XSPICE port")?
-        }
+        _ if token_can_start_node_name(stream) => parse_node_name(stream, line_num, "typed port")?,
         other => {
             return Err(ParseError::Syntax {
                 line: line_num,
                 message: format!(
-                    "Typed XSPICE port {} requires a node name, found '{}'",
+                    "Typed port {} requires a node name, found '{}'",
                     prefix, other
                 ),
             });
@@ -884,10 +864,7 @@ fn parse_single_typed_node(
         } else {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: format!(
-                    "Typed XSPICE port {} requires closing '{}'",
-                    prefix, closing_name
-                ),
+                message: format!("Typed port {} requires closing '{}'", prefix, closing_name),
             });
         }
     }
@@ -1183,7 +1160,7 @@ fn real_instance_value(
 ) -> Result<Value, ParseError> {
     expr::require_real(value).map_err(|error| {
         ParseError::InvalidValue(format!(
-            "line {line}: XSPICE instance parameter '{name}': {error}"
+            "line {line}: code-model instance parameter '{name}': {error}"
         ))
     })
 }
@@ -1325,7 +1302,7 @@ fn parse_scalar_param_token_value(
             let value = numeric_instance_literal(&stream.peek().lexeme, *n, netlist_params)
                 .map_err(|error| {
                     ParseError::InvalidValue(format!(
-                        "line {line_num}: XSPICE parameter '{param_name}': {error}"
+                        "line {line_num}: code-model parameter '{param_name}': {error}"
                     ))
                 })?;
             stream.advance();
@@ -1436,7 +1413,7 @@ fn parse_scalar_param_token_value(
                     let value =
                         numeric_instance_literal(&raw, value, netlist_params).map_err(|error| {
                             ParseError::InvalidValue(format!(
-                                "line {line_num}: XSPICE parameter '{param_name}': {error}"
+                                "line {line_num}: code-model parameter '{param_name}': {error}"
                             ))
                         })?;
                     Ok(XspiceParamValue::Resolved(value))
@@ -1482,7 +1459,7 @@ fn parse_scalar_param_token_value(
                     let value =
                         numeric_instance_literal(&raw, value, netlist_params).map_err(|error| {
                             ParseError::InvalidValue(format!(
-                                "line {line_num}: XSPICE parameter '{param_name}': {error}"
+                                "line {line_num}: code-model parameter '{param_name}': {error}"
                             ))
                         })?;
                     Ok(XspiceParamValue::Resolved(value))
@@ -1610,7 +1587,7 @@ fn parse_bare_string_param_value(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Expected XSPICE string parameter value for '{}', found '{}'",
+                "Expected string parameter value for '{}', found '{}'",
                 param_name,
                 stream.peek().kind
             ),
@@ -1790,13 +1767,13 @@ fn capture_deferred_vector(
             TokenKind::Newline | TokenKind::Eof => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "Unclosed XSPICE vector parameter".to_owned(),
+                    message: "Unclosed vector parameter".to_owned(),
                 });
             }
             TokenKind::LBracket if previous_end.is_some() => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "Nested XSPICE parameter vectors are not supported".to_owned(),
+                    message: "Nested parameter vectors are not supported".to_owned(),
                 });
             }
             _ => {}
@@ -1848,7 +1825,7 @@ fn parse_vector_literal(
 ) -> Result<XspiceParamValue, ParseError> {
     let tokens = tokenize(value).map_err(|err| ParseError::Syntax {
         line: line_num,
-        message: format!("Invalid XSPICE vector parameter literal: {}", err.message()),
+        message: format!("Invalid vector parameter literal: {}", err.message()),
     })?;
     let mut stream = TokenStream::new(tokens);
     let parsed = parse_vector_param_value(
@@ -1902,7 +1879,7 @@ fn finish_vector_literal(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Unexpected token '{}' after XSPICE vector parameter '{}'",
+                "Unexpected token '{}' after vector parameter '{}'",
                 stream.peek().kind,
                 param_name
             ),
@@ -1921,7 +1898,7 @@ fn parse_real_vector_param(
     if !stream.consume(&TokenKind::LBracket) {
         return Err(ParseError::Syntax {
             line: line_num,
-            message: "Expected '[' for XSPICE vector parameter".to_string(),
+            message: "Expected '[' for vector parameter".to_string(),
         });
     }
 
@@ -1937,7 +1914,7 @@ fn parse_real_vector_param(
             TokenKind::Newline | TokenKind::Eof => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "Unclosed XSPICE vector parameter".to_string(),
+                    message: "Unclosed vector parameter".to_string(),
                 });
             }
             _ => entries.push(parse_real_vector_entry(
@@ -2001,7 +1978,7 @@ fn parse_real_vector_entry(
     let expr_text = collect_contiguous_expression(stream).ok_or_else(|| ParseError::Syntax {
         line: line_num,
         message: format!(
-            "Expected XSPICE vector parameter value, found '{}'",
+            "Expected vector parameter value, found '{}'",
             stream.peek().kind
         ),
     })?;
@@ -2033,7 +2010,7 @@ fn parse_string_vector_param(
     if !stream.consume(&TokenKind::LBracket) {
         return Err(ParseError::Syntax {
             line: line_num,
-            message: "Expected '[' for XSPICE string-vector parameter".to_string(),
+            message: "Expected '[' for string-vector parameter".to_string(),
         });
     }
 
@@ -2078,7 +2055,7 @@ fn parse_string_vector_param(
             TokenKind::Newline | TokenKind::Eof => {
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: "Unclosed XSPICE string-vector parameter".to_string(),
+                    message: "Unclosed string-vector parameter".to_string(),
                 });
             }
             _ => entries.push(XspiceStringVectorEntry::Resolved(
@@ -2155,7 +2132,7 @@ fn parse_string_vector_bare_value(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Expected XSPICE string-vector value, found '{}'",
+                "Expected string-vector value, found '{}'",
                 stream.peek().kind
             ),
         });
@@ -2174,7 +2151,7 @@ fn parse_xspice_complex_literal(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Expected complex XSPICE parameter value for '{}', found '{}'",
+                "Expected complex parameter value for '{}', found '{}'",
                 param_name,
                 stream.peek().kind
             ),
@@ -2191,7 +2168,7 @@ fn parse_xspice_complex_literal(
         return Err(ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Expected '>' after complex XSPICE parameter '{}', found '{}'",
+                "Expected '>' after complex parameter '{}', found '{}'",
                 param_name,
                 stream.peek().kind
             ),
@@ -2270,7 +2247,7 @@ fn parse_xspice_complex_component(
         collect_xspice_complex_component_expression(stream).ok_or_else(|| ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Expected {component} part of complex XSPICE parameter '{}', found '{}'",
+                "Expected {component} part of complex parameter '{}', found '{}'",
                 param_name,
                 stream.peek().kind
             ),
@@ -2288,12 +2265,12 @@ fn parse_xspice_complex_component(
     expr::parse_expression_with_abort(&expr_text, netlist_params.abort).map_err(
         |error| match error {
             expr::ParseExpressionWithAbortError::Aborted => {
-                ParseError::InvalidValue("XSPICE numeric parsing cancelled".into())
+                ParseError::InvalidValue("numeric parsing cancelled".into())
             }
             expr::ParseExpressionWithAbortError::Parse(error) => ParseError::Syntax {
                 line: line_num,
                 message: format!(
-                    "Invalid {component} part of complex XSPICE parameter '{param_name}': {error}"
+                    "Invalid {component} part of complex parameter '{param_name}': {error}"
                 ),
             },
         },

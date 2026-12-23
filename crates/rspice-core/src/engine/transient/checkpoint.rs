@@ -2158,15 +2158,15 @@ fn read_xspice_instance_states(
             let times = read_value_vector(lines, "context_time", budget)?;
             if times.len() != 2 {
                 return Err(format!(
-                    "'context_time' for XSPICE state row {row} must contain 2 values, got {}",
+                    "'context_time' for code-model state row {row} must contain 2 values, got {}",
                     times.len()
                 ));
             }
             (times[0], times[1])
         };
         states.push(XspiceInstanceCheckpoint {
-            name: copy_checkpoint_string(name, "XSPICE state name", budget)?,
-            model: copy_checkpoint_string(model, "XSPICE model name", budget)?,
+            name: copy_checkpoint_string(name, "code-model state name", budget)?,
+            model: copy_checkpoint_string(model, "code model name", budget)?,
             context: CmContextCheckpoint {
                 time,
                 time_prev,
@@ -5346,7 +5346,9 @@ impl TransientCheckpoint {
         if let Some(image) = &self.mixed_runtime_image {
             image.validate(self.time, self.solution.len())?;
             if !self.xspice_instance_states.is_empty() || !self.xspice_resume_blockers.is_empty() {
-                return Err("mixed runtime image conflicts with standalone XSPICE state".into());
+                return Err(
+                    "mixed runtime image conflicts with standalone code-model state".into(),
+                );
             }
         }
         behavioral::validate(&self.behavioral_states, self.time, &mut budget)?;
@@ -5872,7 +5874,7 @@ impl TransientCheckpoint {
                     .chain(&instance.context.state_prev)
                     .any(|value| !value.is_finite())
         }) {
-            return Err("checkpoint XSPICE floating-point state must be finite".to_string());
+            return Err("checkpoint code-model floating-point state must be finite".to_string());
         }
         for (index, state) in self.tline_states.iter().enumerate() {
             TransmissionLine::validate_checkpoint_state(state).map_err(|error| {
@@ -6205,7 +6207,7 @@ impl TransientCheckpoint {
             };
         if !xspice_resume_blockers.is_empty() {
             log::warn!(
-                "transient checkpoint at t={time:.6e}: XSPICE code-model \
+                "transient checkpoint at t={time:.6e}: code-model \
                  state is not fully serialized; this checkpoint will be refused \
                  for resume: {}",
                 xspice_resume_blockers.join("; ")
@@ -6896,8 +6898,8 @@ impl TransientCheckpoint {
         }
         if !self.xspice_resume_blockers.is_empty() {
             return Err(format!(
-                "transient checkpoint resume cannot restore unsupported XSPICE \
-                 state: {}. Run XSPICE transient decks unsegmented.",
+                "transient checkpoint resume cannot restore unsupported code-model \
+                 state: {}. Run a deck with one in a single piece.",
                 self.xspice_resume_blockers.join("; ")
             ));
         }
@@ -12704,7 +12706,7 @@ mod tests {
         assert_eq!(
             owners(&xspice),
             vec![TransientCheckpointBlockerSource::ExtensionState],
-            "an XSPICE model owns extension state"
+            "a code model owns extension state"
         );
         assert_eq!(
             owners(&mosfet),
@@ -13195,7 +13197,7 @@ mod tests {
         }];
         let err = TransientCheckpoint::from_text(&checkpoint.to_text())
             .expect_err("non-finite XSPICE state must fail closed");
-        assert!(err.contains("XSPICE"), "unexpected error: {err}");
+        assert!(err.contains("code-model"), "unexpected error: {err}");
     }
 
     #[test]

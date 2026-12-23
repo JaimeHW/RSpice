@@ -5993,7 +5993,7 @@ impl Engine {
         }
         if let Some(message) = circuit.take_xspice_evaluation_error() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE evaluation failed: {message}"
+                "Code-model evaluation failed: {message}"
             )));
         }
 
@@ -6117,7 +6117,7 @@ impl Engine {
             );
             if let Some(message) = circuit.take_xspice_evaluation_error() {
                 return Err(SimulationError::Circuit(format!(
-                    "XSPICE evaluation failed: {message}"
+                    "Code-model evaluation failed: {message}"
                 )));
             }
         }
@@ -15263,7 +15263,7 @@ impl Engine {
         }
         if let Some(message) = circuit.take_xspice_evaluation_error() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE evaluation failed: {message}"
+                "Code-model evaluation failed: {message}"
             )));
         }
         let transient_wall = transient_wall_start.elapsed();

@@ -223,9 +223,7 @@ impl Engine {
         let bias = if circuit.matrix_size() == 0 {
             Vec::new()
         } else if zero_bias_explicit_lines {
-            log::debug!(
-                "using zero-bias small-signal state for explicit XSPICE transmission-line AC"
-            );
+            log::debug!("using zero-bias small-signal state for explicit transmission-line AC");
             vec![0.0; circuit.matrix_size()]
         } else {
             let bias =
@@ -246,7 +244,7 @@ impl Engine {
         }
         if let Some(message) = circuit.take_xspice_evaluation_error() {
             return Err(SimulationError::Circuit(format!(
-                "XSPICE evaluation failed: {message}"
+                "Code-model evaluation failed: {message}"
             )));
         }
         self.hold_equilibrium(&mut circuit, &bias)?

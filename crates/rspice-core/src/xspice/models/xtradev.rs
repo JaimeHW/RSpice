@@ -1194,7 +1194,7 @@ impl CodeModel for CapacitorIc {
     }
 
     fn description(&self) -> &str {
-        "XSPICE capacitor with voltage initial condition"
+        "Capacitor with voltage initial condition"
     }
 
     fn ports(&self) -> &[PortSpec] {
@@ -1299,7 +1299,7 @@ impl CodeModel for InductorIc {
     }
 
     fn description(&self) -> &str {
-        "XSPICE inductor with current initial condition"
+        "Inductor with current initial condition"
     }
 
     fn ports(&self) -> &[PortSpec] {
@@ -1401,7 +1401,7 @@ pub(super) fn potentiometer() -> CodeModelDeclaration {
 pub(super) fn aswitch() -> CodeModelDeclaration {
     CodeModelDeclaration {
         name: "aswitch",
-        description: "Official XSPICE analog switch",
+        description: "ngspice's analog switch",
         ports: aswitch_ports(),
         parameters: aswitch_parameters(),
         check: aswitch_check,

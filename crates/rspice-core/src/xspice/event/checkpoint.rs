@@ -48,7 +48,7 @@ impl EventCheckpointTopology {
         };
         for (driver, real) in drivers {
             if topology.drivers.insert(driver, real).is_some() {
-                return Err("duplicate elaborated XSPICE output identity".into());
+                return Err("duplicate elaborated code-model output identity".into());
             }
         }
         for (node, value) in shared {
@@ -57,7 +57,7 @@ impl EventCheckpointTopology {
                 .insert((node, matches!(value, EventValue::Real(_))), value.into())
                 .is_some()
             {
-                return Err("duplicate shared XSPICE node domain".into());
+                return Err("duplicate shared code-model node domain".into());
             }
         }
         for (target, value) in shared_drivers {
@@ -69,7 +69,7 @@ impl EventCheckpointTopology {
                 || topology.shared_drivers.insert(target, value).is_some()
             {
                 return Err(
-                    "HDL owner has an unknown, duplicated or incompatible XSPICE driver".into(),
+                    "HDL owner has an unknown, duplicated or incompatible code-model driver".into(),
                 );
             }
         }
@@ -77,7 +77,7 @@ impl EventCheckpointTopology {
             topology.shared.contains_key(&(target.node_id, *real))
                 && !topology.shared_drivers.contains_key(target)
         }) {
-            return Err("HDL owner is missing a shared XSPICE driver".into());
+            return Err("HDL owner is missing a shared code-model driver".into());
         }
         Ok(topology)
     }
@@ -154,7 +154,7 @@ fn check_budget(
     limits: EventCheckpointLimits,
 ) -> Result<SchedulerCheckpointLimits, String> {
     if nodes.len() > limits.max_nodes {
-        return Err("XSPICE checkpoint node limit exceeded".into());
+        return Err("code-model checkpoint node limit exceeded".into());
     }
     driver_budget(
         nodes
@@ -174,12 +174,12 @@ fn driver_budget<'a>(
         drivers = drivers
             .checked_add(1)
             .filter(|n| *n <= limits.max_drivers)
-            .ok_or("XSPICE checkpoint driver limit exceeded")?;
+            .ok_or("code-model checkpoint driver limit exceeded")?;
         names = names
             .checked_add(instance.len())
             .and_then(|n| n.checked_add(port.len()))
             .filter(|n| *n <= limits.max_name_bytes)
-            .ok_or("XSPICE checkpoint name limit exceeded")?;
+            .ok_or("code-model checkpoint name limit exceeded")?;
     }
     Ok(SchedulerCheckpointLimits {
         max_name_bytes: limits
@@ -192,7 +192,7 @@ fn driver_budget<'a>(
 
 fn accepted_time(time: f64) -> Result<(), String> {
     if !time.is_finite() || time < 0.0 {
-        return Err("invalid accepted XSPICE checkpoint time".into());
+        return Err("invalid accepted code-model checkpoint time".into());
     }
     Ok(())
 }
@@ -219,14 +219,14 @@ impl XspiceEventCheckpoint {
                 .chain(values.real_event_times.keys())
                 .any(|node| !values.real_values.contains_key(node))
         {
-            return Err("XSPICE driver/time history has no resolved node value".into());
+            return Err("code-model driver/time history has no resolved node value".into());
         }
         let count = values
             .digital_values
             .len()
             .checked_add(values.real_values.len())
             .filter(|n| *n <= limits.max_nodes)
-            .ok_or("XSPICE checkpoint node limit exceeded")?;
+            .ok_or("code-model checkpoint node limit exceeded")?;
         // Check variable-size banks before cloning their keys or allocating the image.
         driver_budget(
             values
@@ -298,7 +298,9 @@ impl XspiceEventCheckpoint {
             || self.time != time.to_bits()
             || self.topology != topology.identity(values.traces.checkpoint_retention()?)
         {
-            return Err("XSPICE checkpoint schema, topology, trace policy or time differs".into());
+            return Err(
+                "code-model checkpoint schema, topology, trace policy or time differs".into(),
+            );
         }
         // XSPICE target enrollment is lazy runtime state, not elaboration order.
         // Validate every saved identity against actual output ports below.
@@ -385,11 +387,11 @@ impl XspiceEventCheckpoint {
         if inner.current_instant().seconds() > time
             || inner.next_instant().is_some_and(|at| at.seconds() <= time)
         {
-            return Err("XSPICE event queue is not settled at accepted time".into());
+            return Err("code-model event queue is not settled at accepted time".into());
         }
         for target in self.scheduler.targets() {
             if !topology.drivers.contains_key(target) {
-                return Err("checkpoint queue has an unknown XSPICE producer".into());
+                return Err("checkpoint queue has an unknown code-model producer".into());
             }
         }
         for (_, region, target, value) in self.scheduler.live_events() {
@@ -397,7 +399,7 @@ impl XspiceEventCheckpoint {
             if region != SchedulerRegion::Active
                 || topology.drivers.get(target) != Some(&matches!(value, EventValue::Real(_)))
             {
-                return Err("XSPICE queued event has an incompatible domain or region".into());
+                return Err("code-model queued event has an incompatible domain or region".into());
             }
         }
         Ok(())
@@ -408,14 +410,14 @@ impl XspiceEventCheckpoint {
         for node in &self.nodes {
             let key = (node.node, node.value.real());
             if previous.is_some_and(|prior| prior >= key) {
-                return Err("unordered or duplicated XSPICE node domain".into());
+                return Err("unordered or duplicated code-model node domain".into());
             }
             previous = Some(key);
             if node.time.is_some_and(|bits| {
                 let at = f64::from_bits(bits);
                 !at.is_finite() || at < 0.0 || at > time
             }) {
-                return Err("invalid XSPICE node event time".into());
+                return Err("invalid code-model node event time".into());
             }
             let mut prior = None;
             if node
@@ -424,11 +426,11 @@ impl XspiceEventCheckpoint {
                 .is_some_and(|drivers| !drivers.is_empty())
                 && node.time.is_none()
             {
-                return Err("executed XSPICE drivers have no event time".into());
+                return Err("executed code-model drivers have no event time".into());
             }
             for (id, value) in node.drivers.iter().flatten() {
                 if prior.is_some_and(|previous| previous >= id) {
-                    return Err("unordered or duplicated XSPICE driver".into());
+                    return Err("unordered or duplicated code-model driver".into());
                 }
                 prior = Some(id);
                 let target = EventTarget {
@@ -440,19 +442,19 @@ impl XspiceEventCheckpoint {
                 if value.real() != node.value.real()
                     || topology.drivers.get(&target) != Some(&value.real())
                 {
-                    return Err("XSPICE saved driver identity or domain differs".into());
+                    return Err("code-model saved driver identity or domain differs".into());
                 }
             }
             if let Some(shared) = topology.shared.get(&key) {
                 if *shared != node.value {
-                    return Err("XSPICE observation differs from the restored HDL owner".into());
+                    return Err("code-model observation differs from the restored HDL owner".into());
                 }
             } else {
                 let drivers = node
                     .drivers
                     .as_ref()
                     .filter(|drivers| !drivers.is_empty())
-                    .ok_or("XSPICE local node has no output drivers")?;
+                    .ok_or("code-model local node has no output drivers")?;
                 let expected = match node.value {
                     ValueImage::Digital(_) => {
                         let mut values = drivers.iter().map(|(_, value)| {
@@ -478,7 +480,7 @@ impl XspiceEventCheckpoint {
                     ),
                 };
                 if expected != node.value {
-                    return Err("XSPICE resolved value differs from saved drivers".into());
+                    return Err("code-model resolved value differs from saved drivers".into());
                 }
             }
         }
@@ -512,7 +514,7 @@ impl XspiceEventCheckpoint {
                 ValueImage::Digital(DigitalValue::high_z())
             };
             if saved.unwrap_or(initial) != *expected {
-                return Err("XSPICE contribution differs from its restored HDL driver".into());
+                return Err("code-model contribution differs from its restored HDL driver".into());
             }
         }
         Ok(())

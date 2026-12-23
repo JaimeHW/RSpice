@@ -181,7 +181,7 @@ endmodule
     assert_eq!(
         bit(&digital, "sampled"),
         "0",
-        "inactive code must see the XSPICE response"
+        "inactive code must see the code-model response"
     );
     assert_eq!(
         bit(&digital, "observed"),
@@ -644,7 +644,7 @@ endmodule
     assert_eq!(
         bit(&digital, "response"),
         "x",
-        "native XSPICE fanout must see HDL contention"
+        "native code-model fanout must see HDL contention"
     );
     assert_eq!(
         circuit.scheduler.xspice_event_values.digital_values[&2].state,
@@ -654,7 +654,7 @@ endmodule
     assert_eq!(
         original.len(),
         1,
-        "a resolved HDL observation must not become an XSPICE driver"
+        "a resolved HDL observation must not become a code-model driver"
     );
     assert_eq!(
         original[&("Ainv".into(), "out".into(), 0)].state,
@@ -678,7 +678,7 @@ endmodule
     assert_eq!(
         bit(&digital, "sampled"),
         "0",
-        "XSPICE fanout settles before inactive reads"
+        "code-model fanout settles before inactive reads"
     );
     assert_eq!(
         circuit.scheduler.xspice_event_values.digital_values[&2],
@@ -771,7 +771,7 @@ endmodule
             &mut routed_participant(&mut missed_circuit, &bindings, late, late - grid_time),
         )
         .unwrap_err();
-    assert!(error.to_string().contains("missed XSPICE breakpoint"));
+    assert!(error.to_string().contains("missed code-model breakpoint"));
     digital
         .force_many_from_analog_with(
             &[],
@@ -909,7 +909,7 @@ fn only_a_code_model_event_with_an_interval_to_it_is_a_missed_breakpoint() {
         )
         .expect_err("Active work past a reachable code-model event is a lost breakpoint");
     assert!(
-        error.to_string().contains("missed XSPICE breakpoint"),
+        error.to_string().contains("missed code-model breakpoint"),
         "the refusal must name the breakpoint that was stepped over, got {error}"
     );
 

@@ -230,7 +230,7 @@ fn model_reference(kind: &ElementKind) -> Option<(FamilyRule, &str)> {
             model: Some(model), ..
         } => Some((card_only("Nonlinear magnetic coupling"), model)),
         ElementKind::Xspice { model, .. } => Some((
-            with_fallback("XSPICE code model", ModelFallback::CodeModel),
+            with_fallback("code model", ModelFallback::CodeModel),
             model.as_str(),
         )),
         _ => None,

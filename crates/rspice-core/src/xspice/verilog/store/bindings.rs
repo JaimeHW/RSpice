@@ -837,9 +837,9 @@ impl DigitalSignalStore {
                     .is_empty()
         }) {
             return Err(format!(
-                "`driver_update` watches a net the XSPICE code model `{}` drives: a driver \
+                "`driver_update` watches a net the code model `{}` drives: a driver \
                  update is the moment a new value is scheduled on a driver (Verilog-AMS LRM \
-                 2.4 section 9.22.4), and an XSPICE driver's pending values are not visible \
+                 2.4 section 9.22.4), and a code-model driver's pending values are not visible \
                  to the driver access functions",
                 target.instance
             ));
@@ -1306,7 +1306,7 @@ impl DigitalSignalStore {
                 };
                 if connected.other_driver_values[slot] != expected {
                     return Err(format!(
-                        "an XSPICE driver's view of net {} differs from the other drivers' \
+                        "a code-model driver's view of net {} differs from the other drivers' \
                          resolution",
                         self.connected_net_name(net)
                     ));

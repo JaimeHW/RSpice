@@ -39,7 +39,10 @@ fn arbitrary_frequency_table_cannot_certify_an_empty_spectrum() {
         .run_pole_spectrum(&transfer("xfer(table=[1 1 0 10 0.5 -45])"))
         .unwrap_err();
     assert!(error.to_string().contains("analysis.pz.device"), "{error}");
-    assert!(error.to_string().contains("XSPICE"), "{error}");
+    assert!(
+        error.to_string().contains("code-model instance 'A1'"),
+        "{error}"
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
