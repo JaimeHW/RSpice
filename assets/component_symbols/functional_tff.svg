@@ -10,11 +10,12 @@
   <path d="M 50,30 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 50,50 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 10,10 H 50 V 70 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 12.5,27 H 16.5 M 14.5,27 V 33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 10,47 L 13.6,50 L 10,53" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 22.8,18.5 V 12.5 H 25.8 L 26.8,13.5 V 14.5 L 25.8,15.5 H 22.8 M 28,18.5 V 12.5 H 31 L 32,13.5 V 14.5 L 31,15.5 H 28 M 30,15.5 L 32,18.5 M 37.2,12.5 H 33.2 V 18.5 H 37.2 M 33.2,15.5 H 36.2" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 26.8,62.5 L 25.8,61.5 H 23.8 L 22.8,62.5 V 66.5 L 23.8,67.5 H 25.8 L 26.8,66.5 M 28,61.5 V 67.5 H 32 M 33.2,67.5 V 61.5 H 36.2 L 37.2,62.5 V 63.5 L 36.2,64.5 H 33.2 M 35.2,64.5 L 37.2,67.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 44.5,27 H 46.5 L 47.5,28 V 32 L 46.5,33 H 44.5 L 43.5,32 V 28 Z M 46,31.5 L 47.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 44.5,47 H 46.5 L 47.5,48 V 52 L 46.5,53 H 44.5 L 43.5,52 V 48 Z M 46,51.5 L 47.5,53" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 43.5,45.4 H 47.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500">
+    <text x="12" y="30" dominant-baseline="central">T</text>
+    <text x="48" y="30" text-anchor="end" dominant-baseline="central" data-turned="46.6 30">Q</text>
+    <text x="48" y="50" text-anchor="end" dominant-baseline="central" text-decoration="overline" data-turned="46.6 50">Q</text>
+    <text x="30" y="12.4" text-anchor="middle" dominant-baseline="hanging">PRE</text>
+    <text x="30" y="67.6" text-anchor="middle">CLR</text>
+  </g>
 </svg>

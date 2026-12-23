@@ -7,8 +7,10 @@
   <path d="M 70,30 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 70,50 H 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 10,4 H 70 V 56 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 16.5,28 L 15.5,27 H 13.5 L 12.5,28 V 32 L 13.5,33 H 15.5 L 16.5,32 M 17.7,27 H 21.7 M 19.7,27 V 33 M 22.9,33 V 27 H 25.9 L 26.9,28 V 29 L 25.9,30 H 22.9 M 24.9,30 L 26.9,33 M 28.1,27 V 33 H 32.1" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 57.1,8 L 56.1,7 H 54.1 L 53.1,8 V 9 L 54.1,10 H 56.1 L 57.1,11 V 12 L 56.1,13 H 54.1 L 53.1,12 M 58.8,7 H 61.8 M 60.3,7 V 13 M 58.8,13 H 61.8 M 63.5,13 V 7 L 67.5,13 V 7" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 57.1,28 L 56.1,27 H 54.1 L 53.1,28 V 29 L 54.1,30 H 56.1 L 57.1,31 V 32 L 56.1,33 H 54.1 L 53.1,32 M 59.3,27 H 61.3 L 62.3,28 V 32 L 61.3,33 H 59.3 L 58.3,32 V 28 Z M 60.8,31.5 L 62.3,33 M 63.5,33 V 27 H 66.5 L 67.5,28 V 29 L 66.5,30 H 63.5 M 65.5,30 L 67.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 53.1,47 H 57.1 M 55.1,47 V 53 M 58.3,53 V 47 H 61.3 L 62.3,48 V 49 L 61.3,50 H 58.3 M 60.3,50 L 62.3,53 M 64,47 H 67 M 65.5,47 V 53 M 64,53 H 67" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500" data-turned-size="7.5">
+    <text x="12" y="30" dominant-baseline="central">CTRL</text>
+    <text x="68" y="10" text-anchor="end" dominant-baseline="central" data-turned="67.4 12">SIN</text>
+    <text x="68" y="30" text-anchor="end" dominant-baseline="central" data-turned="67.4 30">SQR</text>
+    <text x="68" y="50" text-anchor="end" dominant-baseline="central" data-turned="67.4 48">TRI</text>
+  </g>
 </svg>

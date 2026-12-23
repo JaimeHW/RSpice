@@ -5,10 +5,11 @@
   <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 50,10 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 50,30 H 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,4 H 50 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 16.5,8 L 15.5,7 H 13.5 L 12.5,8 V 9 L 13.5,10 H 15.5 L 16.5,11 V 12 L 15.5,13 H 13.5 L 12.5,12" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 12.5,33 V 27 H 15.5 L 16.5,28 V 29 L 15.5,30 H 12.5 M 14.5,30 L 16.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 44.5,7 H 46.5 L 47.5,8 V 12 L 46.5,13 H 44.5 L 43.5,12 V 8 Z M 46,11.5 L 47.5,13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 44.5,27 H 46.5 L 47.5,28 V 32 L 46.5,33 H 44.5 L 43.5,32 V 28 Z M 46,31.5 L 47.5,33" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 43.5,25.4 H 47.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 10,2 H 50 V 38 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500">
+    <text x="12" y="10" dominant-baseline="central">S</text>
+    <text x="12" y="30" dominant-baseline="central">R</text>
+    <text x="48" y="10" text-anchor="end" dominant-baseline="central" data-turned="46.6 10">Q</text>
+    <text x="48" y="30" text-anchor="end" dominant-baseline="central" text-decoration="overline" data-turned="46.6 30">Q</text>
+  </g>
 </svg>

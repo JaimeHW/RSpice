@@ -6,8 +6,10 @@
   <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 90,20 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 10,4 H 90 V 36 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 13,7 H 16 M 14.5,7 V 13 M 13,13 H 16 M 17.7,13 V 7 L 21.7,13 V 7" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 16.5,28 L 15.5,27 H 13.5 L 12.5,28 V 29 L 13.5,30 H 15.5 L 16.5,31 V 32 L 15.5,33 H 13.5 L 12.5,32" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 74.1,17 H 76.1 L 77.1,18 V 22 L 76.1,23 H 74.1 L 73.1,22 V 18 Z M 78.3,17 V 22 L 79.3,23 H 81.3 L 82.3,22 V 17 M 83.5,17 H 87.5 M 85.5,17 V 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 46.25,26 H 48.75 V 22 H 51.25 V 18 H 53.75 V 14" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="upright-steps" d="M 46.25,26 H 48.75 V 22 H 51.25 V 18 H 53.75 V 14" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500">
+    <text x="12" y="10" dominant-baseline="central" data-turned="12 11.6">IN</text>
+    <text x="12" y="30" dominant-baseline="central">S</text>
+    <text x="88" y="20" text-anchor="end" dominant-baseline="central">OUT</text>
+  </g>
 </svg>
