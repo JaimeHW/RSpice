@@ -176,7 +176,7 @@ use rspice_veriloga::canonical_ir::digital_eval::DigitalEvalError;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalSignalId};
 use rspice_veriloga::device::{
-    VerilogADevice, VerilogADeviceCheckpoint, VerilogAEvaluationSnapshot,
+    SolvedStep, VerilogADevice, VerilogADeviceCheckpoint, VerilogAEvaluationSnapshot,
 };
 use rspice_veriloga::four_state::FourStateBit;
 use rspice_veriloga::vm::IntegrationCoefficients;
@@ -1832,6 +1832,12 @@ pub struct MixedSignalHost {
     standalone: Option<Box<StandaloneExecution>>,
     /// The working vectors of the trial machinery, kept across trials.
     scratch: TrialScratch,
+    /// What the analog half's evaluation at the solved candidate gave the
+    /// estimate of the step's error, which is asked for after the trial was
+    /// put back and its charges with it. See [`Self::keep_solved_step`].
+    solved_step: SolvedStep,
+    /// Whether [`Self::solved_step`] is of the last trial opened.
+    solved_step_kept: bool,
     /// Digital processes start only after the circuit-wide analog initialization
     /// barrier. This is separate from the first accepted boundary trial.
     digital_started: bool,
@@ -2374,6 +2380,8 @@ impl MixedSignalHost {
                 accepted_drive_edge: None,
             },
             scratch: TrialScratch::default(),
+            solved_step: SolvedStep::default(),
+            solved_step_kept: false,
             digital_started: false,
             trial: None,
             analog_probes,
@@ -2709,6 +2717,28 @@ impl MixedSignalHost {
     #[doc(hidden)]
     pub fn analog_device(&self) -> &VerilogADevice {
         &self.analog
+    }
+
+    /// Keep what this trial's evaluation gave the estimate of the step's
+    /// error.
+    ///
+    /// Two trials do, and both evaluate the solved candidate itself: the one
+    /// that proves its residual, which is the last load of the step, and the
+    /// candidate inspection where it opens a trial of its own. Any trial
+    /// opened later drops it, so an estimate never reads another attempt's
+    /// charges: a retry, a restart and a resumed run all solve first.
+    pub(crate) fn keep_solved_step(&mut self) {
+        if self.analog.has_step_estimate() {
+            self.analog.keep_solved_step(&mut self.solved_step);
+            self.solved_step_kept = true;
+        }
+    }
+
+    /// What [`Self::keep_solved_step`] kept of the last trial opened. `None`
+    /// means that the error of the step cannot be formed. A module with
+    /// nothing to estimate keeps nothing and says so.
+    pub(crate) fn solved_step(&self) -> Option<&SolvedStep> {
+        (self.solved_step_kept || !self.analog.has_step_estimate()).then_some(&self.solved_step)
     }
 
     pub(crate) fn plan_delay_inputs<'a>(
@@ -4200,6 +4230,7 @@ impl MixedSignalHost {
         final_step: bool,
         probe: bool,
     ) -> Result<(), MixedSignalError> {
+        self.solved_step_kept = false;
         if !self.digital_started {
             return Err(MixedSignalError::TrialProtocol {
                 detail: "digital execution must start before a mixed trial".into(),
@@ -5965,6 +5996,7 @@ impl MixedSignalHost {
         self.standalone = standalone;
         self.digital_started = true;
         self.scratch.ledger.clear();
+        self.solved_step_kept = false;
         self.max_circuit_node = (0..self.analog.num_terminals())
             .map(|terminal| self.analog.node_for_terminal(terminal))
             .chain(

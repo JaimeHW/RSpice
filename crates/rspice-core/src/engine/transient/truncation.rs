@@ -8,10 +8,11 @@ use crate::device::veriloga::RuntimeDynamicCharge;
 use crate::numerics::integration::{LtePrefixWindow, integrated_charge_current};
 
 #[cfg(feature = "veriloga")]
-use rspice_veriloga::device::LaplaceControlSlot;
+use rspice_veriloga::device::{LaplaceControlSlot, SolvedStep, VerilogADevice};
 
 /// Only explicitly controlled Laplace sites enter the transient walk.
-/// The topology is fixed and candidate storage stays on each instance.
+/// The topology is fixed. Candidate storage stays on each instance, and for a
+/// mixed module on its host.
 #[cfg(feature = "veriloga")]
 pub(super) enum LaplaceControl {
     Analog {
@@ -48,11 +49,16 @@ impl LaplaceControl {
         previous_dt: Value,
         reltol: Value,
     ) -> Option<Value> {
-        let (instance, slot) = match *self {
-            Self::Analog { device, slot } => (circuit.veriloga_devices().get(device)?, slot),
-            Self::Mixed { host, slot } => (circuit.mixed_signal_hosts[host].analog_device(), slot),
+        let (instance, solved, slot) = match *self {
+            Self::Analog { device, slot } => (circuit.veriloga_devices().get(device)?, None, slot),
+            // The module's charge walk refuses the estimate where nothing was
+            // kept.
+            Self::Mixed { host, slot } => {
+                let host = &circuit.mixed_signal_hosts[host];
+                (host.analog_device(), Some(host.solved_step()?), slot)
+            }
         };
-        instance.laplace_truncation_limit(slot, dt, previous_dt, reltol)
+        instance.laplace_truncation_limit(solved, slot, dt, previous_dt, reltol)
     }
 }
 
@@ -2719,11 +2725,11 @@ impl Engine {
         // transient decks their convergence.
         let mut limit = 2.0 * dt;
 
-        let mut walk = |device: &crate::device::veriloga::VerilogADevice| {
+        let mut walk = |device: &VerilogADevice, solved: Option<&SolvedStep>| {
             // Most conductances have no charge. Compute the port swing once,
             // on the first actual charge, then share it across the rows.
             let mut voltage_scale = None;
-            device.visit_dynamic_charges(&mut |charge| {
+            device.visit_dynamic_charges(solved, &mut |charge| {
                 let RuntimeDynamicCharge {
                     current: q_curr,
                     previous: q_prev,
@@ -2774,10 +2780,13 @@ impl Engine {
         };
 
         for device in circuit.veriloga_devices().iter() {
-            walk(device);
+            walk(device, None);
         }
+        // A mixed module's trial is put back before this walk, and its charges
+        // with it. The host kept those of the solved step; without them the
+        // error of the step cannot be formed.
         for host in &circuit.mixed_signal_hosts {
-            walk(host.analog_device());
+            walk(host.analog_device(), Some(host.solved_step()?));
         }
 
         Some(limit)
@@ -4897,6 +4906,48 @@ R2 b 0 1k
             Some(2.0 * dt),
             "a deck with no runtime charge must bound nothing rather than refuse a bound"
         );
+    }
+
+    /// A mixed module's host keeps the charges of the step it solved last.
+    /// Where it kept none, the estimate refuses for the deck: an unconstraining
+    /// bound would leave the step to nobody. A module with nothing to estimate
+    /// has nothing to keep and bounds nothing.
+    #[test]
+    #[cfg(feature = "veriloga")]
+    fn a_mixed_module_without_a_solved_step_has_no_estimate() {
+        let dt = 1.0e-9;
+        for (body, expected) in [("ddt(1p*V(p))", None), ("1u*V(p)", Some(2.0 * dt))] {
+            let mut circuit =
+                build_truncation_circuit("one node\nV1 a 0 1\nR1 a 0 1k\n.OP\n.END\n");
+            let source = format!(
+                "module m(p); inout p; electrical p; reg q; initial q=0; always #7 q=~q;\n\
+                 analog I(p)<+{body};\nendmodule\n"
+            );
+            circuit.mixed_signal_hosts.push(
+                crate::xspice::verilog::MixedSignalHost::compile(
+                    &source,
+                    None,
+                    "x1",
+                    &[1],
+                    crate::xspice::event_scheduler::SchedulerLimits::default(),
+                )
+                .unwrap(),
+            );
+            let limit = Engine::runtime_veriloga_ngspice_truncation_limit(
+                &circuit,
+                None,
+                TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
+                dt,
+                dt,
+                NgspiceTruncationTolerances {
+                    reltol: 1.0e-3,
+                    current_abstol: 1.0e-12,
+                    charge_abstol: 1.0e-14,
+                    trtol: 7.0,
+                },
+            );
+            assert_eq!(limit, expected, "{body}");
+        }
     }
 
     /// Coverage is decided per route, not per value. The table is the whole

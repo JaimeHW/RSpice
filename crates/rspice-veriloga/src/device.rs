@@ -1329,6 +1329,33 @@ pub struct RuntimeDynamicCharge {
     pub companion_previous: f64,
 }
 
+/// What one evaluation gave the quantities a step's error is estimated from:
+/// each `ddt` operand's charge, and the states of each Laplace filter whose
+/// output has a tolerance of its own.
+///
+/// A plain instance holds these until its next evaluation. A mixed module's
+/// trial withdraws them when it is put back
+/// ([`VerilogADevice::restore_evaluation_state`]), so its host keeps them here
+/// for the estimate that follows ([`VerilogADevice::keep_solved_step`]).
+#[derive(Clone, Default)]
+pub struct SolvedStep {
+    /// One entry per charge slot.
+    charges: Vec<SolvedCharge>,
+    /// One entry per Laplace filter, empty where nothing is estimated.
+    filters: Vec<Vec<crate::laplace::LaplaceOutputState>>,
+    /// The rules of the `ddt` operands and of the filters.
+    ddt_rule: crate::vm::IntegrationCoefficients,
+    state_rule: crate::vm::IntegrationCoefficients,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SolvedCharge {
+    charge: f64,
+    rate: f64,
+    /// Whether the evaluation reached the operator.
+    evaluated: bool,
+}
+
 /// Reusable, ephemeral image of evaluated scalar variables and reporting state.
 /// The mixed host restores solver/discrete inputs separately. Accepted operator
 /// histories stay in the device; this is not a persistent checkpoint. Limiter
@@ -6199,9 +6226,11 @@ impl VerilogADevice {
         local.chain(coupled)
     }
 
-    /// Step bound from the companion rule that produced the candidate.
+    /// Step bound from the companion rule that produced the candidate: the one
+    /// the instance holds, or the one `solved` kept before it was withdrawn.
     pub fn laplace_truncation_limit(
         &self,
+        solved: Option<&SolvedStep>,
         slot: LaplaceControlSlot,
         dt: f64,
         previous_dt: f64,
@@ -6209,27 +6238,49 @@ impl VerilogADevice {
     ) -> Option<f64> {
         let ctx = &self.context;
         match slot {
-            LaplaceControlSlot::Filter(index) => self.laplace_filter(index)?.truncation_limit(
-                ctx.state_integration_coefficients(),
-                dt,
-                previous_dt,
-                reltol,
-            ),
+            LaplaceControlSlot::Filter(index) => {
+                let filter = self.laplace_filter(index)?;
+                let Some(solved) = solved else {
+                    return filter.truncation_limit(
+                        ctx.state_integration_coefficients(),
+                        dt,
+                        previous_dt,
+                        reltol,
+                    );
+                };
+                let states = solved.filters.get(index)?;
+                if states.is_empty() || !solved.state_rule.active {
+                    return None;
+                }
+                crate::laplace::StateSpaceFilter::output_truncation_limit(
+                    solved.state_rule,
+                    dt,
+                    previous_dt,
+                    reltol,
+                    filter.output_abstol()?,
+                    states.iter().copied(),
+                )
+            }
             LaplaceControlSlot::Coupled { index, abstol } => {
-                let rule = ctx.integration_coefficients();
-                if !rule.active
-                    || !*ctx.state_initialized.get(index)?
-                    || *ctx.state_candidate_valid.get(index)?
-                        != crate::vm::INTEGRATION_CANDIDATE_VALID
-                {
+                let (rule, solved) = match solved {
+                    None => (ctx.integration_coefficients(), self.solved_charge(index)?),
+                    Some(solved) => {
+                        let at = self
+                            .dynamic_charge_slots
+                            .iter()
+                            .position(|&slot| slot == index)?;
+                        (solved.ddt_rule, *solved.charges.get(at)?)
+                    }
+                };
+                if !rule.active || !*ctx.state_initialized.get(index)? || !solved.evaluated {
                     return None;
                 }
                 let output = crate::laplace::LaplaceOutputState {
                     weight: 1.0,
-                    current: *ctx.state_values.get(index)?,
+                    current: solved.charge,
                     previous: *ctx.state_values_prev.get(index)?,
                     older: *ctx.state_values_older.get(index)?,
-                    slope: *ctx.state_derivatives.get(index)?,
+                    slope: solved.rate,
                     previous_slope: *ctx.state_derivatives_prev.get(index)?,
                 };
                 crate::laplace::StateSpaceFilter::output_truncation_limit(
@@ -6242,6 +6293,49 @@ impl VerilogADevice {
                 )
             }
         }
+    }
+
+    /// What the last evaluation gave the `ddt` operand of `slot`.
+    fn solved_charge(&self, slot: usize) -> Option<SolvedCharge> {
+        let ctx = &self.context;
+        Some(SolvedCharge {
+            charge: *ctx.state_values.get(slot)?,
+            rate: *ctx.state_derivatives.get(slot)?,
+            evaluated: *ctx.state_candidate_valid.get(slot)?
+                == crate::vm::INTEGRATION_CANDIDATE_VALID,
+        })
+    }
+
+    /// Whether a step's error is estimated from anything in this instance.
+    pub fn has_step_estimate(&self) -> bool {
+        !self.dynamic_charge_slots.is_empty()
+            || self
+                .context
+                .laplace_filters
+                .iter()
+                .any(|filter| filter.output_abstol().is_some())
+    }
+
+    /// Copy what the last evaluation gave the step's estimates, for a caller
+    /// that withdraws that evaluation before it asks for them.
+    pub fn keep_solved_step(&self, solved: &mut SolvedStep) {
+        solved.charges.clear();
+        solved.charges.extend(
+            self.dynamic_charge_slots
+                .iter()
+                .map(|&slot| self.solved_charge(slot).unwrap_or_default()),
+        );
+        solved
+            .filters
+            .resize_with(self.context.laplace_filters.len(), Vec::new);
+        for (states, filter) in solved.filters.iter_mut().zip(&self.context.laplace_filters) {
+            states.clear();
+            if filter.output_abstol().is_some() {
+                states.extend(filter.output_states().into_iter().flatten());
+            }
+        }
+        solved.ddt_rule = self.context.integration_coefficients();
+        solved.state_rule = self.context.state_integration_coefficients();
     }
 
     /// Which of `operators` the analog body's bytecode uses.
@@ -6412,10 +6506,21 @@ impl VerilogADevice {
     /// acceptance restored, which equals its own previous accepted value and
     /// so differences to nothing. That is the right answer for a site that is
     /// not integrating rather than a stale one.
-    pub fn visit_dynamic_charges(&self, visit: &mut dyn FnMut(RuntimeDynamicCharge)) {
+    ///
+    /// `solved` is what the host of a mixed module kept of that load before it
+    /// put the trial back; without it the instance's own lane is read.
+    pub fn visit_dynamic_charges(
+        &self,
+        solved: Option<&SolvedStep>,
+        visit: &mut dyn FnMut(RuntimeDynamicCharge),
+    ) {
         let charge = |index: usize, slot: usize| {
+            let current = match solved {
+                Some(solved) => solved.charges.get(index).map(|solved| &solved.charge),
+                None => self.context.state_values.get(slot),
+            };
             let (Some(&current), Some(&previous), Some(&older), Some(&companion_previous)) = (
-                self.context.state_values.get(slot),
+                current,
                 self.context.state_values_prev.get(slot),
                 self.context.state_values_older.get(slot),
                 self.context.state_derivatives_prev.get(slot),

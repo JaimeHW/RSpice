@@ -244,6 +244,10 @@ pub(crate) struct CircuitScheduler {
     /// during one it holds the place-holders the instances swapped out.
     #[cfg(feature = "veriloga")]
     pub(in crate::circuit) ledgers: Vec<crate::xspice::verilog::CandidateLedger>,
+    /// Whether the next probe trial evaluates the solved candidate; see
+    /// `CircuitData::mark_mixed_trial_solved`.
+    #[cfg(feature = "veriloga")]
+    pub(in crate::circuit) mixed_trial_is_solved: bool,
     /// The minimum timestep of the candidate inspection the next probe trial
     /// is to record its findings for; see
     /// [`super::MixedInspectionRecord`].
@@ -283,6 +287,8 @@ impl CircuitScheduler {
             ledgers: Vec::new(),
             #[cfg(feature = "veriloga")]
             equilibrium_committed: false,
+            #[cfg(feature = "veriloga")]
+            mixed_trial_is_solved: false,
             #[cfg(feature = "veriloga")]
             inspection_request: None,
             #[cfg(feature = "veriloga")]

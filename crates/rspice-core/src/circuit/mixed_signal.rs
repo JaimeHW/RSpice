@@ -1098,6 +1098,7 @@ impl CircuitData {
                 let converter_stepped = self.boundary_converter_stepped_at_accepted_point();
                 InspectionKey::of(candidate, companion, minimum_timestep, converter_stepped)
             });
+        let solved = std::mem::take(&mut self.scheduler.mixed_trial_is_solved);
         let mut trial = self.open_trial(candidate, kind, companion, None)?;
         let mut record = None;
         let stamped = (|| {
@@ -1125,6 +1126,11 @@ impl CircuitData {
                     .map_err(SimulationError::from)?;
             }
             trial.stamp(matrix, rhs, voltages, weight)?;
+            if solved {
+                for &index in trial.participants().iter() {
+                    trial.hosts_mut()[index as usize].keep_solved_step();
+                }
+            }
             if let Some(Some((key, refinement, finishing))) = roots {
                 let participants = trial.participants();
                 record = record_inspection(trial.hosts_mut(), &participants, refinement, finishing)
@@ -1141,6 +1147,13 @@ impl CircuitData {
             self.scheduler.inspection_record = record;
         }
         finished
+    }
+
+    /// Say whether the next probe trial evaluates the solved candidate, so
+    /// that every mixed module keeps what the estimate of the step's error
+    /// reads (`MixedSignalHost::keep_solved_step`).
+    pub(crate) fn mark_mixed_trial_solved(&mut self, solved: bool) {
+        self.scheduler.mixed_trial_is_solved = solved;
     }
 
     /// Ask the next probe trial to record what the candidate inspection at
@@ -1758,6 +1771,7 @@ impl CircuitData {
                 let host = &mut trial.hosts_mut()[index as usize];
                 let inspected = (|| {
                     host.stamp_in(voltages, pass, |_, _, _| {}, |_, _| {})?;
+                    host.keep_solved_step();
                     discontinuity |= host.candidate_discontinuity();
                     let requested = refinement.inspect(host.analog_device()).map_err(|error| {
                         crate::xspice::verilog::MixedSignalError::Analog {

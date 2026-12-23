@@ -408,4 +408,60 @@ endmodule
             );
         }
     }
+
+    /// A trial is put back with its charges, and the error of the step is
+    /// estimated afterwards, from what the host kept of the trial that solved
+    /// it. Any other trial, an acceptance and a restored checkpoint leave
+    /// nothing to estimate from, so no attempt reads another one's charges.
+    #[test]
+    fn a_step_estimate_reads_only_the_charges_of_the_step_solved_last() {
+        let source = r#"
+`timescale 1ns/1ns
+module stored(p); inout p; electrical p;
+reg clk; initial clk=0; always #7 clk=~clk;
+analog I(p)<+ddt(1e-12*V(p));
+endmodule
+"#;
+        let mut host =
+            MixedSignalHost::compile(source, None, "store", &[1], SchedulerLimits::default())
+                .unwrap();
+        let estimated = |host: &MixedSignalHost| {
+            host.solved_step().map(|solved| {
+                let mut charges = Vec::new();
+                host.analog_device()
+                    .visit_dynamic_charges(Some(solved), &mut |charge| {
+                        charges.push((charge.current, charge.previous));
+                    });
+                charges
+            })
+        };
+        let attempt = |host: &mut MixedSignalHost, dt: f64, voltage: f64, solved: bool| {
+            let rule = IntegrationCoefficients::backward_euler(dt).unwrap();
+            host.begin_trial(1e-9 + dt, dt, rule, false, false).unwrap();
+            host.stamp(&[voltage], |_, _, _| {}, |_, _| {}).unwrap();
+            if solved {
+                host.keep_solved_step();
+            }
+            host.reject_trial().unwrap();
+        };
+        for (time, voltage) in [(0.0, 1.0), (1e-9, 2.0)] {
+            begin(&mut host, time);
+            host.settle_analog_bridges(&[voltage]).unwrap();
+            host.stamp(&[voltage], |_, _, _| {}, |_, _| {}).unwrap();
+            host.accept_trial().unwrap();
+        }
+        assert_eq!(estimated(&host), None);
+        let accepted = host.checkpoint().unwrap();
+
+        attempt(&mut host, 2e-9, 5.0, true);
+        assert_eq!(estimated(&host), Some(vec![(5e-12, 2e-12)]));
+        // That step is refused. A shorter one starts with a Newton iterate.
+        attempt(&mut host, 1e-9, 4.0, false);
+        assert_eq!(estimated(&host), None);
+        attempt(&mut host, 1e-9, 3.0, true);
+        assert_eq!(estimated(&host), Some(vec![(3e-12, 2e-12)]));
+
+        host.restore(&accepted).unwrap();
+        assert_eq!(estimated(&host), None);
+    }
 }

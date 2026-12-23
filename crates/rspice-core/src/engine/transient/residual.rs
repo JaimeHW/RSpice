@@ -3027,7 +3027,9 @@ impl Engine {
                 direct.then_some(&mut *correction),
             )?;
         } else {
-            self.stamp_transient_system_with_generated_mode(
+            #[cfg(feature = "veriloga")]
+            circuit.mark_mixed_trial_solved(true);
+            let stamped = self.stamp_transient_system_with_generated_mode(
                 circuit,
                 matrix,
                 rhs,
@@ -3041,7 +3043,10 @@ impl Engine {
                 0.0,
                 crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
                 direct.then_some(&mut *correction),
-            )?;
+            );
+            #[cfg(feature = "veriloga")]
+            circuit.mark_mixed_trial_solved(false);
+            stamped?;
         }
         // A rate-limited output that this evaluation put on its line was not
         // stamped with the model's own value, so the balance proves nothing.

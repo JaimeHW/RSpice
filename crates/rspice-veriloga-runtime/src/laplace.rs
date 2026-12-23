@@ -255,6 +255,7 @@ struct TransferFunctionCoefficients {
 }
 
 /// A state’s contribution to the dynamic output over one candidate step.
+#[derive(Debug, Clone, Copy)]
 pub struct LaplaceOutputState {
     pub weight: f64,
     pub current: f64,
@@ -831,22 +832,33 @@ impl StateSpaceFilter {
     ) -> Option<f64> {
         let rule = rule.into();
         let abstol = self.output_abstol?;
-        if !self.candidate_valid || self.candidate_seeds_history || !rule.active {
+        let states = self.output_states()?;
+        if !rule.active {
             return None;
         }
-        let states = self
-            .c
-            .iter()
-            .enumerate()
-            .map(|(i, &weight)| LaplaceOutputState {
-                weight,
-                current: self.state[i],
-                previous: self.state_prev[i],
-                older: self.state_older[i],
-                slope: self.state_derivative[i],
-                previous_slope: self.derivative_prev[i],
-            });
         Self::output_truncation_limit(rule, dt, previous_dt, reltol, abstol, states)
+    }
+
+    /// The states [`Self::truncation_limit`] reads, while there is a candidate
+    /// to compare with accepted history. A caller that has to withdraw the
+    /// candidate before it asks for the limit keeps these.
+    pub fn output_states(&self) -> Option<impl Iterator<Item = LaplaceOutputState> + '_> {
+        if !self.candidate_valid || self.candidate_seeds_history {
+            return None;
+        }
+        Some(
+            self.c
+                .iter()
+                .enumerate()
+                .map(|(i, &weight)| LaplaceOutputState {
+                    weight,
+                    current: self.state[i],
+                    previous: self.state_prev[i],
+                    older: self.state_older[i],
+                    slope: self.state_derivative[i],
+                    previous_slope: self.derivative_prev[i],
+                }),
+        )
     }
 
     /// Both the local realization and a solver-coupled output use the
