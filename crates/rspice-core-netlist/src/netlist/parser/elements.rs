@@ -9775,39 +9775,61 @@ fn validate_resolved_source_multiplicity(
 /// below for a negative one, and no current otherwise. Only the sign of the
 /// integer part of `DIR` counts; with `DIR` zero or absent the source stays
 /// linear and `VTO` has no effect (LTspice 26.1.1 batch runs).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct SquareLawThreshold {
-    vto: Value,
-    conducts_above: bool,
+    vto: ParametricValue,
+    dir: ParametricValue,
 }
 
 impl SquareLawThreshold {
-    fn current(self, gain: &str, ctrl_pos: &str, ctrl_neg: &str) -> String {
-        let vto = if self.vto < 0.0 {
-            format!("({})", self.vto)
-        } else {
-            self.vto.to_string()
+    fn current(&self, gain: &str, ctrl_pos: &str, ctrl_neg: &str) -> String {
+        let vto = match &self.vto {
+            ParametricValue::Resolved(vto) if *vto >= 0.0 => vto.to_string(),
+            ParametricValue::Resolved(vto) => format!("({vto})"),
+            other => format!("({})", parametric_text(other)),
         };
         let control = format!("V({ctrl_pos},{ctrl_neg})");
-        let (sign, overdrive) = if self.conducts_above {
-            ("", format!("max({control}-{vto},0)"))
-        } else {
-            ("-", format!("max({vto}-{control},0)"))
-        };
-        format!("{sign}{gain}*{overdrive}*{overdrive}")
+        let above = format!("max({control}-{vto},0)");
+        let below = format!("max({vto}-{control},0)");
+        let above = format!("{gain}*{above}*{above}");
+        let below = format!("-{gain}*{below}*{below}");
+        match &self.dir {
+            ParametricValue::Resolved(dir) if *dir > 0.0 => above,
+            ParametricValue::Resolved(_) => below,
+            // Each instance has its own direction.
+            dir => {
+                let dir = parametric_text(dir);
+                format!("if(({dir})>=1,{above},if(({dir})<=-1,{below},{gain}*{control}))")
+            }
+        }
+    }
+}
+
+/// How an expression reads a number that is still written as text.
+fn parametric_text(value: &ParametricValue) -> String {
+    match value {
+        ParametricValue::Resolved(value) => value.to_string(),
+        ParametricValue::Expression(text)
+        | ParametricValue::String(text)
+        | ParametricValue::StringExpression(text) => text.clone(),
+        ParametricValue::Array(values) => {
+            let values = values.iter().map(parametric_text).collect::<Vec<_>>();
+            format!("[{}]", values.join(" "))
+        }
     }
 }
 
 /// Takes `VTO=` and `DIR=` off a linear G line, wherever they stand after the
-/// control nodes. Both need values known where the source is read.
+/// control nodes.
 fn take_square_law_threshold(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,
     name: &str,
+    in_subcircuit: bool,
 ) -> Result<Option<SquareLawThreshold>, ParseError> {
-    let mut vto = 0.0;
-    let mut dir = 0.0;
+    let mut vto = ParametricValue::Resolved(0.0);
+    let mut dir = ParametricValue::Resolved(0.0);
     loop {
         let base = stream.checkpoint();
         let tokens = stream.remaining_line_tokens();
@@ -9831,9 +9853,11 @@ fn take_square_law_threshold(
         };
         let mut probe = stream.clone();
         probe.restore_checkpoint(base + index + 2);
-        let value = expect_value(&mut probe, line_num, params)
+        let value = take_instance_value(&mut probe, line_num, params, in_subcircuit)
             .ok()
-            .filter(|value| value.is_finite())
+            .filter(
+                |value| !matches!(value, ParametricValue::Resolved(value) if !value.is_finite()),
+            )
             .ok_or_else(|| ParseError::Syntax {
                 line: line_num,
                 message: format!(
@@ -9845,13 +9869,14 @@ fn take_square_law_threshold(
         if key == "VTO" {
             vto = value;
         } else {
-            dir = value.trunc();
+            dir = match value {
+                ParametricValue::Resolved(value) => ParametricValue::Resolved(value.trunc()),
+                other => other,
+            };
         }
     }
-    Ok((dir != 0.0).then_some(SquareLawThreshold {
-        vto,
-        conducts_above: dir > 0.0,
-    }))
+    let linear = matches!(dir, ParametricValue::Resolved(dir) if dir == 0.0);
+    Ok((!linear).then_some(SquareLawThreshold { vto, dir }))
 }
 
 /// Shared implementation for E (VCVS) and G (VCCS) parsing, covering the
@@ -10258,7 +10283,7 @@ fn parse_voltage_controlled_source(
             let threshold = if is_voltage_output {
                 None
             } else {
-                take_square_law_threshold(stream, line_num, params, &name)?
+                take_square_law_threshold(stream, line_num, params, &name, defer_simple_param_refs)?
             };
             let mut gain_direction = 0.0.into();
             let (gain, gain_expr) = expect_deferrable_controlled_source_value(

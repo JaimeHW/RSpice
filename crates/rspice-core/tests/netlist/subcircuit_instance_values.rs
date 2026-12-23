@@ -109,3 +109,23 @@ fn a_parallel_resistance_of_zero_is_none_in_the_instance_that_gives_it() {
         ".subckt cell p q RP=0\nR1 p q 1k\nC1 q 0 1u Rpar={RP}\n.ends\n",
     );
 }
+
+/// LTspice's square law `1m*(V(p) - VTO)^2` with 2 V at `p`, into 1 kohm.
+/// `DIR=-1` conducts below the threshold instead, the other way, and a
+/// `DIR` whose integer part is zero leaves the source linear.
+#[test]
+fn a_square_law_sources_threshold_and_direction_are_the_instances() {
+    assert_voltages(
+        &[
+            ("VT=1", 1.0),
+            ("VT=0.5", 2.25),
+            ("VT=-1", 9.0),
+            ("VT=3", 0.0),
+            ("VT=3 DR=-1", -1.0),
+            ("VT=1 DR=0", 2.0),
+            ("VT=1 DR=-0.5", 2.0),
+            ("", 4.0),
+        ],
+        ".subckt cell p q VT=0 DR=1\nG1 0 q p 0 1m vto={VT} dir={DR}\n.ends\n",
+    );
+}
