@@ -111,7 +111,7 @@ pub(super) fn try_build_mixed_signal_instance(
     let crate::netlist::ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
         return Ok(false);
     };
-    let Some(artifact) = prepared.canonical_ir.as_deref() else {
+    let Some(artifact) = prepared.canonical_ir.as_ref() else {
         // Only a native build can reach here without an artifact, and it has
         // already refused for its own reason; an interpreter build without one
         // simply has no plan to consult, which is the analog route.

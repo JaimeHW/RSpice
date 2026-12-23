@@ -18,7 +18,7 @@ pub(super) enum ConnectExecution {
 #[derive(Debug)]
 struct CompiledConnectBody {
     model: Arc<rspice_veriloga::CompiledModel>,
-    artifact: Arc<rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
+    artifact: rspice_veriloga::device::VerifiedArtifact,
 }
 
 /// Shared executable code; instance state is allocated independently by the
@@ -160,9 +160,11 @@ pub(super) fn materialize(
                 )
             }
         })?;
+        let artifact = rspice_veriloga::device::VerifiedArtifact::verify(runtime.canonical_ir)
+            .map_err(|found| refusal(super::artifact_fault(&found)))?;
         let _ = body.compiled.set(CompiledConnectBody {
             model: Arc::new(runtime.model),
-            artifact: Arc::new(runtime.canonical_ir),
+            artifact,
         });
     }
     let compiled = body.compiled.get().expect("compiled connection body");
@@ -283,7 +285,7 @@ pub(super) fn materialize(
     // them again could alter $param_given or reinterpret exact folded values.
     let prepared = PreparedInstance {
         model: Arc::clone(&compiled.model),
-        canonical_ir: Some(Arc::clone(&compiled.artifact)),
+        canonical_ir: Some(compiled.artifact.clone()),
         overrides: Vec::new(),
         temperature,
         multiplicity: None,

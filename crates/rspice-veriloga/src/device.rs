@@ -37,12 +37,14 @@ mod delay;
 mod model_facts;
 mod pole_zero;
 mod setup;
+mod verified_artifact;
 pub use ddt_history::DdtHistory;
 pub use delay::DelayDriver;
 pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
 pub(crate) use setup::SetupValue;
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) use setup::parameter_operands;
+pub use verified_artifact::VerifiedArtifact;
 
 use crate::canonical_ir::CanonicalIrArtifact;
 #[cfg(all(
@@ -3357,13 +3359,13 @@ impl VerilogADevice {
     /// [`Self::try_new_with_simulation_parameters_and_control`] for one of a
     /// design's instances, whose model and artifact its other instances of
     /// the model share. What construction derives from the model and the
-    /// artifact alone (the artifact checked against the model, the
+    /// artifact alone (the artifact compared with the model, the
     /// grouped-noise plan) is done for the first instance and taken by the
     /// rest while both are alive.
     pub fn try_new_shared_with_simulation_parameters_and_control(
         name: impl Into<SmolStr>,
         model: std::sync::Arc<CompiledModel>,
-        artifact: Option<&std::sync::Arc<CanonicalIrArtifact>>,
+        artifact: Option<&VerifiedArtifact>,
         nodes: &[usize],
         parameters: &[(&str, f64)],
         simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
@@ -3374,14 +3376,15 @@ impl VerilogADevice {
             model,
             nodes,
             artifact.map(|artifact| &**artifact),
-            artifact,
+            artifact.map(VerifiedArtifact::shared),
             parameters,
             simulation_parameters,
             control,
         )
     }
 
-    /// `shared_artifact`, when given, is `canonical_artifact`'s `Arc`.
+    /// `shared_artifact`, when given, is `canonical_artifact`'s `Arc`, from a
+    /// [`VerifiedArtifact`].
     #[allow(clippy::too_many_arguments)]
     fn try_new_inner(
         name: impl Into<SmolStr>,
@@ -3479,12 +3482,14 @@ impl VerilogADevice {
         };
         // Validate before looking up a compiled image: a cache hit skips the
         // backend compiler, including its artifact checks.
+        let compare = if shared_artifact.is_some() {
+            crate::canonical_compat::validate_canonical_artifact_layout_for_model
+        } else {
+            crate::canonical_compat::validate_canonical_artifact_identity_for_model
+        };
         if !already_checked
             && let Some(artifact) = canonical_artifact
-            && let Err(detail) =
-                crate::canonical_compat::validate_canonical_artifact_identity_for_model(
-                    &model, artifact,
-                )
+            && let Err(detail) = compare(&model, artifact)
         {
             canonical_noise_plan.abandon();
             return Err(VmError::InvalidModel(format!(
@@ -13762,7 +13767,7 @@ endmodule
 
 #[cfg(test)]
 mod shared_checks_tests {
-    use super::{CanonicalNoisePlan, CheckedModel, VerilogADevice};
+    use super::{CanonicalNoisePlan, CheckedModel, VerifiedArtifact, VerilogADevice};
     use crate::canonical_ir::CanonicalIrArtifact;
     use crate::{CompilerOptions, VerilogACompiler};
     use std::sync::Arc;
@@ -13786,13 +13791,14 @@ endmodule
 "#;
         let compiler = VerilogACompiler::new(CompilerOptions::default());
         let model = Arc::new(compiler.compile(source).expect("the model compiles"));
-        let artifact = Arc::new(
+        let artifact = VerifiedArtifact::verify(
             compiler
                 .compile_canonical_ir(source)
                 .expect("the canonical IR compiles"),
-        );
+        )
+        .expect("the canonical IR is whole");
         assert!(CanonicalNoisePlan::required_for(&model));
-        let instance = |name: &str, artifact: &Arc<CanonicalIrArtifact>| {
+        let instance = |name: &str, artifact: &VerifiedArtifact| {
             VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
                 name,
                 Arc::clone(&model),
@@ -13813,11 +13819,12 @@ endmodule
         let second = instance("X2", &artifact);
         assert!(Arc::ptr_eq(&plan(&first), &plan(&second)));
 
-        let copy = Arc::new(CanonicalIrArtifact::clone(&artifact));
+        let copy = VerifiedArtifact::verify(CanonicalIrArtifact::clone(&artifact))
+            .expect("the copy is whole");
         let third = instance("X3", &copy);
         assert!(!Arc::ptr_eq(&plan(&first), &plan(&third)));
 
-        let dropped = Arc::downgrade(&artifact);
+        let dropped = Arc::downgrade(artifact.shared());
         drop((first, second, third, artifact, copy));
         assert!(
             CheckedModel::entries()
@@ -13862,7 +13869,7 @@ endmodule
             VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
                 "X1",
                 Arc::new(report.model),
-                Some(&Arc::new(report.canonical_ir)),
+                Some(&VerifiedArtifact::verify(report.canonical_ir).expect("the IR is whole")),
                 &[1, 0],
                 &[],
                 Default::default(),

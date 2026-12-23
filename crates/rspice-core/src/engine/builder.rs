@@ -214,6 +214,17 @@ fn veriloga_construction_kind(error: &rspice_veriloga::vm::VmError) -> crate::El
     }
 }
 
+/// The first thing validation found wrong with a compiled artifact.
+#[cfg(feature = "veriloga")]
+fn artifact_fault(found: &[rspice_veriloga::canonical_ir::IrDiagnostic]) -> String {
+    let detail = found
+        .first()
+        .map_or("canonical artifact validation failed", |diagnostic| {
+            diagnostic.message.as_str()
+        });
+    format!("canonical Verilog-A artifact failed integrity validation: {detail}")
+}
+
 /// What a Verilog-A instance's temperature key says, once the master has
 /// declined to claim the name.
 #[cfg(feature = "veriloga")]
@@ -8033,7 +8044,8 @@ impl Engine {
                         veriloga_models
                             .get(&normalize_model_key(master))
                             .and_then(|binding| binding.model.as_ref())
-                            .and_then(|entry| entry.canonical_ir.clone())
+                            .and_then(|entry| entry.canonical_ir.as_ref())
+                            .map(|artifact| std::sync::Arc::clone(artifact.shared()))
                     })?
             {
                 return self.elaborate_circuit(
@@ -11358,7 +11370,7 @@ impl Engine {
                             if let Some(artifact) = &prepared.canonical_ir {
                                 circuit.veriloga_instance_modules.insert(
                                     element.name.to_ascii_lowercase(),
-                                    std::sync::Arc::clone(artifact),
+                                    std::sync::Arc::clone(artifact.shared()),
                                 );
                             }
                             circuit.add_veriloga_device(device);

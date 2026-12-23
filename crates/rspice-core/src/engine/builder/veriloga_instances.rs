@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rspice_veriloga::CompiledModel;
-use rspice_veriloga::canonical_ir::CanonicalIrArtifact;
+use rspice_veriloga::device::VerifiedArtifact;
 
 use super::refuse_veriloga_instance as refuse;
 use super::veriloga_cache::{CachedVerilogAModel, VerilogACompileControl};
@@ -19,7 +19,7 @@ use crate::{ElaborationErrorKind, SimulationError};
 /// identify immutable source artifacts for this cache's lifetime.
 pub(super) type InstanceSpecializations = std::collections::HashMap<
     (usize, usize, Vec<(String, SpecializedValue)>),
-    (Arc<CompiledModel>, Arc<CanonicalIrArtifact>),
+    (Arc<CompiledModel>, VerifiedArtifact),
 >;
 
 /// One override in a specialization key: a number by its bits, a string by
@@ -33,7 +33,7 @@ pub(super) enum SpecializedValue {
 
 pub(super) struct PreparedInstance<'a> {
     pub model: Arc<CompiledModel>,
-    pub canonical_ir: Option<Arc<CanonicalIrArtifact>>,
+    pub canonical_ir: Option<VerifiedArtifact>,
     pub overrides: Vec<(&'a str, f64)>,
     pub temperature: f64,
     pub multiplicity: Option<f64>,
@@ -698,7 +698,15 @@ pub(super) fn prepare<'a>(
             // The specialization compiled the artifact's expanded text, so its
             // analog tasks take the places the model it specializes gave them.
             runtime.model.locate_analog_tasks_as(&entry.model);
-            let specialized = (Arc::new(runtime.model), Arc::new(runtime.canonical_ir));
+            let artifact = VerifiedArtifact::verify(runtime.canonical_ir).map_err(|found| {
+                refuse(
+                    &element.name,
+                    subckt_name,
+                    ElaborationErrorKind::CacheCorrupt,
+                    super::artifact_fault(&found),
+                )
+            })?;
+            let specialized = (Arc::new(runtime.model), artifact);
             specializations.insert(key, specialized.clone());
             specialized
         };

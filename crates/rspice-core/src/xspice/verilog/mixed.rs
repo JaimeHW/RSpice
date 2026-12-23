@@ -2119,10 +2119,21 @@ impl MixedSignalHost {
         scheduler_limits: SchedulerLimits,
         control: &dyn rspice_veriloga::PipelineControl,
     ) -> Result<Self, MixedSignalError> {
+        let canonical_ir = rspice_veriloga::device::VerifiedArtifact::verify(canonical_ir.clone())
+            .map_err(|found| MixedSignalError::Compile {
+                detail: format!(
+                    "analog device construction failed: {}",
+                    found
+                        .first()
+                        .map_or("canonical artifact validation failed", |fault| fault
+                            .message
+                            .as_str(),)
+                ),
+            })?;
         let host = Self::from_compiled_with_analog_setup(
             instance,
             model,
-            canonical_ir,
+            &canonical_ir,
             terminal_nodes,
             &[],
             scheduler_limits,
@@ -2154,7 +2165,7 @@ impl MixedSignalHost {
     pub fn from_compiled_with_analog_setup(
         instance: &str,
         model: Arc<rspice_veriloga::CompiledModel>,
-        canonical_ir: &rspice_veriloga::canonical_ir::CanonicalIrArtifact,
+        canonical_ir: &rspice_veriloga::device::VerifiedArtifact,
         terminal_nodes: &[usize],
         parameters: &[(&str, f64)],
         scheduler_limits: SchedulerLimits,
@@ -2187,7 +2198,7 @@ impl MixedSignalHost {
         // is one more Verilog-A instance as far as the continuous half is
         // concerned, so it must not reach a different runtime than the analog
         // instance beside it would.
-        let analog = VerilogADevice::try_new_with_simulation_parameters_and_control(
+        let analog = VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
             instance,
             model,
             Some(canonical_ir),

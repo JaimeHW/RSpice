@@ -802,8 +802,7 @@ pub(super) struct CachedVerilogAModel {
     pub(super) dependencies: Vec<VerilogADependencyFingerprint>,
     missing_headers: std::sync::Arc<[PathBuf]>,
     pub(super) model: std::sync::Arc<rspice_veriloga::CompiledModel>,
-    pub(super) canonical_ir:
-        Option<std::sync::Arc<rspice_veriloga::canonical_ir::CanonicalIrArtifact>>,
+    pub(super) canonical_ir: Option<rspice_veriloga::device::VerifiedArtifact>,
     pub(super) diagnostics: std::sync::Arc<[rspice_veriloga::SourceCompileDiagnostic]>,
     /// The artifact's fingerprint ([`runtime_artifact_fingerprint`]), taken
     /// once: a sealed runtime arrives with the one it was sealed with, and
@@ -822,7 +821,7 @@ impl CachedVerilogAModel {
             return Ok(false);
         }
         let same_canonical = match (&self.canonical_ir, &other.canonical_ir) {
-            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left.shared(), right.shared()),
             (None, None) => true,
             _ => false,
         };
@@ -1178,12 +1177,13 @@ pub(super) fn compile_generated_veriloga(
         .map_err(|error| refusal(error.to_string()))?
         .runtime;
     check_build_abort(abort)?;
-    validate_runtime_artifact_pair(&report.model, Some(&report.canonical_ir)).map_err(refusal)?;
+    let canonical_ir =
+        verified_runtime_artifact(&report.model, Some(report.canonical_ir)).map_err(refusal)?;
     let entry = CachedVerilogAModel {
         dependencies: Vec::new(),
         missing_headers: Default::default(),
         model: std::sync::Arc::new(report.model),
-        canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
+        canonical_ir,
         // A finding in text RSpice wrote is not the deck's to act on.
         diagnostics: Default::default(),
         artifact_fingerprint: Default::default(),
@@ -1202,75 +1202,33 @@ pub(super) fn compile_generated_veriloga(
     Ok(entry)
 }
 
-/// Verify that cached bytecode and canonical IR can safely be paired at runtime.
+/// The canonical artifact `model` runs with, validated: the one way into the
+/// runtime cache, for a compile here, a registration and a module read back
+/// from the disk store alike.
 ///
 /// A persisted entry is an optimization, never an authority. In particular,
 /// older compiler builds can deserialize after an IR-digest change while still
 /// looking structurally valid to serde. Treat that as a cache miss here rather
 /// than allowing a stale artifact to reach the native JIT.
 #[cfg(feature = "veriloga")]
-fn validate_runtime_artifact_pair(
+fn verified_runtime_artifact(
     model: &rspice_veriloga::CompiledModel,
-    canonical_ir: Option<&rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
-) -> Result<(), String> {
-    let Some(artifact) = required_canonical_artifact(canonical_ir)? else {
-        return Ok(());
-    };
-    artifact.validate().map_err(artifact_integrity_failure)?;
-    artifact_pair_agrees(model, artifact)
-}
-
-#[cfg(feature = "veriloga")]
-fn artifact_integrity_failure(
-    diagnostics: Vec<rspice_veriloga::canonical_ir::IrDiagnostic>,
-) -> String {
-    let detail = diagnostics
-        .first()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .unwrap_or("canonical artifact validation failed");
-    format!("canonical Verilog-A artifact failed integrity validation: {detail}")
-}
-
-/// Verify a pair read back from this build's own disk cache.
-///
-/// The record header proves the bytes are the ones this compiler build wrote
-/// after [`validate_runtime_artifact_pair`] passed them, so the canonical
-/// artifact's full self-validation, a third of a second for the largest
-/// compact models, would only repeat itself. The pairing is still checked,
-/// and so is the digital plan: its stored identity is what a device build
-/// compares, so a plan the record did not carry whole has to be a cache miss
-/// here and not a source the device refuses.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn validate_cached_artifact_pair(
-    model: &rspice_veriloga::CompiledModel,
-    canonical_ir: Option<&rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
-) -> Result<(), String> {
-    match required_canonical_artifact(canonical_ir)? {
-        Some(artifact) => {
-            artifact
-                .digital
-                .validate()
-                .map_err(artifact_integrity_failure)?;
-            artifact_pair_agrees(model, artifact)
-        }
-        None => Ok(()),
-    }
-}
-
-/// The canonical artifact a runtime pair must carry where the native
-/// backend runs it, which has no interpreter to fall back on.
-#[cfg(feature = "veriloga")]
-fn required_canonical_artifact(
-    canonical_ir: Option<&rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
-) -> Result<Option<&rspice_veriloga::canonical_ir::CanonicalIrArtifact>, String> {
-    #[cfg(feature = "veriloga-native")]
-    if canonical_ir.is_none() {
+    canonical_ir: Option<rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
+) -> Result<Option<rspice_veriloga::device::VerifiedArtifact>, String> {
+    let Some(artifact) = canonical_ir else {
+        // The native backend has no interpreter to fall back on.
+        #[cfg(feature = "veriloga-native")]
         return Err(
             "native Verilog-A runtime cache entry requires canonical IR (no interpreter fallback)"
                 .to_string(),
         );
-    }
-    Ok(canonical_ir)
+        #[cfg(not(feature = "veriloga-native"))]
+        return Ok(None);
+    };
+    let artifact = rspice_veriloga::device::VerifiedArtifact::verify(artifact)
+        .map_err(|found| super::artifact_fault(&found))?;
+    artifact_pair_agrees(model, &artifact)?;
+    Ok(Some(artifact))
 }
 
 #[cfg(feature = "veriloga")]
@@ -2474,9 +2432,10 @@ fn load_model_from_store(
         Ok(opened) => opened,
         Err(reason) => return discard(&reason),
     };
-    if let Err(reason) = validate_cached_artifact_pair(&model, Some(&canonical_ir)) {
-        return discard(&reason);
-    }
+    let canonical_ir = match verified_runtime_artifact(&model, Some(canonical_ir)) {
+        Ok(verified) => verified,
+        Err(reason) => return discard(&reason),
+    };
     touch_cache_file(&file);
     let diagnostics: Vec<_> = stored
         .parts
@@ -2496,7 +2455,7 @@ fn load_model_from_store(
             dependencies,
             missing_headers,
             model: std::sync::Arc::new(model),
-            canonical_ir: Some(std::sync::Arc::new(canonical_ir)),
+            canonical_ir,
             diagnostics: diagnostics.into(),
             artifact_fingerprint: std::sync::OnceLock::from(stored.parts.fingerprint),
         },
@@ -3514,15 +3473,14 @@ pub(super) fn compile_and_cache_prepared_with_connections(
     };
 
     check_build_abort(abort)?;
-    validate_runtime_artifact_pair(&compiled.model, Some(&compiled.canonical_ir)).map_err(
-        |error| {
+    let canonical_ir = verified_runtime_artifact(&compiled.model, Some(compiled.canonical_ir))
+        .map_err(|error| {
             cache_refusal(
                 path,
                 crate::ElaborationErrorKind::CacheCorrupt,
                 format!("compiled runtime artifacts failed integrity validation: {error}"),
             )
-        },
-    )?;
+        })?;
     let mut dependency_bytes = 0_usize;
     let mut dependencies = retained_dependencies.to_vec();
     for dependency in retained_dependencies {
@@ -3553,7 +3511,7 @@ pub(super) fn compile_and_cache_prepared_with_connections(
         dependencies,
         missing_headers: prepared.missing_headers(),
         model: std::sync::Arc::new(compiled.model),
-        canonical_ir: Some(std::sync::Arc::new(compiled.canonical_ir)),
+        canonical_ir,
         diagnostics: compiled.diagnostics.into(),
         artifact_fingerprint: Default::default(),
     };
@@ -3603,7 +3561,7 @@ fn register_precompiled_veriloga_entry_with_dependencies(
         );
     }
 
-    validate_runtime_artifact_pair(&model, canonical_ir.as_ref())?;
+    let canonical_ir = verified_runtime_artifact(&model, canonical_ir)?;
 
     let canonical_source = canonicalize_for_cache(source_path.as_ref());
 
@@ -3629,7 +3587,7 @@ fn register_precompiled_veriloga_entry_with_dependencies(
         missing_headers: Default::default(),
         dependencies: dependency_fingerprints,
         model: std::sync::Arc::new(model),
-        canonical_ir: canonical_ir.map(std::sync::Arc::new),
+        canonical_ir,
         diagnostics: Vec::new().into(),
         artifact_fingerprint: Default::default(),
     };
@@ -3834,7 +3792,8 @@ fn prepare_project_veriloga_registration(
 ) -> Result<PreparedProjectVerilogARegistration, String> {
     let (key, folded_key, authority_scope) =
         validate_sealed_runtime_source_key(&registration.source_key)?;
-    validate_runtime_artifact_pair(&registration.model, Some(&registration.canonical_ir))?;
+    let canonical_ir =
+        verified_runtime_artifact(&registration.model, Some(registration.canonical_ir))?;
     let cells = DeckHdl {
         external_cells: registration.external_cells.map(std::sync::Arc::new),
         ..DeckHdl::default()
@@ -3843,7 +3802,11 @@ fn prepare_project_veriloga_registration(
     // A leaf is built from the deck's cell of that name, so an artifact
     // that has one is good only for a deck that offers the cells it was
     // compiled against.
-    if cells.is_none() && !registration.canonical_ir.hir.external_leaves.is_empty() {
+    if cells.is_none()
+        && canonical_ir
+            .as_ref()
+            .is_some_and(|artifact| !artifact.hir.external_leaves.is_empty())
+    {
         return Err(format!(
             "sealed Verilog-A runtime '{}' instantiates SPICE cells as leaves but names no cell table it was compiled against",
             key.display()
@@ -3859,9 +3822,7 @@ fn prepare_project_veriloga_registration(
     }
     let artifact_fingerprint = match sealed_fingerprint {
         Some(fingerprint) => fingerprint,
-        None => {
-            runtime_artifact_fingerprint(&registration.model, Some(&registration.canonical_ir))?
-        }
+        None => runtime_artifact_fingerprint(&registration.model, canonical_ir.as_deref())?,
     };
     Ok(PreparedProjectVerilogARegistration {
         key,
@@ -3875,7 +3836,7 @@ fn prepare_project_veriloga_registration(
             missing_headers: Default::default(),
             dependencies: Vec::new(),
             model: std::sync::Arc::new(registration.model),
-            canonical_ir: Some(std::sync::Arc::new(registration.canonical_ir)),
+            canonical_ir,
             diagnostics: Vec::new().into(),
             artifact_fingerprint: artifact_fingerprint.into(),
         }),
@@ -4024,7 +3985,7 @@ impl HeldVerilogASources {
             .find_map(|held| match cache.get(held) {
                 Some(CachedVerilogASource::Runtime(entry)) => Some((
                     std::sync::Arc::clone(&entry.model),
-                    std::sync::Arc::clone(entry.canonical_ir.as_ref()?),
+                    std::sync::Arc::clone(entry.canonical_ir.as_ref()?.shared()),
                 )),
                 _ => None,
             })
@@ -4411,7 +4372,9 @@ endmodule
             missing_headers: Default::default(),
             dependencies,
             model: std::sync::Arc::new(runtime.model),
-            canonical_ir: Some(std::sync::Arc::new(runtime.canonical_ir)),
+            canonical_ir: Some(
+                rspice_veriloga::device::VerifiedArtifact::verify(runtime.canonical_ir).unwrap(),
+            ),
             diagnostics: runtime.diagnostics.into(),
             artifact_fingerprint: Default::default(),
         }
@@ -4567,7 +4530,9 @@ endmodule
             missing_headers: Default::default(),
             dependencies: fingerprint_paths(&report.dependencies).unwrap(),
             model: std::sync::Arc::new(report.model),
-            canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
+            canonical_ir: Some(
+                rspice_veriloga::device::VerifiedArtifact::verify(report.canonical_ir).unwrap(),
+            ),
             diagnostics: report.diagnostics.into(),
             artifact_fingerprint: Default::default(),
         };
@@ -4633,7 +4598,9 @@ endmodule
                 missing_headers: Default::default(),
                 dependencies: fingerprint_paths(&report.dependencies).unwrap(),
                 model: std::sync::Arc::new(report.model),
-                canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
+                canonical_ir: Some(
+                    rspice_veriloga::device::VerifiedArtifact::verify(report.canonical_ir).unwrap(),
+                ),
                 diagnostics: report.diagnostics.into(),
                 artifact_fingerprint: Default::default(),
             };
@@ -4695,7 +4662,9 @@ endmodule
                 missing_headers: Default::default(),
                 dependencies: fingerprint_paths(&report.dependencies).unwrap(),
                 model: std::sync::Arc::new(report.model),
-                canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
+                canonical_ir: Some(
+                    rspice_veriloga::device::VerifiedArtifact::verify(report.canonical_ir).unwrap(),
+                ),
                 diagnostics: report.diagnostics.into(),
                 artifact_fingerprint: Default::default(),
             };
@@ -5424,7 +5393,9 @@ endmodule"#,
                 missing_headers: Default::default(),
                 dependencies: Vec::new(),
                 model: std::sync::Arc::new(other.model),
-                canonical_ir: Some(std::sync::Arc::new(other.canonical_ir)),
+                canonical_ir: Some(
+                    rspice_veriloga::device::VerifiedArtifact::verify(other.canonical_ir).unwrap(),
+                ),
                 diagnostics: std::sync::Arc::from([]),
                 artifact_fingerprint: Default::default(),
             },
