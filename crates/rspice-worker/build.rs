@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_CFG_PANIC");
     if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
         println!("cargo:rustc-link-arg-bins=--growable-table");
+        println!("cargo:rustc-link-arg-tests=--growable-table");
     }
     if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown")
         && env::var("PROFILE").as_deref() == Ok("release")

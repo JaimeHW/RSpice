@@ -807,10 +807,50 @@ fn install_counted_wasm_jit_models(
             .clone(),
     );
     dispatcher.forget();
+    install_kernels(&capabilities);
     (
         property(&preparation, "dispatchToken").as_f64().unwrap() as u32,
         calls,
     )
+}
+
+/// Install the modules a run compiles as it goes, as `simulation-worker.js`
+/// does beside its dispatcher: a module's kernels go into fresh slots of this
+/// module's function table, and the first slot answers for them. A run reads
+/// the named variables of a Verilog-A module through one.
+fn install_kernels(capabilities: &js_sys::Object) {
+    let table: js_sys::WebAssembly::Table = wasm_bindgen::function_table().unchecked_into();
+    js_sys::Reflect::set(capabilities, &"table".into(), &table).unwrap();
+    let imports = js_sys::Object::new();
+    js_sys::Reflect::set(&imports, &"rspice_jit".into(), capabilities).unwrap();
+    let installer = Closure::<dyn Fn(js_sys::Uint8Array, String, u32, u32, u32) -> u32>::new(
+        move |bytes: js_sys::Uint8Array, _key: String, kernels: u32, _abi: u32, _emitter: u32| {
+            let module =
+                js_sys::WebAssembly::Module::new(&bytes).expect("the kernel module compiles");
+            let entries = js_sys::WebAssembly::Instance::new(&module, &imports)
+                .expect("the kernel module instantiates")
+                .exports();
+            let first = table.grow(kernels).expect("the function table grows");
+            for index in 0..kernels {
+                let entry = ["rspice_wasm_jit_value_", "rspice_wasm_jit_digital_"]
+                    .map(|family| property(&entries, &format!("{family}{index:08x}")))
+                    .into_iter()
+                    .find(|entry| entry.is_function())
+                    .expect("the kernel module exports each kernel");
+                table
+                    .set(first + index, entry.unchecked_ref())
+                    .expect("the kernel takes its slot");
+            }
+            first
+        },
+    );
+    rspice_worker::install_rspice_ui_wasm_jit_kernel_installer(
+        installer
+            .as_ref()
+            .unchecked_ref::<js_sys::Function>()
+            .clone(),
+    );
+    installer.forget();
 }
 
 /// The Verilog-A sources of a manual deck's `.hdl` lines, sealed as the
