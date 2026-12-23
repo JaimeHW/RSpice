@@ -1113,6 +1113,9 @@ fn parse_netlist_impl(
         )?
         .unwrap_or_default(),
     );
+    state
+        .params
+        .set_signed_pwl_times(state.spice_dialect != crate::config::SpiceDialect::BestAvailable);
     // A `.FUNC` call expanded on any card reads its probe operands by the
     // simulator the deck was written for, so the deck's own
     // `.options rspice_source=` counts wherever it appears.

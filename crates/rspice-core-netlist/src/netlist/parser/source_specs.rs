@@ -1428,9 +1428,17 @@ fn parse_pwl_spec(
         if !grouped_pair && pwl_timing_option_ahead(stream) {
             break;
         }
+        // LTspice and QSPICE count a time written `+1m` from the point before
+        // it, and the first one from zero.
+        let since = (!params.signed_pwl_times() && stream.consume(&TokenKind::Plus)).then(|| {
+            points
+                .last()
+                .map_or(0.0, |&(time, _): &(Value, Value)| time)
+        });
         if let Some(time) =
             source_optional_value(stream, line_num, params, "PWL", "time", has_paren)?
         {
+            let time = since.unwrap_or(0.0) + time;
             let Some(value) =
                 source_optional_value(stream, line_num, params, "PWL", "value", has_paren)?
             else {

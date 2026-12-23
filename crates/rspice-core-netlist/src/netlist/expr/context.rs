@@ -417,6 +417,9 @@ pub struct ParamContext {
     expression_dialect: ExpressionDialect,
     /// Whose meaning an `EXP` with a repeat takes in this deck.
     exp_train_dialect: crate::netlist::ExpTrainDialect,
+    /// Whether a `PWL` time's plus sign is only a sign in this deck, as in
+    /// ngspice and Xyce, rather than a step from the point before it.
+    signed_pwl_times: bool,
     /// How a `.FUNC` formal read as a `V()`/`I()` operand reads in this deck.
     function_probe_operands: FunctionProbeOperands,
     /// Repeated-definition behavior selected for this parse/elaboration.
@@ -1320,6 +1323,14 @@ impl ParamContext {
 
     pub(crate) fn exp_train_dialect(&self) -> crate::netlist::ExpTrainDialect {
         self.exp_train_dialect
+    }
+
+    pub(crate) fn set_signed_pwl_times(&mut self, signed: bool) {
+        self.signed_pwl_times = signed;
+    }
+
+    pub(crate) fn signed_pwl_times(&self) -> bool {
+        self.signed_pwl_times
     }
 
     pub(crate) fn set_function_probe_operands(&mut self, reading: FunctionProbeOperands) {

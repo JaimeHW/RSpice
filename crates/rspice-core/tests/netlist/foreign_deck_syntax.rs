@@ -11,8 +11,7 @@ use rspice_core::analysis::measure_signals::{
     evaluate_ac_measurements, evaluate_tran_measurements,
 };
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
-use rspice_core::netlist::AnalysisCommand;
-use rspice_core::netlist::Netlist;
+use rspice_core::netlist::{AnalysisCommand, ElementKind, Netlist, SourceSpec};
 
 fn parse(deck: &str) -> Netlist {
     Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
@@ -802,6 +801,51 @@ fn an_expression_reads_a_name_that_carries_a_section_sign() {
          .end\n",
     );
     assert_close("V(b)", op_voltage(&netlist, "b"), 4.0, 1e-9);
+}
+
+/// A PWL time written with a plus sign counts from the point before it, the
+/// first from zero; a value's plus sign is a sign.
+// LTspice and QSPICE: V(a)=0.5 and 0.75 at 0.5 and 5.25 ms, V(b)=0.5 and 2 at
+// 1.5 and 3 ms, V(c)=2 and 1.5 at 0.5 and 1.5 ms, V(f)=1.5 at 0.5 ms.
+#[test]
+fn a_pwl_time_with_a_plus_sign_counts_from_the_point_before_it() {
+    let deck = "relative pwl times\n\
+        V1 a 0 PWL(0 0 +1m 1 5m 1 +1m 0)\n\
+        V2 b 0 PWL 1m 0 +1m 1 +{x} 3\n\
+        V3 c 0 PWL(+1m 2 +1m 1)\n\
+        V6 f 0 PWL(0 +1 +1m +2)\n\
+        .param x=2m\n\
+        .end\n";
+    let netlist = parse(deck);
+    for (time, node, expected) in [
+        (0.5e-3, "a", 0.5),
+        (5.25e-3, "a", 0.75),
+        (1.5e-3, "b", 0.5),
+        (3e-3, "b", 2.0),
+        (0.5e-3, "c", 2.0),
+        (1.5e-3, "c", 1.5),
+        (0.5e-3, "f", 1.5),
+    ] {
+        let label = format!("V({node}) at {time}");
+        let actual = tran_voltages(&netlist, 8e-3, time, &[node])[0];
+        assert_close(&label, actual, expected, 1e-9);
+    }
+    // ngspice and Xyce take the sign for a sign, so the last time is 1 ms.
+    for dialect in ["ngspice", "xyce"] {
+        let netlist = parse(&format!(
+            "signed pwl times\nV1 a 0 PWL(0 0 +0.5m 1 +1m 3)\n\
+             .options rspice_dialect={dialect}\n.end\n"
+        ));
+        let source = netlist
+            .elements
+            .iter()
+            .find_map(|element| match &element.kind {
+                ElementKind::VoltageSource(SourceSpec::Pwl { points, .. }) => Some(points),
+                _ => None,
+            })
+            .expect("a PWL source");
+        assert_eq!(source[2], (1e-3, 3.0), "{dialect}");
+    }
 }
 
 // LTspice 26.1.1 batch: V(o)=1 and V(p)=1 at the operating point; on the
