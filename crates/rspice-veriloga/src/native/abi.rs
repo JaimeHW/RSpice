@@ -4658,7 +4658,8 @@ mod tests {
         assert_eq!(offset_of!(EvalContext, small_signal_tape), 600);
         assert_eq!(offset_of!(EvalContext, periodic_frame), 608);
         assert_eq!(offset_of!(EvalContext, charge_ledger), 616);
-        assert_eq!(size_of::<EvalContext>(), 624);
+        assert_eq!(offset_of!(EvalContext, gear_derivatives), 624);
+        assert_eq!(size_of::<EvalContext>(), 632);
         assert_eq!(align_of::<EvalContext>(), 8);
     }
 
