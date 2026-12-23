@@ -407,9 +407,14 @@ pub(crate) fn omitted_source_field_notes(
     let top = netlist.elements.iter().map(|element| (None, element));
     let nested = netlist.subcircuits.iter().flat_map(|subcircuit| {
         subcircuit
-            .elements
-            .iter()
-            .map(move |element| (Some(subcircuit.name.as_str()), element))
+            .scoped_cards()
+            .into_iter()
+            .flat_map(|(scope, cards)| {
+                cards
+                    .elements
+                    .iter()
+                    .map(move |element| (Some(scope), element))
+            })
     });
     top.chain(nested)
         .filter_map(|(subcircuit, element)| {

@@ -193,15 +193,18 @@ impl XyceTestRunner {
     }
 
     fn bug706_subckt_metadata_is_empty(definition: &SubcircuitDef) -> bool {
-        definition.initial_conditions.is_empty()
-            && definition.node_sets.is_empty()
+        let Some(cards) = definition.body.undivided() else {
+            return false;
+        };
+        cards.initial_conditions.is_empty()
+            && cards.node_sets.is_empty()
             && definition.params.is_empty()
             && definition.expr_params.is_empty()
             && definition.string_params.is_empty()
-            && definition.body_params.is_empty()
-            && definition.body_expr_params.is_empty()
-            && definition.body_string_params.is_empty()
-            && definition.body_functions.is_empty()
+            && cards.params.is_empty()
+            && cards.expr_params.is_empty()
+            && cards.string_params.is_empty()
+            && cards.functions.is_empty()
             && definition.local_options.is_empty()
             && definition.library_ref.is_none()
             && definition.nested_subcircuits.is_empty()
@@ -213,17 +216,18 @@ impl XyceTestRunner {
         child: &str,
         count: usize,
     ) -> Result<(), String> {
+        let cards = Self::undivided_body(definition)?;
         if !definition.name.eq_ignore_ascii_case(name)
             || !Self::nodes_match(
                 &definition.ports,
                 &["1", if count == 3 { "4" } else { "11" }],
             )
-            || definition.elements.len() != count
+            || cards.elements.len() != count
             || !Self::bug706_subckt_metadata_is_empty(definition)
         {
             return Err(format!("{LABEL} subcircuit {name} envelope changed"));
         }
-        for (index, element) in definition.elements.iter().enumerate() {
+        for (index, element) in cards.elements.iter().enumerate() {
             let ordinal = index + 1;
             let left = ordinal.to_string();
             let right = (ordinal + 1).to_string();
@@ -310,16 +314,17 @@ impl XyceTestRunner {
             return Err(format!("{LABEL} subcircuit inventory changed"));
         }
         let rc = definitions["rc"];
+        let cards = Self::undivided_body(rc)?;
         if !rc.name.eq_ignore_ascii_case("rc")
             || !Self::nodes_match(&rc.ports, &["1", "2"])
-            || rc.elements.len() != 2
+            || cards.elements.len() != 2
             || !Self::bug706_subckt_metadata_is_empty(rc)
-            || !rc.elements[0].name.eq_ignore_ascii_case("R")
-            || !Self::nodes_match(&rc.elements[0].nodes, &["1", "2"])
-            || !Self::bug706_plain_resistor(&rc.elements[0])
-            || !rc.elements[1].name.eq_ignore_ascii_case("C")
-            || !Self::nodes_match(&rc.elements[1].nodes, &["2", "0"])
-            || !Self::bug706_plain_capacitor(&rc.elements[1])
+            || !cards.elements[0].name.eq_ignore_ascii_case("R")
+            || !Self::nodes_match(&cards.elements[0].nodes, &["1", "2"])
+            || !Self::bug706_plain_resistor(&cards.elements[0])
+            || !cards.elements[1].name.eq_ignore_ascii_case("C")
+            || !Self::nodes_match(&cards.elements[1].nodes, &["2", "0"])
+            || !Self::bug706_plain_capacitor(&cards.elements[1])
         {
             return Err(format!("{LABEL} leaf rc definition changed"));
         }

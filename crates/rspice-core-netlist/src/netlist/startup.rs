@@ -5,7 +5,7 @@ use super::{
     InitialCondition, Netlist, NodeSet, ParseDiagnostic, ParseError, ParseWithAbortError,
     StartupConstraintConflictError, StartupDiagnostic, StartupDiagnosticCode,
     StartupDirectiveConflictError, StartupDirectiveDisposition, StartupDirectiveKind,
-    StartupDirectiveRecord, StartupDirectiveScope,
+    StartupDirectiveRecord, StartupDirectiveScope, SubcircuitDef,
     collect_output_node_namespace_from_elements_with_abort, ensure_parse_not_aborted,
     finish_non_aborting_parse, flatten_netlist_with_models_with_abort, optional_names_eq,
     poll_parse_abort, poll_parse_text,
@@ -65,7 +65,11 @@ fn has_effective_startup_state(
     while let Some(subcircuit) = pending.pop() {
         poll_parse_abort(abort, visited)?;
         visited = visited.saturating_add(1);
-        if !subcircuit.initial_conditions.is_empty() || !subcircuit.node_sets.is_empty() {
+        if subcircuit
+            .body
+            .cards()
+            .any(|cards| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
+        {
             return Ok(true);
         }
         pending.extend(subcircuit.nested_subcircuits.iter());
@@ -136,11 +140,13 @@ impl Netlist {
             keep_nodesets: bool,
         ) {
             for subcircuit in subcircuits {
-                if !keep_ic {
-                    subcircuit.initial_conditions.clear();
-                }
-                if !keep_nodesets {
-                    subcircuit.node_sets.clear();
+                for cards in subcircuit.body.cards_mut() {
+                    if !keep_ic {
+                        cards.initial_conditions.clear();
+                    }
+                    if !keep_nodesets {
+                        cards.node_sets.clear();
+                    }
                 }
                 recurse(&mut subcircuit.nested_subcircuits, keep_ic, keep_nodesets);
             }
@@ -578,11 +584,12 @@ fn extract_unowned_startup_state(netlist: &Netlist) -> UnownedStartupState {
         scoped: netlist
             .subcircuits
             .iter()
-            .map(|subcircuit| {
+            .flat_map(SubcircuitDef::scoped_cards)
+            .map(|(scope, cards)| {
                 (
-                    subcircuit.name.clone(),
-                    subcircuit.initial_conditions.clone(),
-                    subcircuit.node_sets.clone(),
+                    scope.to_string(),
+                    cards.initial_conditions.clone(),
+                    cards.node_sets.clone(),
                 )
             })
             .collect(),
@@ -658,9 +665,13 @@ fn rebuild_effective_vectors(
 ) -> Result<(), ParseWithAbortError> {
     netlist.initial_conditions.clear();
     netlist.node_sets.clear();
-    for subcircuit in &mut netlist.subcircuits {
-        subcircuit.initial_conditions.clear();
-        subcircuit.node_sets.clear();
+    for cards in netlist
+        .subcircuits
+        .iter_mut()
+        .flat_map(|subcircuit| subcircuit.body.cards_mut())
+    {
+        cards.initial_conditions.clear();
+        cards.node_sets.clear();
     }
 
     for (record_index, record) in netlist.startup_directives.iter().enumerate() {
@@ -680,15 +691,15 @@ fn rebuild_effective_vectors(
                 qualified_definition,
                 ..
             } => {
-                if let Some(subcircuit) = netlist
+                if let Some(cards) = netlist
                     .subcircuits
                     .iter_mut()
-                    .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(qualified_definition))
+                    .find_map(|subcircuit| subcircuit.cards_filed_under_mut(qualified_definition))
                 {
                     append_applied_entries(
                         record,
-                        &mut subcircuit.initial_conditions,
-                        &mut subcircuit.node_sets,
+                        &mut cards.initial_conditions,
+                        &mut cards.node_sets,
                     );
                 }
             }
@@ -701,15 +712,15 @@ fn rebuild_effective_vectors(
         .node_sets
         .extend(unowned.top_node_sets.iter().cloned());
     for (name, initial_conditions, node_sets) in &unowned.scoped {
-        if let Some(subcircuit) = netlist
+        if let Some(cards) = netlist
             .subcircuits
             .iter_mut()
-            .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(name))
+            .find_map(|subcircuit| subcircuit.cards_filed_under_mut(name))
         {
-            subcircuit
+            cards
                 .initial_conditions
                 .extend(initial_conditions.iter().cloned());
-            subcircuit.node_sets.extend(node_sets.iter().cloned());
+            cards.node_sets.extend(node_sets.iter().cloned());
         }
     }
     Ok(())
@@ -1222,7 +1233,7 @@ mod tests {
             .iter()
             .find(|definition| definition.name.eq_ignore_ascii_case("CELL"))
             .expect("CELL definition");
-        assert!(subcircuit.initial_conditions.is_empty());
+        assert!(subcircuit.only_cards().initial_conditions.is_empty());
         let record = &netlist.startup_directives[0];
         assert_eq!(
             record.disposition,
@@ -1429,7 +1440,10 @@ mod tests {
                 .iter()
                 .all(|diagnostic| diagnostic.code != StartupDiagnosticCode::ScopedGlobalNode)
         );
-        assert_eq!(netlist.subcircuits[0].initial_conditions[0].voltage, 0.75);
+        assert_eq!(
+            netlist.subcircuits[0].only_cards().initial_conditions[0].voltage,
+            0.75
+        );
     }
 
     #[test]
@@ -1503,9 +1517,12 @@ mod tests {
              .END\n",
         )
         .expect("a redefined subcircuit startup node is not a conflict");
-        assert_eq!(netlist.subcircuits[0].initial_conditions.len(), 1);
         assert_eq!(
-            netlist.subcircuits[0].initial_conditions[0]
+            netlist.subcircuits[0].only_cards().initial_conditions.len(),
+            1
+        );
+        assert_eq!(
+            netlist.subcircuits[0].only_cards().initial_conditions[0]
                 .voltage_expr
                 .as_deref(),
             Some("vmid"),
@@ -1627,6 +1644,8 @@ mod tests {
         );
 
         netlist.subcircuits[0].nested_subcircuits[0]
+            .body
+            .open()
             .node_sets
             .push(NodeSet {
                 node: "P".to_string(),

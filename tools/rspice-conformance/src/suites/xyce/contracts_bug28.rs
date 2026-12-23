@@ -256,7 +256,8 @@ impl XyceTestRunner {
             ("PRL2", 0.2),
             ("PRLO", 0.233e-6),
         ];
-        let mut body = subckt.body_params.clone();
+        let cards = Self::undivided_body(subckt)?;
+        let mut body = cards.params.clone();
         body.sort_by(|left, right| left.0.cmp(&right.0));
         let mut expected = expected_body
             .iter()
@@ -268,10 +269,10 @@ impl XyceTestRunner {
         expected.sort_by(|left, right| left.0.cmp(&right.0));
         if !subckt.name.eq_ignore_ascii_case("TRANSFORMER_V2")
             || !Self::nodes_match(&subckt.ports, &["trans_start", "trans_end"])
-            || subckt.elements.len() != 14
+            || cards.elements.len() != 14
             || !subckt.params.is_empty()
             || !subckt.expr_params.is_empty()
-            || !subckt.body_expr_params.is_empty()
+            || !cards.expr_params.is_empty()
             || body.len() != expected.len()
             || !body.iter().zip(&expected).all(
                 |((name, value), (expected_name, expected_value))| {
@@ -279,10 +280,10 @@ impl XyceTestRunner {
                         && value.to_bits() == expected_value.to_bits()
                 },
             )
-            || !subckt.body_string_params.is_empty()
-            || !subckt.body_functions.is_empty()
-            || !subckt.initial_conditions.is_empty()
-            || !subckt.node_sets.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subckt.local_options.is_empty()
             || subckt.library_ref.is_some()
             || !subckt.nested_subcircuits.is_empty()
@@ -293,8 +294,8 @@ impl XyceTestRunner {
             ));
         }
 
-        let l1 = &subckt.elements[5];
-        let l2 = &subckt.elements[8];
+        let l1 = &cards.elements[5];
+        let l2 = &cards.elements[8];
         let expected_l1_expression = (role != Bug28Role::LiteralControl).then_some("pL1");
         let expected_l2_expression = (role != Bug28Role::LiteralControl).then_some("pL2");
         let exact_authored_l = |element: &rspice_core::netlist::Element,
@@ -336,8 +337,8 @@ impl XyceTestRunner {
             ["NODE2", "NODE5"],
             4.65e-6,
             expected_l2_expression,
-        ) || !matches!(&subckt.elements[9].kind, ElementKind::Coupling { inductors, coefficient, coefficient_expr: None, model: None }
-                if subckt.elements[9].name.eq_ignore_ascii_case("KTRANS")
+        ) || !matches!(&cards.elements[9].kind, ElementKind::Coupling { inductors, coefficient, coefficient_expr: None, model: None }
+                if cards.elements[9].name.eq_ignore_ascii_case("KTRANS")
                     && inductors.len() == 2
                     && inductors.iter().zip(["L1", "L2"]).all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
                     && coefficient.to_bits() == 1.0f64.to_bits())

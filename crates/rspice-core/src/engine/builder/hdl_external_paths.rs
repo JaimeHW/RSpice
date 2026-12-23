@@ -29,7 +29,7 @@ struct Scope<'a> {
     /// Its flattened path; empty at the root.
     path: String,
     /// The elements its definition declares.
-    elements: &'a [Element],
+    elements: Vec<&'a Element>,
     /// Its ports, each with the flattened net the instance connects it to.
     ports: Vec<(&'a str, String)>,
 }
@@ -78,6 +78,7 @@ impl Scope<'_> {
     fn element(&self, name: &str) -> Option<&Element> {
         self.elements
             .iter()
+            .copied()
             .find(|element| element.name.eq_ignore_ascii_case(name))
     }
 
@@ -109,7 +110,7 @@ fn normalize(path: &str) -> String {
 fn deepest_scope<'a>(netlist: &'a Netlist, segments: &[&str]) -> (Scope<'a>, usize) {
     let mut scope = Scope {
         path: String::new(),
-        elements: &netlist.elements,
+        elements: netlist.elements.iter().collect(),
         ports: Vec::new(),
     };
     let mut at = 0;
@@ -142,7 +143,7 @@ fn deepest_scope<'a>(netlist: &'a Netlist, segments: &[&str]) -> (Scope<'a>, usi
             };
             scope = Scope {
                 path,
-                elements: &definition.elements,
+                elements: definition.elements().collect(),
                 ports,
             };
             at += len;

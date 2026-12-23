@@ -7371,13 +7371,10 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
             );
         }
         for subcircuit in subcircuits {
-            walk(
-                &subcircuit.elements,
-                &subcircuit.nested_subcircuits,
-                Some(&subcircuit.name),
-                origins,
-                warnings,
-            );
+            for (scope, cards) in subcircuit.scoped_cards() {
+                walk(&cards.elements, &[], Some(scope), origins, warnings);
+            }
+            walk(&[], &subcircuit.nested_subcircuits, None, origins, warnings);
         }
     }
     let mut warnings = Vec::new();
@@ -7539,7 +7536,7 @@ pub(super) fn lower_xyce_adcs(netlist: &mut Netlist) -> Result<(), ParseError> {
 /// Every element of `subcircuits`, nested ones included, onto `every`.
 fn subcircuit_elements<'a>(subcircuits: &'a [SubcircuitDef], every: &mut Vec<&'a Element>) {
     for subcircuit in subcircuits {
-        every.extend(&subcircuit.elements);
+        every.extend(subcircuit.elements());
         subcircuit_elements(&subcircuit.nested_subcircuits, every);
     }
 }
@@ -7549,7 +7546,9 @@ fn lower_xyce_adcs_in_subcircuits(
     widths: &[(String, Value)],
 ) -> Result<(), ParseError> {
     for subcircuit in subcircuits {
-        lower_xyce_adcs_in(&mut subcircuit.elements, widths)?;
+        for cards in subcircuit.body.cards_mut() {
+            lower_xyce_adcs_in(&mut cards.elements, widths)?;
+        }
         lower_xyce_adcs_in_subcircuits(&mut subcircuit.nested_subcircuits, widths)?;
     }
     Ok(())
@@ -11575,16 +11574,11 @@ pub(super) fn parse_subckt_def(
         name,
         ports,
         optional_ports,
-        elements: Vec::new(),
-        initial_conditions: Vec::new(),
-        node_sets: Vec::new(),
+        body: Default::default(),
         params,
         expr_params,
         string_params,
-        body_params: Vec::new(),
-        body_expr_params: Vec::new(),
-        body_string_params: Vec::new(),
-        body_functions: Vec::new(),
+
         local_options: std::collections::HashMap::new(),
         library_ref: None,
         nested_subcircuits: Vec::new(),

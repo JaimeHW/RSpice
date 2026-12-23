@@ -4153,6 +4153,17 @@ impl XyceTestRunner {
         (tran.stop / max_step).ceil()
     }
 
+    /// The cards of a body the contracts read card by card, which an `.if`
+    /// block its instances decide would leave without one reading.
+    pub(super) fn undivided_body(definition: &SubcircuitDef) -> Result<&BodyCards, String> {
+        definition.body.undivided().ok_or_else(|| {
+            format!(
+                "subcircuit '{}' has an .if block its instances decide",
+                definition.name
+            )
+        })
+    }
+
     pub(super) fn subcircuit_problem_size_estimate(
         subcircuit: &SubcircuitDef,
         defs: &BTreeMap<String, &SubcircuitDef>,
@@ -4176,7 +4187,7 @@ impl XyceTestRunner {
         let mut compact_device_count = 0usize;
         let mut internal_node_count = 0usize;
 
-        for element in &subcircuit.elements {
+        for element in subcircuit.elements() {
             for node in &element.nodes {
                 let normalized = node.to_ascii_lowercase();
                 if !Self::node_name_is_ground(node) && !ports.contains(&normalized) {
@@ -6693,7 +6704,7 @@ impl XyceTestRunner {
             let [subcircuit] = netlist.subcircuits.as_slice() else {
                 return Err("semantic hierarchical member requires one subcircuit".to_string());
             };
-            let [body_element] = subcircuit.elements.as_slice() else {
+            let [body_element] = Self::undivided_body(subcircuit)?.elements.as_slice() else {
                 return Err(
                     "semantic hierarchical member requires one subcircuit body element".to_string(),
                 );

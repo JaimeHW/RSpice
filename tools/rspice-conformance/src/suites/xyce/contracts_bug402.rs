@@ -165,23 +165,24 @@ impl XyceTestRunner {
         let [subcircuit] = netlist.subcircuits.as_slice() else {
             return Err(format!("{LABEL} requires exactly one MMSZ5229 subcircuit"));
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("MMSZ5229")
             || subcircuit.ports != ["1", "2"]
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || !subcircuit.nested_subcircuits.is_empty()
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
         {
             return Err(format!("{LABEL} MMSZ5229 hierarchy or local state changed"));
         }
-        let subcircuit_elements = Self::bug402_element_fingerprints(&subcircuit.elements)?;
+        let subcircuit_elements = Self::bug402_element_fingerprints(&cards.elements)?;
         if subcircuit_elements
             .keys()
             .map(String::as_str)

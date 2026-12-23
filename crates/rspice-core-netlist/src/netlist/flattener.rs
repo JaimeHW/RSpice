@@ -15,6 +15,7 @@
 //! - Proper parameter scoping with precedence resolution
 
 mod bin_families;
+mod instance_body;
 
 use super::expr::{
     behavioral_expression_references_runtime_quantity,
@@ -28,6 +29,9 @@ use super::param_scope::ParamResolver;
 use super::parser::grouped_source_expression;
 use super::remove_unused::filter_elements_with_abort as filter_removeunused_elements_with_abort;
 use super::{
+    BodyCards, ElementParameterDirection, NetlistSourceLocation, ParameterDirectionCapture,
+};
+use super::{
     DeviceInitialConditionDirective, DeviceInitialConditionError, DeviceInitialConditionSource,
     DuplicateSubcircuitPortBindingError, Element, ElementKind, GlobalSubcircuitPortBindingError,
     InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParameterRedefinitionPolicy,
@@ -37,13 +41,13 @@ use super::{
     ensure_parse_not_aborted, finish_non_aborting_parse, poll_parse_abort,
     validate_mutual_inductor_references,
 };
-use super::{ElementParameterDirection, NetlistSourceLocation, ParameterDirectionCapture};
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::config::ExpressionDialect;
 use crate::expr::Derivative;
 use crate::resource::{ResourceKind, ResourceLimitError};
 use bin_families::{BinFamily, BinSize, ExpressionReads, elements_by_family};
+use instance_body::BodyValues;
 use rspice_core_base::statistical_draws;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1705,8 +1709,10 @@ impl<'a> Flattener<'a> {
         } else {
             instance_params.to_vec()
         };
+        let body = subckt.scoped_cards();
         let param_scope = build_subcircuit_param_scope(
             subckt,
+            &BodyValues::of(body[0].1),
             &instance.name,
             &new_prefix,
             caller_scope,
@@ -1802,7 +1808,10 @@ impl<'a> Flattener<'a> {
 
         // Expand each element in the subcircuit
         self.expansion_stack.push(subckt_name.to_owned());
-        for (element_index, sub_element) in subckt.elements.iter().enumerate() {
+        let elements = body.iter().flat_map(|(holder, cards)| {
+            cards.elements.iter().map(move |element| (*holder, element))
+        });
+        for (element_index, (holder, sub_element)) in elements.enumerate() {
             poll_parse_abort(abort, element_index)?;
             let stack_len = self.expansion_stack.len();
             let branch_result = (|| -> Result<(), ParseWithAbortError> {
@@ -1835,7 +1844,7 @@ impl<'a> Flattener<'a> {
                         scope: &param_scope,
                         depth: depth + 1,
                         origins,
-                        holder: Some(&subckt.name),
+                        holder: Some(holder),
                     },
                     output,
                     abort,
@@ -1843,12 +1852,8 @@ impl<'a> Flattener<'a> {
             })();
             if let Err(error) = branch_result {
                 self.expansion_stack.truncate(stack_len);
-                let error = Self::locate_expansion_error(
-                    origins,
-                    error,
-                    Some(&subckt.name),
-                    &sub_element.name,
-                );
+                let error =
+                    Self::locate_expansion_error(origins, error, Some(holder), &sub_element.name);
                 self.handle_branch_error(
                     error,
                     &format!(
@@ -1859,26 +1864,30 @@ impl<'a> Flattener<'a> {
             }
         }
         self.expansion_stack.pop();
-        self.collect_scoped_startup_directives(
-            subckt,
-            &new_prefix,
-            &node_map,
-            &param_scope,
-            abort,
-        )?;
+        for (holder, cards) in body {
+            self.collect_scoped_startup_directives(
+                holder,
+                cards,
+                &new_prefix,
+                &node_map,
+                &param_scope,
+                abort,
+            )?;
+        }
 
         Ok(())
     }
 
     fn collect_scoped_startup_directives(
         &mut self,
-        subckt: &SubcircuitDef,
+        holder: &str,
+        cards: &BodyCards,
         prefix: &str,
         node_map: &HashMap<String, String>,
         scope: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
-        for (index, ic) in subckt.initial_conditions.iter().enumerate() {
+        for (index, ic) in cards.initial_conditions.iter().enumerate() {
             poll_parse_abort(abort, index)?;
             self.scoped_initial_conditions.push(InitialCondition {
                 node: self.remap_node(&ic.node, prefix, node_map),
@@ -1898,7 +1907,7 @@ impl<'a> Flattener<'a> {
             });
         }
 
-        for (index, nodeset) in subckt.node_sets.iter().enumerate() {
+        for (index, nodeset) in cards.node_sets.iter().enumerate() {
             poll_parse_abort(abort, index)?;
             self.scoped_node_sets.push(NodeSet {
                 node: self.remap_node(&nodeset.node, prefix, node_map),
@@ -1927,7 +1936,7 @@ impl<'a> Flattener<'a> {
                     StartupDirectiveScope::Subcircuit {
                         qualified_definition,
                         ..
-                    } if qualified_definition.eq_ignore_ascii_case(&subckt.name)
+                    } if qualified_definition.eq_ignore_ascii_case(holder)
                 ) && !matches!(record.disposition, StartupDirectiveDisposition::Ignored(_))
             })
             .enumerate()
@@ -1975,7 +1984,7 @@ impl<'a> Flattener<'a> {
                 kind: record.kind,
                 origin: record.origin.clone(),
                 scope: StartupDirectiveScope::Subcircuit {
-                    qualified_definition: subckt.name.clone(),
+                    qualified_definition: holder.to_string(),
                     qualified_instances: vec![prefix.replace(':', ".")],
                 },
                 entries,
@@ -5579,18 +5588,16 @@ fn resolve_string_parametric_value(
 pub(super) fn subcircuit_declared_parameters(
     subckt: &SubcircuitDef,
 ) -> impl Iterator<Item = &str> + '_ {
-    fn names(list: &[(String, Value)]) -> impl Iterator<Item = &str> {
-        list.iter().map(|(name, _)| name.as_str())
-    }
     fn texts(list: &[(String, String)]) -> impl Iterator<Item = &str> {
         list.iter().map(|(name, _)| name.as_str())
     }
-    names(&subckt.params)
+    subckt
+        .params
+        .iter()
+        .map(|(name, _)| name.as_str())
         .chain(texts(&subckt.expr_params))
         .chain(texts(&subckt.string_params))
-        .chain(names(&subckt.body_params))
-        .chain(texts(&subckt.body_expr_params))
-        .chain(texts(&subckt.body_string_params))
+        .chain(subckt.body.cards().flat_map(BodyCards::parameter_names))
 }
 
 /// Refuse an X-line parameter that names nothing the subcircuit declares, as
@@ -5644,6 +5651,7 @@ fn refuse_undeclared_subcircuit_instance_params(
 
 fn build_subcircuit_param_scope(
     subckt: &SubcircuitDef,
+    body: &BodyValues<'_>,
     instance_name: &str,
     qualified_instance_name: &str,
     caller_scope: &ParamContext,
@@ -5677,12 +5685,8 @@ fn build_subcircuit_param_scope(
         .chain(subckt.string_params.iter().map(|(name, _)| name))
         .map(|name| name.to_ascii_uppercase())
         .collect::<HashSet<_>>();
-    let body_names = subckt
-        .body_params
-        .iter()
-        .map(|(name, _)| name)
-        .chain(subckt.body_expr_params.iter().map(|(name, _)| name))
-        .chain(subckt.body_string_params.iter().map(|(name, _)| name))
+    let body_names = body
+        .parameter_names()
         .map(|name| name.to_ascii_uppercase())
         .collect::<HashSet<_>>();
     let use_first =
@@ -5708,17 +5712,17 @@ fn build_subcircuit_param_scope(
     for (name, value) in &subckt.string_params {
         scope.set_string(name, value.clone());
     }
-    for (name, value) in &subckt.body_params {
+    for (name, value) in body.params.iter() {
         if body_is_authoritative(name) {
             scope.set(name, *value);
         }
     }
-    for (name, value) in &subckt.body_string_params {
+    for (name, value) in body.string_params.iter() {
         if body_is_authoritative(name) {
             scope.set_string(name, value.clone());
         }
     }
-    for function in &subckt.body_functions {
+    for function in body.functions.iter() {
         scope.import_function(function.clone());
     }
 
@@ -5740,8 +5744,8 @@ fn build_subcircuit_param_scope(
         .filter(|(name, _)| formal_is_authoritative(name))
         .cloned()
         .collect::<Vec<_>>();
-    let body_expr_params = subckt
-        .body_expr_params
+    let body_expr_params = body
+        .expr_params
         .iter()
         .filter(|(name, _)| body_is_authoritative(name))
         .cloned()
@@ -7422,6 +7426,7 @@ E1 3 0 1 2 5
             caller.seed_parameter_direction("p", false);
             let scope = build_subcircuit_param_scope(
                 &netlist.subcircuits[0],
+                &BodyValues::of(netlist.subcircuits[0].only_cards()),
                 "X1",
                 "Xtop.X1",
                 &caller,
@@ -7567,10 +7572,12 @@ E1 3 0 1 2 5
             .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case("CELL"))
             .expect("CELL definition retained");
         for (name, expected) in [("A", 1.0f64), ("B", 2.0f64), ("C", 3.0f64), ("D", 4.0f64)] {
-            assert!(cell.body_params.iter().any(|(actual_name, actual_value)| {
-                actual_name.eq_ignore_ascii_case(name)
-                    && actual_value.to_bits() == expected.to_bits()
-            }));
+            assert!(cell.body.cards().flat_map(|cards| &cards.params).any(
+                |(actual_name, actual_value)| {
+                    actual_name.eq_ignore_ascii_case(name)
+                        && actual_value.to_bits() == expected.to_bits()
+                }
+            ));
         }
 
         let flattened = flatten_netlist(&netlist).expect("parameterized inductors flatten");
@@ -7993,8 +8000,12 @@ E1 3 0 1 2 5
         )
         .expect("top-level parsing retains the unresolved local expression");
         assert_eq!(
-            netlist.subcircuits[0].body_expr_params,
-            [("FOO".to_string(), "(meh != 1)".to_string())]
+            netlist.subcircuits[0]
+                .body
+                .cards()
+                .flat_map(|cards| &cards.expr_params)
+                .collect::<Vec<_>>(),
+            [&("FOO".to_string(), "(meh != 1)".to_string())]
         );
 
         let error = flatten_netlist_with_models(&netlist)
@@ -8117,6 +8128,7 @@ E1 3 0 1 2 5
         let abort = CountingAbort::new(4);
         let error = build_subcircuit_param_scope(
             &netlist.subcircuits[0],
+            &BodyValues::of(netlist.subcircuits[0].only_cards()),
             "X1",
             "X1",
             &netlist.params,
@@ -8327,10 +8339,14 @@ C1 mid out 1u
             .iter()
             .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case("NODESET_Subckt"))
             .expect("subcircuit exists");
-        assert_eq!(subcircuit.node_sets.len(), 1);
-        assert!(subcircuit.node_sets[0].node.eq_ignore_ascii_case("mid"));
+        assert_eq!(subcircuit.only_cards().node_sets.len(), 1);
         assert!(
-            subcircuit.node_sets[0].voltage_expr.is_some(),
+            subcircuit.only_cards().node_sets[0]
+                .node
+                .eq_ignore_ascii_case("mid")
+        );
+        assert!(
+            subcircuit.only_cards().node_sets[0].voltage_expr.is_some(),
             "subcircuit-scoped NODESET must remain deferred for instance overrides"
         );
 

@@ -308,6 +308,7 @@ impl XyceTestRunner {
         let [subcircuit] = netlist.subcircuits.as_slice() else {
             return Err(format!("{LABEL} {} requires one OPAMP#0", role.label()));
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if netlist.elements.len() != 13
             || netlist.models.len() != 1
             || netlist.analyses.len() != 1
@@ -315,7 +316,7 @@ impl XyceTestRunner {
             || !netlist.diagnostics.is_empty()
             || !subcircuit.name.eq_ignore_ascii_case("OPAMP#0")
             || !Self::nodes_match(&subcircuit.ports, &["2", "3", "6", "7", "4"])
-            || subcircuit.elements.len() != 28
+            || cards.elements.len() != 28
         {
             return Err(format!(
                 "{LABEL} {} typed envelope changed: top={}, models={}, subcircuits={:?}, diagnostics={:?}",
@@ -326,7 +327,7 @@ impl XyceTestRunner {
                 netlist.diagnostics
             ));
         }
-        let resistor = subcircuit
+        let resistor = cards
             .elements
             .iter()
             .find(|element| element.name.eq_ignore_ascii_case("R1"))
@@ -347,7 +348,7 @@ impl XyceTestRunner {
         };
         let colliding_members = ["B", "C2", "RO", "L", "RL"];
         for member in colliding_members {
-            let element = subcircuit
+            let element = cards
                 .elements
                 .iter()
                 .find(|element| element.name.eq_ignore_ascii_case(member))
@@ -363,13 +364,13 @@ impl XyceTestRunner {
                 ));
             }
         }
-        let r1_node_uses = subcircuit
+        let r1_node_uses = cards
             .elements
             .iter()
             .flat_map(|element| &element.nodes)
             .filter(|node| node.eq_ignore_ascii_case("R1"))
             .count();
-        let node14_uses = subcircuit
+        let node14_uses = cards
             .elements
             .iter()
             .flat_map(|element| &element.nodes)

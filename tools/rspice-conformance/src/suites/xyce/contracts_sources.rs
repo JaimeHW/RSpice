@@ -1897,12 +1897,13 @@ impl XyceTestRunner {
             .map_err(|err| format!("support source parse failed: {err}"))?;
         if parsed.subcircuits.len() != 1
             || parsed.subcircuits[0].ports.len() != 2
-            || parsed.subcircuits[0].elements.len() != 1
+            || parsed.subcircuits[0].elements().count() != 1
         {
             return Err("support source is not one two-terminal local subcircuit".to_string());
         }
         Self::validate_nested_include_subcircuit_auxiliary_state(&parsed.subcircuits[0])?;
-        Self::strict_nested_include_resistor_fingerprint(&parsed.subcircuits[0].elements[0])?;
+        let cards = Self::undivided_body(&parsed.subcircuits[0])?;
+        Self::strict_nested_include_resistor_fingerprint(&cards.elements[0])?;
         Ok(())
     }
 
@@ -2593,7 +2594,7 @@ impl XyceTestRunner {
             owner_netlist
                 .subcircuits
                 .iter()
-                .flat_map(|subcircuit| subcircuit.elements.iter()),
+                .flat_map(|subcircuit| subcircuit.elements()),
         ) {
             if let ElementKind::Subcircuit {
                 subckt_name,

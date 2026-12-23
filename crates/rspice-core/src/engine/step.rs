@@ -845,8 +845,7 @@ impl Engine {
                     ))
                 })?;
             let element = definition
-                .elements
-                .iter()
+                .elements()
                 .find(|element| element.name.eq_ignore_ascii_case(segment))
                 .ok_or_else(|| {
                     SimulationError::Circuit(format!(
@@ -1346,10 +1345,10 @@ impl Engine {
             ))
         })?;
         let mut specialized = original.clone();
-        let element_index = specialized
-            .elements
-            .iter()
-            .position(|element| element.name.eq_ignore_ascii_case(target))
+        let element = specialized
+            .body
+            .elements_mut()
+            .find(|element| element.name.eq_ignore_ascii_case(target))
             .ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     ".STEP hierarchical DEVICE target '{full_target}' cannot find '{target}' inside subcircuit '{}'",
@@ -1359,13 +1358,9 @@ impl Engine {
 
         let mut generated_definitions = Vec::new();
         if path.len() == 1 {
-            Self::apply_device_step_value(
-                &mut specialized.elements[element_index].kind,
-                param_name,
-                value,
-            )?;
+            Self::apply_device_step_value(&mut element.kind, param_name, value)?;
         } else {
-            let child_subcircuit = match &specialized.elements[element_index].kind {
+            let child_subcircuit = match &element.kind {
                 ElementKind::Subcircuit { subckt_name, .. } => subckt_name.clone(),
                 _ => {
                     return Err(SimulationError::Circuit(format!(
@@ -1382,9 +1377,7 @@ impl Engine {
                 value,
                 depth + 1,
             )?;
-            if let ElementKind::Subcircuit { subckt_name, .. } =
-                &mut specialized.elements[element_index].kind
-            {
+            if let ElementKind::Subcircuit { subckt_name, .. } = &mut element.kind {
                 *subckt_name = specialized_child;
             }
             generated_definitions.append(&mut child_definitions);

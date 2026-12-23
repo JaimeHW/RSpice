@@ -127,25 +127,26 @@ impl XyceTestRunner {
     }
 
     fn validate_bug689_subcircuit(subcircuit: &SubcircuitDef) -> Result<(), String> {
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("dSUB")
             || !Self::nodes_match(&subcircuit.ports, &["a", "b"])
-            || subcircuit.elements.len() != 1
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || cards.elements.len() != 1
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err(format!("{LABEL} dSUB definition changed: {subcircuit:?}"));
         }
-        let diode = &subcircuit.elements[0];
+        let diode = &cards.elements[0];
         if diode.provenance != ElementProvenance::Authored
             || !diode.name.eq_ignore_ascii_case("D1")
             || !Self::nodes_match(&diode.nodes, &["a", "b"])

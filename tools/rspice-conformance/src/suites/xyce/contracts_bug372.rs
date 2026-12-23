@@ -285,13 +285,12 @@ impl XyceTestRunner {
     }
 
     fn bug372_mos_signatures(netlist: &Netlist) -> BTreeSet<String> {
-        let elements = netlist
-            .subcircuits
-            .first()
-            .map(|subckt| subckt.elements.as_slice())
-            .unwrap_or(netlist.elements.as_slice());
+        let elements = match netlist.subcircuits.first() {
+            Some(subckt) => subckt.elements().collect::<Vec<_>>(),
+            None => netlist.elements.iter().collect(),
+        };
         elements
-            .iter()
+            .into_iter()
             .filter_map(|element| {
                 let ElementKind::Mosfet {
                     model,
@@ -358,18 +357,19 @@ impl XyceTestRunner {
         Self::validate_bug372_models(role, netlist)?;
         let mos_elements = if hierarchical {
             let subckt = &netlist.subcircuits[0];
+            let cards = Self::undivided_body(subckt)?;
             if !subckt.name.eq_ignore_ascii_case("INVERTER")
                 || !Self::nodes_match(&subckt.ports, &["IN", "OUT", "VDD", "GND"])
-                || subckt.elements.len() != representation.expected_mos(role)
-                || !subckt.initial_conditions.is_empty()
-                || !subckt.node_sets.is_empty()
+                || cards.elements.len() != representation.expected_mos(role)
+                || !cards.initial_conditions.is_empty()
+                || !cards.node_sets.is_empty()
                 || !subckt.params.is_empty()
                 || !subckt.expr_params.is_empty()
                 || !subckt.string_params.is_empty()
-                || !subckt.body_params.is_empty()
-                || !subckt.body_expr_params.is_empty()
-                || !subckt.body_string_params.is_empty()
-                || !subckt.body_functions.is_empty()
+                || !cards.params.is_empty()
+                || !cards.expr_params.is_empty()
+                || !cards.string_params.is_empty()
+                || !cards.functions.is_empty()
                 || !subckt.local_options.is_empty()
                 || subckt.library_ref.is_some()
                 || !subckt.nested_subcircuits.is_empty()
@@ -378,7 +378,7 @@ impl XyceTestRunner {
                     "{LABEL} {role:?} exact INVERTER definition changed"
                 ));
             }
-            subckt.elements.iter().collect::<Vec<_>>()
+            cards.elements.iter().collect::<Vec<_>>()
         } else {
             netlist
                 .elements

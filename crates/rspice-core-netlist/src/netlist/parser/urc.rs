@@ -237,7 +237,9 @@ impl Ladders<'_> {
     ) -> Result<(), ParseWithAbortError> {
         for (index, subcircuit) in subcircuits.iter_mut().enumerate() {
             poll_parse_abort(abort, index)?;
-            self.expand(&mut subcircuit.elements, Some(&subcircuit.name), abort)?;
+            for (scope, cards) in subcircuit.scoped_cards_mut() {
+                self.expand(&mut cards.elements, Some(scope), abort)?;
+            }
             self.expand_subcircuits(&mut subcircuit.nested_subcircuits, abort)?;
         }
         Ok(())

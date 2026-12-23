@@ -96,7 +96,7 @@ impl Engine {
         let other_kinds = other_inputs.is_some();
         let substituted_lookups = lookups_may_arrive_by_substitution(netlist);
         let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
-        let mut elements = netlist.elements.as_slice();
+        let mut elements: Vec<_> = netlist.elements.iter().collect();
         loop {
             let mut found = false;
             for element in elements {
@@ -118,7 +118,7 @@ impl Engine {
             let Some(definition) = definitions.pop() else {
                 return Ok(files);
             };
-            elements = &definition.elements;
+            elements = definition.elements().collect();
             definitions.extend(&definition.nested_subcircuits);
         }
 
@@ -277,27 +277,25 @@ fn lookups_may_arrive_by_substitution(netlist: &Netlist) -> bool {
             | ParametricValue::StringExpression(_) => false,
         }
     }
-    let instances_name_lookups = |elements: &[crate::netlist::Element]| {
-        elements.iter().any(|element| {
-            matches!(&element.kind, ElementKind::Subcircuit { params, .. }
-                if params.iter().any(|(_, value)| value_names_lookup(value)))
-        })
+    let names_lookup_in_instance = |element: &crate::netlist::Element| {
+        matches!(&element.kind, ElementKind::Subcircuit { params, .. }
+            if params.iter().any(|(_, value)| value_names_lookup(value)))
     };
     if netlist.params.function_count() > 0
         || netlist.params.has_retained_parameter_expressions()
-        || instances_name_lookups(&netlist.elements)
+        || netlist.elements.iter().any(names_lookup_in_instance)
     {
         return true;
     }
     let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
     while let Some(definition) = definitions.pop() {
-        if !definition.body_functions.is_empty()
+        let names_one = |(_, text): &(String, String)| names_lookup(text);
+        if definition.expr_params.iter().any(names_one)
             || definition
-                .expr_params
-                .iter()
-                .chain(&definition.body_expr_params)
-                .any(|(_, text)| names_lookup(text))
-            || instances_name_lookups(&definition.elements)
+                .body
+                .cards()
+                .any(|cards| !cards.functions.is_empty() || cards.expr_params.iter().any(names_one))
+            || definition.elements().any(names_lookup_in_instance)
         {
             return true;
         }

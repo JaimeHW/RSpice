@@ -201,31 +201,32 @@ impl XyceTestRunner {
         }
 
         let subcircuit = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("IC_Subckt")
             || subcircuit.ports.len() != 2
             || !subcircuit.ports[0].eq_ignore_ascii_case("in")
             || !subcircuit.ports[1].eq_ignore_ascii_case("out")
-            || subcircuit.elements.len() != 2
-            || !subcircuit.node_sets.is_empty()
-            || !subcircuit.body_params.is_empty()
+            || cards.elements.len() != 2
+            || !cards.node_sets.is_empty()
+            || !cards.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err(format!("{LABEL} IC_Subckt shape changed: {subcircuit:?}"));
         }
-        let sub_resistor = subcircuit
+        let sub_resistor = cards
             .elements
             .iter()
             .find(|element| element.name.eq_ignore_ascii_case("R1"))
             .ok_or_else(|| format!("{LABEL} IC_Subckt lost R1"))?;
         Self::validate_bug667_scalar_resistor(sub_resistor, ["in", "mid"], 10.0)?;
-        let sub_capacitor = subcircuit
+        let sub_capacitor = cards
             .elements
             .iter()
             .find(|element| element.name.eq_ignore_ascii_case("C1"))
@@ -238,12 +239,12 @@ impl XyceTestRunner {
                     || !subcircuit.params[0].0.eq_ignore_ascii_case("vmid")
                     || subcircuit.params[0].1.to_bits() != 5.0f64.to_bits()
                     || netlist.initial_conditions.len() != 1
-                    || subcircuit.initial_conditions.len() != 1
+                    || cards.initial_conditions.len() != 1
                 {
                     return Err(format!("{LABEL} scoped IC parameter structure changed"));
                 }
                 let top = &netlist.initial_conditions[0];
-                let local = &subcircuit.initial_conditions[0];
+                let local = &cards.initial_conditions[0];
                 if !top.node.eq_ignore_ascii_case("N15967")
                     || top.voltage.to_bits() != 0.5f64.to_bits()
                     || top.voltage_expr.is_some()
@@ -259,7 +260,7 @@ impl XyceTestRunner {
             }
             Bug667IcRole::ExplicitHierarchicalReference => {
                 if !subcircuit.params.is_empty()
-                    || !subcircuit.initial_conditions.is_empty()
+                    || !cards.initial_conditions.is_empty()
                     || netlist.initial_conditions.len() != 2
                 {
                     return Err(format!("{LABEL} explicit IC representation changed"));

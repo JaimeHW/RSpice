@@ -69,10 +69,11 @@ impl XyceTestRunner {
             return Err(format!("{BUG206_LABEL} voltage-source topology changed"));
         }
         let subckt = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subckt)?;
         if subckt.name != "foobie"
             || subckt.ports != ["1", "2"]
-            || subckt.elements.len() != 2
-            || !subckt.elements.iter().all(|element| {
+            || cards.elements.len() != 2
+            || !cards.elements.iter().all(|element| {
                 matches!(
                     &element.kind,
                     ElementKind::Resistor {

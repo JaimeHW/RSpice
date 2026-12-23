@@ -112,8 +112,12 @@ fn print_summary(out: &mut impl Write, netlist: &Netlist, args: &InfoArgs) -> st
 
     if args.hierarchy {
         writeln!(out, "Subcircuit definitions and instance references:")?;
-        hierarchy::Hierarchy::new(&netlist.elements, &netlist.subcircuits, args.detailed)
-            .write(out, 2)?;
+        hierarchy::Hierarchy::new(
+            netlist.elements.iter().collect(),
+            &netlist.subcircuits,
+            args.detailed,
+        )
+        .write(out, 2)?;
         writeln!(out)?;
     }
 
@@ -174,7 +178,7 @@ fn print_json(out: &mut impl Write, netlist: &Netlist, args: &InfoArgs) -> Resul
         } else { None },
         "parameter_definitions": args.params.then(|| parameters::root_parameters(&netlist.params)),
         "subcircuits": if args.hierarchy { Some(netlist.subcircuits.iter().map(|s| &s.name).collect::<Vec<_>>()) } else { None },
-        "hierarchy": args.hierarchy.then(|| hierarchy::Hierarchy::new(&netlist.elements, &netlist.subcircuits, args.detailed)),
+        "hierarchy": args.hierarchy.then(|| hierarchy::Hierarchy::new(netlist.elements.iter().collect(), &netlist.subcircuits, args.detailed)),
         "measurements": netlist.measurements.len(),
         "diagnostics": netlist.diagnostics.iter().map(|diagnostic| serde_json::json!({
             "severity": match diagnostic.severity {

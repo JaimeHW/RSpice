@@ -105,7 +105,7 @@ pub(in crate::commands) fn protect(
     // subcircuits. Inspect filenames without evaluating instance parameters or
     // advancing statistical streams. The engine consumes these path spellings.
     let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
-    let mut elements = netlist.elements.as_slice();
+    let mut elements: Vec<_> = netlist.elements.iter().collect();
     loop {
         check_abort(timeout)?;
         for element in elements {
@@ -120,7 +120,7 @@ pub(in crate::commands) fn protect(
         let Some(definition) = definitions.pop() else {
             break;
         };
-        elements = &definition.elements;
+        elements = definition.elements().collect();
         definitions.extend(&definition.nested_subcircuits);
     }
     if !netlist.veriloga_includes.is_empty() {

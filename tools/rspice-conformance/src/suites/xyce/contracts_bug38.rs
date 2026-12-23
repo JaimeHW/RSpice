@@ -346,6 +346,7 @@ impl XyceTestRunner {
         }
 
         let subcircuit = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("resistor")
             || subcircuit
                 .ports
@@ -353,16 +354,16 @@ impl XyceTestRunner {
                 .map(|port| port.to_ascii_lowercase())
                 .collect::<Vec<_>>()
                 != ["1", "2"]
-            || subcircuit.elements.len() != 1
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || cards.elements.len() != 1
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
@@ -371,7 +372,7 @@ impl XyceTestRunner {
                 "{LABEL} subcircuit definition, formal ports, or local state changed"
             ));
         }
-        let body_element = &subcircuit.elements[0];
+        let body_element = &cards.elements[0];
         if !body_element.name.eq_ignore_ascii_case("r1") {
             return Err(format!("{LABEL} requires the single body resistor R1"));
         }

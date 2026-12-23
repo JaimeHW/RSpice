@@ -36,7 +36,7 @@ use rspice_core::netlist::expr::{
     behavioral_expression_references_unbound_frequency, prepare_behavioral_expression,
 };
 use rspice_core::netlist::{
-    AnalysisCommand, DcSecondSweep, DcSweepMode, DeviceInitialConditionError,
+    AnalysisCommand, BodyCards, DcSecondSweep, DcSweepMode, DeviceInitialConditionError,
     DeviceInitialConditionSource, DuplicateSubcircuitPortBindingError, ElementKind,
     ElementProvenance, FreqVariation, MissingSubcircuitEndsBoundary, MissingSubcircuitEndsError,
     Netlist, NetlistParseOptions, OutputAnalysisKind, OutputDirectiveKind, OutputExpressionIssue,

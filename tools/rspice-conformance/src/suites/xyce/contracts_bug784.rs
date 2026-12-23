@@ -61,20 +61,21 @@ impl XyceTestRunner {
             return Err(format!("{BUG784_LABEL} top-level topology changed"));
         }
         let subcircuit = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("SUBA")
             || subcircuit.ports != ["B", "B"]
-            || subcircuit.elements.len() != 1
+            || cards.elements.len() != 1
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err(format!(
                 "{BUG784_LABEL} duplicate formal definition changed"
             ));
         }
-        let local = &subcircuit.elements[0];
+        let local = &cards.elements[0];
         if !local.name.eq_ignore_ascii_case("R1")
             || local.nodes != ["B", "0"]
             || !matches!(&local.kind, ElementKind::Resistor { value, value_expr: None, model: None, instance_params, deferred_params }

@@ -774,8 +774,9 @@ impl XyceTestRunner {
         let [subcircuit] = netlist.subcircuits.as_slice() else {
             return Err(format!("{LABEL} requires exactly one subcircuit"));
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if subcircuit.ports.len() != 2
-            || subcircuit.elements.len() != 1
+            || cards.elements.len() != 1
             || subcircuit.params.len() > 1
             || subcircuit
                 .params
@@ -783,13 +784,13 @@ impl XyceTestRunner {
                 .any(|(_, value)| !value.is_finite())
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err(format!(
@@ -864,7 +865,7 @@ impl XyceTestRunner {
             }
         };
 
-        let [resistor] = subcircuit.elements.as_slice() else {
+        let [resistor] = cards.elements.as_slice() else {
             return Err(format!("{LABEL} subcircuit must contain one resistor"));
         };
         if resistor.nodes != subcircuit.ports

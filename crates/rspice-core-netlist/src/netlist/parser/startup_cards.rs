@@ -309,11 +309,11 @@ fn binding_error(
 
 fn append_scoped(definitions: &mut [SubcircuitDef], name: &str, record: &StartupDirectiveRecord) {
     for definition in definitions {
-        if definition.name.eq_ignore_ascii_case(name) {
+        if let Some(cards) = definition.cards_filed_under_mut(name) {
             super::super::startup::append_applied_entries(
                 record,
-                &mut definition.initial_conditions,
-                &mut definition.node_sets,
+                &mut cards.initial_conditions,
+                &mut cards.node_sets,
             );
         }
         append_scoped(&mut definition.nested_subcircuits, name, record);

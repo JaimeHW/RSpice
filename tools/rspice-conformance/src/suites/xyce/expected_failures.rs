@@ -2015,8 +2015,7 @@ impl XyceTestRunner {
             ));
         }
         let malformed = netlist.subcircuits[0]
-            .elements
-            .iter()
+            .elements()
             .filter_map(|element| match &element.kind {
                 ElementKind::BehavioralCurrent { expression, .. }
                     if expression.eq_ignore_ascii_case("POLY I(V6) 300u 1") =>

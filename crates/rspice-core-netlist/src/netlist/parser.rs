@@ -2216,6 +2216,7 @@ mod removeunused_tests {
         let outer = &netlist.subcircuits[0];
         assert_eq!(
             outer
+                .only_cards()
                 .elements
                 .iter()
                 .map(|element| element.name.as_str())
@@ -2225,6 +2226,7 @@ mod removeunused_tests {
         let inner = &outer.nested_subcircuits[0];
         assert_eq!(
             inner
+                .only_cards()
                 .elements
                 .iter()
                 .map(|element| element.name.as_str())
@@ -2426,9 +2428,12 @@ mod removeunused_tests {
             );
             let netlist = Netlist::parse_with_options(&source, xyce_options())
                 .expect("subcircuit redundant duplicate is never registered");
-            assert_eq!(netlist.subcircuits[0].elements.len(), 1);
-            assert_eq!(netlist.subcircuits[0].elements[0].name, "R1");
-            assert_eq!(netlist.subcircuits[0].elements[0].nodes, ["A", "B"]);
+            assert_eq!(netlist.subcircuits[0].only_cards().elements.len(), 1);
+            assert_eq!(netlist.subcircuits[0].only_cards().elements[0].name, "R1");
+            assert_eq!(
+                netlist.subcircuits[0].only_cards().elements[0].nodes,
+                ["A", "B"]
+            );
         }
     }
 
@@ -2506,7 +2511,7 @@ mod removeunused_tests {
             xyce_options(),
         )
         .expect("subcircuit fixture parses");
-        assert_eq!(netlist.subcircuits[0].elements.len(), 1);
+        assert_eq!(netlist.subcircuits[0].only_cards().elements.len(), 1);
 
         let flattened = crate::netlist::flatten_netlist_with_models(&netlist)
             .expect("subcircuit fixture flattens");
@@ -2526,7 +2531,7 @@ mod removeunused_tests {
             xyce_options(),
         )
         .expect("passive parasitic subcircuit fixture parses");
-        assert_eq!(netlist.subcircuits[0].elements.len(), 4);
+        assert_eq!(netlist.subcircuits[0].only_cards().elements.len(), 4);
 
         let flattened = crate::netlist::flatten_netlist_with_models(&netlist)
             .expect("passive parasitic subcircuit fixture flattens");
@@ -3005,8 +3010,11 @@ fn stage_removeunused_subcircuits_with_abort(
     let mut staged = Vec::with_capacity(subcircuits.len());
     for (index, subcircuit) in subcircuits.iter().enumerate() {
         poll_parse_abort(abort, index)?;
-        let elements =
-            filter_removeunused_elements_with_abort(&subcircuit.elements, policy, abort)?;
+        let mut body = subcircuit.body.clone();
+        for cards in body.cards_mut() {
+            cards.elements =
+                filter_removeunused_elements_with_abort(&cards.elements, policy, abort)?;
+        }
         let nested_subcircuits = stage_removeunused_subcircuits_with_abort(
             &subcircuit.nested_subcircuits,
             policy,
@@ -3016,22 +3024,11 @@ fn stage_removeunused_subcircuits_with_abort(
             name: subcircuit.name.clone(),
             ports: clone_slice_with_parse_abort(&subcircuit.ports, abort)?,
             optional_ports: clone_slice_with_parse_abort(&subcircuit.optional_ports, abort)?,
-            elements,
-            initial_conditions: clone_slice_with_parse_abort(
-                &subcircuit.initial_conditions,
-                abort,
-            )?,
-            node_sets: clone_slice_with_parse_abort(&subcircuit.node_sets, abort)?,
+            body,
             params: clone_slice_with_parse_abort(&subcircuit.params, abort)?,
             expr_params: clone_slice_with_parse_abort(&subcircuit.expr_params, abort)?,
             string_params: clone_slice_with_parse_abort(&subcircuit.string_params, abort)?,
-            body_params: clone_slice_with_parse_abort(&subcircuit.body_params, abort)?,
-            body_expr_params: clone_slice_with_parse_abort(&subcircuit.body_expr_params, abort)?,
-            body_string_params: clone_slice_with_parse_abort(
-                &subcircuit.body_string_params,
-                abort,
-            )?,
-            body_functions: clone_slice_with_parse_abort(&subcircuit.body_functions, abort)?,
+
             local_options: clone_map_with_parse_abort(&subcircuit.local_options, abort)?,
             library_ref: subcircuit.library_ref.clone(),
             nested_subcircuits,
@@ -3736,7 +3733,7 @@ mod spectre_root_title_tests {
 
         assert_eq!(netlist.subcircuits.len(), 1);
         assert!(netlist.subcircuits[0].name.eq_ignore_ascii_case("cell"));
-        assert_eq!(netlist.subcircuits[0].elements.len(), 1);
+        assert_eq!(netlist.subcircuits[0].only_cards().elements.len(), 1);
         assert_eq!(netlist.elements.len(), 1);
     }
 
@@ -4247,7 +4244,9 @@ fn load_pspice_generated_hdl(state: &mut ParseState) -> Result<(), ParseError> {
     load(&mut state.elements)?;
     let mut subcircuits: Vec<&mut SubcircuitDef> = state.subcircuits.iter_mut().collect();
     while let Some(subcircuit) = subcircuits.pop() {
-        load(&mut subcircuit.elements)?;
+        for cards in subcircuit.body.cards_mut() {
+            load(&mut cards.elements)?;
+        }
         subcircuits.extend(subcircuit.nested_subcircuits.iter_mut());
     }
     state.veriloga_includes.extend(includes);
@@ -4414,15 +4413,17 @@ fn normalize_pspice_u_timing_in_subckt_with_abort(
     circuit: Option<PspiceDelaySelect>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
-    normalize_pspice_u_timing_in_elements_with_abort(
-        &mut subckt.elements,
-        &subckt.name,
-        source_models,
-        existing_names,
-        generated_models,
-        circuit,
-        abort,
-    )?;
+    for cards in subckt.body.cards_mut() {
+        normalize_pspice_u_timing_in_elements_with_abort(
+            &mut cards.elements,
+            &subckt.name,
+            source_models,
+            existing_names,
+            generated_models,
+            circuit,
+            abort,
+        )?;
+    }
     for (index, nested) in subckt.nested_subcircuits.iter_mut().enumerate() {
         poll_parse_abort(abort, index)?;
         normalize_pspice_u_timing_in_subckt_with_abort(
@@ -5409,7 +5410,9 @@ fn validate_resistor_model_references_in_subckt_with_abort(
     models: &HashSet<String>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
-    validate_resistor_model_references_in_elements_with_abort(&subckt.elements, models, abort)?;
+    for cards in subckt.body.cards() {
+        validate_resistor_model_references_in_elements_with_abort(&cards.elements, models, abort)?;
+    }
     for (index, nested) in subckt.nested_subcircuits.iter().enumerate() {
         poll_parse_abort(abort, index)?;
         validate_resistor_model_references_in_subckt_with_abort(nested, models, abort)?;
@@ -5481,7 +5484,9 @@ fn validate_coupling_model_references_in_subckt_with_abort(
     models: &HashSet<String>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
-    validate_coupling_model_references_in_elements_with_abort(&subckt.elements, models, abort)?;
+    for cards in subckt.body.cards() {
+        validate_coupling_model_references_in_elements_with_abort(&cards.elements, models, abort)?;
+    }
     for (index, nested) in subckt.nested_subcircuits.iter().enumerate() {
         poll_parse_abort(abort, index)?;
         validate_coupling_model_references_in_subckt_with_abort(nested, models, abort)?;

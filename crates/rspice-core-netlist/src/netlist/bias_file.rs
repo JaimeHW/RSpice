@@ -349,13 +349,8 @@ impl Netlist {
                 } => self
                     .subcircuits
                     .iter_mut()
-                    .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(qualified_definition))
-                    .map(|subcircuit| {
-                        (
-                            &mut subcircuit.initial_conditions,
-                            &mut subcircuit.node_sets,
-                        )
-                    }),
+                    .find_map(|subcircuit| subcircuit.cards_filed_under_mut(qualified_definition))
+                    .map(|cards| (&mut cards.initial_conditions, &mut cards.node_sets)),
             };
             if let Some((initial_conditions, node_sets)) = owner {
                 super::startup::append_applied_entries(&record, initial_conditions, node_sets);

@@ -42,10 +42,11 @@ impl XyceTestRunner {
             ));
         }
         let subcircuit = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("MYMOS")
             || subcircuit.ports != ["1", "2", "3", "4"]
-            || subcircuit.body_expr_params != [("FOO".to_string(), "(meh != 1)".to_string())]
-            || subcircuit.elements.len() != 3
+            || cards.expr_params != [("FOO".to_string(), "(meh != 1)".to_string())]
+            || cards.elements.len() != 3
         {
             return Err(format!(
                 "{LABEL} no longer retains the exact MYMOS local FOO=(MEH != 1) definition"

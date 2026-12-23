@@ -337,7 +337,7 @@ fn close_machine(
         origin.clone(),
     );
     match state.subckt_stack.last_mut() {
-        Some(frame) => frame.def.elements.push(element),
+        Some(frame) => frame.def.body.open().elements.push(element),
         None => state.elements.push(element),
     }
     Ok(())

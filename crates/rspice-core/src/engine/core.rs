@@ -1058,7 +1058,7 @@ impl Engine {
         instance_names: &[&str],
         local_node: &str,
     ) -> Option<String> {
-        let mut elements = netlist.elements.as_slice();
+        let mut elements: Vec<_> = netlist.elements.iter().collect();
         let root_subcircuits = netlist.subcircuits.as_slice();
         let mut subcircuits = root_subcircuits;
         let mut prefix = String::new();
@@ -1094,7 +1094,7 @@ impl Engine {
                 format!("{}.{}", prefix, instance.name)
             };
             node_map = child_node_map;
-            elements = subckt.elements.as_slice();
+            elements = subckt.elements().collect();
             subcircuits = subckt.nested_subcircuits.as_slice();
         }
 
@@ -1653,7 +1653,11 @@ impl Engine {
         let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
         let mut scoped = false;
         while let Some(definition) = definitions.pop() {
-            if !definition.initial_conditions.is_empty() || !definition.node_sets.is_empty() {
+            if definition
+                .body
+                .cards()
+                .any(|cards| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
+            {
                 scoped = true;
                 break;
             }
@@ -1888,7 +1892,11 @@ impl Engine {
         }
         let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
         while let Some(definition) = definitions.pop() {
-            if names(&definition.initial_conditions, &definition.node_sets) {
+            if definition
+                .body
+                .cards()
+                .any(|cards| names(&cards.initial_conditions, &cards.node_sets))
+            {
                 return true;
             }
             definitions.extend(&definition.nested_subcircuits);

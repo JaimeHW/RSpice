@@ -89,25 +89,23 @@ pub fn hdl_string_overrides(netlist: &Netlist) -> rspice_veriloga::SpectrumParam
         let module = aliases.get(module).unwrap_or(module);
         result.push((module.clone(), name.to_owned(), value.to_owned()));
     };
-    let mut gather = |elements: &[Element]| {
-        for element in elements {
-            if let ElementKind::Subcircuit {
-                subckt_name,
-                params,
-            } = &element.kind
-            {
-                for (name, value) in params {
-                    if let crate::netlist::ParametricValue::String(text) = value {
-                        add(subckt_name, name, text);
-                    }
+    let mut gather = |element: &Element| {
+        if let ElementKind::Subcircuit {
+            subckt_name,
+            params,
+        } = &element.kind
+        {
+            for (name, value) in params {
+                if let crate::netlist::ParametricValue::String(text) = value {
+                    add(subckt_name, name, text);
                 }
             }
         }
     };
-    gather(&netlist.elements);
+    netlist.elements.iter().for_each(&mut gather);
     let mut pending = netlist.subcircuits.iter().collect::<Vec<_>>();
     while let Some(subckt) = pending.pop() {
-        gather(&subckt.elements);
+        subckt.elements().for_each(&mut gather);
         pending.extend(&subckt.nested_subcircuits);
     }
     for model in &netlist.models {

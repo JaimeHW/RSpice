@@ -2469,7 +2469,7 @@ impl XyceTestRunner {
         subcircuit: &SubcircuitDef,
     ) -> Result<XyceNestedIncludeSubcircuitFingerprint, String> {
         let mut elements = BTreeMap::new();
-        for element in &subcircuit.elements {
+        for element in subcircuit.elements() {
             let fingerprint = match &element.kind {
                 ElementKind::Resistor { .. } => {
                     Self::strict_nested_include_resistor_fingerprint(element)?

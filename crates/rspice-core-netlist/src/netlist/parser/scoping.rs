@@ -775,8 +775,8 @@ pub(super) fn emit_pending_xyce_diode_model_parameter_warnings_with_abort(
     ensure_parse_not_aborted(abort)
 }
 
-pub(super) fn rewrite_scoped_references(
-    elements: &mut [Element],
+pub(super) fn rewrite_scoped_references<'e>(
+    elements: impl Iterator<Item = &'e mut Element>,
     nested_aliases: &HashMap<String, String>,
     visible_model_aliases: &HashMap<String, String>,
     models: &[ModelDef],

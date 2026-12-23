@@ -525,7 +525,11 @@ pub(super) fn process_line_with_abort(
         }
 
         rewrite_scoped_references(
-            &mut frame.def.elements,
+            frame
+                .def
+                .body
+                .cards_mut()
+                .flat_map(|cards| &mut cards.elements),
             &frame.nested_aliases,
             &visible_model_aliases,
             &state.models,
@@ -701,7 +705,7 @@ pub(super) fn process_line_with_abort(
                     spef_includes,
                     origin,
                     spice_dialect: state.spice_dialect,
-                    deferred_body_params: Some(&mut frame.def.body_expr_params),
+                    deferred_body_params: Some(&mut frame.def.body.open().expr_params),
                     urc_lines: &mut state.urc_lines,
                 },
             )?;
@@ -729,12 +733,10 @@ pub(super) fn process_line_with_abort(
                 line,
             );
             capture_subckt_body_scope(line, &mut frame.def, &frame.local_params);
-            frame.def.elements.extend(subckt_elements);
-            frame
-                .def
-                .initial_conditions
-                .extend(subckt_initial_conditions);
-            frame.def.node_sets.extend(subckt_node_sets);
+            let cards = frame.def.body.open();
+            cards.elements.extend(subckt_elements);
+            cards.initial_conditions.extend(subckt_initial_conditions);
+            cards.node_sets.extend(subckt_node_sets);
         }
         return Ok(());
     }
@@ -1268,26 +1270,27 @@ fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &Param
             {
                 continue;
             }
-            if def
-                .body_expr_params
+            let cards = def.body.open();
+            if cards
+                .expr_params
                 .iter()
                 .any(|(existing, _)| existing.eq_ignore_ascii_case(&name))
             {
-                def.body_params
+                cards
+                    .params
                     .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
-                def.body_string_params
+                cards
+                    .string_params
                     .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
             } else if let Some(value) = params.get(&name) {
-                upsert_case_insensitive(&mut def.body_params, name.clone(), value);
-                def.body_string_params
+                upsert_case_insensitive(&mut cards.params, name.clone(), value);
+                cards
+                    .string_params
                     .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
             } else if let Some(value) = params.get_string(&name) {
-                upsert_case_insensitive(
-                    &mut def.body_string_params,
-                    name.clone(),
-                    value.to_string(),
-                );
-                def.body_params
+                upsert_case_insensitive(&mut cards.string_params, name.clone(), value.to_string());
+                cards
+                    .params
                     .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
             }
         }
@@ -1298,9 +1301,9 @@ fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &Param
         && let Some(name) = fields.get(1).map(|field| function_name_from_field(field))
         && let Some(function) = params.get_function(name).cloned()
     {
-        def.body_functions
-            .retain(|existing| !existing.name.eq_ignore_ascii_case(name));
-        def.body_functions.push(function);
+        let functions = &mut def.body.open().functions;
+        functions.retain(|existing| !existing.name.eq_ignore_ascii_case(name));
+        functions.push(function);
     }
 }
 

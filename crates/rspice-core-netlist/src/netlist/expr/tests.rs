@@ -2344,7 +2344,8 @@ fn subcircuit_numeric_param_shadows_top_level_runtime_ordinary_param() {
         .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case("cell"))
         .expect("cell definition");
     assert!(
-        cell.body_params
+        cell.only_cards()
+            .params
             .iter()
             .any(|(name, value)| name.eq_ignore_ascii_case("gain") && *value == 2.0),
         "local numeric GAIN definition was not retained: {cell:?}"

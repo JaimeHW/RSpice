@@ -556,7 +556,7 @@ impl DeckContext {
         let mut subcircuits = netlist.subcircuits.iter().collect::<Vec<_>>();
         let mut elements = netlist.elements.iter().collect::<Vec<_>>();
         while let Some(subcircuit) = subcircuits.pop() {
-            elements.extend(&subcircuit.elements);
+            elements.extend(subcircuit.elements());
             subcircuits.extend(&subcircuit.nested_subcircuits);
         }
         for element in elements {

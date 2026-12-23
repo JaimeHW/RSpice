@@ -166,7 +166,9 @@ fn collect_in(
     subcircuit: &SubcircuitDef,
     named: &mut Vec<NamedTable>,
 ) -> Result<(), PreparationError> {
-    collect(&subcircuit.elements, Some(&subcircuit.name), named)?;
+    for cards in subcircuit.body.cards() {
+        collect(&cards.elements, Some(&subcircuit.name), named)?;
+    }
     for nested in &subcircuit.nested_subcircuits {
         collect_in(nested, named)?;
     }

@@ -510,20 +510,20 @@ fn check_circuit_build(
 }
 
 fn netlist_contains_xspice(netlist: &Netlist) -> bool {
-    fn elements_contain_xspice(elements: &[rspice_core::netlist::Element]) -> bool {
-        elements.iter().any(|element| {
+    let in_subcircuits = netlist
+        .subcircuits
+        .iter()
+        .flat_map(|subckt| subckt.elements());
+    netlist
+        .elements
+        .iter()
+        .chain(in_subcircuits)
+        .any(|element| {
             matches!(
                 element.kind,
                 rspice_core::netlist::ElementKind::Xspice { .. }
             )
         })
-    }
-
-    elements_contain_xspice(&netlist.elements)
-        || netlist
-            .subcircuits
-            .iter()
-            .any(|subckt| elements_contain_xspice(&subckt.elements))
 }
 
 /// Detect circuit topologies that make the MNA matrix singular:

@@ -313,7 +313,7 @@ pub(super) fn elements_by_family<'s>(
     subcircuits: impl Iterator<Item = &'s SubcircuitDef>,
 ) -> HashMap<String, usize> {
     let mut elements = HashMap::new();
-    for element in subcircuits.flat_map(|subcircuit| &subcircuit.elements) {
+    for element in subcircuits.flat_map(SubcircuitDef::elements) {
         let (ElementKind::Mosfet { model: name, .. }
         | ElementKind::Subcircuit {
             subckt_name: name, ..

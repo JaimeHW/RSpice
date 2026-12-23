@@ -3011,6 +3011,7 @@ mod tests {
             .expect("the subcircuit was parsed");
         let master = |name: &str| {
             let element = cell
+                .only_cards()
                 .elements
                 .iter()
                 .find(|element| element.name.eq_ignore_ascii_case(name))

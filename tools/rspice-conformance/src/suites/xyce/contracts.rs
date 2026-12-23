@@ -1246,7 +1246,7 @@ impl XyceTestRunner {
                 .map(|port| port.to_ascii_lowercase())
                 .collect::<Vec<_>>()
                 != ["a", "b"]
-            || definition.elements.len() != 3
+            || definition.elements().count() != 3
             || definition.params.len() != 1
             || !definition.params[0].0.eq_ignore_ascii_case("resistance")
             || definition.params[0].1.to_bits() != 1.0f64.to_bits()
@@ -1260,9 +1260,7 @@ impl XyceTestRunner {
             ("r2", ["a1", "a2"]),
             ("r3", ["a2", "b"]),
         ];
-        for (element, (expected_name, expected_nodes)) in
-            definition.elements.iter().zip(expected_body)
-        {
+        for (element, (expected_name, expected_nodes)) in definition.elements().zip(expected_body) {
             let ElementKind::Resistor {
                 value_expr,
                 model,
@@ -1728,15 +1726,15 @@ impl XyceTestRunner {
         let definition = &netlist.subcircuits[0];
         if !definition.name.eq_ignore_ascii_case("capacitor")
             || definition.ports != ["1".to_string()]
-            || !definition.initial_conditions.is_empty()
-            || !definition.node_sets.is_empty()
             || !definition.params.is_empty()
             || !definition.expr_params.is_empty()
             || !definition.string_params.is_empty()
-            || !definition.body_params.is_empty()
-            || !definition.body_expr_params.is_empty()
-            || !definition.body_string_params.is_empty()
-            || !definition.body_functions.is_empty()
+            || definition.body.cards().any(|cards| {
+                !cards.initial_conditions.is_empty()
+                    || !cards.node_sets.is_empty()
+                    || cards.parameter_names().next().is_some()
+                    || !cards.functions.is_empty()
+            })
             || !definition.local_options.is_empty()
             || definition.library_ref.is_some()
             || !definition.nested_subcircuits.is_empty()
@@ -1746,8 +1744,7 @@ impl XyceTestRunner {
             ));
         }
         let mut body = definition
-            .elements
-            .iter()
+            .elements()
             .map(Self::addresistors_element_snapshot)
             .collect::<Result<Vec<_>, _>>()?;
         body.sort_by(|left, right| left.name.cmp(&right.name));
@@ -2339,16 +2336,17 @@ impl XyceTestRunner {
             .subcircuits
             .iter()
             .map(|definition| {
+                let cards = Self::undivided_body(definition)?;
                 if definition.ports != ["1".to_string(), "2".to_string()]
-                    || !definition.initial_conditions.is_empty()
-                    || !definition.node_sets.is_empty()
+                    || !cards.initial_conditions.is_empty()
+                    || !cards.node_sets.is_empty()
                     || !definition.params.is_empty()
                     || !definition.expr_params.is_empty()
                     || !definition.string_params.is_empty()
-                    || !definition.body_params.is_empty()
-                    || !definition.body_expr_params.is_empty()
-                    || !definition.body_string_params.is_empty()
-                    || !definition.body_functions.is_empty()
+                    || !cards.params.is_empty()
+                    || !cards.expr_params.is_empty()
+                    || !cards.string_params.is_empty()
+                    || !cards.functions.is_empty()
                     || !definition.local_options.is_empty()
                     || definition.library_ref.is_some()
                     || !definition.nested_subcircuits.is_empty()
@@ -2358,7 +2356,7 @@ impl XyceTestRunner {
                         definition.name,
                     ));
                 }
-                let mut elements = definition
+                let mut elements = cards
                     .elements
                     .iter()
                     .map(Self::removeunused_element_snapshot)
@@ -2704,14 +2702,13 @@ impl XyceTestRunner {
                     .iter()
                     .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case("IC_SUBCKT"))
                     .ok_or_else(|| "BUG667 IC_SUBCKT definition is missing".to_string())?;
-                if subcircuit.initial_conditions.len() != 1
-                    || !subcircuit.initial_conditions[0]
-                        .node
-                        .eq_ignore_ascii_case("mid")
+                let cards = Self::undivided_body(subcircuit)?;
+                if cards.initial_conditions.len() != 1
+                    || !cards.initial_conditions[0].node.eq_ignore_ascii_case("mid")
                 {
                     return Err(format!(
                         "BUG667 valid sibling .IC card did not survive whole-card global rejection: {:?}",
-                        subcircuit.initial_conditions
+                        cards.initial_conditions
                     ));
                 }
             }
@@ -3968,15 +3965,16 @@ impl XyceTestRunner {
     pub(super) fn validate_nested_include_subcircuit_auxiliary_state(
         subcircuit: &SubcircuitDef,
     ) -> Result<(), String> {
-        if !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+        let cards = Self::undivided_body(subcircuit)?;
+        if !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
         {
@@ -5758,31 +5756,32 @@ impl XyceTestRunner {
         }
 
         let subcircuit = &netlist.subcircuits[0];
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("NODESET_Subckt")
             || subcircuit.ports.len() != 2
             || !subcircuit.ports[0].eq_ignore_ascii_case("in")
             || !subcircuit.ports[1].eq_ignore_ascii_case("out")
-            || subcircuit.elements.len() != 2
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.body_params.is_empty()
+            || cards.elements.len() != 2
+            || !cards.initial_conditions.is_empty()
+            || !cards.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err("NODESET_Subckt definition shape or auxiliary state changed".into());
         }
-        let sub_resistor = subcircuit
+        let sub_resistor = cards
             .elements
             .iter()
             .find(|element| element.name.eq_ignore_ascii_case("R1"))
             .ok_or_else(|| "NODESET_Subckt is missing R1".to_string())?;
         Self::validate_bug667_scalar_resistor(sub_resistor, ["in", "mid"], 10.0)?;
-        let sub_capacitor = subcircuit
+        let sub_capacitor = cards
             .elements
             .iter()
             .find(|element| element.name.eq_ignore_ascii_case("C1"))
@@ -5794,7 +5793,7 @@ impl XyceTestRunner {
                 if subcircuit.params.len() != 1
                     || !subcircuit.params[0].0.eq_ignore_ascii_case("vmid")
                     || subcircuit.params[0].1.to_bits() != 5.0f64.to_bits()
-                    || subcircuit.node_sets.len() != 1
+                    || cards.node_sets.len() != 1
                     || !netlist.node_sets.iter().any(|nodeset| {
                         nodeset.node.eq_ignore_ascii_case("N15967")
                             && nodeset.voltage.to_bits() == 0.5f64.to_bits()
@@ -5806,7 +5805,7 @@ impl XyceTestRunner {
                             .into(),
                     );
                 }
-                let local = &subcircuit.node_sets[0];
+                let local = &cards.node_sets[0];
                 if !local.node.eq_ignore_ascii_case("mid")
                     || local.voltage.to_bits() != 5.0f64.to_bits()
                     || local
@@ -5823,7 +5822,7 @@ impl XyceTestRunner {
             }
             XyceBug667NodesetRole::ExplicitHierarchicalReference => {
                 if !subcircuit.params.is_empty()
-                    || !subcircuit.node_sets.is_empty()
+                    || !cards.node_sets.is_empty()
                     || netlist.node_sets.len() != 2
                 {
                     return Err(

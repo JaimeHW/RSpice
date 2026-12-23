@@ -40,8 +40,9 @@ fn nested_and_scoped_decisions_reach_completed_parent_temperatures() {
         .iter()
         .find(|s| s.name.ends_with("child"))
         .unwrap();
-    assert_eq!(child.elements.len(), 1);
-    assert!(child.elements[0].name.eq_ignore_ascii_case("Rchosen"));
+    let names: Vec<_> = child.elements().map(|element| &element.name).collect();
+    assert_eq!(names.len(), 1);
+    assert!(names[0].eq_ignore_ascii_case("Rchosen"));
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

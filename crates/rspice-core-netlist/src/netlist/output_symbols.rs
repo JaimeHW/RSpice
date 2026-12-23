@@ -2402,8 +2402,7 @@ fn collect_interface_node_aliases_impl_with_limits(
             abort: &dyn AbortSignal,
         ) -> Result<(), ParseWithAbortError> {
             struct Frame<'a> {
-                elements: &'a [super::Element],
-                next_index: usize,
+                elements: Box<dyn Iterator<Item = &'a super::Element> + 'a>,
                 prefix: String,
                 parent_ports: HashMap<String, String>,
                 active_definitions: Vec<String>,
@@ -2411,8 +2410,7 @@ fn collect_interface_node_aliases_impl_with_limits(
             }
 
             let mut frames = vec![Frame {
-                elements: root_elements,
-                next_index: 0,
+                elements: Box::new(root_elements.iter()),
                 prefix: String::new(),
                 parent_ports: HashMap::new(),
                 active_definitions: Vec::new(),
@@ -2422,20 +2420,16 @@ fn collect_interface_node_aliases_impl_with_limits(
                 let Some(top) = frames.last_mut() else {
                     break;
                 };
-                if top.next_index >= top.elements.len() {
+                let Some(element) = top.elements.next() else {
                     frames.pop();
                     continue;
-                }
-                let element_index = top.next_index;
-                top.next_index += 1;
+                };
                 poll_parse_abort(abort, self.traversal_steps)?;
                 self.traversal_steps = self.traversal_steps.saturating_add(1);
                 let Some(frame) = frames.last() else {
                     break;
                 };
-                let Some(element) = frame.elements.get(element_index) else {
-                    continue;
-                };
+
                 crate::resource::ResourceLimitError::ensure(
                     crate::resource::ResourceKind::HierarchyDepth,
                     frame.depth,
@@ -2558,8 +2552,7 @@ fn collect_interface_node_aliases_impl_with_limits(
                 let mut active_definitions = frame.active_definitions.clone();
                 active_definitions.push(canonical_subcircuit);
                 frames.push(Frame {
-                    elements: &definition.elements,
-                    next_index: 0,
+                    elements: Box::new(definition.elements()),
                     prefix: instance,
                     parent_ports: child_ports,
                     active_definitions,

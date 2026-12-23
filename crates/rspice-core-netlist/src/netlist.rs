@@ -84,6 +84,7 @@ pub use spectre_adapter::is_spectre_source;
 mod spectre_statistics;
 pub mod spef;
 mod startup;
+mod subcircuit_body;
 mod topology;
 pub mod wave_file;
 pub use wave_file::WaveFile;
@@ -171,6 +172,7 @@ pub use spectre_statistics::*;
 #[doc(hidden)]
 pub use startup::unresolved_module_startup_warnings;
 pub use startup::{validate_startup_directives, validate_startup_directives_with_abort};
+pub use subcircuit_body::{BodyCards, SubcircuitBody};
 pub use topology::{
     CapacitorIcDcMode, ConnectivityAnalysisError, ConnectivityDiagnostics, DcGroundPathDiagnostics,
     DcGroundPathNodeDiagnostic, DcGroundPathSeverity, TopologyReduction,
@@ -1671,7 +1673,12 @@ impl Netlist {
         let mut definitions: Vec<&SubcircuitDef> = self.subcircuits.iter().collect();
         let mut lists = vec![self.elements.as_slice()];
         while let Some(definition) = definitions.pop() {
-            lists.push(&definition.elements);
+            lists.extend(
+                definition
+                    .body
+                    .cards()
+                    .map(|cards| cards.elements.as_slice()),
+            );
             definitions.extend(&definition.nested_subcircuits);
         }
         for element in lists.into_iter().flatten() {
@@ -1792,7 +1799,10 @@ impl Netlist {
                     open.push(name);
                     let mut known = known.to_vec();
                     known.push(&definition.nested_subcircuits);
-                    let found = placed(&definition.elements, &known, open);
+                    let found = definition
+                        .body
+                        .cards()
+                        .any(|cards| placed(&cards.elements, &known, open));
                     open.pop();
                     found
                 }
@@ -3684,7 +3694,7 @@ impl Netlist {
         let mut lists: Vec<&mut Vec<Element>> = vec![&mut self.elements];
         let mut definitions: Vec<&mut SubcircuitDef> = self.subcircuits.iter_mut().collect();
         while let Some(definition) = definitions.pop() {
-            lists.push(&mut definition.elements);
+            lists.extend(definition.body.cards_mut().map(|cards| &mut cards.elements));
             definitions.extend(&mut definition.nested_subcircuits);
         }
         for elements in lists {
@@ -3760,7 +3770,9 @@ impl Netlist {
         normalize_elements(&mut self.elements, base_dir, abort)?;
         let mut definitions: Vec<_> = self.subcircuits.iter_mut().collect();
         while let Some(definition) = definitions.pop() {
-            normalize_elements(&mut definition.elements, base_dir, abort)?;
+            for cards in definition.body.cards_mut() {
+                normalize_elements(&mut cards.elements, base_dir, abort)?;
+            }
             definitions.extend(&mut definition.nested_subcircuits);
         }
         ensure_parse_not_aborted(abort)
@@ -9394,36 +9406,35 @@ mod tests {
             name: "xgain".to_string(),
             ports: vec!["in".to_string(), "out".to_string()],
             optional_ports: Vec::new(),
-            elements: vec![Element {
-                name: "A1".to_string(),
-                kind: ElementKind::Xspice {
-                    model: "gain".to_string(),
-                    pspice_u_timing: None,
-                    ports: vec![
-                        XspicePort::Analog("in".to_string()),
-                        XspicePort::Analog("out".to_string()),
-                    ],
-                    params: vec![("Gain".to_string(), 1.0)],
-                    expr_params: vec![("gain".to_string(), "g".to_string())],
-                    string_params: Vec::new(),
-                    string_expr_params: Vec::new(),
-                    string_vector_params: Vec::new(),
-                    string_vector_expr_params: Vec::new(),
-                    real_vector_params: Vec::new(),
-                    real_vector_expr_params: Vec::new(),
-                },
-                nodes: Vec::new(),
-                provenance: crate::netlist::ElementProvenance::Authored,
-            }],
-            initial_conditions: Vec::new(),
-            node_sets: Vec::new(),
+            body: BodyCards {
+                elements: vec![Element {
+                    name: "A1".to_string(),
+                    kind: ElementKind::Xspice {
+                        model: "gain".to_string(),
+                        pspice_u_timing: None,
+                        ports: vec![
+                            XspicePort::Analog("in".to_string()),
+                            XspicePort::Analog("out".to_string()),
+                        ],
+                        params: vec![("Gain".to_string(), 1.0)],
+                        expr_params: vec![("gain".to_string(), "g".to_string())],
+                        string_params: Vec::new(),
+                        string_expr_params: Vec::new(),
+                        string_vector_params: Vec::new(),
+                        string_vector_expr_params: Vec::new(),
+                        real_vector_params: Vec::new(),
+                        real_vector_expr_params: Vec::new(),
+                    },
+                    nodes: Vec::new(),
+                    provenance: crate::netlist::ElementProvenance::Authored,
+                }],
+                ..Default::default()
+            }
+            .into(),
             params: vec![("g".to_string(), 2.0)],
             expr_params: Vec::new(),
             string_params: Vec::new(),
-            body_params: Vec::new(),
-            body_expr_params: Vec::new(),
-            body_string_params: Vec::new(),
-            body_functions: Vec::new(),
+
             local_options: std::collections::HashMap::new(),
             library_ref: None,
             nested_subcircuits: Vec::new(),
@@ -11925,7 +11936,13 @@ mod tests {
                 .iter()
                 .find(|subckt| subckt.name.eq_ignore_ascii_case("OUTER"))
                 .expect("outer subcircuit retained");
-            assert!(outer.elements.iter().any(|element| element.name == "RBODY"));
+            assert!(
+                outer
+                    .only_cards()
+                    .elements
+                    .iter()
+                    .any(|element| element.name == "RBODY")
+            );
             assert!(
                 outer
                     .nested_subcircuits
@@ -11934,6 +11951,7 @@ mod tests {
             );
             assert_eq!(
                 outer
+                    .only_cards()
                     .elements
                     .iter()
                     .any(|element| element.name == "RIGNORED"),
@@ -13768,7 +13786,7 @@ mod tests {
             .iter()
             .find(|subckt| subckt.name.eq_ignore_ascii_case("gate"))
             .expect("subckt exists");
-        let alias_name = match &subckt.elements[0].kind {
+        let alias_name = match &subckt.only_cards().elements[0].kind {
             ElementKind::Xspice {
                 model,
                 pspice_u_timing,
@@ -18006,7 +18024,7 @@ mod tests {
             params,
             expr_params,
             ..
-        } = &netlist.subcircuits[0].elements[0].kind
+        } = &netlist.subcircuits[0].only_cards().elements[0].kind
         else {
             panic!("legacy Y gate should lower to an XSPICE element");
         };

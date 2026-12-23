@@ -1140,10 +1140,18 @@ mod tests {
         assert_eq!(materialized.report.one_terminal_candidates, ["X1.MID"]);
         assert_eq!(materialized.netlist.subcircuits.len(), 1);
         assert_eq!(
-            materialized.netlist.subcircuits[0].initial_conditions.len(),
+            materialized.netlist.subcircuits[0]
+                .only_cards()
+                .initial_conditions
+                .len(),
             1
         );
-        assert!(materialized.netlist.subcircuits[0].node_sets.is_empty());
+        assert!(
+            materialized.netlist.subcircuits[0]
+                .only_cards()
+                .node_sets
+                .is_empty()
+        );
         let generated = materialized
             .netlist
             .elements
@@ -1176,7 +1184,10 @@ mod tests {
         )
         .materialize_xyce_add_resistors_with_abort(&crate::abort_signal::NoAbort)
         .expect("hierarchical nodeset copy materializes");
-        assert_eq!(nodeset.netlist.subcircuits[0].node_sets.len(), 1);
+        assert_eq!(
+            nodeset.netlist.subcircuits[0].only_cards().node_sets.len(),
+            1
+        );
     }
 
     #[test]

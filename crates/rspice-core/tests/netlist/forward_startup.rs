@@ -369,7 +369,14 @@ fn queued_scoped_cards_update_the_registry_and_nested_definition_copies() {
             .find(|definition| definition.name.eq_ignore_ascii_case("parent"))
             .unwrap();
         let nested = &parent.nested_subcircuits[0];
-        assert_eq!(nested.initial_conditions.len() + nested.node_sets.len(), 1);
+        assert_eq!(
+            nested
+                .body
+                .cards()
+                .map(|cards| cards.initial_conditions.len() + cards.node_sets.len())
+                .sum::<usize>(),
+            1
+        );
         let records = netlist.startup_directives();
         assert_eq!(
             records

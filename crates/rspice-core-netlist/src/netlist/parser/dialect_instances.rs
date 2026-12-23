@@ -106,7 +106,9 @@ pub(super) fn apply_ngspice_instance_readings(netlist: &mut Netlist) {
     };
     read(None, &mut netlist.elements);
     for subckt in &mut netlist.subcircuits {
-        read(Some(&subckt.name), &mut subckt.elements);
+        for (scope, cards) in subckt.scoped_cards_mut() {
+            read(Some(scope), &mut cards.elements);
+        }
     }
     netlist.diagnostics.extend(warnings);
 }

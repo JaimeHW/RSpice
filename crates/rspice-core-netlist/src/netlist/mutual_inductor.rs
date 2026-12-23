@@ -236,11 +236,15 @@ fn collect_subcircuit_records(
         return;
     }
 
-    MutualInductorSemanticRecord::append_ast_elements(
-        records,
-        &subcircuit.elements,
-        Some(&qualified_scope_name),
-    );
+    // A coupling and its inductors may stand in different branches of a
+    // body's `.if` blocks, so every branch counts as one scope here.
+    for cards in subcircuit.body.cards() {
+        MutualInductorSemanticRecord::append_ast_elements(
+            records,
+            &cards.elements,
+            Some(&qualified_scope_name),
+        );
+    }
     for nested in &subcircuit.nested_subcircuits {
         collect_subcircuit_records(nested, Some(&qualified_scope_name), visited_scopes, records);
     }
@@ -616,16 +620,15 @@ mod tests {
                 name: name.into(),
                 ports: Vec::new(),
                 optional_ports: Vec::new(),
-                elements,
-                initial_conditions: Vec::new(),
-                node_sets: Vec::new(),
+                body: crate::netlist::BodyCards {
+                    elements,
+                    ..Default::default()
+                }
+                .into(),
                 params: Vec::new(),
                 expr_params: Vec::new(),
                 string_params: Vec::new(),
-                body_params: Vec::new(),
-                body_expr_params: Vec::new(),
-                body_string_params: Vec::new(),
-                body_functions: Vec::new(),
+
                 local_options: HashMap::new(),
                 library_ref: None,
                 nested_subcircuits: nested,

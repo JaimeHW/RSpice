@@ -243,11 +243,10 @@ pub(super) fn restore_xspice_readings(
         };
     }
     for subcircuit in subcircuits {
-        restore_xspice_readings(
-            &mut subcircuit.elements,
-            &mut subcircuit.nested_subcircuits,
-            models,
-        );
+        for cards in subcircuit.body.cards_mut() {
+            restore_xspice_readings(&mut cards.elements, &mut [], models);
+        }
+        restore_xspice_readings(&mut [], &mut subcircuit.nested_subcircuits, models);
     }
 }
 

@@ -136,25 +136,26 @@ impl XyceTestRunner {
             Issue451Role::HierarchicalOwner => 2,
             Issue451Role::ExplicitReference => 5,
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.name.eq_ignore_ascii_case("test")
             || !Self::nodes_match(&subcircuit.ports, &["A", "B"])
-            || subcircuit.elements.len() != expected_count
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || cards.elements.len() != expected_count
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
         {
             return Err(format!("{LABEL} subcircuit shape changed: {subcircuit:?}"));
         }
-        let elements = subcircuit
+        let elements = cards
             .elements
             .iter()
             .map(|element| (element.name.to_ascii_lowercase(), element))

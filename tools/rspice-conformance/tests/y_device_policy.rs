@@ -195,7 +195,10 @@ fn xyce_team_memristor_hierarchy_resolves_params_and_local_model_scope() {
                 .end\n";
 
     let netlist = Netlist::parse(deck).expect("hierarchical TEAM memristor parses");
-    let body = &netlist.subcircuits[0].elements[0];
+    let body = netlist.subcircuits[0]
+        .elements()
+        .next()
+        .expect("body element");
     match &body.kind {
         ElementKind::XyceMemristor {
             model,

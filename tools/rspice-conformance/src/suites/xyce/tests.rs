@@ -1490,7 +1490,12 @@ fn xdm_replaceground_exact_authored_snapshots_reject_common_mode_mutations() {
     let source = fs::read_to_string(&corpus).expect("read subcircuit snapshot record");
     let mut netlist = XyceTestRunner::parse_xyce_netlist(&source, &corpus)
         .expect("parse subcircuit snapshot record");
-    netlist.subcircuits[0].elements[1].name = "R_BODY_MUTATED".to_string();
+    netlist.subcircuits[0]
+        .body
+        .elements_mut()
+        .nth(1)
+        .expect("second body element")
+        .name = "R_BODY_MUTATED".to_string();
     assert!(
         XyceTestRunner::validate_xdm_replaceground_subcircuit_topology(
             &netlist,
@@ -14856,8 +14861,12 @@ Rload out 0 1\n\
     let mut changed_parameter = target.clone();
     let next_parameter = f64::from_bits(1.5f64.to_bits() + 1);
     changed_parameter.params.set("gain", next_parameter);
-    let ElementKind::BehavioralVoltage { expression, .. } =
-        &mut changed_parameter.subcircuits[0].elements[0].kind
+    let ElementKind::BehavioralVoltage { expression, .. } = &mut changed_parameter.subcircuits[0]
+        .body
+        .elements_mut()
+        .next()
+        .expect("body element")
+        .kind
     else {
         panic!("subcircuit source remains behavioral")
     };
@@ -14903,8 +14912,12 @@ Rload out 0 1\n\
         "(1.5+0)*sqrt((V(m)-V(n))**2+(V(o)-V(p))**2)",
     ] {
         let mut rejected = target.clone();
-        let ElementKind::BehavioralVoltage { expression, .. } =
-            &mut rejected.subcircuits[0].elements[0].kind
+        let ElementKind::BehavioralVoltage { expression, .. } = &mut rejected.subcircuits[0]
+            .body
+            .elements_mut()
+            .next()
+            .expect("body element")
+            .kind
         else {
             panic!("subcircuit source remains behavioral")
         };
@@ -14916,8 +14929,12 @@ Rload out 0 1\n\
     }
 
     let mut nonzero_tc = target.clone();
-    let ElementKind::BehavioralVoltage { tc1, .. } =
-        &mut nonzero_tc.subcircuits[0].elements[0].kind
+    let ElementKind::BehavioralVoltage { tc1, .. } = &mut nonzero_tc.subcircuits[0]
+        .body
+        .elements_mut()
+        .next()
+        .expect("body element")
+        .kind
     else {
         panic!("subcircuit source remains behavioral")
     };

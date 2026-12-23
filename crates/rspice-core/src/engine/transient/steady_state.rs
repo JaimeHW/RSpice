@@ -693,7 +693,7 @@ fn random_source(netlist: &Netlist) -> Option<&str> {
             netlist
                 .subcircuits
                 .iter()
-                .flat_map(|definition| &definition.elements),
+                .flat_map(|definition| definition.elements()),
         )
         .find(|element| {
             matches!(

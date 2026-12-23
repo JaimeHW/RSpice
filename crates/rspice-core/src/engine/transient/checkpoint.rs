@@ -643,16 +643,11 @@ fn hash_subcircuits(hasher: &mut blake3::Hasher, subcircuits: &[SubcircuitDef]) 
     for subcircuit in subcircuits {
         hash_field(hasher, "name", &subcircuit.name);
         hash_field(hasher, "ports", &subcircuit.ports);
-        hash_field(hasher, "elements", &subcircuit.elements);
-        hash_field(hasher, "initial_conditions", &subcircuit.initial_conditions);
-        hash_field(hasher, "node_sets", &subcircuit.node_sets);
+        hash_field(hasher, "body", &subcircuit.body);
         hash_field(hasher, "params", &subcircuit.params);
         hash_field(hasher, "expr_params", &subcircuit.expr_params);
         hash_field(hasher, "string_params", &subcircuit.string_params);
-        hash_field(hasher, "body_params", &subcircuit.body_params);
-        hash_field(hasher, "body_expr_params", &subcircuit.body_expr_params);
-        hash_field(hasher, "body_string_params", &subcircuit.body_string_params);
-        hash_field(hasher, "body_functions", &subcircuit.body_functions);
+
         let mut local_options = subcircuit
             .local_options
             .iter()

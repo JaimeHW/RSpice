@@ -1129,7 +1129,9 @@ impl XyceTestRunner {
             hierarchy: &mut Vec<u64>,
         ) -> Result<(), String> {
             for definition in definitions {
-                collect_authored_state(&definition.elements, sources, hierarchy)?;
+                for cards in definition.body.cards() {
+                    collect_authored_state(&cards.elements, sources, hierarchy)?;
+                }
                 walk_subcircuits(&definition.nested_subcircuits, sources, hierarchy)?;
             }
             Ok(())
@@ -6096,18 +6098,19 @@ impl XyceTestRunner {
                 netlist.subcircuits.len()
             ));
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if !subcircuit.params.is_empty()
             || !subcircuit.expr_params.is_empty()
             || !subcircuit.string_params.is_empty()
-            || !subcircuit.body_params.is_empty()
-            || !subcircuit.body_expr_params.is_empty()
-            || !subcircuit.body_string_params.is_empty()
-            || !subcircuit.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subcircuit.local_options.is_empty()
             || subcircuit.library_ref.is_some()
             || !subcircuit.nested_subcircuits.is_empty()
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
         {
             return Err(format!(
                 "{LABEL} subcircuit must not contain defaults, body parameters/functions, local options, nested hierarchy, startup state, or a library reference"
@@ -6135,10 +6138,10 @@ impl XyceTestRunner {
                 "{LABEL} subcircuit ports must be six distinct non-ground names"
             ));
         }
-        let [behavioral] = subcircuit.elements.as_slice() else {
+        let [behavioral] = cards.elements.as_slice() else {
             return Err(format!(
                 "{LABEL} subcircuit requires exactly one behavioral voltage source, found {} elements",
-                subcircuit.elements.len()
+                cards.elements.len()
             ));
         };
         let behavioral_nodes = behavioral
@@ -6858,10 +6861,14 @@ impl XyceTestRunner {
                     parent.name, nested.name
                 ));
             }
-            if parent.ports.len() != 2 || nested.ports.len() != 2 || nested.elements.len() != 1 {
+            let nested_cards = Self::undivided_body(nested)?;
+            if parent.ports.len() != 2
+                || nested.ports.len() != 2
+                || nested_cards.elements.len() != 1
+            {
                 return Err("nested-include parent and local definitions must be two-terminal series-resistor blocks".to_string());
             }
-            let nested_resistor = &nested.elements[0];
+            let nested_resistor = &nested_cards.elements[0];
             Self::strict_nested_include_resistor_fingerprint(nested_resistor)?;
             if nested_resistor.nodes.len() != 2
                 || !nested_resistor.nodes[0].eq_ignore_ascii_case(&nested.ports[0])
@@ -6875,7 +6882,7 @@ impl XyceTestRunner {
 
             let mut child = None;
             let mut resistor = None;
-            for element in &parent.elements {
+            for element in parent.elements() {
                 match &element.kind {
                     ElementKind::Subcircuit {
                         subckt_name,
@@ -7381,7 +7388,7 @@ impl XyceTestRunner {
             );
         }
         let subcircuit = &netlist.subcircuits[0];
-        let [body_element] = subcircuit.elements.as_slice() else {
+        let [body_element] = Self::undivided_body(subcircuit)?.elements.as_slice() else {
             return Err("numbered redefinition subcircuit must contain one element".to_string());
         };
         let ElementKind::Resistor { value_expr, .. } = &body_element.kind else {
@@ -7609,20 +7616,21 @@ impl XyceTestRunner {
         let [subckt] = netlist.subcircuits.as_slice() else {
             return Err("hierarchical semantic member requires exactly one subcircuit".to_string());
         };
+        let cards = Self::undivided_body(subckt)?;
         if !subckt.name.eq_ignore_ascii_case(subckt_name)
             || subckt.ports.len() != 2
-            || subckt.elements.len() != 1
+            || cards.elements.len() != 1
             || subckt.params.len() != 1
             || !subckt.params[0].1.is_finite()
             || !subckt.expr_params.is_empty()
             || !subckt.string_params.is_empty()
-            || !subckt.body_params.is_empty()
-            || !subckt.body_expr_params.is_empty()
-            || !subckt.body_string_params.is_empty()
-            || !subckt.body_functions.is_empty()
+            || !cards.params.is_empty()
+            || !cards.expr_params.is_empty()
+            || !cards.string_params.is_empty()
+            || !cards.functions.is_empty()
             || !subckt.local_options.is_empty()
-            || !subckt.initial_conditions.is_empty()
-            || !subckt.node_sets.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
             || !subckt.nested_subcircuits.is_empty()
         {
             return Err(
@@ -7641,7 +7649,7 @@ impl XyceTestRunner {
                 "subcircuit instance binding must name its sole formal parameter".to_string(),
             );
         }
-        let resistor_expression = match &subckt.elements[0].kind {
+        let resistor_expression = match &cards.elements[0].kind {
             ElementKind::Resistor {
                 value_expr: Some(expression),
                 model: None,
@@ -10707,17 +10715,18 @@ impl XyceTestRunner {
                 netlist.subcircuits.len()
             ));
         };
+        let cards = Self::undivided_body(subcircuit)?;
         if !matches!(subcircuit.ports.len(), 3 | 4)
             || !subcircuit.nested_subcircuits.is_empty()
-            || !subcircuit.initial_conditions.is_empty()
-            || !subcircuit.node_sets.is_empty()
+            || !cards.initial_conditions.is_empty()
+            || !cards.node_sets.is_empty()
         {
             return Err(
                 "VBIC DC wrapper subcircuit must be a flat three- or four-terminal device fixture"
                     .to_string(),
             );
         }
-        let subcircuit_bjts = subcircuit
+        let subcircuit_bjts = cards
             .elements
             .iter()
             .filter(|element| matches!(element.kind, ElementKind::Bjt { .. }))

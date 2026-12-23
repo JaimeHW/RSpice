@@ -14,7 +14,6 @@ use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 
 use super::NetlistSourceLocation;
-use super::expr::FunctionDef;
 
 /// Internal instance marker for Xyce resistor lines whose value field is
 /// omitted. Xyce parses those as zero and then applies a 1000 ohm default
@@ -6925,26 +6924,15 @@ pub struct SubcircuitDef {
     /// takes when an instance leaves it out: `DPWR=$G_DPWR`. An instance may
     /// name some of them, in order, after its required nodes.
     pub optional_ports: Vec<(String, String)>,
-    /// Internal elements
-    pub elements: Vec<Element>,
-    /// Initial conditions declared inside the subcircuit body.
-    pub initial_conditions: Vec<InitialCondition>,
-    /// Nodeset hints declared inside the subcircuit body.
-    pub node_sets: Vec<NodeSet>,
+    /// The cards between `.SUBCKT` and `.ENDS`, in every branch of the `.if`
+    /// blocks each instance decides.
+    pub body: super::SubcircuitBody,
     /// Default parameter values (can be overridden at instance)
     pub params: Vec<(String, Value)>,
     /// Default numeric parameter expressions resolved when the subcircuit is instantiated.
     pub expr_params: Vec<(String, String)>,
     /// Default string parameter values (can be overridden at instance)
     pub string_params: Vec<(String, String)>,
-    /// Parameter definitions declared inside the subcircuit body with `.PARAM`.
-    pub body_params: Vec<(String, Value)>,
-    /// Deferred numeric `.PARAM` expressions declared inside the subcircuit body.
-    pub body_expr_params: Vec<(String, String)>,
-    /// String parameter definitions declared inside the subcircuit body.
-    pub body_string_params: Vec<(String, String)>,
-    /// User-defined functions declared inside the subcircuit body with `.FUNC`.
-    pub body_functions: Vec<FunctionDef>,
     /// Local simulation options scoped to this subcircuit
     /// (temp, scale, reltol, etc.)
     pub local_options: std::collections::HashMap<String, Value>,
@@ -6955,6 +6943,35 @@ pub struct SubcircuitDef {
 }
 
 impl SubcircuitDef {
+    /// The elements of the body, in every branch of its `.if` blocks.
+    pub fn elements(&self) -> impl Iterator<Item = &Element> {
+        self.body.elements()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn only_cards(&self) -> &super::BodyCards {
+        self.scoped_cards()[0].1
+    }
+
+    /// The cards of the body, in every branch of its `.if` blocks, each with
+    /// the name its elements' origins are filed under.
+    pub(crate) fn scoped_cards(&self) -> Vec<(&str, &super::BodyCards)> {
+        self.body.scoped_cards(&self.name)
+    }
+
+    pub(crate) fn scoped_cards_mut(&mut self) -> Vec<(&str, &mut super::BodyCards)> {
+        self.body.scoped_cards_mut(&self.name)
+    }
+
+    /// The cards of the body whose elements' origins are filed under
+    /// `filed_under`, when it has any.
+    pub(crate) fn cards_filed_under_mut(
+        &mut self,
+        filed_under: &str,
+    ) -> Option<&mut super::BodyCards> {
+        self.body.cards_filed_under_mut(&self.name, filed_under)
+    }
+
     /// Every formal port an instance binds, in order: `ports`, then the
     /// `OPTIONAL:` ports.
     pub fn formal_ports(&self) -> impl Iterator<Item = &String> {

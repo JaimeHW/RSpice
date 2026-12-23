@@ -34,7 +34,7 @@ struct Definition<'a> {
 
 impl<'a> Hierarchy<'a> {
     pub(super) fn new(
-        elements: &'a [Element],
+        elements: Vec<&'a Element>,
         definitions: &'a [SubcircuitDef],
         detailed: bool,
     ) -> Self {
@@ -51,7 +51,7 @@ impl<'a> Hierarchy<'a> {
         }
         Self {
             instances: elements
-                .iter()
+                .into_iter()
                 .filter_map(|element| {
                     let ElementKind::Subcircuit {
                         subckt_name,
@@ -74,26 +74,27 @@ impl<'a> Hierarchy<'a> {
                 .map(|definition| Definition {
                     name: &definition.name,
                     ports: &definition.ports,
-                    element_count: definition.elements.len(),
+                    element_count: definition.elements().count(),
                     parameters: scalar_parameters(
                         &definition.params,
                         &definition.expr_params,
                         &definition.string_params,
                     ),
-                    body_parameters: scalar_parameters(
-                        &definition.body_params,
-                        &definition.body_expr_params,
-                        &definition.body_string_params,
-                    ),
-                    element_details: detailed.then(|| {
-                        definition
-                            .elements
-                            .iter()
-                            .map(ElementDetails::new)
-                            .collect()
-                    }),
+                    body_parameters: definition
+                        .body
+                        .cards()
+                        .flat_map(|cards| {
+                            scalar_parameters(
+                                &cards.params,
+                                &cards.expr_params,
+                                &cards.string_params,
+                            )
+                        })
+                        .collect(),
+                    element_details: detailed
+                        .then(|| definition.elements().map(ElementDetails::new).collect()),
                     contents: Self::new(
-                        &definition.elements,
+                        definition.elements().collect(),
                         &definition.nested_subcircuits,
                         detailed,
                     ),
