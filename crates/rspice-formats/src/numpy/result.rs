@@ -18,6 +18,7 @@ use crate::zip::StreamedZip;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::result_import::waveforms::WaveformImportLimits;
 use rspice_results::waveform::{RetainedWaveform, WaveformValues};
+use rspice_vocabulary::signal_name::signal_identity;
 
 /// What a written NumPy file holds, as its export reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,7 +241,7 @@ pub fn check_npz<W: AsRef<RetainedWaveform>>(
         for name in std::iter::once(coordinate).chain(signals.iter().map(|(name, ..)| *name)) {
             let key = archive_key(member, members.len(), name);
             super::archive::archive_member_name(&key)?;
-            if !seen.insert(key.to_ascii_lowercase()) {
+            if !seen.insert(signal_identity(&key)) {
                 return Err(NumpyWriteError::DuplicateMemberName(key));
             }
             arrays += 1;

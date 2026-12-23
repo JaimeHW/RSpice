@@ -7,6 +7,7 @@ use std::io::Read;
 use super::NumpyWriteError;
 use super::reader::{NumpyReadError, NumpyReadFailure, read_error};
 use crate::numeric::{DecodedNumericDataset, DecodedNumericSignal, stated_coordinate_names};
+use rspice_vocabulary::signal_name::signal_identity;
 
 /// A member name RSpice's own archive reader will accept.
 ///
@@ -131,7 +132,7 @@ fn decode_npz_arrays(
                 )
             })?
             .to_owned();
-        if !names.insert(stem.to_ascii_lowercase()) {
+        if !names.insert(signal_identity(&stem)) {
             return Err(read_error(format, NumpyReadFailure::DuplicateArray(stem)));
         }
         let mut member_bytes = Vec::with_capacity(usize::try_from(member.size()).unwrap_or(0));
@@ -226,7 +227,12 @@ mod tests {
 
     #[test]
     fn npz_round_trip_preserves_hierarchical_signal_and_coordinate_names() {
-        for names in [vec!["V(top/out)"], vec!["V(top/out)", "V(other/out)"]] {
+        for names in [
+            vec!["V(top/out)"],
+            vec!["V(top/out)", "V(other/out)"],
+            // A Verilog-A module may declare both.
+            vec!["X1:gm", "X1:GM"],
+        ] {
             let coordinate = crate::numpy::encode_real_array(&[2], &[0.0, 1.0]).unwrap();
             let signal = crate::numpy::encode_real_array(&[2], &[2.0, 3.0]).unwrap();
             for coordinate_name in ["time", "analysis/time"] {

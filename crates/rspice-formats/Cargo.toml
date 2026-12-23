@@ -12,14 +12,14 @@ workspace = true
 [features]
 # Versioned retained history, provenance and exact executed decks.
 project-results = [
-    "dep:rspice-vocabulary", "dep:rspice-core", "dep:rspice-design-model",
+    "dep:rspice-core", "dep:rspice-design-model",
     "dep:rspice-model-library", "dep:rspice-results", "dep:uuid",
 ]
 result-validation-observation = ["project-results"]
 # Hidden helpers that only the dependents' tests call.
 test-support = []
 # Reuse canonical retained results without enabling the engine in default codecs.
-result-csv = ["dep:rspice-vocabulary", "dep:rspice-core", "dep:rspice-results"]
+result-csv = ["dep:rspice-core", "dep:rspice-results"]
 result-digital = ["dep:rspice-core", "dep:rspice-results"]
 result-vcd = ["dep:rspice-core", "dep:rspice-results"]
 result-waveform = ["dep:rspice-results"]
@@ -57,7 +57,7 @@ parquet = { version = "60", default-features = false, features = [
     "flate2-rust_backend",
 ], optional = true }
 rustyhdf5 = { version = "1.93", default-features = false, optional = true }
-rspice-vocabulary = { workspace = true, optional = true }
+rspice-vocabulary.workspace = true
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, optional = true }
 rspice-design-model = { workspace = true, optional = true }
 rspice-model-library = { workspace = true, optional = true }

@@ -2,6 +2,7 @@
 
 use super::{NativeBundleDataset, NativeBundleError, NativeBundleKind, NativeBundleSignalValues};
 use crate::WaveformDomain;
+use rspice_vocabulary::signal_name::signal_identity;
 use serde::Serialize;
 use sha2::Digest as _;
 use std::collections::HashSet;
@@ -240,7 +241,7 @@ fn validate_dataset(dataset: &NativeBundleDataset<'_>, max_values: usize) -> Res
     let mut value_count = dataset.coordinate.len();
     for signal in &dataset.signals {
         validate_identity("signal", signal.name)?;
-        if !identities.insert(signal.name.to_lowercase()) {
+        if !identities.insert(signal_identity(signal.name)) {
             return Err(format!(
                 "native bundle repeats signal identity '{}'",
                 signal.name

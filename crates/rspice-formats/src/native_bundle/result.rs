@@ -21,6 +21,7 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultStepCoordinate};
 use rspice_results::waveform::{RetainedWaveform, WaveformValues};
+use rspice_vocabulary::signal_name::signal_identity;
 
 impl NativeBundleMember {
     /// The bundle's record of a result's family member.
@@ -199,7 +200,7 @@ fn checked_member<'a, W: AsRef<RetainedWaveform>>(
                 "native bundle signal identity is empty or invalid".into(),
             ));
         }
-        if !identities.insert(name.to_lowercase()) {
+        if !identities.insert(signal_identity(name)) {
             return Err(NativeBundleError::InvalidData(format!(
                 "native bundle repeats signal identity '{name}'"
             )));
@@ -685,6 +686,29 @@ mod tests {
                     Some([1.0, -1.0].as_slice())
                 );
             }
+        }
+    }
+
+    /// A Verilog-A module may declare `gm` and `GM`: a bundle holds both, and still refuses one
+    /// name twice.
+    #[test]
+    fn a_bundle_holds_two_module_variables_alike_but_for_case() {
+        let bundle = |names: [&str; 2]| {
+            let analysis = AnalysisResult::new(1, AnalysisType::Transient, "Two cases", 0.0)
+                .with_waveforms(names.map(|name| {
+                    RetainedWaveform::new(name, vec![0.0, 1.0], vec![0.5, name.len() as f64])
+                }));
+            let waveforms = analysis.waveforms.iter().collect::<Vec<_>>();
+            let projected = project_native_bundle(&analysis, &waveforms, WaveformDomain::Transient)
+                .map_err(|error| error.to_string())?;
+            encode_native_bundle(NativeBundleKind::Result, &projected, 1_000_000)
+                .map_err(|error| error.to_string())
+        };
+        bundle(["X1:gm", "X1:GM"]).expect("two signals");
+        bundle(["@X1[gm]", "@x1[GM]"]).expect("two signals");
+        for repeated in [["X1:gm", "x1:gm"], ["V(OUT)", "V(out)"]] {
+            let error = bundle(repeated).expect_err("one signal twice");
+            assert!(error.contains("repeats signal identity"), "{error}");
         }
     }
 
