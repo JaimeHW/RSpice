@@ -834,7 +834,7 @@ impl Closing {
                 if problem.dc.is_some() && gain > 0.0 {
                     margin = margin.min(gain);
                 }
-                most = accuracy.most_worth_making(gain);
+                most = accuracy.most_worth_making(model);
             }
             gains.push(gain);
             misses.push(miss);
@@ -1099,14 +1099,24 @@ impl<'a> Accuracy<'a> {
         accuracy
     }
 
-    /// The most a change worth making can cost in the metric, for a fit that
-    /// gains `gain` over 1: two models within the aim differ by twice the aim
-    /// at each sample, and above the band, where the metric counts as many
-    /// points at a tolerance of 1, the fit and a passive model by no more than
-    /// both their largest values.
-    fn most_worth_making(&self, gain: f64) -> f64 {
+    /// The most a change of the fit `model` worth making can cost in the
+    /// metric: two models within the aim differ by twice the aim at each
+    /// sample, and above the band, where the metric counts as many points at a
+    /// tolerance of 1, an entry of the fit and one of a passive model, which
+    /// is 1 at most, by no more than both their sizes. A fit that gains
+    /// hundreds does so at a few resonances and is small at the other points,
+    /// so its sizes tell a hopeless one from the start, where its gain would
+    /// leave room for rounds of cuts.
+    fn most_worth_making(&self, model: &RationalModel) -> f64 {
         let points = (self.rows.len() * self.problem.responses.len()) as f64;
-        points * ((2.0 * self.aim.max(self.problem.room)).powi(2) + (2.0 + gain).powi(2))
+        let above: f64 = self
+            .problem
+            .beyond(&model.poles)
+            .iter()
+            .flat_map(|(omega, _)| model.evaluate(Complex64::new(0.0, omega * model.omega_scale)))
+            .map(|value| (1.0 + value.norm()).powi(2))
+            .sum();
+        points * (2.0 * self.aim.max(self.problem.room)).powi(2) + above
     }
 
     /// Entry `entry`'s weighted error at sample `i`.
