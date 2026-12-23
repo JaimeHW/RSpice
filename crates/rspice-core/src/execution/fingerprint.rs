@@ -249,6 +249,7 @@ fn element_kind_and_model(kind: &ElementKind) -> (&'static str, Option<&str>) {
         ElementKind::Cccs { .. } => ("cccs", None),
         ElementKind::Vccs { .. } => ("vccs", None),
         ElementKind::DeferredTransfer { .. } => ("transfer-source", None),
+        ElementKind::UrcLine(_) => ("distributed-rc-line", None),
         ElementKind::Ccvs { .. } => ("ccvs", None),
         ElementKind::BehavioralVoltage { .. } => ("behavioral-voltage", None),
         ElementKind::BehavioralCurrent { .. } => ("behavioral-current", None),

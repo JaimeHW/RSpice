@@ -8838,9 +8838,10 @@ impl Engine {
                 ElementKind::VoltageSourceDeferred(_)
                 | ElementKind::CurrentSourceDeferred(_)
                 | ElementKind::RfPortDeferred { .. }
-                | ElementKind::DeferredTransfer { .. } => {
+                | ElementKind::DeferredTransfer { .. }
+                | ElementKind::UrcLine(_) => {
                     return Err(SimulationError::Circuit(format!(
-                        "Source '{}' still has unresolved parameter scope after flattening",
+                        "'{}' still has unresolved parameter scope after flattening",
                         element.name
                     )));
                 }

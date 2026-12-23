@@ -1440,9 +1440,9 @@ impl Engine {
             ElementKind::TransmissionLine { .. } => ElementType::TransmissionLine,
             ElementKind::Coupling { .. } => ElementType::Coupling,
             ElementKind::Xspice { .. } => ElementType::Xspice,
-            ElementKind::Subcircuit { .. } | ElementKind::DeferredTransfer { .. } => {
-                ElementType::Other
-            }
+            ElementKind::Subcircuit { .. }
+            | ElementKind::DeferredTransfer { .. }
+            | ElementKind::UrcLine(_) => ElementType::Other,
         }
     }
 

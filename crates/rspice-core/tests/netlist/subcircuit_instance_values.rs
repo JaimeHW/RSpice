@@ -148,3 +148,85 @@ fn a_behavioral_sources_temperature_coefficients_are_the_instances() {
         );
     }
 }
+
+/// A URC line's resistance from end to end is its length times `RPERL`, so
+/// 1 mA through it drops one volt for each unit of length. An instance's `M`
+/// puts that many lines side by side.
+#[test]
+fn a_distributed_rc_lines_length_is_the_instances() {
+    let deck = "lines\nX1 a cell LEN=2\nX2 b cell LEN=3 N=5\nX3 c cell\nX4 d cell LEN=2 M=4\n\
+                I1 0 a 1m\nI2 0 b 1m\nI3 0 c 1m\nI4 0 d 1m\n\
+                .model line urc (k=2 fmax=1g rperl=1k cperl=1p)\n\
+                .subckt cell p LEN=1 N=3\nU1 p 0 0 line l={LEN} n={N}\n.ends\n.op\n.end\n";
+    let result = operating_point(deck);
+    for (node, expected) in [("a", 2.0), ("b", 3.0), ("c", 1.0), ("d", 0.5)] {
+        let got = result.node_voltages[at(&result.node_names, node)];
+        assert!((got - expected).abs() < 1e-6, "V({node}) is {got}");
+    }
+    let sections = |instance: &str| {
+        result
+            .node_names
+            .iter()
+            .filter(|name| {
+                name.to_ascii_uppercase()
+                    .starts_with(&format!("{instance}.U1#HI"))
+            })
+            .count()
+    };
+    assert_eq!((sections("X1"), sections("X2")), (3, 5));
+}
+
+/// ngspice picks the section count from the length when the line gives none:
+/// `ln(w ((k-1)/k)^2)/ln(k)` with `w = 2 pi fmax rperl cperl L^2`. With k=2
+/// and `w = 6.283 L^2` that is 3 for L=1, where `w` is below 35, and
+/// ln(157.08)/ln(2) = 7.29, so 7, for L=10.
+#[test]
+fn a_distributed_rc_lines_section_count_follows_the_instances_length() {
+    let deck = "lines\nX1 a cell\nX2 b cell LEN=10\nI1 0 a 1m\nI2 0 b 1m\n\
+                .model line urc (k=2 fmax=1g rperl=1k cperl=1p)\n\
+                .subckt cell p LEN=1\nU1 p 0 0 line l={LEN}\n.ends\n.op\n.end\n";
+    let result = operating_point(deck);
+    let has = |node: &str| {
+        result
+            .node_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(node))
+    };
+    assert!(has("X1.U1#HI3") && !has("X1.U1#HI4"));
+    assert!(has("X2.U1#HI7") && !has("X2.U1#HI8"));
+}
+
+/// With `ISPERL` the shunts are diodes whose saturation currents add up to
+/// `ISPERL*L`: k sums of the section scales are what `urcsetup.c` divides
+/// by. The line is held at -1 V, where each diode carries its saturation
+/// current, so its two ends together take `ISPERL*L` = 2 nA for L=2.
+#[test]
+fn a_distributed_rc_lines_diodes_are_the_instances() {
+    let deck = "lines\nV1 a 0 -1\nV2 b 0 -1\nX1 a cell LEN=2\nX2 b cell\n\
+                .model line urc (k=2 fmax=1g rperl=1 cperl=1p isperl=1n)\n\
+                .subckt cell p LEN=1\nU1 p p 0 line l={LEN} n=3\n.ends\n.op\n.end\n";
+    let result = operating_point(deck);
+    let current = |source: &str| result.branch_currents[at(&result.branch_names, source)].abs();
+    for (source, expected) in [("V1", 2e-9), ("V2", 1e-9)] {
+        let got = current(source);
+        assert!(
+            (got - expected).abs() < 1e-2 * expected,
+            "{source} carries {got}, not {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_distributed_rc_line_without_a_length_is_refused_for_its_instance() {
+    let deck = "lines\nX1 a cell LEN=1\nX2 a cell LEN=0\nI1 0 a 1m\n\
+                .model line urc (k=2)\n\
+                .subckt cell p LEN=1\nU1 p 0 0 line l={LEN}\n.ends\n.op\n.end\n";
+    let error = refusal(deck);
+    for part in [
+        "line 7",
+        "in subcircuit instance 'X2'",
+        "URC line 'U1' needs a positive length L",
+    ] {
+        assert!(error.contains(part), "{part} is missing from: {error}");
+    }
+}

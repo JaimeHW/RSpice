@@ -554,6 +554,29 @@ pub enum FreqTableUnits {
     Rectangular,
 }
 
+/// An ngspice URC line, `Uxxx n1 n2 n3 mname L=len [N=lumps]`, in terms of
+/// parameters each instance of its subcircuit sets.
+#[derive(Debug, Clone)]
+pub struct UrcLine {
+    pub card: UrcCard,
+    pub length: ParametricValue,
+    /// How many sections the ladder has; ngspice's own choice when not given.
+    pub lumps: Option<ParametricValue>,
+    /// The parallel copies the enclosing instances multiply it to.
+    pub multiplicity: Value,
+}
+
+/// The values of a `URC` model card.
+#[derive(Debug, Clone, Copy)]
+pub struct UrcCard {
+    pub k: Value,
+    pub fmax: Value,
+    pub rperl: Value,
+    pub cperl: Value,
+    pub isperl: Option<Value>,
+    pub rsperl: Value,
+}
+
 /// Types of circuit elements
 #[derive(Debug, Clone)]
 pub enum ElementKind {
@@ -804,6 +827,10 @@ pub enum ElementKind {
         voltage_output: bool,
         multiplicity: SourceMultiplicity,
     },
+
+    /// An ngspice URC line whose length or section count its instances set,
+    /// retained until hierarchy flattening builds each instance's ladder.
+    UrcLine(Box<UrcLine>),
 
     /// Current-controlled voltage source: H1 n+ n- Vname rm
     Ccvs {

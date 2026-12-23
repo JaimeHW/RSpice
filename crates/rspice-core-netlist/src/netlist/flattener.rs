@@ -923,6 +923,27 @@ impl<'a> Flattener<'a> {
                     self.push_flattened_element(output, flattened)?;
                 }
             }
+            ElementKind::UrcLine(line) => {
+                let value = |value: &ParametricValue| {
+                    resolve_parametric_value(value, scope, &self.random, abort)
+                };
+                let length = value(&line.length)?;
+                let lumps = line.lumps.as_ref().map(value).transpose()?;
+                let diode_model =
+                    self.scoped_name(&super::parser::diode_model_name(&element.name), prefix);
+                let (sections, diode) =
+                    super::parser::realize_urc_line(element, line, length, lumps, diode_model)
+                        .map_err(|error| in_instance(prefix, error.into()))?;
+                if let Some(diode) = diode {
+                    self.push_scoped_model(diode, None);
+                }
+                for mut section in sections {
+                    ensure_parse_not_aborted(abort)?;
+                    apply_element_multiplicity(&mut section, line.multiplicity);
+                    let flattened = self.remap_element(&section, prefix, node_map);
+                    self.push_flattened_element(output, flattened)?;
+                }
+            }
             ElementKind::DeferredTransfer {
                 input_expression,
                 multiplicity,
@@ -6341,6 +6362,7 @@ pub fn card_as_written(card: &str, element: &str) -> String {
 fn apply_element_multiplicity(element: &mut Element, m: Value) {
     match &mut element.kind {
         ElementKind::RfPortDeferred { multiplicity, .. } => *multiplicity *= m,
+        ElementKind::UrcLine(line) => line.multiplicity *= m,
         ElementKind::Resistor {
             instance_params, ..
         }

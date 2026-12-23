@@ -231,6 +231,7 @@ pub(super) use source_specs::{
 };
 use state::*;
 use tlines::*;
+pub(in crate::netlist) use urc::{diode_model_name, realize_urc_line};
 use values::*;
 
 /// Parse one Verilog-A source directive without mutating parser state.

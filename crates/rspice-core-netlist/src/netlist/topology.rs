@@ -907,6 +907,7 @@ fn dc_conduction_groups(
         }
         ElementKind::Subcircuit { .. }
         | ElementKind::DeferredTransfer { .. }
+        | ElementKind::UrcLine(_)
         | ElementKind::VoltageSourceDeferred(_)
         | ElementKind::RfPortDeferred { .. }
         | ElementKind::CurrentSourceDeferred(_) => {
@@ -1014,6 +1015,7 @@ fn xyce_dc_lead_groups(element: &Element) -> Result<LeadGroups<'_>, Connectivity
         ElementKind::Coupling { .. } => Vec::new(),
         ElementKind::Subcircuit { .. }
         | ElementKind::DeferredTransfer { .. }
+        | ElementKind::UrcLine(_)
         | ElementKind::VoltageSourceDeferred(_)
         | ElementKind::RfPortDeferred { .. }
         | ElementKind::CurrentSourceDeferred(_) => {

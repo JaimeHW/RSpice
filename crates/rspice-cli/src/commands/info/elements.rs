@@ -235,6 +235,11 @@ impl<'a> ElementDetails<'a> {
                     control_element
                 )
             }
+            UrcLine(line) => {
+                let length = parametric_value(&line.length);
+                let lumps = line.lumps.as_ref().map(parametric_value);
+                record!("distributed_rc_line", length, lumps)
+            }
             DeferredTransfer {
                 source_line: _,
                 input_expression,
