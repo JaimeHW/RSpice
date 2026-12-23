@@ -439,17 +439,44 @@ fn reported<'r>(
 }
 
 /// The `(device, parameter)` columns of a run whose first device report is `report`: each one it
-/// names, once, in the order an in-memory run creates their traces.
+/// names, once, in the order an in-memory run creates their traces. `reads` is what the run reads
+/// inside its Verilog-A instances.
+///
+/// Another case of a name is the same value, which the deck or a terminal's label spells its own
+/// way, unless the module itself tells the two apart: it may declare `gm` and `GM`, or a `p`
+/// beside the power `P` the instance absorbs.
 pub(super) fn device_op_columns(
     report: &DeviceOpReport,
     observed: &[(String, String, Value)],
+    reads: &[crate::circuit::VerilogAVariableReads],
 ) -> Vec<(String, String)> {
+    let declared = |device: &str, parameter: &str| {
+        let quantities = report
+            .entries
+            .iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case(device))
+            .flat_map(|entry| &entry.module)
+            .flat_map(|module| &module.quantities)
+            .map(|quantity| quantity.name.as_str());
+        let read = reads
+            .iter()
+            .filter(|reads| reads.instance.eq_ignore_ascii_case(device))
+            .flat_map(|reads| reads.variables.iter().chain(&reads.branches))
+            .map(String::as_str)
+            .chain(["P"]);
+        quantities.chain(read).any(|name| name == parameter)
+    };
     let mut columns: Vec<(String, String)> = Vec::new();
     for (device, parameter, _) in reported(report, observed) {
-        if !columns.iter().any(|(known_device, known_parameter)| {
+        let mut own = None;
+        let known = columns.iter().any(|(known_device, known_parameter)| {
             known_device.eq_ignore_ascii_case(device)
                 && known_parameter.eq_ignore_ascii_case(parameter)
-        }) {
+                && (known_parameter == parameter
+                    || !(*own.get_or_insert_with(|| declared(device, parameter))
+                        && declared(device, known_parameter)))
+        });
+        if !known {
             columns.push((device.to_owned(), parameter.to_owned()));
         }
     }

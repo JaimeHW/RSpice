@@ -1349,6 +1349,7 @@ mod tests {
             kind: crate::commands::run_signals::SignalKind::Voltage,
             values,
             units: None,
+            told_apart_by_case: false,
         }];
         let table = scalar_table_taking_samples(
             "transient",

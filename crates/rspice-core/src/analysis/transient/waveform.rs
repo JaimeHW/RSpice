@@ -429,6 +429,19 @@ impl TransientChannelRole {
         }
     }
 
+    /// A device observable's name with its parameter spelled as the device
+    /// reports it, `@x1[GM]`.
+    fn exact_parameter_name(&self) -> Option<String> {
+        match self {
+            Self::DeviceObservable { device, parameter } => Some(format!(
+                "@{}[{}]",
+                device.trim().to_ascii_lowercase(),
+                parameter.trim()
+            )),
+            _ => None,
+        }
+    }
+
     fn signal(&self) -> Result<TransientCompressionSignal, String> {
         match self {
             Self::NodeVoltage { node, .. } => TransientCompressionSignal::voltage(node),
@@ -513,7 +526,17 @@ impl TransientChannelDescriptor {
         self.role.kind()
     }
 
-    /// Lower-case canonical name, unique within one compressed result.
+    /// Name this channel by its parameter's exact spelling, where the device
+    /// reports another that differs from it only in case: a Verilog-A module
+    /// may declare `gm` and `GM`.
+    pub(crate) fn tell_apart_by_case(&mut self) {
+        if let Some(name) = self.role.exact_parameter_name() {
+            self.canonical_name = name;
+        }
+    }
+
+    /// Canonical name, unique within one compressed result: lower case, save
+    /// for the parameters of a device that reports two alike but for case.
     pub fn canonical_name(&self) -> &str {
         &self.canonical_name
     }
@@ -948,18 +971,21 @@ impl TransientResultCompressed {
         device_name: &str,
         parameter: &str,
     ) -> Option<&TransientCompressedChannel> {
-        self.channels
-            .iter()
-            .find(|channel| match channel.descriptor.role() {
-                TransientChannelRole::DeviceObservable {
-                    device,
-                    parameter: candidate,
-                } => {
-                    device.eq_ignore_ascii_case(device_name)
-                        && candidate.eq_ignore_ascii_case(parameter)
-                }
-                _ => false,
-            })
+        let observables =
+            self.channels
+                .iter()
+                .filter_map(|channel| match channel.descriptor.role() {
+                    TransientChannelRole::DeviceObservable { device, parameter } => {
+                        Some((channel, (device.as_str(), parameter.as_str())))
+                    }
+                    _ => None,
+                });
+        let index = crate::naming::device_value_position(
+            observables.clone().map(|(_, name)| name),
+            device_name,
+            parameter,
+        )?;
+        observables.map(|(channel, _)| channel).nth(index)
     }
 
     /// The typed device-store channel for a canonical store name.
@@ -1119,9 +1145,10 @@ impl TransientResultCompressed {
                 descriptor.role().clone(),
                 descriptor.unit().clone(),
             )?;
-            if rebuilt.canonical_name() != descriptor.canonical_name()
-                || rebuilt.display_name() != descriptor.display_name()
-            {
+            let named_as_its_role = rebuilt.canonical_name() == descriptor.canonical_name()
+                || descriptor.role().exact_parameter_name().as_deref()
+                    == Some(descriptor.canonical_name());
+            if !named_as_its_role || rebuilt.display_name() != descriptor.display_name() {
                 return Err(format!(
                     "compressed transient channel '{}' has names inconsistent with its role",
                     descriptor.canonical_name()

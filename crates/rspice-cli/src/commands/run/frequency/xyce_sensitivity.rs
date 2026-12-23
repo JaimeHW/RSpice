@@ -131,6 +131,7 @@ pub(in crate::commands::run) fn run_xyce_sensitivity(
                 kind: SignalKind::Scalar,
                 values,
                 units: None,
+                told_apart_by_case: false,
             })
     };
     for (index, card) in cards.iter().enumerate() {

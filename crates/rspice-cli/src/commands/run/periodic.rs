@@ -560,6 +560,7 @@ fn pac_projected_sidebands(
                 imag,
                 real_only: false,
                 units: None,
+                told_apart_by_case: false,
             });
         }
         for (name, (real, imag)) in result.branch_names.iter().zip(branch_columns) {
@@ -571,6 +572,7 @@ fn pac_projected_sidebands(
                 imag,
                 real_only: false,
                 units: None,
+                told_apart_by_case: false,
             });
         }
         let signals = crate::commands::run_signals::complex_export_signals(

@@ -180,16 +180,9 @@ impl<'a> ProjectionSourceSignal<'a> {
     /// (`K` on a thermal net) where they are not volts.
     fn in_potential_units(mut self, units: Option<&str>) -> Result<Self, SignalSchemaError> {
         if let Some(units) = units {
-            let descriptor = &self.descriptor;
-            self.descriptor = SignalDescriptor::new(
-                descriptor.canonical_name(),
-                descriptor.display_name(),
-                descriptor.kind(),
-                SignalUnit::Custom(units.to_owned()),
-                descriptor.value_type(),
-                descriptor.shape(),
-                descriptor.owner().clone(),
-            )?;
+            self.descriptor = self
+                .descriptor
+                .in_unit(SignalUnit::Custom(units.to_owned()))?;
         }
         Ok(self)
     }
@@ -297,6 +290,7 @@ pub struct ProjectionSource<'a> {
     lookup: HashMap<String, &'a [Value]>,
     axis: Cow<'a, [Value]>,
     ordered_columns: Option<Vec<ProjectedSignal>>,
+    modules: Option<&'a ModuleVariableUnits>,
 }
 
 impl<'a> ProjectionSource<'a> {
@@ -313,7 +307,49 @@ impl<'a> ProjectionSource<'a> {
             lookup: HashMap::new(),
             axis: Cow::Borrowed(&[]),
             ordered_columns: None,
+            modules: None,
         }
+    }
+
+    /// The variables the deck's Verilog-A modules declare. A module tells
+    /// `gm` from `GM`, so a deck that names both of one instance reads two
+    /// signals.
+    #[must_use]
+    pub fn with_module_variables(mut self, modules: &'a ModuleVariableUnits) -> Self {
+        self.modules = Some(modules);
+        self
+    }
+
+    /// Whether `name` is a module variable that differs from another of its
+    /// instance only in case.
+    fn tells_apart_by_case(&self, name: &str) -> bool {
+        self.modules
+            .is_some_and(|modules| modules.column_is_told_apart_by_case(name))
+    }
+
+    /// `descriptor`, named so that no other variable of its instance shares
+    /// its identity.
+    fn identify(&self, descriptor: SignalDescriptor) -> SignalDescriptor {
+        if self.tells_apart_by_case(descriptor.display_name()) {
+            descriptor.told_apart_by_case()
+        } else {
+            descriptor
+        }
+    }
+
+    /// `column` with its descriptor [`Self::identify`]d.
+    fn identified(&self, mut column: ProjectedSignal) -> ProjectedSignal {
+        column.descriptor = self.identify(column.descriptor);
+        column
+    }
+
+    /// Whether `known` is the signal a deck names `authored`: the same name
+    /// in any case, except that of a variable told apart by it.
+    fn is_named(&self, known: &str, authored: &str) -> bool {
+        known.eq_ignore_ascii_case(authored)
+            && (known == authored
+                || !self.tells_apart_by_case(authored)
+                || crate::naming::same_device_value(known, authored))
     }
 
     /// The analysis axis (time, frequency, sweep value), used by authored
@@ -509,7 +545,7 @@ pub struct SignalProjection {
     cards: Vec<ProjectionCard>,
     /// Symbols contributed by `.SAVE`/`.PROBE` alone. `.PRINT`/`.PLOT`
     /// operands are owned by their card and are ordered by it instead.
-    save_only: Vec<SaveSignal>,
+    save_only: Vec<SavedSymbol>,
     /// Whether a `save_only` symbol no vector answers to is passed over.
     ignores_unknown_saves: bool,
     keeps_everything: bool,
@@ -525,6 +561,14 @@ pub struct SignalProjection {
     /// The names a `.PRINT AC` operand prints the sweep frequency by
     /// ([`frequency_axis_column`]).
     frequency_axis_names: &'static [&'static str],
+}
+
+#[derive(Debug, Clone)]
+struct SavedSymbol {
+    signal: SaveSignal,
+    /// Whether an ordered card names it in another case. The column is then
+    /// that card's, unless the module tells the two names apart.
+    printed_in_another_case: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -589,12 +633,17 @@ impl SignalProjection {
             .saves
             .signals
             .iter()
-            .filter(|signal| {
-                !card_owned
+            .filter_map(|signal| {
+                let mut printed = card_owned
                     .iter()
-                    .any(|owned| save_signals_match(owned, signal))
+                    .filter(|owned| save_signals_match(owned, signal))
+                    .peekable();
+                let printed_in_another_case = printed.peek().is_some();
+                (!printed.any(|owned| save_parameters_match(owned, signal))).then(|| SavedSymbol {
+                    signal: signal.clone(),
+                    printed_in_another_case,
+                })
             })
-            .cloned()
             .collect::<Vec<_>>();
 
         // Expression-only PRINT/PLOT cards do not populate the probe SaveSet,
@@ -827,7 +876,7 @@ impl SignalProjection {
                     .iter()
                     .filter(|signal| signal.listed)
                     .cloned()
-                    .map(ProjectionSourceSignal::into_projected)
+                    .map(|signal| source.identified(signal.into_projected()))
                     .collect(),
             });
         }
@@ -844,10 +893,15 @@ impl SignalProjection {
                     .iter()
                     .filter(|signal| signal.listed)
                     .cloned()
-                    .map(ProjectionSourceSignal::into_projected),
+                    .map(|signal| source.identified(signal.into_projected())),
             );
         } else if let Some(ordered) = &source.ordered_columns {
-            columns.extend(ordered.iter().cloned());
+            columns.extend(
+                ordered
+                    .iter()
+                    .cloned()
+                    .map(|column| source.identified(column)),
+            );
         } else {
             let analysis = projection_analysis_kind(source.kind);
             for (card, (authored, kind)) in self.ordered_operands(analysis) {
@@ -878,7 +932,8 @@ impl SignalProjection {
                     columns.extend(expression);
                     continue;
                 }
-                columns.push(self.resolve_operand(params, source, card, authored, kind, abort)?);
+                let column = self.resolve_operand(params, source, card, authored, kind, abort)?;
+                columns.push(source.identified(column));
             }
         }
 
@@ -890,13 +945,17 @@ impl SignalProjection {
         if !self.save_only.is_empty() {
             represented.extend(columns.iter().map(ProjectedSignal::identity));
         }
-        for signal in &self.save_only {
+        for saved in &self.save_only {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            let signal = &saved.signal;
             let Some(authored) = authored_save_symbol(signal) else {
                 continue;
             };
+            if saved.printed_in_another_case && !source.tells_apart_by_case(&authored) {
+                continue;
+            }
             let matched = select_inventory(source, signal);
             if !matched.is_empty() {
                 for index in matched {
@@ -905,18 +964,19 @@ impl SignalProjection {
                     let Some(inventory) = source.signals.get(index) else {
                         continue;
                     };
-                    if represented.insert(inventory.descriptor.canonical_name().to_owned()) {
-                        columns.push(inventory.clone().into_projected());
+                    let descriptor = source.identify(inventory.descriptor.clone());
+                    if represented.insert(descriptor.canonical_name().to_owned()) {
+                        let mut column = inventory.clone().into_projected();
+                        column.descriptor = descriptor;
+                        columns.push(column);
                     }
                 }
                 continue;
             }
-            if columns.iter().any(|column| {
-                column
-                    .descriptor
-                    .display_name()
-                    .eq_ignore_ascii_case(&authored)
-            }) {
+            if columns
+                .iter()
+                .any(|column| source.is_named(column.descriptor.display_name(), &authored))
+            {
                 continue;
             }
             let card = ProjectionCard {
@@ -946,7 +1006,7 @@ impl SignalProjection {
                     }
                 }
                 resolved => {
-                    let column = resolved?;
+                    let column = source.identified(resolved?);
                     represented.insert(column.identity());
                     columns.push(column);
                 }
@@ -1518,6 +1578,22 @@ fn save_signals_match(first: &SaveSignal, second: &SaveSignal) -> bool {
     }
 }
 
+/// Whether two saves of one device value ([`save_signals_match`]) spell its
+/// parameter alike, case included.
+fn save_parameters_match(first: &SaveSignal, second: &SaveSignal) -> bool {
+    match (first, second) {
+        (
+            SaveSignal::DeviceParam { param: first, .. },
+            SaveSignal::DeviceParam { param: second, .. },
+        ) => first == second,
+        (SaveSignal::Raw(first), SaveSignal::Raw(second)) => {
+            let parameter = |name| crate::naming::device_value_name(name).map(|(_, name)| name);
+            parameter(first) == parameter(second)
+        }
+        _ => true,
+    }
+}
+
 /// Inventory entries selected by one authored symbol, using the `SaveSet`
 /// wildcard language (`*` matches inside one hierarchy level).
 fn select_inventory(source: &ProjectionSource<'_>, signal: &SaveSignal) -> Vec<usize> {
@@ -1535,6 +1611,10 @@ fn select_inventory(source: &ProjectionSource<'_>, signal: &SaveSignal) -> Vec<u
             device.contains(['*', '?']) || param.contains(['*', '?'])
         }
     };
+    // A variable its module tells from another by case is that one alone.
+    let exact = authored_save_symbol(signal)
+        .filter(|authored| !pattern && source.tells_apart_by_case(authored));
+    let exact = exact.as_deref().and_then(crate::naming::device_value_name);
     source
         .signals
         .iter()
@@ -1542,6 +1622,10 @@ fn select_inventory(source: &ProjectionSource<'_>, signal: &SaveSignal) -> Vec<u
         .filter(|(_, candidate)| {
             let display = candidate.descriptor.display_name();
             (candidate.listed || !pattern)
+                && exact.is_none_or(|(_, parameter)| {
+                    crate::naming::device_value_name(display)
+                        .is_some_and(|(_, known)| known == parameter)
+                })
                 && (selection.selects(display)
                     || (candidate.descriptor.kind() == SignalKind::Digital
                         && selection.selects_raw_name(registry_name(display)))
@@ -1628,12 +1712,7 @@ fn select_exact_inventory(
     source
         .signals
         .iter()
-        .find(|candidate| {
-            candidate
-                .descriptor
-                .display_name()
-                .eq_ignore_ascii_case(authored.trim())
-        })
+        .find(|candidate| source.is_named(candidate.descriptor.display_name(), authored.trim()))
         .cloned()
         .map(ProjectionSourceSignal::into_projected)
 }

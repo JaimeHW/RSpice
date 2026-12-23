@@ -447,6 +447,249 @@ fn a_name_is_matched_exactly_before_case_is_ignored() {
     assert_eq!(run.column("@X1[GM]"), [1e-3; 3]);
 }
 
+/// Verilog-A tells `gm` from `GM`, so a module may declare both.
+const TWOCASE: &str = r#"`include "disciplines.vams"
+module twocase(a, b);
+  inout a, b; electrical a, b;
+  (* desc = "Rises with the voltage" *) real gm;
+  (* desc = "Falls with the voltage" *) real GM;
+  analog begin
+    gm = 1m * V(a, b);
+    GM = 5m - 2m * V(a, b);
+    I(a, b) <+ gm;
+  end
+endmodule
+"#;
+
+/// Each of the two variables has its own values at every one of the points.
+fn assert_two_cases(label: &str, voltage: &[f64], rising: &[f64], falling: &[f64]) {
+    assert!(voltage.len() > 1, "{label}: {} points", voltage.len());
+    assert_eq!(
+        (rising.len(), falling.len()),
+        (voltage.len(), voltage.len())
+    );
+    for (row, volts) in voltage.iter().enumerate() {
+        let (gm, other) = (rising[row], falling[row]);
+        assert!(close(gm, 1e-3 * volts), "{label} gm row {row}: {gm:e}");
+        assert!(
+            close(other, 5e-3 - 2e-3 * volts),
+            "{label} GM row {row}: {other:e}"
+        );
+    }
+}
+
+/// The values of `name` in a result written as `format`: the CSV column, the
+/// JSON signal or the raw file's variable of that exact name, `v(a)` in any
+/// case.
+fn values_in(path: &std::path::Path, format: &str, name: &str) -> Vec<f64> {
+    let named = |known: &str| known == name || (name == "v(a)" && known.eq_ignore_ascii_case(name));
+    let missing = || -> ! { panic!("no {name} in {}", path.display()) };
+    match format {
+        "csv" => {
+            let (header, rows) = common::read_numeric_csv(path);
+            let column = header.iter().position(|known| named(known));
+            let column = column.unwrap_or_else(|| missing());
+            rows.iter()
+                .map(|row| row[column].expect("a numeric cell"))
+                .collect()
+        }
+        "json" => common::read_json(path)["signals"]
+            .as_array()
+            .expect("signals")
+            .iter()
+            .find(|signal| {
+                signal["descriptor"]["displayName"]
+                    .as_str()
+                    .is_some_and(named)
+            })
+            .unwrap_or_else(|| missing())["values"]["samples"]
+            .as_array()
+            .expect("samples")
+            .iter()
+            .map(|sample| sample.as_f64().expect("a number"))
+            .collect(),
+        _ => {
+            let bytes = std::fs::read(path).expect("read the raw file");
+            let marker = b"Binary:\n";
+            let data = bytes
+                .windows(marker.len())
+                .position(|window| window == marker)
+                .expect("a binary section");
+            let header = String::from_utf8_lossy(&bytes[..data]).into_owned();
+            let variables: Vec<_> = header
+                .lines()
+                .skip_while(|line| !line.starts_with("Variables:"))
+                .skip(1)
+                .filter_map(|line| line.split_whitespace().nth(1))
+                .collect();
+            let column = variables.iter().position(|known| named(known));
+            let column = column.unwrap_or_else(|| missing());
+            bytes[data + marker.len()..]
+                .chunks_exact(8 * variables.len())
+                .map(|row| {
+                    let cell = row[8 * column..8 * (column + 1)].try_into();
+                    f64::from_le_bytes(cell.expect("eight bytes"))
+                })
+                .collect()
+        }
+    }
+}
+
+/// A transient keeps each of the two in a column of its own, in every output
+/// it is written to, whether the run is whole, thinned or resumed.
+#[test]
+fn variables_alike_but_for_case_are_two_transient_columns() {
+    for (tag, save) in [
+        ("va_names_two_cases_all", ""),
+        ("va_names_two_cases_all_named", ".save all\n"),
+        ("va_names_two_cases_saved", ".save v(a) X1:gm X1:GM\n"),
+    ] {
+        let dir = test_dir(tag);
+        std::fs::write(dir.join("module.va"), TWOCASE).expect("write module");
+        let deck = dir.join("input.cir");
+        std::fs::write(
+            &deck,
+            format!(
+                "* two variables alike but for case\n.hdl \"module.va\"\n\
+                 V1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n.tran 100n 1u\n{save}.end\n"
+            ),
+        )
+        .expect("write deck");
+        let checkpoint = dir.join("half.ckpt");
+        let checkpoint = checkpoint.to_str().expect("UTF-8 checkpoint path");
+        for (form, extra) in [
+            ("whole", &[][..]),
+            ("thinned", &["--compress"][..]),
+            (
+                "half",
+                &["--tran-stop", "0.5u", "--checkpoint", checkpoint][..],
+            ),
+            ("resumed", &["--resume", checkpoint][..]),
+        ] {
+            for format in ["csv", "json", "raw"] {
+                let path = dir.join(format!("{form}.{format}"));
+                let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                    .args(["--quiet", "run", deck.to_str().expect("UTF-8 deck path")])
+                    .args(["-o", path.to_str().expect("UTF-8 output path")])
+                    .args(["-f", format, "--no-store"])
+                    .args(extra)
+                    .output()
+                    .expect("run rspice");
+                let label = format!("{tag} {form} {format}");
+                assert!(
+                    output.status.success(),
+                    "{label}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_two_cases(
+                    &label,
+                    &values_in(&path, format, "v(a)"),
+                    &values_in(&path, format, "X1:gm"),
+                    &values_in(&path, format, "X1:GM"),
+                );
+            }
+        }
+    }
+}
+
+/// A `.save` or `.print` of both keeps both in every analysis, one of a
+/// single variable that one alone, whatever case the instance is written in.
+#[test]
+fn variables_alike_but_for_case_are_saved_by_their_exact_names() {
+    let dir = test_dir("va_names_two_cases_outputs");
+    std::fs::write(dir.join("module.va"), TWOCASE).expect("write module");
+    let (rising, falling) = ("X1:gm", "X1:GM");
+    for (kind, analysis, source) in [
+        ("tran", ".tran 100n 1u", "pwl(0 0 1u 1)"),
+        ("dc", ".dc V1 0 1 0.25", "0"),
+        ("ac", ".ac dec 2 1 100", "dc 0.5 ac 0.5"),
+        ("pss", ".pss fund=1meg", "sin(0 1 1meg)"),
+    ] {
+        for (request, columns) in [
+            (".save v(a) X1:gm X1:GM", &[rising, falling][..]),
+            (".save v(a) x1:GM X1:gm", &[falling, rising]),
+            (".save v(a) X1:gm", &[rising]),
+            (".save v(a) X1:GM", &[falling]),
+            (".print KIND v(a) X1:GM X1:gm", &[falling, rising]),
+            (".print KIND v(a) X1:gm\n.save X1:GM", &[rising, falling]),
+        ] {
+            let request = request.replace("KIND", kind);
+            let deck = dir.join("input.cir");
+            std::fs::write(
+                &deck,
+                format!(
+                    "* one or both of two variables\n.hdl \"module.va\"\n\
+                     V1 a 0 {source}\nX1 a 0 twocase\n{analysis}\n{request}\n.end\n"
+                ),
+            )
+            .expect("write deck");
+            let label = format!("{kind} {request:?}");
+            let path = dir.join("result.csv");
+            let output = common::run_to(&deck, &path, "csv");
+            assert!(
+                output.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let (header, _) = common::read_numeric_csv(&path);
+            let recorded: Vec<_> = header
+                .iter()
+                .filter(|name| name.contains(':'))
+                .map(|name| name.replace("x1:", "X1:"))
+                .collect();
+            assert_eq!(recorded, columns, "{label}");
+            let voltage = match kind {
+                "ac" => values_in(&path, "csv", "Re(V(A))"),
+                _ => values_in(&path, "csv", "v(a)"),
+            };
+            for (name, column) in header.iter().filter(|name| name.contains(':')).zip(columns) {
+                for (volts, value) in voltage.iter().zip(values_in(&path, "csv", name)) {
+                    let expected = match *column == rising {
+                        true => 1e-3 * volts,
+                        false => 5e-3 - 2e-3 * volts,
+                    };
+                    assert!(close(value, expected), "{label} {name}: {value:e}");
+                }
+            }
+        }
+    }
+}
+
+/// Every point of a `.step` keeps both, each with its own values.
+#[test]
+fn variables_alike_but_for_case_are_two_columns_of_every_step() {
+    let dir = test_dir("va_names_two_cases_step");
+    std::fs::write(dir.join("module.va"), TWOCASE).expect("write module");
+    let deck = dir.join("input.cir");
+    std::fs::write(
+        &deck,
+        "* two variables over a step\n.hdl \"module.va\"\n.param top=1\n\
+         V1 a 0 pwl(0 0 1u {top})\nX1 a 0 twocase\n.tran 100n 1u\n.step param top list 1 2\n.end\n",
+    )
+    .expect("write deck");
+    common::passed(&common::run_to(&deck, &dir.join("result.csv"), "csv"));
+    let mut points = 0;
+    for entry in std::fs::read_dir(dir.path()).expect("list the outputs") {
+        let path = entry.expect("an entry").path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with("result.") || !name.ends_with(".csv") {
+            continue;
+        }
+        points += 1;
+        assert_two_cases(
+            &name,
+            &values_in(&path, "csv", "v(a)"),
+            &values_in(&path, "csv", "X1:gm"),
+            &values_in(&path, "csv", "X1:GM"),
+        );
+    }
+    assert_eq!(points, 2, "one table per step");
+}
+
 #[test]
 fn a_variable_keeps_the_label_a_port_current_would_take() {
     let run = run(

@@ -40,6 +40,27 @@ impl ModuleVariableUnits {
         }
     }
 
+    /// Whether the module of `instance` declares `variable` spelled so, and
+    /// another that differs from it only in case.
+    pub fn tells_apart_by_case(&self, instance: &str, variable: &str) -> bool {
+        self.instances
+            .get(&instance.to_ascii_lowercase())
+            .is_some_and(|variables| {
+                let alike = variables
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(variable));
+                alike.clone().count() > 1
+                    && alike.map(|(name, _)| name).any(|name| name == variable)
+            })
+    }
+
+    /// Whether a column names a module variable that differs from another of
+    /// its module only in case, written `X1:gm`, `@X1[gm]` or `N(X1:gm)`.
+    pub fn column_is_told_apart_by_case(&self, column: &str) -> bool {
+        Self::column_variable(column)
+            .is_some_and(|(instance, variable)| self.tells_apart_by_case(instance, variable))
+    }
+
     /// Whether the module of `instance` declares `variable` spelled so.
     pub fn declares(&self, instance: &str, variable: &str) -> bool {
         self.instances
@@ -51,6 +72,13 @@ impl ModuleVariableUnits {
     /// `@X1[gm]` or `N(X1:gm)`. `None` when the column names no variable of
     /// a Verilog-A instance.
     pub fn column_units(&self, column: &str) -> Option<&str> {
+        let (instance, variable) = Self::column_variable(column)?;
+        self.units_of(instance, variable)
+    }
+
+    /// The instance and the variable of a column written `X1:gm`, `@X1[gm]`
+    /// or `N(X1:gm)`.
+    fn column_variable(column: &str) -> Option<(&str, &str)> {
         let column = column.trim();
         let (instance, variable) = if let Some(rest) = column.strip_prefix('@') {
             rest.strip_suffix(']')?.split_once('[')?
@@ -62,6 +90,6 @@ impl ModuleVariableUnits {
                 .unwrap_or(column);
             inner.rsplit_once(':')?
         };
-        self.units_of(instance.trim(), variable.trim())
+        Some((instance.trim(), variable.trim()))
     }
 }

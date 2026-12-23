@@ -136,16 +136,9 @@ fn descriptor(signal: &ScalarSignal) -> Result<SignalDescriptor, CliError> {
     let Some(units) = &signal.units else {
         return Ok(descriptor);
     };
-    SignalDescriptor::new(
-        descriptor.canonical_name(),
-        descriptor.display_name(),
-        descriptor.kind(),
-        units.clone(),
-        descriptor.value_type(),
-        descriptor.shape(),
-        descriptor.owner().clone(),
-    )
-    .map_err(super::document::schema_error)
+    descriptor
+        .in_unit(units.clone())
+        .map_err(super::document::schema_error)
 }
 
 impl TransientJson<'_> {

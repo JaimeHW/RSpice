@@ -7176,7 +7176,13 @@ impl Engine {
                 Some(sink) => {
                     let device_ops = initial_device_ops
                         .as_ref()
-                        .map(|(report, observed)| result_rows::device_op_columns(report, observed))
+                        .map(|(report, observed)| {
+                            result_rows::device_op_columns(
+                                report,
+                                observed,
+                                circuit.veriloga_variable_reads(),
+                            )
+                        })
                         .unwrap_or_default();
                     result.device_op_traces = device_ops
                         .iter()

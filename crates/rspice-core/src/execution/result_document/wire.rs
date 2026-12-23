@@ -249,8 +249,8 @@ pub(super) mod signal_descriptor {
         deserializer: D,
     ) -> Result<SignalDescriptor, D::Error> {
         let wire = SignalDescriptorWire::deserialize(deserializer)?;
-        SignalDescriptor::new(
-            wire.canonical_name,
+        let descriptor = SignalDescriptor::new(
+            wire.canonical_name.as_str(),
             wire.display_name,
             wire.kind,
             SignalUnit::from(wire.unit),
@@ -258,7 +258,16 @@ pub(super) mod signal_descriptor {
             wire.shape,
             SignalOwner::from(wire.owner),
         )
-        .map_err(D::Error::custom)
+        .map_err(D::Error::custom)?;
+        if descriptor.canonical_name() == wire.canonical_name {
+            return Ok(descriptor);
+        }
+        let told_apart = descriptor.clone().told_apart_by_case();
+        Ok(if told_apart.canonical_name() == wire.canonical_name {
+            told_apart
+        } else {
+            descriptor
+        })
     }
 }
 

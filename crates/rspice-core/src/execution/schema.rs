@@ -116,6 +116,39 @@ impl SignalDescriptor {
         })
     }
 
+    /// This signal in `unit`.
+    pub fn in_unit(mut self, unit: SignalUnit) -> Result<Self, SignalSchemaError> {
+        let unit = canonicalize_unit(unit)?;
+        validate_descriptor(self.kind, &unit, self.value_type, self.shape, &self.owner)?;
+        self.unit = unit;
+        Ok(self)
+    }
+
+    /// This signal in `shape`.
+    pub fn in_shape(mut self, shape: SignalShape) -> Result<Self, SignalSchemaError> {
+        validate_descriptor(self.kind, &self.unit, self.value_type, shape, &self.owner)?;
+        self.shape = shape;
+        Ok(self)
+    }
+
+    /// This device value (`X1:gm`, `@X1[gm]`) with the case of its parameter
+    /// in its canonical name, for a module that declares another variable
+    /// alike but for case: `x1:gm` and `x1:GM` are two signals.
+    #[must_use]
+    pub fn told_apart_by_case(mut self) -> Self {
+        let Some((device, parameter)) = self.display_name.rsplit_once(['[', ':']) else {
+            return self;
+        };
+        let start = device.len() + 1;
+        let end = start + parameter.trim_end_matches([')', ']']).len();
+        let mut canonical = self.display_name.to_ascii_lowercase();
+        canonical.replace_range(start..end, &self.display_name[start..end]);
+        self.canonical_name = canonical;
+        self
+    }
+
+    /// Lower case, save for what tells two signals apart: the name of an
+    /// event net, and a parameter [`Self::told_apart_by_case`].
     pub fn canonical_name(&self) -> &str {
         &self.canonical_name
     }

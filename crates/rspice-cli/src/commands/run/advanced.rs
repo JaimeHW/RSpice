@@ -529,6 +529,7 @@ pub(super) fn export_pss(
                 kind,
                 values: waveform.values.clone(),
                 units: None,
+                told_apart_by_case: false,
             }
         })
         .collect();
@@ -745,6 +746,7 @@ fn export_hb(
             imag,
             real_only: false,
             units: None,
+            told_apart_by_case: false,
         }
     };
     let mut signals = result

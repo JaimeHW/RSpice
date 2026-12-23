@@ -35,14 +35,12 @@ pub(super) fn point_descriptor(
 ) -> Result<rspice_core::execution::SignalDescriptor, rspice_core::execution::SignalSchemaError> {
     use rspice_core::execution::{SignalDescriptor, SignalShape};
     let descriptor = signal.descriptor();
+    if signal.qualifier().is_none() {
+        return descriptor.clone().in_shape(SignalShape::Scalar);
+    }
     let name = qualified_name(signal);
-    let canonical = if signal.qualifier().is_some() {
-        &name
-    } else {
-        descriptor.canonical_name()
-    };
     SignalDescriptor::new(
-        canonical,
+        &name,
         &name,
         descriptor.kind(),
         descriptor.unit().clone(),

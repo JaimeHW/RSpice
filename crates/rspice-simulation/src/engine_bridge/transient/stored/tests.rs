@@ -724,3 +724,86 @@ fn a_stopped_run_is_neither_closed_nor_waited_for_and_every_other_ending_closes(
         vec![(Ending::Completed, true), (cancelled, false)]
     );
 }
+
+/// Verilog-A tells `gm` from `GM`, so a module may declare both: the run
+/// is accepted and each is a waveform of its own, kept in the store, thinned
+/// or held in memory.
+#[test]
+fn variables_alike_but_for_case_are_two_waveforms_on_every_route() {
+    let directory = std::env::temp_dir().join(format!(
+        "rspice_simulation_two_cases_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create the model directory");
+    let model = directory.join("twocase.va");
+    std::fs::write(
+        &model,
+        "`include \"disciplines.vams\"\n\
+         module twocase(a, b);\n\
+         \x20 inout a, b; electrical a, b;\n\
+         \x20 (* desc = \"Rises\" *) real gm;\n\
+         \x20 (* desc = \"Falls\" *) real GM;\n\
+         \x20 analog begin\n\
+         \x20   gm = 1m * V(a, b);\n\
+         \x20   GM = 5m - 2m * V(a, b);\n\
+         \x20   I(a, b) <+ gm;\n\
+         \x20 end\n\
+         endmodule\n",
+    )
+    .expect("write the model");
+    let config = config(1e-6, 0.0, None);
+    let analysis = AnalysisConfig::Transient(config.clone());
+    for save in ["", ".save v(a) X1:gm X1:GM\n"] {
+        let deck = format!(
+            "* two variables alike but for case\nV1 a 0 SIN(0.5 0.5 1meg)\nX1 a 0 twocase\n\
+             .va \"{}\" twocase\n.tran 10n 1u\n{save}.end\n",
+            model.display().to_string().replace('\\', "/")
+        );
+        let thinned = crate::execution_options::WaveformCompression {
+            relative: 1e-3,
+            absolute: 1e-6,
+        };
+        for (route, result) in [
+            ("stored", EngineBridge::new().run(&analysis, &deck).unwrap()),
+            (
+                "thinned",
+                EngineBridge::new()
+                    .with_compression(Some(thinned))
+                    .run(&analysis, &deck)
+                    .unwrap(),
+            ),
+            (
+                "in memory",
+                in_memory(&EngineBridge::new(), &deck, &config).0,
+            ),
+        ] {
+            let SimulationResult::Transient { waveforms, .. } = result else {
+                panic!("a transient result");
+            };
+            let samples = |name: &str| {
+                waveforms
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .unwrap_or_else(|| panic!("{route}, {save:?}: {name} is a waveform"))
+                    .1
+                    .y_values
+                    .read_whole()
+                    .unwrap()
+            };
+            let (voltage, rising, falling) = (samples("A"), samples("X1:gm"), samples("X1:GM"));
+            assert!(voltage.len() > 5, "{route}");
+            for (row, volts) in voltage.iter().enumerate() {
+                let (gm, other) = (rising[row], falling[row]);
+                assert!(
+                    (gm - 1e-3 * volts).abs() < 1e-12,
+                    "{route} gm {row}: {gm:e}"
+                );
+                assert!(
+                    (other - (5e-3 - 2e-3 * volts)).abs() < 1e-12,
+                    "{route} GM {row}: {other:e}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}

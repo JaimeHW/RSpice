@@ -75,6 +75,9 @@ pub(crate) struct ScalarSignal {
     /// voltage (`K` on a thermal net), or of a module variable as its module
     /// states them; `None` is the kind's own.
     pub(crate) units: Option<SignalUnit>,
+    /// Whether its module declares another variable that differs from this
+    /// one only in case (`X1:gm`, `X1:GM`).
+    pub(crate) told_apart_by_case: bool,
 }
 
 impl ScalarSignal {
@@ -103,6 +106,9 @@ pub(crate) struct ComplexSignal {
     /// The units of a module variable as its module states them; `None` is
     /// the kind's own.
     pub(crate) units: Option<SignalUnit>,
+    /// Whether its module declares another variable that differs from this
+    /// one only in case (`X1:gm`, `X1:GM`).
+    pub(crate) told_apart_by_case: bool,
 }
 
 impl ComplexSignal {
@@ -158,7 +164,9 @@ pub(crate) fn scalar_descriptor(
         signal.kind,
         value_type,
     )
-    .and_then(|descriptor| in_module_units(descriptor, signal.units.as_ref()))
+    .and_then(|descriptor| {
+        in_module_terms(descriptor, signal.units.as_ref(), signal.told_apart_by_case)
+    })
 }
 
 pub(crate) fn complex_descriptor(
@@ -174,28 +182,29 @@ pub(crate) fn complex_descriptor(
             SignalValueType::Complex
         },
     )
-    .and_then(|descriptor| in_module_units(descriptor, signal.units.as_ref()))
+    .and_then(|descriptor| {
+        in_module_terms(descriptor, signal.units.as_ref(), signal.told_apart_by_case)
+    })
 }
 
-/// A module variable's descriptor in the units its module states.
-fn in_module_units(
+/// A module variable's descriptor in the units its module states, named by
+/// the exact case of the variable where that tells it from another.
+fn in_module_terms(
     descriptor: rspice_core::execution::SignalDescriptor,
     units: Option<&SignalUnit>,
+    told_apart_by_case: bool,
 ) -> Result<rspice_core::execution::SignalDescriptor, rspice_core::execution::SignalSchemaError> {
-    match units {
+    let descriptor = match units {
         Some(unit) if descriptor.kind() == SignalKind::DeviceObservable => {
-            rspice_core::execution::SignalDescriptor::new(
-                descriptor.canonical_name(),
-                descriptor.display_name(),
-                descriptor.kind(),
-                unit.clone(),
-                descriptor.value_type(),
-                descriptor.shape(),
-                descriptor.owner().clone(),
-            )
+            descriptor.in_unit(unit.clone())?
         }
-        _ => Ok(descriptor),
-    }
+        _ => descriptor,
+    };
+    Ok(if told_apart_by_case {
+        descriptor.told_apart_by_case()
+    } else {
+        descriptor
+    })
 }
 
 /// The bare circuit symbol a result's own metadata gives one column, with an
@@ -306,6 +315,7 @@ pub(crate) fn period_module_variables(
             kind: SignalKind::DeviceObservable,
             values: trace.values.clone(),
             units: None,
+            told_apart_by_case: false,
         })
         .collect())
 }
@@ -408,6 +418,7 @@ fn project_scalar_sources(
     let source = ProjectionSource::new(kind, instance)
         .with_axis(axis)
         .with_signals(source_signals)
+        .with_module_variables(modules)
         .with_lookup(lookup)
         .with_ordered_print_columns(ordered);
     let projected = projection.project(&netlist.params, &source, abort)?;
@@ -456,6 +467,7 @@ pub(crate) fn project_complex<'a>(
     let source = ProjectionSource::new(kind, instance)
         .with_axis(axis)
         .with_signals(source_signals)
+        .with_module_variables(modules)
         .with_lookup(lookup);
     let projected = projection.project(&netlist.params, &source, abort)?;
     complex_columns(instance, projected.into_signals(), modules)
@@ -506,6 +518,7 @@ fn scalar_signals(
             })?;
             Ok(ScalarSignal {
                 raw_name: probe_registry_name(&display_name).to_string(),
+                told_apart_by_case: modules.column_is_told_apart_by_case(&display_name),
                 display_name,
                 kind,
                 values,
@@ -528,6 +541,7 @@ fn complex_columns(
             let kind = signal.descriptor().kind();
             let raw_name = probe_registry_name(&display_name).to_string();
             let units = column_units(signal.descriptor(), modules);
+            let told_apart_by_case = modules.column_is_told_apart_by_case(&display_name);
             if let Some(values) = signal.real() {
                 return Ok(ComplexSignal {
                     raw_name,
@@ -537,6 +551,7 @@ fn complex_columns(
                     imag: vec![0.0; values.len()],
                     real_only: true,
                     units,
+                    told_apart_by_case,
                 });
             }
             let (real, imag) = signal.complex().ok_or_else(|| {
@@ -552,6 +567,7 @@ fn complex_columns(
                 imag: imag.to_vec(),
                 real_only: false,
                 units,
+                told_apart_by_case,
             })
         })
         .collect()
@@ -577,6 +593,7 @@ fn inventory_row(
         kind: signal.descriptor().kind(),
         values: values.as_ref().to_vec(),
         units: column_units(signal.descriptor(), &ModuleVariableUnits::default()),
+        told_apart_by_case: false,
     })
 }
 
@@ -832,6 +849,7 @@ fn ac_point_signals(
             imag: vec![value.im],
             real_only: false,
             units: None,
+            told_apart_by_case: false,
         });
     }
     for (branch_idx, value) in result.currents.iter().copied().enumerate() {
@@ -844,6 +862,7 @@ fn ac_point_signals(
             imag: vec![value.im],
             real_only: false,
             units: None,
+            told_apart_by_case: false,
         });
     }
     Ok(signals)
@@ -1504,6 +1523,7 @@ mod tests {
             kind: SignalKind::Voltage,
             values: vec![1.0],
             units: None,
+            told_apart_by_case: false,
         }];
         let wildcard = netlist_with_saves(".SAVE V(o*)\n");
         let projected = scalar_export_signals(

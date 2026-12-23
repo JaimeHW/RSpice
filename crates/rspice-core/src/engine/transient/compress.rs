@@ -3,6 +3,7 @@
 //! sample checked against the linearly interpolated retained waveform.
 
 use super::*;
+use std::collections::hash_map::Entry;
 
 impl Engine {
     /// Compress one already-published accepted transient result.
@@ -305,15 +306,26 @@ fn channel_inventory<R: AcceptedTransientRows>(
             absence: TransientSampleAbsence::NonFinite,
         });
     }
+    let mut observables = HashMap::with_capacity(result.device_op_traces.len());
     for trace in &result.device_op_traces {
+        let mut descriptor =
+            TransientChannelDescriptor::for_role(TransientChannelRole::DeviceObservable {
+                device: trace.device_name.clone(),
+                parameter: trace.parameter.clone(),
+            })
+            .map_err(SimulationError::Circuit)?;
+        match observables.entry(descriptor.canonical_name().to_owned()) {
+            Entry::Occupied(first) => {
+                let first: &usize = first.get();
+                channels[*first].descriptor.tell_apart_by_case();
+                descriptor.tell_apart_by_case();
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(channels.len());
+            }
+        }
         channels.push(AcceptedTransientChannel {
-            descriptor: TransientChannelDescriptor::for_role(
-                TransientChannelRole::DeviceObservable {
-                    device: trace.device_name.clone(),
-                    parameter: trace.parameter.clone(),
-                },
-            )
-            .map_err(SimulationError::Circuit)?,
+            descriptor,
             availability: TransientChannelAvailability::Available,
             absence: TransientSampleAbsence::NotRecorded,
         });

@@ -2657,19 +2657,20 @@ impl TransientResult {
             .map(|waveform| waveform.as_slice())
     }
 
-    /// Get the complete operating-point parameter waveform for a named device.
+    /// Get the complete operating-point parameter waveform for a named device: the parameter
+    /// spelled so first, then in any case.
     pub fn try_device_op_waveform_named(
         &self,
         device_name: &str,
         parameter: &str,
     ) -> Option<&[Value]> {
-        self.device_op_traces
-            .iter()
-            .find(|trace| {
-                trace.device_name.eq_ignore_ascii_case(device_name)
-                    && trace.parameter.eq_ignore_ascii_case(parameter)
-            })
-            .map(|trace| trace.values.as_slice())
+        let traces = self.device_op_traces.iter();
+        let index = crate::naming::device_value_position(
+            traces.map(|trace| (trace.device_name.as_str(), trace.parameter.as_str())),
+            device_name,
+            parameter,
+        )?;
+        Some(self.device_op_traces[index].values.as_slice())
     }
 
     /// Get a typed device-store waveform by its canonical store name.

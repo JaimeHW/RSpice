@@ -192,3 +192,88 @@ endmodule
         );
     }
 }
+
+/// Verilog-A tells `gm` from `GM`: one rises with the voltage, the other
+/// falls with it.
+const TWO_CASES: &str = r#"`include "disciplines.vams"
+module twocase(a, b);
+  inout a, b; electrical a, b;
+  (* desc = "Rises with the voltage" *) real gm;
+  (* desc = "Falls with the voltage" *) real GM;
+  analog begin
+    gm = 1m * V(a, b);
+    GM = 5m - 2m * V(a, b);
+    I(a, b) <+ gm;
+  end
+endmodule
+"#;
+
+/// Each of `X1:gm` and `X1:GM` has its own values at every point: one rises
+/// with the voltage of `node`, the other falls with it.
+fn assert_each_keeps_its_own(result: &TransientResult, node: &str) {
+    let node = voltage(result, node);
+    assert!(node.len() > 5, "the run has points");
+    let rising = result.try_device_op_waveform_named("x1", "gm");
+    let falling = result.try_device_op_waveform_named("x1", "GM");
+    let (rising, falling) = (rising.expect("records gm"), falling.expect("records GM"));
+    for (row, volts) in node.iter().enumerate() {
+        let (gm, other) = (rising[row], falling[row]);
+        assert!((gm - 1e-3 * volts).abs() <= 1e-15, "gm row {row}: {gm:e}");
+        assert!(
+            (other - (5e-3 - 2e-3 * volts)).abs() <= 1e-15,
+            "GM row {row}: {other:e}"
+        );
+    }
+}
+
+/// A parameter is read by its exact spelling, from the run and from the
+/// points a compressed one keeps.
+#[test]
+fn variables_alike_but_for_case_are_read_by_their_exact_names() {
+    let model = write_model("two_cases", TWO_CASES);
+    let deck = format!(
+        "* two cases\nV1 in 0 SIN(0.5 0.5 1meg)\nX1 in 0 twocase\n.va \"{model}\" twocase\n\
+         .tran 50n 1u\n.end\n"
+    );
+    let result = tran(&deck);
+    assert_each_keeps_its_own(&result, "in");
+    let compressed = Engine::default()
+        .run_tran_compressed_with_startup_mode_and_abort(
+            &Netlist::parse_validated(&deck).expect("deck parses"),
+            1e-6,
+            50e-9,
+            rspice_core::engine::TransientStartupMode::OperatingPoint,
+            rspice_core::engine::CompressionConfig::default(),
+            &rspice_core::NoAbort,
+        )
+        .expect("compressed transient runs");
+    for parameter in ["gm", "GM"] {
+        let kept = compressed
+            .device_op_channel("x1", parameter)
+            .and_then(|channel| channel.dense_values())
+            .expect("the compressed run keeps each");
+        let every = recorded(&result, "X1", parameter);
+        assert_eq!(kept.first(), every.first(), "{parameter}");
+        assert_eq!(kept.last(), every.last(), "{parameter}");
+    }
+    assert_each_keeps_its_own(&compressed.try_into_transient().expect("it expands"), "in");
+}
+
+/// A checkpoint at a step of the source keeps the row before the step, which
+/// a resumed run records first: each variable with its own value.
+#[test]
+fn a_resumed_run_records_variables_alike_but_for_case_with_their_own_values() {
+    let model = write_model("two_cases_resumed", TWO_CASES);
+    let full = crate::transient_checkpoint::assert_scheduled_deck_resumes_exactly(
+        "variables alike but for case",
+        &format!(
+            "* resumed\nV1 in 0 PULSE(0.25 1 0.5u 0 0 1u 4u)\nC1 in 0 1p\nR1 in out 1k\n\
+             X1 out 0 twocase\n.va \"{model}\" twocase\n.tran 10n 1u\n.end\n"
+        ),
+        1e-6,
+        0.5e-6,
+        10e-9,
+        rspice_core::engine::SimulationConfig::default(),
+    );
+    assert_each_keeps_its_own(&full, "out");
+}

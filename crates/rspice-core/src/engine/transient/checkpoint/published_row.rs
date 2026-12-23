@@ -10,6 +10,7 @@
 //! checkpoint carries the published row: every retained node voltage, branch
 //! current and device operating-point value at its time.
 use super::*;
+use crate::naming::device_value_position;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::engine::transient) struct PublishedRow {
@@ -101,26 +102,24 @@ impl PublishedRow {
             rows.amend_first_current(index, value)?;
         }
         for (device, parameter, value) in &self.device_values {
-            let column =
-                rows.layout()
-                    .device_ops()
-                    .iter()
-                    .position(|(known_device, known_parameter)| {
-                        known_device.eq_ignore_ascii_case(device)
-                            && known_parameter.eq_ignore_ascii_case(parameter)
-                    });
+            let columns = rows.layout().device_ops().iter();
+            let column = device_value_position(
+                columns.map(|(device, parameter)| (device.as_str(), parameter.as_str())),
+                device,
+                parameter,
+            );
             if let Some(column) = column {
                 rows.amend_first_device_op(column, *value)?;
                 continue;
             }
-            if let Some(first) = result
-                .device_op_traces
-                .iter_mut()
-                .find(|trace| {
-                    trace.device_name.eq_ignore_ascii_case(device)
-                        && trace.parameter.eq_ignore_ascii_case(parameter)
-                })
-                .and_then(|trace| trace.values.first_mut())
+            let traces = result.device_op_traces.iter();
+            let trace = device_value_position(
+                traces.map(|trace| (trace.device_name.as_str(), trace.parameter.as_str())),
+                device,
+                parameter,
+            );
+            if let Some(first) =
+                trace.and_then(|trace| result.device_op_traces[trace].values.first_mut())
             {
                 *first = *value;
             }

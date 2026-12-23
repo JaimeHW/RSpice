@@ -741,7 +741,11 @@ fn saved_device_waveform(
     device: &str,
     parameter: &str,
 ) -> Option<(String, String)> {
-    if parameter.eq_ignore_ascii_case("P") && saves.selects_power(device) {
+    // A module may declare a variable `p` beside the power `P` its instance absorbs.
+    if parameter.eq_ignore_ascii_case("P")
+        && (parameter == "P" || !modules.declares(device, parameter))
+        && saves.selects_power(device)
+    {
         return Some((format!("P({device})"), "W".to_owned()));
     }
     if let Some(units) = modules.units_of(device, parameter) {
@@ -1087,10 +1091,11 @@ fn validate_transient_result_shape(
     let mut auxiliary_names =
         HashSet::with_capacity(result.device_op_traces.len() + result.store_traces.len());
     for trace in &result.device_op_traces {
+        // A Verilog-A module tells `gm` from `GM`, and may declare both.
         let identity = format!(
             "{}:{}",
             trace.device_name.trim().to_ascii_lowercase(),
-            trace.parameter.trim().to_ascii_lowercase()
+            trace.parameter.trim()
         );
         if trace.device_name.trim().is_empty()
             || trace.parameter.trim().is_empty()
