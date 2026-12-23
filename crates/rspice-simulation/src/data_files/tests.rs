@@ -429,6 +429,37 @@ fn a_missing_table_is_refused_at_preparation() {
     }
 }
 
+/// A table that only an `.if` branch of a subcircuit names is needed once an
+/// instance takes the branch. One that is there is kept with the run either
+/// way: a swept parameter can bring the branch in.
+#[test]
+fn a_table_of_a_branch_no_instance_takes_may_be_missing() {
+    let fixture = Fixture::new();
+    let task = transient(3e-9);
+    let deck = |mode: u8| {
+        format!(
+            "table in a branch\nX1 in 0 drive mode={mode}\nR1 in 0 1k\n\
+             .subckt drive p n mode=1\n.if (mode==2)\nV1 p n PWL FILE=\"branch-ramp.csv\"\n\
+             .else\nV1 p n 3\n.endif\n.ends\n.end\n"
+        )
+    };
+    let snapshot = prepare(&fixture, &deck(1), &task).expect("no instance reads the table");
+    assert_eq!(first_and_last(&execute(snapshot), "in"), (3.0, 3.0));
+    let error = prepare(&fixture, &deck(2), &task)
+        .expect_err("a missing table is refused")
+        .to_string();
+    for named in ["'V1'", "'drive'", "branch-ramp.csv", "cannot be read"] {
+        assert!(error.contains(named), "{named}: {error}");
+    }
+    fixture.write("branch-ramp.csv", "0 0\n1e-9 2\n");
+    for mode in [1, 2] {
+        let limits = ResourceLimits::default();
+        let kept = PreparedDataFiles::capture(&deck(mode), Some(&fixture.0), limits, &NoAbort)
+            .expect("the table is read");
+        assert_eq!(kept.tables.len(), 1, "mode={mode}");
+    }
+}
+
 /// A run keeps a part family's bridge file as it was at preparation, or that
 /// there was none, and the two are different runs. A deck with no folder has
 /// none, and is told so once for the family.

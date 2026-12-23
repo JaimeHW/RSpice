@@ -46,8 +46,8 @@ use crate::engine::waveform::{
     TransientResultIdentity, TransientSampleAbsence,
 };
 use crate::netlist::{
-    AnalysisCommand, OutputAnalysisKind, OutputDirectiveKind, OutputSymbolKind, SaveSet,
-    SaveSignal, XyceOutputIntervalSchedule, is_device_lead_current_accessor,
+    AnalysisCommand, InstanceBodies, OutputAnalysisKind, OutputDirectiveKind, OutputSymbolKind,
+    SaveSet, SaveSignal, XyceOutputIntervalSchedule, is_device_lead_current_accessor,
     measure_output_dependencies,
 };
 use crate::numerics::integration::{
@@ -1902,7 +1902,7 @@ impl TransientCapturePlan {
     }
 
     fn request_selects_node(
-        netlist: &Netlist,
+        bodies: &InstanceBodies<'_>,
         request: &crate::netlist::OutputRequest,
         candidate: &str,
         project_complete_wildcard: bool,
@@ -1929,7 +1929,7 @@ impl TransientCapturePlan {
                 && request
                     .analysis
                     .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
-                && Engine::resolve_hierarchical_node_name(netlist, &dependency.symbol)
+                && Engine::resolve_hierarchical_node_name_in(bodies, &dependency.symbol)
                     .is_some_and(|resolved| Self::canonical_symbol(&resolved) == candidate)
         })
     }
@@ -2030,6 +2030,7 @@ impl TransientCapturePlan {
         // A `.SAVEBIAS` card writes every node's voltage at the point it
         // picks, which the run reads back from its rows once it has finished.
         let retains_bias_voltages = !netlist.bias_files.saves.is_empty();
+        let bodies = InstanceBodies::new(netlist);
         let voltages = node_names
             .iter()
             .enumerate()
@@ -2057,7 +2058,7 @@ impl TransientCapturePlan {
                         let project_complete_wildcard = project_xyce_complete_print_wildcard
                             && request.has_complete_transient_voltage_wildcard();
                         Self::request_selects_node(
-                            netlist,
+                            &bodies,
                             request,
                             name,
                             project_complete_wildcard,
@@ -5591,6 +5592,7 @@ impl Engine {
                     nodes: &nodes,
                     solved_branches: &solved_branches,
                     circuit: &circuit,
+                    bodies: InstanceBodies::new(netlist),
                 },
                 tstop,
                 abort,

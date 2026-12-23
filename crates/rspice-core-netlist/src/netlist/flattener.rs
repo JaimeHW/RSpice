@@ -16,6 +16,8 @@
 
 mod bin_families;
 mod instance_body;
+mod instance_choices;
+mod instance_scope;
 
 use super::expr::{
     behavioral_expression_references_runtime_quantity,
@@ -24,6 +26,7 @@ use super::expr::{
     prepare_behavioral_expression_with_abort, validate_prepared_behavioral_runtime_expression,
 };
 use super::hierarchy_path::HierarchyPath;
+use super::local_names::{TakenNames, bind_taken_names};
 use super::model_bin::bin_family_names;
 use super::param_scope::ParamResolver;
 use super::parser::grouped_source_expression;
@@ -34,12 +37,11 @@ use super::{
 use super::{
     DeviceInitialConditionDirective, DeviceInitialConditionError, DeviceInitialConditionSource,
     DuplicateSubcircuitPortBindingError, Element, ElementKind, GlobalSubcircuitPortBindingError,
-    InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParameterRedefinitionPolicy,
-    ParametricValue, ParseError, ParseWithAbortError, RandomState, SourceMultiplicity, SourceSpec,
-    StartupDirectiveDisposition, StartupDirectiveEntry, StartupDirectiveRecord,
-    StartupDirectiveScope, StateMachine, SubcircuitDef, UndefinedSubcircuitError,
-    ensure_parse_not_aborted, finish_non_aborting_parse, poll_parse_abort,
-    validate_mutual_inductor_references,
+    InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParametricValue, ParseError,
+    ParseWithAbortError, RandomState, SourceMultiplicity, SourceSpec, StartupDirectiveDisposition,
+    StartupDirectiveEntry, StartupDirectiveRecord, StartupDirectiveScope, StateMachine,
+    SubcircuitDef, UndefinedSubcircuitError, ensure_parse_not_aborted, finish_non_aborting_parse,
+    poll_parse_abort, validate_mutual_inductor_references,
 };
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -47,7 +49,9 @@ use crate::config::ExpressionDialect;
 use crate::expr::Derivative;
 use crate::resource::{ResourceKind, ResourceLimitError};
 use bin_families::{BinFamily, BinSize, ExpressionReads, elements_by_family};
-use instance_body::BodyValues;
+use instance_body::{BranchChooser, InstanceBody, name_untaken_definition};
+pub use instance_choices::{InstanceBodies, InstanceChoices};
+use instance_scope::{InstanceLine, InstanceScope};
 use rspice_core_base::statistical_draws;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -190,6 +194,10 @@ pub struct FlattenedNetlist {
     /// keyed by its flattened name in upper case, so a refusal raised while
     /// binding it can name the card that wrote it.
     pub external_instance_origins: HashMap<String, NetlistSourceLocation>,
+    /// Which `.if` branches each instance took, for
+    /// [`InstanceBodies::expanded`]; `None` when no instance has a choice.
+    #[doc(hidden)]
+    pub instance_choices: Option<InstanceChoices>,
 }
 
 /// Scope-derived parameter hint for one flattened XSPICE digital node.
@@ -488,6 +496,13 @@ pub struct Flattener<'a> {
     /// node names. See [`Self::canonicalize_node_spellings`].
     expanded_instance_paths: HashSet<String>,
     parameter_direction: Option<Box<ParameterDirectionCapture>>,
+    /// What the names declared in `.if` branches are in the instances being
+    /// expanded, outermost first.
+    taken_names: Vec<TakenNames<'a>>,
+    /// What each instance chose of its body, when a reader asked for it.
+    instance_choices: Option<InstanceChoices>,
+    /// Whether that is all the expansion is for.
+    choices_alone: bool,
 }
 
 impl<'a> Flattener<'a> {
@@ -586,6 +601,9 @@ impl<'a> Flattener<'a> {
             flattened_element_names: rustc_hash::FxHashSet::default(),
             expanded_instance_paths: HashSet::new(),
             parameter_direction: None,
+            taken_names: Vec::new(),
+            instance_choices: None,
+            choices_alone: false,
         }
     }
 
@@ -661,6 +679,9 @@ impl<'a> Flattener<'a> {
             error @ ParseWithAbortError::Aborted
             | error @ ParseWithAbortError::Parse(ParseError::ResourceLimit(_)) => Err(error),
             ParseWithAbortError::Parse(error) if self.diagnostic_best_effort => {
+                if let Some(choices) = &self.instance_choices {
+                    choices.incomplete.set(true);
+                }
                 log::debug!(
                     "skipping invalid hierarchy branch while collecting scoped model diagnostics ({context}): {error}"
                 );
@@ -689,7 +710,15 @@ impl<'a> Flattener<'a> {
         // Every instance of a subcircuit evaluates the same body expressions;
         // parse each text once for the whole expansion.
         let _parsed_texts = super::expr::ParseMemo::enter();
-        let result = self.flatten_impl(netlist, abort);
+        // A refusal names the deck's definitions as the deck does.
+        let result = self
+            .flatten_impl(netlist, abort)
+            .map_err(|error| match error {
+                ParseWithAbortError::Parse(error) => error
+                    .saying(|text| netlist.text_without_branches(text))
+                    .into(),
+                ParseWithAbortError::Aborted => error,
+            });
         if result.is_err() {
             self.instance_metadata.clear();
             self.param_resolver.clear_expansion();
@@ -697,20 +726,9 @@ impl<'a> Flattener<'a> {
         result
     }
 
-    fn flatten_impl(
-        &mut self,
-        netlist: &Netlist,
-        abort: &dyn AbortSignal,
-    ) -> Result<Vec<Element>, ParseWithAbortError> {
-        ensure_parse_not_aborted(abort)?;
-        // Deferred subcircuit expressions are read in the deck's dialect.
-        let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
-            netlist.parse_dialect == crate::config::SpiceDialect::Ngspice,
-        );
-        if let Err(error) = validate_mutual_inductor_references(netlist) {
-            self.handle_branch_error(error.into(), "mutual-inductor validation")?;
-        }
-        let mut flat_elements = Vec::with_capacity(netlist.elements.len());
+    /// Forget what an earlier expansion left and take the settings of
+    /// `netlist`. Returns the scope of its top level.
+    fn begin(&mut self, netlist: &Netlist) -> ParamContext {
         self.parameter_direction = netlist.parameter_direction.clone();
         self.external_subckts = Self::collect_external_subckts(netlist);
         self.defer_external_module_binding = netlist.needs_veriloga_module_discovery();
@@ -747,6 +765,10 @@ impl<'a> Flattener<'a> {
         self.flattened_element_names.clear();
         self.flattened_element_names.reserve(netlist.elements.len());
         self.expanded_instance_paths.clear();
+        self.taken_names.clear();
+        if !self.choices_alone {
+            self.instance_choices = netlist.instances_choose().then(InstanceChoices::default);
+        }
         self.xspice_auto_bridge_digital_param_name = netlist
             .options
             .auto_bridge_param_name("d")
@@ -758,10 +780,40 @@ impl<'a> Flattener<'a> {
             .and_then(|path| path.parent())
             .map(Path::to_path_buf);
         // Continue the netlist's statistical draw sequence (seeded at parse
-        // time) so flatten-time draws are distinct per instance.
-        self.random = netlist.params.random().clone();
-        let mut global_scope = netlist.params.clone();
-        global_scope.adopt_random(&self.random);
+        // time) so flatten-time draws are distinct per instance. Which cards
+        // an instance has can follow what it draws, so a deck whose instances
+        // choose is expanded from the same draw each time, to read its names
+        // as to build it. Reading what they choose alone takes no draw from a
+        // build in progress.
+        let global_scope = if self.choices_alone {
+            netlist.params.isolated_random_clone()
+        } else {
+            netlist.params.clone()
+        };
+        if netlist.instances_choose() {
+            global_scope.restart_statistical_stream();
+        }
+        self.random = global_scope.random().clone();
+        global_scope
+    }
+
+    fn flatten_impl(
+        &mut self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Element>, ParseWithAbortError> {
+        ensure_parse_not_aborted(abort)?;
+        // Deferred subcircuit expressions are read in the deck's dialect.
+        let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
+            netlist.parse_dialect == crate::config::SpiceDialect::Ngspice,
+        );
+        if !self.choices_alone
+            && let Err(error) = validate_mutual_inductor_references(netlist)
+        {
+            self.handle_branch_error(error.into(), "mutual-inductor validation")?;
+        }
+        let mut flat_elements = Vec::with_capacity(netlist.elements.len());
+        let global_scope = self.begin(netlist);
 
         // Set global parameters from netlist
         {
@@ -771,50 +823,23 @@ impl<'a> Flattener<'a> {
             }
         }
 
-        let root_path = HierarchyPath::root_with_separator(self.config.hierarchy_separator);
         for (element_index, element) in netlist.elements.iter().enumerate() {
             poll_parse_abort(abort, element_index)?;
-            let bound = match self.bind_root_forward_instance_params(element, &global_scope, abort)
-            {
-                Ok(bound) => bound,
-                Err(error) => {
-                    self.handle_branch_error(
-                        error,
-                        &format!("top-level element {}", element.name),
-                    )?;
-                    continue;
-                }
-            };
-            let element = bound.as_ref().unwrap_or(element);
-            let stack_len = self.expansion_stack.len();
-            if let Err(error) = self.flatten_element(
-                element,
-                FlattenScope {
-                    metadata: self.config.collect_metadata.then_some(MetadataScope {
-                        path: &root_path,
-                        parent_index: None,
-                    }),
-                    prefix: "",
-                    node_map: &HashMap::new(),
-                    scope: &global_scope,
-                    depth: 0,
-                    origins: &netlist.element_origins,
-                    holder: None,
-                },
-                &mut flat_elements,
-                abort,
-            ) {
-                self.expansion_stack.truncate(stack_len);
-                let error = Self::locate_expansion_error(
-                    &netlist.element_origins,
-                    error,
-                    None,
-                    &element.name,
-                );
-                self.handle_branch_error(error, &format!("top-level element {}", element.name))?;
+            if !self.passes_over(element) {
+                let origins = &netlist.element_origins;
+                self.flatten_root_element(
+                    element,
+                    &global_scope,
+                    origins,
+                    &mut flat_elements,
+                    abort,
+                )?;
             }
         }
 
+        if self.choices_alone {
+            return Ok(flat_elements);
+        }
         self.canonicalize_node_spellings(&mut flat_elements, abort)?;
 
         if self.diagnostic_best_effort {
@@ -864,6 +889,63 @@ impl<'a> Flattener<'a> {
         )?;
         netlist.ensure_bias_loads_resolved()?;
         Ok(flat_elements)
+    }
+
+    /// What the instances chose in the expansion just made.
+    pub(super) fn take_instance_choices(&mut self) -> Option<InstanceChoices> {
+        self.instance_choices.take()
+    }
+
+    /// Flatten an element of the deck's top level, whose scope is `scope`.
+    fn flatten_root_element(
+        &mut self,
+        element: &Element,
+        scope: &ParamContext,
+        origins: &super::ElementOrigins,
+        output: &mut Vec<Element>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), ParseWithAbortError> {
+        let bound = match self.bind_root_forward_instance_params(element, scope, abort) {
+            Ok(bound) => bound,
+            Err(error) => {
+                return self
+                    .handle_branch_error(error, &format!("top-level element {}", element.name));
+            }
+        };
+        let element = bound.as_ref().unwrap_or(element);
+        let root_path = HierarchyPath::root_with_separator(self.config.hierarchy_separator);
+        let stack_len = self.expansion_stack.len();
+        if let Err(error) = self.flatten_element(
+            element,
+            FlattenScope {
+                metadata: self.config.collect_metadata.then_some(MetadataScope {
+                    path: &root_path,
+                    parent_index: None,
+                }),
+                prefix: "",
+                node_map: &HashMap::new(),
+                scope,
+                depth: 0,
+                origins,
+                holder: None,
+            },
+            output,
+            abort,
+        ) {
+            self.expansion_stack.truncate(stack_len);
+            self.taken_names.clear();
+            let error = Self::locate_expansion_error(origins, error, None, &element.name);
+            self.handle_branch_error(error, &format!("top-level element {}", element.name))?;
+        }
+        Ok(())
+    }
+
+    /// Whether `element` is nothing to a reader of the instances' choices.
+    fn passes_over(&self, element: &Element) -> bool {
+        self.instance_choices
+            .as_ref()
+            .is_some_and(|choices| choices.instances_only)
+            && !matches!(element.kind, ElementKind::Subcircuit { .. })
     }
 
     /// Flatten a single element, recursively expanding subcircuits. Under a
@@ -1728,19 +1810,41 @@ impl<'a> Flattener<'a> {
         } else {
             instance_params.to_vec()
         };
-        let body = subckt.scoped_cards();
-        let param_scope = build_subcircuit_param_scope(
-            subckt,
-            &BodyValues::of(body[0].1),
-            InstanceLine {
-                name: &instance.name,
-                path: &new_prefix,
-                params: &scoped_instance_params,
-            },
-            caller_scope,
-            &self.random,
-            abort,
-        )?;
+        let mut unread = None;
+        let (first, blocks) = subckt.body.stretches();
+        let line = InstanceLine {
+            name: &instance.name,
+            path: &new_prefix,
+            params: &scoped_instance_params,
+        };
+        let chosen = InstanceScope::new(subckt, first, line, caller_scope, &self.random, abort)
+            .and_then(|scope| {
+                BranchChooser {
+                    instance: &new_prefix,
+                    abort,
+                    scope,
+                    cards: vec![(&subckt.name, first)],
+                    taken: Vec::new(),
+                    unread: &mut unread,
+                }
+                .choose(blocks, &subckt.name)
+            });
+        if let (Some(choices), Some(card)) = (&mut self.instance_choices, unread) {
+            choices
+                .unreadable
+                .get_or_insert_with(|| (new_prefix.clone(), card.clone()));
+        }
+        let InstanceBody {
+            cards: body,
+            taken,
+            scope: param_scope,
+        } = chosen?;
+        if let Some(choices) = &mut self.instance_choices {
+            choices.take(prefix, &new_prefix, &subckt.name, &taken);
+            if subckt.body.has_blocks() {
+                choices.expanded.insert(subckt.name.clone());
+            }
+        }
 
         // The levels a functional logic part's outputs drive, for a converter
         // that meets one of their nets. An output stage that lets go of one
@@ -1815,7 +1919,7 @@ impl<'a> Flattener<'a> {
             }
             self.instance_metadata.push(InstanceMetadata {
                 path: path.clone(),
-                subcircuit_name: subckt.name.clone(),
+                subcircuit_name: super::name_without_branches(&subckt.name).into_owned(),
                 instance_params: overrides,
                 children: Vec::new(),
             });
@@ -1829,12 +1933,47 @@ impl<'a> Flattener<'a> {
 
         // Expand each element in the subcircuit
         self.expansion_stack.push(subckt_name.to_owned());
+        let enclosing_names = self.taken_names.len();
+        if let Some(names) = subckt.body.conditional_names.as_deref() {
+            self.taken_names.push(TakenNames {
+                names,
+                declared: body.iter().map(|(_, cards)| &cards.declared).collect(),
+            });
+        }
         let elements = body.iter().flat_map(|(holder, cards)| {
             cards.elements.iter().map(move |element| (*holder, element))
         });
         for (element_index, (holder, sub_element)) in elements.enumerate() {
             poll_parse_abort(abort, element_index)?;
+            if self.passes_over(sub_element) {
+                continue;
+            }
             let stack_len = self.expansion_stack.len();
+            let named_here;
+            let sub_element = if self.taken_names.is_empty() {
+                sub_element
+            } else {
+                let mut element = sub_element.clone();
+                bind_taken_names(&mut element, &self.taken_names);
+                if let Some(choices) = &mut self.instance_choices
+                    && let (
+                        ElementKind::Subcircuit { subckt_name, .. },
+                        ElementKind::Subcircuit {
+                            subckt_name: written,
+                            ..
+                        },
+                    ) = (&element.kind, &sub_element.kind)
+                    && subckt_name != written
+                {
+                    choices
+                        .of(&new_prefix)
+                        .masters
+                        .insert(element.name.to_ascii_uppercase(), subckt_name.clone());
+                }
+                named_here = element;
+                &named_here
+            };
+            let names_len = self.taken_names.len();
             let branch_result = (|| -> Result<(), ParseWithAbortError> {
                 // Apply parameter substitution to element values.
                 let element_path = self.qualify_hierarchy_name(&new_prefix, &sub_element.name);
@@ -1873,6 +2012,8 @@ impl<'a> Flattener<'a> {
             })();
             if let Err(error) = branch_result {
                 self.expansion_stack.truncate(stack_len);
+                self.taken_names.truncate(names_len);
+                let error = name_untaken_definition(error, subckt, &new_prefix, &sub_element.name);
                 let error =
                     Self::locate_expansion_error(origins, error, Some(holder), &sub_element.name);
                 self.handle_branch_error(
@@ -1885,6 +2026,7 @@ impl<'a> Flattener<'a> {
             }
         }
         self.expansion_stack.pop();
+        self.taken_names.truncate(enclosing_names);
         for (holder, cards) in body {
             self.collect_scoped_startup_directives(
                 holder,
@@ -5529,6 +5671,37 @@ fn resolve_parametric_value(
         .map_err(|error| ParseError::InvalidValue(error.to_string()).into())
 }
 
+fn resolve_numeric_expression_binding(
+    expression: &str,
+    scope: &ParamContext,
+    random: &RandomState,
+    abort: &dyn AbortSignal,
+) -> Result<NumericParameterBinding, ParseWithAbortError> {
+    // All derived scopes consume the same netlist-wide sequence. A scope that
+    // already draws from it is read as it stands.
+    let adopted;
+    let context = if scope.random().shares_stream_with(random) {
+        scope
+    } else {
+        let mut context = scope.clone();
+        context.adopt_random(random);
+        adopted = context;
+        &adopted
+    };
+    context
+        .evaluate_parameter_binding_with_abort(expression, abort)
+        .map(|(value, direction)| NumericParameterBinding { value, direction })
+        .map_err(|error| match error {
+            super::expr::ExpressionEvaluationError::Aborted => ParseWithAbortError::Aborted,
+            super::expr::ExpressionEvaluationError::Expression(
+                super::expr::ExprError::UndefinedParam(name),
+            ) => ParseError::UndefinedParameter(name).into(),
+            super::expr::ExpressionEvaluationError::Expression(other) => {
+                ParseError::InvalidValue(other.to_string()).into()
+            }
+        })
+}
+
 fn resolve_numeric_parameter_binding(
     value: &ParametricValue,
     scope: &ParamContext,
@@ -5541,29 +5714,7 @@ fn resolve_numeric_parameter_binding(
             direction: None,
         }),
         ParametricValue::Expression(expr) => {
-            // All derived scopes consume the same netlist-wide sequence. A
-            // scope that already draws from it is read as it stands.
-            let adopted;
-            let context = if scope.random().shares_stream_with(random) {
-                scope
-            } else {
-                let mut context = scope.clone();
-                context.adopt_random(random);
-                adopted = context;
-                &adopted
-            };
-            context
-                .evaluate_parameter_binding_with_abort(expr, abort)
-                .map(|(value, direction)| NumericParameterBinding { value, direction })
-                .map_err(|error| match error {
-                    super::expr::ExpressionEvaluationError::Aborted => ParseWithAbortError::Aborted,
-                    super::expr::ExpressionEvaluationError::Expression(
-                        super::expr::ExprError::UndefinedParam(name),
-                    ) => ParseError::UndefinedParameter(name).into(),
-                    super::expr::ExpressionEvaluationError::Expression(other) => {
-                        ParseError::InvalidValue(other.to_string()).into()
-                    }
-                })
+            resolve_numeric_expression_binding(expr, scope, random, abort)
         }
         ParametricValue::String(value) => Err(ParseError::InvalidValue(format!(
             "string parameter value '{}' cannot be used as a numeric value",
@@ -5670,151 +5821,6 @@ fn refuse_undeclared_subcircuit_instance_params(
     })
 }
 
-/// The X line whose values a scope is built from.
-#[derive(Clone, Copy)]
-struct InstanceLine<'a> {
-    name: &'a str,
-    /// The name with those of the instances that hold it.
-    path: &'a str,
-    params: &'a [(String, ParametricValue)],
-}
-
-fn build_subcircuit_param_scope(
-    subckt: &SubcircuitDef,
-    body: &BodyValues<'_>,
-    instance: InstanceLine<'_>,
-    caller_scope: &ParamContext,
-    random: &RandomState,
-    abort: &dyn AbortSignal,
-) -> Result<ParamContext, ParseWithAbortError> {
-    let InstanceLine {
-        name: instance_name,
-        path: qualified_instance_name,
-        params: instance_params,
-    } = instance;
-    ensure_parse_not_aborted(abort)?;
-    let (instance_numeric, instance_strings, instance_expressions) =
-        resolve_subcircuit_instance_params(
-            subckt,
-            qualified_instance_name,
-            caller_scope,
-            instance_params,
-            random,
-            abort,
-        )?;
-    let instance_names = instance_params
-        .iter()
-        .map(|(name, _)| name.to_ascii_uppercase())
-        .collect::<Vec<_>>();
-
-    let mut scope = caller_scope.clone();
-    scope.adopt_random(random);
-
-    let formal_names = subckt
-        .params
-        .iter()
-        .map(|(name, _)| name)
-        .chain(subckt.expr_params.iter().map(|(name, _)| name))
-        .chain(subckt.string_params.iter().map(|(name, _)| name))
-        .map(|name| name.to_ascii_uppercase())
-        .collect::<HashSet<_>>();
-    let body_names = body
-        .parameter_names()
-        .map(|name| name.to_ascii_uppercase())
-        .collect::<HashSet<_>>();
-    let use_first =
-        caller_scope.parameter_redefinition_policy() == ParameterRedefinitionPolicy::UseFirst;
-    let formal_is_authoritative =
-        |name: &str| use_first || !body_names.contains(&name.to_ascii_uppercase());
-    let body_is_authoritative =
-        |name: &str| !use_first || !formal_names.contains(&name.to_ascii_uppercase());
-
-    // Defaults, body definitions and instance arguments introduce local
-    // bindings. Re-mark symbolic dependencies as they are resolved below.
-    for name in formal_names
-        .iter()
-        .chain(&body_names)
-        .chain(&instance_names)
-    {
-        scope.shadow_spectre_statistical_parameter(name);
-    }
-
-    for (name, value) in &subckt.params {
-        scope.set(name, *value);
-    }
-    for (name, value) in &subckt.string_params {
-        scope.set_string(name, value.clone());
-    }
-    for (name, value) in body.params.iter() {
-        if body_is_authoritative(name) {
-            scope.set(name, *value);
-        }
-    }
-    for (name, value) in body.string_params.iter() {
-        if body_is_authoritative(name) {
-            scope.set_string(name, value.clone());
-        }
-    }
-    for function in body.functions.iter() {
-        scope.import_function(function.clone());
-    }
-
-    for (name, value) in instance_strings {
-        scope.set_string(&name, value);
-    }
-    for (name, binding) in instance_numeric {
-        binding.bind(&name, &mut scope);
-    }
-    for (name, expression) in instance_expressions {
-        if scope.expression_references_spectre_statistics(&expression) {
-            scope.mark_spectre_statistical_parameter(&name);
-        }
-        scope.define_parameter_expression(&name, expression, None);
-    }
-    let formal_expr_params = subckt
-        .expr_params
-        .iter()
-        .filter(|(name, _)| formal_is_authoritative(name))
-        .cloned()
-        .collect::<Vec<_>>();
-    let body_expr_params = body
-        .expr_params
-        .iter()
-        .filter(|(name, _)| body_is_authoritative(name))
-        .cloned()
-        .collect::<Vec<_>>();
-    let resolution_context = SubcircuitParameterResolutionContext {
-        subcircuit_name: &subckt.name,
-        instance_name,
-        qualified_instance_name,
-    };
-    resolve_deferred_param_expressions(
-        &formal_expr_params,
-        &mut scope,
-        random,
-        &instance_names,
-        resolution_context,
-        abort,
-    )?;
-    resolve_deferred_param_expressions(
-        &body_expr_params,
-        &mut scope,
-        random,
-        &instance_names,
-        resolution_context,
-        abort,
-    )?;
-
-    Ok(scope)
-}
-
-#[derive(Clone, Copy)]
-struct SubcircuitParameterResolutionContext<'a> {
-    subcircuit_name: &'a str,
-    instance_name: &'a str,
-    qualified_instance_name: &'a str,
-}
-
 /// Runtime quantities use the behavioral compiler; static parameter functions
 /// are validated by the parameter evaluator that actually implements them.
 fn prepare_runtime_parameter_expression(
@@ -5842,122 +5848,6 @@ fn prepare_runtime_parameter_expression(
         .into()),
         Ok(None) => Ok(Some(prepared)),
     }
-}
-
-fn resolve_deferred_param_expressions(
-    expr_params: &[(String, String)],
-    scope: &mut ParamContext,
-    random: &RandomState,
-    skip_names: &[String],
-    context: SubcircuitParameterResolutionContext<'_>,
-    abort: &dyn AbortSignal,
-) -> Result<(), ParseWithAbortError> {
-    ensure_parse_not_aborted(abort)?;
-    let mut pending = expr_params
-        .iter()
-        .filter(|(name, _)| {
-            !skip_names
-                .iter()
-                .any(|skip| skip.eq_ignore_ascii_case(name))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-
-    while !pending.is_empty() {
-        ensure_parse_not_aborted(abort)?;
-        let mut progress = false;
-        let mut unresolved = Vec::new();
-        let mut first_error = None;
-
-        for (definition_index, (name, expr)) in pending.into_iter().enumerate() {
-            poll_parse_abort(abort, definition_index)?;
-            if scope.expression_references_spectre_statistics(&expr) {
-                scope.define_parameter_expression(&name, expr, None);
-                scope.mark_spectre_statistical_parameter(&name);
-                progress = true;
-                continue;
-            }
-            if scope.expression_dialect() == ExpressionDialect::Xyce {
-                match prepare_runtime_parameter_expression(&name, &expr, scope, abort) {
-                    Ok(Some(_)) => {
-                        scope.define_parameter_expression(&name, expr, None);
-                        progress = true;
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(ParseWithAbortError::Aborted) => return Err(ParseWithAbortError::Aborted),
-                    Err(ParseWithAbortError::Parse(error)) => {
-                        first_error.get_or_insert(error);
-                        unresolved.push((name, expr));
-                        continue;
-                    }
-                }
-            }
-            let label = statistical_draws::label(
-                statistical_draws::DrawOwner::Instance(context.qualified_instance_name.to_owned()),
-                &name,
-                statistical_draws::DrawKind::Mismatch,
-            );
-            match resolve_numeric_parameter_binding(
-                &ParametricValue::Expression(expr.clone()),
-                scope,
-                random,
-                abort,
-            ) {
-                Ok(binding) => {
-                    if let Some(label) = label {
-                        label.commit();
-                    }
-                    binding.bind(&name, scope);
-                    progress = true;
-                }
-                Err(ParseWithAbortError::Aborted) => return Err(ParseWithAbortError::Aborted),
-                Err(ParseWithAbortError::Parse(err)) => {
-                    first_error.get_or_insert(err);
-                    unresolved.push((name, expr));
-                }
-            }
-        }
-
-        if !progress {
-            let (parameter_name, expression) = unresolved
-                .first()
-                .cloned()
-                .ok_or_else(|| {
-                    ParseError::InvalidValue(
-                        "subcircuit deferred parameter resolver made no progress without retaining an unresolved definition"
-                            .to_string(),
-                    )
-                })?;
-            let cause = first_error.unwrap_or_else(|| {
-                ParseError::InvalidValue(
-                    "subcircuit deferred parameters could not be resolved".to_string(),
-                )
-            });
-            let missing_dependency = match &cause {
-                ParseError::UndefinedParameter(name) => Some(name.to_ascii_uppercase()),
-                _ => None,
-            };
-            return Err(ParseError::UnresolvedSubcircuitParameter(Box::new(
-                super::UnresolvedSubcircuitParameterError {
-                    subcircuit_name: context.subcircuit_name.to_string(),
-                    canonical_subcircuit_name: context.subcircuit_name.to_ascii_uppercase(),
-                    instance_name: context.instance_name.to_string(),
-                    canonical_instance_name: context.instance_name.to_ascii_uppercase(),
-                    qualified_instance_name: context.qualified_instance_name.to_string(),
-                    canonical_parameter_name: parameter_name.to_ascii_uppercase(),
-                    parameter_name,
-                    expression,
-                    missing_dependency,
-                    reason: cause.to_string(),
-                },
-            ))
-            .into());
-        }
-        pending = unresolved;
-    }
-
-    Ok(())
 }
 
 /// A special function's instance parameters after resolution: the numbers,
@@ -6718,6 +6608,7 @@ pub fn flatten_netlist_with_parameter_direction(
             xspice_auto_bridge_node_hints: flattener.xspice_auto_bridge_node_hints,
             functional_drive_hints: flattener.functional_drive_hints,
             external_instance_origins: flattener.external_instance_origins,
+            instance_choices: flattener.instance_choices,
         },
         flattener.parameter_direction,
     ))
@@ -7503,9 +7394,9 @@ E1 3 0 1 2 5
             ).unwrap();
             let mut caller = netlist.params.clone();
             caller.seed_parameter_direction("p", false);
-            let scope = build_subcircuit_param_scope(
+            let scope = InstanceScope::new(
                 &netlist.subcircuits[0],
-                &BodyValues::of(netlist.subcircuits[0].only_cards()),
+                netlist.subcircuits[0].only_cards(),
                 InstanceLine {
                     name: "X1",
                     path: "Xtop.X1",
@@ -7525,6 +7416,7 @@ E1 3 0 1 2 5
                 caller.random(),
                 &NoAbort,
             )
+            .and_then(InstanceScope::finish)
             .unwrap();
             assert_eq!(
                 scope.get_complex("z"),
@@ -8207,9 +8099,9 @@ E1 3 0 1 2 5
         )
         .expect("abortable runtime parameter deck parses");
         let abort = CountingAbort::new(4);
-        let error = build_subcircuit_param_scope(
+        let error = InstanceScope::new(
             &netlist.subcircuits[0],
-            &BodyValues::of(netlist.subcircuits[0].only_cards()),
+            netlist.subcircuits[0].only_cards(),
             InstanceLine {
                 name: "X1",
                 path: "X1",
@@ -8219,6 +8111,7 @@ E1 3 0 1 2 5
             &RandomState::default(),
             &abort,
         )
+        .and_then(InstanceScope::finish)
         .expect_err("deferred local-parameter resolution must poll cancellation");
         assert!(matches!(error, ParseWithAbortError::Aborted));
         assert!(abort.count() >= 5);

@@ -205,7 +205,7 @@ fn settings(
             "unrestricted_io":effective.hdl.unrestricted_io,
             "plusargs_count":effective.hdl.plusargs.len(),
             "plusargs_digest":digest("rspice.cli.plusargs/v1",&json!(effective.hdl.plusargs))},
-        "models":deck.models.iter().map(|model|json!({"name":model.name,"type":model.model_type})).collect::<Vec<_>>()
+        "models":deck.models.iter().map(|model|json!({"name":rspice_core::netlist::name_without_branches(&model.name),"type":model.model_type})).collect::<Vec<_>>()
     })
 }
 

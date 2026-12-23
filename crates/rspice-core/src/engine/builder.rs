@@ -7089,7 +7089,29 @@ impl Engine {
         self.build_circuit_for_analysis(netlist, default_ports, None, None, None, abort)
     }
 
-    /// Build the circuit a deck describes.
+    /// Build the circuit a deck describes. A refusal names the deck's models
+    /// and subcircuits as the deck does.
+    pub(super) fn build_circuit_for_analysis(
+        &self,
+        netlist: &Netlist,
+        default_ports: &[crate::analysis::s_param::Port],
+        transient_stop_time: Option<Value>,
+        flattened: Option<FlattenedDeck<'_>>,
+        request: Option<BranchRequest<'_>>,
+        abort: &dyn AbortSignal,
+    ) -> Result<BuiltRfCircuit, SimulationError> {
+        self.settle_circuit(
+            netlist,
+            default_ports,
+            transient_stop_time,
+            flattened,
+            request,
+            abort,
+        )
+        .map_err(|error| error.saying(|text| netlist.text_without_branches(text)))
+    }
+
+    /// Elaborate the deck until nothing it settles changes the circuit.
     ///
     /// A deck that names no node 0 is built as written first. Only when
     /// nothing in that circuit references node 0 either is it built once more,
@@ -7102,7 +7124,7 @@ impl Engine {
     /// stack under every elaboration, a deeply nested expression's included,
     /// and an unoptimized build gives each temporary of the circuit its own
     /// slot in it.
-    pub(super) fn build_circuit_for_analysis(
+    fn settle_circuit(
         &self,
         netlist: &Netlist,
         default_ports: &[crate::analysis::s_param::Port],
@@ -7465,6 +7487,8 @@ impl Engine {
         };
         circuit.parameter_direction = parameter_direction;
         *instance_cards = flattened.external_instance_origins;
+        let instance_bodies =
+            crate::netlist::InstanceBodies::expanded(netlist, flattened.instance_choices);
         let mut flat_elements = flattened.elements;
         let mut scoped_models = flattened.scoped_models;
         // Where a PSpice U-device's pin meets an analog node, PSpice puts an
@@ -11095,7 +11119,7 @@ impl Engine {
                                 let (unbound, unresolved) =
                                     hdl_external_paths::bind_alias_terminals(
                                         &mut circuit,
-                                        netlist,
+                                        &instance_bodies,
                                         &flat_elements,
                                         &element.name,
                                         declared,
@@ -12901,7 +12925,7 @@ impl Engine {
                 netlist,
                 &flat_elements,
                 |node| {
-                    Self::node_lookup_candidates(netlist, node)
+                    Self::node_lookup_candidates_in(&instance_bodies, node)
                         .iter()
                         .any(|candidate| circuit.get_node_by_name(candidate).is_some())
                 },

@@ -3,6 +3,7 @@
 use crate::cli::{CliError, Config, InfoArgs};
 use crate::commands::truncate;
 use rspice_core::Netlist;
+use rspice_core::netlist::name_without_branches;
 use std::io::Write;
 use std::path::Path;
 
@@ -88,7 +89,8 @@ fn print_summary(out: &mut impl Write, netlist: &Netlist, args: &InfoArgs) -> st
     if args.models {
         writeln!(out, "Models ({}):", netlist.models.len())?;
         for model in &netlist.models {
-            writeln!(out, "  {} ({})", model.name, model.model_type)?;
+            let name = name_without_branches(&model.name);
+            writeln!(out, "  {name} ({})", model.model_type)?;
             for parameter in parameters::model_parameters(model) {
                 writeln!(out, "    {parameter}")?;
             }
@@ -160,9 +162,9 @@ fn print_json(out: &mut impl Write, netlist: &Netlist, args: &InfoArgs) -> Resul
         },
         "analyses": netlist.analyses.len(),
         "element_details": args.detailed.then(|| netlist.elements.iter().map(elements::ElementDetails::new).collect::<Vec<_>>()),
-        "models": if args.models { Some(netlist.models.iter().map(|m| &m.name).collect::<Vec<_>>()) } else { None },
+        "models": if args.models { Some(netlist.models.iter().map(|m| name_without_branches(&m.name)).collect::<Vec<_>>()) } else { None },
         "model_definitions": args.models.then(|| netlist.models.iter().map(|model| serde_json::json!({
-            "name": model.name,
+            "name": name_without_branches(&model.name),
             "model_type": model.model_type,
             "parameters": parameters::model_parameters(model),
         })).collect::<Vec<_>>()),
@@ -177,7 +179,7 @@ fn print_json(out: &mut impl Write, netlist: &Netlist, args: &InfoArgs) -> Resul
             }).collect::<Vec<_>>())
         } else { None },
         "parameter_definitions": args.params.then(|| parameters::root_parameters(&netlist.params)),
-        "subcircuits": if args.hierarchy { Some(netlist.subcircuits.iter().map(|s| &s.name).collect::<Vec<_>>()) } else { None },
+        "subcircuits": if args.hierarchy { Some(netlist.subcircuits.iter().map(|s| name_without_branches(&s.name)).collect::<Vec<_>>()) } else { None },
         "hierarchy": args.hierarchy.then(|| hierarchy::Hierarchy::new(netlist.elements.iter().collect(), &netlist.subcircuits, args.detailed)),
         "measurements": netlist.measurements.len(),
         "diagnostics": netlist.diagnostics.iter().map(|diagnostic| serde_json::json!({

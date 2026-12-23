@@ -144,6 +144,34 @@ fn go_to_definition(harness: &mut SourceHarness) -> Result<String, String> {
     )
 }
 
+/// Go to definition from a use opens the definition every reader binds.
+/// Where the instances of a subcircuit bind several it lists the name's
+/// definitions.
+#[test]
+fn go_to_definition_follows_the_branches_the_instances_take() {
+    let folder = Folder::new("branches");
+    let go = |modes: [u32; 2], before: &str, needle: &str| {
+        let [one, two] = modes;
+        let text = format!(
+            "branches\nX1 a 0 cell MODE={one}\nX2 b 0 cell MODE={two}\n\
+             .subckt cell p n MODE=1\n.if (MODE==1)\n.param rv=1k\n{before}.else\n\
+             .param rv=2k\nR2 p n {{rv}}\n.endif\nR1 p n {{rv}}\n.ends\n.end\n"
+        );
+        let mut harness = opened(&folder.write("top.cir", &text), &text);
+        caret_on(&mut harness, needle, "rv");
+        let said = go_to_definition(&mut harness).expect("the name has a definition");
+        (harness.state.netlist.requested_line, said)
+    };
+    let listed = "Found 2 definitions of rv; the navigator lists where each one is.";
+    assert_eq!(go([1, 2], "", "R1 p n"), (None, listed.to_owned()));
+    let opened = |line| (Some(line), "Opened definition of rv".to_owned());
+    assert_eq!(go([1, 1], "", "R1 p n"), opened(6));
+    assert_eq!(go([2, 2], "", "R1 p n"), opened(8));
+    // Only the instances that take a branch read what is in it.
+    assert_eq!(go([1, 2], "R3 p n {rv}\n", "R3 p n"), opened(6));
+    assert_eq!(go([1, 2], "", "R2 p n"), opened(8));
+}
+
 /// Go to definition and Find references reach a model the deck's `.lib`
 /// line reads from a library no tab holds, and nothing of the section it
 /// does not select.

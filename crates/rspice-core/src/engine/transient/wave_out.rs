@@ -21,7 +21,7 @@ use crate::netlist::expr::{
     ComplexValue, Expr as NetExpr, ExprError, ExpressionEvaluationError, OutputExpression,
     OutputExpressionError, PreparedExpression,
 };
-use crate::netlist::{AnalysisCommand, Netlist, ParamContext};
+use crate::netlist::{AnalysisCommand, InstanceBodies, Netlist, ParamContext};
 
 /// One value a channel reads at an accepted point.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +90,7 @@ pub(super) struct WaveNames<'a> {
     /// The circuit's solved branches, by index after the nodes in the solution.
     pub(super) solved_branches: &'a [String],
     pub(super) circuit: &'a CircuitData,
+    pub(super) bodies: InstanceBodies<'a>,
 }
 
 impl WaveOutputs {
@@ -270,12 +271,12 @@ impl WaveOutputs {
             .ok_or_else(|| format!("names no node or device in {name}()"))?;
         let probe = match (accessor.as_str(), arguments.as_slice()) {
             ("V", [node]) => Probe {
-                read: self.node(netlist, names, node)?,
+                read: self.node(names, node)?,
                 less: None,
             },
             ("V", [node, reference]) => Probe {
-                read: self.node(netlist, names, node)?,
-                less: Some(self.node(netlist, names, reference)?),
+                read: self.node(names, node)?,
+                less: Some(self.node(names, reference)?),
             },
             ("I", [device]) => Probe {
                 read: self.current(names, device)?,
@@ -304,12 +305,7 @@ impl WaveOutputs {
         }
     }
 
-    fn node(
-        &mut self,
-        netlist: &Netlist,
-        names: &WaveNames<'_>,
-        node: &str,
-    ) -> Result<usize, String> {
+    fn node(&mut self, names: &WaveNames<'_>, node: &str) -> Result<usize, String> {
         if crate::naming::is_spice_ground_name(node) {
             return Ok(self.read(WaveRead::Zero));
         }
@@ -321,7 +317,7 @@ impl WaveOutputs {
         };
         let index = position(node)
             .or_else(|| {
-                Engine::resolve_hierarchical_node_name(netlist, node)
+                Engine::resolve_hierarchical_node_name_in(&names.bodies, node)
                     .and_then(|resolved| position(&resolved))
             })
             .ok_or_else(|| format!("reads the node {node}, which the circuit does not have"))?;

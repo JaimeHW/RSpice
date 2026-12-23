@@ -7374,9 +7374,10 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
         elements: &[Element],
         subcircuits: &[SubcircuitDef],
         scope: Option<&str>,
-        origins: &crate::netlist::ElementOrigins,
+        bodies: &InstanceBodies<'_>,
         warnings: &mut Vec<ParseDiagnostic>,
     ) {
+        let origins = &bodies.netlist().element_origins;
         for element in elements {
             let ElementKind::Xspice {
                 pspice_u_timing: Some(timing),
@@ -7385,7 +7386,8 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
             else {
                 continue;
             };
-            if timing.xyce_y_rail_nodes.is_none() {
+            if timing.xyce_y_rail_nodes.is_none() || scope.is_some_and(|scope| !bodies.reads(scope))
+            {
                 continue;
             }
             let message = format!(
@@ -7403,9 +7405,9 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
         }
         for subcircuit in subcircuits {
             for (scope, cards) in subcircuit.scoped_cards() {
-                walk(&cards.elements, &[], Some(scope), origins, warnings);
+                walk(&cards.elements, &[], Some(scope), bodies, warnings);
             }
-            walk(&[], &subcircuit.nested_subcircuits, None, origins, warnings);
+            walk(&[], &subcircuit.nested_subcircuits, None, bodies, warnings);
         }
     }
     let mut warnings = Vec::new();
@@ -7413,7 +7415,7 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
         &netlist.elements,
         &netlist.subcircuits,
         None,
-        &netlist.element_origins,
+        &InstanceBodies::new(netlist),
         &mut warnings,
     );
     netlist.diagnostics.extend(warnings);
@@ -7421,7 +7423,7 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
 
 /// The prefix Xyce qualifies a `YADC` instance's name with, as it prints the
 /// converter's state: `N(YADC!ADC1_STATE)`.
-const YADC_PREFIX: &str = "YADC!";
+pub(super) const YADC_PREFIX: &str = "YADC!";
 
 /// Xyce's `YADC` defaults (Xyce Mixed-Signal app note, tables 5-1 and 5-2).
 const YADC_DEFAULT_R: Value = 1.0e12;
@@ -7528,12 +7530,17 @@ fn parse_xyce_yadc(
 /// Xyce's `ADC` card type is the `adc` code model's name, so each card a
 /// `YADC` names is rewritten in place into that model's parameters.
 pub(super) fn lower_xyce_adcs(netlist: &mut Netlist) -> Result<(), ParseError> {
-    let mut every = netlist.elements.iter().collect();
+    let mut every = netlist
+        .elements
+        .iter()
+        .map(|element| (None, element))
+        .collect();
     subcircuit_elements(&netlist.subcircuits, &mut every);
+    let mut refusals = Vec::new();
     let mut cards: Vec<(String, usize)> = Vec::new();
-    for element in every
+    for (scope, element) in every
         .into_iter()
-        .filter(|element| is_recorded_yadc(element))
+        .filter(|(_, element)| is_recorded_yadc(element))
     {
         let ElementKind::Xspice { model, .. } = &element.kind else {
             continue;
@@ -7549,10 +7556,20 @@ pub(super) fn lower_xyce_adcs(netlist: &mut Netlist) -> Result<(), ParseError> {
         let index = netlist
             .models
             .iter()
-            .position(|card| card.name.eq_ignore_ascii_case(model))
-            .ok_or_else(|| yadc_refusal(instance, format!("the deck defines no model {model}")))?;
-        cards.push((model.clone(), index));
+            .position(|card| card.name.eq_ignore_ascii_case(model));
+        match (index, scope) {
+            (Some(index), _) => cards.push((model.clone(), index)),
+            (None, scope) => {
+                let error = yadc_refusal(instance, format!("the deck defines no model {model}"));
+                let Some(scope) = scope else {
+                    return Err(error);
+                };
+                let origins = &netlist.element_origins;
+                refusals.push(LateRefusal::of_element(error, scope, element, origins));
+            }
+        }
     }
+    leave_late_refusals(&mut netlist.subcircuits, refusals)?;
     let mut widths: Vec<(String, Value)> = Vec::new();
     for (name, index) in cards {
         let card = &mut netlist.models[index];
@@ -7565,9 +7582,14 @@ pub(super) fn lower_xyce_adcs(netlist: &mut Netlist) -> Result<(), ParseError> {
 }
 
 /// Every element of `subcircuits`, nested ones included, onto `every`.
-fn subcircuit_elements<'a>(subcircuits: &'a [SubcircuitDef], every: &mut Vec<&'a Element>) {
+fn subcircuit_elements<'a>(
+    subcircuits: &'a [SubcircuitDef],
+    every: &mut Vec<(Option<&'a str>, &'a Element)>,
+) {
     for subcircuit in subcircuits {
-        every.extend(subcircuit.elements());
+        for (scope, cards) in subcircuit.scoped_cards() {
+            every.extend(cards.elements.iter().map(|element| (Some(scope), element)));
+        }
         subcircuit_elements(&subcircuit.nested_subcircuits, every);
     }
 }
@@ -7589,7 +7611,7 @@ fn yadc_refusal(instance: &str, message: String) -> ParseError {
     ParseError::InvalidValue(format!("YADC {instance}: {message}"))
 }
 
-fn is_recorded_yadc(element: &Element) -> bool {
+pub(super) fn is_recorded_yadc(element: &Element) -> bool {
     element.name.starts_with(YADC_PREFIX)
         && matches!(&element.kind, ElementKind::Xspice { ports, .. } if ports.len() == 1)
 }

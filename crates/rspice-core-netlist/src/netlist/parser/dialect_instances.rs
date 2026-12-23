@@ -2,6 +2,7 @@
 //! every `.subckt` definition in hand, so they run once the deck is parsed.
 
 use super::*;
+use crate::netlist::local_names::{ConditionalNames, name_without_branches};
 
 /// Read the deck's X lines as ngspice does, and say where that differs from
 /// what was written.
@@ -37,6 +38,38 @@ pub(super) fn apply_ngspice_instance_readings(netlist: &mut Netlist) {
             )
         })
         .collect::<HashMap<_, _>>();
+    // An X line that names what an `.if` branch of its subcircuit declares
+    // instantiates one or another of several; it keeps a parameter any of
+    // them declares.
+    let names = netlist.possible_names();
+    let one_of_several = netlist
+        .subcircuits
+        .iter()
+        .filter(|subckt| subckt.body.has_blocks())
+        .flat_map(|subckt| subckt.elements())
+        .filter_map(|element| match &element.kind {
+            ElementKind::Subcircuit { subckt_name, .. }
+                if ConditionalNames::split(subckt_name).is_some() =>
+            {
+                let masters = names
+                    .masters(subckt_name)
+                    .into_iter()
+                    .filter_map(|master| interfaces.get(&master.to_ascii_uppercase()));
+                let declared = masters.clone().flat_map(|master| master.declared.clone());
+                Some((
+                    subckt_name.to_ascii_uppercase(),
+                    Interface {
+                        name: name_without_branches(subckt_name).into_owned(),
+                        ports: masters.clone().next()?.ports.clone(),
+                        declared: declared.collect(),
+                    },
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut interfaces = interfaces;
+    interfaces.extend(one_of_several);
     let globals = netlist
         .global_nodes
         .iter()

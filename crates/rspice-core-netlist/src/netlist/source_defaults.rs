@@ -404,6 +404,7 @@ pub(crate) fn omitted_source_field_notes(
         }
         _ => None,
     });
+    let bodies = super::InstanceBodies::new(netlist);
     authored_elements(netlist)
         .filter_map(|(subcircuit, element)| {
             let (super::ElementKind::VoltageSource(spec)
@@ -411,7 +412,8 @@ pub(crate) fn omitted_source_field_notes(
             else {
                 return None;
             };
-            let message = omitted_field_note(&element.name, spec, rules, analysis)?;
+            let message = omitted_field_note(&element.name, spec, rules, analysis)
+                .filter(|_| subcircuit.is_none_or(|scope| bodies.reads(scope)))?;
             Some(note_at(
                 netlist,
                 subcircuit,

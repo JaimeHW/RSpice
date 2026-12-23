@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base64::Engine as _;
 use rspice_core::abort_signal::AbortSignal;
-use rspice_core::netlist::{Element, SubcircuitDef};
+use rspice_core::netlist::{Element, InstanceBodies, SubcircuitDef, name_without_branches};
 use rspice_core::{ResourceKind, ResourceLimitError, ResourceLimits};
 use rspice_vocabulary::product::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,10 @@ pub(super) struct NamedTable {
     /// The subcircuit whose body holds the element, when one does.
     subcircuit: Option<String>,
     pub(super) path: String,
+    /// Whether the circuit reads it: not when only an `.if` branch that no
+    /// instance takes names it, which another value of a swept parameter can
+    /// change.
+    in_use: bool,
 }
 
 impl NamedTable {
@@ -155,32 +159,34 @@ pub(super) fn named_tables(
         )
     })?;
     let mut named = Vec::new();
-    collect(&netlist.elements, None, &mut named)?;
+    let bodies = InstanceBodies::new(&netlist);
+    let elements = netlist.elements.iter().map(|element| (element, true));
+    collect(elements, None, &mut named)?;
     for subcircuit in &netlist.subcircuits {
-        collect_in(subcircuit, &mut named)?;
+        collect_in(&bodies, subcircuit, &mut named)?;
     }
     Ok(named)
 }
 
-fn collect_in(
-    subcircuit: &SubcircuitDef,
+fn collect_in<'n>(
+    bodies: &InstanceBodies<'n>,
+    subcircuit: &'n SubcircuitDef,
     named: &mut Vec<NamedTable>,
 ) -> Result<(), PreparationError> {
-    for cards in subcircuit.body.cards() {
-        collect(&cards.elements, Some(&subcircuit.name), named)?;
-    }
+    let name = name_without_branches(&subcircuit.name);
+    collect(bodies.elements_and_use(subcircuit), Some(&name), named)?;
     for nested in &subcircuit.nested_subcircuits {
-        collect_in(nested, named)?;
+        collect_in(bodies, nested, named)?;
     }
     Ok(())
 }
 
-fn collect(
-    elements: &[Element],
+fn collect<'n>(
+    elements: impl Iterator<Item = (&'n Element, bool)>,
     subcircuit: Option<&str>,
     named: &mut Vec<NamedTable>,
 ) -> Result<(), PreparationError> {
-    for element in elements {
+    for (element, in_use) in elements {
         let dependency = rspice_core::netlist::independent_source_file_dependency(&element.kind)
             .map_err(|error| {
                 PreparationError::new(PreparationStage::SourceChecks, error.to_string())
@@ -190,6 +196,7 @@ fn collect(
                 element: element.name.clone(),
                 subcircuit: subcircuit.map(str::to_owned),
                 path: path.into_owned(),
+                in_use,
             });
         }
     }
@@ -219,7 +226,11 @@ pub(super) fn capture(
         if tables.contains_key(&named.path) {
             continue;
         }
-        let table = read(&named, root, limits)?;
+        let table = match read(&named, root, limits) {
+            Ok(table) => table,
+            Err(_) if !named.in_use => continue,
+            Err(error) => return Err(error),
+        };
         *total = total.saturating_add(table.bytes.len());
         PreparationError::check_limit(
             ResourceKind::DependencySourceBytes,
@@ -324,7 +335,7 @@ pub(super) fn cover(
     abort: &dyn AbortSignal,
 ) -> Result<(), PreparationError> {
     for named in named_tables(deck, limits, abort)? {
-        if !sealed.iter().any(|table| table.path == named.path) {
+        if named.in_use && !sealed.iter().any(|table| table.path == named.path) {
             return Err(PreparationError::new(
                 PreparationStage::SourceChecks,
                 format!("{}, which is not kept with the run", named.describe()),

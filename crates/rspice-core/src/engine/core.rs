@@ -55,9 +55,10 @@ use crate::diagnostics::{
     ConvergenceDiagnostic, ConvergenceFailureClass, ConvergenceQuality, ConvergenceSite,
     ConvergenceSiteKind,
 };
-use crate::netlist::{ElementKind, SubcircuitDef};
+use crate::netlist::{ElementKind, InstanceBodies, SubcircuitDef};
 use crate::resource::{ResourceKind, ResourceLimitError};
 use crate::{CircuitData, Netlist, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Where a transient leaves its devices' last state for its caller.
@@ -992,7 +993,14 @@ impl Engine {
     /// same candidate list the engine uses, so that a miss can be reported
     /// against what was actually searched.
     pub fn node_lookup_candidates(netlist: &Netlist, node_name: &str) -> Vec<String> {
-        let canonical = netlist.ground_policy().canonical_node(node_name);
+        Self::node_lookup_candidates_in(&InstanceBodies::new(netlist), node_name)
+    }
+
+    pub(super) fn node_lookup_candidates_in(
+        bodies: &InstanceBodies<'_>,
+        node_name: &str,
+    ) -> Vec<String> {
+        let canonical = bodies.netlist().ground_policy().canonical_node(node_name);
         if canonical == "0" {
             return vec![canonical.to_string()];
         }
@@ -1002,7 +1010,7 @@ impl Engine {
         let normalized = Self::normalize_hierarchical_node_name(node_name).replace(':', ".");
         Self::push_unique_node_lookup_candidate(&mut candidates, normalized);
 
-        if let Some(resolved) = Self::resolve_hierarchical_node_name(netlist, node_name) {
+        if let Some(resolved) = Self::resolve_hierarchical_node_name_in(bodies, node_name) {
             Self::push_unique_node_lookup_candidate(&mut candidates, resolved);
         }
 
@@ -1014,14 +1022,23 @@ impl Engine {
     /// Returns the flattened node name, or `None` when nothing matches any
     /// candidate from [`Self::node_lookup_candidates`].
     pub fn resolve_hierarchical_node_name(netlist: &Netlist, node_name: &str) -> Option<String> {
+        Self::resolve_hierarchical_node_name_in(&InstanceBodies::new(netlist), node_name)
+    }
+
+    /// [`Self::resolve_hierarchical_node_name`] for a caller that looks up
+    /// many names in one deck.
+    pub(super) fn resolve_hierarchical_node_name_in(
+        bodies: &InstanceBodies<'_>,
+        node_name: &str,
+    ) -> Option<String> {
         let normalized = Self::normalize_hierarchical_node_name(node_name);
-        Self::resolve_hierarchical_node_name_with_delimiter(netlist, &normalized, ':').or_else(
-            || Self::resolve_hierarchical_node_name_with_delimiter(netlist, &normalized, '.'),
+        Self::resolve_hierarchical_node_name_with_delimiter(bodies, &normalized, ':').or_else(
+            || Self::resolve_hierarchical_node_name_with_delimiter(bodies, &normalized, '.'),
         )
     }
 
     fn resolve_hierarchical_node_name_with_delimiter(
-        netlist: &Netlist,
+        bodies: &InstanceBodies<'_>,
         normalized: &str,
         delimiter: char,
     ) -> Option<String> {
@@ -1041,11 +1058,9 @@ impl Engine {
                 continue;
             }
 
-            if let Some(resolved) = Self::resolve_hierarchical_node_parts(
-                netlist,
-                &parts[..instance_count],
-                &local_node,
-            ) {
+            if let Some(resolved) =
+                Self::resolve_hierarchical_node_parts(bodies, &parts[..instance_count], &local_node)
+            {
                 return Some(resolved);
             }
         }
@@ -1054,11 +1069,12 @@ impl Engine {
     }
 
     fn resolve_hierarchical_node_parts(
-        netlist: &Netlist,
+        bodies: &InstanceBodies<'_>,
         instance_names: &[&str],
         local_node: &str,
     ) -> Option<String> {
-        let mut elements: Vec<_> = netlist.elements.iter().collect();
+        let netlist = bodies.netlist();
+        let mut elements: Vec<_> = netlist.elements.iter().map(Cow::Borrowed).collect();
         let root_subcircuits = netlist.subcircuits.as_slice();
         let mut subcircuits = root_subcircuits;
         let mut prefix = String::new();
@@ -1094,7 +1110,7 @@ impl Engine {
                 format!("{}.{}", prefix, instance.name)
             };
             node_map = child_node_map;
-            elements = subckt.elements().collect();
+            elements = bodies.elements(&prefix, subckt).collect();
             subcircuits = subckt.nested_subcircuits.as_slice();
         }
 
@@ -1107,11 +1123,11 @@ impl Engine {
     }
 
     fn startup_node_id(
-        netlist: &Netlist,
+        bodies: &InstanceBodies<'_>,
         circuit: &crate::CircuitData,
         node_name: &str,
     ) -> Option<usize> {
-        Self::node_lookup_candidates(netlist, node_name)
+        Self::node_lookup_candidates_in(bodies, node_name)
             .into_iter()
             .find_map(|candidate| circuit.get_node_by_name(&candidate))
     }
@@ -1687,6 +1703,7 @@ impl Engine {
         entries: impl IntoIterator<Item = T>,
         terminals: impl Fn(T) -> (String, Option<String>, Value),
     ) -> Vec<StartupVoltageConstraint> {
+        let bodies = InstanceBodies::new(netlist);
         entries
             .into_iter()
             .filter_map(|entry| {
@@ -1694,9 +1711,9 @@ impl Engine {
                 if !voltage.is_finite() {
                     return None;
                 }
-                let positive = Self::startup_node_id(netlist, circuit, &positive)?;
+                let positive = Self::startup_node_id(&bodies, circuit, &positive)?;
                 let negative = match negative {
-                    Some(negative) => Self::startup_node_id(netlist, circuit, &negative)?,
+                    Some(negative) => Self::startup_node_id(&bodies, circuit, &negative)?,
                     None => 0,
                 };
                 (positive <= circuit.num_nodes() && negative <= circuit.num_nodes()).then_some(

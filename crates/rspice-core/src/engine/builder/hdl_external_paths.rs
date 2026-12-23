@@ -18,18 +18,19 @@
 //! instance is built ([`bind_alias_terminals`]), so it reads and loads the
 //! deck node as any terminal does.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::circuit::CircuitData;
 use crate::engine::SimulationError;
-use crate::netlist::{Element, ElementKind, Netlist};
+use crate::netlist::{Element, ElementKind, InstanceBodies, Netlist};
 
 /// One scope of the deck's hierarchy: the root, or a subcircuit instance.
 struct Scope<'a> {
     /// Its flattened path; empty at the root.
     path: String,
-    /// The elements its definition declares.
-    elements: Vec<&'a Element>,
+    /// The elements the instance has.
+    elements: Vec<Cow<'a, Element>>,
     /// Its ports, each with the flattened net the instance connects it to.
     ports: Vec<(&'a str, String)>,
 }
@@ -78,7 +79,7 @@ impl Scope<'_> {
     fn element(&self, name: &str) -> Option<&Element> {
         self.elements
             .iter()
-            .copied()
+            .map(Cow::as_ref)
             .find(|element| element.name.eq_ignore_ascii_case(name))
     }
 
@@ -107,10 +108,11 @@ fn normalize(path: &str) -> String {
 /// An instance name may itself contain `.`: a SPICE leaf of an HDL design is
 /// a card at deck scope named `<instance>.<path>`. So each step tries the
 /// longest run of segments that names an instance first.
-fn deepest_scope<'a>(netlist: &'a Netlist, segments: &[&str]) -> (Scope<'a>, usize) {
+fn deepest_scope<'a>(bodies: &InstanceBodies<'a>, segments: &[&str]) -> (Scope<'a>, usize) {
+    let netlist = bodies.netlist();
     let mut scope = Scope {
         path: String::new(),
-        elements: netlist.elements.iter().collect(),
+        elements: netlist.elements.iter().map(Cow::Borrowed).collect(),
         ports: Vec::new(),
     };
     let mut at = 0;
@@ -142,8 +144,8 @@ fn deepest_scope<'a>(netlist: &'a Netlist, segments: &[&str]) -> (Scope<'a>, usi
                 format!("{}.{}", scope.path, element.name)
             };
             scope = Scope {
+                elements: bodies.elements(&path, definition).collect(),
                 path,
-                elements: definition.elements().collect(),
                 ports,
             };
             at += len;
@@ -155,11 +157,12 @@ fn deepest_scope<'a>(netlist: &'a Netlist, segments: &[&str]) -> (Scope<'a>, usi
 }
 
 /// The circuit node a path names, `0` for ground.
-pub(super) fn resolve_node(
+fn resolve_node(
     circuit: &CircuitData,
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     path: &str,
 ) -> Result<usize, String> {
+    let netlist = bodies.netlist();
     let flat = normalize(path);
     if netlist.ground_policy().is_ground(&flat) {
         return Ok(0);
@@ -168,7 +171,7 @@ pub(super) fn resolve_node(
         return Ok(node);
     }
     let segments: Vec<&str> = flat.split('.').collect();
-    let (scope, at) = deepest_scope(netlist, &segments);
+    let (scope, at) = deepest_scope(bodies, &segments);
     let leaf = segments[at..].join(".");
     if scope
         .ports
@@ -199,14 +202,14 @@ pub(super) fn resolve_node(
 }
 
 /// The one-based solution index of the branch current a path's element owns.
-pub(super) fn resolve_branch(
+fn resolve_branch(
     circuit: &CircuitData,
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     path: &str,
 ) -> Result<usize, String> {
     let flat = normalize(path);
     let segments: Vec<&str> = flat.split('.').collect();
-    let (scope, at) = deepest_scope(netlist, &segments);
+    let (scope, at) = deepest_scope(bodies, &segments);
     let leaf = segments[at..].join(".");
     let element = scope.element(&leaf);
     let capacitor =
@@ -238,13 +241,14 @@ pub(super) fn bind_external_probes(
     circuit: &mut CircuitData,
     netlist: &Netlist,
 ) -> Result<(), SimulationError> {
+    let bodies = InstanceBodies::new(netlist);
     for host in 0..circuit.mixed_signal_hosts.len() {
         let requests = circuit.mixed_signal_hosts[host].external_probe_requests();
         for request in requests {
             let resolved = if request.flow {
-                resolve_branch(circuit, netlist, &request.path)
+                resolve_branch(circuit, &bodies, &request.path)
             } else {
-                resolve_node(circuit, netlist, &request.path)
+                resolve_node(circuit, &bodies, &request.path)
             };
             let index = resolved.map_err(|detail| {
                 SimulationError::Netlist(format!(
@@ -267,10 +271,11 @@ pub(super) fn bind_external_probes(
 /// `$analog_port_alias` binds only a port of an instance; `$analog_node_alias`
 /// any node, a port of an instance included.
 fn alias_node(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     spellings: &HashMap<String, &str>,
     alias: &rspice_veriloga::canonical_ir::HirNodeAlias,
 ) -> Option<String> {
+    let netlist = bodies.netlist();
     let lookup = |net: &str| {
         if netlist.ground_policy().is_ground(net) {
             Some("0".to_string())
@@ -282,7 +287,7 @@ fn alias_node(
     };
     let flat = normalize(&alias.path);
     let segments: Vec<&str> = flat.split('.').collect();
-    let (scope, at) = deepest_scope(netlist, &segments);
+    let (scope, at) = deepest_scope(bodies, &segments);
     let leaf = segments[at..].join(".");
     let port = !scope.path.is_empty()
         && scope
@@ -310,7 +315,7 @@ fn alias_node(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind_alias_terminals(
     circuit: &mut CircuitData,
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     flat_elements: &[Element],
     instance: &str,
     first: usize,
@@ -325,7 +330,7 @@ pub(super) fn bind_alias_terminals(
     let mut unbound = Vec::new();
     let mut warnings = Vec::new();
     for (offset, alias) in aliases.iter().enumerate() {
-        match alias_node(netlist, &spellings, alias) {
+        match alias_node(bodies, &spellings, alias) {
             Some(node) => nodes.push(circuit.get_or_create_node(&node)),
             None => {
                 nodes.push(circuit.get_or_create_node(&format!("{instance}.{}", alias.net)));

@@ -559,10 +559,16 @@ impl DeckContext {
             elements.extend(subcircuit.elements());
             subcircuits.extend(&subcircuit.nested_subcircuits);
         }
+        let names = netlist.possible_names();
         for element in elements {
             if let rspice_core::netlist::ElementKind::Subcircuit { subckt_name, .. } = &element.kind
             {
-                masters.insert(subckt_name.to_ascii_uppercase());
+                masters.extend(
+                    names
+                        .masters(subckt_name)
+                        .into_iter()
+                        .map(str::to_ascii_uppercase),
+                );
             }
         }
         for model in &netlist.models {

@@ -58,6 +58,8 @@ mod spectre_statistics_coordinates;
 mod spef_fail_closed;
 mod statistical_params;
 mod step_temp;
+mod subcircuit_conditional_runs;
+mod subcircuit_conditionals;
 mod subcircuit_instance_values;
 mod subckt_instance_params;
 mod temperature_options;

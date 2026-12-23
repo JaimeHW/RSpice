@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use rspice_core::netlist::{
     DeckIndex, DeckIndexSource, DeckLocation, DeckNameAt, DeckSymbol, DeckSymbolKind,
-    DeckTextChange, NetlistSourceMap, NetlistValueKind, NetlistValueSpan, SharedDeckText,
-    SourceKind, UnreadSourceReason, UnreadSourceRegion,
+    DeckTextChange, LineReading, NetlistSourceMap, NetlistValueKind, NetlistValueSpan, RootReading,
+    SharedDeckText, SourceKind, UnreadSourceReason,
 };
 
 use super::index_worker::BackgroundIndex;
@@ -1514,14 +1514,20 @@ type ValueMapKey = (u64, bool);
 pub(crate) type ValueMapSlot = BackgroundIndex<ValueMapKey, ValueMap>;
 
 impl ValueMap {
-    /// The map of `buffer`, read as its parse read it when `unread` carries
-    /// what that parse left out.
-    fn build(buffer: &RevisedText, unread: Option<&[UnreadSourceRegion]>) -> Self {
-        let map = match unread {
-            Some(unread) => rspice_core::netlist::source_map_for_editor_as_read(buffer, unread),
+    /// The map of `buffer`, read as its parse read it when `reading` carries
+    /// what that parse made of its lines.
+    fn build(buffer: &RevisedText, reading: Option<&RootReading>) -> Self {
+        let map = match reading {
+            Some(reading) => {
+                let mut map =
+                    rspice_core::netlist::source_map_for_editor_as_read(buffer, &reading.unused);
+                map.instance_branches = reading.branches.clone();
+                map
+            }
             None => rspice_core::netlist::source_map_for_editor(buffer),
         };
-        Self::of(map, buffer.clone(), unread.is_none_or(<[_]>::is_empty))
+        let lexical = reading.is_none_or(RootReading::is_plain);
+        Self::of(map, buffer.clone(), lexical)
     }
 
     /// The lexical map of `buffer`, from this one, a lexical map: the cards
@@ -1651,22 +1657,69 @@ impl CachedValueIndex {
                 not_read: true,
             });
         }
-        let binding = match span.kind {
-            NetlistValueKind::Expression => None,
+        let scope = span.scope.as_deref();
+        let bindings = match span.kind {
+            NetlistValueKind::Expression => Vec::new(),
             NetlistValueKind::ParamDefinition | NetlistValueKind::ParamReference => {
-                map.param_definition_for(&span.name, span.scope.as_deref())
+                map.param_definitions_for(&span.name, scope, span.line)
             }
         };
+        let binding = bindings.first().copied();
         // A definition a later one in its scope supersedes binds nothing: the
         // name reads as the value the binding definition gives every reader.
         let superseded = span.kind == NetlistValueKind::ParamDefinition
-            && binding.is_some_and(|definition| definition.span != span.span);
+            && binding.is_some()
+            && bindings
+                .iter()
+                .all(|definition| definition.span != span.span);
         let expression = if superseded {
             &span.name
         } else {
             &span.expression
         };
-        let context = self.context_for(span.scope.as_deref());
+        let instances = (!map.instance_branches.is_empty())
+            .then(|| map.line_reading(expression, scope, span.line));
+        let own_context;
+        let context = match instances {
+            None => self.context_for(scope),
+            Some(LineReading::Alike(context)) => {
+                own_context = *context;
+                &own_context
+            }
+            Some(LineReading::ByInstance) => {
+                return Some(NetlistValueHover {
+                    token,
+                    value: None,
+                    detail: Some(messages.text(MessageId::NetlistHoverDependsOnInstance)),
+                    not_read: false,
+                });
+            }
+            Some(LineReading::ByDefinition {
+                lines,
+                mut contexts,
+            }) => {
+                let values = contexts
+                    .iter()
+                    .map(|context| rspice_core::netlist::expr::eval_expression(expression, context))
+                    .collect::<Vec<_>>();
+                // A value no instance has says why, as one instance's does.
+                if contexts.is_empty() || values.iter().any(Result::is_ok) {
+                    return Some(NetlistValueHover {
+                        token,
+                        value: values
+                            .into_iter()
+                            .map(|value| value.map(format_hover_value))
+                            .collect::<Result<Vec<_>, _>>()
+                            .ok()
+                            .and_then(|values| either_value(values, messages)),
+                        detail: Some(depends_on_lines(&lines, messages)),
+                        not_read: false,
+                    });
+                }
+                own_context = contexts.swap_remove(0);
+                &own_context
+            }
+        };
         let evaluated = rspice_core::netlist::expr::eval_expression(expression, context);
         let mut not_read = false;
         let (value, detail) = match evaluated {
@@ -1720,6 +1773,36 @@ impl CachedValueIndex {
     }
 }
 
+/// `values`, those a name has in one instance or another, as `1k, 2k or 3k`,
+/// each once.
+fn either_value(values: Vec<String>, messages: MessageCatalog) -> Option<String> {
+    let mut distinct = Vec::<String>::new();
+    for value in values {
+        if !distinct.contains(&value) {
+            distinct.push(value);
+        }
+    }
+    let last = distinct.pop()?;
+    if distinct.is_empty() {
+        return Some(last);
+    }
+    Some(messages.format(
+        MessageId::NetlistHoverEitherValue,
+        &[("values", &distinct.join(", ")), ("last", &last)],
+    ))
+}
+
+/// That the instance decides which definition binds, and the lines of those
+/// that do.
+fn depends_on_lines(lines: &[usize], messages: MessageCatalog) -> String {
+    let mut lines = lines.iter().map(usize::to_string).collect::<Vec<_>>();
+    let last = lines.pop().unwrap_or_default();
+    messages.format(
+        MessageId::NetlistHoverDependsOnLines,
+        &[("lines", &lines.join(", ")), ("last", &last)],
+    )
+}
+
 /// Why the parser did not read a line, as the hover says it.
 fn unread_reason(reason: &UnreadSourceReason, messages: MessageCatalog) -> String {
     match reason {
@@ -1729,6 +1812,10 @@ fn unread_reason(reason: &UnreadSourceReason, messages: MessageCatalog) -> Strin
                 ("condition", condition),
                 ("holds", if *holds { "true" } else { "false" }),
             ],
+        ),
+        UnreadSourceReason::NoInstanceBranch { subcircuit } => messages.format(
+            MessageId::NetlistHoverNoInstanceBranch,
+            &[("subcircuit", subcircuit)],
         ),
         UnreadSourceReason::LibrarySection { name } => {
             messages.format(MessageId::NetlistHoverUnselectedSection, &[("name", name)])
@@ -1794,8 +1881,8 @@ pub(crate) fn value_hover_at_in(
         return None;
     }
     let revision = netlist.revision;
-    let unread = netlist.unread_source_at(revision);
-    let key = (revision, unread.is_some());
+    let reading = netlist.root_reading_at(revision);
+    let key = (revision, reading.is_some());
     let current = netlist
         .value_index
         .as_ref()
@@ -1804,13 +1891,14 @@ pub(crate) fn value_hover_at_in(
         let wait = wait || netlist.waits_for_indexes();
         let slot = &mut netlist.value_maps;
         // The lexical map of a revision before this one is read again only
-        // where the edit since touched it. A parse that left nothing unread
-        // read every line as the lexical map does.
-        let unread = unread.filter(|unread| !unread.is_empty());
+        // where the edit since touched it. A parse that left nothing unread,
+        // and nothing to the instances, read every line as the lexical map
+        // does.
+        let reading = reading.filter(|reading| !reading.is_plain());
         let last = slot.built().map(|(_, map)| map).filter(|map| map.lexical);
-        let build = move |text: &RevisedText| match (&last, unread.as_deref()) {
+        let build = move |text: &RevisedText| match (&last, reading.as_deref()) {
             (Some(last), None) => last.edited(text),
-            (_, unread) => ValueMap::build(text, unread),
+            (_, reading) => ValueMap::build(text, reading),
         };
         let map = if wait {
             slot.wait_for(|built| *built == key)
@@ -1979,20 +2067,35 @@ pub fn go_to_definition_at_cursor_in(
     .ok_or_else(|| messages.text(MessageId::NetlistPlaceCaretOnName))?;
     let index = project_index_now(model, netlist).ok_or_else(|| no_index(netlist, messages))?;
     // The read under the caret binds the definition its scope sees: a
-    // subcircuit's own parameter inside it, the deck's outside.
+    // subcircuit's own parameter inside it, the deck's outside. Where the
+    // instances of a subcircuit take different `.if` branches it binds the
+    // one they all read, or no one definition.
     let bound = index.definition_at(
         netlist.front.include(),
         &model.simulation.source.netlist_content,
         netlist.cursor_char_index,
     );
-    let definitions = match bound {
-        Some(Some(definition)) => vec![definition],
-        Some(None) => Vec::new(),
-        None => index
-            .definitions_named(&symbol)
-            .into_iter()
-            .map(|definition| definition.definition.clone())
-            .collect::<Vec<_>>(),
+    let named = || {
+        let named = index.definitions_named(&symbol).into_iter();
+        named
+            .map(|definition| definition.definition)
+            .collect::<Vec<_>>()
+    };
+    let by_instances = instance_definition_lines(
+        netlist,
+        &model.simulation.source.netlist_content,
+        netlist.cursor_char_index,
+    );
+    let definitions = match (by_instances.as_deref(), bound) {
+        (Some(&[line]), Some(Some(definition))) => {
+            let bound = named()
+                .into_iter()
+                .find(|named| named.line == line && named.root == definition.root);
+            vec![bound.unwrap_or(definition)]
+        }
+        (Some([_, _, ..]), _) | (_, None) => named(),
+        (_, Some(Some(definition))) => vec![definition],
+        (_, Some(None)) => Vec::new(),
     };
     match definitions.as_slice() {
         [] => Err(messages.format(MessageId::NetlistNoDefinition, &[("name", &symbol)])),
@@ -2009,6 +2112,31 @@ pub fn go_to_definition_at_cursor_in(
             ))
         }
     }
+}
+
+/// The lines that define the parameter read at `char_index` of `buffer`, the
+/// text on screen, for one instance or another of the subcircuit it is read
+/// in. `None` where the deck leaves its instances no `.if` branch to choose,
+/// and where no parameter is read.
+fn instance_definition_lines(
+    netlist: &NetlistDocumentState,
+    buffer: &RevisedText,
+    char_index: usize,
+) -> Option<Vec<usize>> {
+    let reading = netlist
+        .root_reading_at(netlist.revision)
+        .filter(|reading| !reading.branches.is_empty())?;
+    let built = netlist.value_maps.built();
+    let map = built
+        .filter(|(built, _)| **built == (netlist.revision, true))
+        .map_or_else(
+            || Arc::new(ValueMap::build(buffer, Some(&reading))),
+            |(_, map)| map,
+        );
+    let span = narrowest_value_span(&map, buffer.byte_of_char(char_index)?)
+        .filter(|span| span.kind == NetlistValueKind::ParamReference && span.unread.is_none())?;
+    let bindings = map.param_definitions_for(&span.name, span.scope.as_deref(), span.line);
+    Some(bindings.iter().map(|definition| definition.line).collect())
 }
 
 /// Signature help, raised by its command for the deck editor on screen,

@@ -26,58 +26,6 @@ pub(super) fn qualify_local_model_name(scope: &str, local_name: &str) -> String 
     format!("{scope}::{local_name}")
 }
 
-/// The device families model cards serve, each named by its first type.
-const MODEL_FAMILIES: &[&[&str]] = &[
-    &["D"],
-    &["NPN", "PNP", "LPNP"],
-    &["NMOS", "PMOS", "VDMOS"],
-    &["NJF", "PJF"],
-    &["NMF", "PMF", "NHFET", "PHFET", "NIGBT", "PIGBT"],
-    &["SW", "VSWITCH", "VSW"],
-    &["CSW", "ISWITCH", "ISW"],
-];
-
-/// The family a model type serves, by the family's first type.
-pub(super) fn model_family(model_type: &str) -> Option<&'static str> {
-    MODEL_FAMILIES
-        .iter()
-        .find(|family| {
-            family
-                .iter()
-                .any(|kind| kind.eq_ignore_ascii_case(model_type))
-        })
-        .map(|family| family[0])
-}
-
-/// Whether a card's type names no native device, so that the card can only
-/// stand for a module a source file declares and an `X` or `N` line may name it.
-fn names_no_native_device(model_type: &str) -> bool {
-    model_family(model_type).is_none()
-        && !["R", "C"]
-            .iter()
-            .any(|kind| kind.eq_ignore_ascii_case(model_type))
-}
-
-/// The alias key of a local model name, upper case, for one family.
-pub(super) fn typed_model_key(local_key: &str, family: &str) -> String {
-    format!("{local_key}@{family}")
-}
-
-/// The model family an element names its model from, when cards of several
-/// families may share a name.
-fn element_model_family(kind: &ElementKind) -> Option<&'static str> {
-    match kind {
-        ElementKind::Diode { .. } => Some("D"),
-        ElementKind::Bjt { .. } => Some("NPN"),
-        ElementKind::Mosfet { .. } => Some("NMOS"),
-        ElementKind::Jfet { .. } => Some("NJF"),
-        ElementKind::Mesfet { .. } => Some("NMF"),
-        ElementKind::VSwitch { .. } => Some("SW"),
-        ElementKind::ISwitch { .. } => Some("CSW"),
-        _ => None,
-    }
-}
-
 /// One unresolved bare reference and the exact model card that owns it.
 #[derive(Debug)]
 pub(super) struct PendingModelParameterReference {
@@ -146,6 +94,38 @@ fn find_ako_base(
                 None
             }
         })
+}
+
+/// The subcircuit around an `AKO:` card, one of whose `.if` branches declares
+/// the card's base where the card does not see it.
+fn branch_declaring_base<'a>(models: &[ModelDef], card: &'a PendingAkoModel) -> Option<&'a str> {
+    let scopes = card.enclosing_scopes.iter();
+    let mut unseen = scopes.take_while(|scope| {
+        let local = qualify_local_model_name(scope, &card.base_name);
+        !models
+            .iter()
+            .any(|model| model.name.eq_ignore_ascii_case(&local))
+    });
+    unseen
+        .find(|scope| {
+            models.iter().any(|model| {
+                model
+                    .name
+                    .rsplit_once("::")
+                    .is_some_and(|(declared, name)| {
+                        name.eq_ignore_ascii_case(&card.base_name)
+                            && declared
+                                .get(..scope.len())
+                                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scope))
+                            && declared[scope.len()..].starts_with('@')
+                    })
+            })
+        })
+        .map(String::as_str)
+}
+
+fn local_part(name: &str) -> &str {
+    name.rsplit_once("::").map_or(name, |(_, local)| local)
 }
 
 /// Give an `AKO:` model its base's type and parameters; the parameters it
@@ -240,7 +220,14 @@ pub(super) fn resolve_pending_ako_models(
     models: &mut [ModelDef],
     pending: Vec<PendingAkoModel>,
     pending_xyce_diode_model_warnings: &mut Vec<PendingXyceDiodeModelWarning>,
-) -> Result<(), ParseError> {
+) -> Vec<LateRefusal> {
+    let mut refusals = Vec::new();
+    let refusal = |card: &PendingAkoModel, error: ParseError| LateRefusal {
+        scope: card.enclosing_scopes.first().cloned(),
+        element: None,
+        origin: Some(card.origin.clone()),
+        error,
+    };
     let located = |card: &PendingAkoModel, message: String| ParseError::Syntax {
         line: card.origin.line,
         message: if card.origin.path.is_some() {
@@ -256,39 +243,63 @@ pub(super) fn resolve_pending_ako_models(
         let bases = unresolved
             .iter()
             .map(|card| {
+                if let Some(scope) = branch_declaring_base(models, card) {
+                    return Err(located(
+                        card,
+                        format!(
+                            "AKO base model '{}' of '{}' is defined in an .if branch of \
+                             subcircuit '{scope}' that can differ between instances. Define both \
+                             in that branch, or the base outside the .if.",
+                            card.base_name,
+                            local_part(&models[card.model_index].name),
+                        ),
+                    ));
+                }
                 find_ako_base(models, &card.enclosing_scopes, &card.base_name, false).ok_or_else(
                     || {
                         located(
                             card,
                             format!(
                                 "AKO base model '{}' of '{}' is not defined",
-                                card.base_name, models[card.model_index].name
+                                card.base_name,
+                                name_without_branches(&models[card.model_index].name)
                             ),
                         )
                     },
                 )
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Vec<Result<usize, ParseError>>>();
         let unbound: HashSet<usize> = unresolved.iter().map(|card| card.model_index).collect();
         let mut waiting = Vec::new();
-        for (card, base_index) in unresolved.into_iter().zip(bases) {
+        for (card, base) in unresolved.into_iter().zip(bases) {
+            let base_index = match base {
+                Ok(base_index) => base_index,
+                Err(error) => {
+                    refusals.push(refusal(&card, error));
+                    continue;
+                }
+            };
             if unbound.contains(&base_index) {
                 waiting.push(card);
                 continue;
             }
             let base = models[base_index].clone();
             let model = &mut models[card.model_index];
-            inherit_ako_base(
+            let inherited = inherit_ako_base(
                 model,
                 card.explicit_type.as_deref(),
                 &base,
                 &card.base_name,
                 card.origin.line,
-            )
-            .map_err(|error| match error {
-                ParseError::Syntax { message, .. } => located(&card, message),
-                other => other,
-            })?;
+            );
+            if let Err(error) = inherited {
+                let error = match error {
+                    ParseError::Syntax { message, .. } => located(&card, message),
+                    other => other,
+                };
+                refusals.push(refusal(&card, error));
+                continue;
+            }
             let parameter_order = ako_parameter_order(
                 base_index,
                 &base,
@@ -305,21 +316,21 @@ pub(super) fn resolve_pending_ako_models(
             );
         }
         if waiting.len() == before {
-            let card = &waiting[0];
-            return Err(located(
-                card,
-                format!(
+            refusals.extend(waiting.drain(..).map(|card| {
+                let message = format!(
                     "AKO model '{}' inherits from itself through base '{}'",
-                    models[card.model_index].name, card.base_name
-                ),
-            ));
+                    name_without_branches(&models[card.model_index].name),
+                    card.base_name
+                );
+                refusal(&card, located(&card, message))
+            }));
         }
         unresolved = waiting;
     }
     if pending_xyce_diode_model_warnings.len() > queued_warnings {
         pending_xyce_diode_model_warnings.sort_by_key(|warning| warning.model_index);
     }
-    Ok(())
+    refusals
 }
 
 pub(super) fn parse_model_definition(
@@ -741,9 +752,20 @@ pub(super) fn emit_pending_xyce_diode_model_parameter_warnings_with_abort(
         }
     }
 
+    let bodies = InstanceBodies::new(netlist);
+    let unused = pending
+        .iter()
+        .map(|warning| {
+            let model = netlist.models.get(warning.model_index);
+            model.is_none_or(|model| !bodies.reads(&model.name))
+        })
+        .collect::<Vec<_>>();
     let (models, diagnostics) = (&netlist.models, &mut netlist.diagnostics);
-    for (index, warning) in pending.into_iter().enumerate() {
+    for (index, (warning, unused)) in pending.into_iter().zip(unused).enumerate() {
         poll_parse_abort(abort, index)?;
+        if unused {
+            continue;
+        }
         let Some(model) = models.get(warning.model_index) else {
             continue;
         };
@@ -773,109 +795,6 @@ pub(super) fn emit_pending_xyce_diode_model_parameter_warnings_with_abort(
         );
     }
     ensure_parse_not_aborted(abort)
-}
-
-pub(super) fn rewrite_scoped_references<'e>(
-    elements: impl Iterator<Item = &'e mut Element>,
-    nested_aliases: &HashMap<String, String>,
-    visible_model_aliases: &HashMap<String, String>,
-    models: &[ModelDef],
-) {
-    for element in elements {
-        if let ElementKind::Subcircuit { subckt_name, .. } = &mut element.kind {
-            let key = subckt_name.to_ascii_uppercase();
-            let local_module_card = || {
-                visible_model_aliases.get(&key).filter(|qualified| {
-                    models
-                        .iter()
-                        .rfind(|card| card.name.eq_ignore_ascii_case(qualified))
-                        .is_some_and(|card| names_no_native_device(&card.model_type))
-                })
-            };
-            if let Some(qualified) = nested_aliases.get(&key).or_else(local_module_card) {
-                *subckt_name = qualified.clone();
-            }
-        }
-
-        let family = element_model_family(&element.kind);
-        let model_ref = match &mut element.kind {
-            ElementKind::Resistor { model, .. }
-            | ElementKind::Capacitor { model, .. }
-            | ElementKind::Inductor { model, .. } => model.as_mut(),
-            ElementKind::JilesAthertonInductor { model, .. } => Some(model),
-            ElementKind::Diode { model, .. }
-            | ElementKind::Bjt { model, .. }
-            | ElementKind::Mosfet { model, .. }
-            | ElementKind::Jfet { model, .. }
-            | ElementKind::Mesfet { model, .. }
-            | ElementKind::XyceMemristor { model, .. }
-            | ElementKind::VSwitch { model, .. }
-            | ElementKind::ISwitch { model, .. }
-            | ElementKind::Xspice { model, .. }
-            | ElementKind::Coupling {
-                model: Some(model), ..
-            } => Some(model),
-            ElementKind::TransmissionLine { model, .. } | ElementKind::NPort { model, .. } => {
-                model.as_mut()
-            }
-            _ => None,
-        };
-
-        if let Some(model_name) = model_ref {
-            let key = model_name.to_ascii_uppercase();
-            if let Some(qualified) = family
-                .and_then(|family| visible_model_aliases.get(&typed_model_key(&key, family)))
-                .or_else(|| visible_model_aliases.get(&key))
-            {
-                *model_name = qualified.clone();
-            } else if family == Some("NMOS")
-                && let Some(qualified) = local_bin_family(&key, visible_model_aliases)
-            {
-                *model_name = qualified;
-            }
-        }
-
-        if let ElementKind::Xspice {
-            pspice_u_timing: Some(timing),
-            ..
-        } = &mut element.kind
-        {
-            // The timing and I/O models a U line names inside a subcircuit
-            // are the subcircuit's own where it defines them.
-            for name in [&mut timing.timing_model, &mut timing.io_model]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(qualified) = visible_model_aliases.get(&name.to_ascii_uppercase()) {
-                    *name = qualified.clone();
-                }
-            }
-        }
-    }
-}
-
-/// The scoped name of the bin family `key` names when the subcircuit holds
-/// its geometry bins itself, as SKY130's `sky130_fd_pr__nfet_01v8` does with
-/// `.model sky130_fd_pr__nfet_01v8__model.0 nmos` and on inside its body: a
-/// transistor naming the family picks among the local cards `<key>.<bin>`,
-/// as ngspice's binning does. The innermost scope's cards win.
-fn local_bin_family(key: &str, visible_model_aliases: &HashMap<String, String>) -> Option<String> {
-    visible_model_aliases
-        .iter()
-        .filter_map(|(local_key, qualified)| {
-            let bin = local_key.strip_prefix(key)?.strip_prefix('.')?;
-            if bin.is_empty() || bin.contains('@') {
-                return None;
-            }
-            // `qualified` is `<scope>::<local name>`; the family drops the
-            // `.<bin>` the local name ends with.
-            qualified
-                .len()
-                .checked_sub(bin.len() + 1)
-                .and_then(|end| qualified.get(..end))
-        })
-        .max_by_key(|family| family.len())
-        .map(str::to_string)
 }
 
 /// Which namespace defines an instance master, ordered the way the engine

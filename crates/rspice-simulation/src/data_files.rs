@@ -140,7 +140,8 @@ impl PreparedDataFiles {
     /// A relative path is read from `root`, the root deck's directory, and is
     /// refused with no root: a deck that is not a file of its own, or that
     /// came sealed without a file system. A file that cannot be read is
-    /// refused, naming the instance, the parameter and the path.
+    /// refused, naming the instance, the parameter and the path, unless only
+    /// an `.if` branch that no instance takes names it.
     pub(crate) fn capture_with_hdl<'a>(
         deck: &str,
         root: Option<&Path>,
@@ -171,6 +172,7 @@ impl PreparedDataFiles {
                         instance: runtime.module_name().to_owned(),
                         parameter: Some("$sdf_annotate"),
                         path: path.clone(),
+                        in_use: true,
                     }),
             );
         }
@@ -179,7 +181,11 @@ impl PreparedDataFiles {
             if files.contains_key(&named.path) {
                 continue;
             }
-            let (contents, read_from) = read(&named, root, limits)?;
+            let (contents, read_from) = match read(&named, root, limits) {
+                Ok(read) => read,
+                Err(_) if !named.in_use => continue,
+                Err(error) => return Err(error),
+            };
             total = total.saturating_add(contents.len());
             PreparationError::check_limit(
                 ResourceKind::DependencySourceBytes,
@@ -213,7 +219,7 @@ impl PreparedDataFiles {
         abort: &dyn AbortSignal,
     ) -> Result<(), PreparationError> {
         for named in discover(deck, limits, abort)? {
-            if !self.files.iter().any(|file| file.path == named.path) {
+            if named.in_use && !self.files.iter().any(|file| file.path == named.path) {
                 return Err(PreparationError::new(
                     PreparationStage::SourceChecks,
                     format!(

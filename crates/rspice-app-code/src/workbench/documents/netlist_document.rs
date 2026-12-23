@@ -1103,7 +1103,7 @@ pub(crate) struct ParkedCheck {
     diag_basis: editor::CheckBasis<'static>,
     dialect_hint: Option<dialect::DialectHint>,
     symbols: Vec<completion::SymbolEntry>,
-    unread_source: Option<(u64, Arc<[rspice_core::netlist::UnreadSourceRegion]>)>,
+    root_reading: Option<(u64, Arc<rspice_core::netlist::RootReading>)>,
     /// What the memory guard lets go first, under pressure.
     indexes: Option<ParkedIndexes>,
 }
@@ -1353,14 +1353,12 @@ pub struct NetlistDocumentState {
     /// The maps of the buffer's values the value index reads, built away
     /// from the editor's thread.
     value_maps: language::ValueMapSlot,
-    /// What the parse of one buffer revision left unread in the buffer: the
-    /// lines of an untaken `.if` branch or an unselected inline `.lib`
-    /// section. Absent when that parse failed, or read a deck other than the
-    /// buffer as its own root.
-    unread_source: Option<(
-        u64,
-        std::sync::Arc<[rspice_core::netlist::UnreadSourceRegion]>,
-    )>,
+    /// What the parse of one buffer revision made of the buffer's lines:
+    /// those it left unread, in an untaken `.if` branch or an unselected
+    /// inline `.lib` section, and those the instances of a subcircuit read
+    /// differently. Absent when that parse failed, or read a deck other than
+    /// the buffer as its own root.
+    root_reading: Option<(u64, Arc<rspice_core::netlist::RootReading>)>,
     /// Outline and line offsets of the visible buffer. Read through
     /// [`visible_source_index_in`], which is what keeps it current.
     source_index: source_index::SourceIndexSlot,
@@ -1696,7 +1694,7 @@ impl NetlistDocumentState {
             diag_basis: self.diag_basis.clone(),
             dialect_hint: self.dialect_hint,
             symbols: std::mem::take(&mut self.symbols),
-            unread_source: self.unread_source.clone(),
+            root_reading: self.root_reading.clone(),
             indexes: Some(ParkedIndexes {
                 changed_lines: std::mem::take(&mut self.changed_lines),
                 project_index: std::mem::take(&mut self.project_index),
@@ -1733,7 +1731,7 @@ impl NetlistDocumentState {
             diag_basis,
             dialect_hint,
             symbols,
-            unread_source,
+            root_reading,
             indexes,
             ..
         } = *parked;
@@ -1745,7 +1743,7 @@ impl NetlistDocumentState {
         self.diag_basis = diag_basis;
         self.dialect_hint = dialect_hint;
         self.symbols = symbols;
-        self.unread_source = unread_source;
+        self.root_reading = root_reading;
         // Indexes the memory guard let go are built again, for the same
         // revision.
         let ParkedIndexes {
@@ -1836,16 +1834,16 @@ impl NetlistDocumentState {
         self.diag_revision = Some(revision);
     }
 
-    /// What the parse of `revision` left unread in the buffer, when that
+    /// What the parse of `revision` made of the buffer's lines, when that
     /// parse has run and read the buffer as its own root.
-    pub(crate) fn unread_source_at(
+    pub(crate) fn root_reading_at(
         &self,
         revision: u64,
-    ) -> Option<std::sync::Arc<[rspice_core::netlist::UnreadSourceRegion]>> {
-        self.unread_source
+    ) -> Option<Arc<rspice_core::netlist::RootReading>> {
+        self.root_reading
             .as_ref()
             .filter(|(parsed, _)| *parsed == revision)
-            .map(|(_, unread)| std::sync::Arc::clone(unread))
+            .map(|(_, reading)| Arc::clone(reading))
     }
 
     /// Whether a retained source editing transaction owns exclusive input.

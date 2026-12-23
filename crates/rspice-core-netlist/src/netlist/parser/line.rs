@@ -384,13 +384,13 @@ pub(super) fn process_line_with_abort(
     }
     // An HSPICE N-port line `S1 n1 n2 0 model m=2` has a switch card's shape
     // with parameters after its model, so it is told apart by its card.
-    if !state.urc_lines.names_nport_model(line, &state.models)
-        && let Some((model_card, switch_card)) = super::tlines::inline_switch_model(line)
+    if let Some((model_card, switch_card)) = super::tlines::inline_switch_model(line)
+        && !state.urc_lines.names_nport_model(line, &state.models)
     {
         process_line_with_abort(&model_card, line_num, origin, state, abort)?;
         return process_line_with_abort(&switch_card, line_num, origin, state, abort);
     }
-    let temperature_depth = state.subckt_stack.len();
+    let temperature_depth = state.open_subcircuits().count();
     let authored_element_name = line
         .split_whitespace()
         .next()
@@ -414,7 +414,9 @@ pub(super) fn process_line_with_abort(
     if head.eq_ignore_ascii_case(".subckt") {
         let (subckt, provisional_error) =
             parse_subckt_def(line, line_num, state.condition_scope(), abort)?;
-        if let Some(error) = provisional_error {
+        if let Some(error) = provisional_error
+            && let Err(error) = state.leave_to_instances(error, line_num, origin, true)
+        {
             state
                 .temperature_options
                 .retain_card_error(error, line_num, origin);
@@ -461,14 +463,15 @@ pub(super) fn process_line_with_abort(
         }
         state.scopes.open();
         state.subckt_stack.push(SubcktFrame {
+            role: state::FrameRole::Subcircuit,
             def: subckt,
             qualified_name,
             opened_at: origin.clone(),
             local_params,
-            nested_aliases: HashMap::new(),
-            local_model_aliases: HashMap::new(),
             element_names: ElementNameRegistry::default(),
+            varying: Default::default(),
         });
+        state.note_varying_defaults(abort)?;
         return Ok(());
     }
 
@@ -493,6 +496,17 @@ pub(super) fn process_line_with_abort(
             log::warn!("line {line_num}: Subcircuit .ENDS without .SUBCKT, ignoring");
             return Ok(());
         };
+        if open_frame.role != state::FrameRole::Subcircuit {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    ".ENDS of subcircuit '{}' stands inside the .if branch opened at {}, before \
+                     its .endif",
+                    open_frame.def.name, open_frame.opened_at
+                ),
+            }
+            .into());
+        }
 
         if state.enforce_subckt_end_names && !end_name.is_empty() {
             let end_name = end_name.join("");
@@ -514,36 +528,15 @@ pub(super) fn process_line_with_abort(
             .subckt_stack
             .pop()
             .expect("open .SUBCKT frame checked before pop");
-        let mut visible_model_aliases = HashMap::new();
-        for ancestor in &state.subckt_stack {
-            for (alias, qualified) in &ancestor.local_model_aliases {
-                visible_model_aliases.insert(alias.clone(), qualified.clone());
-            }
-        }
-        for (alias, qualified) in &frame.local_model_aliases {
-            visible_model_aliases.insert(alias.clone(), qualified.clone());
-        }
+        state.bind_local_names(&frame.qualified_name, &mut frame.def);
 
-        rewrite_scoped_references(
-            frame
-                .def
-                .body
-                .cards_mut()
-                .flat_map(|cards| &mut cards.elements),
-            &frame.nested_aliases,
-            &visible_model_aliases,
-            &state.models,
-        );
-
-        let original_name = frame.def.name.to_ascii_uppercase();
-        frame.def.name = frame.qualified_name.clone();
+        let original_name = std::mem::replace(&mut frame.def.name, frame.qualified_name);
         let finalized = frame.def;
         state.scopes.close(frame.local_params);
 
         if let Some(parent) = state.subckt_stack.last_mut() {
-            parent
-                .nested_aliases
-                .insert(original_name, finalized.name.clone());
+            let declared = &mut parent.def.body.open().declared;
+            declared.declare_subcircuit(&original_name, &finalized.name);
             parent.def.nested_subcircuits.push(finalized.clone());
         }
 
@@ -590,44 +583,21 @@ pub(super) fn process_line_with_abort(
                 },
             )?;
             crate::netlist::resolve_model_files_beside_owner(&mut model, origin.path.as_deref());
-            let local_name = model.name.clone();
-            let mut qualified_name = qualify_local_model_name(&frame.qualified_name, &local_name);
-            let local_key = local_name.to_ascii_uppercase();
-            let family = model_family(&model.model_type);
-            let earlier = frame
-                .local_model_aliases
-                .get(&local_key)
-                .and_then(|earlier| {
-                    let earlier_family = models
-                        .iter()
-                        .find(|card| card.name.eq_ignore_ascii_case(earlier))
-                        .and_then(|card| model_family(&card.model_type))?;
-                    Some((earlier.clone(), earlier_family))
-                });
-            match (earlier, family) {
-                // LTspice picks among one scope's same-named cards by the
-                // device that names them, so a card of another family takes
-                // a name of its own and both answer to their family's key.
-                (Some((earlier, earlier_family)), Some(family)) if earlier_family != family => {
-                    qualified_name = format!("{qualified_name}@{family}");
-                    frame
-                        .local_model_aliases
-                        .insert(typed_model_key(&local_key, earlier_family), earlier);
-                    frame
-                        .local_model_aliases
-                        .insert(typed_model_key(&local_key, family), qualified_name.clone());
-                }
-                _ => {
-                    frame
-                        .local_model_aliases
-                        .insert(local_key, qualified_name.clone());
-                }
-            }
-            model.name = qualified_name;
+            model.name =
+                frame
+                    .def
+                    .body
+                    .declare_model(&frame.qualified_name, &model.name, &model.model_type);
             models.push(model);
             return Ok(());
         }
 
+        // Its branches are part of the subcircuit wherever a name is shown
+        // or a card looks for another by name.
+        let subcircuit = state
+            .open_subcircuit()
+            .map(|frame| frame.qualified_name.clone())
+            .unwrap_or_default();
         {
             let analyses = &mut state.analyses;
             let lin_analysis = &mut state.lin_analysis;
@@ -646,9 +616,9 @@ pub(super) fn process_line_with_abort(
             let pending_xyce_diode_model_warnings = &mut state.pending_xyce_diode_model_warnings;
             let pending_ako_models = &mut state.pending_ako_models;
             let bias_files = &mut state.bias_files;
-            let frame = state
+            let (frame, around) = state
                 .subckt_stack
-                .last_mut()
+                .split_last_mut()
                 .expect("subcircuit presence already checked");
             let mut subckt_elements = Vec::new();
             let mut subckt_initial_conditions = Vec::new();
@@ -709,8 +679,9 @@ pub(super) fn process_line_with_abort(
                     urc_lines: &mut state.urc_lines,
                 },
             )?;
-            let scope = format!("SUBCIRCUIT:{}", frame.qualified_name.to_ascii_uppercase());
-            frame.element_names.register(
+            let scope = format!("SUBCIRCUIT:{}", subcircuit.to_ascii_uppercase());
+            frame.element_names.register_inside(
+                frame.role.bodies_around(around),
                 &subckt_elements,
                 authored_element_name,
                 &scope,
@@ -728,15 +699,16 @@ pub(super) fn process_line_with_abort(
             MutualInductorSemanticRecord::append_parsed_elements(
                 &mut state.mutual_inductor_records,
                 &subckt_elements,
-                Some(&frame.qualified_name),
+                Some(&subcircuit),
                 origin,
                 line,
             );
-            capture_subckt_body_scope(line, &mut frame.def, &frame.local_params);
+            let defined = capture_subckt_body_scope(line, &mut frame.def, &frame.local_params);
             let cards = frame.def.body.open();
             cards.elements.extend(subckt_elements);
             cards.initial_conditions.extend(subckt_initial_conditions);
             cards.node_sets.extend(subckt_node_sets);
+            state.note_varying_parameters(&defined, abort)?;
         }
         return Ok(());
     }
@@ -1248,14 +1220,20 @@ pub(super) fn parse_line(
     cancellation.finish(parsed)
 }
 
-fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &ParamContext) {
+/// Keep what a parameter or function card of a subcircuit's body defines for
+/// its instances to evaluate, and return the names of its parameters.
+fn capture_subckt_body_scope(
+    line: &str,
+    def: &mut SubcircuitDef,
+    params: &ParamContext,
+) -> Vec<String> {
     // Only a parameter card, whose first field is a dot command, is read.
     if !line.trim_start_matches([',', ' ', '\t']).starts_with('.') {
-        return;
+        return Vec::new();
     }
     let fields = split_spice_fields(line);
     let Some(command) = fields.first() else {
-        return;
+        return Vec::new();
     };
 
     if command.eq_ignore_ascii_case(".PARAM")
@@ -1264,9 +1242,10 @@ fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &Param
         || command.eq_ignore_ascii_case(".CSPARAM")
         || command.eq_ignore_ascii_case(".GLOBAL_PARAM")
     {
-        for name in subckt_body_param_names(&fields) {
+        let names = subckt_body_param_names(&fields);
+        for name in &names {
             if params.parameter_redefinition_policy() == ParameterRedefinitionPolicy::UseFirst
-                && subckt_formal_param_contains(def, &name)
+                && subckt_formal_param_contains(def, name)
             {
                 continue;
             }
@@ -1274,27 +1253,27 @@ fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &Param
             if cards
                 .expr_params
                 .iter()
-                .any(|(existing, _)| existing.eq_ignore_ascii_case(&name))
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
             {
                 cards
                     .params
-                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
                 cards
                     .string_params
-                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
-            } else if let Some(value) = params.get(&name) {
+                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+            } else if let Some(value) = params.get(name) {
                 upsert_case_insensitive(&mut cards.params, name.clone(), value);
                 cards
                     .string_params
-                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
-            } else if let Some(value) = params.get_string(&name) {
+                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+            } else if let Some(value) = params.get_string(name) {
                 upsert_case_insensitive(&mut cards.string_params, name.clone(), value.to_string());
                 cards
                     .params
-                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+                    .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
             }
         }
-        return;
+        return names;
     }
 
     if command.eq_ignore_ascii_case(".FUNC")
@@ -1305,9 +1284,10 @@ fn capture_subckt_body_scope(line: &str, def: &mut SubcircuitDef, params: &Param
         functions.retain(|existing| !existing.name.eq_ignore_ascii_case(name));
         functions.push(function);
     }
+    Vec::new()
 }
 
-fn subckt_formal_param_contains(def: &SubcircuitDef, name: &str) -> bool {
+pub(super) fn subckt_formal_param_contains(def: &SubcircuitDef, name: &str) -> bool {
     def.params
         .iter()
         .any(|(existing, _)| existing.eq_ignore_ascii_case(name))

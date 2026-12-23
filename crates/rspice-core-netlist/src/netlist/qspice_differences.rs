@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::source_defaults::{authored_elements, note_at};
 use super::{
-    ElementKind, ElementProvenance, GeneratedPassiveHelperRole as Role, Netlist, ParseDiagnostic,
-    SourceSimulator,
+    ElementKind, ElementProvenance, GeneratedPassiveHelperRole as Role, InstanceBodies, Netlist,
+    ParseDiagnostic, SourceSimulator,
 };
 
 /// The notes a parsed deck earns, none unless it was written for QSPICE.
@@ -21,7 +21,10 @@ pub(super) fn notes(netlist: &Netlist) -> Vec<ParseDiagnostic> {
     let mut limited = Vec::new();
     let mut series = BTreeSet::new();
     let mut parallel = BTreeMap::new();
-    for (scope, element) in authored_elements(netlist) {
+    let bodies = InstanceBodies::new(netlist);
+    let read = authored_elements(netlist)
+        .filter(|(scope, _)| scope.is_none_or(|scope| bodies.reads(scope)));
+    for (scope, element) in read {
         if expression(&element.kind).is_some_and(calls_a_soft_limit) {
             limited.push((scope, element.name.as_str()));
         }

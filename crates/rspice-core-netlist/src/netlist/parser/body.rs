@@ -260,10 +260,14 @@ pub(super) fn parse(
             termination = Some((MissingSubcircuitEndsBoundary::AlterCard, origin));
             break;
         }
+        // The cards below are taken as their first line is read, except in a
+        // branch each instance decides, where a card about the whole deck is
+        // collected like any other and then left to the instances.
+        let own_reading = state.whole_deck_card_refusal(head, line_num).is_none();
         // DATA cards are consumed here rather than by process_line_gated.
         // Inactive cards use ordinary logical-line collection so '+' text
         // stays attached to its card and cannot invent a conditional directive.
-        if head.eq_ignore_ascii_case(".data") && !state.conditionals_suppress() {
+        if own_reading && head.eq_ignore_ascii_case(".data") && !state.conditionals_suppress() {
             data_table = Some(
                 DataTableBuilder::new(line_num, trimmed, options.resource_limits, abort).map_err(
                     |error| match error {
@@ -283,7 +287,7 @@ pub(super) fn parse(
         // needs one to close a table (N_IO_CircuitBlock.C:1554); ngspice
         // refuses the card ("unimplemented dot command"), and so do the
         // other dialects.
-        if head.eq_ignore_ascii_case(".enddata") && !state.conditionals_suppress() {
+        if own_reading && head.eq_ignore_ascii_case(".enddata") && !state.conditionals_suppress() {
             if xyce_syntax {
                 continue;
             }
@@ -293,12 +297,12 @@ pub(super) fn parse(
             }));
         }
 
-        if head.eq_ignore_ascii_case(".connectrules") {
+        if own_reading && head.eq_ignore_ascii_case(".connectrules") {
             if state.conditionals_suppress() {
                 connect_rules = Some(None);
                 continue;
             }
-            if let Some(frame) = state.subckt_stack.last() {
+            if let Some(frame) = state.open_subcircuit() {
                 return Err(here(ParseError::Syntax {
                     line: line_num,
                     message: format!(
@@ -330,7 +334,7 @@ pub(super) fn parse(
 
         // Handle a Verilog-A source directive directly, in any of its
         // spellings, before continuation handling.
-        if is_veriloga_source_command(head) {
+        if own_reading && is_veriloga_source_command(head) {
             // The directive is taken here rather than through `process_line`,
             // so the conditional stack has to be honoured explicitly. A card
             // inside a false `.IF` branch does not exist, and a source
@@ -352,8 +356,7 @@ pub(super) fn parse(
             // once, naming the subcircuit, that the scope is not what the
             // placement suggests.
             let enclosing_subcircuit = state
-                .subckt_stack
-                .last()
+                .open_subcircuit()
                 .map(|frame| frame.qualified_name.clone());
             if let Some(subcircuit) = enclosing_subcircuit {
                 state.diagnostics.push(ParseDiagnostic::warning_at(

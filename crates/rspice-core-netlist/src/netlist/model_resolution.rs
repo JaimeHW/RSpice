@@ -16,7 +16,10 @@
 use std::collections::HashSet;
 
 use super::model_bin::bin_family_names;
-use super::{ElementKind, FlattenedNetlist, ModelDef, Netlist, flatten_netlist_with_models};
+use super::{
+    ElementKind, FlattenedNetlist, ModelDef, Netlist, flatten_netlist_with_models,
+    name_without_branches,
+};
 use crate::builtin_lib::GenericDeviceFamily;
 
 /// One instantiated device whose model name the builder would reject.
@@ -93,7 +96,7 @@ pub fn unresolved_flattened_device_model_references(
         unresolved.push(UnresolvedDeviceModelReference {
             element: element.name.clone(),
             device_kind: rule.kind,
-            model: model.to_string(),
+            model: name_without_branches(model).into_owned(),
         });
     }
     unresolved

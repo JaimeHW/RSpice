@@ -3,10 +3,15 @@
 use super::deck_index::{DeckText, DeckTextChange};
 use super::expr::ParameterResolver;
 use super::optional_names_eq;
-use super::{SourceKind, comment_start};
+use super::{NetlistSourceLocation, SourceKind, comment_start};
 use crate::abort_signal::NoAbort;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+mod instance_readings;
+
+pub(crate) use instance_readings::{BranchLines, InstanceReading};
+pub use instance_readings::{InstanceBranches, LineReading};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceKind {
@@ -98,6 +103,43 @@ pub struct UnreadSourceRegion {
     pub reason: UnreadSourceReason,
 }
 
+impl UnreadSourceRegion {
+    /// The lines between the directive that opens a branch and the one that
+    /// closes it, when both are in one file and any line stands between them.
+    pub(crate) fn between(
+        opened_at: &NetlistSourceLocation,
+        closed_at: &NetlistSourceLocation,
+        reason: UnreadSourceReason,
+    ) -> Option<Self> {
+        let lines = opened_at.line + 1..=closed_at.line.checked_sub(1)?;
+        (opened_at.path == closed_at.path && !lines.is_empty()).then(|| Self {
+            source: closed_at.path.clone(),
+            lines,
+            reason,
+        })
+    }
+}
+
+/// What a deck makes of the lines of its own source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RootReading {
+    /// The lines nothing in the deck reads: those the parser skipped, and
+    /// each `.if` branch in a subcircuit that none of its instances takes.
+    pub unused: Vec<UnreadSourceRegion>,
+    /// Each such branch in a subcircuit the deck has no instance of, where
+    /// nothing says which would be taken.
+    pub without_instance: Vec<UnreadSourceRegion>,
+    /// The branches the instances of a subcircuit decide.
+    pub branches: InstanceBranches,
+}
+
+impl RootReading {
+    /// Whether every line is read, and by all its readers alike.
+    pub fn is_plain(&self) -> bool {
+        self.unused.is_empty() && self.branches.is_empty()
+    }
+}
+
 /// Why the parser did not read a run of source lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnreadSourceReason {
@@ -107,6 +149,9 @@ pub enum UnreadSourceReason {
     /// already took. The condition is written without the parentheses
     /// around it.
     ConditionalBranch { condition: String, holds: bool },
+    /// A branch of an `.if` block in `subcircuit` that each instance decides,
+    /// and none of the deck's instances takes.
+    NoInstanceBranch { subcircuit: String },
     /// An inline `.lib name` ... `.endl` section that no `.lib` card selected.
     LibrarySection { name: String },
 }
@@ -124,6 +169,9 @@ pub struct NetlistSourceMap {
     /// whose lines only a parse can say are read. Without one,
     /// [`source_map_for_editor`] already counts what a parse would.
     pub decided_by_parse: bool,
+    /// The `.if` branches that the instances of a subcircuit decide, by the
+    /// parse of the text; none in a map built without one.
+    pub instance_branches: InstanceBranches,
     /// Where an edit is read again from.
     marks: EditorMarks,
 }
@@ -186,6 +234,16 @@ impl NetlistSourceMap {
     /// [`binding_definition`]: super::ParameterRedefinitionPolicy::binding_definition
     /// [`StatisticalParamMode::Nominal`]: super::StatisticalParamMode::Nominal
     pub fn param_context_in(&self, scope: Option<&str>) -> super::ParamContext {
+        self.param_context_of(scope, &|_| true)
+    }
+
+    /// [`Self::param_context_in`] for a reader to whom only the definitions
+    /// on the lines `reads` picks are there.
+    fn param_context_of(
+        &self,
+        scope: Option<&str>,
+        reads: &dyn Fn(usize) -> bool,
+    ) -> super::ParamContext {
         let mut context = super::ParamContext::new();
         context.set_statistical_mode(super::StatisticalParamMode::Nominal);
         let mut unresolved = HashSet::new();
@@ -193,13 +251,15 @@ impl NetlistSourceMap {
             let functions = self
                 .functions
                 .iter()
-                .filter(|function| optional_names_eq(function.scope.as_deref(), level));
+                .filter(|function| optional_names_eq(function.scope.as_deref(), level))
+                .filter(|function| reads(function.line));
             for function in binding_definitions(functions, |function| &function.name) {
                 context.define_function(&function.name, function.arguments.clone(), &function.body);
             }
-            let definitions = binding_definitions(self.param_definitions_in(level), |definition| {
-                &definition.name
-            });
+            let read = self
+                .param_definitions_in(level)
+                .filter(|definition| reads(definition.line));
+            let definitions = binding_definitions(read, |definition| &definition.name);
             for definition in &definitions {
                 unresolved.remove(&definition.name.to_ascii_uppercase());
                 context.define_parameter_expression(
@@ -591,6 +651,7 @@ pub fn source_map_for_editor_edited(
             },
         ),
         decided_by_parse: false,
+        instance_branches: InstanceBranches::default(),
         marks,
     })
 }

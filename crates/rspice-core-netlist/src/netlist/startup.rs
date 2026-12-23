@@ -2,8 +2,8 @@
 use crate::config::ExpressionDialect;
 
 use super::{
-    InitialCondition, Netlist, NodeSet, ParseDiagnostic, ParseError, ParseWithAbortError,
-    StartupConstraintConflictError, StartupDiagnostic, StartupDiagnosticCode,
+    BodyCards, InitialCondition, InstanceBodies, Netlist, NodeSet, ParseDiagnostic, ParseError,
+    ParseWithAbortError, StartupConstraintConflictError, StartupDiagnostic, StartupDiagnosticCode,
     StartupDirectiveConflictError, StartupDirectiveDisposition, StartupDirectiveKind,
     StartupDirectiveRecord, StartupDirectiveScope, SubcircuitDef,
     collect_output_node_namespace_from_elements_with_abort, ensure_parse_not_aborted,
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Validate startup cards without cooperative cancellation.
 pub fn validate_startup_directives(netlist: &mut Netlist) -> Result<(), ParseError> {
@@ -93,8 +93,9 @@ fn validate_candidate(
             ensure_parse_not_aborted(abort)?;
             merge_qualified_expansions(netlist, &flattened.scoped_startup_directives, abort)?;
             validate_xyce_mode_conflict(netlist)?;
+            let choices = flattened.instance_choices.take();
             let namespace = collect_output_node_namespace_from_elements_with_abort(
-                netlist,
+                &InstanceBodies::expanded(netlist, choices),
                 &flattened.elements,
                 abort,
             )?;
@@ -577,23 +578,74 @@ struct UnownedStartupState {
     scoped: Vec<(String, Vec<InitialCondition>, Vec<NodeSet>)>,
 }
 
+/// Where each subcircuit is among those of the deck, by its name in upper
+/// case.
+struct DefinitionPlaces(HashMap<String, Vec<usize>>);
+
+impl DefinitionPlaces {
+    fn of(subcircuits: &[SubcircuitDef]) -> Self {
+        let mut places = HashMap::<_, Vec<_>>::new();
+        for (place, definition) in subcircuits.iter().enumerate() {
+            let named = places.entry(definition.name.to_ascii_uppercase());
+            named.or_default().push(place);
+        }
+        Self(places)
+    }
+
+    /// The cards of `subcircuits` filed under `scope`, a subcircuit's name or
+    /// that of one of its `.if` branches: `<the name around it>@<line>`.
+    fn cards_mut<'n>(
+        &self,
+        subcircuits: &'n mut [SubcircuitDef],
+        scope: &str,
+    ) -> Option<&'n mut BodyCards> {
+        let name = scope.to_ascii_uppercase();
+        let around = std::iter::successors(Some(name.as_str()), |name| {
+            name.rsplit_once('@').map(|(around, _)| around)
+        });
+        let place = around
+            .filter_map(|name| self.0.get(name))
+            .flatten()
+            .copied()
+            .find(|&place| subcircuits[place].cards_filed_under_mut(scope).is_some())?;
+        subcircuits[place].cards_filed_under_mut(scope)
+    }
+}
+
 fn extract_unowned_startup_state(netlist: &Netlist) -> UnownedStartupState {
     let mut state = UnownedStartupState {
         top_initial_conditions: netlist.initial_conditions.clone(),
         top_node_sets: netlist.node_sets.clone(),
-        scoped: netlist
-            .subcircuits
-            .iter()
-            .flat_map(SubcircuitDef::scoped_cards)
-            .map(|(scope, cards)| {
-                (
-                    scope.to_string(),
-                    cards.initial_conditions.clone(),
-                    cards.node_sets.clone(),
-                )
-            })
-            .collect(),
+        scoped: Vec::new(),
     };
+    for definition in &netlist.subcircuits {
+        let first = state.scoped.len();
+        let cards = definition.scoped_cards().into_iter();
+        for (scope, cards) in cards.filter(|(_, cards)| {
+            !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty()
+        }) {
+            // The stretches of a body between its `.if` blocks are one scope.
+            let known = state.scoped[first..]
+                .iter()
+                .position(|(name, _, _)| name == scope);
+            let at = known.map_or_else(
+                || {
+                    state
+                        .scoped
+                        .push((scope.to_string(), Vec::new(), Vec::new()));
+                    state.scoped.len() - 1
+                },
+                |known| first + known,
+            );
+            let (_, initial_conditions, node_sets) = &mut state.scoped[at];
+            initial_conditions.extend(cards.initial_conditions.iter().cloned());
+            node_sets.extend(cards.node_sets.iter().cloned());
+        }
+    }
+    let mut places = HashMap::new();
+    for (place, (name, _, _)) in state.scoped.iter().enumerate() {
+        places.entry(name.to_ascii_uppercase()).or_insert(place);
+    }
     for record in &netlist.startup_directives {
         if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
             continue;
@@ -606,13 +658,11 @@ fn extract_unowned_startup_state(netlist: &Netlist) -> UnownedStartupState {
                 qualified_definition,
                 ..
             } => {
-                let Some((_, initial_conditions, node_sets)) = state
-                    .scoped
-                    .iter_mut()
-                    .find(|(name, _, _)| name.eq_ignore_ascii_case(qualified_definition))
-                else {
+                let place = places.get(&qualified_definition.to_ascii_uppercase());
+                let Some(&place) = place else {
                     continue;
                 };
+                let (_, initial_conditions, node_sets) = &mut state.scoped[place];
                 (initial_conditions, node_sets)
             }
         };
@@ -674,6 +724,7 @@ fn rebuild_effective_vectors(
         cards.node_sets.clear();
     }
 
+    let places = DefinitionPlaces::of(&netlist.subcircuits);
     for (record_index, record) in netlist.startup_directives.iter().enumerate() {
         poll_parse_abort(abort, record_index)?;
         if matches!(record.disposition, StartupDirectiveDisposition::Ignored(_)) {
@@ -691,11 +742,8 @@ fn rebuild_effective_vectors(
                 qualified_definition,
                 ..
             } => {
-                if let Some(cards) = netlist
-                    .subcircuits
-                    .iter_mut()
-                    .find_map(|subcircuit| subcircuit.cards_filed_under_mut(qualified_definition))
-                {
+                let cards = places.cards_mut(&mut netlist.subcircuits, qualified_definition);
+                if let Some(cards) = cards {
                     append_applied_entries(
                         record,
                         &mut cards.initial_conditions,
@@ -712,11 +760,7 @@ fn rebuild_effective_vectors(
         .node_sets
         .extend(unowned.top_node_sets.iter().cloned());
     for (name, initial_conditions, node_sets) in &unowned.scoped {
-        if let Some(cards) = netlist
-            .subcircuits
-            .iter_mut()
-            .find_map(|subcircuit| subcircuit.cards_filed_under_mut(name))
-        {
+        if let Some(cards) = places.cards_mut(&mut netlist.subcircuits, name) {
             cards
                 .initial_conditions
                 .extend(initial_conditions.iter().cloned());

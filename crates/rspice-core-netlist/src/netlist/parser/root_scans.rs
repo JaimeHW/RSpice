@@ -3,7 +3,8 @@
 //! The scans read the lines alone, never a parameter value: the Spectre
 //! statistics plan, the `.OPTIONS` and `.TEMP` cards, the root `.PARAM` names
 //! a card may name before their definition, how many element cards to size
-//! for, and the model cards nothing names. Every parse of one reading of a
+//! for, what the instances set that an `.if` in a subcircuit may read, and
+//! the model cards nothing names. Every parse of one reading of a
 //! deck therefore finds the same. A reading keeps them beside its text (see
 //! `ReplaySource`), and each coordinate of a study (`.STEP`, `.TEMP`, `.DATA`,
 //! Monte Carlo trials, sensitivity perturbations) replays the deck from that
@@ -26,6 +27,7 @@ pub(super) struct RootScans {
     pub(super) element_cards: usize,
     /// Scanned by the first parse that skips the model cards nothing names.
     unreferenced_models: OnceLock<Option<Arc<model_references::UnreferencedModels>>>,
+    instance_names: Option<Arc<instance_names::InstanceNames>>,
 }
 
 impl RootScans {
@@ -67,6 +69,8 @@ impl RootScans {
                     .is_some_and(u8::is_ascii_alphabetic)
             })
             .count();
+        let instance_names =
+            instance_names::InstanceNames::scan(lines, body_start, abort)?.map(Arc::new);
         Ok(Self {
             body_start,
             xyce_syntax,
@@ -75,7 +79,13 @@ impl RootScans {
             forward_parameter_names,
             element_cards,
             unreferenced_models: OnceLock::new(),
+            instance_names,
         })
+    }
+
+    /// What the deck's instances set, when a subcircuit holds an `.if`.
+    pub(super) fn instance_names(&self) -> Option<Arc<instance_names::InstanceNames>> {
+        self.instance_names.clone()
     }
 
     /// The model cards no other card of `lines`, the lines these scans read,

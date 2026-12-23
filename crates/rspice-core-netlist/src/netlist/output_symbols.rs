@@ -24,10 +24,11 @@
 use super::flattener::SubcircuitInstanceNames;
 use super::{
     AnalysisCommand, Element, ElementKind, FftAnalysis, FftOutput, Flattener, FlattenerConfig,
-    MeasureStatement, Netlist, NetlistSourceLocation, ParseError, ParseWithAbortError,
-    ensure_parse_not_aborted, poll_parse_abort, poll_parse_text,
+    InstanceBodies, MeasureStatement, Netlist, NetlistSourceLocation, ParseError,
+    ParseWithAbortError, ensure_parse_not_aborted, poll_parse_abort, poll_parse_text,
 };
 use crate::abort_signal::AbortSignal;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// The directive family that owns an output request.
@@ -1711,7 +1712,8 @@ pub fn validate_output_symbols_with_abort(
         }
         collect_output_element_nodes(element, &mut nodes);
     }
-    let node_aliases = collect_interface_node_aliases_with_abort(netlist, abort)?;
+    let bodies = InstanceBodies::expanded(netlist, flattener.take_instance_choices());
+    let node_aliases = collect_interface_node_aliases_with_abort(&bodies, abort)?;
     ensure_parse_not_aborted(abort)?;
 
     let mut unresolved = Vec::new();
@@ -1910,7 +1912,7 @@ fn analysis_owned_output_vector_exists(
 /// hierarchy-interface aliases. `None` preserves ordinary elaboration-error
 /// precedence when a deck cannot yet be flattened.
 pub(crate) fn collect_output_node_namespace_from_elements_with_abort(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     elements: &[Element],
     abort: &dyn AbortSignal,
 ) -> Result<HashSet<String>, ParseWithAbortError> {
@@ -1921,7 +1923,7 @@ pub(crate) fn collect_output_node_namespace_from_elements_with_abort(
         poll_parse_abort(abort, index)?;
         collect_output_element_nodes(element, &mut nodes);
     }
-    let aliases = collect_interface_node_aliases_with_abort(netlist, abort)?;
+    let aliases = collect_interface_node_aliases_with_abort(bodies, abort)?;
     for (alias, target) in aliases.iter() {
         if nodes.contains(target) {
             nodes.insert(alias.to_string());
@@ -1932,7 +1934,7 @@ pub(crate) fn collect_output_node_namespace_from_elements_with_abort(
 }
 
 fn collect_output_node_namespace_from_elements_with_limits_and_abort(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     elements: &[Element],
     limits: crate::resource::ResourceLimits,
     abort: &dyn AbortSignal,
@@ -1945,7 +1947,7 @@ fn collect_output_node_namespace_from_elements_with_limits_and_abort(
         collect_output_element_nodes(element, &mut nodes);
     }
     let aliases = collect_interface_node_aliases_impl_with_limits(
-        netlist,
+        bodies,
         None,
         abort,
         limits.max_hierarchy_depth,
@@ -2055,7 +2057,10 @@ pub fn collect_output_node_namespace_with_limits_and_abort(
     );
     let elements = flattener.flatten_with_abort(&replay, abort)?;
     let external = collect_output_node_namespace_from_elements_with_limits_and_abort(
-        &replay, &elements, limits, abort,
+        &InstanceBodies::expanded(&replay, flattener.take_instance_choices()),
+        &elements,
+        limits,
+        abort,
     )?;
     let mut authored_top_level = HashSet::new();
     authored_top_level.insert("0".to_string());
@@ -2287,7 +2292,7 @@ pub(crate) fn collect_interface_node_aliases(
     netlist: &Netlist,
 ) -> Result<InterfaceNodeAliases, ParseError> {
     super::finish_non_aborting_parse(collect_interface_node_aliases_with_abort(
-        netlist,
+        &InstanceBodies::new(netlist),
         &crate::abort_signal::NoAbort,
     ))
 }
@@ -2327,24 +2332,25 @@ pub fn collect_requested_interface_node_aliases_with_abort(
     if requested.is_empty() {
         return Ok(InterfaceNodeAliases::default());
     }
-    collect_interface_node_aliases_impl(netlist, Some(&requested), abort)
+    let bodies = InstanceBodies::new(netlist);
+    collect_interface_node_aliases_impl(&bodies, Some(&requested), abort)
 }
 
 fn collect_interface_node_aliases_with_abort(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     abort: &dyn AbortSignal,
 ) -> Result<InterfaceNodeAliases, ParseWithAbortError> {
-    collect_interface_node_aliases_impl(netlist, None, abort)
+    collect_interface_node_aliases_impl(bodies, None, abort)
 }
 
 fn collect_interface_node_aliases_impl(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     requested_aliases: Option<&HashSet<String>>,
     abort: &dyn AbortSignal,
 ) -> Result<InterfaceNodeAliases, ParseWithAbortError> {
     let config = FlattenerConfig::default();
     collect_interface_node_aliases_impl_with_limits(
-        netlist,
+        bodies,
         requested_aliases,
         abort,
         config.max_depth,
@@ -2353,7 +2359,7 @@ fn collect_interface_node_aliases_impl(
 }
 
 fn collect_interface_node_aliases_impl_with_limits(
-    netlist: &Netlist,
+    bodies: &InstanceBodies<'_>,
     requested_aliases: Option<&HashSet<String>>,
     abort: &dyn AbortSignal,
     max_depth: usize,
@@ -2382,8 +2388,9 @@ fn collect_interface_node_aliases_impl_with_limits(
         (Some(visit), Some(descend))
     }
 
-    struct AliasCollector<'a> {
-        definitions: HashMap<String, &'a super::SubcircuitDef>,
+    struct AliasCollector<'a, 'n> {
+        definitions: HashMap<String, &'n super::SubcircuitDef>,
+        bodies: &'a InstanceBodies<'n>,
         external_subcircuits: HashSet<String>,
         /// An unselected Verilog-A import names its module only once it is
         /// compiled, so a master missing from the deck may still be one of
@@ -2403,7 +2410,7 @@ fn collect_interface_node_aliases_impl_with_limits(
         traversal_steps: usize,
     }
 
-    impl<'a> AliasCollector<'a> {
+    impl<'a, 'n> AliasCollector<'a, 'n> {
         fn charge_emitted_element(&mut self) -> Result<(), ParseWithAbortError> {
             let requested = self.emitted_elements.saturating_add(1);
             crate::resource::ResourceLimitError::ensure(
@@ -2435,11 +2442,11 @@ fn collect_interface_node_aliases_impl_with_limits(
 
         fn collect(
             &mut self,
-            root_elements: &'a [super::Element],
+            root_elements: &'n [super::Element],
             abort: &dyn AbortSignal,
         ) -> Result<(), ParseWithAbortError> {
-            struct Frame<'a> {
-                elements: Box<dyn Iterator<Item = &'a super::Element> + 'a>,
+            struct Frame<'a, 'n> {
+                elements: Box<dyn Iterator<Item = Cow<'n, super::Element>> + 'a>,
                 prefix: String,
                 parent_ports: HashMap<String, String>,
                 active_definitions: Vec<String>,
@@ -2447,7 +2454,7 @@ fn collect_interface_node_aliases_impl_with_limits(
             }
 
             let mut frames = vec![Frame {
-                elements: Box::new(root_elements.iter()),
+                elements: Box::new(root_elements.iter().map(Cow::Borrowed)),
                 prefix: String::new(),
                 parent_ports: HashMap::new(),
                 active_definitions: Vec::new(),
@@ -2589,7 +2596,7 @@ fn collect_interface_node_aliases_impl_with_limits(
                 let mut active_definitions = frame.active_definitions.clone();
                 active_definitions.push(canonical_subcircuit);
                 frames.push(Frame {
-                    elements: Box::new(definition.elements()),
+                    elements: Box::new(self.bodies.elements(&instance, definition)),
                     prefix: instance,
                     parent_ports: child_ports,
                     active_definitions,
@@ -2600,6 +2607,7 @@ fn collect_interface_node_aliases_impl_with_limits(
         }
     }
 
+    let netlist = bodies.netlist();
     let definitions = netlist
         .subcircuits
         .iter()
@@ -2613,6 +2621,7 @@ fn collect_interface_node_aliases_impl_with_limits(
     let (instances_to_visit, instances_to_descend) = requested_instance_paths(requested_aliases);
     let mut collector = AliasCollector {
         definitions,
+        bodies,
         external_subcircuits: Flattener::collect_external_subckts(netlist),
         defer_external_module_binding: netlist.needs_veriloga_module_discovery(),
         globals: &globals,
@@ -4964,7 +4973,7 @@ R1 out ref 1k\n\
         )
         .expect("one-leaf hierarchy parses");
         crate::netlist::finish_non_aborting_parse(collect_interface_node_aliases_impl_with_limits(
-            &one_leaf,
+            &InstanceBodies::new(&one_leaf),
             None,
             &crate::abort_signal::NoAbort,
             100,
@@ -4984,7 +4993,7 @@ R1 out ref 1k\n\
         .expect("two-leaf hierarchy parses");
         let error = crate::netlist::finish_non_aborting_parse(
             collect_interface_node_aliases_impl_with_limits(
-                &two_leaves,
+                &InstanceBodies::new(&two_leaves),
                 None,
                 &crate::abort_signal::NoAbort,
                 100,

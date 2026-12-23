@@ -97,6 +97,11 @@ impl RandomState {
         self.seed == other.seed && Arc::ptr_eq(&self.counter, &other.counter)
     }
 
+    /// How many uniforms the stream has given.
+    pub(crate) fn position(&self) -> u64 {
+        self.counter.load(Ordering::Relaxed)
+    }
+
     /// Rewind the stream to `position`, keeping the seed.
     ///
     /// Elaborating a netlist consumes draws, so a second elaboration of the
@@ -515,6 +520,27 @@ impl ParamContext {
         self.reach_write(&key, false);
     }
 
+    /// Leave `name` without a value of any kind here, so that reading it
+    /// fails, and without a definition a later one could repeat.
+    pub(crate) fn forget_parameter(&mut self, name: &str) {
+        // The setters drop everything the last definition left behind.
+        self.set(name, 0.0);
+        self.set_global(name, 0.0);
+        self.remove(name);
+        self.shadow_spectre_statistical_parameter(name);
+        let key = name.to_uppercase();
+        self.global_params.remove(&key);
+        self.scope_parameter_definitions.remove(&key);
+    }
+
+    /// Leave the function `name` undefined here, as [`Self::forget_parameter`]
+    /// leaves a parameter.
+    pub(crate) fn forget_function(&mut self, name: &str) {
+        let key = name.to_uppercase();
+        self.functions.remove(&key);
+        self.scope_function_definitions.remove(&key);
+    }
+
     /// Set a string parameter value.
     pub fn set_string(&mut self, name: &str, value: impl Into<String>) {
         let key = name.to_uppercase();
@@ -748,6 +774,23 @@ impl ParamContext {
     pub fn has_any_parameter_binding(&self, name: &str) -> bool {
         let key = uppercase_key(name);
         self.has_parameter_binding(&key) || self.has_global_binding_key(&key)
+    }
+
+    /// Whether reading `name` here gives a value, one the deck defines or one
+    /// every deck has.
+    pub(crate) fn gives_value(&self, name: &str) -> bool {
+        self.has_any_parameter_binding(name)
+            || builtin_numeric_param(&uppercase_key(name), || DEFAULT_TEMPERATURE_C).is_some()
+    }
+
+    /// The names whose values follow the value of `name`, itself included.
+    pub(crate) fn names_following(name: &str) -> impl Iterator<Item = &str> {
+        let by_temperature: &[&str] = match name {
+            "TEMP" => &["TEMPER", "VT"],
+            "TEMPER" => &["TEMP", "VT"],
+            _ => &[],
+        };
+        std::iter::once(name).chain(by_temperature.iter().copied())
     }
 
     fn has_global_binding_key(&self, key: &str) -> bool {
@@ -1055,6 +1098,12 @@ impl ParamContext {
         self.random.restart_at(self.parse_statistical_draws);
     }
 
+    /// How many draws the deck's `.param` cards made, where
+    /// [`Self::restart_statistical_stream`] rewinds to.
+    pub(crate) fn draws_of_the_parse(&self) -> u64 {
+        self.parse_statistical_draws
+    }
+
     /// How many draws the stream has made.
     #[doc(hidden)]
     pub fn statistical_draw_count(&self) -> u64 {
@@ -1175,6 +1224,22 @@ impl ParamContext {
         matches_parameter: impl Fn(&str) -> bool,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<bool, super::BehavioralPreparationError> {
+        self.expression_reads_with_abort(
+            expression,
+            |name, is_call| !is_call && matches_parameter(name),
+            abort,
+        )
+    }
+
+    /// Whether `expression` reads a name `matches` picks, itself or through
+    /// the functions it calls. `matches` is told each parameter's name, and
+    /// each called function's with `true`.
+    pub(crate) fn expression_reads_with_abort(
+        &self,
+        expression: &str,
+        mut matches: impl FnMut(&str, bool) -> bool,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<bool, super::BehavioralPreparationError> {
         let mut pending = vec![(expression, &[] as &[String])];
         let mut visited = std::collections::HashSet::new();
         while let Some((expression, formals)) = pending.pop() {
@@ -1183,6 +1248,9 @@ impl ParamContext {
                 abort,
                 |name, is_call| {
                     if is_call {
+                        if matches(name, true) {
+                            return true;
+                        }
                         if let Some(function) = self.get_function(name)
                             && visited.insert(function.name.as_str())
                         {
@@ -1193,15 +1261,12 @@ impl ParamContext {
                         !formals
                             .iter()
                             .any(|formal| formal.eq_ignore_ascii_case(name))
-                            && (matches_parameter(name)
+                            && (matches(name, false)
                                 || self
                                     .statistical_captures
                                     .get(&name.to_ascii_uppercase())
                                     .is_some_and(|capture| {
-                                        capture
-                                            .coordinates
-                                            .iter()
-                                            .any(|name| matches_parameter(name))
+                                        capture.coordinates.iter().any(|name| matches(name, false))
                                     }))
                     }
                 },

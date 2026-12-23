@@ -83,9 +83,11 @@ mod source_defaults;
 pub mod source_map;
 pub(crate) mod spectre_adapter;
 pub use spectre_adapter::is_spectre_source;
+mod local_names;
 mod spectre_statistics;
 pub mod spef;
 mod startup;
+pub use local_names::{PossibleNames, name_without_branches};
 mod subcircuit_body;
 mod topology;
 pub mod wave_file;
@@ -114,13 +116,15 @@ pub use expr::{ParameterReach, ParameterReachSite, ReachedSourceSpec};
 #[doc(hidden)]
 pub use flattener::flattenings_on_this_thread;
 pub use flattener::{
-    FlattenedNetlist, Flattener, FlattenerConfig, FunctionalDriveHint, InstanceMetadata,
-    XspiceAutoBridgeNodeHint, card_as_written, flatten_netlist, flatten_netlist_with_models,
-    flatten_netlist_with_models_config_with_abort, flatten_netlist_with_models_with_abort,
+    FlattenedNetlist, Flattener, FlattenerConfig, FunctionalDriveHint, InstanceBodies,
+    InstanceMetadata, XspiceAutoBridgeNodeHint, card_as_written, flatten_netlist,
+    flatten_netlist_with_models, flatten_netlist_with_models_config_with_abort,
+    flatten_netlist_with_models_with_abort,
 };
 #[doc(hidden)]
 pub use flattener::{
-    flatten_netlist_with_parameter_direction, materialize_passive_initial_condition,
+    InstanceChoices, flatten_netlist_with_parameter_direction,
+    materialize_passive_initial_condition,
 };
 pub use hierarchy_path::{HierarchyPath, HierarchyPathConfig};
 pub use include::source_path_literal_to_host_path;
@@ -176,6 +180,7 @@ pub use spectre_statistics::*;
 #[doc(hidden)]
 pub use startup::unresolved_module_startup_warnings;
 pub use startup::{validate_startup_directives, validate_startup_directives_with_abort};
+use subcircuit_body::filed_in;
 pub use subcircuit_body::{BodyCards, SubcircuitBody};
 pub use topology::{
     CapacitorIcDcMode, ConnectivityAnalysisError, ConnectivityDiagnostics, DcGroundPathDiagnostics,
@@ -978,6 +983,39 @@ pub enum ParseError {
 }
 
 impl ParseError {
+    /// This error of an expansion with what it says of the deck's definitions
+    /// passed through `say`.
+    pub(crate) fn saying(mut self, say: impl Fn(String) -> String) -> Self {
+        let pass = |texts: &mut [&mut String]| {
+            for text in texts {
+                **text = say(std::mem::take(*text));
+            }
+        };
+        match &mut self {
+            Self::Syntax { message, .. } | Self::InvalidValue(message) => pass(&mut [message]),
+            Self::UnsupportedCapability { detail, .. } => pass(&mut [detail]),
+            Self::DuplicateSubcircuitPortBinding(error) => pass(&mut [
+                &mut error.subcircuit_name,
+                &mut error.canonical_subcircuit_name,
+            ]),
+            Self::GlobalSubcircuitPortBinding(error) => pass(&mut [
+                &mut error.subcircuit_name,
+                &mut error.canonical_subcircuit_name,
+            ]),
+            Self::UndefinedSubcircuit(error) => pass(&mut [
+                &mut error.subcircuit_name,
+                &mut error.canonical_subcircuit_name,
+            ]),
+            Self::UnresolvedSubcircuitParameter(error) => pass(&mut [
+                &mut error.subcircuit_name,
+                &mut error.canonical_subcircuit_name,
+                &mut error.reason,
+            ]),
+            _ => {}
+        }
+        self
+    }
+
     /// Where in the source this failure was raised, when one location says it.
     ///
     /// Frontends print a file and line beside the message rather than leaving
@@ -1085,6 +1123,14 @@ impl ParseWithAbortError {
     /// Whether this error represents cooperative cancellation.
     pub fn is_aborted(&self) -> bool {
         matches!(self, Self::Aborted)
+    }
+
+    /// The refusal this is, unless the parse was cancelled.
+    pub(crate) fn into_refusal(self) -> Result<ParseError, Self> {
+        match self {
+            Self::Aborted => Err(self),
+            Self::Parse(error) => Ok(error),
+        }
     }
 }
 
@@ -1657,9 +1703,9 @@ impl Netlist {
     }
 
     /// The Touchstone file of every N-port model card and every N-port that
-    /// names its own, as the parse resolved it along the include chain, each
-    /// after the card or the element that names it.
-    pub fn nport_files(&self) -> Vec<(String, &str)> {
+    /// names its own, as the parse resolved it along the include chain.
+    pub fn nport_files(&self) -> Vec<NPortFile<'_>> {
+        let bodies = InstanceBodies::new(self);
         let mut files = Vec::new();
         for model in &self.models {
             if parser::is_nport_model_type(&model.model_type) {
@@ -1670,29 +1716,33 @@ impl Netlist {
                         .filter(|(name, _)| {
                             matches!(parser::nport_parameter(name), Ok(("file", _)))
                         })
-                        .map(|(_, file)| (format!(".model {}", model.name), file.as_str())),
+                        .map(|(_, path)| NPortFile {
+                            named_by: format!(".model {}", name_without_branches(&model.name)),
+                            path,
+                            in_use: bodies.reads(&model.name),
+                        }),
                 );
             }
         }
         let mut definitions: Vec<&SubcircuitDef> = self.subcircuits.iter().collect();
-        let mut lists = vec![self.elements.as_slice()];
+        let mut lists = vec![(None, self.elements.as_slice())];
         while let Some(definition) = definitions.pop() {
-            lists.extend(
-                definition
-                    .body
-                    .cards()
-                    .map(|cards| cards.elements.as_slice()),
-            );
+            let cards = definition.scoped_cards().into_iter();
+            lists.extend(cards.map(|(scope, cards)| (Some(scope), &cards.elements[..])));
             definitions.extend(&definition.nested_subcircuits);
         }
-        for element in lists.into_iter().flatten() {
+        let elements = lists
+            .into_iter()
+            .flat_map(|(scope, elements)| elements.iter().map(move |element| (scope, element)));
+        for (scope, element) in elements {
             if let ElementKind::NPort { string_params, .. } = &element.kind {
-                files.extend(
-                    string_params
-                        .iter()
-                        .filter(|(name, _)| name == "file")
-                        .map(|(_, file)| (element.name.clone(), file.as_str())),
-                );
+                files.extend(string_params.iter().filter(|(name, _)| name == "file").map(
+                    |(_, path)| NPortFile {
+                        named_by: element.name.clone(),
+                        path,
+                        in_use: scope.is_none_or(|scope| bodies.reads(scope)),
+                    },
+                ));
             }
         }
         files
@@ -1711,6 +1761,27 @@ impl Netlist {
         self.unread_source
             .iter()
             .filter(|region| region.source == self.source_path)
+    }
+
+    /// What the deck makes of the lines of its own source. Expands the deck
+    /// when a subcircuit leaves its instances an `.if` branch to choose.
+    pub fn root_reading(&self) -> RootReading {
+        let bodies = InstanceBodies::new(self);
+        let here = |region: &UnreadSourceRegion| region.source == self.source_path;
+        let not_taken = bodies.branches_not_taken().into_iter();
+        let mut unused = not_taken
+            .filter_map(|(name, branch)| branch.lines(name))
+            .filter(here)
+            .collect::<Vec<_>>();
+        unused.extend(self.unread_root_source().cloned());
+        unused.sort_by_key(|region| *region.lines.start());
+        let mut without_instance = bodies.branches_without_instance();
+        without_instance.retain(here);
+        RootReading {
+            unused,
+            without_instance,
+            branches: bodies.branches_in(self.source_path.as_deref()),
+        }
     }
 
     /// The canonical electrical overrides layered over the parsed source.
@@ -1778,10 +1849,48 @@ impl Netlist {
         self.ast_overlay.control_options = Some(options);
     }
 
+    /// What the names the deck's cards write can be: an X line may name what
+    /// an `.if` branch of its subcircuit declares, which can differ between
+    /// instances.
+    pub fn possible_names(&self) -> PossibleNames<'_> {
+        PossibleNames::of(&self.subcircuits)
+    }
+
+    /// The message `text` with the models and subcircuits an `.if` branch
+    /// declares named as [`name_without_branches`] names them.
+    pub fn text_without_branches(&self, text: String) -> String {
+        let scopes = || {
+            let definitions = self.subcircuits.iter();
+            let branches = definitions.flat_map(|definition| definition.body.branches());
+            branches.map(|branch| branch.scope.to_ascii_uppercase())
+        };
+        let filed_in_a_branch = |word: &str| {
+            word.contains('@') && {
+                let word = word.to_ascii_uppercase();
+                scopes().any(|scope| filed_in(&scope, &word))
+            }
+        };
+        let ends_a_word = |c: char| c.is_whitespace() || "'\"`(),;=".contains(c);
+        if !text.split(ends_a_word).any(filed_in_a_branch) {
+            return text;
+        }
+        text.split_inclusive(ends_a_word)
+            .map(|word| {
+                let end = word.trim_end_matches(ends_a_word).len();
+                if filed_in_a_branch(&word[..end]) {
+                    format!("{}{}", name_without_branches(&word[..end]), &word[end..])
+                } else {
+                    word.to_owned()
+                }
+            })
+            .collect()
+    }
+
     /// Whether the circuit places an `A` device, at its top level or inside a
     /// subcircuit it uses.
     pub fn places_a_devices(&self) -> bool {
         fn placed(
+            names: &PossibleNames<'_>,
             elements: &[Element],
             known: &[&[SubcircuitDef]],
             open: &mut Vec<String>,
@@ -1789,31 +1898,39 @@ impl Netlist {
             elements.iter().any(|element| match &element.kind {
                 ElementKind::Xspice { .. } => true,
                 ElementKind::Subcircuit { subckt_name, .. } => {
-                    let Some(definition) = known.iter().rev().find_map(|scope| {
-                        scope
-                            .iter()
-                            .find(|definition| definition.name.eq_ignore_ascii_case(subckt_name))
-                    }) else {
-                        return false;
-                    };
-                    let name = definition.name.to_ascii_uppercase();
-                    if open.contains(&name) {
-                        return false;
-                    }
-                    open.push(name);
-                    let mut known = known.to_vec();
-                    known.push(&definition.nested_subcircuits);
-                    let found = definition
-                        .body
-                        .cards()
-                        .any(|cards| placed(&cards.elements, &known, open));
-                    open.pop();
-                    found
+                    let masters = names.masters(subckt_name);
+                    masters.into_iter().any(|master| {
+                        let Some(definition) = known.iter().rev().find_map(|scope| {
+                            scope
+                                .iter()
+                                .find(|definition| definition.name.eq_ignore_ascii_case(master))
+                        }) else {
+                            return false;
+                        };
+                        let name = definition.name.to_ascii_uppercase();
+                        if open.contains(&name) {
+                            return false;
+                        }
+                        open.push(name);
+                        let mut known = known.to_vec();
+                        known.push(&definition.nested_subcircuits);
+                        let found = definition
+                            .body
+                            .cards()
+                            .any(|cards| placed(names, &cards.elements, &known, open));
+                        open.pop();
+                        found
+                    })
                 }
                 _ => false,
             })
         }
-        placed(&self.elements, &[&self.subcircuits], &mut Vec::new())
+        placed(
+            &self.possible_names(),
+            &self.elements,
+            &[&self.subcircuits],
+            &mut Vec::new(),
+        )
     }
 
     /// The derivatives captured while this deck was replayed for one root
@@ -1841,6 +1958,14 @@ impl Netlist {
     #[doc(hidden)]
     pub fn set_spectre_mismatch_override(&mut self, displacement: Option<SpectreMismatchOverride>) {
         self.spectre_mismatch_override = displacement;
+    }
+
+    /// Whether a subcircuit of the deck has an `.if` block that each of its
+    /// instances decides.
+    pub(crate) fn instances_choose(&self) -> bool {
+        self.subcircuits
+            .iter()
+            .any(|definition| definition.body.has_blocks())
     }
 
     /// Whether any card of the deck carries startup-directive provenance.
@@ -3690,7 +3815,8 @@ impl Netlist {
     /// Check every N-port model card, and find every N-port's file along the
     /// include chain from the top-level deck: a file the card's own source
     /// did not hold, beside the deck, in the execution directory or on the
-    /// search paths. A file found nowhere is refused, naming each folder.
+    /// search paths. A file found nowhere is refused, naming each folder; in
+    /// an `.if` branch that is left to the instances which take it.
     fn resolve_nport_files_with_abort(
         &mut self,
         include_processor: &IncludeProcessor,
@@ -3698,50 +3824,82 @@ impl Netlist {
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
         let sealed = include_processor.is_sealed();
+        let mut refusals = Vec::new();
+        let mut unread = Vec::new();
         for (index, model) in self.models.iter_mut().enumerate() {
             poll_parse_abort(abort, index)?;
             if !parser::is_nport_model_type(&model.model_type) {
                 continue;
             }
-            parser::check_nport_model_card(model)
-                .map_err(|message| ParseError::Syntax { line: 0, message })?;
-            if sealed {
-                continue;
-            }
-            let owner = format!(".model {}", model.name);
-            for (name, value) in model.string_params.iter_mut() {
-                if matches!(parser::nport_parameter(name), Ok(("file", _))) {
-                    *value =
-                        resolve_nport_file(include_processor, file_path, value, &owner, abort)?;
+            let read = read_nport_model_card(model, |file, owner| {
+                if sealed {
+                    return Ok(());
                 }
+                *file = resolve_nport_file(include_processor, file_path, file, owner, abort)?;
+                Ok(())
+            });
+            if let Err(error) = read {
+                refusals.push(parser::LateRefusal {
+                    scope: model
+                        .name
+                        .rsplit_once("::")
+                        .map(|(scope, _)| scope.to_owned()),
+                    element: None,
+                    origin: None,
+                    error: error.into_refusal()?,
+                });
+                unread.push(index);
             }
         }
-        if sealed {
-            return ensure_parse_not_aborted(abort);
-        }
-        let mut lists: Vec<&mut Vec<Element>> = vec![&mut self.elements];
-        let mut definitions: Vec<&mut SubcircuitDef> = self.subcircuits.iter_mut().collect();
-        while let Some(definition) = definitions.pop() {
-            lists.extend(definition.body.cards_mut().map(|cards| &mut cards.elements));
-            definitions.extend(&mut definition.nested_subcircuits);
-        }
-        for elements in lists {
-            for (index, element) in elements.iter_mut().enumerate() {
-                poll_parse_abort(abort, index)?;
-                let ElementKind::NPort { string_params, .. } = &mut element.kind else {
-                    continue;
-                };
-                for (name, value) in string_params.iter_mut() {
-                    if name == "file" {
-                        *value = resolve_nport_file(
-                            include_processor,
-                            file_path,
-                            value,
-                            &element.name,
-                            abort,
-                        )?;
+        if !sealed {
+            let mut lists = vec![(None, &mut self.elements)];
+            let mut definitions: Vec<&mut SubcircuitDef> = self.subcircuits.iter_mut().collect();
+            while let Some(definition) = definitions.pop() {
+                let cards = definition
+                    .body
+                    .scoped_cards_mut(&definition.name)
+                    .into_iter();
+                lists.extend(cards.map(|(scope, cards)| (Some(scope), &mut cards.elements)));
+                definitions.extend(&mut definition.nested_subcircuits);
+            }
+            for (scope, elements) in lists {
+                for (index, element) in elements.iter_mut().enumerate() {
+                    poll_parse_abort(abort, index)?;
+                    let ElementKind::NPort { string_params, .. } = &mut element.kind else {
+                        continue;
+                    };
+                    let mut files = string_params.iter_mut().filter(|(name, _)| name == "file");
+                    let found = files.try_for_each(|(_, file)| {
+                        let owner = &element.name;
+                        *file =
+                            resolve_nport_file(include_processor, file_path, file, owner, abort)?;
+                        Ok(())
+                    });
+                    if let Err(error) = found {
+                        refusals.push(parser::LateRefusal {
+                            scope: scope.map(str::to_owned),
+                            element: Some(element.name.clone()),
+                            origin: None,
+                            error: ParseWithAbortError::into_refusal(error)?,
+                        });
                     }
                 }
+            }
+        }
+        if !refusals.is_empty() {
+            for refusal in &mut refusals {
+                let element = refusal.element.as_deref();
+                refusal.origin = element.and_then(|name| {
+                    let key = element_origin_key(refusal.scope.as_deref(), name);
+                    self.element_origins.get(&key).cloned()
+                });
+            }
+            parser::leave_late_refusals(&mut self.subcircuits, refusals)?;
+            for index in unread.into_iter().rev() {
+                self.models.remove(index);
+            }
+            if let Some(refusal) = InstanceBodies::new(self).unreadable_branch() {
+                return Err(refusal.into());
             }
         }
         ensure_parse_not_aborted(abort)
@@ -3930,6 +4088,35 @@ fn is_registered_virtual_source_key(spelling: &str) -> bool {
         root.eq_ignore_ascii_case("__rspice_project__")
             || root.eq_ignore_ascii_case("__rspice_model_library__")
     })
+}
+
+/// A Touchstone file a deck names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NPortFile<'a> {
+    /// The card (`.model NAME`) or the element that names it.
+    pub named_by: String,
+    pub path: &'a str,
+    /// Whether the circuit reads it: not when only an `.if` branch that no
+    /// instance takes names it, which another value of a swept parameter can
+    /// change.
+    pub in_use: bool,
+}
+
+/// Check the N-port model card `model`, and give its file to `resolve` with
+/// how a refusal names the card.
+fn read_nport_model_card(
+    model: &mut ModelDef,
+    mut resolve: impl FnMut(&mut String, &str) -> Result<(), ParseWithAbortError>,
+) -> Result<(), ParseWithAbortError> {
+    parser::check_nport_model_card(model)
+        .map_err(|message| ParseError::Syntax { line: 0, message })?;
+    let owner = format!(".model {}", name_without_branches(&model.name));
+    for (name, value) in &mut model.string_params {
+        if matches!(parser::nport_parameter(name), Ok(("file", _))) {
+            resolve(value, &owner)?;
+        }
+    }
+    Ok(())
 }
 
 /// An N-port's Touchstone file, resolved along the include chain from the

@@ -143,6 +143,7 @@ impl StartupCardPlan {
             .device_initial_conditions
             .as_ref()
             .map(|value| value.origin.clone());
+        let mut refusals = Vec::new();
         for entry in self.entries {
             ensure_parse_not_aborted(abort)?;
             let head = match &entry.card {
@@ -155,7 +156,7 @@ impl StartupCardPlan {
             validate_device_owner(head, &entry.origin, device_origin.as_ref())?;
             let card = match entry.card {
                 Card::Ready(card) => *card,
-                Card::Pending(pending) => pending
+                Card::Pending(pending) => match pending
                     .binding
                     .bind(
                         &mut state.scopes,
@@ -178,13 +179,27 @@ impl StartupCardPlan {
                             )
                         },
                     )
-                    .map_err(|error| binding_error(pending.head, &entry.origin, error))?,
+                    .map_err(|error| binding_error(pending.head, &entry.origin, error))
+                {
+                    Ok(card) => card,
+                    Err(ParseWithAbortError::Parse(error)) => {
+                        refusals.push(LateRefusal {
+                            scope: definition_of(&pending.scope).map(str::to_owned),
+                            element: None,
+                            origin: Some(entry.origin),
+                            error,
+                        });
+                        continue;
+                    }
+                    Err(aborted) => return Err(aborted),
+                },
             };
             if let ParsedCard::Device(device) = &card {
                 device_origin = Some(device.origin.clone());
             }
             ready.push(card);
         }
+        leave_late_refusals(&mut state.subcircuits, refusals)?;
         ensure_parse_not_aborted(abort)?;
         for card in ready {
             match card {
@@ -247,6 +262,12 @@ impl StartupCardPlan {
                 return error.into();
             }
             if let Card::Pending(pending) = &entry.card {
+                // A card in an `.if` branch is refused to the instances that
+                // take it, if any do.
+                let scope = definition_of(&pending.scope);
+                if scope.is_some_and(|scope| state.is_in_branch(scope)) {
+                    continue;
+                }
                 let environment = match state.scopes.environment(
                     pending.binding.scope,
                     &state.params,
@@ -285,6 +306,17 @@ impl StartupCardPlan {
             }
         }
         error
+    }
+}
+
+/// The subcircuit a card of `scope` is in, or its `.if` branch.
+fn definition_of(scope: &StartupDirectiveScope) -> Option<&str> {
+    match scope {
+        StartupDirectiveScope::TopLevel => None,
+        StartupDirectiveScope::Subcircuit {
+            qualified_definition,
+            ..
+        } => Some(qualified_definition),
     }
 }
 

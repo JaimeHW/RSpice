@@ -14,6 +14,10 @@ pub struct CodeModelDataFile {
     /// The path the model hands the data-file loader: the instance override
     /// or the schema default, trimmed when the model trims it.
     pub path: String,
+    /// Whether the circuit reads it: not when only an `.if` branch that no
+    /// instance takes names it, which another value of a swept parameter can
+    /// change.
+    pub in_use: bool,
 }
 
 impl Engine {
@@ -78,6 +82,7 @@ impl Engine {
                 instance: format!(".VEC at {}", reference.origin),
                 parameter: Some("file"),
                 path: reference.path.clone(),
+                in_use: true,
             })
             .collect();
         // So is an N-port's Touchstone file.
@@ -85,10 +90,11 @@ impl Engine {
             netlist
                 .nport_files()
                 .into_iter()
-                .map(|(instance, path)| CodeModelDataFile {
-                    instance,
+                .map(|file| CodeModelDataFile {
+                    instance: file.named_by,
                     parameter: None,
-                    path: path.to_owned(),
+                    path: file.path.to_owned(),
+                    in_use: file.in_use,
                 }),
         );
 
@@ -213,6 +219,7 @@ impl Engine {
                             instance: element.name.clone(),
                             parameter: Some(input.name),
                             path: path.to_owned(),
+                            in_use: true,
                         });
                     }
                 }

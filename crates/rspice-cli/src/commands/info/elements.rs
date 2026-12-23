@@ -28,7 +28,7 @@ pub(super) struct ElementDetails<'a> {
 impl<'a> ElementDetails<'a> {
     pub(super) fn new(element: &'a Element) -> Self {
         use ElementKind::*;
-        let specification = match &element.kind {
+        let mut specification = match &element.kind {
             Resistor {
                 value,
                 value_expr,
@@ -492,6 +492,16 @@ impl<'a> ElementDetails<'a> {
                 )
             }
         };
+        for path in [
+            "/model",
+            "/subckt_name",
+            "/pspice_timing/model",
+            "/pspice_timing/io_model",
+        ] {
+            if let Some(Value::String(name)) = specification.pointer_mut(path) {
+                *name = name_without_branches(name).into_owned();
+            }
+        }
         Self {
             name: &element.name,
             nodes: &element.nodes,

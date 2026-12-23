@@ -7,6 +7,8 @@ use crate::workbench::code::tests::{SourceHarness, harness};
 use rspice_core::abort_signal::NoAbort;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
+mod instance_branches;
+
 /// The editor drawn over the parts of `state` it reads.
 fn show_state(ui: &mut Ui, harness: &mut SourceHarness) -> egui::Response {
     show(

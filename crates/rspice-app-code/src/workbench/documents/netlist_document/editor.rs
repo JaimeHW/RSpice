@@ -925,7 +925,7 @@ fn validate_visible_source_in(
     publish_check(netlist, checked);
 }
 
-/// Make what a check found the findings, symbols and unread lines of the
+/// Make what a check found the findings, symbols and line readings of the
 /// text it read.
 fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSource) {
     netlist.diag_basis = checked.basis;
@@ -954,8 +954,8 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
     if let Some(symbols) = checked.symbols {
         netlist.symbols = symbols;
     }
-    if let Some(unread) = checked.unread {
-        netlist.unread_source = unread.map(|unread| (checked.revision, unread.into()));
+    if let Some(reading) = checked.root_reading {
+        netlist.root_reading = reading.map(|reading| (checked.revision, Arc::new(reading)));
     }
     netlist.dialect_hint = checked.dialect_hint;
     netlist.checked_marks = Some((
@@ -1231,7 +1231,7 @@ struct CheckedSource {
     symbols: Option<Vec<completion::SymbolEntry>>,
     /// The lines of the source the parse did not read; absent when the
     /// check stopped before the parse and says nothing of them.
-    unread: Option<Option<Vec<rspice_core::netlist::UnreadSourceRegion>>>,
+    root_reading: Option<Option<rspice_core::netlist::RootReading>>,
     /// How the engine read the text; absent when the check could not read
     /// it, so the last reading stands.
     reading: Option<DeckReading>,
@@ -1262,7 +1262,7 @@ impl CheckedSource {
             basis,
             diagnostics: NetlistDiagnosticCollection::default(),
             symbols: None,
-            unread: None,
+            root_reading: None,
             reading: None,
             includes: None,
             read_includes: None,
@@ -1576,7 +1576,7 @@ impl SourceCheck {
                     basis,
                     diagnostics: bound(diagnostics),
                     symbols: None,
-                    unread: None,
+                    root_reading: None,
                     reading: None,
                     includes: None,
                     read_includes: None,
@@ -1587,7 +1587,7 @@ impl SourceCheck {
             }
         };
         let reads_buffer_as_root = composed.is_none() && !is_dependency;
-        let (mut diagnostics, symbols, unread, reading, includes) = if buffer.trim().is_empty() {
+        let (mut diagnostics, symbols, lines, reading, includes) = if buffer.trim().is_empty() {
             let spectre = rspice_core::netlist::is_spectre_source(
                 source_path
                     .as_deref()
@@ -1598,14 +1598,14 @@ impl SourceCheck {
             (
                 Vec::new(),
                 Some(Vec::new()),
-                Some(Vec::new()),
+                Some(rspice_core::netlist::RootReading::default()),
                 Some(DeckReading::of(&Default::default(), spectre)),
                 Some(CheckedIncludes::default()),
             )
         } else {
             match materialized {
                 Ok(source) => {
-                    let (diagnostics, symbols, unread, reading, includes) = match &stored {
+                    let (diagnostics, symbols, lines, reading, includes) = match &stored {
                         Some((at, files)) => parse_stored(
                             source,
                             at,
@@ -1633,7 +1633,7 @@ impl SourceCheck {
                     (
                         in_buffer(diagnostics),
                         symbols,
-                        unread.filter(|_| reads_buffer_as_root),
+                        lines.filter(|_| reads_buffer_as_root),
                         reading,
                         includes.filter(|_| reads_buffer_as_root),
                     )
@@ -1679,7 +1679,7 @@ impl SourceCheck {
             basis,
             diagnostics: bound(diagnostics),
             symbols,
-            unread: Some(unread),
+            root_reading: Some(lines),
             reading,
             includes: includes.map(|includes| includes.lines),
             read_includes,
@@ -1734,12 +1734,12 @@ fn parse_buffer(buffer: &str) -> (Vec<Diagnostic>, Option<Vec<completion::Symbol
 }
 
 /// One parse of the visible source: its findings, the symbols it defines,
-/// the lines of the source itself the parse did not read, and how the engine
+/// what the parse made of the lines of the source itself, and how the engine
 /// read it. The last three are absent when the parse did not complete.
 type BufferParse = (
     Vec<Diagnostic>,
     Option<Vec<completion::SymbolEntry>>,
-    Option<Vec<rspice_core::netlist::UnreadSourceRegion>>,
+    Option<rspice_core::netlist::RootReading>,
     Option<DeckReading>,
     Option<CheckedIncludes>,
 );
@@ -2155,7 +2155,7 @@ fn add_file_fix(
 }
 
 /// What one parse of `buffer`, read under the name `parse_source`, found:
-/// its findings, symbols, unread lines, reading and includes. A run of it is
+/// its findings, symbols, line readings, reading and includes. A run of it is
 /// `given` what that lookup finds beyond its own lines.
 #[allow(clippy::too_many_arguments)]
 fn parse_findings(
@@ -2181,7 +2181,11 @@ fn parse_findings(
     }
     match parsed {
         Ok(netlist) => {
-            let unread = netlist.unread_root_source().cloned().collect::<Vec<_>>();
+            let mut lines = netlist.root_reading();
+            // A name in a branch no instance takes is asked for by nothing,
+            // whether the subcircuit has instances or none.
+            let mut unread = lines.unused.clone();
+            unread.append(&mut lines.without_instance);
             let mut diagnostics = parser_diagnostics(&netlist, buffer, parse_source, messages);
             if let Err(error) = rspice_core::netlist::validate_output_requests(&netlist) {
                 diagnostics.extend(parse_error_diagnostics_at(error, parse_source, messages));
@@ -2196,7 +2200,7 @@ fn parse_findings(
             (
                 diagnostics,
                 Some(harvest_symbols(&netlist, messages)),
-                Some(unread),
+                Some(lines),
                 Some(DeckReading::of(&netlist.options, spectre)),
                 Some(checked_includes(&netlist)),
             )
@@ -2673,10 +2677,16 @@ fn harvest_symbols(
     netlist: &rspice_core::Netlist,
     messages: MessageCatalog,
 ) -> Vec<completion::SymbolEntry> {
-    let mut symbols = Vec::new();
+    let mut symbols = Vec::<completion::SymbolEntry>::new();
+    // Two `.if` branches of a subcircuit may each define one name.
+    let mut offered = std::collections::HashSet::new();
     for model in &netlist.models {
+        let name = rspice_core::netlist::name_without_branches(&model.name).into_owned();
+        if !offered.insert(("model", name.to_ascii_uppercase())) {
+            continue;
+        }
         symbols.push(completion::SymbolEntry {
-            name: model.name.clone(),
+            name,
             kind: "model",
             detail: model.model_type.to_ascii_uppercase(),
             doc: messages.format(
@@ -2698,15 +2708,20 @@ fn harvest_symbols(
         });
     }
     for subckt in &netlist.subcircuits {
+        let name = rspice_core::netlist::name_without_branches(&subckt.name).into_owned();
+        if !offered.insert(("subckt", name.to_ascii_uppercase())) {
+            continue;
+        }
+        let doc = format!(".subckt {name} {}", subckt.ports.join(" "));
         symbols.push(completion::SymbolEntry {
-            name: subckt.name.clone(),
+            name,
             kind: "subckt",
             detail: messages.counted(
                 subckt.ports.len(),
                 MessageId::NetlistPortCountSingular,
                 MessageId::NetlistPortCount,
             ),
-            doc: format!(".subckt {} {}", subckt.name, subckt.ports.join(" ")),
+            doc,
         });
     }
     symbols

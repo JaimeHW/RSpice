@@ -180,6 +180,31 @@ impl TrialDraws {
             self.draws.push(draw);
         }
     }
+
+    /// Take back what was recorded for `parameter` of `owner`, its second
+    /// draw and the later ones included.
+    fn remove(&mut self, owner: &DrawOwner, parameter: &str) {
+        let Some(first) = self
+            .draws
+            .iter()
+            .map(|draw| &draw.quantity)
+            .find(|quantity| {
+                quantity.owner == *owner && quantity.parameter.eq_ignore_ascii_case(parameter)
+            })
+        else {
+            return;
+        };
+        let QuantityKey(tag, owner, parameter) = first.key();
+        let mut name = parameter.clone();
+        for number in 2.. {
+            if !self.recorded.remove(&QuantityKey(tag, owner.clone(), name)) {
+                break;
+            }
+            name = format!("{parameter} {number}");
+        }
+        self.draws
+            .retain(|draw| self.recorded.contains(&draw.quantity.key()));
+    }
 }
 
 /// What every trial of a Monte Carlo run drew: one row per trial, one column
@@ -301,6 +326,12 @@ pub fn is_recording() -> bool {
 /// Record that the run on this thread drew `draw`, if the run records.
 pub fn record(draw: impl FnOnce() -> Draw) {
     let _ = with_recorder(|recorder| recorder.lock().add(draw()));
+}
+
+/// Take back what the run on this thread recorded for `parameter` of `owner`,
+/// as its definition is replaced or is about to be evaluated again.
+pub fn forget(owner: &DrawOwner, parameter: &str) {
+    let _ = with_recorder(|recorder| recorder.lock().remove(owner, parameter));
 }
 
 /// The definition a deck's statistical function is being evaluated for, and

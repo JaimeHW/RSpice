@@ -2,8 +2,9 @@
 
 use super::elements::ElementDetails;
 use super::parameters::{Parameter, instance_parameters, scalar_parameters};
-use rspice_core::netlist::{Element, ElementKind, SubcircuitDef};
+use rspice_core::netlist::{Element, ElementKind, SubcircuitDef, name_without_branches};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 #[derive(Serialize)]
@@ -15,14 +16,14 @@ pub(super) struct Hierarchy<'a> {
 #[derive(Serialize)]
 struct Instance<'a> {
     name: &'a str,
-    subcircuit: &'a str,
+    subcircuit: Cow<'a, str>,
     nodes: &'a [String],
     parameters: Vec<Parameter<'a>>,
 }
 
 #[derive(Serialize)]
 struct Definition<'a> {
-    name: &'a str,
+    name: Cow<'a, str>,
     ports: &'a [String],
     element_count: usize,
     parameters: Vec<Parameter<'a>>,
@@ -62,7 +63,7 @@ impl<'a> Hierarchy<'a> {
                     };
                     Some(Instance {
                         name: &element.name,
-                        subcircuit: subckt_name,
+                        subcircuit: name_without_branches(subckt_name),
                         nodes: &element.nodes,
                         parameters: instance_parameters(params),
                     })
@@ -72,7 +73,7 @@ impl<'a> Hierarchy<'a> {
                 .iter()
                 .filter(|definition| !nested_names.contains(&definition.name.to_ascii_uppercase()))
                 .map(|definition| Definition {
-                    name: &definition.name,
+                    name: name_without_branches(&definition.name),
                     ports: &definition.ports,
                     element_count: definition.elements().count(),
                     parameters: scalar_parameters(

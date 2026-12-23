@@ -3,7 +3,7 @@ mod expression_value_tests;
 
 use super::{Engine, SimulationError};
 use crate::abort_signal::{AbortSignal, NoAbort};
-use crate::netlist::{ElementKind, SourceSpec, StepCommand, StepTarget};
+use crate::netlist::{ElementKind, InstanceBodies, SourceSpec, StepCommand, StepTarget};
 use crate::netlist::{ModelDef, StepSweep};
 use crate::solver::SimulationResult;
 use crate::{Netlist, Value};
@@ -810,7 +810,7 @@ impl Engine {
     pub(in crate::engine) fn resolve_hierarchical_step_element<'a>(
         netlist: &'a Netlist,
         target_name: &str,
-    ) -> Result<&'a crate::netlist::Element, SimulationError> {
+    ) -> Result<Cow<'a, crate::netlist::Element>, SimulationError> {
         let segments = target_name.split(':').collect::<Vec<_>>();
         if segments.len() < 2 || segments.iter().any(|segment| segment.is_empty()) {
             return Err(SimulationError::Circuit(format!(
@@ -833,19 +833,21 @@ impl Engine {
                 segments[0]
             )));
         };
-        let mut subcircuit_name = subckt_name.as_str();
+        let bodies = InstanceBodies::new(netlist);
+        let mut path = root.name.clone();
+        let mut subcircuit_name = subckt_name.clone();
         for (index, segment) in segments[1..].iter().enumerate() {
             let definition = netlist
                 .subcircuits
                 .iter()
-                .find(|definition| definition.name.eq_ignore_ascii_case(subcircuit_name))
+                .find(|definition| definition.name.eq_ignore_ascii_case(&subcircuit_name))
                 .ok_or_else(|| {
                     SimulationError::Circuit(format!(
                         ".STEP hierarchical DEVICE target '{target_name}' references undefined subcircuit '{subcircuit_name}'"
                     ))
                 })?;
-            let element = definition
-                .elements()
+            let element = bodies
+                .elements(&path, definition)
                 .find(|element| element.name.eq_ignore_ascii_case(segment))
                 .ok_or_else(|| {
                     SimulationError::Circuit(format!(
@@ -861,7 +863,8 @@ impl Engine {
                     ".STEP hierarchical DEVICE path component '{segment}' in '{target_name}' is not a subcircuit instance"
                 )));
             };
-            subcircuit_name = subckt_name;
+            subcircuit_name = subckt_name.clone();
+            path = format!("{path}.{}", element.name);
         }
         unreachable!("hierarchical target has at least one child segment")
     }
@@ -1306,7 +1309,8 @@ impl Engine {
         };
 
         let (specialized_root, specialized_definitions) = Self::specialize_step_subcircuit(
-            &stepped.subcircuits,
+            &InstanceBodies::new(stepped),
+            &stepped.elements[root_index].name,
             &root_subcircuit,
             &segments[1..],
             target_name,
@@ -1322,8 +1326,12 @@ impl Engine {
         Ok(())
     }
 
+    /// A copy of `subcircuit_name` for the instance `instance`, with the
+    /// device `path` leads to from there set to `value`.
+    #[allow(clippy::too_many_arguments)]
     fn specialize_step_subcircuit(
-        definitions: &[crate::netlist::SubcircuitDef],
+        bodies: &InstanceBodies<'_>,
+        instance: &str,
         subcircuit_name: &str,
         path: &[&str],
         full_target: &str,
@@ -1331,6 +1339,7 @@ impl Engine {
         value: Value,
         depth: usize,
     ) -> Result<(String, Vec<crate::netlist::SubcircuitDef>), SimulationError> {
+        let definitions = &bodies.netlist().subcircuits;
         let original = definitions
             .iter()
             .find(|definition| definition.name.eq_ignore_ascii_case(subcircuit_name))
@@ -1344,11 +1353,9 @@ impl Engine {
                 ".STEP hierarchical DEVICE target '{full_target}' has no leaf device"
             ))
         })?;
-        let mut specialized = original.clone();
-        let element = specialized
-            .body
-            .elements_mut()
-            .find(|element| element.name.eq_ignore_ascii_case(target))
+        let (number, held) = bodies
+            .numbered_elements(instance, original)
+            .find(|(_, element)| element.name.eq_ignore_ascii_case(target))
             .ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     ".STEP hierarchical DEVICE target '{full_target}' cannot find '{target}' inside subcircuit '{}'",
@@ -1356,11 +1363,17 @@ impl Engine {
                 ))
             })?;
 
+        let mut specialized = original.clone();
+        let element = specialized
+            .body
+            .elements_mut()
+            .nth(number)
+            .expect("a copy of a definition has the definition's elements");
         let mut generated_definitions = Vec::new();
         if path.len() == 1 {
             Self::apply_device_step_value(&mut element.kind, param_name, value)?;
         } else {
-            let child_subcircuit = match &element.kind {
+            let child_subcircuit = match &held.kind {
                 ElementKind::Subcircuit { subckt_name, .. } => subckt_name.clone(),
                 _ => {
                     return Err(SimulationError::Circuit(format!(
@@ -1369,7 +1382,8 @@ impl Engine {
                 }
             };
             let (specialized_child, mut child_definitions) = Self::specialize_step_subcircuit(
-                definitions,
+                bodies,
+                &format!("{instance}.{}", held.name),
                 &child_subcircuit,
                 &path[1..],
                 full_target,

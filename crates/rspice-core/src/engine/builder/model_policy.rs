@@ -2,6 +2,7 @@
 
 use super::version_metadata::parse_dotted_version_metadata;
 use super::*;
+use crate::netlist::name_without_branches;
 
 /// Construct a Jiles-Atherton (magnetic-core) inductor instance and add it,
 /// together with its linear runtime companion, to the circuit.
@@ -358,6 +359,7 @@ pub(super) fn level7_refusal(
 /// Say once per model card that a PSpice BSIM3 card asking for an earlier
 /// BSIM3 version runs as version 3.3, as QSPICE runs it.
 pub(super) fn note_pspice_bsim3_version(model_name: &str, requested: &str) {
+    let model_name = name_without_branches(model_name);
     let line = format!(
         "Model '{model_name}' asks for BSIM3 version {requested}. RSpice runs it as BSIM3 version \
          3.3, as QSPICE does for a PSpice LEVEL=7 card."
@@ -1034,6 +1036,7 @@ pub(super) fn validate_bjt_model_level(
                 .chain(string_params.iter())
                 .any(|(key, _)| key.eq_ignore_ascii_case("EG")))
     {
+        let model = name_without_branches(model);
         let line =
             format!("BJT model '{model}': EG is not a VBIC parameter: use EA. EG is ignored.");
         if crate::log_scope::first_saying(&line) {
@@ -1824,6 +1827,7 @@ pub(super) fn settle_ltspice_switch_card_params(
     if dialect == SpiceDialect::Ngspice {
         for name in ["VSER", "LSER", "ONEWAY", "EPSILON"] {
             if params.remove(name).is_some() {
+                let model_name = name_without_branches(model_name);
                 log::warn!(
                     "Switch '{element_name}' model '{model_name}': ngspice does not define \
                      {name}; it was not applied"
@@ -1843,6 +1847,7 @@ pub(super) fn settle_ltspice_switch_card_params(
     }
     let passed_over = if level2 { "LSER" } else { "EPSILON" };
     if params.remove(passed_over).is_some() {
+        let model_name = name_without_branches(model_name);
         log::warn!(
             "Switch '{element_name}' model '{model_name}': {passed_over} does not apply at this \
              switch level, as in LTspice; it was not applied"

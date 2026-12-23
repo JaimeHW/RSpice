@@ -11,6 +11,7 @@ use super::data_table::data_table_parameter_name_is_valid;
 use super::expr::{behavioral_expression_references_runtime_quantity, eval_expression};
 use super::include::{ExpandedSource, ExpandedSourceItem};
 use super::lexer::{LexError, TokenKind, parse_spice_value, parse_spice_value_complete, tokenize};
+use super::local_names::{LocalReference, PossibleNames, name_without_branches};
 use super::mutual_inductor::{
     MutualInductorSemanticRecord, validate_mutual_inductor_semantic_records_with_abort,
 };
@@ -71,6 +72,9 @@ use root_redefinitions::{
 pub(super) use stream::NumericParseAbort;
 use stream::TokenStream;
 
+use super::InstanceBodies;
+use super::subcircuit_body::UnreadCard;
+pub(super) use instance_choice::{LateRefusal, leave_late_refusals};
 use option_names::OptionId;
 use temperature::{
     ParserTemperatures, TemperatureDirective, TemperaturePassError, apply_replayed_temperature,
@@ -174,6 +178,8 @@ mod dynamic_operators;
 mod elements;
 mod freq_synthesis;
 mod hb_card;
+mod instance_choice;
+mod instance_names;
 mod laplace_synthesis;
 mod line;
 mod machine;
@@ -1082,6 +1088,7 @@ fn parse_netlist_impl(
     if options.skip_unreferenced_models && state.spectre_statistics.variations.is_empty() {
         state.unreferenced_models = scans.unreferenced_models(&lines, abort)?;
     }
+    state.instance_names = scans.instance_names();
     state.options.replace_ground = preprocess.replace_ground;
     state.options.remove_unused = preprocess.remove_unused;
     state.options.add_resistors = preprocess.add_resistors;
@@ -1175,12 +1182,14 @@ fn parse_netlist_impl(
         state.options.seed = Some(seed);
     }
     let completion = (|| -> Result<(), ParseWithAbortError> {
-        resolve_pending_ako_models(
+        let refusals = resolve_pending_ako_models(
             &state.params,
             &mut state.models,
             std::mem::take(&mut state.pending_ako_models),
             &mut state.pending_xyce_diode_model_warnings,
-        )?;
+        );
+        leave_late_refusals(&mut state.subcircuits, refusals)?;
+        instance_choice::refuse_models_read_before_the_choice(&state)?;
         urc::expand_held_lines(&mut state, abort)?;
         state.temperature_options.resolve_scope(
             &mut state.scopes,
@@ -1303,8 +1312,8 @@ fn parse_netlist_impl(
     }
     let pending_xyce_diode_model_warnings =
         std::mem::take(&mut state.pending_xyce_diode_model_warnings);
-    validate_resistor_model_references_with_abort(&state, abort)?;
-    validate_coupling_model_references_with_abort(&state, abort)?;
+    validate_resistor_model_references_with_abort(&mut state, abort)?;
+    validate_coupling_model_references_with_abort(&mut state, abort)?;
 
     ensure_parse_not_aborted(abort)?;
     let root_redefinitions = std::mem::take(&mut state.root_redefinitions);
@@ -1316,6 +1325,7 @@ fn parse_netlist_impl(
             .reach_refuse("a root parameter or function is defined more than once");
     }
     let spice_dialect = state.spice_dialect;
+    let selected_temperatures = state.temperature_options.selected(&state.options);
     let mut netlist = state.into_netlist(
         title,
         input,
@@ -1325,6 +1335,18 @@ fn parse_netlist_impl(
     netlist.skip_unreferenced_models = options.skip_unreferenced_models;
     // Every card is read now, so a Xyce `YADC` can take its width from its card.
     elements::lower_xyce_adcs(&mut netlist)?;
+    // Which branches are taken can follow the temperature, as an error of
+    // the completion can.
+    instance_choice::settle_branches(&mut netlist).map_err(|error| {
+        TemperaturePassError::after_completion(
+            error.into(),
+            temperatures,
+            selected_temperatures,
+            last_temperature_directive,
+            options.default_temperature,
+            overrides,
+        )
+    })?;
     elements::warn_deprecated_xyce_y_devices(&mut netlist);
     if let Some(redefinitions) = replay.redefinitions {
         *redefinitions = root_redefinitions;
@@ -3178,7 +3200,7 @@ fn apply_deferred_source_boundaries(
             ExpandedSourceItem::EnterSource { path } => {
                 active_sources.push(ActiveSourceFrame {
                     path,
-                    entry_subckt_depth: state.subckt_stack.len(),
+                    entry_subckt_depth: state.open_subcircuits().count(),
                 });
             }
             ExpandedSourceItem::ExitSource { path, eof_line } => {
@@ -3873,7 +3895,11 @@ fn validate_source_subckt_depth(
     detected_at: NetlistSourceLocation,
     boundary: MissingSubcircuitEndsBoundary,
 ) -> Result<(), ParseWithAbortError> {
-    match state.subckt_stack.len().cmp(&source.entry_subckt_depth) {
+    match state
+        .open_subcircuits()
+        .count()
+        .cmp(&source.entry_subckt_depth)
+    {
         std::cmp::Ordering::Greater => Err(state
             .missing_subcircuit_ends(detected_at, boundary)
             .expect("greater subcircuit depth has an open frame")
@@ -4262,14 +4288,23 @@ fn load_pspice_generated_hdl(state: &mut ParseState) -> Result<(), ParseError> {
         Ok(())
     };
     load(&mut state.elements)?;
+    let mut refusals = Vec::new();
     let mut subcircuits: Vec<&mut SubcircuitDef> = state.subcircuits.iter_mut().collect();
     while let Some(subcircuit) = subcircuits.pop() {
-        for cards in subcircuit.body.cards_mut() {
-            load(&mut cards.elements)?;
+        for (scope, cards) in subcircuit.scoped_cards_mut() {
+            if let Err(error) = load(&mut cards.elements) {
+                refusals.push(LateRefusal {
+                    scope: Some(scope.to_owned()),
+                    element: None,
+                    origin: None,
+                    error,
+                });
+            }
         }
         subcircuits.extend(subcircuit.nested_subcircuits.iter_mut());
     }
     state.veriloga_includes.extend(includes);
+    leave_late_refusals(&mut state.subcircuits, refusals)?;
     Ok(())
 }
 
@@ -5500,42 +5535,85 @@ fn resolve_static_model_expression_params_with_abort(
     ensure_parse_not_aborted(abort)
 }
 
-fn validate_resistor_model_references_with_abort(
-    state: &ParseState,
-    abort: &dyn AbortSignal,
-) -> Result<(), ParseWithAbortError> {
-    ensure_parse_not_aborted(abort)?;
+/// Whether the deck declares the model a card names, in every subcircuit's
+/// scope; one that an `.if` branch declares is there for the instances that
+/// take the branch.
+fn declares_model(state: &ParseState) -> impl Fn(&str) -> bool + '_ {
     let models = state
         .models
         .iter()
         .map(|model| model.name.to_ascii_uppercase())
         .collect::<HashSet<_>>();
-    validate_resistor_model_references_in_elements_with_abort(&state.elements, &models, abort)?;
-    for (index, subckt) in state.subcircuits.iter().enumerate() {
-        poll_parse_abort(abort, index)?;
-        validate_resistor_model_references_in_subckt_with_abort(subckt, &models, abort)?;
+    let names = PossibleNames::of(&state.subcircuits);
+    move |name| {
+        names
+            .meanings(LocalReference::Model(None), name)
+            .into_iter()
+            .any(|meaning| models.contains(&meaning.to_ascii_uppercase()))
     }
+}
+
+fn validate_resistor_model_references_with_abort(
+    state: &mut ParseState,
+    abort: &dyn AbortSignal,
+) -> Result<(), ParseWithAbortError> {
+    check_elements(
+        state,
+        validate_resistor_model_references_in_elements_with_abort,
+        abort,
+    )
+}
+
+/// A check of elements against the models the deck declares.
+type ElementCheck =
+    fn(&[Element], &dyn Fn(&str) -> bool, &dyn AbortSignal) -> Result<(), ParseWithAbortError>;
+
+/// Run `check` on every element of the deck. What it refuses in an `.if`
+/// branch that each instance decides is left to the instances.
+fn check_elements(
+    state: &mut ParseState,
+    check: ElementCheck,
+    abort: &dyn AbortSignal,
+) -> Result<(), ParseWithAbortError> {
+    ensure_parse_not_aborted(abort)?;
+    let refusals = refused_elements(state, check, abort)?;
+    leave_late_refusals(&mut state.subcircuits, refusals)?;
     ensure_parse_not_aborted(abort)
 }
 
-fn validate_resistor_model_references_in_subckt_with_abort(
-    subckt: &SubcircuitDef,
-    models: &HashSet<String>,
+/// What `check` refuses in the deck's subcircuits.
+fn refused_elements(
+    state: &ParseState,
+    check: ElementCheck,
     abort: &dyn AbortSignal,
-) -> Result<(), ParseWithAbortError> {
-    for cards in subckt.body.cards() {
-        validate_resistor_model_references_in_elements_with_abort(&cards.elements, models, abort)?;
-    }
-    for (index, nested) in subckt.nested_subcircuits.iter().enumerate() {
+) -> Result<Vec<LateRefusal>, ParseWithAbortError> {
+    let models = declares_model(state);
+    check(&state.elements, &models, abort)?;
+    let mut refusals = Vec::new();
+    for (index, definition) in state.subcircuits.iter().enumerate() {
         poll_parse_abort(abort, index)?;
-        validate_resistor_model_references_in_subckt_with_abort(nested, models, abort)?;
+        for (scope, element) in definition
+            .scoped_cards()
+            .into_iter()
+            .flat_map(|(scope, cards)| cards.elements.iter().map(move |element| (scope, element)))
+        {
+            match check(std::slice::from_ref(element), &models, abort) {
+                Err(ParseWithAbortError::Parse(error)) => refusals.push(LateRefusal::of_element(
+                    error,
+                    scope,
+                    element,
+                    &state.element_origins,
+                )),
+                checked => checked?,
+            }
+        }
     }
-    Ok(())
+    Ok(refusals)
 }
 
 fn validate_resistor_model_references_in_elements_with_abort(
     elements: &[Element],
-    models: &HashSet<String>,
+    models: &dyn Fn(&str) -> bool,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     for (index, element) in elements.iter().enumerate() {
@@ -5553,13 +5631,13 @@ fn validate_resistor_model_references_in_elements_with_abort(
         }) {
             continue;
         }
-        let key = model.to_ascii_uppercase();
-        if !models.contains(&key) {
+        if !models(model) {
             return Err(ParseError::Syntax {
                 line: 0,
                 message: format!(
                     "Resistor '{}' references unknown model '{}'",
-                    element.name, model
+                    element.name,
+                    name_without_branches(model)
                 ),
             }
             .into());
@@ -5575,41 +5653,19 @@ fn validate_resistor_model_references_in_elements_with_abort(
 /// check until the complete deck is available preserves legal forward model
 /// references while still rejecting ordinary trailing identifiers.
 fn validate_coupling_model_references_with_abort(
-    state: &ParseState,
+    state: &mut ParseState,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
-    ensure_parse_not_aborted(abort)?;
-    let models = state
-        .models
-        .iter()
-        .map(|model| model.name.to_ascii_uppercase())
-        .collect::<HashSet<_>>();
-    validate_coupling_model_references_in_elements_with_abort(&state.elements, &models, abort)?;
-    for (index, subckt) in state.subcircuits.iter().enumerate() {
-        poll_parse_abort(abort, index)?;
-        validate_coupling_model_references_in_subckt_with_abort(subckt, &models, abort)?;
-    }
-    ensure_parse_not_aborted(abort)
-}
-
-fn validate_coupling_model_references_in_subckt_with_abort(
-    subckt: &SubcircuitDef,
-    models: &HashSet<String>,
-    abort: &dyn AbortSignal,
-) -> Result<(), ParseWithAbortError> {
-    for cards in subckt.body.cards() {
-        validate_coupling_model_references_in_elements_with_abort(&cards.elements, models, abort)?;
-    }
-    for (index, nested) in subckt.nested_subcircuits.iter().enumerate() {
-        poll_parse_abort(abort, index)?;
-        validate_coupling_model_references_in_subckt_with_abort(nested, models, abort)?;
-    }
-    Ok(())
+    check_elements(
+        state,
+        validate_coupling_model_references_in_elements_with_abort,
+        abort,
+    )
 }
 
 fn validate_coupling_model_references_in_elements_with_abort(
     elements: &[Element],
-    models: &HashSet<String>,
+    models: &dyn Fn(&str) -> bool,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     for (index, element) in elements.iter().enumerate() {
@@ -5620,14 +5676,15 @@ fn validate_coupling_model_references_in_elements_with_abort(
         else {
             continue;
         };
-        if models.contains(&model.to_ascii_uppercase()) {
+        if models(model) {
             continue;
         }
         return Err(ParseError::Syntax {
             line: 0,
             message: format!(
                 "Coupling '{}' references unknown model '{}'",
-                element.name, model
+                element.name,
+                name_without_branches(model)
             ),
         }
         .into());
@@ -5797,6 +5854,12 @@ fn process_card(
         state.skipped_model_cards += 1;
         return Ok(());
     }
+    let head = line.split_whitespace().next().unwrap_or_default();
+    if let Some(refusal) = state.whole_deck_card_refusal(head, line_num) {
+        return state
+            .leave_to_instances(refusal, line_num, origin, source_is_included)
+            .map_err(map_current_error);
+    }
     if forward_params::postpone_forward_reference(state, line, line_num, origin, source_is_included)
     {
         return Ok(());
@@ -5816,10 +5879,26 @@ fn process_card(
     {
         state.temperature_options.retain_scope_error(error)?;
     }
-    process_line_with_abort(line, line_num, origin, state, abort).map_err(|error| match error {
-        ParseWithAbortError::Aborted => ParseWithAbortError::Aborted,
-        ParseWithAbortError::Parse(error) => map_current_error(error),
-    })
+    let earlier_warnings = state.diagnostics.len();
+    let read = process_line_with_abort(line, line_num, origin, state, abort);
+    state.keep_warnings_with_branch(earlier_warnings);
+    let error = match read {
+        Err(ParseWithAbortError::Parse(error)) => error,
+        read => return read,
+    };
+    // An `.ends` that closes nothing in a branch leaves the blocks and
+    // subcircuits around it unbalanced for every instance, unless its
+    // `.subckt` is what could not be read.
+    let closes = line
+        .split_whitespace()
+        .next()
+        .is_some_and(|head| head.eq_ignore_ascii_case(".ends"));
+    if closes && !state.branch_is_unreadable() {
+        return Err(map_current_error(error));
+    }
+    state
+        .leave_to_instances(error, line_num, origin, source_is_included)
+        .map_err(map_current_error)
 }
 
 /// One logical `.OPTIONS` or `.TEMP` card, with its first physical line.

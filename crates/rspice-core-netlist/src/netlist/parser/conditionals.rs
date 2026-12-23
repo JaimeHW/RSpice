@@ -11,6 +11,10 @@
 //! (they may reference parameters that were never defined); their branches
 //! are unconditionally inactive.
 //!
+//! A condition in a subcircuit that reads what its instances can set is not
+//! decided here: every branch is read, and the block stays in the body for
+//! each instance to decide (see [`super::instance_choice`]).
+//!
 //! An expression failure leaves the decision unresolved for the current pass.
 //! No branch of that chain emits cards, but its structure is still validated.
 //! Independent later cards can select TEMP/TNOM; the retained error prevents
@@ -21,6 +25,8 @@
 //! condition that decided it. A branch inside a skipped branch is covered by
 //! the outer region. A chain left unresolved records nothing, because its
 //! retained error keeps the pass from publishing a netlist.
+
+use super::instance_choice::{InstanceBlock, InstanceValue};
 
 use super::*;
 
@@ -51,6 +57,43 @@ pub(super) struct ConditionalFrame {
     skipped_because: Option<UnreadSourceReason>,
     /// The condition of the branch this block took, as a reader writes it.
     taken_condition: Option<String>,
+    /// The branches kept for each instance to choose from, once one of the
+    /// block's conditions is an instance's to decide.
+    instance_block: Option<InstanceBlock>,
+}
+
+/// Why a condition decides nothing.
+enum Undecided {
+    Aborted,
+    /// It is wrong, whatever it reads.
+    Refused(ParseError),
+    /// It could not be evaluated, which a temperature set further down the
+    /// deck can change.
+    Unevaluated(ParseError),
+}
+
+impl From<ParseWithAbortError> for Undecided {
+    fn from(error: ParseWithAbortError) -> Self {
+        match error {
+            ParseWithAbortError::Aborted => Self::Aborted,
+            ParseWithAbortError::Parse(error) => Self::Refused(error),
+        }
+    }
+}
+
+impl From<ParseError> for Undecided {
+    fn from(error: ParseError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// What a condition decides as its card is read.
+enum Decision {
+    Holds(bool),
+    /// Each instance decides, by the value named.
+    PerInstance(InstanceValue),
+    /// It could not be evaluated; the error is kept for the end of the pass.
+    Unresolved,
 }
 
 impl ConditionalFrame {
@@ -64,17 +107,11 @@ impl ConditionalFrame {
         let Some(reason) = self.skipped_because.take() else {
             return;
         };
-        let first = self.branch_opened_at.line + 1;
-        let Some(last) = closed_at.line.checked_sub(1) else {
-            return;
-        };
-        if self.branch_opened_at.path == closed_at.path && first <= last {
-            unread.push(UnreadSourceRegion {
-                source: closed_at.path.clone(),
-                lines: first..=last,
-                reason,
-            });
-        }
+        unread.extend(UnreadSourceRegion::between(
+            &self.branch_opened_at,
+            closed_at,
+            reason,
+        ));
     }
 }
 
@@ -166,6 +203,42 @@ impl ParseState {
         self.conditional_stack.iter().any(|frame| !frame.active)
     }
 
+    /// The open blocks that each instance decides, outermost first.
+    pub(super) fn open_instance_blocks(&self) -> impl DoubleEndedIterator<Item = &InstanceBlock> {
+        self.conditional_stack
+            .iter()
+            .filter_map(|frame| frame.instance_block.as_ref())
+    }
+
+    /// The innermost of [`Self::open_instance_blocks`].
+    pub(super) fn open_instance_block(&self) -> Option<&InstanceBlock> {
+        self.open_instance_blocks().next_back()
+    }
+
+    /// Leave the branch of the innermost block that ends at the directive
+    /// `closed_at`, whether this pass skipped it or read it for the instances.
+    fn close_branch(
+        &mut self,
+        closed_at: &NetlistSourceLocation,
+        line_num: usize,
+    ) -> Result<(), ParseError> {
+        let Some(frame) = self.conditional_stack.last_mut() else {
+            return Ok(());
+        };
+        frame.close_branch(closed_at, &mut self.unread_source);
+        if frame.instance_block.is_some() && frame.active {
+            let branch = self.close_instance_branch(closed_at, line_num)?;
+            if let Some(block) = self
+                .conditional_stack
+                .last_mut()
+                .and_then(|frame| frame.instance_block.as_mut())
+            {
+                block.branches.push(branch);
+            }
+        }
+        Ok(())
+    }
+
     /// Parameter scope for evaluating a condition: subcircuit-local when
     /// inside a `.subckt` body, global otherwise.
     pub(super) fn condition_scope(&self) -> &ParamContext {
@@ -188,29 +261,39 @@ impl ParseState {
             ConditionalDirective::If(condition) => {
                 let parent_active = !self.conditionals_suppress();
                 let decision = if parent_active {
-                    self.condition_decision(condition, line_num, origin, abort)?
+                    self.decide(condition, line_num, origin, source_is_included, abort)?
                 } else {
-                    Some(false)
+                    Decision::Holds(false)
                 };
                 let reader_condition = condition_text(condition);
+                let (holds, instances) = match decision {
+                    Decision::Holds(holds) => (Some(holds), None),
+                    Decision::PerInstance(value) => (None, Some(value)),
+                    Decision::Unresolved => (None, None),
+                };
+                let for_instances = instances.is_some();
                 self.conditional_stack.push(ConditionalFrame {
-                    active: parent_active && decision == Some(true),
+                    active: parent_active && (holds == Some(true) || for_instances),
                     // Inside a suppressed region no branch may ever fire.
-                    branch_taken: decision == Some(true) || !parent_active,
-                    unresolved: decision.is_none(),
+                    branch_taken: holds == Some(true) || !parent_active,
+                    unresolved: holds.is_none() && !for_instances,
                     else_seen: false,
                     opened_at_line: line_num,
                     opened_at: origin.clone(),
                     opened_in_include: source_is_included,
                     branch_opened_at: origin.clone(),
-                    skipped_because: (parent_active && decision == Some(false)).then(|| {
+                    skipped_because: (parent_active && holds == Some(false)).then(|| {
                         UnreadSourceReason::ConditionalBranch {
                             condition: reader_condition.clone(),
                             holds: false,
                         }
                     }),
-                    taken_condition: (decision == Some(true)).then_some(reader_condition),
+                    taken_condition: (holds == Some(true)).then(|| reader_condition.clone()),
+                    instance_block: instances.map(InstanceBlock::on),
                 });
+                if for_instances {
+                    self.open_instance_branch(Some(reader_condition), origin);
+                }
             }
             ConditionalDirective::ElseIf(condition) => {
                 let parent_active = self
@@ -232,27 +315,50 @@ impl ParseState {
                     }
                     .into());
                 }
-                frame.close_branch(origin, &mut self.unread_source);
+                self.close_branch(origin, line_num)?;
+                let frame = self
+                    .conditional_stack
+                    .last_mut()
+                    .expect("frame checked above");
                 frame.branch_opened_at = origin.clone();
                 if frame.branch_taken || frame.unresolved || !parent_active {
                     frame.active = false;
                     frame.skipped_because = taken_branch_skips(frame, parent_active);
                 } else {
-                    let decision = self.condition_decision(condition, line_num, origin, abort)?;
+                    let decision =
+                        self.decide_next(condition, line_num, origin, source_is_included, abort)?;
                     let frame = self
                         .conditional_stack
                         .last_mut()
                         .expect("frame checked above");
                     let reader_condition = condition_text(condition);
-                    frame.active = decision == Some(true);
-                    frame.branch_taken = decision == Some(true);
-                    frame.unresolved = decision.is_none();
+                    let holds = match &decision {
+                        Decision::Holds(holds) => Some(*holds),
+                        Decision::PerInstance(_) | Decision::Unresolved => None,
+                    };
+                    frame.branch_taken = holds == Some(true);
+                    frame.unresolved = matches!(decision, Decision::Unresolved);
                     frame.skipped_because =
-                        (decision == Some(false)).then(|| UnreadSourceReason::ConditionalBranch {
+                        (holds == Some(false)).then(|| UnreadSourceReason::ConditionalBranch {
                             condition: reader_condition.clone(),
                             holds: false,
                         });
-                    frame.taken_condition = (decision == Some(true)).then_some(reader_condition);
+                    frame.taken_condition = (holds == Some(true)).then(|| reader_condition.clone());
+                    let mut for_instances = false;
+                    if let Decision::PerInstance(value) = decision {
+                        frame
+                            .instance_block
+                            .get_or_insert_with(|| InstanceBlock::on(value));
+                        for_instances = true;
+                    }
+                    frame.active = holds == Some(true) || for_instances;
+                    if for_instances {
+                        self.open_instance_branch(Some(reader_condition), origin);
+                    } else if frame.active && frame.instance_block.is_some() {
+                        // Whatever the conditions before it leave, this one
+                        // holds for.
+                        self.open_instance_branch(None, origin);
+                    }
                 }
             }
             ConditionalDirective::Else => {
@@ -275,34 +381,95 @@ impl ParseState {
                     }
                     .into());
                 }
-                frame.close_branch(origin, &mut self.unread_source);
+                self.close_branch(origin, line_num)?;
+                let frame = self
+                    .conditional_stack
+                    .last_mut()
+                    .expect("frame checked above");
                 frame.branch_opened_at = origin.clone();
                 frame.else_seen = true;
                 frame.active = parent_active && !frame.branch_taken && !frame.unresolved;
                 frame.skipped_because = taken_branch_skips(frame, parent_active);
                 frame.branch_taken = true;
+                if frame.active && frame.instance_block.is_some() {
+                    self.open_instance_branch(None, origin);
+                }
             }
             ConditionalDirective::EndIf => {
-                let mut frame = self
+                self.close_branch(origin, line_num)?;
+                let frame = self
                     .conditional_stack
                     .pop()
                     .ok_or_else(|| ParseError::Syntax {
                         line: line_num,
                         message: ".endif without a matching .if".to_string(),
                     })?;
-                frame.close_branch(origin, &mut self.unread_source);
+                if let Some(block) = frame.instance_block {
+                    self.finish_instance_block(block);
+                }
             }
         }
         Ok(())
     }
 
-    fn condition_decision(
+    /// Decide `condition`. One that cannot be decided in a branch of a block
+    /// around it is left to the instances that take that branch.
+    fn decide(
         &mut self,
         condition: &str,
         line_num: usize,
         origin: &NetlistSourceLocation,
+        source_is_included: bool,
         abort: &dyn AbortSignal,
-    ) -> Result<Option<bool>, ParseWithAbortError> {
+    ) -> Result<Decision, ParseWithAbortError> {
+        match self.condition_decision(condition, line_num, abort) {
+            Ok(decision) => return Ok(decision),
+            Err(Undecided::Aborted) => return Err(ParseWithAbortError::Aborted),
+            Err(Undecided::Refused(error)) => {
+                self.leave_to_instances(error, line_num, origin, source_is_included)?;
+            }
+            Err(Undecided::Unevaluated(error)) => {
+                if let Err(error) =
+                    self.leave_to_instances(error, line_num, origin, source_is_included)
+                {
+                    self.temperature_options
+                        .retain_card_error(error, line_num, origin);
+                }
+            }
+        }
+        Ok(Decision::Unresolved)
+    }
+
+    /// Decide the condition of an `.elseif`. When the instances choose from
+    /// the branches before it, one that cannot be decided is left to those
+    /// that reach it.
+    fn decide_next(
+        &mut self,
+        condition: &str,
+        line_num: usize,
+        origin: &NetlistSourceLocation,
+        source_is_included: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<Decision, ParseWithAbortError> {
+        let block = self.conditional_stack.last();
+        let Some(block) = block.and_then(|frame| frame.instance_block.as_ref()) else {
+            return self.decide(condition, line_num, origin, source_is_included, abort);
+        };
+        match self.condition_decision(condition, line_num, abort) {
+            Ok(decision) => Ok(decision),
+            Err(Undecided::Aborted) => Err(ParseWithAbortError::Aborted),
+            Err(Undecided::Refused(_) | Undecided::Unevaluated(_)) => {
+                Ok(Decision::PerInstance(block.depends_on.clone()))
+            }
+        }
+    }
+
+    fn condition_decision(
+        &self,
+        condition: &str,
+        line_num: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Decision, Undecided> {
         let text = condition.trim();
         if text.is_empty() {
             return Err(ParseError::Syntax {
@@ -311,25 +478,37 @@ impl ParseState {
             }
             .into());
         }
+        let invalid = |error: crate::netlist::expr::ExprError| ParseError::Syntax {
+            line: line_num,
+            message: format!("invalid conditional expression '{text}': {error}"),
+        };
+        if let Some(value) = self.instance_value_read_by(text, abort)? {
+            crate::netlist::expr::parse_expression(text).map_err(invalid)?;
+            if let Some(machine) = &self.open_machine {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "an .if inside the .machine block opened at line {} is decided once for \
+                         every instance, so it cannot depend on {value}. Write a whole .machine \
+                         block in each branch instead.",
+                        machine.opened_at()
+                    ),
+                }
+                .into());
+            }
+            return Ok(Decision::PerInstance(value));
+        }
         match crate::netlist::expr::eval_expression_complex_with_abort(
             text,
             self.condition_scope(),
             abort,
         ) {
-            Ok(value) => Ok(Some(value.re != 0.0)),
+            Ok(value) => Ok(Decision::Holds(value.re != 0.0)),
             Err(crate::netlist::expr::ExpressionEvaluationError::Aborted) => {
-                Err(ParseWithAbortError::Aborted)
+                Err(Undecided::Aborted)
             }
             Err(crate::netlist::expr::ExpressionEvaluationError::Expression(error)) => {
-                self.temperature_options.retain_card_error(
-                    ParseError::Syntax {
-                        line: line_num,
-                        message: format!("invalid conditional expression '{text}': {error}"),
-                    },
-                    line_num,
-                    origin,
-                );
-                Ok(None)
+                Err(Undecided::Unevaluated(invalid(error)))
             }
         }
     }

@@ -643,7 +643,7 @@ fn hash_subcircuits(hasher: &mut blake3::Hasher, subcircuits: &[SubcircuitDef]) 
     for subcircuit in subcircuits {
         hash_field(hasher, "name", &subcircuit.name);
         hash_field(hasher, "ports", &subcircuit.ports);
-        hash_field(hasher, "body", &subcircuit.body);
+        hash_field(hasher, "body", subcircuit.body.identity());
         hash_field(hasher, "params", &subcircuit.params);
         hash_field(hasher, "expr_params", &subcircuit.expr_params);
         hash_field(hasher, "string_params", &subcircuit.string_params);

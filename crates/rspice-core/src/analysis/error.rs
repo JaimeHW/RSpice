@@ -1200,6 +1200,27 @@ impl<C: ReservedBytes + ?Sized> ReservedBytes for &mut C {
 }
 
 impl SimulationError {
+    /// This error with what it says of the deck passed through `say`.
+    pub(crate) fn saying(self, say: impl Fn(String) -> String) -> Self {
+        match self {
+            Self::Circuit(text) => Self::Circuit(say(text)),
+            Self::ParameterDomain(text) => Self::ParameterDomain(say(text)),
+            Self::Netlist(text) => Self::Netlist(say(text)),
+            Self::UnsupportedCapability(mut error) => {
+                error.detail = say(std::mem::take(&mut error.detail));
+                error.module = error.module.take().map(&say);
+                error.suggestion = error.suggestion.take().map(&say);
+                Self::UnsupportedCapability(error)
+            }
+            Self::Elaboration(mut error) => {
+                error.detail = say(std::mem::take(&mut error.detail));
+                error.module = error.module.take().map(&say);
+                Self::Elaboration(error)
+            }
+            other => other,
+        }
+    }
+
     /// The typed failure of `container.try_reserve(additional)` (or its
     /// `_exact` form), naming the bytes the container needed.
     pub(crate) fn reserve_failed<C: ReservedBytes + ?Sized>(

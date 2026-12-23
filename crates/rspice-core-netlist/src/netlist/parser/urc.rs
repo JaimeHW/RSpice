@@ -47,6 +47,11 @@ impl UrcLines {
         })
     }
 
+    /// Whether `element`, a card of `scope`, is a line held for its model card.
+    pub(super) fn holds(&self, element: &Element, scope: Option<&str>) -> bool {
+        is_held(&self.held, element, scope)
+    }
+
     /// Whether an `S` card names an N-port model card (type `S` or `LIN`):
     /// one the deck declares anywhere, or one already read. The model is the
     /// last field before the first `name=value`.
@@ -247,16 +252,23 @@ pub(super) fn expand_held_lines(
         origins: &mut state.element_origins,
         diode_models: Vec::new(),
         per_instance: Default::default(),
+        refusals: Vec::new(),
     };
     ladders.expand(&mut state.elements, None, abort)?;
     ladders.expand_subcircuits(&mut state.subcircuits, abort)?;
     let (diode_models, per_instance) = (ladders.diode_models, ladders.per_instance);
+    leave_late_refusals(&mut state.subcircuits, ladders.refusals)?;
     state.models.extend(diode_models);
     // Each ladder element carries its line's origin; the line itself is gone.
     for key in held.difference(&per_instance) {
         state.element_origins.remove(key);
     }
     Ok(())
+}
+
+fn is_held(held: &rustc_hash::FxHashSet<String>, element: &Element, scope: Option<&str>) -> bool {
+    matches!(element.kind, ElementKind::Xspice { .. })
+        && held.contains(&element_origin_key(scope, &element.name))
 }
 
 struct Ladders<'a> {
@@ -268,6 +280,7 @@ struct Ladders<'a> {
     diode_models: Vec<ModelDef>,
     /// The origin keys of the lines each instance builds for itself.
     per_instance: rustc_hash::FxHashSet<String>,
+    refusals: Vec<LateRefusal>,
 }
 
 impl Ladders<'_> {
@@ -287,10 +300,7 @@ impl Ladders<'_> {
     }
 
     fn is_held(&self, element: &Element, scope: Option<&str>) -> bool {
-        matches!(element.kind, ElementKind::Xspice { .. })
-            && self
-                .held
-                .contains(&element_origin_key(scope, &element.name))
+        is_held(self.held, element, scope)
     }
 
     fn expand(
@@ -306,7 +316,19 @@ impl Ladders<'_> {
         for (index, element) in std::mem::take(elements).into_iter().enumerate() {
             poll_parse_abort(abort, index)?;
             if self.is_held(&element, scope) {
-                self.ladder(element, scope, &mut expanded)?;
+                let origin = self
+                    .origins
+                    .get(&element_origin_key(scope, &element.name))
+                    .cloned();
+                match self.ladder(element, scope, &mut expanded) {
+                    Err(ParseWithAbortError::Parse(error)) => self.refusals.push(LateRefusal {
+                        scope: scope.map(str::to_owned),
+                        element: None,
+                        origin,
+                        error,
+                    }),
+                    built => built?,
+                }
             } else {
                 expanded.push(element);
             }

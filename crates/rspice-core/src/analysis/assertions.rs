@@ -47,6 +47,7 @@ use crate::netlist::expr::{BinOpKind, Expr, UnaryOpKind};
 use crate::netlist::{
     AssertAnalysis, AssertCheck, AssertLevel, AssertSample, AssertStatement, AssertTarget, Element,
     ElementKind, Flattener, Netlist, NetlistSourceLocation, ParamContext, canonical_symbol,
+    name_without_branches,
 };
 use crate::solver::SimulationResult;
 
@@ -2111,7 +2112,8 @@ fn instances(netlist: &Netlist, target: &AssertTarget) -> Result<Vec<String>, St
         AssertTarget::Model(model) => elements
             .iter()
             .filter(|element| {
-                model_name(&element.kind).is_some_and(|name| name.eq_ignore_ascii_case(model))
+                model_name(&element.kind)
+                    .is_some_and(|name| name_without_branches(name).eq_ignore_ascii_case(model))
             })
             .map(|element| element.name.clone())
             .collect(),

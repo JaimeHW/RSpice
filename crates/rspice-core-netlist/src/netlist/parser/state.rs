@@ -43,20 +43,42 @@ impl ElementNameRegistry {
         scope: &str,
         line: usize,
     ) -> Result<(), ParseError> {
+        self.register_inside(&[], elements, authored_name, scope, line)
+    }
+
+    /// [`Self::register`], for the cards of an `.if` branch, which cannot
+    /// take a name written before it in the bodies `around` it.
+    pub(super) fn register_inside(
+        &mut self,
+        around: &[SubcktFrame],
+        elements: &[Element],
+        authored_name: Option<&str>,
+        scope: &str,
+        line: usize,
+    ) -> Result<(), ParseError> {
         for (index, element) in elements.iter().enumerate() {
             let spelling = authored_name
                 .filter(|name| index == 0 && name.eq_ignore_ascii_case(&element.name))
                 .unwrap_or(&element.name);
-            match self.origins.entry(CaselessName(spelling.to_owned())) {
+            let name = CaselessName(spelling.to_owned());
+            let duplicate = |first: &CaselessName, first_line: usize| ParseError::DuplicateName {
+                canonical_name: first.0.to_ascii_uppercase(),
+                first_name: first.0.clone(),
+                duplicate_name: spelling.to_string(),
+                scope: scope.to_string(),
+                first_line,
+                duplicate_line: line,
+            };
+            let around = around.iter().rev();
+            if let Some((first, line)) = around
+                .filter_map(|frame| frame.element_names.origins.get_key_value(&name))
+                .next()
+            {
+                return Err(duplicate(first, *line));
+            }
+            match self.origins.entry(name) {
                 std::collections::hash_map::Entry::Occupied(first) => {
-                    return Err(ParseError::DuplicateName {
-                        canonical_name: first.key().0.to_ascii_uppercase(),
-                        first_name: first.key().0.clone(),
-                        duplicate_name: spelling.to_string(),
-                        scope: scope.to_string(),
-                        first_line: *first.get(),
-                        duplicate_line: line,
-                    });
+                    return Err(duplicate(first.key(), *first.get()));
                 }
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(line);
@@ -88,15 +110,51 @@ impl ElementNameRegistry {
     }
 }
 
+/// A subcircuit being read, or a branch of an `.if` in it that each instance
+/// decides, whose cards are kept apart.
 #[derive(Debug, Clone)]
 pub(super) struct SubcktFrame {
+    pub(super) role: FrameRole,
+    /// The definition; a branch has the header of the subcircuit it is in.
     pub(super) def: SubcircuitDef,
+    /// What the names and elements written here are filed under.
     pub(super) qualified_name: String,
     pub(super) opened_at: NetlistSourceLocation,
     pub(super) local_params: ParamContext,
-    pub(super) nested_aliases: HashMap<String, String>,
-    pub(super) local_model_aliases: HashMap<String, String>,
+    /// The names its own cards take.
     pub(super) element_names: ElementNameRegistry,
+    /// What the cards read so far define that an instance can change.
+    pub(super) varying: instance_choice::VaryingNames,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FrameRole {
+    Subcircuit,
+    Branch(OpenBranch),
+}
+
+impl FrameRole {
+    /// Of the frames `around` one of this role, those whose cards an instance
+    /// can have beside its own.
+    pub(super) fn bodies_around<'a>(&self, around: &'a [SubcktFrame]) -> &'a [SubcktFrame] {
+        if *self == Self::Subcircuit {
+            return &[];
+        }
+        let subcircuit = around
+            .iter()
+            .rposition(|frame| frame.role == Self::Subcircuit);
+        &around[subcircuit.unwrap_or_default()..]
+    }
+}
+
+/// What is known of a branch besides its cards while they are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OpenBranch {
+    /// The condition as the deck writes it; `None` for `.else`.
+    pub(super) condition: Option<String>,
+    /// The first card that could not be read.
+    pub(super) unread: Option<UnreadCard>,
+    pub(super) warnings: Vec<ParseDiagnostic>,
 }
 
 #[derive(Debug)]
@@ -183,6 +241,10 @@ pub(super) struct ParseState {
         Option<std::sync::Arc<super::model_references::UnreferencedModels>>,
     /// How many `.model` cards were skipped.
     pub(super) skipped_model_cards: usize,
+    /// What the deck's instances set, when a subcircuit holds an `.if`.
+    pub(super) instance_names: Option<std::sync::Arc<super::instance_names::InstanceNames>>,
+    /// What the branches its instances decide are filed under, in upper case.
+    pub(super) branch_scopes: rustc_hash::FxHashSet<String>,
 }
 
 impl ParseState {
@@ -243,6 +305,8 @@ impl ParseState {
             urc_lines: Default::default(),
             unreferenced_models: None,
             skipped_model_cards: 0,
+            instance_names: None,
+            branch_scopes: Default::default(),
         }
     }
 
@@ -251,7 +315,7 @@ impl ParseState {
     }
 
     pub(super) fn into_netlist(
-        self,
+        mut self,
         title: String,
         input: &str,
         detected_at: NetlistSourceLocation,
@@ -267,7 +331,7 @@ impl ParseState {
             }
             .into());
         }
-        if let Some(frame) = self.subckt_stack.last() {
+        if let Some(frame) = self.open_subcircuit() {
             return Err(Self::missing_subcircuit_ends_error(
                 frame,
                 detected_at,
@@ -275,9 +339,8 @@ impl ParseState {
             )
             .into());
         }
+        instance_choice::check_couplings(&mut self, abort)?;
         let params = self.params;
-
-        validate_mutual_inductor_semantic_records_with_abort(&self.mutual_inductor_records, abort)?;
 
         let mut analyses = self.analyses;
         resolve_implicit_step_targets(&mut analyses, &params);
@@ -390,13 +453,24 @@ impl ParseState {
         Ok(netlist)
     }
 
+    /// The subcircuits being read, outermost first.
+    pub(super) fn open_subcircuits(&self) -> impl DoubleEndedIterator<Item = &SubcktFrame> {
+        self.subckt_stack
+            .iter()
+            .filter(|frame| frame.role == FrameRole::Subcircuit)
+    }
+
+    /// The subcircuit the next card is in.
+    pub(super) fn open_subcircuit(&self) -> Option<&SubcktFrame> {
+        self.open_subcircuits().next_back()
+    }
+
     pub(super) fn missing_subcircuit_ends(
         &self,
         detected_at: NetlistSourceLocation,
         boundary: MissingSubcircuitEndsBoundary,
     ) -> Option<ParseError> {
-        self.subckt_stack
-            .last()
+        self.open_subcircuit()
             .map(|frame| Self::missing_subcircuit_ends_error(frame, detected_at, boundary))
     }
 

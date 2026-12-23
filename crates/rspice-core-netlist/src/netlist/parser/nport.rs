@@ -163,7 +163,8 @@ fn or_list(words: &[&str]) -> String {
 /// sentence that refuses one. The card's file, if it names one, is not
 /// looked for here: paths resolve once the deck is read.
 pub fn check_nport_model_card(model: &ModelDef) -> Result<(), String> {
-    let refuse = |message: String| format!(".model {}: {message}", model.name);
+    let name = super::name_without_branches(&model.name);
+    let refuse = |message: String| format!(".model {name}: {message}");
     for (name, _) in &model.params {
         let (canonical, kind) = nport_parameter(name).map_err(refuse)?;
         match kind {

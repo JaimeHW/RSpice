@@ -98,7 +98,7 @@ pub(super) fn record(
         circuit.device_model_safety.insert(
             device.to_ascii_uppercase(),
             DeviceModelSafety {
-                model_name: model_name.into(),
+                model_name: crate::netlist::name_without_branches(model_name).into_owned(),
                 model_type: model_type.into(),
                 generated: false,
                 bjt_family: None,
