@@ -1395,14 +1395,14 @@
       "note": "abort polls a completed operating point performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 31.0
+      "value": 34.0
     },
     {
       "metric": "dc.abort_polls",
       "note": "abort polls a completed 101-point DC sweep performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 531.0
+      "value": 535.0
     },
     {
       "metric": "dc.abort_polls_after_cancel",
@@ -1423,7 +1423,7 @@
       "note": "abort polls a completed 200-point AC sweep performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 631.0
+      "value": 634.0
     },
     {
       "metric": "ac.abort_polls_after_cancel",
@@ -1451,14 +1451,14 @@
       "note": "accepted transient samples; adaptive, so judged against a tolerance",
       "tolerance": 0.1,
       "unit": "points",
-      "value": 1009.0
+      "value": 1017.0
     },
     {
       "metric": "tran.abort_polls",
       "note": "abort polls a completed transient performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 3128.0
+      "value": 3157.0
     },
     {
       "metric": "tran.abort_polls_after_cancel",
@@ -1479,7 +1479,7 @@
       "note": "serialized bytes of the shared transient document per accepted point",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 137.20812685827553
+      "value": 137.55162241887905
     },
     {
       "metric": "noise.points",
@@ -1493,14 +1493,14 @@
       "note": "abort polls a completed 120-point noise sweep performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 271.0
+      "value": 274.0
     },
     {
       "metric": "hb.abort_polls",
       "note": "abort polls a completed harmonic balance performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 28.0
+      "value": 31.0
     },
     {
       "metric": "hb.newton_iterations",
@@ -1514,7 +1514,7 @@
       "note": "abort polls for PSS, including cancellation before every Newton solve and a solved doubled grid for waveform accuracy qualification",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 10458.0
+      "value": 10842.0
     },
     {
       "metric": "pss.shooting_iterations",
@@ -1528,28 +1528,28 @@
       "note": "retained points over input points at 1e-4 absolute / 1e-3 relative tolerance",
       "tolerance": 0.05,
       "unit": "ratio",
-      "value": 0.9940535183349851
+      "value": 0.9901671583087512
     },
     {
       "metric": "compression.worst_tolerance_utilization",
       "note": "worst reconstruction error as a fraction of the tolerance it was allowed",
       "tolerance": 0.25,
       "unit": "ratio",
-      "value": 0.8079720611431664
+      "value": 0.37367769001844436
     },
     {
       "metric": "checkpoint.unpacked_bytes",
       "note": "canonical checkpoint text size for a fixed first segment",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 2869.0
+      "value": 2892.0
     },
     {
       "metric": "checkpoint.packed_over_unpacked",
       "note": "packed envelope size relative to the canonical text it authenticates",
       "tolerance": 0.2,
       "unit": "ratio",
-      "value": 0.39107703032415475
+      "value": 0.3914246196403873
     }
   ],
   "schema": "rspice-qualification-baseline",
