@@ -904,6 +904,103 @@ fn a_dc_sweep_keeps_apart_module_variables_that_differ_in_case() {
     }
 }
 
+/// An output reads the variable it spells, of two its module tells apart by
+/// case alone, as a probe, as a bare name and within an expression.
+#[test]
+fn outputs_of_variables_alike_but_for_case_read_each_its_own() {
+    let directory =
+        std::env::temp_dir().join(format!("rspice_app_runs_two_cases_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create the model directory");
+    let model = directory.join("twins.va");
+    std::fs::write(
+        &model,
+        "`include \"disciplines.vams\"\n\
+         module twins(inp);\n\
+         \x20 inout inp;\n\
+         \x20 electrical inp;\n\
+         \x20 (* desc=\"Rises.\" *) real gm;\n\
+         \x20 (* desc=\"Falls.\" *) real GM;\n\
+         \x20 real hid;\n\
+         \x20 real HID;\n\
+         \x20 analog begin\n\
+         \x20   gm = 1.0e-3 * V(inp);\n\
+         \x20   GM = 5.0e-3 - 2.0e-3 * V(inp);\n\
+         \x20   hid = 2.0 * gm;\n\
+         \x20   HID = 2.0 * GM;\n\
+         \x20   I(inp) <+ gm;\n\
+         \x20 end\n\
+         endmodule\n",
+    )
+    .expect("write the model");
+    let deck = format!(
+        "Two cases\nV1 pos 0 DC 0.5 SIN(0.5 0.25 100meg)\nV2 neg 0 DC 0\nR1 pos neg 1k\n\
+         X1 pos twins\n.va \"{}\" twins\n.save all @X1[hid] @X1[HID]\n.end\n",
+        model.display().to_string().replace('\\', "/")
+    );
+    let transient = AnalysisSpec::Transient {
+        stop_time: 1e-8,
+        step_time: 1e-10,
+        start_time: 0.0,
+        max_timestep: Some(1e-10),
+        uic: false,
+    };
+    // An operating point reports the described variables.
+    let unlisted = [
+        output("Rising unlisted", "@X1[hid]"),
+        output("Falling unlisted", "@X1[HID]"),
+    ];
+    let asked = [
+        output("Input", "V(pos)"),
+        output("Rising probe", "@X1[gm]"),
+        output("Falling probe", "@x1[GM]"),
+        output("Rising name", "X1:gm"),
+        output("Falling name", "X1:GM"),
+        output("Sum", "X1:gm + X1:GM"),
+    ];
+    let every = asked.iter().chain(&unlisted).cloned().collect::<Vec<_>>();
+    let runs = [
+        ("transient", transient, &every[..]),
+        ("sweep", dc(false, false), &every),
+        ("operating point", AnalysisSpec::dc_op(), &asked),
+    ]
+    .map(|(kind, spec, outputs)| {
+        let run = run(&deck, spec, outputs, OutputSelectionMode::ExplicitOnly);
+        (kind, run, outputs)
+    });
+    let _ = std::fs::remove_dir_all(&directory);
+    for (kind, run, outputs) in &runs {
+        let samples = |name: &str| {
+            materialized(run, name, 1)[0]
+                .y
+                .read_whole()
+                .unwrap()
+                .to_vec()
+        };
+        let input = samples("Input");
+        let rising = |volts: f64| 1e-3 * volts;
+        let falling = |volts: f64| 5e-3 - 2e-3 * volts;
+        let expected: [(&str, &dyn Fn(f64) -> f64); 7] = [
+            ("Rising probe", &rising),
+            ("Falling probe", &falling),
+            ("Rising name", &rising),
+            ("Falling name", &falling),
+            ("Rising unlisted", &|volts| 2.0 * rising(volts)),
+            ("Falling unlisted", &|volts| 2.0 * falling(volts)),
+            ("Sum", &|volts| rising(volts) + falling(volts)),
+        ];
+        for (name, value) in expected {
+            if !outputs.iter().any(|output| output.name == name) {
+                continue;
+            }
+            let read = samples(name);
+            assert_eq!(read.len(), input.len(), "{kind} {name}");
+            for (read, volts) in read.iter().zip(&input) {
+                assert_close(*read, value(*volts));
+            }
+        }
+    }
+}
+
 /// `X1:vin` names the module's variable and `X2:vin` the subcircuit's own
 /// node of the same name: the instance's module decides, not the spelling.
 /// Save all names the node as a voltage and leaves the variable as it is.
