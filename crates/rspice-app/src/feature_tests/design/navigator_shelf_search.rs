@@ -63,6 +63,8 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("vacuum tube", &["Triode", "Pentode"]),
     ("triode", &["Triode"]),
     ("beam tetrode", &["Pentode"]),
+    ("coupler", &["Directional Coupler"]),
+    ("rat race", &["Directional Coupler"]),
     ("vcvs", &["VCVS (E)"]),
     ("switch", &["V-Switch (S)"]),
     ("s/h", &["Sample & Hold"]),

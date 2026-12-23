@@ -4824,6 +4824,8 @@ mod tests {
                 "RSPICE_FN_GATEDRV",
                 "RSPICE_FN_TRIODE",
                 "RSPICE_FN_PENTODE",
+                "RSPICE_FN_COUPLER",
+                "RSPICE_FN_COUPLER_FLAT",
                 "RSPICE_FN_MLIN",
                 "RSPICE_FN_CPMLIN",
                 "RSPICE_FN_MSOPEN",

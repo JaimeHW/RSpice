@@ -1098,3 +1098,118 @@ fn a_placed_pentode_shares_its_current_between_plate_and_screen() {
         );
     }
 }
+
+/// Places a directional coupler `name` with a 2 V source behind 50 Ω at IN, so
+/// that a wave of 1 V enters it, and 50 Ω at every other port.
+fn terminated_coupler(bench: &mut Bench, name: &str, source_value: &str, params: &str) {
+    let [source, input, through, coupled, isolated] =
+        ["s", "i", "t", "c", "x"].map(|net| format!("{net}{name}"));
+    let v = format!("V{name}");
+    bench.primitive(
+        ComponentType::VoltageSource,
+        &v,
+        source_value,
+        &[&source, "0"],
+    );
+    for (index, nets) in [
+        [source.as_str(), &input],
+        [&through, "0"],
+        [&coupled, "0"],
+        [&isolated, "0"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        bench.primitive(
+            ComponentType::Resistor,
+            &format!("R{index}{name}"),
+            "50",
+            nets,
+        );
+    }
+    bench.part(
+        "rspice.functional.directional_coupler",
+        name,
+        params,
+        &[&input, &through, &coupled, &isolated],
+    );
+}
+
+/// A 90° coupler is a pair of quarter-wave lines, which couple nothing at
+/// DC; a 0° or 180° one couples alike at every frequency. Each phase runs the
+/// subcircuit that has it, and its card carries what that subcircuit reads.
+#[test]
+fn a_placed_directional_coupler_couples_at_the_phase_it_is_set_to() {
+    let mut bench = Bench::default();
+    // The 90° coupler is read at its centre frequency and the flat ones at DC.
+    for (name, source_value, params) in [
+        ("X1", "AC 2", "COUPLING=10 F0=2G"),
+        ("X2", "2", "COUPLING=10 PHASE=0° F0=2G"),
+        ("X3", "2", "COUPLING=10 PHASE=180° F0=2G"),
+    ] {
+        terminated_coupler(&mut bench, name, source_value, params);
+    }
+    assert_eq!(
+        bench.card("X1"),
+        "X1 iX1 tX1 cX1 xX1 RSPICE_FN_COUPLER COUPLING=10 F0=2G"
+    );
+    assert_eq!(
+        bench.card("X2"),
+        "X2 iX2 tX2 cX2 xX2 RSPICE_FN_COUPLER_FLAT COUPLING=10 PHASE=0"
+    );
+    assert_eq!(
+        bench.card("X3"),
+        "X3 iX3 tX3 cX3 xX3 RSPICE_FN_COUPLER_FLAT COUPLING=10 PHASE=180"
+    );
+    let coupled = 0.1_f64.sqrt();
+    let through = 0.9_f64.sqrt();
+    let nodes = [
+        ("tX2", through),
+        ("cX2", coupled),
+        ("xX2", 0.0),
+        ("tX3", through),
+        ("cX3", -coupled),
+        ("xX3", 0.0),
+    ];
+    for ((node, expected), volts) in nodes
+        .iter()
+        .zip(bench.operating_points(&nodes.map(|(node, _)| node)))
+    {
+        assert!((volts - expected).abs() < 1e-4, "{node}: {volts}");
+    }
+    for (node, expected) in [("tX1", through), ("cX1", coupled), ("xX1", 0.0)] {
+        let volts = bench.ac_magnitude(node, 2e9);
+        assert!((volts - expected).abs() < 1e-4, "{node}: {volts}");
+    }
+
+    // A coupling no passive coupler has is held to one that it can have: what
+    // leaves the ports, the wave back out of IN included, is at most the 1 V
+    // that enters.
+    let mut bench = Bench::default();
+    let mut edges = Vec::new();
+    for edge in ["COUPLING=0", "COUPLING=-3", "COUPLING=3.01 DIRECTIVITY=0"] {
+        for phase in ["0°", "90°", "180°"] {
+            let name = format!("X{}", edges.len() + 1);
+            let params = format!("{edge} PHASE={phase} F0=2G");
+            terminated_coupler(&mut bench, &name, "AC 2", &params);
+            edges.push((name, params));
+        }
+    }
+    let points = Engine::default()
+        .run_ac(&bench.deck(), &[0.5e9, 2e9])
+        .expect("every coupler runs");
+    for point in &points {
+        for (name, params) in &edges {
+            let leaving = ["i", "t", "c", "x"].map(|port| {
+                let node = format!("{port}{name}");
+                let at = (point.node_names.iter())
+                    .position(|named| named.eq_ignore_ascii_case(&node))
+                    .expect("the port's node");
+                let entering = if port == "i" { 1.0 } else { 0.0 };
+                (point.voltages[at] - entering).norm_sqr()
+            });
+            let power = leaving.iter().sum::<f64>();
+            assert!(power < 1.0 + 1e-6, "{params}: {power}");
+        }
+    }
+}

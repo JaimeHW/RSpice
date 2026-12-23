@@ -1063,7 +1063,7 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         use rspice_design::schematic::functional_catalog::{
-            functional_card_nodes, functional_card_parameters, grounded_inputs,
+            deck_subcircuit, functional_card_nodes, functional_card_parameters, grounded_inputs,
             validate_builtin_functional_binding,
         };
         let descriptor = match validate_builtin_functional_binding(binding) {
@@ -1115,9 +1115,7 @@ impl<'a> NetlistGenerator<'a> {
         };
         // A placement that keeps older text than this build's library writes
         // runs that text, defined in the deck under a name of its own.
-        let (subcircuit, block) =
-            rspice_design::schematic::functional_catalog::deck_subcircuit(binding)
-                .unwrap_or_else(|| (descriptor.subcircuit.to_owned(), None));
+        let (subcircuit, block) = deck_subcircuit(descriptor, binding, &component.params);
         if let Some(block) = block {
             self.kept_parts.entry(subcircuit.clone()).or_insert(block);
         }

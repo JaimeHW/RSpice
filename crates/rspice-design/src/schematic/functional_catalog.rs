@@ -20,6 +20,7 @@ use super::{
 };
 use crate::symbol_generation::{GENERATED_WIDTH, GeneratedPin, GeneratedSymbol};
 
+mod coupler;
 mod discrete;
 mod logic;
 mod microstrip;
@@ -44,6 +45,18 @@ pub struct FunctionalChoice {
     pub label: &'static str,
     /// What the instance card passes to the subcircuit.
     pub value: &'static str,
+    /// The subcircuit the part instantiates at this setting, when that is not
+    /// its own. It has the part's pins, and the card gives it the selector's
+    /// value, which the part's own does not read.
+    pub subcircuit: Option<&'static str>,
+}
+
+impl FunctionalChoice {
+    /// The setting, at which the part instantiates `subcircuit`.
+    const fn runs(mut self, subcircuit: &'static str) -> Self {
+        self.subcircuit = Some(subcircuit);
+        self
+    }
 }
 
 /// One subcircuit parameter as the parameter sheet presents it.
@@ -227,7 +240,11 @@ const fn selector(
 }
 
 const fn choice(label: &'static str, value: &'static str) -> FunctionalChoice {
-    FunctionalChoice { label, value }
+    FunctionalChoice {
+        label,
+        value,
+        subcircuit: None,
+    }
 }
 
 use PortDirection::{In, InOut, Out, Supply};
@@ -1235,6 +1252,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     discrete::IGBT,
     tubes::TRIODE,
     tubes::PENTODE,
+    coupler::DIRECTIONAL_COUPLER,
     microstrip::MICROSTRIP_LINE,
     microstrip::COUPLED_MICROSTRIP,
     microstrip::MICROSTRIP_OPEN,
@@ -1341,14 +1359,34 @@ fn placed_binding(
     binding
 }
 
-/// The text this build's library writes for `descriptor`, as a placement
-/// keeps it: the part's subcircuit and the version that wrote it.
-pub fn library_text(descriptor: &FunctionalPartDescriptor) -> Option<KeptPartText> {
-    rspice_core_netlist::netlist::functional_part_text(descriptor.subcircuit).map(|text| {
-        KeptPartText {
-            text: text.to_owned(),
-            version: rspice_core_base::builtin_lib::LIBRARY_VERSION.to_owned(),
+/// The subcircuits a placement of `descriptor` may instantiate: its own, then
+/// those some of its settings run instead.
+fn part_subcircuits(descriptor: &FunctionalPartDescriptor) -> Vec<&'static str> {
+    let mut names = vec![descriptor.subcircuit];
+    for name in descriptor
+        .parameters
+        .iter()
+        .flat_map(|parameter| parameter.choices)
+        .filter_map(|choice| choice.subcircuit)
+    {
+        if !names.contains(&name) {
+            names.push(name);
         }
+    }
+    names
+}
+
+/// The text this build's library writes for `descriptor`, as a placement
+/// keeps it: the blocks of the subcircuits it may instantiate, its own first,
+/// and the version that wrote them.
+pub fn library_text(descriptor: &FunctionalPartDescriptor) -> Option<KeptPartText> {
+    let blocks = part_subcircuits(descriptor)
+        .into_iter()
+        .map(rspice_core_netlist::netlist::functional_part_text)
+        .collect::<Option<Vec<_>>>()?;
+    Some(KeptPartText {
+        text: blocks.join("\n"),
+        version: rspice_core_base::builtin_lib::LIBRARY_VERSION.to_owned(),
     })
 }
 
@@ -1358,12 +1396,25 @@ pub fn library_text(descriptor: &FunctionalPartDescriptor) -> Option<KeptPartTex
 pub fn older_kept_text(binding: &LibraryCellInstance) -> Option<&KeptPartText> {
     let contract = binding.builtin_functional.as_ref()?;
     let kept = contract.kept.as_ref()?;
-    let current = rspice_core_netlist::netlist::functional_part_text(&contract.subcircuit);
-    (current != Some(kept.text.as_str())).then_some(kept)
+    let current = functional_part(&contract.stable_id).and_then(library_text);
+    current
+        .is_none_or(|current| current.text != kept.text)
+        .then_some(kept)
 }
 
-/// The pins and parameters a part's text declares on its `.subckt` line and
-/// the `+` lines that continue it.
+/// The `.subckt` … `.ends` blocks of a part's text.
+fn subcircuit_blocks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let next = text.find("\n.subckt ");
+        rest = next.map(|at| &text[at + 1..]);
+        Some(next.map_or(text, |at| &text[..at]))
+    })
+}
+
+/// The pins and parameters a part's text declares on its `.subckt` lines and
+/// the `+` lines that continue them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclaredInterface {
     /// Its ports, in connection order.
@@ -1374,11 +1425,30 @@ pub struct DeclaredInterface {
     pub defaults: Vec<String>,
 }
 
-/// What `text`, a `.subckt` … `.ends` block, declares on its first line and
-/// the `+` lines that continue it: the ports after the subcircuit's name, up
-/// to `PARAMS:` or the first `NAME=value`, then the name and value of each
-/// default.
+/// What `text`, a part's `.subckt` … `.ends` blocks, declares: the ports of
+/// the first, which are every block's, and the parameters of them all.
 pub fn declared_interface(text: &str) -> DeclaredInterface {
+    let mut blocks = subcircuit_blocks(text).map(block_interface);
+    let mut interface = blocks.next().unwrap_or_default();
+    for (name, default) in blocks.flat_map(|block| block.parameters.into_iter().zip(block.defaults))
+    {
+        if !interface
+            .parameters
+            .iter()
+            .any(|declared| declared.eq_ignore_ascii_case(&name))
+        {
+            interface.parameters.push(name);
+            interface.defaults.push(default);
+        }
+    }
+    interface
+}
+
+/// What one `.subckt` … `.ends` block declares on its first line and the `+`
+/// lines that continue it: the ports after the subcircuit's name, up to
+/// `PARAMS:` or the first `NAME=value`, then the name and value of each
+/// default.
+fn block_interface(text: &str) -> DeclaredInterface {
     let mut header = String::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim_start();
@@ -1533,17 +1603,33 @@ pub fn updated_to_library(component: &Component) -> Result<Component, String> {
     Ok(updated)
 }
 
-/// The subcircuit a functional placement's X line names, and the block the
-/// deck must define it with. A placement that keeps this build's text names
-/// the part's own subcircuit, which the engine resolves with no definition.
-/// One that keeps older text names a subcircuit of that text's own, written
-/// into the deck, so two texts of one part in one deck never meet and each
-/// placement runs the text it keeps.
-pub fn deck_subcircuit(binding: &LibraryCellInstance) -> Option<(String, Option<String>)> {
-    let contract = binding.builtin_functional.as_ref()?;
+/// The subcircuit that the X line of a placement of `binding`, whose
+/// parameters are `params`, names, and the block the deck must define it with.
+/// A placement that keeps this build's text names the library's subcircuit,
+/// which the engine resolves with no definition. One that keeps older text
+/// names a subcircuit of that text's own, written into the deck, so two texts
+/// of one part in one deck never meet and each placement runs the text it
+/// keeps.
+pub fn deck_subcircuit(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+    params: &str,
+) -> (String, Option<String>) {
+    let parsed = crate::parameters::parse_params_string(params);
+    let subcircuit = descriptor
+        .parameters
+        .iter()
+        .find_map(|parameter| held_choice(&parsed, parameter)?.subcircuit)
+        .unwrap_or(descriptor.subcircuit);
     let Some(kept) = older_kept_text(binding) else {
-        return Some((contract.subcircuit.clone(), None));
+        return (subcircuit.to_owned(), None);
     };
+    let names = |block: &str| {
+        (block.split_whitespace().nth(1)).is_some_and(|name| name.eq_ignore_ascii_case(subcircuit))
+    };
+    let text = subcircuit_blocks(&kept.text)
+        .find(|block| names(block))
+        .unwrap_or(&kept.text);
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(kept.text.as_bytes());
     let suffix = digest
@@ -1551,10 +1637,9 @@ pub fn deck_subcircuit(binding: &LibraryCellInstance) -> Option<(String, Option<
         .take(4)
         .map(|byte| format!("{byte:02X}"))
         .collect::<String>();
-    let name = format!("{}_{suffix}", contract.subcircuit);
-    let last = kept.text.lines().count().saturating_sub(1);
-    let block = kept
-        .text
+    let name = format!("{subcircuit}_{suffix}");
+    let last = text.lines().count().saturating_sub(1);
+    let block = text
         .lines()
         .enumerate()
         .map(|(index, line)| {
@@ -1562,7 +1647,7 @@ pub fn deck_subcircuit(binding: &LibraryCellInstance) -> Option<(String, Option<
             let opener = words.next().unwrap_or_default().to_ascii_lowercase();
             let named = words
                 .next()
-                .filter(|word| word.eq_ignore_ascii_case(&contract.subcircuit));
+                .filter(|word| word.eq_ignore_ascii_case(subcircuit));
             match named {
                 Some(word)
                     if (index == 0 && opener == ".subckt")
@@ -1575,7 +1660,7 @@ pub fn deck_subcircuit(binding: &LibraryCellInstance) -> Option<(String, Option<
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Some((name, Some(block)))
+    (name, Some(block))
 }
 
 /// A gate's inputs down its left edge, on the grid: three fit the 40-tall
@@ -1796,10 +1881,15 @@ pub fn placement_parameters(
                 .iter()
                 .find(|parameter| parameter.name.eq_ignore_ascii_case(&name));
             let choices = described.map_or(&[][..], |parameter| parameter.choices);
-            let default = choices
-                .iter()
-                .find(|choice| choice.value == default)
-                .map_or(default, |choice| choice.label.to_owned());
+            let default = match described.filter(|parameter| picks_subcircuit(parameter)) {
+                // The text of a subcircuit that a setting picks defaults to
+                // that setting; the part does not.
+                Some(parameter) => parameter.default.to_owned(),
+                None => choices
+                    .iter()
+                    .find(|choice| choice.value == default)
+                    .map_or(default, |choice| choice.label.to_owned()),
+            };
             PlacementParameter {
                 name,
                 default,
@@ -1927,32 +2017,49 @@ fn unquoted(value: &str) -> &str {
         .unwrap_or(value)
 }
 
-/// Whether the subcircuit reads `parameter` for an instance that sets
-/// `parsed`: always, unless a selector that holds another setting switches it
-/// off.
-fn parameter_applies(
-    descriptor: &FunctionalPartDescriptor,
+/// The setting that `selector` holds for an instance that sets `parsed`; None
+/// when it is no selector or holds none of its settings.
+fn held_choice(
     parsed: &std::collections::HashMap<String, String>,
-    parameter: &FunctionalParameter,
-) -> bool {
-    let Some((name, labels)) = parameter.shown_when else {
-        return true;
-    };
-    let Some(selector) = descriptor
-        .parameters
-        .iter()
-        .find(|parameter| parameter.name == name)
-    else {
-        return true;
-    };
+    selector: &FunctionalParameter,
+) -> Option<&'static FunctionalChoice> {
     let setting = parsed
         .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .find(|(key, _)| key.eq_ignore_ascii_case(selector.name))
         .map_or(selector.default, |(_, value)| unquoted(value));
     selector
         .choices
         .iter()
         .find(|choice| choice.label.eq_ignore_ascii_case(setting) || choice.value == setting)
+}
+
+/// Whether a setting of `parameter` picks the subcircuit the part runs.
+fn picks_subcircuit(parameter: &FunctionalParameter) -> bool {
+    (parameter.choices.iter()).any(|choice| choice.subcircuit.is_some())
+}
+
+/// Whether the subcircuit reads `parameter` for an instance that sets
+/// `parsed`: always, unless a selector that holds another setting switches it
+/// off, or it is the selector whose setting leaves the part its own
+/// subcircuit.
+fn parameter_applies(
+    descriptor: &FunctionalPartDescriptor,
+    parsed: &std::collections::HashMap<String, String>,
+    parameter: &FunctionalParameter,
+) -> bool {
+    if picks_subcircuit(parameter)
+        && held_choice(parsed, parameter).is_some_and(|choice| choice.subcircuit.is_none())
+    {
+        return false;
+    }
+    let Some((name, labels)) = parameter.shown_when else {
+        return true;
+    };
+    descriptor
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == name)
+        .and_then(|selector| held_choice(parsed, selector))
         .is_none_or(|choice| labels.contains(&choice.label))
 }
 
@@ -2425,24 +2532,33 @@ mod tests {
         let library =
             parse_netlist(rspice_core_base::builtin_lib::FUNCTIONAL_LIB).expect("library parses");
         for descriptor in functional_parts() {
-            let subcircuit = library
-                .subcircuits
+            let subcircuits = part_subcircuits(descriptor)
+                .into_iter()
+                .map(|name| {
+                    library
+                        .subcircuits
+                        .iter()
+                        .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(name))
+                        .unwrap_or_else(|| panic!("{} has no {name}", descriptor.display_name))
+                })
+                .collect::<Vec<_>>();
+            for subcircuit in &subcircuits {
+                assert_eq!(
+                    subcircuit.ports.len(),
+                    descriptor.pins.len(),
+                    "{} pins",
+                    descriptor.display_name
+                );
+                assert_eq!(subcircuit.ports, subcircuits[0].ports);
+            }
+            // The sheet is the part's subcircuits: every parameter they
+            // declare is offered, and nothing is offered that none declares.
+            let declared = subcircuits
                 .iter()
-                .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(descriptor.subcircuit))
-                .unwrap_or_else(|| panic!("{} has no subcircuit", descriptor.display_name));
-            assert_eq!(
-                subcircuit.ports.len(),
-                descriptor.pins.len(),
-                "{} pins",
-                descriptor.display_name
-            );
-            // The sheet is the subcircuit: every parameter it declares is
-            // offered, and nothing is offered that it does not declare.
-            let declared = subcircuit
-                .params
-                .iter()
-                .map(|(name, _)| name)
-                .chain(subcircuit.expr_params.iter().map(|(name, _)| name))
+                .flat_map(|subcircuit| {
+                    (subcircuit.params.iter().map(|(name, _)| name))
+                        .chain(subcircuit.expr_params.iter().map(|(name, _)| name))
+                })
                 .map(|name| name.to_ascii_uppercase())
                 .collect::<std::collections::BTreeSet<_>>();
             let offered = descriptor
@@ -2466,9 +2582,9 @@ mod tests {
                 // input threshold left blank is the midpoint of the levels.
                 if parameter.default.is_empty() {
                     assert!(
-                        subcircuit
-                            .expr_params
+                        subcircuits
                             .iter()
+                            .flat_map(|subcircuit| &subcircuit.expr_params)
                             .any(|(name, _)| name.eq_ignore_ascii_case(parameter.name)),
                         "{}.{}: a blank default needs the subcircuit's own expression",
                         descriptor.subcircuit,
@@ -2476,14 +2592,25 @@ mod tests {
                     );
                     continue;
                 }
-                let default = subcircuit
-                    .params
+                let defaults = subcircuits
                     .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(parameter.name))
+                    .flat_map(|subcircuit| &subcircuit.params)
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(parameter.name))
                     .map(|(_, value)| *value)
-                    .unwrap_or_else(|| {
-                        panic!("{} has no {}", descriptor.subcircuit, parameter.name)
-                    });
+                    .collect::<Vec<_>>();
+                assert!(
+                    !defaults.is_empty(),
+                    "{} has no {}",
+                    descriptor.subcircuit,
+                    parameter.name
+                );
+                // A selector that picks the subcircuit defaults to the part's
+                // own, which does not read it.
+                if picks_subcircuit(parameter) {
+                    let held = held_choice(&std::collections::HashMap::new(), parameter);
+                    assert!(held.is_some_and(|choice| choice.subcircuit.is_none()));
+                    continue;
+                }
                 let shown = if parameter.choices.is_empty() {
                     parameter.default
                 } else {
@@ -2496,12 +2623,14 @@ mod tests {
                 };
                 let shown = parse_spice_value_complete(shown)
                     .unwrap_or_else(|_| panic!("{} default {shown}", parameter.name));
-                assert!(
-                    (shown - default).abs() <= 1e-12 * default.abs(),
-                    "{}.{}: the sheet shows {shown}, the subcircuit defaults to {default}",
-                    descriptor.subcircuit,
-                    parameter.name
-                );
+                for default in defaults {
+                    assert!(
+                        (shown - default).abs() <= 1e-12 * default.abs(),
+                        "{}.{}: the sheet shows {shown}, the subcircuit defaults to {default}",
+                        descriptor.subcircuit,
+                        parameter.name
+                    );
+                }
             }
         }
     }
@@ -2544,7 +2673,8 @@ mod tests {
                 .iter()
                 .find(|part| part.name.eq_ignore_ascii_case(descriptor.subcircuit))
                 .expect("every part is in the library");
-            let declared = declared_interface(part.text);
+            let text = library_text(descriptor).expect("every part is in the library");
+            let declared = declared_interface(&text.text);
             assert_eq!(upper(&declared.pins), upper(&part.ports), "{}", part.name);
             let offered = descriptor
                 .parameters

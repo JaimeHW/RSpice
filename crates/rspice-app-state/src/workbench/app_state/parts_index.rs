@@ -1233,7 +1233,8 @@ fn functional_parts(
                 path: None,
                 site: None,
                 line: None,
-                text: Some(part.text.to_owned()),
+                text: rspice_design::schematic::functional_catalog::library_text(descriptor)
+                    .map(|library| library.text),
                 also_in: Vec::new(),
                 runs: !first_source.contains_key(&upper),
                 read: true,
