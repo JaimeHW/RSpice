@@ -859,11 +859,13 @@ impl<'a> Parser<'a> {
         Expr::Const(0.0)
     }
 
-    /// `uplim(x, p, z)` is `x` up to the knee `p − z` and then bends toward
-    /// the limit `p` as `p − z²/(x − p + 2z)`, its value and slope continuous
-    /// at the knee; `dnlim(x, n, z)` mirrors it toward `n` from above. This
-    /// is QSPICE's law. Written out with `if`, every evaluator and derivative
-    /// reads it exactly.
+    /// `uplim(x, p, z)` is `x` up to the knee `p − z` and then approaches the
+    /// limit `p` as `p − z·exp(−(x − p + z)/z)`, its value and slope
+    /// continuous at the knee; `dnlim(x, n, z)` mirrors it toward `n` from
+    /// above. A knee of no width leaves the hard limit. This is LTspice's
+    /// law, the one chip makers' models are written against; QSPICE bends as
+    /// `p − z²/(x − p + 2z)`. Written out with `if`, every evaluator and
+    /// derivative reads it exactly.
     fn soft_limit(&mut self, name: &str, upper: bool, args: Vec<Expr>) -> Expr {
         let Ok([x, limit, zone]) = <[Expr; 3]>::try_from(args) else {
             self.errors
@@ -876,27 +878,36 @@ impl<'a> Parser<'a> {
         } else {
             Expr::sub(Expr::add(limit.clone(), zone.clone()), x.clone())
         };
-        let bend = Expr::div(
-            Expr::mul(zone.clone(), zone.clone()),
-            Expr::add(past.clone(), zone),
-        );
-        let limited = if upper {
-            Expr::sub(limit, bend)
-        } else {
-            Expr::add(limit, bend)
-        };
-        Expr::Function {
+        let choose = |op, left, then, otherwise| Expr::Function {
             func: Function::If,
             args: vec![
                 Expr::Binary {
-                    op: BinaryOp::Le,
-                    left: Box::new(past),
+                    op,
+                    left: Box::new(left),
                     right: Box::new(Expr::Const(0.0)),
                 },
-                x,
-                limited,
+                then,
+                otherwise,
             ],
-        }
+        };
+        let decay = Expr::Function {
+            func: Function::Exp,
+            args: vec![Expr::Unary {
+                op: UnaryOp::Neg,
+                operand: Box::new(Expr::div(past.clone(), zone.clone())),
+            }],
+        };
+        let bend = Expr::mul(zone.clone(), decay);
+        let soft = if upper {
+            Expr::sub(limit.clone(), bend)
+        } else {
+            Expr::add(limit.clone(), bend)
+        };
+        let limited = match zone {
+            Expr::Const(width) if width != 0.0 => soft,
+            zone => choose(BinaryOp::Eq, zone, limit, soft),
+        };
+        choose(BinaryOp::Le, past, x, limited)
     }
 
     /// `inv(x)` is 0 where `x` is at least 0.5 and 1 elsewhere, as LTspice

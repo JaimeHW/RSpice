@@ -1,7 +1,8 @@
 //! LTspice and QSPICE deck syntax against LTspice and QSPICE.
 //!
 //! Reference values are LTspice 26.1.1 and QSPICE64 batch runs of the same
-//! decks. Where the two disagree QSPICE decides; where QSPICE cannot read a
+//! decks. Where the two disagree QSPICE decides, unless the construct lives in
+//! chip makers' models, which are written for LTspice; where QSPICE cannot read a
 //! construct, LTspice does.
 
 use rspice_core::abort_signal::NoAbort;
@@ -411,11 +412,11 @@ R3 d 0 10k
     assert_close("vd", measurement(&results, "vd"), 0.529717, 2e-5);
 }
 
-/// `uplim` and `dnlim` at operating points across the knee, by QSPICE's law.
-// QSPICE: uplim(V(in),0.5,1) and dnlim(V(in),0.5,1) at in = -2, -0.25, 0, 1,
-// 2.5 and -0.499. LTspice bends toward the limit exponentially instead
-// (uplim(-0.25,...) = -0.278801); QSPICE decides. Neither accepts the
-// functions in a .param.
+/// `uplim` and `dnlim` at operating points across the knee, by LTspice's law.
+// LTspice: uplim(V(in),0.5,1) and dnlim(V(in),0.5,1) at in = -2, -0.5, -0.25,
+// 0, 1 and 3. QSPICE bends toward the limit more slowly (uplim(-0.25,...) =
+// -0.3). LTspice decides: the models that call them are written for it.
+// Neither accepts the functions in a .param.
 #[test]
 fn soft_limits_bend_toward_their_limit_past_the_knee() {
     let levels = |input: f64| {
@@ -432,12 +433,12 @@ R2 up 0 1k
         (op_voltage(&netlist, "up"), op_voltage(&netlist, "dn"))
     };
     for (input, up, dn) in [
-        (-2.0, -2.0, 0.722_222_2),
-        (-0.25, -0.3, 0.863_636_4),
-        (0.0, -0.166_666_7, 0.9),
-        (1.0, 0.1, 1.166_666_7),
-        (2.5, 0.25, 2.5),
-        (-0.499, -0.499_001_0, 0.833_444_5),
+        (-2.0, -2.0, 0.530_197_383_4),
+        (-0.5, -0.5, 0.635_335_283_2),
+        (-0.25, -0.278_800_783_1, 0.673_773_943_5),
+        (0.0, -0.106_530_659_7, 0.723_130_160_1),
+        (1.0, 0.276_869_839_9, 1.106_530_659_7),
+        (3.0, 0.469_802_616_6, 3.0),
     ] {
         let (actual_up, actual_dn) = levels(input);
         assert_close(&format!("uplim at {input}"), actual_up, up, 1e-6);
@@ -454,6 +455,39 @@ R2 up 0 1k
         let above = (side(knee + step) - side(knee)) / step;
         assert_close(&format!("value at the knee {knee}"), side(knee), knee, 1e-9);
         assert_close(&format!("slope across the knee {knee}"), above, below, 1e-4);
+    }
+}
+
+/// The knee's width may be an expression, and where it is zero the limit is
+/// hard.
+// LTspice: uplim(1,0.5,V(z)) = 0.499752124782, 0.276869839852 and 0.5 at
+// V(z) = 0.1, 1 and 0; dnlim(0,0.5,V(z)) mirrors them about 0.5;
+// uplim(0.45,0.5,V(z)) = 0.439346934029 at 0.1 and 0.45 at 0.
+#[test]
+fn a_soft_limits_knee_may_be_an_expression_and_a_knee_of_no_width_is_a_hard_limit() {
+    for (width, past, inside) in [
+        (0.1, 0.499_752_124_8, 0.439_346_934_0),
+        (1.0, 0.276_869_839_9, 0.113_258_976_5),
+        (0.0, 0.5, 0.45),
+    ] {
+        let netlist = parse(&format!(
+            "* knee width
+Vz z 0 {width}
+Vx x 0 1
+Vy y 0 0
+B1 u 0 V=uplim(V(x),0.5,V(z))
+B2 d 0 V=dnlim(V(y),0.5,V(z))
+B3 k 0 V=uplim(0.45*V(x),0.5,{width})
+R1 u 0 1k
+R2 d 0 1k
+R3 k 0 1k
+.end
+"
+        ));
+        for (node, expected) in [("u", past), ("d", 1.0 - past), ("k", inside)] {
+            let label = format!("V({node}) at a width of {width}");
+            assert_close(&label, op_voltage(&netlist, node), expected, 1e-9);
+        }
     }
 }
 
