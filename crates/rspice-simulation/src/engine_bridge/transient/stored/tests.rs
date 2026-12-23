@@ -70,7 +70,7 @@ fn in_memory(
     .unwrap();
     let converted = convert_transient_result(
         &netlist,
-        &Default::default(),
+        &engine.module_variable_units(),
         run,
         config.start_time,
         &NoAbort,
