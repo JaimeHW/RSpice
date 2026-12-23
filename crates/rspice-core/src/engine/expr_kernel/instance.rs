@@ -61,7 +61,8 @@ pub(super) struct InstalledKernel {
     pub(super) taylor: TaylorKernels,
     /// This expression's kernel in each other dialect and logarithm domain,
     /// by [`sibling_place`], each compiled when a call first asks in them:
-    /// a periodic solve's context may differ from the circuit's own.
+    /// a periodic solve's context may differ from the circuit's own. In this
+    /// kernel's own place, its value, where it was given derivatives alone.
     pub(super) siblings: [OnceLock<Compiled>; 4],
     /// The shared cache budget those kernels compile within.
     pub(super) cache_bytes: usize,
@@ -282,6 +283,33 @@ impl InstalledKernel {
         }
     }
 
+    /// The value of an expression compiled for its derivatives alone, such as
+    /// the equation of an integral, whose value is asked for only to
+    /// difference a function that has no derivative; compiled from `program`
+    /// when a call first asks. `None`, the decline counted, where it does not
+    /// compile.
+    #[cold]
+    fn value(&self, program: &CompiledExpr) -> Option<&InstalledKernel> {
+        let kernel = self.siblings[sibling_place(self.dialect, self.domain)].get_or_init(|| {
+            compile_entries(
+                program,
+                Binding {
+                    dialect: self.dialect,
+                    domain: self.domain,
+                    entries: Entries::VALUE,
+                    derivatives: Derivatives::Ordinary,
+                    rounding: false,
+                    cache_bytes: self.cache_bytes,
+                },
+                "Behavioural source",
+            )
+        });
+        if kernel.is_none() {
+            record_kernel_decline(KernelDecline::Family);
+        }
+        kernel.as_deref()
+    }
+
     /// Those of `entries` this kernel has, or `None` where it has none.
     fn entries(&self, entries: &[Entry]) -> Option<Entries> {
         entries
@@ -463,7 +491,9 @@ impl InstalledKernel {
                 )?
                 .execute_raw(program, context, sdt);
         }
-        let entry = self.entry(Entry::Value)?;
+        let Some(entry) = self.shape.entries[Entry::Value as usize] else {
+            return self.value(program)?.execute_raw(program, context, sdt);
+        };
         let layout = *self.layout();
         let point = Self::point(program, context);
         self.run(
