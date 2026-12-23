@@ -4703,7 +4703,12 @@ impl CircuitData {
         states: &[crate::device::veriloga::VerilogADeviceCheckpoint],
     ) -> Result<(), String> {
         self.validate_runtime_veriloga_checkpoint_states(states)?;
-        self.veriloga_devices.restore_checkpoint_states(states)
+        self.veriloga_devices.restore_checkpoint_states(states)?;
+        // A resumed run records the checkpoint's point first. The devices hold
+        // the variables as they were observed there. An evaluation could not
+        // give them again: the state before that point is gone.
+        self.read_veriloga_variables();
+        Ok(())
     }
 
     pub(crate) fn restore_generated_veriloga_checkpoint_states(

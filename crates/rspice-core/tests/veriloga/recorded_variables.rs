@@ -143,3 +143,52 @@ endmodule
     assert_follows(&result, "X1", "total", 3.0);
     assert_follows(&result, "X2", "total", 28.0);
 }
+
+/// A resumed run builds its circuit again and goes on with the values the
+/// unbroken run recorded, bit for bit.
+#[test]
+fn a_resumed_run_records_the_variables_of_the_unbroken_one() {
+    let model = write_model(
+        "resumed",
+        r#"`include "disciplines.vams"
+module stored(a, b);
+  inout a, b; electrical a, b;
+  parameter integer n = 1 from [1:16];
+  real weighted[0:n-1];
+  integer k;
+  (* desc = "Charging current", units = "A", multiplicity = "multiply" *) real icap;
+  (* desc = "Weighted sum", units = "V" *) real total;
+  analog begin
+    for (k = 0; k < n; k = k + 1) weighted[k] = (k + 1) * V(a, b);
+    total = 0;
+    for (k = 0; k < n; k = k + 1) total = total + weighted[k];
+    icap = ddt(1n * V(a, b));
+    I(a, b) <+ icap + V(a, b) / 1k;
+  end
+endmodule
+"#,
+    );
+    let full = crate::transient_checkpoint::assert_scheduled_deck_resumes_exactly(
+        "recorded variables",
+        &format!(
+            "* resumed\nV1 in 0 SIN(0 1 1meg)\nR1 in out 1k\nX1 out 0 stored n=2 m=3\n\
+             X2 out 0 stored n=7\n.va \"{model}\" stored\n.tran 10n 2u\n.end\n"
+        ),
+        2e-6,
+        0.7e-6,
+        10e-9,
+        rspice_core::engine::SimulationConfig::default(),
+    );
+    let out = voltage(&full, "out");
+    for (device, total) in [("X1", 3.0), ("X2", 28.0)] {
+        for (actual, out) in recorded(&full, device, "total").iter().zip(out) {
+            assert!((actual - total * out).abs() <= 1e-12 * total);
+        }
+        assert!(
+            recorded(&full, device, "icap")
+                .iter()
+                .any(|current| current.abs() > 1e-4),
+            "{device} charges"
+        );
+    }
+}
