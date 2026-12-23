@@ -6534,6 +6534,10 @@ pub struct SimulationOptions {
     /// is 0 or unset takes. Unset is PSpice's default, typical. Never
     /// [`PspiceDelaySelect::Circuit`].
     pub digital_delay_select: Option<PspiceDelaySelect>,
+    /// PSpice `.OPTIONS DIGINITSTATE`: how every flip-flop and latch among
+    /// the U devices starts. `Some(false)` is 0, cleared; `Some(true)` is 1,
+    /// preset; any other value is PSpice's default, X, and so is unset.
+    pub digital_start: Option<bool>,
     /// Xyce `.OPTIONS DEVICE DIGINITSTATE`: how a `DIG` flip-flop or latch
     /// sets its outputs at the operating point, unless its own IC1/IC2 do.
     /// 0 clears (Q low, QBAR high), 1 sets, 2 drives both rails (the X
@@ -6880,6 +6884,9 @@ impl SimulationOptions {
         }
         if other.digital_delay_select.is_some() {
             self.digital_delay_select = other.digital_delay_select;
+        }
+        if other.digital_start.is_some() {
+            self.digital_start = other.digital_start;
         }
         if other.digital_init_state.is_some() {
             self.digital_init_state = other.digital_init_state;

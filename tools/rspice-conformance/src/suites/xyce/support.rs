@@ -2538,6 +2538,7 @@ impl XyceTestRunner {
             efficiency,
             digital_delay_type,
             digital_delay_select,
+            digital_start,
             xspice_event_trace_save,
             part_tolerances,
             itl1,
@@ -2663,6 +2664,7 @@ impl XyceTestRunner {
             && *efficiency == rspice_core::netlist::EfficiencyOptions::default()
             && digital_delay_type.is_none()
             && digital_delay_select.is_none()
+            && digital_start.is_none()
             && xspice_event_trace_save.is_none()
             && itl1.is_none()
             && itl2.is_none()

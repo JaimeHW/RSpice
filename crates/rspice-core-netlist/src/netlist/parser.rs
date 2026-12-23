@@ -4424,6 +4424,11 @@ fn normalize_pspice_u_timing_aliases_with_abort(
         .collect();
     let mut generated_models = Vec::new();
     let circuit = state.options.digital_delay_select;
+    let start = pspice_u_storage_start(state);
+    write_pspice_u_storage_start(&mut state.elements, &source_models, start);
+    for subcircuit in &mut state.subcircuits {
+        write_pspice_u_storage_start_in_subcircuit(subcircuit, &source_models, start);
+    }
 
     normalize_pspice_u_timing_in_elements_with_abort(
         &mut state.elements,
@@ -4448,6 +4453,61 @@ fn normalize_pspice_u_timing_aliases_with_abort(
 
     state.models.extend(generated_models);
     ensure_parse_not_aborted(abort)
+}
+
+/// The `ic` a PSpice flip-flop or latch starts from: 0 or 1 as
+/// `.OPTIONS DIGINITSTATE` says, and 2, the X state, by default. ngspice
+/// leaves its code models' own start, 0 (frontend/udevices.c names no `ic`).
+fn pspice_u_storage_start(state: &ParseState) -> Option<Value> {
+    match state.options.digital_start {
+        Some(set) => Some(f64::from(u8::from(set))),
+        None if state.spice_dialect == crate::config::SpiceDialect::Ngspice => None,
+        None => Some(2.0),
+    }
+}
+
+/// Start every PSpice flip-flop and latch in `elements` as `start` says. A
+/// device timed by a Xyce `DIG` card is Xyce's, and starts by its rules.
+fn write_pspice_u_storage_start(
+    elements: &mut [Element],
+    models: &[ModelDef],
+    start: Option<Value>,
+) {
+    let Some(start) = start else { return };
+    for element in elements {
+        let ElementKind::Xspice {
+            model,
+            params,
+            pspice_u_timing: Some(timing),
+            ..
+        } = &mut element.kind
+        else {
+            continue;
+        };
+        let stores = pspice_u_edge_ff_model_accepts_ueff_timing(model)
+            || pspice_u_latch_model_accepts_ugff_timing(model);
+        let xyce = timing.timing_model.as_deref().is_some_and(|name| {
+            models.iter().any(|card| {
+                card.name.eq_ignore_ascii_case(name) && card.model_type.eq_ignore_ascii_case("DIG")
+            })
+        });
+        if stores && !xyce {
+            params.push(("ic".to_owned(), start));
+        }
+    }
+}
+
+fn write_pspice_u_storage_start_in_subcircuit(
+    subcircuit: &mut SubcircuitDef,
+    models: &[ModelDef],
+    start: Option<Value>,
+) {
+    for cards in subcircuit.body.cards_mut() {
+        write_pspice_u_storage_start(&mut cards.elements, models, start);
+    }
+    for nested in &mut subcircuit.nested_subcircuits {
+        write_pspice_u_storage_start_in_subcircuit(nested, models, start);
+    }
 }
 
 fn normalize_pspice_u_timing_in_subckt_with_abort(

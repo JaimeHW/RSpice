@@ -15878,6 +15878,47 @@ mod tests {
         );
     }
 
+    /// PSpice starts its flip-flops and latches at X, or as DIGINITSTATE says
+    /// where that is 0 or 1; ngspice starts them at its code models' 0, and a
+    /// device timed by a `DIG` card is Xyce's.
+    #[test]
+    fn diginitstate_starts_every_pspice_flip_flop_and_latch() {
+        let starts = |options: &str, card: &str| -> Vec<Option<f64>> {
+            let netlist = Netlist::parse(&format!(
+                "diginitstate\n{options}\n.model cell {card}\n\
+                 U1 DFF(1) $G_DPWR $G_DGND $D_HI $D_HI c d q qb cell IO_STD\n\
+                 X1 c d q2 storage\n\
+                 .subckt storage c d q\n\
+                 U2 DFF(1) $G_DPWR $G_DGND $D_HI $D_HI c d q $D_NC cell IO_STD\n\
+                 U3 BUF $G_DPWR $G_DGND q b D0_GATE IO_STD\n\
+                 .ends\n.end\n"
+            ))
+            .expect("the deck parses");
+            let inner = netlist.subcircuits[0].elements();
+            netlist
+                .elements
+                .iter()
+                .chain(inner)
+                .filter_map(|element| match &element.kind {
+                    ElementKind::Xspice { params, .. } => Some(
+                        params
+                            .iter()
+                            .find(|(name, _)| name == "ic")
+                            .map(|(_, value)| *value),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        };
+        let both = |ic| vec![Some(ic), Some(ic), None];
+        assert_eq!(starts("", "ueff"), both(2.0));
+        assert_eq!(starts(".options diginitstate=0", "ueff"), both(0.0));
+        assert_eq!(starts(".options diginitstate=1", "ueff"), both(1.0));
+        assert_eq!(starts(".options diginitstate=7", "ueff"), both(2.0));
+        assert_eq!(starts(".options rspice_dialect=ngspice", "ueff"), [None; 3]);
+        assert_eq!(starts(".options diginitstate=1", "dig"), [None; 3]);
+    }
+
     #[test]
     fn digiolvl_picks_the_interface_level_one_to_four() {
         let netlist =

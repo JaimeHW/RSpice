@@ -1165,6 +1165,15 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     };
                     options.digital_delay_select = Some(select);
                 }
+                OptionId::DigitalStart => {
+                    let value = expect_value(stream, line_num, params)?;
+                    options.digital_start = match parse_i64_option("DIGINITSTATE", value, line_num)?
+                    {
+                        0 => Some(false),
+                        1 => Some(true),
+                        _ => None,
+                    };
+                }
                 OptionId::DigitalDelayType => {
                     let value = expect_value(stream, line_num, params)?;
                     options.digital_delay_type =
