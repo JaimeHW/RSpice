@@ -1732,10 +1732,12 @@ impl<'a> Flattener<'a> {
         let param_scope = build_subcircuit_param_scope(
             subckt,
             &BodyValues::of(body[0].1),
-            &instance.name,
-            &new_prefix,
+            InstanceLine {
+                name: &instance.name,
+                path: &new_prefix,
+                params: &scoped_instance_params,
+            },
             caller_scope,
-            &scoped_instance_params,
             &self.random,
             abort,
         )?;
@@ -5668,16 +5670,28 @@ fn refuse_undeclared_subcircuit_instance_params(
     })
 }
 
+/// The X line whose values a scope is built from.
+#[derive(Clone, Copy)]
+struct InstanceLine<'a> {
+    name: &'a str,
+    /// The name with those of the instances that hold it.
+    path: &'a str,
+    params: &'a [(String, ParametricValue)],
+}
+
 fn build_subcircuit_param_scope(
     subckt: &SubcircuitDef,
     body: &BodyValues<'_>,
-    instance_name: &str,
-    qualified_instance_name: &str,
+    instance: InstanceLine<'_>,
     caller_scope: &ParamContext,
-    instance_params: &[(String, ParametricValue)],
     random: &RandomState,
     abort: &dyn AbortSignal,
 ) -> Result<ParamContext, ParseWithAbortError> {
+    let InstanceLine {
+        name: instance_name,
+        path: qualified_instance_name,
+        params: instance_params,
+    } = instance;
     ensure_parse_not_aborted(abort)?;
     let (instance_numeric, instance_strings, instance_expressions) =
         resolve_subcircuit_instance_params(
@@ -7492,20 +7506,22 @@ E1 3 0 1 2 5
             let scope = build_subcircuit_param_scope(
                 &netlist.subcircuits[0],
                 &BodyValues::of(netlist.subcircuits[0].only_cards()),
-                "X1",
-                "Xtop.X1",
+                InstanceLine {
+                    name: "X1",
+                    path: "Xtop.X1",
+                    params: &[
+                        (
+                            "z".into(),
+                            ParametricValue::Expression("1+1e-8*p+2j".into()),
+                        ),
+                        ("next".into(), ParametricValue::Expression("z+3j".into())),
+                        ("label".into(), ParametricValue::Resolved(1.0)),
+                        ("label".into(), ParametricValue::String("new".into())),
+                        ("number".into(), ParametricValue::String("old".into())),
+                        ("number".into(), ParametricValue::Resolved(7.0)),
+                    ],
+                },
                 &caller,
-                &[
-                    (
-                        "z".into(),
-                        ParametricValue::Expression("1+1e-8*p+2j".into()),
-                    ),
-                    ("next".into(), ParametricValue::Expression("z+3j".into())),
-                    ("label".into(), ParametricValue::Resolved(1.0)),
-                    ("label".into(), ParametricValue::String("new".into())),
-                    ("number".into(), ParametricValue::String("old".into())),
-                    ("number".into(), ParametricValue::Resolved(7.0)),
-                ],
                 caller.random(),
                 &NoAbort,
             )
@@ -8194,10 +8210,12 @@ E1 3 0 1 2 5
         let error = build_subcircuit_param_scope(
             &netlist.subcircuits[0],
             &BodyValues::of(netlist.subcircuits[0].only_cards()),
-            "X1",
-            "X1",
+            InstanceLine {
+                name: "X1",
+                path: "X1",
+                params: &[],
+            },
             &netlist.params,
-            &[],
             &RandomState::default(),
             &abort,
         )
