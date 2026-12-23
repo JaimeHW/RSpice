@@ -382,7 +382,7 @@ fn decode_instruction(bytes: &[u8], start: usize) -> Result<DecodedInstruction, 
             reject_legacy_prefix(legacy_prefix, opcode)?;
             let extension =
                 decode_modrm_extension(bytes, &mut cursor, &mut rip_displacement_offset)?;
-            if !matches!(extension, 4 | 7) {
+            if !matches!(extension, 4 | 5 | 7) {
                 return Err(format!("unsupported C1 /{extension} instruction"));
             }
             take(bytes, &mut cursor, 1, "shift imm8")?;

@@ -374,7 +374,7 @@ impl Scan {
             .flatten()
             .fold(0, |mask, register| mask | bit(*register));
         let mut loads = Vec::new();
-        let calls = instruction.effects.may_call();
+        let calls = self.bank.calls(instruction);
         if calls {
             for register in 0..self.bank.callee_saved_base {
                 if let Some(value) = self.held[register]
@@ -405,10 +405,14 @@ impl Scan {
         self.release(after);
 
         // The result is written before the second operand is read, so it may
-        // take over the first operand's register and no other operand's.
+        // take over the first operand's register and no other operand's. A
+        // quotient that is written out may need all of them once more.
         let marshals = marshals_its_operands(instruction.op);
-        let first = operands.first().copied().flatten();
-        let reserved = if marshals {
+        let written_out = self.bank.writes_out(instruction.op);
+        let first = operands.first().copied().flatten().filter(|_| !written_out);
+        let reserved = if written_out {
+            read
+        } else if marshals {
             0
         } else {
             operands
@@ -498,7 +502,7 @@ pub(super) fn plan_registers(
             incoming[edge.target.index()].push((block.id.index(), edge));
         }
         for index in block.instruction_start..block.instruction_end {
-            if program.instructions[index].effects.may_call() {
+            if bank.calls(&program.instructions[index]) {
                 calls.push(Timeline::instruction(block.id, index));
             }
         }
@@ -602,7 +606,7 @@ pub(super) fn assert_places_hold_their_values(
                 places[result].insert(instruction.result);
             } else {
                 let mut kept = allocated.live_register_mask();
-                if instruction.effects.may_call() {
+                if bank.calls(instruction) {
                     kept &= !((1 << bank.callee_saved_base) - 1);
                 }
                 if allocated.first_operand_ends()
@@ -933,8 +937,12 @@ mod tests {
     #[test]
     fn every_read_of_a_tangled_program_finds_its_value() {
         for bank in [
-            RegisterBank::with_callee_saved_from(16, 6).reaching(16),
-            RegisterBank::with_callee_saved_from(16, 16).reaching(16),
+            RegisterBank::with_callee_saved_from(16, 6)
+                .reaching(16)
+                .writing_out(),
+            RegisterBank::with_callee_saved_from(16, 16)
+                .reaching(16)
+                .writing_out(),
             RegisterBank::all_caller_saved(15),
             RegisterBank::with_callee_saved_from(10, 6).reaching(10),
         ] {

@@ -140,7 +140,8 @@ const CALLER_SAVED_XMM_COUNT: usize = HOST_ABI.caller_saved_xmm_count;
 /// operands it loads and for its scratch values.
 pub(crate) const X64_VALUE_BANK: RegisterBank =
     RegisterBank::with_callee_saved_from(XMM_STACK.len(), CALLER_SAVED_XMM_COUNT)
-        .reaching(XMM_STACK.len());
+        .reaching(XMM_STACK.len())
+        .writing_out();
 const XMM_STACK: [Xmm; 16] = [
     Xmm::Xmm0,
     Xmm::Xmm1,
@@ -622,6 +623,9 @@ struct FunctionCompiler {
     expression_spill_base_disp: Option<i32>,
     callee_saved_xmm_count: usize,
     early_return_jumps: Vec<Rel32Patch>,
+    /// The quotients of the program being emitted whose exact arithmetic is
+    /// still to be placed behind it.
+    exact_quotients: Vec<ExactQuotient>,
     #[cfg_attr(not(windows), allow(dead_code))]
     windows_unwind_operations: Vec<WindowsX64UnwindOperation>,
     windows_unwind_prologue_size: u8,
@@ -973,6 +977,7 @@ impl FunctionCompiler {
             expression_spill_base_disp,
             callee_saved_xmm_count,
             early_return_jumps: Vec::new(),
+            exact_quotients: Vec::new(),
             windows_unwind_operations: Vec::new(),
             windows_unwind_prologue_size: 0,
         };
@@ -1070,7 +1075,9 @@ impl FunctionCompiler {
                 for load in allocated.loads() {
                     self.emit_location_move(load.from(), load.to())?;
                 }
-                if let Some(call) = operand_array_call(op)? {
+                if X64_VALUE_BANK.writes_out(op) {
+                    self.emit_written_out(allocated, op)?;
+                } else if let Some(call) = operand_array_call(op)? {
                     self.emit_allocated_operand_array(allocated, &call)?;
                 } else if let Some(op) = BinaryOp::of(op) {
                     self.emit_allocated_arithmetic(allocated, op)?;
@@ -1447,6 +1454,7 @@ impl FunctionCompiler {
             }
             self.emit_terminator(allocation, block, loops, &mut pending_jumps)?;
         }
+        self.emit_exact_quotients()?;
         if let Some(assignment) = assignment
             && output_index != assignment.outputs().len()
         {
@@ -1762,39 +1770,218 @@ impl FunctionCompiler {
         let mut used = allocated.live_register_mask();
         let result = self.result_register(allocated, &mut used)?;
         self.emit_operand_into(first, result)?;
-        match second {
+        self.emit_arithmetic(op, result, second)?;
+        self.emit_result_store(allocated, result)
+    }
+
+    /// `left = left op right`, with the right operand read where it is.
+    fn emit_arithmetic(
+        &mut self,
+        op: BinaryOp,
+        left: Xmm,
+        right: X64ValueLocation,
+    ) -> JitResult<()> {
+        match right {
             X64ValueLocation::Register(register) => {
                 let right = allocated_xmm(register)?;
                 match op {
-                    BinaryOp::Add => self.encoder.addsd_xmm_xmm(result, right),
-                    BinaryOp::Sub => self.encoder.subsd_xmm_xmm(result, right),
-                    BinaryOp::Mul => self.encoder.mulsd_xmm_xmm(result, right),
-                    BinaryOp::Div => self.encoder.divsd_xmm_xmm(result, right),
+                    BinaryOp::Add => self.encoder.addsd_xmm_xmm(left, right),
+                    BinaryOp::Sub => self.encoder.subsd_xmm_xmm(left, right),
+                    BinaryOp::Mul => self.encoder.mulsd_xmm_xmm(left, right),
+                    BinaryOp::Div => self.encoder.divsd_xmm_xmm(left, right),
                 }
             }
             X64ValueLocation::Spill(slot) => {
                 let right = self.expression_spill_disp(slot)?;
+                let base = Gpr::Rsp;
                 match op {
-                    BinaryOp::Add => {
-                        self.encoder
-                            .addsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
-                    }
-                    BinaryOp::Sub => {
-                        self.encoder
-                            .subsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
-                    }
-                    BinaryOp::Mul => {
-                        self.encoder
-                            .mulsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
-                    }
-                    BinaryOp::Div => {
-                        self.encoder
-                            .divsd_xmm_m64_base_disp32(result, Gpr::Rsp, right)
-                    }
+                    BinaryOp::Add => self.encoder.addsd_xmm_m64_base_disp32(left, base, right),
+                    BinaryOp::Sub => self.encoder.subsd_xmm_m64_base_disp32(left, base, right),
+                    BinaryOp::Mul => self.encoder.mulsd_xmm_m64_base_disp32(left, base, right),
+                    BinaryOp::Div => self.encoder.divsd_xmm_m64_base_disp32(left, base, right),
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The operations of [`RegisterBank::writes_out`].
+    fn emit_written_out(
+        &mut self,
+        allocated: &AllocatedInstruction,
+        op: NativeOp,
+    ) -> JitResult<()> {
+        let mut used = allocated.live_register_mask();
+        let result = self.result_register(allocated, &mut used)?;
+        match op {
+            NativeOp::SumProductsDiv(terms) => {
+                self.emit_quotient(allocated, terms, result, &mut used)?;
+            }
+            NativeOp::AnalogTasksEnabled => {
+                self.encoder.mov_r64_m64_base_disp32(
+                    Gpr::R10,
+                    self.ctx_arg_reg(),
+                    std::mem::offset_of!(EvalContext, analog_effects) as i32,
+                );
+                self.encoder.test_r64_r64(Gpr::R10, Gpr::R10);
+                self.encoder.setcc_r8(ConditionCode::NotEqual, Gpr::R10);
+                self.emit_gpr_bool_result(result, Gpr::R10);
+            }
+            _ => unreachable!("the bank writes out no other operation"),
+        }
         self.emit_result_store(allocated, result)
+    }
+
+    /// The ordinary path of
+    /// [`sum_products_div`](rspice_veriloga_runtime::arithmetic::sum_products_div):
+    /// the products rounded one by one, added in term order, and divided.
+    ///
+    /// That is the answer while every product is normal, or zero for a zero
+    /// factor, and every partial sum is normal or zero. An overflow stays
+    /// visible in the last sum, so the values before it are only tested for a
+    /// zero exponent. Whatever fails a test is looked at again behind the
+    /// program, where the helper computes the exact quotient if it has to.
+    fn emit_quotient(
+        &mut self,
+        allocated: &AllocatedInstruction,
+        terms: usize,
+        sum: Xmm,
+        used: &mut u32,
+    ) -> JitResult<()> {
+        let operands = allocated.operands();
+        if operands.len() != 2 * terms + 1 {
+            return Err(register_allocation_error(format!(
+                "a quotient of {terms} products was allocated {} operands",
+                operands.len()
+            )));
+        }
+        let mut doubtful = Vec::with_capacity(2 * terms);
+        let mut check = |compiler: &mut Self, value, factors, last| {
+            compiler.encoder.movq_r64_xmm(Gpr::Rax, value);
+            compiler.encoder.add_r64_r64(Gpr::Rax, Gpr::Rax);
+            compiler.encoder.shr_r64_imm8(Gpr::Rax, 53);
+            let condition = if last {
+                compiler.encoder.sub_r64_imm32(Gpr::Rax, 1);
+                compiler.encoder.cmp_r64_imm32(Gpr::Rax, 0x7FD);
+                ConditionCode::Above
+            } else {
+                ConditionCode::Equal
+            };
+            doubtful.push(DoubtfulValue {
+                leave: compiler.encoder.jcc_rel32_placeholder(condition),
+                value,
+                factors,
+                resume: compiler.encoder.position(),
+            });
+        };
+        let later_product = if terms > 1 {
+            take_temporary_xmm(used)?
+        } else {
+            sum
+        };
+        for term in 0..terms {
+            let factors = [operands[2 * term], operands[2 * term + 1]];
+            let product = if term == 0 { sum } else { later_product };
+            self.emit_operand_into(factors[0], product)?;
+            self.emit_arithmetic(BinaryOp::Mul, product, factors[1])?;
+            check(self, product, Some(factors), terms == 1);
+            if term > 0 {
+                self.encoder.addsd_xmm_xmm(sum, product);
+                check(self, sum, None, term + 1 == terms);
+            }
+        }
+        self.emit_arithmetic(BinaryOp::Div, sum, operands[2 * terms])?;
+        self.exact_quotients.push(ExactQuotient {
+            allocated: allocated.clone(),
+            terms,
+            result: sum,
+            doubtful,
+            done: self.encoder.position(),
+        });
+        Ok(())
+    }
+
+    /// Behind the program, what its quotients leave the ordinary path for.
+    fn emit_exact_quotients(&mut self) -> JitResult<()> {
+        if self.exact_quotients.is_empty() {
+            return Ok(());
+        }
+        let past = self.encoder.jmp_rel32_placeholder();
+        for quotient in std::mem::take(&mut self.exact_quotients) {
+            let mut inexact = Vec::new();
+            for doubtful in quotient.doubtful {
+                self.patch_rel32_to_current(doubtful.leave)?;
+                // Twice the bits: zero for either zero.
+                self.encoder.movq_r64_xmm(Gpr::Rax, doubtful.value);
+                self.encoder.add_r64_r64(Gpr::Rax, Gpr::Rax);
+                inexact.push(self.encoder.jcc_rel32_placeholder(ConditionCode::NotEqual));
+                let Some(factors) = doubtful.factors else {
+                    self.emit_jmp_to_offset(doubtful.resume)?;
+                    continue;
+                };
+                for factor in factors {
+                    match factor {
+                        X64ValueLocation::Register(register) => self
+                            .encoder
+                            .movq_r64_xmm(Gpr::Rax, allocated_xmm(register)?),
+                        X64ValueLocation::Spill(slot) => self.encoder.mov_r64_m64_base_disp32(
+                            Gpr::Rax,
+                            Gpr::Rsp,
+                            self.expression_spill_disp(slot)?,
+                        ),
+                    }
+                    self.encoder.add_r64_r64(Gpr::Rax, Gpr::Rax);
+                    let zero = self.encoder.jcc_rel32_placeholder(ConditionCode::Equal);
+                    self.patch_rel32_to_offset(zero, doubtful.resume)?;
+                }
+                inexact.push(self.encoder.jmp_rel32_placeholder());
+            }
+            for jump in inexact {
+                self.patch_rel32_to_current(jump)?;
+            }
+            self.emit_exact_quotient_call(&quotient.allocated, quotient.terms, quotient.result)?;
+            self.emit_jmp_to_offset(quotient.done)?;
+        }
+        self.patch_rel32_to_current(past)
+    }
+
+    /// Call the helper of a quotient that is written out, keeping every
+    /// register the allocation has a value in.
+    fn emit_exact_quotient_call(
+        &mut self,
+        allocated: &AllocatedInstruction,
+        terms: usize,
+        result: Xmm,
+    ) -> JitResult<()> {
+        let call = operand_array_call(NativeOp::SumProductsDiv(terms))?
+            .ok_or_else(|| register_allocation_error("a quotient has a helper".into()))?;
+        let kept: Vec<Xmm> = XMM_STACK[..CALLER_SAVED_XMM_COUNT]
+            .iter()
+            .copied()
+            .filter(|register| allocated.live_register_mask() & xmm_mask(*register) != 0)
+            .collect();
+        let frame_bytes = call_frame_bytes_for_slots(call.count + kept.len());
+        self.encoder.sub_rsp_imm32(frame_bytes);
+        for (index, register) in kept.iter().enumerate() {
+            self.encoder.movsd_m64_base_disp32_xmm(
+                Gpr::Rsp,
+                call_spill_disp(call.count + index),
+                *register,
+            );
+        }
+        self.emit_operand_array_call(allocated.operands(), &call, frame_bytes)?;
+        if result != Xmm::Xmm0 {
+            self.encoder.movaps_xmm_xmm(result, Xmm::Xmm0);
+        }
+        for (index, register) in kept.iter().enumerate() {
+            self.encoder.movsd_xmm_m64_base_disp32(
+                *register,
+                Gpr::Rsp,
+                call_spill_disp(call.count + index),
+            );
+        }
+        self.encoder.add_rsp_imm32(frame_bytes);
+        Ok(())
     }
 
     /// The register an instruction computes its result in: the one it is
@@ -1893,9 +2080,28 @@ impl FunctionCompiler {
         let frame_bytes = call_frame_bytes_for_slots(count);
         self.emit_stack_probe(frame_bytes)?;
         self.encoder.sub_rsp_imm32(frame_bytes);
+        self.emit_operand_array_call(allocated.operands(), call, frame_bytes)?;
+        self.encoder.add_rsp_imm32(frame_bytes);
+        if let X64ValueLocation::Register(register) = allocated.result() {
+            let register = allocated_xmm(register)?;
+            if register != Xmm::Xmm0 {
+                self.encoder.movaps_xmm_xmm(register, Xmm::Xmm0);
+            }
+        }
+        self.emit_result_store(allocated, Xmm::Xmm0)
+    }
+
+    /// Call an operand-array helper from a frame of `frame_bytes`, which has
+    /// the array at its start.
+    fn emit_operand_array_call(
+        &mut self,
+        operands: &[X64ValueLocation],
+        call: &OperandArrayCall,
+        frame_bytes: i32,
+    ) -> JitResult<()> {
         // Marshal one location at a time. Register allocation already puts
         // values crossing this call in ABI-preserved registers or spill slots.
-        for (index, location) in allocated.operands().iter().enumerate() {
+        for (index, location) in operands.iter().enumerate() {
             match *location {
                 X64ValueLocation::Register(register) => self.encoder.movsd_m64_base_disp32_xmm(
                     Gpr::Rsp,
@@ -1931,14 +2137,7 @@ impl FunctionCompiler {
         self.encoder
             .movabs_r64_imm64(Gpr::Rax, call.helper as usize as u64);
         self.encoder.call_r64(Gpr::Rax);
-        self.encoder.add_rsp_imm32(frame_bytes);
-        if let X64ValueLocation::Register(register) = allocated.result() {
-            let register = allocated_xmm(register)?;
-            if register != Xmm::Xmm0 {
-                self.encoder.movaps_xmm_xmm(register, Xmm::Xmm0);
-            }
-        }
-        self.emit_result_store(allocated, Xmm::Xmm0)
+        Ok(())
     }
 
     fn prepare_allocated_instruction(
@@ -5155,6 +5354,27 @@ enum BinaryOp {
     Div,
 }
 
+/// A value on the ordinary path of a quotient that may have left the range in
+/// which that path is right.
+#[derive(Debug)]
+struct DoubtfulValue {
+    leave: Rel32Patch,
+    value: Xmm,
+    /// The factors of a product; a sum has none.
+    factors: Option<[X64ValueLocation; 2]>,
+    /// Where a zero that is no underflow goes on.
+    resume: usize,
+}
+
+#[derive(Debug)]
+struct ExactQuotient {
+    allocated: AllocatedInstruction,
+    terms: usize,
+    result: Xmm,
+    doubtful: Vec<DoubtfulValue>,
+    done: usize,
+}
+
 impl BinaryOp {
     fn of(op: NativeOp) -> Option<Self> {
         match op {
@@ -6009,6 +6229,90 @@ mod tests {
                 function(&context, variables.as_ptr()),
                 7.0 + (terms * (terms + 1) / 2) as f64
             );
+        }
+    }
+
+    /// The quotients that are written out against their definition, over every
+    /// kind of number and with values live in more registers than a call keeps.
+    #[test]
+    fn written_out_quotients_round_as_their_definition_does() {
+        use rspice_veriloga_runtime::arithmetic::sum_products_div;
+
+        let kinds = [
+            0.0,
+            -0.0,
+            1.0,
+            -3.0,
+            2.0 / 3.0,
+            1.0e-200,
+            -7.0e200,
+            f64::MIN_POSITIVE,
+            f64::from_bits(3),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        const LIVE: usize = 12;
+        for terms in 1..=5 {
+            let count = 2 * terms + 1;
+            let mut ops = (0..LIVE + count)
+                .map(NativeOp::LoadVariable)
+                .collect::<Vec<_>>();
+            ops.push(NativeOp::SumProductsDiv(terms));
+            // The quotient times one, with every live value added to a zero.
+            ops.push(NativeOp::StoreVariable(LIVE + count));
+            for index in (0..LIVE).rev() {
+                ops.push(NativeOp::MulConst(0.0));
+                ops.push(NativeOp::Add);
+                ops.push(NativeOp::StoreVariable(LIVE + count + 1 + index));
+            }
+            let program =
+                NativeProgram::from_ops_for_test(ops, LIVE + count, Vec::new(), Vec::new());
+            let bytes = compile_value_function(&program).expect("compile the quotient");
+            let memory = ExecutableMemory::allocate(&bytes).expect("allocate the quotient");
+            let compiled = value_entry(&memory);
+            let ctx = eval_context(&[], &[], &[], &[]);
+            let mut state = 7_u64;
+            let trials = kinds.len().pow(count.min(4) as u32) * 2;
+            for trial in 0..trials {
+                let mut variables: Vec<f64> = (0..LIVE).map(|index| index as f64 + 0.5).collect();
+                let mut choice = trial;
+                for _ in 0..count {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    let pick = if choice > 0 {
+                        choice % kinds.len()
+                    } else {
+                        (state >> 33) as usize % kinds.len()
+                    };
+                    choice /= kinds.len();
+                    variables.push(kinds[pick]);
+                }
+                let pairs: Vec<[f64; 2]> = variables[LIVE..LIVE + 2 * terms]
+                    .chunks(2)
+                    .map(|pair| [pair[0], pair[1]])
+                    .collect();
+                let expected = sum_products_div(&pairs, variables[LIVE + 2 * terms]);
+                variables.resize(LIVE + count + 1 + LIVE, 0.0);
+                compiled(&ctx, variables.as_mut_ptr());
+                let actual = variables[LIVE + count];
+                assert!(
+                    actual.to_bits() == expected.to_bits()
+                        || (actual.is_nan() && expected.is_nan()),
+                    "{pairs:?} over {}: {actual:e} is not {expected:e}",
+                    variables[LIVE + 2 * terms]
+                );
+                if expected.is_finite() {
+                    for index in 0..LIVE {
+                        assert_eq!(
+                            variables[LIVE + count + 1 + index],
+                            index as f64 + 0.5,
+                            "value {index} after {pairs:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

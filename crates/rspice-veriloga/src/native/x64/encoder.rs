@@ -274,6 +274,19 @@ impl X64Encoder {
         self.emit_r64_imm32(0b101, reg, value);
     }
 
+    pub(crate) fn add_r64_r64(&mut self, dst: Gpr, src: Gpr) {
+        self.emit_rex(true, src.code(), 0, dst.code());
+        self.emit_u8(0x01);
+        self.emit_modrm(0b11, src.code(), dst.code());
+    }
+
+    pub(crate) fn shr_r64_imm8(&mut self, reg: Gpr, count: u8) {
+        self.emit_rex(true, 0, 0, reg.code());
+        self.emit_u8(0xC1);
+        self.emit_modrm(0b11, 5, reg.code());
+        self.emit_u8(count);
+    }
+
     pub(crate) fn sub_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.emit_rex(true, src.code(), 0, dst.code());
         self.emit_u8(0x29);

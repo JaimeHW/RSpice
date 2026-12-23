@@ -3329,7 +3329,12 @@ pub(crate) struct RegisterBank {
     /// The registers the emitter can use for one instruction: the bank and
     /// whatever it keeps beside it for operands it loads from memory.
     reach: usize,
+    /// Whether the emitter writes out the operations of [`Self::writes_out`].
+    writes_out: bool,
 }
+
+/// A quotient of more products than this goes to its helper on every machine.
+const WRITTEN_OUT_TERMS: usize = 4;
 
 impl RegisterBank {
     /// A bank in which every value live across a call has to spill.
@@ -3341,6 +3346,7 @@ impl RegisterBank {
             count,
             callee_saved_base: count,
             reach: LOGICAL_VALUE_REGISTER_COUNT,
+            writes_out: false,
         }
     }
 
@@ -3359,6 +3365,7 @@ impl RegisterBank {
                 count
             },
             reach: LOGICAL_VALUE_REGISTER_COUNT,
+            writes_out: false,
         }
     }
 
@@ -3372,8 +3379,34 @@ impl RegisterBank {
         self.count
     }
 
+    /// The same bank under an emitter that writes out two frequent
+    /// operations every other one leaves to a helper.
+    pub(crate) const fn writing_out(self) -> Self {
+        Self {
+            writes_out: true,
+            ..self
+        }
+    }
+
     const fn reach(&self) -> usize {
         self.reach
+    }
+
+    /// Whether `op`, which has a helper, is emitted as code that keeps every
+    /// register but its own: a quotient of a few products, which calls its
+    /// helper only for the exact arithmetic out of range, and the test for
+    /// analog tasks.
+    pub(crate) fn writes_out(&self, op: NativeOp) -> bool {
+        self.writes_out
+            && matches!(
+                op,
+                NativeOp::SumProductsDiv(1..=WRITTEN_OUT_TERMS) | NativeOp::AnalogTasksEnabled
+            )
+    }
+
+    /// Whether `instruction` loses what the caller-saved registers hold.
+    fn calls(&self, instruction: &Instruction) -> bool {
+        instruction.effects.may_call() && !self.writes_out(instruction.op)
     }
 
     const fn is_callee_saved(&self, register: usize) -> bool {
@@ -4010,11 +4043,13 @@ impl RegisterAllocation {
 
 /// The scratch registers `op`'s legalization may take above its operands:
 /// two for the extended-range arithmetic, which keeps its plain result and
-/// that result's magnitude apart from its operands, none where it only moves
-/// its operands, and one for the rest.
+/// that result's magnitude apart from its operands, one for the products after
+/// the first of a quotient, none where it only moves its operands, and one for
+/// the rest.
 fn scratch_register_count(op: NativeOp) -> usize {
     match op {
         NativeOp::SpiceCall(call) if matches!(call.function(), SpiceFunction::Scaled(_)) => 2,
+        NativeOp::SumProductsDiv(terms) => usize::from(terms > 1),
         op if marshals_its_operands(op) || publishes_its_operand(op) => 0,
         _ => 1,
     }
