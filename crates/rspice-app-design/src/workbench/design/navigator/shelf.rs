@@ -112,6 +112,7 @@ pub(super) fn functional_shelf_glyph(descriptor: &FunctionalPartDescriptor) -> S
         "rspice.functional.crystal" => ShelfGlyph::Text("Y"),
         "rspice.functional.thermistor" => ShelfGlyph::Text("RT"),
         "rspice.functional.ideal_diode" => ShelfGlyph::Text("D"),
+        "rspice.functional.triode" | "rspice.functional.pentode" => ShelfGlyph::Text("V"),
         _ => category_glyph(descriptor.category),
     }
 }

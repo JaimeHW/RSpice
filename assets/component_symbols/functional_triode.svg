@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Triode: the plate, the grid and the cathode in their envelope.
+     Box 60x60, pins p(30,0), g(0,30), k(30,60). -->
+<svg viewBox="0 0 60 60" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 30,0 V 20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 20,20 H 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,30 H 19" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 19,30 H 23 M 25.2,30 H 29 M 31,30 H 34.8 M 37,30 H 41" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21,42.5 V 41 L 23,39 H 37 L 39,41 V 42.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 30,39 V 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 30,9 A 21,21 0 0 1 30,51 A 21,21 0 0 1 30,9" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>

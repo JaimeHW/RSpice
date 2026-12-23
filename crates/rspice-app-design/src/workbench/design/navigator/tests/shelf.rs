@@ -122,7 +122,7 @@ fn a_long_list_draws_only_the_rows_in_view() {
 
 #[test]
 fn shelf_search_matches_labels_case_insensitively() {
-    assert!(matches_query("nmos", &["NMOS", "Semiconductors"]));
+    assert!(matches_query("nmos", &["NMOS", "Semiconductors & tubes"]));
     assert!(!matches_query("nmos", &["Resistor", "Passives"]));
 }
 

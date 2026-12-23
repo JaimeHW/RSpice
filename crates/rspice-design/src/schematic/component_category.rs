@@ -47,7 +47,7 @@ impl ComponentCategory {
             Self::HierarchyConnectivity => "Hierarchy & connectivity",
             Self::Passives => "Passives",
             Self::Sources => "Sources",
-            Self::Semiconductors => "Semiconductors",
+            Self::Semiconductors => "Semiconductors & tubes",
             Self::AmplifiersComparators => "Amplifiers & comparators",
             Self::RegulatorsDrivers => "Regulators & drivers",
             Self::ControlledSourcesSwitches => "Controlled sources & switches",

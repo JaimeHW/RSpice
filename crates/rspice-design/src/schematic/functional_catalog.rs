@@ -25,6 +25,7 @@ mod logic;
 mod microstrip;
 mod oscillator;
 mod power;
+mod tubes;
 
 /// One pin of a functional part, in subcircuit port order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1232,6 +1233,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     discrete::SCR,
     discrete::TRIAC,
     discrete::IGBT,
+    tubes::TRIODE,
+    tubes::PENTODE,
     microstrip::MICROSTRIP_LINE,
     microstrip::COUPLED_MICROSTRIP,
     microstrip::MICROSTRIP_OPEN,

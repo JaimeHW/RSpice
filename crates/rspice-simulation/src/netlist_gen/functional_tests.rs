@@ -1032,3 +1032,69 @@ fn a_placed_gate_driver_turns_on_the_output_its_inputs_ask_for() {
         assert!((volts - expected).abs() < 1e-2, "{node}: {volts}");
     }
 }
+
+/// Koren's drive: `reference/KP·ln(1 + exp(KP·(1/MU + bias)))`.
+fn koren_drive(reference: f64, kp: f64, mu: f64, bias: f64) -> f64 {
+    reference / kp * (kp * (1.0 / mu + bias)).exp().ln_1p()
+}
+
+#[test]
+fn a_placed_triode_draws_the_plate_current_of_korens_equation() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VB", "300", &["b", "0"]);
+    bench.primitive(ComponentType::VoltageSource, "VG", "-1.5", &["g", "0"]);
+    bench.primitive(ComponentType::Resistor, "RP", "47k", &["b", "p"]);
+    bench.part(
+        "rspice.functional.triode",
+        "X1",
+        "KVB=300 MU=100 EX=1.4 KG1=1060 KP=600 VCT=0",
+        &["p", "g", "0"],
+    );
+    assert_eq!(
+        bench.card("X1"),
+        "X1 p g 0 RSPICE_FN_TRIODE MU=100 EX=1.4 KG1=1060 KP=600 KVB=300 VCT=0"
+    );
+    let plate = bench.operating_point("p");
+    let bias = -1.5 / (300.0 + plate * plate).sqrt();
+    let current = 2.0 / 1060.0 * koren_drive(plate, 600.0, 100.0, bias).powf(1.4);
+    let drawn = (300.0 - plate) / 47e3;
+    assert!(
+        current > 1e-4 && (drawn / current - 1.0).abs() < 1e-3,
+        "{drawn} vs {current}"
+    );
+}
+
+#[test]
+fn a_placed_pentode_shares_its_current_between_plate_and_screen() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VB", "300", &["b", "0"]);
+    bench.primitive(ComponentType::VoltageSource, "VG", "-15", &["g1", "0"]);
+    bench.primitive(ComponentType::Resistor, "RP", "2k", &["b", "p"]);
+    bench.primitive(ComponentType::Resistor, "RS", "5k", &["b", "g2"]);
+    bench.part(
+        "rspice.functional.pentode",
+        "X1",
+        "KG2=4500 MU=8.7 EX=1.35 KG1=1460 KP=48 KVB=12 LAMBDA=0",
+        &["p", "g2", "g1", "0"],
+    );
+    assert_eq!(
+        bench.card("X1"),
+        "X1 p g2 g1 0 RSPICE_FN_PENTODE MU=8.7 EX=1.35 KG1=1460 KG2=4500 KP=48 KVB=12 LAMBDA=0"
+    );
+    let [plate, screen] = bench.operating_points(&["p", "g2"])[..] else {
+        unreachable!()
+    };
+    let drive = 2.0 * koren_drive(screen, 48.0, 8.7, -15.0 / screen).powf(1.35);
+    let to_plate = drive * (plate / 12.0).atan() / 1460.0;
+    // What the plate does not take of its share, and the screen's own.
+    let to_screen = drive * (1.0 / 4500.0 + std::f64::consts::FRAC_PI_2 / 1460.0) - to_plate;
+    for (drawn, current) in [
+        ((300.0 - plate) / 2e3, to_plate),
+        ((300.0 - screen) / 5e3, to_screen),
+    ] {
+        assert!(
+            current > 1e-3 && (drawn / current - 1.0).abs() < 1e-3,
+            "{drawn} vs {current}"
+        );
+    }
+}

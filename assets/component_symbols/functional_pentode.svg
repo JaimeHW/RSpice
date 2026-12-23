@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Pentode: the plate, the suppressor joined to the cathode, the screen grid
+     and the control grid in their envelope. Box 60x80, pins p(30,0), g2(0,40),
+     g1(0,50), k(30,80). -->
+<svg viewBox="0 0 60 80" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 30,0 V 21" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 20,21 H 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 19,30.5 H 23 M 25.2,30.5 H 29 M 31,30.5 H 34.8 M 37,30.5 H 41" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,40 H 19" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 19,40 H 23 M 25.2,40 H 29 M 31,40 H 34.8 M 37,40 H 41" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,50 H 19" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 19,50 H 23 M 25.2,50 H 29 M 31,50 H 34.8 M 37,50 H 41" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 21,62.5 V 61 L 23,59 H 45 V 30.5 H 41" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 30,59 V 80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 9,34 A 21,21 0 0 1 51,34 V 47 A 21,21 0 0 1 9,47 Z" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>

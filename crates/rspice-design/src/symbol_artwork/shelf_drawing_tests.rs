@@ -68,6 +68,8 @@ const CUSTOMARY_LEADS: &[&str] = &[
     "SCR",
     "TRIAC",
     "IGBT",
+    "Triode",
+    "Pentode",
     "Shunt Regulator",
     "Ideal Op-Amp",
     "OTA",

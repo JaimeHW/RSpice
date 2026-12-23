@@ -425,7 +425,7 @@ fn a_fresh_shelf_opens_passives_and_folds_the_rest_until_the_reader_moves_one() 
     for band in [
         "Hierarchy & connectivity",
         "Sources",
-        "Semiconductors",
+        "Semiconductors & tubes",
         "Logic & timing",
     ] {
         assert_eq!(
