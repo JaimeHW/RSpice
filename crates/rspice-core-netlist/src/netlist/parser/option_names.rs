@@ -555,7 +555,7 @@ pub static OPTION_NAMES: &[OptionName] = &[
     row(Id::MaxEvtIter, Open, &["MAXEVTITER"]),
     row(Id::DigitalIoLevel, Open, &["DIGIOLVL"]),
     row(Id::DigitalDelaySelect, Open, &["DIGMNTYMX"]),
-    row(Id::DigitalStart, Open, &["DIGINITSTATE"]),
+    row(Id::DigitalStart, Global, &["DIGINITSTATE"]),
     row(
         Id::DigitalDelayType,
         In(&["XSPICE"]),
