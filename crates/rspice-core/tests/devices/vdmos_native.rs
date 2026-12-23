@@ -3828,3 +3828,112 @@ fn a_body_diode_carrying_ibv_stands_at_its_breakdown_voltage() {
         );
     }
 }
+
+/// The source voltage of a VDMOS `card` with its channel off, `current`
+/// flowing into its source: forward through the body diode, or back through
+/// its breakdown.
+fn vdmos_body_diode_voltage(
+    card: &str,
+    instance: &str,
+    celsius: f64,
+    current: f64,
+    dialect: SpiceDialect,
+) -> f64 {
+    let deck = format!(
+        "* body diode\nI1 0 s {current}\nM1 0 s s s M {instance}\n\
+         .model M VDMOS(IS=1e-12 {card})\n\
+         .options temp={celsius} reltol=1e-6\n.op\n.end\n"
+    );
+    vdmos_op_node_voltage(&deck, "s", dialect)
+}
+
+/// QSPICE 80 and LTspice 26.1.1 let IBV flow at BV and take NBV, 1 when not
+/// given, for the slope around it. The forward emission coefficient N does
+/// not enter: with N=2 this part stood at 60.66 V instead of 60.06 V.
+#[test]
+fn a_vdmos_body_diode_breaks_down_as_in_qspice() {
+    for (card, instance, celsius, current, qspice) in [
+        ("VTO=4 BV=60 IBV=1m", "", 27.0, -1e-4, -59.940443760),
+        ("VTO=4 BV=60 IBV=1m", "", 27.0, -1e-3, -59.999999995),
+        ("VTO=4 BV=60 IBV=1m", "", 27.0, -1e-2, -60.059556192),
+        ("VTO=4 BV=60 IBV=1m N=2", "", 27.0, -1e-2, -60.059556192),
+        ("VTO=4 BV=60 IBV=1m NBV=3", "", 27.0, -1e-2, -60.178668576),
+        ("VTO=4 BV=60", "", 27.0, -1e-2, -60.476449540),
+        ("VTO=4 BV=60 IBV=1m", "M=2", 27.0, -1e-2, -60.041627991),
+        ("VTO=4 BV=60 IBV=1m NBV=3", "", 127.0, -1e-2, -60.238193891),
+        (
+            "PCHAN VTO=-4 BV=60 IBV=1m NBV=3",
+            "",
+            27.0,
+            1e-2,
+            60.178668576,
+        ),
+        ("VTO=4 BV=2 IBV=1m", "", 27.0, -1e-6, -1.821331254),
+    ] {
+        let voltage = vdmos_body_diode_voltage(
+            card,
+            instance,
+            celsius,
+            current,
+            SpiceDialect::BestAvailable,
+        );
+        assert!(
+            (voltage - qspice).abs() < 1.0e-6,
+            "{card} {instance} at {celsius} C and {current:e} A: {voltage:.9} V, QSPICE {qspice:.9} V"
+        );
+    }
+}
+
+/// ngspice 46 at reltol=1e-6: the same slope from NBV, and none from N.
+#[test]
+fn an_ngspice_vdmos_body_diode_breaks_down_with_its_own_emission_coefficient() {
+    for (card, current, ngspice) in [
+        ("VTO=4 BV=60 IBV=1m", -1e-4, -59.94044394),
+        ("VTO=4 BV=60 IBV=1m", -1e-2, -60.05955623),
+        ("VTO=4 BV=60 IBV=1m NBV=3", -1e-3, -60.00000017),
+        ("VTO=4 BV=60 IBV=1m N=2", -1e-3, -60.00000006),
+    ] {
+        let voltage = vdmos_body_diode_voltage(card, "", 27.0, current, SpiceDialect::Ngspice);
+        assert!(
+            (voltage - ngspice).abs() < 1.0e-6,
+            "{card} at {current:e} A: {voltage:.9} V, ngspice {ngspice:.9} V"
+        );
+    }
+}
+
+/// `RB` follows `1 + TRB1*(T-TNOM) + TRB2*(T-TNOM)^2` in QSPICE, LTspice and
+/// ngspice; both coefficients were ignored without a word.
+#[test]
+fn a_vdmos_body_diode_resistance_follows_temperature() {
+    for (card, instance, celsius, current, qspice) in [
+        ("VTO=4 RB=0.1 TRB1=4m", "", 127.0, 1.0, 0.693218081),
+        (
+            "VTO=4 RB=0.1 TRB1=4m TRB2=2e-5",
+            "",
+            127.0,
+            1.0,
+            0.713218081,
+        ),
+        (
+            "VTO=4 RB=0.1 TRB1=4m TRB2=2e-5",
+            "",
+            -23.0,
+            1.0,
+            0.877313047,
+        ),
+        ("VTO=4 RB=0.1 TRB1=4m", "M=2", 127.0, 1.0, 0.599316804),
+        ("PCHAN VTO=-4 RB=0.1 TRB1=4m", "", 127.0, -1.0, -0.693218081),
+    ] {
+        let voltage = vdmos_body_diode_voltage(
+            card,
+            instance,
+            celsius,
+            current,
+            SpiceDialect::BestAvailable,
+        );
+        assert!(
+            (voltage - qspice).abs() < 1.0e-6,
+            "{card} {instance} at {celsius} C: {voltage:.9} V, QSPICE {qspice:.9} V"
+        );
+    }
+}

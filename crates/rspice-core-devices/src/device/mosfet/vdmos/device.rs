@@ -190,6 +190,8 @@ pub struct Vdmos {
     nominal_ngspice_ksubthres: Value,
     /// Nominal-temperature quasi-saturation resistance.
     nominal_rq: Value,
+    /// Nominal-temperature body diode resistance.
+    nominal_d1_rs: Value,
     /// ngspice gain temperature exponent (`MU`, alias `BEX`).
     ngspice_mu: Value,
     /// Linear threshold-temperature coefficient (`TCVTH`, alias `VTOTC`).
@@ -357,6 +359,16 @@ pub struct Vdmos {
     pub d1_bv: Value,
     /// D1 drain-source diode current at the specified breakdown voltage (A).
     pub d1_ibv: Value,
+    /// Breakdown emission coefficient `NBV` of a VDMOS card's body diode. No
+    /// simulator takes `N` for one that is not given.
+    d1_nbv: Value,
+    /// Whether the breakdown current is written from `IBV` at `BV`, as in
+    /// QSPICE and LTspice, rather than from `IS` at a matched voltage. The two
+    /// agree to `IS*BV/(Vt*IBV)`; `M` parallel devices carry `M*IBV` at `BV`
+    /// in the first.
+    d1_breakdown_from_ibv: bool,
+    /// Temperature coefficients `TRB1` and `TRB2` of the body diode's `RB`.
+    d1_trb: [Value; 2],
     /// True when D1BV was explicitly supplied on the model card.
     pub d1_bv_given: bool,
     /// D1 drain-source diode transit time (s).
@@ -494,6 +506,7 @@ impl Vdmos {
             nominal_rg: 1.0,
             nominal_ngspice_ksubthres: 0.1,
             nominal_rq: 0.0,
+            nominal_d1_rs: 0.0,
             ngspice_mu: -1.5,
             ngspice_tcvth: 0.0,
             silicon_threshold_drift: false,
@@ -576,6 +589,9 @@ impl Vdmos {
             physical_constants: PhysicalConstants::CODATA_2018,
             d1_bv: 1.0e99,
             d1_ibv: 1.0e-3,
+            d1_nbv: 1.0,
+            d1_breakdown_from_ibv: false,
+            d1_trb: [0.0; 2],
             d1_bv_given: false,
             d1_tt: 0.0,
             d1_cjo: 0.0,
@@ -792,6 +808,9 @@ impl Vdmos {
             self.d1_tt = 0.0;
             self.d1_bv = 1.0e99;
             self.d1_ibv = 1.0e-10;
+            self.d1_nbv = 1.0;
+            self.d1_breakdown_from_ibv = dialect == crate::config::SpiceDialect::BestAvailable;
+            self.d1_trb = [0.0; 2];
             self.d1_bv_given = false;
             self.d1_cjo = 500.0e-12;
             self.d1_vj = 0.8;
@@ -1167,6 +1186,16 @@ impl Vdmos {
             self.d1_rs = v.max(0.0);
             self.d1_current_enabled = true;
         }
+        if !is_xyce_level18 {
+            if let Some(&v) = params.get("NBV") {
+                self.d1_nbv = v;
+            }
+            for (coefficient, name) in self.d1_trb.iter_mut().zip(["TRB1", "TRB2"]) {
+                if let Some(&v) = params.get(name) {
+                    *coefficient = v;
+                }
+            }
+        }
         if !is_xyce_level18 && let Some(&v) = params.get("CJO") {
             self.d1_cjo = v.max(0.0);
         }
@@ -1311,6 +1340,9 @@ impl Vdmos {
             self.cbd0 *= multiplier;
             if !self.xyce_level18 {
                 self.d1_is *= multiplier;
+                if self.d1_breakdown_from_ibv {
+                    self.d1_ibv *= multiplier;
+                }
                 self.d1_isr *= multiplier;
                 self.d1_ikf *= multiplier;
                 self.d1_cjo *= multiplier;
@@ -1424,6 +1456,9 @@ impl Vdmos {
             * (1.0
                 + self.ngspice_trs1 * delta_temperature
                 + self.ngspice_trs2 * delta_temperature * delta_temperature);
+        let [trb1, trb2] = self.d1_trb;
+        self.d1_rs = self.nominal_d1_rs
+            * (1.0 + trb1 * delta_temperature + trb2 * delta_temperature * delta_temperature);
         self.rq = if self.ngspice_qs_given {
             self.nominal_rq * temperature_ratio.powf(self.ngspice_texp1)
         } else {
@@ -1455,6 +1490,7 @@ impl Vdmos {
         self.nominal_rg = self.rg;
         self.nominal_ngspice_ksubthres = self.ngspice_ksubthres;
         self.nominal_rq = self.rq;
+        self.nominal_d1_rs = self.d1_rs;
     }
 
     pub fn set_bulk_node(&mut self, bulk: NodeId) {
@@ -2817,11 +2853,18 @@ impl Vdmos {
         } else {
             vcrit
         };
-        if let Some(bv) = self.d1_effective_breakdown_voltage(isat, vt)
-            && vd < (10.0 * nvt - bv).min(0.0)
-        {
-            let (mirrored, limited) = Self::dev_pnjlim(-(vd + bv), -(vold + bv), nvt, vcrit);
-            return (-(mirrored + bv), limited);
+        if let Some(bv) = self.d1_effective_breakdown_voltage(isat, vt) {
+            let nbvt = self.d1_breakdown_thermal_voltage(vt);
+            if vd < (10.0 * nbvt - bv).min(0.0) {
+                let knee = if self.d1_breakdown_from_ibv {
+                    self.d1_ibv.max(Value::MIN_POSITIVE)
+                } else {
+                    isat
+                };
+                let vcrit = (nbvt * (nbvt / (std::f64::consts::SQRT_2 * knee)).ln()).max(0.0);
+                let (mirrored, limited) = Self::dev_pnjlim(-(vd + bv), -(vold + bv), nbvt, vcrit);
+                return (-(mirrored + bv), limited);
+            }
         }
         Self::dev_pnjlim(vd, vold, nvt, vcrit)
     }
@@ -3030,19 +3073,38 @@ impl Vdmos {
         let nvt = (self.d1_n.max(1.0e-12) * thermal_voltage).max(1.0e-12);
         let (recombination_current, recombination_conductance) =
             self.d1_recombination_current_and_conductance(vd, thermal_voltage);
+        let breakdown = self.d1_effective_breakdown_voltage(isat, thermal_voltage);
+        let nbvt = self.d1_breakdown_thermal_voltage(thermal_voltage);
+        if self.d1_breakdown_from_ibv {
+            // Both exponentials count at every bias.
+            let evd = (vd / nvt).clamp(-120.0, 120.0).exp();
+            let current = isat * (evd - 1.0) + recombination_current;
+            let conductance = isat * evd / nvt + recombination_conductance;
+            let (current, conductance) = if vd > 0.0 {
+                self.d1_high_injection_corrected(current, conductance)
+            } else {
+                (current, conductance)
+            };
+            let breakdown = breakdown.map_or(0.0, |voltage| {
+                let evrev = (-(voltage + vd) / nbvt).clamp(-120.0, 120.0).exp();
+                self.d1_ibv.max(0.0) * evrev
+            });
+            return (current - breakdown, conductance + breakdown / nbvt);
+        }
         if vd >= -3.0 * nvt {
             let evd = (vd / nvt).clamp(-120.0, 120.0).exp();
             let current = isat * (evd - 1.0) + recombination_current;
             let conductance = isat * evd / nvt + recombination_conductance;
             self.d1_high_injection_corrected(current, conductance)
-        } else if let Some(breakdown_voltage) =
-            self.d1_effective_breakdown_voltage(isat, thermal_voltage)
+        } else if let Some(breakdown_voltage) = breakdown
             && vd < -breakdown_voltage
         {
-            let evrev = (-(breakdown_voltage + vd) / nvt).clamp(-120.0, 120.0).exp();
+            let evrev = (-(breakdown_voltage + vd) / nbvt)
+                .clamp(-120.0, 120.0)
+                .exp();
             (
                 -isat * evrev + recombination_current,
-                isat * evrev / nvt + recombination_conductance,
+                isat * evrev / nbvt + recombination_conductance,
             )
         } else {
             let arg = 3.0 * nvt / (vd * std::f64::consts::E);
@@ -3229,6 +3291,18 @@ impl Vdmos {
         (current, conductance)
     }
 
+    /// The voltage over which the breakdown current grows e-fold: `NBV*Vt`
+    /// for a VDMOS card, and `D1N*Vt` in Xyce LEVEL=18, which has no `NBV`.
+    #[inline]
+    fn d1_breakdown_thermal_voltage(&self, thermal_voltage: Value) -> Value {
+        let emission = if self.xyce_level18 {
+            self.d1_n
+        } else {
+            self.d1_nbv
+        };
+        (emission.max(1.0e-12) * thermal_voltage).max(1.0e-12)
+    }
+
     #[inline]
     fn d1_effective_breakdown_voltage(&self, isat: Value, thermal_voltage: Value) -> Option<Value> {
         if !self.d1_bv_given || isat <= 0.0 || thermal_voltage <= 0.0 {
@@ -3240,6 +3314,10 @@ impl Vdmos {
             return None;
         }
 
+        if self.d1_breakdown_from_ibv {
+            return Some(specified_bv);
+        }
+
         let breakdown_current = self.d1_ibv.max(0.0);
         let minimum_current = isat * specified_bv / thermal_voltage;
         if breakdown_current < minimum_current {
@@ -3247,10 +3325,15 @@ impl Vdmos {
         }
 
         let current_ratio = breakdown_current / isat;
-        let mut xbv = specified_bv - thermal_voltage * (1.0 + current_ratio).ln();
+        let slope = if self.xyce_level18 {
+            thermal_voltage
+        } else {
+            self.d1_breakdown_thermal_voltage(thermal_voltage)
+        };
+        let mut xbv = specified_bv - slope * (1.0 + current_ratio).ln();
         for _ in 0..25 {
             let log_arg = (current_ratio + 1.0 - xbv / thermal_voltage).max(1.0e-300);
-            xbv = specified_bv - thermal_voltage * log_arg.ln();
+            xbv = specified_bv - slope * log_arg.ln();
         }
 
         xbv.is_finite().then_some(xbv.max(0.0))
