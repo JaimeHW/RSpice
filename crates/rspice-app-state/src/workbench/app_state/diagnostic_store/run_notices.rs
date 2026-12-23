@@ -19,8 +19,9 @@ use std::hash::Hash;
 use rspice_core::ContinuationAid;
 use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
-    held_capacitors_message, nport_below_data_message, nport_fit_message, nport_no_noise_message,
-    nport_passive_message, overlapping_corners_message,
+    held_capacitors_message, microstrip_formulas_message, microstrip_transient_model_message,
+    nport_below_data_message, nport_fit_message, nport_no_noise_message, nport_passive_message,
+    overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
 
@@ -72,10 +73,12 @@ pub const NPORT_FIT_CODE: &str = "RUN-NPORT-FIT";
 pub const NPORT_PASSIVE_CODE: &str = "RUN-NPORT-PASSIVE";
 pub const NPORT_BELOW_DATA_CODE: &str = "MODEL-NPORT-BELOW-DATA";
 pub const NPORT_NO_NOISE_CODE: &str = "MODEL-NPORT-NO-NOISE";
+const MICROSTRIP_FORMULAS_CODE: &str = "MODEL-MICROSTRIP-FORMULAS";
+const MICROSTRIP_TRANSIENT_MODEL_CODE: &str = "MODEL-MICROSTRIP-TRANSIENT";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 20] = [
+const NOTICE_CODES: [&str; 22] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -96,6 +99,8 @@ const NOTICE_CODES: [&str; 20] = [
     NPORT_PASSIVE_CODE,
     NPORT_BELOW_DATA_CODE,
     NPORT_NO_NOISE_CODE,
+    MICROSTRIP_FORMULAS_CODE,
+    MICROSTRIP_TRANSIENT_MODEL_CODE,
 ];
 
 /// The analyses, or the sweep points, one record names. Past this many, it
@@ -590,6 +595,24 @@ impl Model {
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, object, located, message, fallback)
                 }
+                EngineNotice::MicrostripFormulas { element, choice } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = microstrip_formulas_message(&object, choice);
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Warning, object, located, message, fallback)
+                }
+                EngineNotice::MicrostripTransientModel { element } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let message = microstrip_transient_model_message(&object);
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Warning, object, located, message, fallback)
+                }
                 EngineNotice::ConverterReference { element, time } => {
                     let located = locate(Some(element));
                     let object = located
@@ -929,6 +952,16 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
             EngineNotice::OverlappingCorners { element, .. } => (
                 MODEL_PRODUCER,
                 OVERLAPPING_CORNERS_CODE,
+                element.to_ascii_uppercase(),
+            ),
+            EngineNotice::MicrostripFormulas { element, choice } => (
+                MODEL_PRODUCER,
+                MICROSTRIP_FORMULAS_CODE,
+                format!("{}\u{1f}{}", element.to_ascii_uppercase(), choice.choice),
+            ),
+            EngineNotice::MicrostripTransientModel { element } => (
+                MODEL_PRODUCER,
+                MICROSTRIP_TRANSIENT_MODEL_CODE,
                 element.to_ascii_uppercase(),
             ),
             EngineNotice::ConverterReference { element, .. } => (

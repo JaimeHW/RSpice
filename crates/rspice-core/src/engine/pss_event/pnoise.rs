@@ -1409,17 +1409,17 @@ impl Engine {
             .find(|port| !matches!(port.noise, crate::device::nport::NPortNoise::Off))
         {
             let name = &port.name;
-            return Err(refusal(
-                EVENT_CARRIER,
-                format!(
-                    "PNOISE cannot include the noise of N-port '{name}' in a steady state in \
-                     which switches change: the block's noise depends on frequency and is \
-                     correlated across its ports, and PNOISE adds only white, independent noise \
-                     sources there. Set isnoisy=no on '{name}' to run this PNOISE without the \
-                     block's noise."
-                ),
-                Some(name),
-            ));
+            let mut reason = format!(
+                "PNOISE cannot include the noise of N-port '{name}' in a steady state in which \
+                 switches change: the block's noise depends on frequency and is correlated \
+                 across its ports, and PNOISE adds only white, independent noise sources there."
+            );
+            if matches!(port.network, crate::device::nport::Network::Data(_)) {
+                reason.push_str(&format!(
+                    " Set isnoisy=no on '{name}' to run this PNOISE without the block's noise."
+                ));
+            }
+            return Err(refusal(EVENT_CARRIER, reason, Some(name)));
         }
         #[cfg(feature = "veriloga")]
         if circuit.has_mixed_signal_hosts() {

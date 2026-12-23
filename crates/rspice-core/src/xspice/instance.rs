@@ -2330,6 +2330,11 @@ impl XspiceInstance {
         self.context.param(name)
     }
 
+    /// Whether the A-card or its model card gives a parameter.
+    pub fn param_was_provided(&self, name: &str) -> bool {
+        self.context.param_was_provided(name)
+    }
+
     /// Get string parameter value
     pub fn string_param(&self, name: &str) -> Option<&str> {
         self.context.string_param(name)

@@ -238,9 +238,23 @@ impl CircuitData {
         time_domain: &crate::device::nport::TimeDomain,
         mut add: impl FnMut(usize, usize, Value),
     ) {
+        use crate::device::nport::{TimeDomain, closed_form::Unknown};
+        let time_domain = match time_domain {
+            TimeDomain::Rational(realisation) => realisation,
+            TimeDomain::Equations(equations) => {
+                let index = |unknown| match unknown {
+                    Unknown::Node(node) => node - 1,
+                    Unknown::Branch(ordinal) => self.num_nodes + ordinal - 1,
+                };
+                for &(row, column, value) in &equations.entries {
+                    add(index(row), index(column), value);
+                }
+                return;
+            }
+        };
         let n = port.ports();
         let order = time_domain.order();
-        let reference = port.data.reference_ohms();
+        let reference = port.network.reference_ohms();
         let realisation = &time_domain.realisation;
         let branch = |ordinal: usize| self.num_nodes + ordinal - 1;
         // `weight` times port `j`'s incident wave, (V_j + R_j·I_j)/(2√R_j),
@@ -327,7 +341,7 @@ impl CircuitData {
                 continue;
             }
             let dc: Vec<Complex64> = port
-                .data
+                .network
                 .dc()
                 .iter()
                 .map(|&d| Complex64::new(d, 0.0))

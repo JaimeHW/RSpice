@@ -40,6 +40,7 @@ mod junction_voltage_resolution;
 mod ltra_ac_oracle;
 mod ltra_model_validation;
 mod ltra_rg_line;
+mod microstrip;
 #[allow(clippy::excessive_precision)]
 mod mos3_native;
 mod mos9_native;

@@ -4,8 +4,9 @@ use super::SimulationError;
 use super::model_resolution::find_model_def;
 use crate::abort_signal::AbortSignal;
 use crate::device::nport::{
-    DELAY_LINE_OHMS, DcExtrapolation, DelayLine, HfExtrapolation, Interpolation, NPort, NPortNoise,
-    NetworkData, TimeDomain, noise::TwoPortNoise, time_domain::names,
+    ClosedForm, DELAY_LINE_OHMS, DcExtrapolation, DelayLine, Equations, HfExtrapolation,
+    Interpolation, NPort, NPortNoise, Network, NetworkData, RationalRealisation, TimeDomain,
+    closed_form::Pieces, noise::TwoPortNoise, time_domain::names,
 };
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
@@ -393,28 +394,166 @@ pub(crate) fn build_nport(
     let branches = (1..=ports)
         .map(|k| circuit.allocate_branch_named(&format!("{name}#p{k}")))
         .collect();
+    let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
+    let model = if frequency_model || time_domain {
+        Some(fitted_model(
+            name, &shown, &data, &settings, has_gain, abort,
+        )?)
+    } else {
+        None
+    };
     let mut port = NPort {
         name: name.clone(),
         terminals,
         branches,
         multiplicity: settings.multiplicity,
-        data,
+        network: Network::Data(data),
         noise,
-        fitted: None,
+        fitted: model.clone().filter(|_| frequency_model),
         time_domain: None,
     };
-    let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
-    if frequency_model || time_domain {
-        let model = fitted_model(name, &shown, &port.data, &settings, has_gain, abort)?;
-        if frequency_model {
-            port.fitted = Some(Arc::clone(&model));
-        }
-        if time_domain {
-            realise(circuit, &mut port, model);
-        }
+    if let Some(model) = model.filter(|_| time_domain) {
+        realise(circuit, &mut port, model);
     }
     circuit.nports.push(port);
     Ok(())
+}
+
+/// Add `element`, whose behaviour is `network`, to `circuit`: a translated
+/// microstrip. A circuit built for a time-domain analysis takes its
+/// equations in time.
+pub(super) fn build_closed_form(
+    circuit: &mut CircuitData,
+    element: &Element,
+    network: ClosedForm,
+    time_domain: bool,
+    abort: &dyn AbortSignal,
+) -> Result<(), SimulationError> {
+    let name = &element.name;
+    let terminals: Vec<_> = element
+        .nodes
+        .chunks_exact(2)
+        .map(|pair| {
+            (
+                circuit.get_or_create_node(&pair[0]),
+                circuit.get_or_create_node(&pair[1]),
+            )
+        })
+        .collect();
+    let branches: Vec<_> = (1..=network.ports())
+        .map(|k| circuit.allocate_branch_named(&format!("{name}#p{k}")))
+        .collect();
+    let equations = if time_domain {
+        let pieces = pieces(name, &network, abort)?;
+        Some(solve_in_time(
+            circuit, name, &network, &pieces, &terminals, &branches,
+        ))
+    } else {
+        None
+    };
+    circuit.nports.push(NPort {
+        name: name.clone(),
+        terminals,
+        branches,
+        multiplicity: 1.0,
+        network: Network::ClosedForm(network),
+        // The losses are resistances at the circuit's temperature.
+        noise: NPortNoise::Thermal { trise: 0.0 },
+        fitted: None,
+        time_domain: equations.map(TimeDomain::Equations),
+    });
+    Ok(())
+}
+
+/// The passive models of `network`'s pieces, made once per process for its
+/// geometry: instances, sweep points and trials that share one share them.
+fn pieces(
+    name: &str,
+    network: &ClosedForm,
+    abort: &dyn AbortSignal,
+) -> Result<Arc<Pieces>, SimulationError> {
+    /// Past this many geometries, which only a run that varies them makes,
+    /// the models made so far are let go.
+    const KEPT: usize = 4096;
+    static PIECES: OnceLock<Mutex<HashMap<String, Arc<Pieces>>>> = OnceLock::new();
+    let kept = || {
+        PIECES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // Every number of the geometry prints exactly.
+    let key = format!("{network:?}");
+    if let Some(pieces) = kept().get(&key) {
+        return Ok(Arc::clone(pieces));
+    }
+    let pieces = match network.pieces(abort) {
+        Ok(pieces) => Arc::new(pieces),
+        Err(FitError::Aborted) => return Err(SimulationError::Aborted),
+        Err(error) => {
+            return Err(SimulationError::Circuit(format!(
+                "{name} has no model for a time-domain analysis: {error}"
+            )));
+        }
+    };
+    let mut kept = kept();
+    if kept.len() >= KEPT {
+        kept.clear();
+    }
+    kept.insert(key, Arc::clone(&pieces));
+    Ok(pieces)
+}
+
+/// Add the equations of `network`, made of `pieces`, to `circuit`: its nodes,
+/// their capacitors and its ideal lines.
+fn solve_in_time(
+    circuit: &mut CircuitData,
+    name: &str,
+    network: &ClosedForm,
+    pieces: &Pieces,
+    terminals: &[(crate::NodeId, crate::NodeId)],
+    branches: &[crate::NodeId],
+) -> Equations {
+    let equations = Equations::new(name, network, pieces, terminals, branches, |unknown| {
+        wave_node(circuit, unknown)
+    });
+    for (index, &state) in equations.states.iter().enumerate() {
+        circuit.capacitors.add_internal(
+            format!("{name}.__cx{}", index + 1),
+            state,
+            0,
+            equations.capacitance,
+        );
+    }
+    for line in &equations.lines {
+        let [near, far] = line.ends;
+        let mut ideal = crate::device::TransmissionLine::new(
+            line.name.clone(),
+            near,
+            0,
+            far,
+            0,
+            DELAY_LINE_OHMS,
+            line.delay_s,
+        );
+        if line.smooth {
+            ideal.set_looks_ahead();
+        }
+        circuit.tlines.push(ideal);
+    }
+    equations
+}
+
+/// A node of a realisation's own. Its states, delayed waves and launching
+/// currents are not potentials, and nets of nobody's: no GMIN, shunt or
+/// voltage limit reaches them, and no result lists them.
+fn wave_node(circuit: &mut CircuitData, name: String) -> crate::NodeId {
+    let node = circuit.get_or_create_node(&name);
+    circuit.non_electrical_state_nodes.insert(node);
+    circuit
+        .veriloga_instance_unknowns
+        .push((name, crate::solver::InstanceUnknown::Private));
+    node
 }
 
 /// A fit of an N-port's data, with what it achieved.
@@ -606,21 +745,10 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
     let realisation = model.state_space();
     let order = realisation.b.len();
     let capacitance = 1.0 / realisation.time_scale;
-    // Its states, delayed waves and launching currents are not potentials,
-    // and nets of nobody's: no GMIN, shunt or voltage limit reaches them, and
-    // no result lists them.
-    let wave = |circuit: &mut CircuitData, name: String| {
-        let node = circuit.get_or_create_node(&name);
-        circuit.non_electrical_state_nodes.insert(node);
-        circuit
-            .veriloga_instance_unknowns
-            .push((name, crate::solver::InstanceUnknown::Private));
-        node
-    };
     let mut states = Vec::with_capacity(n * order);
     for j in 1..=n {
         for state in 1..=order {
-            let node = wave(circuit, names::state(&name, j, state));
+            let node = wave_node(circuit, names::state(&name, j, state));
             circuit.capacitors.add_internal(
                 format!("{name}.__cx{j}_{state}"),
                 node,
@@ -639,9 +767,9 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
             continue;
         }
         let at = (arrival.entry / n + 1, arrival.entry % n + 1, ordinal);
-        let launch = wave(circuit, names::launch(&name, at));
-        let far = wave(circuit, names::far(&name, at));
-        let launch_current = wave(circuit, names::launch_current(&name, at));
+        let launch = wave_node(circuit, names::launch(&name, at));
+        let far = wave_node(circuit, names::far(&name, at));
+        let launch_current = wave_node(circuit, names::launch_current(&name, at));
         let mut line = crate::device::TransmissionLine::new(
             names::line(&name, at),
             launch,
@@ -662,10 +790,10 @@ fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel
             far,
         });
     }
-    port.time_domain = Some(TimeDomain {
+    port.time_domain = Some(TimeDomain::Rational(RationalRealisation {
         model,
         realisation,
         states,
         delayed,
-    });
+    }));
 }

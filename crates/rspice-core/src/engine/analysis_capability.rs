@@ -1624,9 +1624,9 @@ fn non_rational_transfer_refusal(
 const NPORT_TIME_DOMAIN: &str = "analysis.nport.time_domain";
 
 /// An N-port in an analysis that needs its time-domain model but runs
-/// without it. Frequency-domain analyses read its file directly: the
-/// small-signal ones, harmonic balance and its multi-tone form, and periodic
-/// small-signal analyses, which read it at every sideband of a
+/// without it. Frequency-domain analyses read its file or its formulas
+/// directly: the small-signal ones, harmonic balance and its multi-tone form,
+/// and periodic small-signal analyses, which read them at every sideband of a
 /// harmonic-balance carrier or of a shooting orbit projected onto one.
 /// Around a switch-event orbit those run the realisation the orbit's own
 /// circuit carries. The time-domain ones build the realisation of its
@@ -1638,7 +1638,7 @@ fn nport_time_domain_refusal(
 ) -> Option<UnsupportedCapabilityError> {
     use CapabilityAnalysis as A;
     let first = circuit.nports.first()?;
-    let reads_file = matches!(
+    let reads_network = matches!(
         analysis,
         A::Op
             | A::Dc
@@ -1657,7 +1657,7 @@ fn nport_time_domain_refusal(
             | A::Pxf
             | A::Pstb
     );
-    if reads_file {
+    if reads_network {
         return None;
     }
     let (port, reason) = if analysis == A::Envelope {
@@ -1672,8 +1672,7 @@ fn nport_time_domain_refusal(
                 .nports
                 .iter()
                 .find(|port| port.time_domain.is_none())?,
-            "this run built the block from its file without the rational model a time-domain \
-             analysis needs",
+            "this run built the block without the rational model a time-domain analysis needs",
         )
     };
     Some(

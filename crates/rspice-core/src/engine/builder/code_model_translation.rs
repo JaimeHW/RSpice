@@ -25,6 +25,7 @@
 //! code-model host.
 
 mod behavioral;
+mod microstrip;
 
 use super::*;
 use crate::circuit::TranslatedTransfer;
@@ -86,6 +87,9 @@ pub(super) struct Translations {
     /// Every A-card, translated or not, whose code model describes no noise
     /// for a part that has some, with that code model.
     pub(super) noiseless: Vec<(String, &'static str)>,
+    /// The networks that N-ports translations emit are made of, by element
+    /// name: the file each would otherwise need.
+    pub(super) networks: HashMap<String, crate::device::nport::ClosedForm>,
 }
 
 /// An ideal switch a translation holds a two-valued state with: on above
@@ -165,6 +169,9 @@ pub(super) fn translate_code_models(
             }
             translations.expressions.extend(translated.expressions);
             translations.switches.extend(translated.switches);
+            if let Some(network) = translated.network {
+                translations.networks.insert(element.name.clone(), network);
+            }
             translations.name_ground |= super::ground_reference::names_ground(element);
             if translated.connects_ground {
                 translations.connecting_ground.push(element.name.clone());
@@ -196,6 +203,7 @@ struct TranslatedInstance {
     expressions: Vec<(String, crate::expr::Expr)>,
     /// The switches it holds a state with, by element name.
     switches: Vec<(String, TranslatedSwitch)>,
+    network: Option<crate::device::nport::ClosedForm>,
     /// Whether the A-card's ports connect node 0.
     connects_ground: bool,
 }
@@ -213,8 +221,6 @@ const NOISELESS_PARTS: &[&str] = &[
     "sidiode",
     "tline",
     "cpline",
-    "mlin",
-    "cpmlin",
 ];
 
 /// The code model of `element` when it is one of [`NOISELESS_PARTS`]. A
@@ -329,6 +335,9 @@ const TRANSLATED_MODELS: &[&str] = &[
     "delay",
     "filesource",
     "cpline",
+    "mlin",
+    "cpmlin",
+    "msopen",
 ];
 
 fn translate_instance(
@@ -454,6 +463,9 @@ fn translate_instance(
                 return Ok(None);
             }
         }
+        "mlin" => microstrip::translate_mlin(&mut emitter, &ports, &instance)?,
+        "cpmlin" => microstrip::translate_cpmlin(&mut emitter, &ports, &instance)?,
+        "msopen" => microstrip::translate_msopen(&mut emitter, &ports, &instance)?,
         "mult" | "divide" | "limit" | "climit" | "pwl" | "pwlts" | "aswitch" | "zener"
         | "pswitch" | "sidiode" | "spice2poly" | "int" | "d_dt" | "ilimit" => {
             let translate = match model_type {
@@ -497,6 +509,7 @@ fn translate_instance(
         line: emitter.line,
         expressions: emitter.expressions,
         switches: emitter.switches,
+        network: emitter.network,
         connects_ground,
     }))
 }
@@ -861,6 +874,8 @@ struct Emitter<'a> {
     expressions: Vec<(String, crate::expr::Expr)>,
     /// The switches it emits, by element name.
     switches: Vec<(String, TranslatedSwitch)>,
+    /// The network the N-port it emits is made of.
+    network: Option<crate::device::nport::ClosedForm>,
 }
 
 impl<'a> Emitter<'a> {
@@ -874,6 +889,7 @@ impl<'a> Emitter<'a> {
             line: None,
             expressions: Vec::new(),
             switches: Vec::new(),
+            network: None,
         }
     }
 

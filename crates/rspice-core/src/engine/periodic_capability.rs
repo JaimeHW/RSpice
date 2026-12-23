@@ -1605,7 +1605,7 @@ pub(in crate::engine) fn event_shooting_delay_gaps(circuit: &CircuitData) -> Vec
 fn delay_lines_of(port: &crate::device::nport::NPort) -> usize {
     port.time_domain
         .as_ref()
-        .map_or(0, |model| model.delayed.len())
+        .map_or(0, crate::device::nport::TimeDomain::delay_lines)
 }
 
 /// Gaps in the envelope initialization/continuation contract.
@@ -1785,17 +1785,19 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                     }
                     F::NPort => {
                         for port in &circuit.nports {
-                            if let Some(delay) = port.longest_model_delay() {
-                                gaps.push(CapabilityGap::new(
-                                    family,
-                                    format!(
-                                        "N-port '{}' runs a model with a delay of {delay:.3e} s, \
-                                         and {condition}; a larger relerr can fit its file \
-                                         without a delay",
-                                        port.name
-                                    ),
-                                ));
+                            let Some(delay) = port.longest_model_delay() else {
+                                continue;
+                            };
+                            let mut reason = format!(
+                                "N-port '{}' runs a model with a delay of {delay:.3e} s, and \
+                                 {condition}",
+                                port.name
+                            );
+                            if matches!(port.network, crate::device::nport::Network::Data(_)) {
+                                reason
+                                    .push_str("; a larger relerr can fit its file without a delay");
                             }
+                            gaps.push(CapabilityGap::new(family, reason));
                         }
                     }
                     F::TransmissionLine => {
@@ -1871,7 +1873,7 @@ pub(in crate::engine) fn nport_noise_gaps(circuit: &CircuitData) -> Vec<Capabili
             CapabilityGap::new(
                 PeriodicDeviceFamily::NPort,
                 format!(
-                    "N-port '{}': its file's noise, correlated across its ports",
+                    "N-port '{}': its noise, correlated across its ports",
                     port.name
                 ),
             )

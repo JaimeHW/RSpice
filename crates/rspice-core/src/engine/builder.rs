@@ -7684,6 +7684,7 @@ impl Engine {
         circuit.translated_transfers = translations.transfers;
         let translated_lines = translations.lines;
         let translated_switches = translations.switches;
+        let mut translated_networks = translations.networks;
         let mut translated_expressions = translations.expressions;
         circuit.translated_ground_referents = translations.connecting_ground;
         circuit.noiseless_code_models = translations.noiseless;
@@ -10540,14 +10541,26 @@ impl Engine {
                 }
                 ElementKind::NPort { .. } => {
                     let lines_before = circuit.tlines.len();
-                    nport::build_nport(
-                        &mut circuit,
-                        netlist,
-                        element,
-                        &self.config.resource_limits,
-                        transient_stop_time.is_some() || nport::TimeDomainBuild::active(),
-                        abort,
-                    )?;
+                    let time_domain =
+                        transient_stop_time.is_some() || nport::TimeDomainBuild::active();
+                    if let Some(network) = translated_networks.remove(&element.name) {
+                        nport::build_closed_form(
+                            &mut circuit,
+                            element,
+                            network,
+                            time_domain,
+                            abort,
+                        )?;
+                    } else {
+                        nport::build_nport(
+                            &mut circuit,
+                            netlist,
+                            element,
+                            &self.config.resource_limits,
+                            time_domain,
+                            abort,
+                        )?;
+                    }
                     // The delay lines of its realisation take arrivals as
                     // any lossless line does, and no step past their delay.
                     for index in lines_before..circuit.tlines.len() {

@@ -420,14 +420,15 @@ impl ExactPeriodicNetwork {
                     )));
                 }
                 let rows = |omega: Value| port.branch_rows(&port.scattering(omega / (2.0 * PI)));
-                // The data are samples, so a derivative is a difference of
-                // the interpolated rows: a central one for the zero-increment
-                // limit, over a step a millionth of the frequency.
+                // A derivative is a difference of the rows, which a file
+                // gives by interpolation: a central one for the
+                // zero-increment limit, over a step a millionth of the
+                // frequency.
                 let (voltage, current) = match difference {
                     None => rows(omega),
                     Some(delta) => {
                         let (low, high, step) = if delta == 0.0 {
-                            let h = 1e-6 * omega.abs().max(2.0 * PI * port.data.band_hz().0);
+                            let h = 1e-6 * omega.abs().max(2.0 * PI * port.network.lowest_hz());
                             (omega - h, omega + h, 2.0 * h)
                         } else {
                             (omega, omega + delta, delta)

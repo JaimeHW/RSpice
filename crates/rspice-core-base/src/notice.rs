@@ -75,6 +75,19 @@ pub enum EngineNotice {
         from: f64,
         to: f64,
     },
+    /// A microstrip asks for formulas its kind does not have, and runs with
+    /// the default ones.
+    MicrostripFormulas {
+        /// The microstrip, as the engine names it.
+        element: String,
+        choice: FormulaChoice,
+    },
+    /// A microstrip sets `TRANMODEL`, ngspice's choice of a transient model,
+    /// which has nothing to choose here.
+    MicrostripTransientModel {
+        /// The microstrip, as the engine names it.
+        element: String,
+    },
     /// A converter sampled with its high reference at or below its low one,
     /// so its word clamped and its over-range flag went high.
     ConverterReference {
@@ -348,6 +361,56 @@ pub fn overlapping_corners_message(element: &str, input_domain: f64, from: f64, 
     )
 }
 
+/// A choice among published formulas that a device does not have.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FormulaChoice {
+    /// What kind of device it is: "a single microstrip line".
+    pub device: String,
+    /// What is chosen: "substrate model".
+    pub choice: String,
+    /// The number asked for.
+    pub requested: i64,
+    /// The numbers there are and whose formulas each is, the one used first.
+    pub available: Vec<(i64, String)>,
+}
+
+/// What [`EngineNotice::MicrostripFormulas`] says of `element`, as its reader
+/// names it.
+pub fn microstrip_formulas_message(element: &str, choice: &FormulaChoice) -> String {
+    let mut message = format!(
+        "{element} asks for {} {}, which {} does not have.",
+        choice.choice, choice.requested, choice.device
+    );
+    let Some(((number, used), others)) = choice.available.split_first() else {
+        return message;
+    };
+    message.push_str(&format!(
+        " It runs with {used}'s formulas ({number}) instead"
+    ));
+    let others: Vec<String> = others
+        .iter()
+        .map(|(number, name)| format!("{name} ({number})"))
+        .collect();
+    match others.as_slice() {
+        [] => {}
+        [other] => message.push_str(&format!("; {other} is the other choice")),
+        [most @ .., last] => {
+            message.push_str(&format!("; {} and {last} are the others", most.join(", ")))
+        }
+    }
+    message.push('.');
+    message
+}
+
+/// What [`EngineNotice::MicrostripTransientModel`] says of `element`, as its
+/// reader names it.
+pub fn microstrip_transient_model_message(element: &str) -> String {
+    format!(
+        "{element} sets TRANMODEL, which has no effect in RSpice: a transient always includes \
+         the line's losses and dispersion."
+    )
+}
+
 /// Where a boundary's unstated supply came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BoundarySupplyKind {
@@ -477,6 +540,13 @@ enum NoticeKey {
     OverlappingCorners {
         element: String,
     },
+    MicrostripFormulas {
+        element: String,
+        choice: String,
+    },
+    MicrostripTransientModel {
+        element: String,
+    },
     ConverterReference {
         element: String,
     },
@@ -531,6 +601,13 @@ impl EngineNotice {
                     .collect(),
             },
             Self::OverlappingCorners { element, .. } => NoticeKey::OverlappingCorners {
+                element: element.to_ascii_uppercase(),
+            },
+            Self::MicrostripFormulas { element, choice } => NoticeKey::MicrostripFormulas {
+                element: element.to_ascii_uppercase(),
+                choice: choice.choice.clone(),
+            },
+            Self::MicrostripTransientModel { element } => NoticeKey::MicrostripTransientModel {
                 element: element.to_ascii_uppercase(),
             },
             Self::ConverterReference { element, .. } => NoticeKey::ConverterReference {

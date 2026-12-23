@@ -31,6 +31,7 @@
 //! With the capacitors open, at DC, the states settle to `-A⁻¹·b·a` and the
 //! rows give `S(0)`, which the fit holds equal to the file's DC matrix.
 
+use super::Equations;
 use crate::NodeId;
 use rspice_core_base::numerics::vector_fitting::{RationalModel, StateSpace};
 use std::sync::Arc;
@@ -103,9 +104,50 @@ pub mod names {
 /// milliohm, a part in 10⁹ of it.
 pub const DELAY_LINE_OHMS: f64 = 1e6;
 
-/// An N-port's realisation in the circuit.
+/// An N-port's equations in a circuit built for a time-domain analysis.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TimeDomain {
+pub enum TimeDomain {
+    /// The rational model of a whole scattering matrix.
+    Rational(RationalRealisation),
+    /// A closed-form network's own equations.
+    Equations(Equations),
+}
+
+impl TimeDomain {
+    /// Every node of the realisation's own.
+    pub fn wave_nodes(&self) -> Vec<NodeId> {
+        match self {
+            Self::Rational(realisation) => realisation.wave_nodes().collect(),
+            Self::Equations(equations) => [&equations.states[..], &equations.waves[..]].concat(),
+        }
+    }
+
+    /// How many delay lines it has in the circuit.
+    pub fn delay_lines(&self) -> usize {
+        match self {
+            Self::Rational(realisation) => realisation.delayed.len(),
+            Self::Equations(equations) => equations.lines.len(),
+        }
+    }
+
+    /// The longest delay it applies, in seconds, if any.
+    pub fn longest_delay(&self) -> Option<f64> {
+        match self {
+            Self::Rational(realisation) => realisation
+                .realisation
+                .arrivals
+                .iter()
+                .map(|arrival| arrival.delay_s)
+                .filter(|delay| *delay > 0.0)
+                .reduce(f64::max),
+            Self::Equations(equations) => equations.longest_delay(),
+        }
+    }
+}
+
+/// A rational model's realisation in the circuit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RationalRealisation {
     pub model: Arc<RationalModel>,
     pub realisation: StateSpace,
     /// The node of state `n` of input port `j`, at `j·order + n`.
@@ -127,7 +169,7 @@ pub struct DelayLine {
     pub far: NodeId,
 }
 
-impl TimeDomain {
+impl RationalRealisation {
     /// The number of states for each input port.
     pub fn order(&self) -> usize {
         self.realisation.b.len()

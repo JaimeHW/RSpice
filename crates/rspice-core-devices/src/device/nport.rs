@@ -1,5 +1,5 @@
 //! The N-port block: a linear network whose scattering matrix is read from a
-//! Touchstone file.
+//! Touchstone file, or known by formulas at every frequency ([`closed_form`]).
 //!
 //! # Unknowns and equations
 //!
@@ -25,6 +25,7 @@
 //! or `acmodel=timedomain`, its rational model; the time-domain analyses run
 //! the model's realisation ([`time_domain`]).
 
+pub mod closed_form;
 pub mod data;
 pub mod noise;
 pub mod time_domain;
@@ -34,8 +35,52 @@ use num_complex::Complex64;
 use rspice_core_base::numerics::vector_fitting::RationalModel;
 use std::sync::Arc;
 
+pub use closed_form::{ClosedForm, Equations};
 pub use data::{DataPassivity, DcExtrapolation, HfExtrapolation, Interpolation, NetworkData};
-pub use time_domain::{DELAY_LINE_OHMS, DelayLine, TimeDomain};
+pub use time_domain::{DELAY_LINE_OHMS, DelayLine, RationalRealisation, TimeDomain};
+
+/// Where a block's scattering matrix comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Network {
+    /// A Touchstone file.
+    Data(NetworkData),
+    /// Formulas.
+    ClosedForm(ClosedForm),
+}
+
+impl Network {
+    pub fn reference_ohms(&self) -> &[f64] {
+        match self {
+            Self::Data(data) => data.reference_ohms(),
+            Self::ClosedForm(network) => network.reference_ohms(),
+        }
+    }
+
+    /// The scattering matrix at DC, by rows.
+    pub fn dc(&self) -> &[f64] {
+        match self {
+            Self::Data(data) => data.dc(),
+            Self::ClosedForm(network) => network.dc(),
+        }
+    }
+
+    /// A frequency below which the matrix has nothing more to show than it
+    /// has at DC: a file's lowest, or a millionth of the formulas' band.
+    pub fn lowest_hz(&self) -> f64 {
+        match self {
+            Self::Data(data) => data.band_hz().0,
+            Self::ClosedForm(network) => 1e-6 * network.highest_frequency_hz(),
+        }
+    }
+
+    /// The scattering matrix at `frequency_hz`, by rows.
+    pub fn at(&self, frequency_hz: f64) -> Vec<Complex64> {
+        match self {
+            Self::Data(data) => data.at(frequency_hz),
+            Self::ClosedForm(network) => network.at(frequency_hz),
+        }
+    }
+}
 
 /// What an N-port's noise is made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +105,7 @@ pub struct NPort {
     pub branches: Vec<NodeId>,
     /// Parallel copies.
     pub multiplicity: f64,
-    pub data: NetworkData,
+    pub network: Network,
     pub noise: NPortNoise,
     /// The rational model the frequency-domain analyses read instead of the
     /// file, with `interp=rational` or `acmodel=timedomain`.
@@ -84,21 +129,16 @@ impl NPort {
     /// The longest delay its realisation applies, in seconds; `None` when it
     /// has no realisation or the model no delay.
     pub fn longest_model_delay(&self) -> Option<f64> {
-        let arrivals = &self.time_domain.as_ref()?.realisation.arrivals;
-        arrivals
-            .iter()
-            .map(|arrival| arrival.delay_s)
-            .filter(|delay| *delay > 0.0)
-            .reduce(f64::max)
+        self.time_domain.as_ref()?.longest_delay()
     }
 
     /// The scattering matrix at `frequency_hz`, by rows (the real DC matrix
-    /// at 0 Hz), from the file or its rational model. A negative frequency
+    /// at 0 Hz), from its network or its rational model. A negative frequency
     /// gives the conjugate, as a real network does.
     pub fn scattering(&self, frequency_hz: f64) -> Vec<Complex64> {
         let positive = match &self.fitted {
             Some(model) => model.at_frequency(frequency_hz.abs()),
-            None => self.data.at(frequency_hz.abs()),
+            None => self.network.at(frequency_hz.abs()),
         };
         if frequency_hz < 0.0 {
             positive.iter().map(|s| s.conj()).collect()
@@ -126,14 +166,14 @@ impl NPort {
             NPortNoise::Off => None,
             NPortNoise::Thermal { trise } => Some(noise::thermal(
                 &self.scattering(frequency_hz),
-                self.data.reference_ohms(),
+                self.network.reference_ohms(),
                 temperature_k + trise,
             )),
             NPortNoise::Parameters(table) => {
                 let parameters = noise::parameters_at(table, frequency_hz)?;
                 Some(noise::from_parameters(
                     &self.scattering(frequency_hz),
-                    self.data.reference_ohms(),
+                    self.network.reference_ohms(),
                     &parameters,
                 ))
             }
@@ -181,7 +221,7 @@ impl NPort {
     /// unknown (the current of all `m` copies), both by rows.
     pub fn branch_rows(&self, s: &[Complex64]) -> (Vec<Complex64>, Vec<Complex64>) {
         let n = self.ports();
-        let r = self.data.reference_ohms();
+        let r = self.network.reference_ohms();
         let copies = self.multiplicity;
         let mut on_voltage = vec![Complex64::new(0.0, 0.0); n * n];
         let mut on_current = vec![Complex64::new(0.0, 0.0); n * n];
@@ -211,16 +251,18 @@ mod tests {
             terminals: vec![(1, 0)],
             branches: vec![1],
             multiplicity: 1.0,
-            data: NetworkData::new(
-                1,
-                vec![1e6],
-                vec![vec![gamma]],
-                vec![50.0],
-                Interpolation::Linear,
-                DcExtrapolation::Constant,
-                HfExtrapolation::Constant,
-            )
-            .unwrap(),
+            network: Network::Data(
+                NetworkData::new(
+                    1,
+                    vec![1e6],
+                    vec![vec![gamma]],
+                    vec![50.0],
+                    Interpolation::Linear,
+                    DcExtrapolation::Constant,
+                    HfExtrapolation::Constant,
+                )
+                .unwrap(),
+            ),
             noise: NPortNoise::Off,
             fitted: None,
             time_domain: None,
