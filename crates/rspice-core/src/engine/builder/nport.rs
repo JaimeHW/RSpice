@@ -674,6 +674,8 @@ fn say_fit(name: &str, shown: &str, report: &FitReport, settings: &NPortSettings
         ModelPassivity::Enforced { dc_change, .. } => Some(NPortPassivity::Made {
             difference,
             tolerance,
+            frequency_hz: report.worst_frequency_hz,
+            order_set: settings.ratorder.is_some(),
             dc_difference: dc_change,
         }),
         ModelPassivity::NotPassive {

@@ -168,6 +168,11 @@ pub enum NPortPassivity {
         /// tolerance, both as shares of the file's value.
         difference: f64,
         tolerance: f64,
+        /// Where the difference is largest, in hertz.
+        frequency_hz: f64,
+        /// Whether the block sets the model's order, so the fit could not
+        /// add poles.
+        order_set: bool,
         /// How far its DC response moved from the file's, as a share of the
         /// signal, where the change could not keep it: the operating point
         /// reads the file, so a transient starts that far from it.
@@ -182,7 +187,7 @@ impl NPortPassivity {
     /// Whether the model stayed within the fit tolerance and kept its DC
     /// response, so nothing asked for was lost.
     pub fn within_tolerance(&self) -> bool {
-        matches!(self, Self::Made { difference, tolerance, dc_difference: None } if difference <= tolerance)
+        matches!(self, Self::Made { difference, tolerance, dc_difference: None, .. } if difference <= tolerance)
     }
 }
 
@@ -238,6 +243,15 @@ pub fn nport_no_noise_message(file: &str, block: &str) -> String {
     format!("'{file}' has gain and no noise data, so {block} adds no noise.")
 }
 
+/// Why a rational model can stay further from its file than the tolerance.
+fn nport_fit_cause(order_set: bool) -> &'static str {
+    if order_set {
+        "The block sets the model's order; a higher one can follow the file more closely."
+    } else {
+        "The file may hold more delay than the fit follows, or data that is not causal."
+    }
+}
+
 /// What [`EngineNotice::NPortFit`] says of the block it names, when its model
 /// is past the tolerance.
 pub fn nport_fit_message(
@@ -255,11 +269,7 @@ pub fn nport_fit_message(
         percent(difference),
         frequency_text(frequency_hz),
         percent(tolerance),
-        if order_set {
-            "The block sets the model's order; a higher one can follow the file more closely."
-        } else {
-            "The file may hold more delay than the fit follows, or data that is not causal."
-        },
+        nport_fit_cause(order_set),
     )
 }
 
@@ -284,15 +294,22 @@ pub fn nport_passive_message(file: &str, outcome: NPortPassivity) -> String {
         NPortPassivity::Made {
             difference,
             tolerance,
+            frequency_hz,
+            order_set,
             dc_difference,
         } => {
+            let missed = difference > tolerance;
             let mut message = format!(
                 "The transient model of '{file}' was made passive; it differs from the file by \
                  at most {}",
                 percent(difference)
             );
-            if difference > tolerance {
-                message.push_str(&format!(", more than the {} tolerance", percent(tolerance)));
+            if missed {
+                message.push_str(&format!(
+                    " (at {}), more than the {} tolerance",
+                    frequency_text(frequency_hz),
+                    percent(tolerance)
+                ));
             }
             if let Some(dc) = dc_difference {
                 message.push_str(&format!(
@@ -301,6 +318,10 @@ pub fn nport_passive_message(file: &str, outcome: NPortPassivity) -> String {
                 ));
             }
             message.push('.');
+            if missed {
+                message.push(' ');
+                message.push_str(nport_fit_cause(order_set));
+            }
             message
         }
         NPortPassivity::Gains { gain, frequency_hz } => format!(
