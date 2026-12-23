@@ -314,7 +314,7 @@ fn native_omitted_mode_matches_explicit_predictor_local_policy() {
 }
 
 #[test]
-fn fixed_gear2_keeps_native_order_two_and_xyce_starts_at_order_one() {
+fn gear_starts_at_order_one_in_every_dialect() {
     let netlist = Netlist::parse(&rc_deck("")).expect("Gear startup deck parses");
     let run = |dialect| {
         Engine::new(SimulationConfig {
@@ -327,21 +327,21 @@ fn fixed_gear2_keeps_native_order_two_and_xyce_starts_at_order_one() {
         .expect("fixed Gear startup run completes")
     };
 
-    let native = run(SpiceDialect::BestAvailable);
-    let xyce = run(SpiceDialect::Xyce);
-    let native_first = out_trace(&native)[1];
-    let xyce_first = out_trace(&xyce)[1];
-    let xyce_first_dt = xyce.time[1] - xyce.time[0];
-    let xyce_bdf1_expected = 1.0 / (1.0 + xyce_first_dt / 1.0e-3);
-
-    assert!(
-        (native_first - 0.6).abs() <= 1.0e-12,
-        "native Gear2 must stamp BDF2, got {native_first:.16e}"
-    );
-    assert!(
-        (xyce_first - xyce_bdf1_expected).abs() <= 1.0e-12,
-        "Xyce Gear12 must start with BDF1 at its restart-bounded first step: expected {xyce_bdf1_expected:.16e}, got {xyce_first:.16e}"
-    );
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let result = run(dialect);
+        let first = out_trace(&result)[1];
+        let step = result.time[1] - result.time[0];
+        let expected = 1.0 / (1.0 + step / 1.0e-3);
+        assert!(
+            (first - expected).abs() <= 1.0e-12,
+            "{dialect:?} takes Gear's first step of {step:e} s to {first:.16e}, \
+             backward Euler to {expected:.16e}"
+        );
+    }
 }
 
 #[test]
@@ -384,15 +384,22 @@ fn locked_xyce_dialect_predictor_local_gear2_remains_native_bdf2() {
         transient_lte_reference: Some(TransientLteReference::PredictorLocal),
         integration_method: IntegrationMethod::Gear2,
         transient_initial_timestep: Some(step),
-        locked_time_grid: Some(Arc::new(vec![0.0, step])),
+        locked_time_grid: Some(Arc::new(vec![0.0, step, 2.0 * step])),
         ..Default::default()
     })
-    .run_tran(&netlist, step, step)
+    .run_tran(&netlist, 2.0 * step, step)
     .expect("mixed-policy locked Gear2 run completes");
 
+    // The step is one time constant. Native Gear is at order two from its
+    // second step, where Xyce's own control waits for the third.
+    let first = 1.0 / 2.0;
+    let second = (2.0 * first - 0.5) / 2.5;
+    let trace = out_trace(&result);
+    assert!((trace[1] - first).abs() <= 1.0e-12, "{:.16e}", trace[1]);
     assert!(
-        (out_trace(&result)[1] - 0.6).abs() <= 1.0e-12,
-        "explicit PredictorLocal must retain native fixed-BDF2 semantics"
+        (trace[2] - second).abs() <= 1.0e-12,
+        "explicit PredictorLocal must retain native fixed-BDF2 semantics, got {:.16e}",
+        trace[2]
     );
 }
 

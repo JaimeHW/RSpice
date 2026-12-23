@@ -6721,15 +6721,11 @@ impl Engine {
             && self.config.transient_error_control == TransientErrorControl::NonlinearIterations;
         let xyce_min_order = self.config.transient_timeint_min_order;
         let xyce_max_order = self.config.transient_timeint_max_order;
-        let native_order_after_restart = |method: IntegrationMethod| -> u8 {
-            if !native_predictor_local {
-                xyce_startup_or_restart_order(xyce_min_order)
-            } else if method == IntegrationMethod::Gear2 {
-                2
-            } else {
-                1
-            }
-        };
+        // The order of the first step of a run, of a resumed run and of a
+        // restart, and of the retry of a step that did not converge. Every
+        // method starts there: Gear's two-step formula would read a state
+        // from before the start.
+        let order_after_restart = xyce_startup_or_restart_order(xyce_min_order);
 
         // Stop is answered between the sections that shape the run's results,
         // not only in the step loop: on a large circuit each of them runs for
@@ -8271,13 +8267,12 @@ impl Engine {
         // Recovery events left before the force-accept caps disarm; see
         // `FORCE_ACCEPT_COOLDOWN_RETRIES`.
         let mut force_accept_cooldown = 0_usize;
-        let mut trap_order = native_order_after_restart(current_integration_method(&trapgear));
+        let mut trap_order = order_after_restart;
         // The rule of the next step that the trapezoid is to take.
         let mut next_trapezoid_step = TrapezoidStep::Plain;
         // Whether the next step leaves a restart of the integration, which
         // backward Euler's order does not show ([`AcceptedStep::restart`]).
         let mut restart_pending = true;
-        // Xyce starts at order 1; native Gear2 returns to order 2 after restart.
         const MAX_RETRIES: usize = 200; // Maximum recovery retries per timepoint
         const MAX_VERILOGA_EVENT_REFINEMENTS: usize = 64;
         // A landed chase whose next root falls nearer its landed point than
@@ -8856,7 +8851,7 @@ impl Engine {
                         hinted_max_step,
                     );
                     timestep.force_step(restart_dt.max(timestep.preferred_min_dt()).min(max_step));
-                    trap_order = native_order_after_restart(current_integration_method(&trapgear));
+                    trap_order = order_after_restart;
                     restart_pending = true;
                     log::warn!(
                         "Transient stall at t={:.6e}s: integration restarted \
@@ -10008,7 +10003,7 @@ impl Engine {
                 // Gear2 can use two outgoing accepted states again.
                 1
             } else if is_first_resumed_interval {
-                native_order_after_restart(run_method)
+                order_after_restart
             } else {
                 Self::step_trapezoidal_order(run_method, trap_order, landing_forces_order_one)
             };
@@ -11921,7 +11916,7 @@ impl Engine {
                 let recovery_order = if lte_estimator.uses_accepted_solution_reference() {
                     xyce_min_order
                 } else {
-                    native_order_after_restart(run_method)
+                    order_after_restart
                 };
                 trap_order = xyce_rejected_attempt_order(
                     xyce_iteration_error_control,

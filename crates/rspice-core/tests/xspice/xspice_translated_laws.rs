@@ -290,25 +290,21 @@ fn a_memristors_resistance_climbs_with_the_voltage_across_it() {
     }
 }
 
-/// How far a run may start from the closed form of a state that moves at
-/// `slope` from the first instant, when its first step is `first` and its
-/// largest `step`.
+/// How far a run may start from the closed form of a state whose second
+/// derivative is at most `curvature`, when its first step is `first`.
 ///
-/// Trapezoidal: the first two steps are backward Euler, each out by half its
-/// length squared times the state's `curvature`.
+/// A backward Euler step is out by half its length squared times the
+/// curvature. The trapezoidal rule takes the first two steps so.
 ///
-/// Gear: the first step is already two-step, its earlier point one `step` back
-/// at the initial value. With `r = first / step` it misses `r / (1 + 2 r)` of
-/// the rise. Every later step passes on `r^2 / (1 + 2 r)` of the miss before
-/// it, at most 4/5 where a step is twice the last, so the misses add up to at
-/// most five times the first.
-fn start_error(method: &str, first: f64, step: f64, slope: f64, curvature: f64) -> f64 {
+/// Gear takes the first alone. Every later step, `r` times as long as the one
+/// before it, passes on `r^2 / (1 + 2 r)` of the miss before it, at most 4/5
+/// where a step is twice the last, so the misses add up to at most five times
+/// the first.
+fn start_error(method: &str, first: f64, curvature: f64) -> f64 {
+    let backward_euler = 0.5 * first * first * curvature;
     match method {
-        "trap" => first * first * curvature,
-        _ => {
-            let ratio = first / step;
-            5.0 * first * slope * ratio / (1.0 + 2.0 * ratio) + first * first * curvature
-        }
+        "trap" => 2.0 * backward_euler,
+        _ => 5.0 * backward_euler,
     }
 }
 
@@ -327,7 +323,7 @@ fn int_adds_the_integral_of_its_input_to_its_initial_output() {
         );
         let wave = wave(&deck, 0.25, step);
         assert_eq!(wave[0], (0.0, 1.0));
-        let bound = start_error(method, wave[1].0, step, 2.0, 8.0) + 1.0e-14;
+        let bound = start_error(method, wave[1].0, 8.0) + 1.0e-14;
         for (time, value) in wave {
             near(value, 1.0 + 2.0 * time + 4.0 * time * time, bound);
         }
@@ -368,8 +364,8 @@ fn d_dt_is_its_gain_times_the_slope_of_its_input() {
 
 /// The step response of `s / (s^2 + s + 1)` from the integrator states
 /// `int_ic`: with `x'' + x' + x = 1`, the output is `x'`, from `x' = 0.2` and
-/// `x = 0.4`. Neither the states' slopes nor their second and third
-/// derivatives pass 1 here, 0.4 for the slopes at the start. Over a run of
+/// `x = 0.4`. Neither the states' second nor their third derivatives pass 1
+/// here. Over a run of
 /// length `T` in steps of `h` the trapezoidal rule is out by up to
 /// `h^2 T / 12` times the third derivative and the two-step Gear formula by
 /// `h^2 T / 3` times it, beside what the start of the run is out by.
@@ -386,7 +382,7 @@ fn s_xfer_runs_a_second_order_response_from_its_integrator_states() {
              rload out 0 1\n.end\n"
         );
         let wave = wave(&deck, stop, step);
-        let bound = step * step * stop / share + start_error(method, wave[1].0, step, 0.4, 1.0);
+        let bound = step * step * stop / share + start_error(method, wave[1].0, 1.0);
         for (time, value) in wave {
             let (sin, cos) = (omega * time).sin_cos();
             let decay = (-0.5 * time).exp();

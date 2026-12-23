@@ -51,11 +51,11 @@ const CAPACITOR: &str = "module va_cap(p, n);\n\
 /// `h/tau`: each meets it to second order but for a period's first step,
 /// whose rate no formula misses by its whole. `h` is a 256th of the period.
 ///
-/// Gear's first step is of order two and reads the charge before the start.
-/// A module's was once left as the transient before the period had it, so
-/// that the period leaned back toward that transient: this decay came to
-/// 1.00078, a capacitor that charges itself, against 0.99667, and the orbit's
-/// mean voltage missed the pulse's by 1.4e-4 V.
+/// Gear's first step was once of order two, which reads the charge before the
+/// start, and a module's was left as the transient before the period had it.
+/// The period leaned back toward that transient: this decay came to 1.00078, a
+/// capacitor that charges itself, against 0.99667, and the orbit's mean
+/// voltage missed the pulse's by 1.4e-4 V.
 #[test]
 fn a_period_lets_go_of_the_history_before_its_start_for_a_modules_charge_too() {
     let model = module("va_cap_decay", CAPACITOR);
