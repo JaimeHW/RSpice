@@ -324,8 +324,12 @@ fn xyce_single_character_logical_ops_match_double_character_forms() {
     assert_eq!(eval_with(&ctx, "1 && 0 || 2"), 1.0);
 }
 
+/// The shape of Xyce's bug_1222_son_1 deck: `dino` calls `great_gazoo` in an
+/// argument of a call that reaches `great_gazoo` again. Its value is 7 worked
+/// out by hand; Xyce itself answers 0 there, and 0 for `sq(inc(sq(2)))`, where
+/// QSPICE and ngspice give 25.
 #[test]
-fn xyce_user_functions_rebind_arguments_as_expressions() {
+fn a_function_reached_again_through_an_argument_keeps_each_call_s_arguments() {
     let mut ctx = ParamContext::new();
     ctx.set("MRSLATE", 1.0);
     ctx.set("BEDROCK", 1.0);
@@ -370,7 +374,7 @@ fn xyce_user_functions_rebind_arguments_as_expressions() {
 
     assert_eq!(eval_with(&ctx, "betty(bedrock, pebbles)"), 7.0);
     assert_eq!(eval_with(&ctx, "great_gazoo(bedrock, pebbles, 0, 0)"), 7.0);
-    assert_eq!(eval_with(&ctx, "dino(bedrock, pebbles, 0, 0, 0)"), 0.0);
+    assert_eq!(eval_with(&ctx, "dino(bedrock, pebbles, 0, 0, 0)"), 7.0);
     assert_eq!(eval_with(&ctx, "great_gazoo(bedrock, pebbles, 0, 0)"), 7.0);
 }
 
@@ -3391,6 +3395,39 @@ fn an_observed_parameter_reaches_the_cards_and_instances_that_read_it() {
         assert!(
             !cards.contains(&unreached) && !elements.contains(&unreached),
             "{unreached} reads no carrying binding: {cards:?} {elements:?}"
+        );
+    }
+}
+
+/// Every call has arguments of its own, a call inside an argument of a call of
+/// the same function included, in both evaluators. The values are the sums
+/// worked out by hand, and those of QSPICE and ngspice.
+#[test]
+fn a_function_called_in_its_own_argument_keeps_each_call_s_arguments() {
+    let mut ctx = ParamContext::new();
+    ctx.set("D", 1.0);
+    ctx.define_function("INC", vec!["Y".to_owned()], "y+1");
+    ctx.define_function("SQ", vec!["Y".to_owned()], "y*y");
+    ctx.define_function("LESS", vec!["A".to_owned(), "B".to_owned()], "a-b");
+    ctx.define_function("TWICE", vec!["Y".to_owned()], "inc(inc(y))*y");
+    for (expression, expected) in [
+        ("inc(inc(D))", 3.0),
+        ("inc(inc(inc(D)))", 4.0),
+        ("sq(inc(sq(2)))", 25.0),
+        ("less(less(9,2),less(3,1))", 5.0),
+        ("less(1,less(inc(2),less(5,4)))", -1.0),
+        ("twice(twice(1))", 15.0),
+        ("inc(D)+inc(2)", 5.0),
+    ] {
+        let parsed = parse_expression(expression).unwrap();
+        assert_eq!(evaluate(&parsed, &ctx).unwrap(), expected, "{expression}");
+        assert_eq!(
+            PreparedExpression::compile(&parsed, &ctx)
+                .unwrap()
+                .evaluate_with(&ctx, &mut |_| Ok(None))
+                .unwrap(),
+            expected.into(),
+            "{expression}, compiled"
         );
     }
 }

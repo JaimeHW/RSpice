@@ -1198,50 +1198,29 @@ pub fn normalize_xyce_expression_component(component: Value) -> Value {
     }
 }
 
-#[derive(Debug, Clone)]
-struct EvalScope {
-    function_name: Option<String>,
-}
+/// Where an expression reads its names: in the deck, or in one call of a
+/// user function, whose formals it sees. The number is the call's place in
+/// [`ExpressionEvaluator::calls`], so a function called again while one of
+/// its calls runs has formals of its own.
+type EvalScope = Option<usize>;
 
-impl EvalScope {
-    fn global() -> Self {
-        Self {
-            function_name: None,
-        }
-    }
-
-    fn function(function_name: String) -> Self {
-        Self {
-            function_name: Some(function_name),
-        }
-    }
-}
-
+/// An argument as the caller wrote it, read where the caller reads its names.
 #[derive(Debug, Clone)]
 struct FunctionArgExpr {
-    id: u64,
     expr: Expr,
     scope: EvalScope,
 }
 
-#[derive(Debug, Clone)]
-enum FunctionArgBinding {
-    Expr(FunctionArgExpr),
-    Unset(u64),
-}
-
-#[derive(Debug, Default)]
-struct FunctionFrame {
-    args: HashMap<String, FunctionArgBinding>,
+/// The arguments of one call that has not returned, by formal.
+#[derive(Debug)]
+struct FunctionCall {
+    args: Vec<(String, FunctionArgExpr)>,
 }
 
 struct ExpressionEvaluator<'a> {
     ctx: &'a ParamContext,
-    function_frames: HashMap<String, FunctionFrame>,
+    calls: Vec<FunctionCall>,
     body_cache: HashMap<String, Expr>,
-    call_depth: usize,
-    next_binding_id: u64,
-    evaluating_arguments: HashSet<u64>,
     numeric_args: Vec<ComplexValue>,
 }
 
@@ -1282,17 +1261,7 @@ enum EvalFrame {
         name: String,
         argc: usize,
     },
-    ApplyFunctionArg {
-        function_name: String,
-        arg_name: String,
-        binding_id: u64,
-        param_name: String,
-        scope: EvalScope,
-    },
-    UnsetUserFunction {
-        function_name: String,
-        arg_names: Vec<String>,
-    },
+    ReturnUserFunction,
     MarkRuntime,
 }
 
@@ -1300,11 +1269,8 @@ impl<'a> ExpressionEvaluator<'a> {
     fn new(ctx: &'a ParamContext) -> Self {
         Self {
             ctx,
-            function_frames: HashMap::new(),
+            calls: Vec::new(),
             body_cache: HashMap::new(),
-            call_depth: 0,
-            next_binding_id: 1,
-            evaluating_arguments: HashSet::new(),
             numeric_args: Vec::new(),
         }
     }
@@ -1332,7 +1298,8 @@ impl<'a> ExpressionEvaluator<'a> {
         functions: &mut impl FnMut(&str, &[ComplexValue]) -> Result<Option<ComplexValue>, ExprError>,
         poll: &mut impl FnMut() -> ControlFlow<B>,
     ) -> Result<ControlFlow<B, ComplexValue>, ExprError> {
-        let mut frames = vec![EvalFrame::Eval(expr.clone(), EvalScope::global())];
+        let mut frames = vec![EvalFrame::Eval(expr.clone(), None)];
+        self.calls.clear();
         let mut values = Vec::<EvaluatedValue>::new();
         let mut instructions = 0usize;
 
@@ -1363,7 +1330,7 @@ impl<'a> ExpressionEvaluator<'a> {
                     }
                     Expr::BinOp { op, left, right } => {
                         frames.push(EvalFrame::ApplyBinary(op));
-                        frames.push(EvalFrame::Eval(*right, scope.clone()));
+                        frames.push(EvalFrame::Eval(*right, scope));
                         frames.push(EvalFrame::Eval(*left, scope));
                     }
                     Expr::FnCall { name, args } => {
@@ -1445,30 +1412,8 @@ impl<'a> ExpressionEvaluator<'a> {
                         numval,
                     });
                 }
-                EvalFrame::ApplyFunctionArg {
-                    function_name,
-                    arg_name,
-                    binding_id,
-                    param_name,
-                    scope,
-                } => {
-                    self.evaluating_arguments.remove(&binding_id);
-                    let value = pop_value(&mut values)?;
-                    if self
-                        .current_function_arg_binding_id(&function_name, &arg_name)
-                        .is_some_and(|current_id| current_id == binding_id)
-                    {
-                        values.push(EvaluatedValue::runtime(value.numeric));
-                    } else {
-                        frames.push(EvalFrame::Eval(Expr::Param(param_name), scope));
-                    }
-                }
-                EvalFrame::UnsetUserFunction {
-                    function_name,
-                    arg_names,
-                } => {
-                    self.call_depth = self.call_depth.saturating_sub(1);
-                    self.unset_function_args(&function_name, &arg_names);
+                EvalFrame::ReturnUserFunction => {
+                    self.calls.pop();
                     if let Some(value) = values.last_mut() {
                         value.numval = false;
                     }
@@ -1501,31 +1446,9 @@ impl<'a> ExpressionEvaluator<'a> {
         scope: EvalScope,
         resolver: &mut impl FnMut(&str) -> Result<Option<ComplexValue>, ExprError>,
     ) -> Result<(), ExprError> {
-        if let Some((function_name, arg_name, binding)) = self.function_arg_binding(&name, &scope) {
-            match binding {
-                FunctionArgBinding::Expr(arg) => {
-                    // Xyce's expression argument rebinding can point a formal
-                    // back at the very binding being evaluated. Bound this
-                    // cycle independently of function-call depth: no new call
-                    // frame is entered while following an argument reference.
-                    if !self.evaluating_arguments.insert(arg.id) {
-                        return Err(ExprError::InvalidArgument(format!(
-                            "cyclic user-function argument binding: {function_name}({arg_name})"
-                        )));
-                    }
-                    frames.push(EvalFrame::ApplyFunctionArg {
-                        function_name,
-                        arg_name,
-                        binding_id: arg.id,
-                        param_name: name,
-                        scope,
-                    });
-                    frames.push(EvalFrame::Eval(arg.expr, arg.scope));
-                }
-                FunctionArgBinding::Unset(_) => {
-                    values.push(EvaluatedValue::runtime(ComplexValue::ZERO))
-                }
-            }
+        if let Some(arg) = self.function_arg(&name, scope) {
+            frames.push(EvalFrame::MarkRuntime);
+            frames.push(EvalFrame::Eval(arg.expr, arg.scope));
             return Ok(());
         }
 
@@ -1549,7 +1472,7 @@ impl<'a> ExpressionEvaluator<'a> {
     ) -> Result<(), ExprError> {
         let upper = name.to_ascii_uppercase();
         if self.ctx.has_function(&upper) {
-            self.push_user_function_eval(frames, &upper, &args, &scope)?;
+            self.push_user_function_eval(frames, &upper, args, scope)?;
         } else if upper == "IF" {
             if args.len() != 3 {
                 return Err(ExprError::WrongArgCount(upper));
@@ -1561,7 +1484,7 @@ impl<'a> ExpressionEvaluator<'a> {
             frames.push(EvalFrame::ApplyIf {
                 then_expr,
                 else_expr,
-                scope: scope.clone(),
+                scope,
             });
             frames.push(EvalFrame::Eval(cond, scope));
         } else {
@@ -1570,7 +1493,7 @@ impl<'a> ExpressionEvaluator<'a> {
                 argc: args.len(),
             });
             for arg in args.into_iter().rev() {
-                frames.push(EvalFrame::Eval(arg, scope.clone()));
+                frames.push(EvalFrame::Eval(arg, scope));
             }
         }
         Ok(())
@@ -1580,8 +1503,8 @@ impl<'a> ExpressionEvaluator<'a> {
         &mut self,
         frames: &mut Vec<EvalFrame>,
         name: &str,
-        args: &[Expr],
-        caller_scope: &EvalScope,
+        args: Vec<Expr>,
+        caller_scope: EvalScope,
     ) -> Result<(), ExprError> {
         let func = self
             .ctx
@@ -1591,7 +1514,7 @@ impl<'a> ExpressionEvaluator<'a> {
         if args.len() != func.args.len() {
             return Err(ExprError::WrongArgCount(name.to_string()));
         }
-        if self.call_depth >= MAX_EVAL_FUNCTION_CALL_DEPTH {
+        if self.calls.len() >= MAX_EVAL_FUNCTION_CALL_DEPTH {
             return Err(ExprError::InvalidArgument(format!(
                 "function nesting exceeds maximum depth of {} while calling {}",
                 MAX_EVAL_FUNCTION_CALL_DEPTH, func.name
@@ -1606,83 +1529,29 @@ impl<'a> ExpressionEvaluator<'a> {
             body
         };
 
-        let bindings = func
+        let args = func
             .args
-            .iter()
-            .zip(args.iter())
-            .map(|(arg_name, arg_expr)| {
-                let binding = FunctionArgBinding::Expr(FunctionArgExpr {
-                    id: self.allocate_binding_id(),
-                    expr: arg_expr.clone(),
-                    scope: caller_scope.clone(),
-                });
-                (arg_name.clone(), binding)
-            })
-            .collect::<Vec<_>>();
-
-        {
-            let frame = self.function_frames.entry(func.name.clone()).or_default();
-            for (arg_name, binding) in bindings {
-                frame.args.insert(arg_name, binding);
-            }
-        }
-
-        self.call_depth += 1;
-        frames.push(EvalFrame::UnsetUserFunction {
-            function_name: func.name.clone(),
-            arg_names: func.args.clone(),
+            .into_iter()
+            .zip(args.into_iter().map(|expr| FunctionArgExpr {
+                expr,
+                scope: caller_scope,
+            }));
+        let call = self.calls.len();
+        self.calls.push(FunctionCall {
+            args: args.collect(),
         });
-        frames.push(EvalFrame::Eval(body, EvalScope::function(func.name)));
+        frames.push(EvalFrame::ReturnUserFunction);
+        frames.push(EvalFrame::Eval(body, Some(call)));
         Ok(())
     }
 
-    fn function_arg_binding(
-        &self,
-        name: &str,
-        scope: &EvalScope,
-    ) -> Option<(String, String, FunctionArgBinding)> {
-        let function_name = scope.function_name.as_ref()?;
-        let func = self.ctx.get_function(function_name)?;
-        let arg_name = name.to_ascii_uppercase();
-        if !func.args.iter().any(|arg| arg == &arg_name) {
-            return None;
-        }
-        let binding = self
-            .function_frames
-            .get(function_name)
-            .and_then(|frame| frame.args.get(&arg_name))
-            .cloned()
-            .unwrap_or(FunctionArgBinding::Unset(0));
-        Some((function_name.clone(), arg_name, binding))
-    }
-
-    fn unset_function_args(&mut self, function_name: &str, arg_names: &[String]) {
-        for arg_name in arg_names {
-            let binding_id = self.allocate_binding_id();
-            if let Some(frame) = self.function_frames.get_mut(function_name) {
-                frame
-                    .args
-                    .insert(arg_name.clone(), FunctionArgBinding::Unset(binding_id));
-            }
-        }
-    }
-
-    fn current_function_arg_binding_id(&self, function_name: &str, arg_name: &str) -> Option<u64> {
-        match self
-            .function_frames
-            .get(function_name)?
+    /// The argument the call `scope` binds to the formal `name`.
+    fn function_arg(&self, name: &str, scope: EvalScope) -> Option<FunctionArgExpr> {
+        self.calls[scope?]
             .args
-            .get(arg_name)?
-        {
-            FunctionArgBinding::Expr(arg) => Some(arg.id),
-            FunctionArgBinding::Unset(id) => Some(*id),
-        }
-    }
-
-    fn allocate_binding_id(&mut self) -> u64 {
-        let id = self.next_binding_id;
-        self.next_binding_id = self.next_binding_id.saturating_add(1);
-        id
+            .iter()
+            .find(|(formal, _)| formal.eq_ignore_ascii_case(name))
+            .map(|(_, arg)| arg.clone())
     }
 }
 
