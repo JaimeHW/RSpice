@@ -51,6 +51,7 @@ mod passive_model_errors;
 mod resistor_model_policy;
 mod resistor_model_sampling;
 mod resistor_override_admission;
+mod supply_rail_ammeters;
 mod switch_model_policy;
 mod switch_noise;
 mod switch_transition_law;

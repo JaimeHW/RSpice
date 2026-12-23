@@ -959,6 +959,64 @@ impl Engine {
         }
     }
 
+    /// Bring the solution of a Newton iteration's system `matrix` x = `rhs`
+    /// within the residual test's own row tolerances, by refining it on the
+    /// same factors.
+    ///
+    /// A solve is certified to `64 (n + 1)` ulps of a row's terms, `n` its
+    /// entries, and the residual test allows a row 256 ulps and its absolute
+    /// tolerance, so a row of many entries can pass the first and fail the
+    /// second. A supply node fed through ammeters is one: its terms are the
+    /// branch currents, 7 A, but each current comes out of a row that holds
+    /// 11 V across 2 mohm, 5 kA, and carries that row's rounding, 1 pA. The
+    /// next iteration solves the same system and rounds the same way, so
+    /// Newton stood on the answer and was refused until it gave up.
+    ///
+    /// The Newton loops ask for this only after the residual test refused an
+    /// iterate that every other test accepted. The tolerances stay as they
+    /// are: the refined iterate meets them or is refused like any other. A
+    /// solution that already meets them is left alone, and so is one that a
+    /// step does not bring at least halfway closer.
+    pub(in crate::engine) fn refine_newton_solution(
+        &self,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+    ) {
+        const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
+        // Xyce's tests hold the raw residual to its RHSTOL, never to a row.
+        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+            return;
+        }
+        let mut residual = Vec::new();
+        let mut correction = Vec::new();
+        let Some(mut norm) = self.residual_inf_norm(circuit, matrix, solution, rhs) else {
+            return;
+        };
+        while norm > 1.0 {
+            if matrix
+                .correction_rhs_into(rhs, solution, &mut residual)
+                .and_then(|()| matrix.solve_newton_into(&residual, &mut correction))
+                .is_err()
+            {
+                return;
+            }
+            let refined: Vec<Value> = solution
+                .iter()
+                .zip(&correction)
+                .map(|(value, correction)| value + correction)
+                .collect();
+            match self.residual_inf_norm(circuit, matrix, &refined, rhs) {
+                Some(next) if next <= MIN_IMPROVEMENT_FACTOR * norm => {
+                    *solution = refined;
+                    norm = next;
+                }
+                _ => return,
+            }
+        }
+    }
+
     pub(in crate::engine::convergence) fn nonlinear_residual_converged_with_linear_stamp_for_operating_point<
         F,
     >(

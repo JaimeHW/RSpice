@@ -291,6 +291,7 @@ impl Engine {
         let mut correction_rhs = Vec::new();
         let uses_direct_correction = self.requires_operating_point_correction_form(circuit);
         let solve_denominator_floors = Self::dc_solve_denominator_floors(circuit, solution.len());
+        let mut refines_solve = false;
 
         for iter in 0..max_iterations {
             if abort.is_aborted() {
@@ -359,6 +360,9 @@ impl Engine {
                 }
                 Err(_) => return Ok((solution, CorrectorStatus::NotConverged, used_iterations)),
             }
+            if refines_solve && !uses_direct_correction {
+                self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
+            }
 
             let junction_owns_steps = Self::junction_limiting_owns_newton_steps(circuit)
                 || self.b3soi_limiter_owns_global_damping(circuit);
@@ -422,6 +426,7 @@ impl Engine {
                     source_scale,
                     nodal_gmin,
                 )?;
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
             solution = new_solution;
 
             if voltage_converged && device_converged && nonlinear_residual_converged {

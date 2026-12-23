@@ -696,6 +696,7 @@ impl Engine {
             let stage_dt = pseudo.dt();
             let pseudo_conductance = pseudo.conductance(0);
             let mut stage_converged = false;
+            let mut refines_solve = false;
 
             for _ in 0..pseudo_iterations {
                 if abort.is_aborted() {
@@ -763,6 +764,9 @@ impl Engine {
                     Ok(()) => {}
                     Err(_) => break,
                 }
+                if refines_solve && !uses_direct_correction {
+                    self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
+                }
 
                 let mut new_solution = self.apply_damping_strategy_for_circuit(
                     circuit.has_b3soi_devices(),
@@ -805,6 +809,7 @@ impl Engine {
                         &anchor_solution,
                         pseudo_conductance,
                     )?;
+                refines_solve = converged && device_converged && !nonlinear_residual_converged;
 
                 if converged && device_converged && nonlinear_residual_converged {
                     stage_converged = true;
@@ -1452,6 +1457,7 @@ impl Engine {
         let mut correction_rhs = Vec::new();
         let uses_direct_correction = self.requires_operating_point_correction_form(circuit);
         let solve_denominator_floors = Self::dc_solve_denominator_floors(circuit, solution.len());
+        let mut refines_solve = false;
 
         for iteration in 0..max_iterations {
             if abort.is_aborted() {
@@ -1506,6 +1512,9 @@ impl Engine {
                 Ok(()) => {}
                 Err(_) => return Ok((solution, false, used_iterations)),
             }
+            if refines_solve && !uses_direct_correction {
+                self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
+            }
 
             let mut new_solution = self.apply_damping_strategy_for_circuit(
                 circuit.has_b3soi_devices(),
@@ -1554,6 +1563,7 @@ impl Engine {
                     }
                     Err(error) => return Err(error),
                 };
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
             solution = new_solution;
 
             if voltage_converged && device_converged && nonlinear_residual_converged {

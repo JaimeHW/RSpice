@@ -1411,6 +1411,7 @@ impl Engine {
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
         let nodal_gmin = stage.nodal_gmin.unwrap_or(gmin_floor);
         let max_iterations = stage.max_iterations;
+        let mut refines_solve = false;
 
         for iteration in 0..max_iterations {
             if abort.is_aborted() {
@@ -1463,6 +1464,9 @@ impl Engine {
                     &mut new_solution,
                     DcSolve::NewtonIteration,
                 )?;
+                if refines_solve {
+                    self.refine_newton_solution(circuit, matrix, &rhs, &mut new_solution);
+                }
             }
             Self::reset_nonfinite_values(&mut new_solution);
             Self::enforce_node_voltage_hints(circuit, matrix, &mut new_solution, node_hints);
@@ -1491,6 +1495,7 @@ impl Engine {
                     node_hints,
                     nodal_gmin,
                 )?;
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
 
             std::mem::swap(&mut solution, &mut new_solution);
             if voltage_converged && device_converged && nonlinear_residual_converged {
@@ -1984,6 +1989,7 @@ impl Engine {
             && circuit.has_veriloga_instance_without_limiting();
         let dc_max_iterations = self.dc_direct_newton_budget();
         let mut direct_iterations = 0usize;
+        let mut refines_solve = false;
         let mut residual_stall_iterations = 0usize;
         let mut residual_stalled = false;
         let convergence_aids_enabled = {
@@ -2083,6 +2089,9 @@ impl Engine {
                     direct_solver_error = Some(err);
                     break;
                 }
+            }
+            if refines_solve && !uses_direct_correction {
+                self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
             }
             if let Some(bound) = &thermal_step_bound {
                 bound.impose(
@@ -2191,6 +2200,7 @@ impl Engine {
             let nonlinear_residual_converged = voltage_converged
                 && device_converged
                 && self.try_nonlinear_residual_converged(circuit, matrix, new_solution)?;
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
             let repeats_prior_iterate = track_limit_cycles
                 && !voltage_converged
                 && recent_iterates
@@ -2900,6 +2910,7 @@ impl Engine {
         // can otherwise leave cancellation error in a tiny source current.
         let startup_seed = solution.clone();
         let max_iterations = stage.max_iterations;
+        let mut refines_solve = false;
         // The held Newton bounds its step under device junction limiting, and
         // for a Verilog-A model that limits nothing itself
         // (`has_veriloga_instance_without_limiting`), whose raw step nothing
@@ -2980,6 +2991,9 @@ impl Engine {
             } else {
                 Self::solve_dc_newton_iteration(matrix, &rhs, &mut new_solution)
                     .map_err(SimulationError::Solver)?;
+                if refines_solve {
+                    self.refine_newton_solution(circuit, matrix, &rhs, &mut new_solution);
+                }
             }
             if bounds_held_steps {
                 new_solution = Self::limit_step_delta_with_state_mask(
@@ -3031,6 +3045,7 @@ impl Engine {
                         use_transient_current_seed: false,
                     },
                 )?;
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
 
             std::mem::swap(&mut solution, &mut new_solution);
             if voltage_converged && device_converged && nonlinear_residual_converged {
@@ -3638,6 +3653,7 @@ impl Engine {
             self.continuation_iteration_budget(1, 32)
         };
 
+        let mut refines_solve = false;
         for iteration in 0..tranop_max_iterations {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -3733,6 +3749,9 @@ impl Engine {
                     }
                     return Err(err);
                 }
+            }
+            if refines_solve && !uses_direct_correction {
+                self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
             }
             let mut damped_solution;
             let new_solution = if !node_constraints.is_empty() && junction_owns_steps {
@@ -3866,6 +3885,7 @@ impl Engine {
                     },
                 )?
             };
+            refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
 
             std::mem::swap(&mut solution, new_solution);
             if voltage_converged && device_converged && nonlinear_residual_converged {

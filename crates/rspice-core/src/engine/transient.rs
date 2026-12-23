@@ -10825,6 +10825,7 @@ impl Engine {
             // NOX evaluates the predictor at iteration zero and the candidate
             // produced by its MAXSTEP-th solve at iteration MAXSTEP.
             let newton_status_checks = tran_max_iterations + usize::from(uses_xyce_nox_status);
+            let mut refines_solve = false;
             for _iter in 0..newton_status_checks {
                 if converged {
                     break;
@@ -11293,6 +11294,10 @@ impl Engine {
                         !circuit.nports.is_empty(),
                     )
                 };
+                if refines_solve && solve_result.is_ok() && !solve_produces_correction {
+                    self.refine_newton_solution(&circuit, &mut matrix, &rhs, &mut linear_solution);
+                }
+                refines_solve = false;
                 total_solve_nanos += newton_solve_start.elapsed().as_nanos();
 
                 let postsolve_phase_start = DiagnosticTimer::start(diagnostic_timing_enabled);
@@ -11796,6 +11801,7 @@ impl Engine {
                             residual_mixed_inspection = circuit.take_mixed_inspection_record();
                             total_postsolve_residual_nanos +=
                                 postsolve_residual_start.elapsed().as_nanos();
+                            refines_solve = !residual_converged_for_acceptance;
                             system_matches_new_solution = failed_proof_stamp_serves_newton
                                 && !residual_converged_for_acceptance;
                             // The proof restamp refreshes nonlinear, generated,

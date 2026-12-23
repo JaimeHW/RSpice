@@ -181,6 +181,10 @@ impl Engine {
                     for (value, anchor) in sol.iter_mut().zip(&iterate) {
                         *value += anchor;
                     }
+                } else {
+                    // The line search below judges this step by the residual
+                    // test itself, and has no later iterate to refine.
+                    self.refine_newton_solution(circuit, matrix, rhs, &mut sol);
                 }
 
                 // Preserve finite Newton states at every scale. Device-local

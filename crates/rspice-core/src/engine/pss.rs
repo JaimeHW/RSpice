@@ -4775,6 +4775,7 @@ impl Engine {
         // The previous update's weighted size, for a step resolved to
         // rounding.
         let mut previous_update = Value::INFINITY;
+        let mut refines_solve = false;
         for iteration in 0..iteration_budget {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -4865,6 +4866,9 @@ impl Engine {
             };
             match solved {
                 Ok(()) => {
+                    if refines_solve && !solves_correction {
+                        self.refine_newton_solution(circuit, matrix, &rhs, &mut proposal);
+                    }
                     Self::pss_limit_generated_step(circuit, &new_solution, &mut proposal);
                     let physical_update_converged =
                         new_solution.iter().zip(&proposal).enumerate().all(
@@ -4941,6 +4945,7 @@ impl Engine {
                     {
                         return Ok(Some(new_solution));
                     }
+                    refines_solve = voltage_converged && device_converged && settled;
                 }
                 Err(error @ (SolverError::OutOfMemory | SolverError::InvalidCircuit(_))) => {
                     // A timestep retry cannot repair allocation or structural
