@@ -52,7 +52,7 @@ pub(crate) use solver::small_signal_spectra_builds;
 pub use solver::{
     DepletionCap, HbError, HbSolver, HbSolverState, HbSwitchNodes, HbVoltageSwitchModel,
     NonlinearDeviceInstance, NonlinearDeviceParams, NonlinearDeviceType, PeriodicAcExcitation,
-    PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseSource,
+    PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseRow, PeriodicNoiseSource,
 };
 pub(crate) use solver::{
     ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicNoiseOutput, PeriodicNoiseProjection,

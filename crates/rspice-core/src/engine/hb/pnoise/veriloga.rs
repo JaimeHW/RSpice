@@ -10,14 +10,16 @@
 //! modulates one stationary `1/f^ef` process, as the native junction flicker
 //! laws are sampled.
 //!
-//! Folding needs a process to reach the circuit through gains that are real
-//! and the same at every frequency, and to keep the rows it reaches, their
-//! proportion and its spectral law over the orbit. The rows may be any set of
-//! node and branch rows: a contribution whose current a flow probe also reads
-//! reaches the probe's row as well, and one noise function may feed several
-//! branch equations (LRM 2.4 section 4.6.4.6). A process that does not (a
-//! noise table, a filtered injection, rows that move or change proportion)
-//! is refused by instance and mechanism before any folding.
+//! Folding needs a process to keep the rows it reaches, their proportion and
+//! its spectral law over the orbit, and to reach them through gains that are
+//! real and the same at every frequency, or proportional to `jω`, as one
+//! through a `ddt` is. The rows may be any set of the periodic state's: a
+//! contribution whose current a flow probe also reads reaches the probe's row
+//! as well, one noise function may feed several branch equations (LRM 2.4
+//! section 4.6.4.6), and one that enters the input of an operator with state
+//! reaches the equation of that input, so the solve itself takes it through
+//! the operator. A process that does not (a noise table, rows that move or
+//! change proportion) is refused by instance and mechanism before any folding.
 
 use super::bjt::{NativeNoiseWaveform, sampled_noise_sources};
 use super::*;
@@ -55,29 +57,33 @@ fn refused(process: &CollectedNoiseProcess, analysis: &str, reason: &str) -> Sim
 }
 
 /// The rows one sample of one process reaches: the pair of one-based node
-/// rows its unit current flows between, and every further one-based row,
-/// node or branch, with its weight relative to that current. A process that
-/// reaches one pair of node rows has no further rows; one that reaches any
-/// other set has the pair `[0, 0]` and every row among the further ones.
+/// rows its unit current flows between, and every further one-based row with
+/// its weight relative to that current. A process that reaches one pair of
+/// node rows has no further rows; one that reaches any other set has the pair
+/// `[0, 0]` and every row among the further ones.
 #[derive(Clone, Debug, PartialEq)]
 struct ProcessRows {
     nodes: [usize; 2],
-    further: Vec<(usize, Value)>,
+    further: Vec<PeriodicNoiseRow>,
 }
 
 impl ProcessRows {
     /// Whether these are the rows `waveform` reaches, in its proportion up to
     /// rounding.
     fn reach_as(&self, waveform: &NativeNoiseWaveform) -> bool {
+        let same =
+            |a: Value, b: Value| (a - b).abs() <= 64.0 * Value::EPSILON * a.abs().max(b.abs());
         self.nodes == waveform.nodes
             && self.further.len() == waveform.further_rows.len()
-            && self.further.iter().zip(&waveform.further_rows).all(
-                |(&(row, weight), &(other_row, other_weight))| {
-                    row == other_row
-                        && (weight - other_weight).abs()
-                            <= 64.0 * Value::EPSILON * weight.abs().max(other_weight.abs())
-                },
-            )
+            && self
+                .further
+                .iter()
+                .zip(&waveform.further_rows)
+                .all(|(to, other)| {
+                    to.row == other.row
+                        && same(to.gain, other.gain)
+                        && same(to.charge, other.charge)
+                })
     }
 }
 
@@ -91,19 +97,23 @@ impl ProcessRows {
 /// `|yᴴu|²` per sideband for the adjoint `y`, whatever rows `u` reaches. A
 /// process that reaches one pair of node rows keeps that pair; any other is
 /// scaled to the weight of its first row, which the power carries.
+///
+/// `process` was evaluated at `frequency` and `shifted` at another one. Only
+/// periodic noise folds a gain through a `ddt`, whose `ω` is each sideband's.
 fn sampled(
     process: &CollectedNoiseProcess,
     shifted: &CollectedNoiseProcess,
+    frequency: Value,
     num_nodes: usize,
     analysis: &str,
 ) -> Result<Option<(ProcessRows, Option<Value>, ScaledNonnegative)>, SimulationError> {
-    if process.injections.len() != shifted.injections.len()
-        || process
+    let steady = process.injections.len() == shifted.injections.len()
+        && process
             .injections
             .iter()
             .zip(&shifted.injections)
-            .any(|(injection, other)| injection.gain.im != 0.0 || other.gain != injection.gain)
-    {
+            .all(|(injection, other)| injection.gain.im == 0.0 && other.gain == injection.gain);
+    if !steady && !(process.affine_gains && analysis == "pnoise") {
         return Err(refused(
             process,
             analysis,
@@ -122,7 +132,8 @@ fn sampled(
         }
     };
     let name = || format!("periodic noise process '{}'", process.describe());
-    if let [injection] = process.injections.as_slice()
+    if steady
+        && let [injection] = process.injections.as_slice()
         && injection.node_pos <= num_nodes
         && injection.node_neg <= num_nodes
     {
@@ -135,49 +146,72 @@ fn sampled(
         return Ok(Some((rows, exponent, power)));
     }
     // The injection vector over one-based rows, ground dropped.
-    let mut weights: Vec<(usize, Value)> = Vec::with_capacity(2 * process.injections.len());
+    let omega = std::f64::consts::TAU * frequency;
+    let mut weights: Vec<PeriodicNoiseRow> = Vec::with_capacity(2 * process.injections.len());
     for injection in &process.injections {
-        for (row, gain) in [
-            (injection.node_pos, injection.gain.re),
-            (injection.node_neg, -injection.gain.re),
+        let (gain, charge) = (injection.gain.re, injection.gain.im / omega);
+        for (row, gain, charge) in [
+            (injection.node_pos, gain, charge),
+            (injection.node_neg, -gain, -charge),
         ] {
             if row == 0 {
                 continue;
             }
-            match weights.iter_mut().find(|(existing, _)| *existing == row) {
-                Some((_, weight)) => *weight += gain,
-                None => weights.push((row, gain)),
+            match weights.iter_mut().find(|existing| existing.row == row) {
+                Some(existing) => {
+                    existing.gain += gain;
+                    existing.charge += charge;
+                }
+                None => weights.push(PeriodicNoiseRow { row, gain, charge }),
             }
         }
     }
-    weights.retain(|&(_, weight)| weight != 0.0);
-    weights.sort_unstable_by_key(|&(row, _)| row);
+    weights.retain(|to| to.gain != 0.0 || to.charge != 0.0);
+    weights.sort_unstable_by_key(|to| to.row);
     let (rows, gain) = match weights.as_slice() {
         [] => return Ok(None),
-        &[(row, weight)] if row <= num_nodes => (
+        &[to] if to.row <= num_nodes && to.charge == 0.0 => (
             ProcessRows {
-                nodes: [row, 0],
+                nodes: [to.row, 0],
                 further: Vec::new(),
             },
-            weight.abs(),
+            to.gain.abs(),
         ),
-        &[(first, weight), (second, other)] if second <= num_nodes && weight == -other => (
-            ProcessRows {
-                nodes: [first, second],
-                further: Vec::new(),
-            },
-            weight.abs(),
-        ),
-        &[(_, scale), ..] => (
-            ProcessRows {
-                nodes: [0, 0],
-                further: weights
-                    .iter()
-                    .map(|&(row, weight)| (row, weight / scale))
-                    .collect(),
-            },
-            scale.abs(),
-        ),
+        &[first, second]
+            if second.row <= num_nodes
+                && first.gain == -second.gain
+                && first.charge == 0.0
+                && second.charge == 0.0 =>
+        {
+            (
+                ProcessRows {
+                    nodes: [first.row, second.row],
+                    further: Vec::new(),
+                },
+                first.gain.abs(),
+            )
+        }
+        &[first, ..] => {
+            let scale = if first.gain != 0.0 {
+                first.gain
+            } else {
+                first.charge
+            };
+            (
+                ProcessRows {
+                    nodes: [0, 0],
+                    further: weights
+                        .iter()
+                        .map(|to| PeriodicNoiseRow {
+                            row: to.row,
+                            gain: to.gain / scale,
+                            charge: to.charge / scale,
+                        })
+                        .collect(),
+                },
+                scale.abs(),
+            )
+        }
     };
     let power = checked_scaled_positive_product(&[process.psd, gain, gain], &name())?;
     Ok(Some((rows, exponent, power)))
@@ -366,7 +400,7 @@ impl<'a> VerilogANoiseSampler<'a> {
         solution: &[Value],
     ) -> Result<(), SimulationError> {
         // A gain the same at two unrelated frequencies, and real, has no
-        // reactive or filtered part.
+        // reactive part.
         let frequency = self.frequency;
         self.generated.prepare(solution);
         let orbit = NoiseOrbitSample {
@@ -389,7 +423,7 @@ impl<'a> VerilogANoiseSampler<'a> {
                 ));
             };
             let Some((rows, exponent, power)) =
-                sampled(process, other, self.num_nodes, self.analysis)?
+                sampled(process, other, frequency, self.num_nodes, self.analysis)?
             else {
                 continue;
             };

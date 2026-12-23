@@ -3,6 +3,22 @@ use super::*;
 use crate::analysis::quasi_periodic::QuasiPeriodicNoiseProjector;
 use std::{collections::BTreeSet, io::Write};
 
+/// How many of the complete state's rows each retained adjoint keeps: the
+/// electrical ones, and those after them up to the last one a source enters,
+/// which is the equation of a Verilog-A operator's input.
+pub(super) fn retained_rows<'a>(
+    m: &QpnoiseResultMetadata,
+    injections: impl Iterator<Item = &'a Vec<(usize, Complex64)>>,
+) -> usize {
+    injections
+        .flatten()
+        .map(|&(row, _)| row.saturating_add(1))
+        .fold(
+            m.node_names.len().saturating_add(m.branch_names.len()),
+            usize::max,
+        )
+}
+
 pub(super) fn retained_values(
     m: &QpnoiseResultMetadata,
     sources: &[QuasiPeriodicNoiseSource],
@@ -10,7 +26,7 @@ pub(super) fn retained_values(
 ) -> usize {
     let points = m.request.frequencies_hz.len();
     let outputs = m.request.outputs.len();
-    let rows = m.node_names.len().saturating_add(m.branch_names.len());
+    let rows = retained_rows(m, sources.iter().map(|source| &source.injections));
     let dimensions = grid.dimensions().len();
     let adjoints = outputs
         .saturating_mul(rows)
@@ -96,7 +112,7 @@ impl QpnoiseAnalysisResult {
         m.request.validate()?;
         let outputs = m.request.outputs.len();
         let count = m.request.frequencies_hz.len();
-        let rows = m.node_names.len().saturating_add(m.branch_names.len());
+        let rows = retained_rows(m, self.sources.iter().map(|source| &source.injections));
         if rows == 0
             || rows > 65_536
             || self.points.len() != count

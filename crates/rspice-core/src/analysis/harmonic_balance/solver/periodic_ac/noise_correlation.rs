@@ -332,10 +332,13 @@ impl HbSolver {
             if source
                 .further_rows
                 .iter()
-                .any(|&(row, weight)| row >= num_unknowns || !weight.is_finite())
+                .any(|to| to.row >= num_unknowns || !to.gain.is_finite() || !to.charge.is_finite())
                 || (!source.further_rows.is_empty()
                     && normalized_pos == normalized_neg
-                    && source.further_rows.iter().all(|&(_, weight)| weight == 0.0))
+                    && source
+                        .further_rows
+                        .iter()
+                        .all(|to| to.gain == 0.0 && to.charge == 0.0))
             {
                 return Err(HbError::InvalidCircuit(format!(
                     "pnoise source '{}' reaches a row outside the periodic state, with a \
@@ -524,8 +527,12 @@ impl HbSolver {
                         Complex64::ZERO
                     };
                     let mut gain = positive - negative;
-                    for &(row, weight) in &source.further_rows {
-                        gain += adjoint[row * s + band] * weight;
+                    let sideband = (i64::from(sideband_min) + band as i64) as Value;
+                    let omega = std::f64::consts::TAU
+                        * sideband.mul_add(self.config.fundamental_freq, window.offset_hz);
+                    for to in &source.further_rows {
+                        gain +=
+                            adjoint[to.row * s + band] * Complex64::new(to.gain, omega * to.charge);
                     }
                     if !complex_is_finite(gain) {
                         return Err(HbError::InvalidCircuit(format!(

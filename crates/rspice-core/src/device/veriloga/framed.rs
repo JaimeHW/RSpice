@@ -17,7 +17,9 @@
 //! * a pair of stamps that also seeds one output's tangent differs from them
 //!   by the partials with respect to that output, of the equations and of
 //!   every input. The derivative programs are linear in their tangents, so
-//!   the difference is algebraically exact.
+//!   the difference is algebraically exact. The tangent runs along an unknown
+//!   the operator's input reads, or, where only noise moves that input, along
+//!   the noise.
 //!
 //! The two are separate copies because a copy whose rule turns active
 //! promotes its current candidate into its history, as a transient does when
@@ -432,8 +434,9 @@ impl FramedInstance {
     /// The partials with respect to every operator's output at `solution` and
     /// `outputs`, where `held` is [`Self::current`] and [`Self::companion`]
     /// there and `inputs` their [`Self::input_partials`]. `None` for an
-    /// operator whose input runs along none of the solver's columns, which
-    /// leaves no column to read a seeded tangent back at.
+    /// operator whose input neither runs along a column of the solver's nor
+    /// moves with noise, which leaves nothing to read a seeded tangent back
+    /// along.
     pub(crate) fn output_partials(
         &mut self,
         solution: &[Value],
@@ -445,7 +448,7 @@ impl FramedInstance {
         let mut partials = Vec::with_capacity(self.sites);
         for seeded in 0..self.sites {
             let Some(&InputPartial { column, .. }) = inputs[seeded].first() else {
-                partials.push(None);
+                partials.push(self.partials_along_noise(solution, outputs, seeded));
                 continue;
             };
             // Every model axis the seeded operator's derivative ran along
@@ -492,6 +495,38 @@ impl FramedInstance {
         }
         self.set_outputs(outputs, None);
         Ok(partials)
+    }
+
+    /// The partials with respect to the output of `seeded`, whose input runs
+    /// along no unknown, read along noise that moves it.
+    ///
+    /// `None` also where the noise cannot be read: no unknown moves the
+    /// output, so only the instance's noise needs the partials, and measuring
+    /// that runs the same gains and reports the failure.
+    fn partials_along_noise(
+        &self,
+        solution: &[Value],
+        outputs: &[Value],
+        seeded: usize,
+    ) -> Option<OutputPartials> {
+        if !self.static_probe.has_grouped_noise_processes() {
+            return None;
+        }
+        // The measurement leaves a noise analysis's state behind.
+        let mut probe = self.static_probe.clone();
+        let moved = probe
+            .try_periodic_output_partials(solution, outputs, seeded)
+            .ok()??;
+        let mut equations = vec![(0.0, 0.0); self.equation_rows.len()];
+        for (row, conduction, charge) in moved.equations {
+            let place = self.equation_rows.binary_search(&row).ok()?;
+            equations[place].0 += conduction;
+            equations[place].1 += conduction + charge / self.interval;
+        }
+        Some(OutputPartials {
+            equations,
+            inputs: moved.inputs,
+        })
     }
 
     /// Whether the module's equations tell the outputs `one` from `other` at

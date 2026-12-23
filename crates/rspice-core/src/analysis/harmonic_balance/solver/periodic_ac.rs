@@ -2627,6 +2627,16 @@ impl HbSolver {
     }
 }
 
+/// One row a periodic noise source reaches: `gain + jω·charge` times the
+/// source's unit current at the row's own sideband frequency `ω`, `charge`
+/// being the weight of the current whose time derivative enters the row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PeriodicNoiseRow {
+    pub row: usize,
+    pub gain: Value,
+    pub charge: Value,
+}
+
 /// One current-noise source with independent white and colored mechanisms.
 #[derive(Debug, Clone)]
 pub struct PeriodicNoiseSource {
@@ -2637,13 +2647,15 @@ pub struct PeriodicNoiseSource {
     pub node_pos: usize,
     /// Terminal the noise current flows out of.
     pub node_neg: usize,
-    /// Every further zero-based periodic-state row, node or MNA branch, the
-    /// same train reaches, with its real weight relative to the unit current
-    /// `psd` describes: a Verilog-A noise contribution whose current a flow
-    /// probe also reads, or one inside a branch equation. The injection is
-    /// the pair's unit current plus these rows; the pair may then be ground
-    /// at both ends. Empty for a source that reaches one pair of node rows.
-    pub further_rows: Vec<(usize, Value)>,
+    /// Every further zero-based periodic-state row, node, MNA branch or
+    /// operator equation, the same train reaches, weighted relative to the
+    /// unit current `psd` describes: a Verilog-A noise contribution whose
+    /// current a flow probe also reads, one inside a branch equation, one
+    /// inside a `ddt`, or one inside the input of an operator with state. The
+    /// injection is the pair's unit current plus these rows; the pair may then
+    /// be ground at both ends. Empty for a source that reaches one pair of
+    /// node rows.
+    pub further_rows: Vec<PeriodicNoiseRow>,
     /// Fourier coefficients of the intensity s(t) >= 0 in A^2/Hz, indexed by
     /// harmonic (c-convention; negative harmonics by conjugation).
     pub psd: Vec<Complex64>,

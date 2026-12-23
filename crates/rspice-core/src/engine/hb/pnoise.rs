@@ -30,7 +30,8 @@ use crate::analysis::HbSolverState;
 // Only the unit tests below construct these records directly; the
 // production paths in this module receive them already built.
 use crate::analysis::harmonic_balance::{
-    HbConfig, PeriodicFlickerNoise, PeriodicNoiseSource, PeriodicSidebandWindow, ScaledNonnegative,
+    HbConfig, PeriodicFlickerNoise, PeriodicNoiseRow, PeriodicNoiseSource, PeriodicSidebandWindow,
+    ScaledNonnegative,
 };
 #[cfg(test)]
 use crate::circuit::ResistorValues;

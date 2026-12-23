@@ -647,8 +647,9 @@ impl Engine {
             );
             // A Verilog-A process may reach branch rows, or several rows in
             // one proportion, beside or instead of one pair of nodes.
-            for &(row, weight) in &frame.further_rows {
-                let row = row
+            for to in &frame.further_rows {
+                let row = to
+                    .row
                     .checked_sub(1)
                     .filter(|&row| row < unknowns)
                     .ok_or_else(|| {
@@ -657,7 +658,8 @@ impl Engine {
                             frame.name
                         ))
                     })?;
-                let weight = Complex64::new(weight, 0.0);
+                // The sampler of these analyses refuses a gain through a `ddt`.
+                let weight = Complex64::new(to.gain, 0.0);
                 match injections.iter_mut().find(|(existing, _)| *existing == row) {
                     Some((_, value)) => *value += weight,
                     None => injections.push((row, weight)),

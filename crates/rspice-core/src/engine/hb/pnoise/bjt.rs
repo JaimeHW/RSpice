@@ -14,10 +14,10 @@ use std::collections::HashMap;
 pub(in crate::engine::hb) struct NativeNoiseWaveform {
     pub(in crate::engine::hb) name: String,
     pub(in crate::engine::hb) nodes: [usize; 2],
-    /// Every further one-based row, node or branch, the same train reaches,
-    /// with its weight relative to the unit current the samples describe
-    /// (see [`PeriodicNoiseSource::further_rows`]).
-    pub(in crate::engine::hb) further_rows: Vec<(usize, Value)>,
+    /// Every further row, one-based here, the same train reaches, weighted
+    /// relative to the unit current the samples describe (see
+    /// [`PeriodicNoiseSource::further_rows`]).
+    pub(in crate::engine::hb) further_rows: Vec<PeriodicNoiseRow>,
     pub(in crate::engine::hb) frequency_exponent: Option<Value>,
     pub(in crate::engine::hb) samples: Vec<ScaledNonnegative>,
 }
@@ -468,7 +468,10 @@ pub(in crate::engine::hb) fn sampled_noise_sources(
             further_rows: waveform
                 .further_rows
                 .iter()
-                .map(|&(row, weight)| (row - 1, weight))
+                .map(|&to| PeriodicNoiseRow {
+                    row: to.row - 1,
+                    ..to
+                })
                 .collect(),
             psd: spectrum,
             binary_scale_exponent: exponent,

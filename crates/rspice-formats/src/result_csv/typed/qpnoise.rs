@@ -321,13 +321,15 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
             let adjoint = &response.points[p].adjoints[row];
             for (coordinate, values) in adjoint.sensitivities.iter().enumerate() {
                 let m = &response.metadata;
-                let name = if coordinate < m.node_names.len() {
-                    format!("node_equation:{}", m.node_names[coordinate])
+                let nodes = m.node_names.len();
+                let name = if let Some(node) = m.node_names.get(coordinate) {
+                    format!("node_equation:{node}")
+                } else if let Some(branch) = m.branch_names.get(coordinate - nodes) {
+                    format!("branch_equation:{branch}")
                 } else {
-                    format!(
-                        "branch_equation:{}",
-                        m.branch_names[coordinate - m.node_names.len()]
-                    )
+                    // The input of a Verilog-A operator noise enters.
+                    let operator = coordinate - nodes - m.branch_names.len();
+                    format!("operator_equation:{}", operator + 1)
                 };
                 for (index, value) in values.iter().enumerate() {
                     table.row(

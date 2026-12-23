@@ -85,10 +85,13 @@ struct HbOperatorPorts {
 
 /// One operator site's output over a solved orbit: the zero-based row that
 /// holds it, and the rate of an `idtmod`'s whole turns, which the row leaves
-/// out, so the output at `t` is `row + turn_rate·t`.
+/// out, so the output at `t` is `row + turn_rate·t`. `input_row` is the
+/// zero-based row of the equation that sets the operator's input, `u - x = 0`
+/// for what the module gives as `x`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuntimeOrbitOutput {
     pub(crate) site: PeriodicOperatorSite,
+    pub(crate) input_row: usize,
     pub(crate) row: usize,
     pub(crate) turn_rate: Value,
 }
@@ -373,6 +376,7 @@ impl HbVerilogADevice {
     pub(super) fn orbit_outputs(&self) -> impl Iterator<Item = RuntimeOrbitOutput> + '_ {
         self.operators.iter().map(|ports| RuntimeOrbitOutput {
             site: ports.site,
+            input_row: ports.input,
             row: ports.output,
             turn_rate: ports.wrap.map_or(0.0, |wrap| wrap.rate),
         })
@@ -789,9 +793,9 @@ impl HbVerilogADevice {
         for (seed, partials) in partials.into_iter().enumerate() {
             let Some(OutputPartials { equations, inputs }) = partials else {
                 // An `idtmod` whose input the model differentiates along no
-                // axis at all reads no unknown: its own rows alone fix its
-                // output, which no step moves after the first, and no
-                // small-signal input moves at any frequency off DC. The
+                // axis at all, noise included, reads no unknown: its own rows
+                // alone fix its output, which no step moves after the first,
+                // and no small-signal input moves at any frequency off DC. The
                 // module's partials in that output enter no converged step,
                 // so there are none to read back. Only the solve can then
                 // tell whether its turns close and whether the circuit sees

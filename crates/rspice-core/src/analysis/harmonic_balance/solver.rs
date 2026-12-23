@@ -90,7 +90,8 @@ pub(crate) use periodic_ac::{
 #[cfg(test)]
 pub(crate) use periodic_ac::small_signal_spectra_builds;
 pub use periodic_ac::{
-    PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseSource,
+    PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseRow,
+    PeriodicNoiseSource,
 };
 
 /// What one harmonic-balance Newton inner loop is allowed to do: the gmin it

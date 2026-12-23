@@ -1774,68 +1774,56 @@ fn periodic_noise_folds_one_train_shared_by_two_branches() {
 }
 
 /// Periodic noise refuses, by instance and module, the Verilog-A noise it
-/// cannot fold: a noise table, which has no cyclostationary form, refused as
-/// the folding evaluates it; and, refused before any evaluation, noise inside
-/// the input of an operator harmonic balance carries as an unknown, which the
-/// operator shapes with frequency.
+/// cannot fold: a noise table, which has no cyclostationary form.
 #[test]
 fn periodic_noise_refuses_verilog_a_noise_it_cannot_fold_by_name() {
     use rspice_core::NoAbort;
     use rspice_core::engine::{PeriodicNoiseRequest, PeriodicNoiseSidebands};
-    for (module, body, reason) in [
-        (
-            "va_table_noise",
-            "analog I(p, n) <+ V(p, n) / 10.0e3 \
-             + noise_table('{1.0, 1.0e-18, 1.0e7, 3.0e-18}, \"tbl\");",
-            "a noise table has no cyclostationary form",
-        ),
-        (
-            "va_filtered_noise",
-            "analog I(p, n) <+ V(p, n) / 10.0e3 + 1.0e-5 * laplace_nd(V(p, n) \
-             + white_noise(1.0e-24, \"white\"), '{1.0}, '{1.0, 1.0e-7});",
-            "noise inside the input of an operator harmonic balance carries as an unknown",
-        ),
-    ] {
-        let (model, card) = two_terminal("pnoise_refusal", (module, body));
-        let deck = noisy_mixer(&format!("XN a 0 {module}"), "D1 a 0 dmod", &card);
-        let netlist = Netlist::parse(&deck).expect("parse");
-        let engine = Engine::new(SimulationConfig::default());
-        let hb = engine
-            .run_hb(&netlist, HbConfig::new(F0).with_harmonics(8))
-            .unwrap_or_else(|error| panic!("HB must run: {error}\n{deck}"));
-        let error = engine
-            .run_pnoise_from_hb_request_with_abort(
-                &netlist,
-                &PeriodicNoiseRequest {
-                    sampling: None,
-                    offsets: &[0.13 * F0],
-                    output_node: "a",
-                    output_ref: None,
-                    input_source: None,
-                    max_sideband: 2,
-                    sidebands: PeriodicNoiseSidebands::default(),
-                },
-                &hb.operating_point,
-                &NoAbort,
-            )
-            .map(drop)
-            .expect_err("pnoise must refuse the noise");
-        let _ = std::fs::remove_file(model);
-        let SimulationError::UnsupportedCapability(refusal) = &error else {
-            panic!("{module}: expected a capability refusal, got {error}");
-        };
-        assert_eq!(
-            refusal.capability, "analysis.pnoise.colored_noise",
-            "{error}"
-        );
-        assert!(
-            refusal.detail.contains("'XN'")
-                && refusal.detail.contains(&format!("'{module}'"))
-                && refusal.detail.contains(reason),
-            "{module}: the refusal must name the instance, the module and why: {}",
-            refusal.detail
-        );
-    }
+    let (module, body, reason) = (
+        "va_table_noise",
+        "analog I(p, n) <+ V(p, n) / 10.0e3 \
+         + noise_table('{1.0, 1.0e-18, 1.0e7, 3.0e-18}, \"tbl\");",
+        "a noise table has no cyclostationary form",
+    );
+    let (model, card) = two_terminal("pnoise_refusal", (module, body));
+    let deck = noisy_mixer(&format!("XN a 0 {module}"), "D1 a 0 dmod", &card);
+    let netlist = Netlist::parse(&deck).expect("parse");
+    let engine = Engine::new(SimulationConfig::default());
+    let hb = engine
+        .run_hb(&netlist, HbConfig::new(F0).with_harmonics(8))
+        .unwrap_or_else(|error| panic!("HB must run: {error}\n{deck}"));
+    let error = engine
+        .run_pnoise_from_hb_request_with_abort(
+            &netlist,
+            &PeriodicNoiseRequest {
+                sampling: None,
+                offsets: &[0.13 * F0],
+                output_node: "a",
+                output_ref: None,
+                input_source: None,
+                max_sideband: 2,
+                sidebands: PeriodicNoiseSidebands::default(),
+            },
+            &hb.operating_point,
+            &NoAbort,
+        )
+        .map(drop)
+        .expect_err("pnoise must refuse the noise");
+    let _ = std::fs::remove_file(model);
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("{module}: expected a capability refusal, got {error}");
+    };
+    assert_eq!(
+        refusal.capability, "analysis.pnoise.colored_noise",
+        "{error}"
+    );
+    assert!(
+        refusal.detail.contains("'XN'")
+            && refusal.detail.contains(&format!("'{module}'"))
+            && refusal.detail.contains(reason),
+        "{module}: the refusal must name the instance, the module and why: {}",
+        refusal.detail
+    );
 }
 
 /// A module that reads a zero series resistance as an open branch, as
@@ -2329,5 +2317,6 @@ fn a_carried_non_quasi_static_charge_gives_its_closed_form_in_periodic_small_sig
 
 mod envelope;
 mod idtmod;
+mod noise_inputs;
 mod noise_operators;
 mod quasi_periodic;

@@ -91,6 +91,16 @@ pub(in crate::engine) struct NoiseProcessInjection {
     pub(in crate::engine) gain: Complex64,
 }
 
+/// One runtime Verilog-A device's noise at a sample of a periodic orbit, and
+/// the one-based row of the analysis's own equation of each operator with
+/// state the noise frame stops at, in the frame's order.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Debug)]
+pub(in crate::engine) struct RuntimeOrbitNoise {
+    pub(in crate::engine) noise: rspice_veriloga::small_signal::SmallSignalNoise,
+    pub(in crate::engine) operator_rows: std::sync::Arc<[usize]>,
+}
+
 /// One noise-function call of one instance, evaluated at a bias and a
 /// frequency.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +123,9 @@ pub(in crate::engine) struct CollectedNoiseProcess {
     /// The noise function's power argument at this bias: the density for
     /// white noise, the density at 1 Hz for flicker, and the table's scale.
     pub(in crate::engine) psd: Value,
+    /// Whether every injection gain is `a + jω·b` by construction, so that a
+    /// periodic analysis can take it to any sideband.
+    pub(in crate::engine) affine_gains: bool,
     pub(in crate::engine) injections: Vec<NoiseProcessInjection>,
 }
 
@@ -251,8 +264,9 @@ pub(in crate::engine) enum NoisePoint {
 /// holds nothing of it).
 ///
 /// `runtime` gives the noise of every runtime device, measured at the sample
-/// with the orbit's value of each operator with state it reads; without it a
-/// runtime device is measured at the solution alone. `instances` gives the
+/// with the orbit's value of each operator with state it reads, a process that
+/// enters the input of one injected at that operator's own equation; without
+/// it a runtime device is measured at the solution alone. `instances` gives the
 /// instance the sampler evaluates, whose analysis's
 /// initial step it evaluated and accepted when it was built: a variable the
 /// generator proved set only there (VBIC 1.3 keeps its model constants in an
@@ -265,8 +279,7 @@ pub(in crate::engine) enum NoisePoint {
 #[cfg_attr(not(feature = "veriloga-builtins-base"), allow(dead_code))]
 pub(in crate::engine) struct NoiseOrbitSample<'a> {
     #[cfg(feature = "veriloga")]
-    pub(in crate::engine) runtime:
-        Option<&'a [Option<rspice_veriloga::small_signal::SmallSignalNoise>]>,
+    pub(in crate::engine) runtime: Option<&'a [Option<RuntimeOrbitNoise>]>,
     #[cfg(feature = "veriloga-builtins-base")]
     pub(in crate::engine) instances:
         &'a [Option<crate::device::veriloga_builtins::BuiltinVerilogAInstance>],
@@ -321,8 +334,14 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
     {
         let devices = circuit.veriloga_devices();
         let kept;
-        let measured = match orbit.runtime {
-            Some(measured) => measured,
+        let measured: Vec<_> = match orbit.runtime {
+            Some(measured) => measured
+                .iter()
+                .map(|sample| {
+                    let sample = sample.as_ref()?;
+                    Some((&sample.noise, &*sample.operator_rows))
+                })
+                .collect(),
             None => {
                 kept = devices.noise_models(solution, |device| {
                     if !device.has_grouped_noise_processes() {
@@ -332,7 +351,9 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
                     measure_runtime_device(device, instance, solution, frequency, orbit.point)
                         .map(Some)
                 })?;
-                &kept
+                kept.iter()
+                    .map(|noise| noise.as_ref().map(|noise| (noise, [].as_slice())))
+                    .collect()
             }
         };
         for (device, noise) in devices.iter().zip(measured) {
@@ -374,7 +395,7 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
                 host.analog_device(),
                 host.instance_name(),
                 NoiseProcessRoute::MixedHost,
-                noise,
+                (noise, &[]),
                 frequency,
                 &mut processes,
             )?;
@@ -629,12 +650,14 @@ fn coherent_noise_failure(
     ))
 }
 
+/// Append the processes of `noise` at `frequency`; what one adds to the input
+/// of an operator is injected at that operator's row of `operator_rows`.
 #[cfg(feature = "veriloga")]
 fn collect_runtime_device(
     device: &rspice_veriloga::device::VerilogADevice,
     instance: &str,
     route: NoiseProcessRoute,
-    noise: &rspice_veriloga::small_signal::SmallSignalNoise,
+    (noise, operator_rows): (&rspice_veriloga::small_signal::SmallSignalNoise, &[usize]),
     frequency: Value,
     processes: &mut Vec<CollectedNoiseProcess>,
 ) -> Result<(), SimulationError> {
@@ -645,6 +668,7 @@ fn collect_runtime_device(
         return Ok(());
     }
     let module = device.model_name().to_string();
+    let affine_gains = noise.gains_are_affine();
     for process in evaluated {
         let spectrum = match (process.table, process.exponent) {
             (Some((points, log_interp)), _) => NoiseProcessSpectrum::Table { points, log_interp },
@@ -659,6 +683,7 @@ fn collect_runtime_device(
             mechanism: veriloga_noise_mechanism(&process.name),
             spectrum,
             psd: process.psd,
+            affine_gains,
             injections: process
                 .injections
                 .into_iter()
@@ -667,6 +692,13 @@ fn collect_runtime_device(
                     node_neg: injection.node_neg,
                     gain: Complex64::new(injection.gain.re, injection.gain.im),
                 })
+                .chain(process.operator_inputs.into_iter().map(|(site, gain)| {
+                    NoiseProcessInjection {
+                        node_pos: operator_rows[site],
+                        node_neg: 0,
+                        gain: Complex64::new(gain, 0.0),
+                    }
+                }))
                 .collect(),
         });
     }
@@ -704,7 +736,10 @@ fn collect_generated_device(
         .into_iter()
         .filter(|process| process.active && !process.injections.is_empty())
     {
-        if let Some(process) = generated_process(circuit, device, process)? {
+        if let Some(mut process) = generated_process(circuit, device, process)? {
+            // A gain through an operator the analysis carries may multiply
+            // its output by a waveform, which no single frequency describes.
+            process.affine_gains = periodic.is_none();
             processes.push(process);
         }
     }
@@ -868,6 +903,7 @@ fn generated_process(
         mechanism,
         spectrum,
         psd: process.psd,
+        affine_gains: true,
         injections,
     }))
 }

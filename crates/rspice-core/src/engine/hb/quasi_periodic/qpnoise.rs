@@ -173,6 +173,8 @@ impl Engine {
         // Reserve the entire retained result plus derivation workspace before
         // solving. The kernel separately accounts for its borrowed sources,
         // observations, one streamed point and numerical workspaces.
+        let rows =
+            validation::retained_rows(&metadata, sources.iter().map(|source| &source.injections));
         let retained = validation::retained_values(&metadata, &sources, &grid);
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
@@ -229,10 +231,11 @@ impl Engine {
                 &limits,
                 abort,
                 |_, mut noise_point| {
-                    // Source injections and observables are electrical. The
-                    // covariance and certificate were computed with all states.
+                    // Observables are electrical, and so is every source but
+                    // one inside a Verilog-A operator's input. The covariance
+                    // and certificate were computed with all states.
                     for adjoint in &mut noise_point.adjoints {
-                        adjoint.sensitivities.truncate(point.spectra().len());
+                        adjoint.sensitivities.truncate(rows);
                     }
                     points.push(noise_point);
                     Ok(())

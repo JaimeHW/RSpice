@@ -534,6 +534,7 @@ mod tests {
             mechanism: "D".to_string(),
             spectrum: NoiseProcessSpectrum::White,
             psd: 1.0,
+            affine_gains: true,
             injections: gains
                 .iter()
                 .enumerate()

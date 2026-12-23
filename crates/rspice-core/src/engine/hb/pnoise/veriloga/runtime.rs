@@ -9,12 +9,17 @@
 //! sample and differentiated in the solver's own basis. The solver carries
 //! every `ddt` another operator with state reads, so the input of one found
 //! here never depends on another found here, and one recording serves.
+//!
+//! What a process adds to the input of an operator the solver carries drives
+//! the equation of that input, and the gains hold the operator's output still.
+//! A `ddt` the solver does not carry only contributes its charge, so what a
+//! process adds to its input reaches the module's equations through `jω`.
 
 use super::*;
 use crate::analysis::harmonic_balance::RuntimeOrbitOutput;
 use crate::device::veriloga::VerilogADevice;
 use crate::engine::transient::device_noise::processes::{
-    measure_prepared_runtime_device, prepared_runtime_probe,
+    RuntimeOrbitNoise, measure_prepared_runtime_device, prepared_runtime_probe,
 };
 use rspice_veriloga::small_signal::SmallSignalNoise;
 use rspice_veriloga::vm::{PeriodicOperatorKind, PeriodicOperatorSite};
@@ -36,6 +41,8 @@ struct Instance {
     /// carried sites and then the derivatives when there are any.
     probe: VerilogADevice,
     carried: Vec<RuntimeOrbitOutput>,
+    /// The one-based row of each carried operator's input.
+    operator_rows: std::sync::Arc<[usize]>,
     derivatives: Vec<Derivative>,
 }
 
@@ -92,7 +99,7 @@ pub(super) struct RuntimeNoiseSamples {
     /// In the circuit's order, `None` for an instance without noise.
     instances: Vec<Option<Instance>>,
     /// Each instance's noise at the sample last measured.
-    measured: Vec<Option<SmallSignalNoise>>,
+    measured: Vec<Option<RuntimeOrbitNoise>>,
     /// Whether every derivative's output is known.
     resolved: bool,
 }
@@ -123,15 +130,10 @@ impl RuntimeNoiseSamples {
 
     fn instance(device: &VerilogADevice, solver: &HbSolver) -> Result<Instance, SimulationError> {
         let mut probe = prepared_runtime_probe(device, &device.name)?;
-        let read: Vec<PeriodicOperatorSite> = device
-            .noise_operators()
-            .iter()
-            .filter(|site| site.power || site.gain)
-            .filter_map(rspice_veriloga::codegen::NoiseOperatorSite::periodic_site)
-            .collect();
+        let read = device.noise_operators();
         let mut carried = Vec::new();
         let mut derivatives = Vec::new();
-        if !read.is_empty() {
+        if read.iter().any(|site| site.periodic_site().is_some()) {
             carried = solver.runtime_orbit_outputs(&device.name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "periodic noise found no periodic sampler for Verilog-A instance '{}'",
@@ -139,19 +141,17 @@ impl RuntimeNoiseSamples {
                 ))
             })?;
             derivatives = read
-                .into_iter()
+                .iter()
+                .filter(|site| site.power || site.gain)
+                .filter_map(rspice_veriloga::codegen::NoiseOperatorSite::periodic_site)
                 .filter(|site| {
                     site.kind == PeriodicOperatorKind::Derivative
                         && carried.iter().all(|output| output.site != *site)
                 })
-                .collect();
-            let sites: Vec<_> = carried
-                .iter()
-                .map(|output| output.site)
-                .chain(derivatives.iter().copied())
-                .collect();
+                .collect::<Vec<PeriodicOperatorSite>>();
+            let solved: Vec<_> = carried.iter().map(|output| output.site).collect();
             probe
-                .try_install_periodic_operator_frame(&sites)
+                .try_install_periodic_noise_frame(&solved, &derivatives)
                 .map_err(|error| {
                     SimulationError::Circuit(format!(
                         "Verilog-A device '{}' noise analysis setup failed: {error}",
@@ -163,6 +163,7 @@ impl RuntimeNoiseSamples {
             name: device.name.to_string(),
             module: device.model_name().to_string(),
             probe,
+            operator_rows: carried.iter().map(|output| output.input_row + 1).collect(),
             carried,
             derivatives: derivatives.iter().map(|_| Derivative::default()).collect(),
         })
@@ -239,7 +240,7 @@ impl RuntimeNoiseSamples {
         count: usize,
         solution: &[Value],
         frequency: Value,
-    ) -> Result<&[Option<SmallSignalNoise>], SimulationError> {
+    ) -> Result<&[Option<RuntimeOrbitNoise>], SimulationError> {
         self.measured =
             self.instances
                 .iter()
@@ -255,7 +256,10 @@ impl RuntimeNoiseSamples {
                             ) {
                                 return Err(instance.refused("its input reads another such `ddt`"));
                             }
-                            Ok(noise)
+                            Ok(RuntimeOrbitNoise {
+                                noise,
+                                operator_rows: instance.operator_rows.clone(),
+                            })
                         })
                         .transpose()
                 })

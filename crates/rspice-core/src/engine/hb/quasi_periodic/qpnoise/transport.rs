@@ -39,10 +39,14 @@ pub struct QpnoiseTransferMetadata {
     pub sources: Vec<QpnoiseSourceLayout>,
 }
 impl QpnoiseTransferMetadata {
+    fn rows(&self) -> usize {
+        let injections = self.sources.iter().map(|source| &source.injections);
+        validation::retained_rows(&self.result, injections)
+    }
     fn value_count(&self, grid: &QuasiPeriodicGrid) -> usize {
         let m = &self.result;
         let outputs = m.request.outputs.len();
-        let coordinates = m.node_names.len().saturating_add(m.branch_names.len());
+        let coordinates = self.rows();
         let mut count = m.request.frequencies_hz.len().saturating_mul(
             outputs
                 .saturating_mul(
@@ -88,7 +92,7 @@ impl QpnoiseTransferMetadata {
         m.request.validate()?;
         let points = m.request.frequencies_hz.len();
         let outputs = m.request.outputs.len();
-        let coordinates = m.node_names.len().saturating_add(m.branch_names.len());
+        let coordinates = self.rows();
         if coordinates == 0
             || coordinates > 65_536
             || m.version != 1
@@ -434,7 +438,8 @@ impl QpnoiseAnalysisResult {
         let metadata = metadata.result;
         let count = metadata.request.frequencies_hz.len();
         let outputs = metadata.request.outputs.len();
-        let coordinates = metadata.node_names.len() + metadata.branch_names.len();
+        let injections = sources.iter().map(|source| &source.injections);
+        let coordinates = validation::retained_rows(&metadata, injections);
         let anchor = metadata.request.frequency_anchor();
         let mut points = Vec::with_capacity(count);
         for &frequency_hz in &metadata.request.frequencies_hz {
