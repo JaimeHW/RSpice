@@ -205,6 +205,7 @@ use commands::*;
 use conditionals::*;
 pub(in crate::netlist) use deferred_transfer::realize_deferred_transfer;
 use deferred_transfer::set_owner_multiplicity;
+pub(super) use dynamic_operators::called_names;
 use dynamic_operators::*;
 pub(in crate::netlist) use elements::lower_deferred_rf_port;
 pub(crate) use elements::read_subckt_optional_ports;
@@ -1350,6 +1351,8 @@ fn parse_netlist_impl(
     let shadowed = shadowed_instance_master_diagnostics(&netlist, input);
     netlist.diagnostics.extend(shadowed);
     let notes = super::source_defaults::omitted_source_field_notes(&netlist, spice_dialect);
+    netlist.diagnostics.extend(notes);
+    let notes = super::qspice_differences::notes(&netlist);
     netlist.diagnostics.extend(notes);
     Ok((netlist, temperatures))
 }

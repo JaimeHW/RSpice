@@ -111,6 +111,14 @@ fn identifiers(text: &str) -> Vec<(usize, &str, usize)> {
     found
 }
 
+/// The name of every function call in `text`, outside quoted strings.
+pub(in crate::netlist) fn called_names(text: &str) -> impl Iterator<Item = &str> {
+    identifiers(text)
+        .into_iter()
+        .filter(|&(_, _, next)| text.as_bytes().get(next) == Some(&b'('))
+        .map(|(_, name, _)| name)
+}
+
 /// Split the parenthesized argument list opening at `open` into top-level
 /// arguments, returning them with the offset just past the closing parenthesis.
 fn call_arguments(text: &str, open: usize) -> Option<(Vec<String>, usize)> {

@@ -404,7 +404,30 @@ pub(crate) fn omitted_source_field_notes(
         }
         _ => None,
     });
-    let top = netlist.elements.iter().map(|element| (None, element));
+    authored_elements(netlist)
+        .filter_map(|(subcircuit, element)| {
+            let (super::ElementKind::VoltageSource(spec)
+            | super::ElementKind::CurrentSource(spec)) = &element.kind
+            else {
+                return None;
+            };
+            let message = omitted_field_note(&element.name, spec, rules, analysis)?;
+            Some(note_at(
+                netlist,
+                subcircuit,
+                &element.name,
+                "omitted-source-default",
+                message,
+            ))
+        })
+        .collect()
+}
+
+/// Every element a deck writes, at the top level and in each subcircuit,
+/// with the scope that holds it.
+pub(super) fn authored_elements(
+    netlist: &super::Netlist,
+) -> impl Iterator<Item = (Option<&str>, &super::Element)> {
     let nested = netlist.subcircuits.iter().flat_map(|subcircuit| {
         subcircuit
             .scoped_cards()
@@ -416,33 +439,31 @@ pub(crate) fn omitted_source_field_notes(
                     .map(move |element| (Some(scope), element))
             })
     });
-    top.chain(nested)
-        .filter_map(|(subcircuit, element)| {
-            let (super::ElementKind::VoltageSource(spec)
-            | super::ElementKind::CurrentSource(spec)) = &element.kind
-            else {
-                return None;
-            };
-            let message = omitted_field_note(&element.name, spec, rules, analysis)?;
-            let key = super::element_origin_key(subcircuit, &element.name);
-            Some(match netlist.element_origins.get(&key) {
-                Some(origin) => super::ParseDiagnostic {
-                    line: origin.line,
-                    origin: Some(origin.clone()),
-                    code: "omitted-source-default".to_owned(),
-                    message,
-                    severity: super::DiagnosticSeverity::Note,
-                },
-                None => super::ParseDiagnostic {
-                    line: 0,
-                    origin: None,
-                    code: "omitted-source-default".to_owned(),
-                    message,
-                    severity: super::DiagnosticSeverity::Note,
-                },
-            })
-        })
-        .collect()
+    netlist
+        .elements
+        .iter()
+        .map(|element| (None, element))
+        .chain(nested)
+}
+
+/// A note on the card that writes `element` in `scope`.
+pub(super) fn note_at(
+    netlist: &super::Netlist,
+    scope: Option<&str>,
+    element: &str,
+    code: &str,
+    message: String,
+) -> super::ParseDiagnostic {
+    let origin = netlist
+        .element_origins
+        .get(&super::element_origin_key(scope, element));
+    super::ParseDiagnostic {
+        line: origin.map_or(0, |origin| origin.line),
+        origin: origin.cloned(),
+        code: code.to_owned(),
+        message,
+        severity: super::DiagnosticSeverity::Note,
+    }
 }
 
 fn kind(spec: &SourceSpec) -> Option<&'static str> {

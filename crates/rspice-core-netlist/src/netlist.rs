@@ -74,6 +74,7 @@ pub use qpnoise_card::{QpnoiseCard, QpnoiseCardLattices, QpnoiseCardOutput, Qpno
 pub use qpsp_card::{QpspCard, QpspCardLattices};
 pub use qpxf_card::{QpxfCard, QpxfCardLattices, QpxfCardOutput, QpxfCardSources};
 mod qpss_card;
+mod qspice_differences;
 pub use qpss_card::QpssCard;
 mod remove_unused;
 mod replay_source;
