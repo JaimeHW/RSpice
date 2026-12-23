@@ -144,6 +144,9 @@ pub struct VerilogADevices {
     /// Whether the transient point being accepted lies on a corner of the
     /// circuit's sources; see [`Self::mark_pending_source_corner`].
     source_corner: (bool, bool),
+    /// What the latest rollback replaced, whose buffers the next image to
+    /// roll back to takes over.
+    displaced: Option<Box<VerilogADevices>>,
 }
 
 /// Field by field, so that [`Clone::clone_from`] reuses every buffer of every
@@ -157,6 +160,7 @@ impl Clone for VerilogADevices {
             newton_models_current,
             newton_currents_unsettled,
             source_corner,
+            displaced: _,
         } = self;
         Self {
             devices: devices.clone(),
@@ -164,6 +168,7 @@ impl Clone for VerilogADevices {
             newton_models_current: *newton_models_current,
             newton_currents_unsettled: *newton_currents_unsettled,
             source_corner: *source_corner,
+            displaced: None,
         }
     }
 
@@ -174,6 +179,7 @@ impl Clone for VerilogADevices {
             newton_models_current,
             newton_currents_unsettled,
             source_corner,
+            displaced: _,
         } = source;
         self.devices.clone_from(devices);
         // Models that describe no current stamp are never read.
@@ -459,6 +465,30 @@ impl VerilogADevices {
     /// Create an empty collection
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An image of every instance to [`Self::roll_back`] to.
+    pub(crate) fn rollback_image(&mut self) -> Self {
+        match self.displaced.take() {
+            Some(mut image) => {
+                (*image).clone_from(self);
+                *image
+            }
+            None => self.clone(),
+        }
+    }
+
+    /// Return every instance to `image`.
+    pub(crate) fn roll_back(&mut self, mut image: Self) {
+        // What `$debug` and `$fdebug` wrote in the rejected attempt stays
+        // written.
+        for (image, rejected) in image.iter_mut().zip(self.iter_mut()) {
+            image.keep_debug_analog_tasks_of(rejected);
+        }
+        let mut displaced = self.displaced.take().unwrap_or_default();
+        std::mem::swap(self, &mut image);
+        *displaced = image;
+        self.displaced = Some(displaced);
     }
 
     /// Add a device to the collection
@@ -1229,5 +1259,54 @@ mod repeated_evaluation_tests {
         assert!(!copy.devices.evaluated.stands_at(&at));
         let _ = devices.iter_mut();
         assert!(!devices.devices.evaluated.stands_at(&at));
+    }
+
+    /// The image after a rollback takes over the buffers of what the rollback
+    /// replaced, and holds what the instances are, not what those were.
+    #[test]
+    fn an_image_in_displaced_buffers_holds_the_instances_as_they_are() {
+        let limited = "1.0e-14 * (exp($limit(V(p, n), \"pnjlim\", 0.025, 0.6) / 0.025) - 1.0)";
+        let build = || {
+            let mut devices = VerilogADevices::new();
+            devices.add(instance(
+                "x1",
+                &format!("{limited} + ddt(1.0e-12 * V(p, n))"),
+            ));
+            devices.add(instance("x2", "idt(1.0e-3 * V(p, n), 0.0)"));
+            devices
+        };
+        let (mut devices, mut undisturbed) = (build(), build());
+        for point in 1..6 {
+            for trial in [2.0, -4.0, 0.7] {
+                let image = devices.rollback_image();
+                devices.evaluate_at(&[trial]).unwrap();
+                devices.roll_back(image);
+            }
+            assert!(devices.displaced.is_some());
+            let mut stamps = Vec::new();
+            for devices in [&mut devices, &mut undisturbed] {
+                let time = f64::from(point) * 1.0e-9;
+                for device in devices.iter_mut() {
+                    device.try_set_time(time).unwrap();
+                    device.set_multiplicity(f64::from(point));
+                }
+                let (mut stamp, mut sources) = (Vec::new(), Vec::new());
+                for device in devices.iter_mut() {
+                    for _ in 0..2 {
+                        device
+                            .try_stamp(
+                                &[0.1 * f64::from(point)],
+                                |row, column, value| stamp.push((row, column, value.to_bits())),
+                                |row, value| sources.push((row, value.to_bits())),
+                            )
+                            .unwrap();
+                    }
+                }
+                devices.validate_timestep_acceptance().unwrap();
+                devices.apply_validated_timestep_acceptance();
+                stamps.push((stamp, sources));
+            }
+            assert_eq!(stamps[0], stamps[1], "point {point}");
+        }
     }
 }

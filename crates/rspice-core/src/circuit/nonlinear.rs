@@ -1129,8 +1129,14 @@ impl CircuitData {
     /// Newton line-search and fallback merit functions evaluate rejected trial
     /// points. Those probes must not commit device limiter caches, previous
     /// voltages, behavioral-source linearization scratch, or code-model context.
-    pub(crate) fn nonlinear_state_snapshot(&self) -> NonlinearDeviceStateSnapshot {
-        self.nonlinear_state_snapshot_impl(true)
+    pub(crate) fn nonlinear_state_snapshot(&mut self) -> NonlinearDeviceStateSnapshot {
+        #[cfg(feature = "veriloga")]
+        let veriloga_devices = self.veriloga_devices.rollback_image();
+        self.nonlinear_state_snapshot_impl(
+            true,
+            #[cfg(feature = "veriloga")]
+            veriloga_devices,
+        )
     }
 
     /// Whether a transient trial image must hold the instances whose probes
@@ -1153,6 +1159,7 @@ impl CircuitData {
     fn nonlinear_state_snapshot_impl(
         &self,
         include_fixed_reactive_stores: bool,
+        #[cfg(feature = "veriloga")] veriloga_devices: crate::device::veriloga::VerilogADevices,
     ) -> NonlinearDeviceStateSnapshot {
         // Counted because this image is the one cost here that is proportional
         // to the design rather than to what the step touched: see
@@ -1195,7 +1202,7 @@ impl CircuitData {
             xspice_event_values: self.scheduler.xspice_event_values.clone(),
             xspice_event_queue: self.scheduler.xspice_event_queue.clone(),
             #[cfg(feature = "veriloga")]
-            veriloga_devices: self.veriloga_devices.clone(),
+            veriloga_devices,
             #[cfg(feature = "veriloga-builtins-base")]
             generated_veriloga_devices: self.generated_veriloga_devices.capture_rollback_state(),
         }))
@@ -1209,7 +1216,11 @@ impl CircuitData {
     /// capacitor evaluators and nonlinear magnetic devices do mutate during
     /// trial assembly and therefore retain the exact full rollback behavior.
     pub(crate) fn transient_trial_state_snapshot(&self) -> NonlinearDeviceStateSnapshot {
-        self.nonlinear_state_snapshot_impl(false)
+        self.nonlinear_state_snapshot_impl(
+            false,
+            #[cfg(feature = "veriloga")]
+            self.veriloga_devices.clone(),
+        )
     }
 
     /// Refresh an existing rollback snapshot without reallocating its
@@ -1427,13 +1438,7 @@ impl CircuitData {
         self.xspice_output_iterates.clear();
         #[cfg(feature = "veriloga")]
         {
-            let mut restored = snapshot.veriloga_devices;
-            // What `$debug` and `$fdebug` wrote in the rejected attempt stays
-            // written.
-            for (image, rejected) in restored.iter_mut().zip(self.veriloga_devices.iter_mut()) {
-                image.keep_debug_analog_tasks_of(rejected);
-            }
-            self.veriloga_devices = restored;
+            self.veriloga_devices.roll_back(snapshot.veriloga_devices);
             self.sync_veriloga_simulation_parameters();
         }
         #[cfg(feature = "veriloga-builtins-base")]
@@ -2402,18 +2407,17 @@ mod tests {
             (
                 "nonlinear_state_snapshot",
                 CircuitData::nonlinear_state_snapshot
-                    as fn(&CircuitData) -> NonlinearDeviceStateSnapshot,
+                    as fn(&mut CircuitData) -> NonlinearDeviceStateSnapshot,
             ),
             (
                 "transient_trial_state_snapshot",
-                CircuitData::transient_trial_state_snapshot
-                    as fn(&CircuitData) -> NonlinearDeviceStateSnapshot,
+                |circuit: &mut CircuitData| circuit.transient_trial_state_snapshot(),
             ),
         ] {
             let mut circuit = CircuitData::new();
             queue_two_events(&mut circuit);
 
-            let accepted = take_snapshot(&circuit);
+            let accepted = take_snapshot(&mut circuit);
 
             // The rejected attempt executes both events.
             circuit
