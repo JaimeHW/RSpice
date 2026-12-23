@@ -40,14 +40,17 @@ impl SchematicState {
             .plan_hierarchy_extraction(terminals, connectivity, component_bounds)
     }
 
-    /// The parent and child the plan makes. `place_child` gives the step
-    /// that sets the child's drawing on its sheet, from the drawing as made.
-    pub fn materialize_hierarchy_extraction(
+    /// The parent and child the plan makes. `symbol` gives the authored
+    /// symbol a library cell instance is drawn with, and `place_child` the
+    /// step that sets the child's drawing on its sheet, from the drawing as
+    /// made.
+    pub fn materialize_hierarchy_extraction<'s>(
         &self,
         plan: &HierarchyExtractionPlan,
         library: &str,
         cell: &str,
         view: &str,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
         place_child: impl FnOnce(&SchematicDocument) -> Point,
     ) -> Result<HierarchyExtractionCandidate, super::super::hierarchy::HierarchyExtractionError>
     {
@@ -56,7 +59,7 @@ impl SchematicState {
         }
         let mut candidate = self
             .hierarchy_source()
-            .materialize_hierarchy_extraction(plan, library, cell, view)?;
+            .materialize_hierarchy_extraction(plan, library, cell, view, symbol)?;
         let child_step = place_child(&candidate.child.document);
         candidate.child.document.translate(child_step);
         let mut parent =

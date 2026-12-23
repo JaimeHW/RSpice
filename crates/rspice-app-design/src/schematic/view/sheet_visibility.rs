@@ -500,7 +500,8 @@ pub(crate) fn pasted_labels(
 /// copy it came from read, unless its pin or wire end on the active sheet
 /// reads another way where it landed: an untouched copy of a label whose
 /// side was chosen by hand keeps that side, and one that turned with its
-/// part reads away from the turned pin. `copied` is the copy as it was
+/// part reads away from the turned pin. A name that would stand on
+/// something there takes a side that is clear. `copied` is the copy as it was
 /// taken, before R or M turned it while it floated. Says whether any name
 /// moved.
 pub(crate) fn settle_pasted_labels_on_active_sheet(

@@ -143,7 +143,9 @@ impl SupplyGlyph {
 /// Which side of its point a net label's name stands on.
 ///
 /// A label placed here reads away from the pin or wire end it is put on
-/// ([`super::label_side`]), and to the right of its point anywhere else. A
+/// ([`super::label_side`]), and to the right of its point anywhere else,
+/// unless something already stands there: it then takes a side that is
+/// clear. A
 /// label imported from a drawing that says which way its name runs keeps
 /// that side, so the name stays clear of what the source drawing kept it
 /// clear of.
@@ -162,6 +164,8 @@ pub enum NetLabelSide {
     /// Under the line through the point, reading away to the right: beside
     /// a wire that runs on down from a pin.
     BelowRight,
+    /// Under the line through the point, ending short of it on the left.
+    BelowLeft,
     /// Read upward, on the line through the point, starting past it: a
     /// drawing's flag on the top end of a vertical wire.
     RisingAbove,

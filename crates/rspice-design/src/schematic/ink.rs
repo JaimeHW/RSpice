@@ -1,6 +1,7 @@
 //! What a schematic sheet inks, in world units, for a text put on it to
 //! keep off: every part's drawing, leads and pin names, its own name and
-//! value, net names with their tabs and supply symbols, notes and probes.
+//! value, wires, buses and their taps, junctions, net names with their tabs
+//! and supply symbols, notes, drawn shapes and probes.
 //!
 //! The shapes come from the same geometry the canvas and the printed page
 //! draw, so what is judged clear here is seen clear there. A text is judged
@@ -8,18 +9,27 @@
 
 use rspice_design_model::Point;
 
+use super::bus::{Bus, BusTap};
+use super::bus_route::{BUS_STRAND_OFFSET_WORLD, bus_tap_route_points};
 use super::component::Component;
 use super::component_display::SchematicParameterLabelVisibility;
 use super::component_type::ComponentType;
 use super::design_note::{DESIGN_NOTE_TEXT_OFFSET_WORLD, DesignNote};
-use super::drawing_metrics::SYMBOL_WIDTH_WORLD;
-use super::label_layout::{
-    INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText, TextEdge,
-    instance_label_layout, net_label_layout, supply_glyph_rect, text_box,
+use super::documentation_shape::{DocumentationShape, DocumentationShapeGeometry, arc_parameters};
+use super::drawing_metrics::{
+    BUS_STRAND_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, NO_CONNECT_HALF_WORLD, OPEN_PIN_SIDE_WORLD,
+    SYMBOL_WIDTH_WORLD,
 };
+use super::label_layout::{
+    INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText,
+    SMALL_TEXT_WORLD, TextEdge, ValueClass, bus_declaration_placement, instance_text_placement,
+    instance_value_class, net_label_layout, supply_glyph_rect, tap_slice_placement, text_box,
+};
+use super::label_position::InstanceText;
 use super::net_label::NetLabel;
-use super::value_label::{component_value_label, value_pieces};
-use crate::resolved_symbol::ResolvedCellSymbol;
+use super::probe::SchematicProbe;
+use super::value_label::{cell_instance_value, value_pieces};
+use crate::resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolSource};
 use crate::symbol::{SymbolDocument, SymbolShape, arrow_corners, symbol_text_hang};
 #[cfg(feature = "symbol-artwork")]
 use crate::symbol_artwork::{PlacedRun, SymbolLibrary};
@@ -46,7 +56,39 @@ impl Ink {
     pub(crate) fn meets(self, text: LayoutRect) -> bool {
         match self {
             Self::Area(area) => overlaps(text, area),
-            Self::Stroke(start, end) => stroke_meets(start, end, widened(text)),
+            Self::Stroke(start, end) => stroke_within(start, end, widened(text)).is_some(),
+        }
+    }
+
+    /// How much of `text`'s box this ink covers: nothing where it does not
+    /// meet it, and for a stroke the strip its line runs through the box.
+    pub(super) fn covers(self, text: LayoutRect) -> f32 {
+        match self {
+            Self::Area(area) if overlaps(text, area) => {
+                (text.max.x.min(area.max.x) - text.min.x.max(area.min.x))
+                    * (text.max.y.min(area.max.y) - text.min.y.max(area.min.y))
+            }
+            Self::Area(_) => 0.0,
+            Self::Stroke(start, end) => {
+                stroke_within(start, end, widened(text)).map_or(0.0, |(from, to)| {
+                    let length = (end.x - start.x).hypot(end.y - start.y);
+                    (to - from) * length * 2.0 * STROKE_HALF_WIDTH
+                })
+            }
+        }
+    }
+
+    /// The box this ink stands in, a stroke's width included.
+    pub(super) fn bounds(self) -> LayoutRect {
+        match self {
+            Self::Area(area) => area,
+            Self::Stroke(start, end) => widened(joined(
+                LayoutRect {
+                    min: start,
+                    max: start,
+                },
+                LayoutRect { min: end, max: end },
+            )),
         }
     }
 }
@@ -307,9 +349,10 @@ fn widened(text: LayoutRect) -> LayoutRect {
     }
 }
 
-/// Whether the stroke from `start` to `end` passes through `text`'s box:
-/// the stroke clipped to the box, edge by edge, leaves something.
-fn stroke_meets(start: LayoutPoint, end: LayoutPoint, text: LayoutRect) -> bool {
+/// The part of the stroke from `start` to `end` inside `text`'s box, as
+/// fractions of its length: what clipping it to the box, edge by edge,
+/// leaves of it. `None` where it leaves nothing.
+fn stroke_within(start: LayoutPoint, end: LayoutPoint, text: LayoutRect) -> Option<(f32, f32)> {
     let (across, down) = (end.x - start.x, end.y - start.y);
     let (mut from, mut to) = (0.0_f32, 1.0_f32);
     for (step, room) in [
@@ -320,7 +363,7 @@ fn stroke_meets(start: LayoutPoint, end: LayoutPoint, text: LayoutRect) -> bool 
     ] {
         if step == 0.0 {
             if room <= 0.0 {
-                return false;
+                return None;
             }
             continue;
         }
@@ -331,15 +374,15 @@ fn stroke_meets(start: LayoutPoint, end: LayoutPoint, text: LayoutRect) -> bool 
             to = to.min(at);
         }
         if from >= to {
-            return false;
+            return None;
         }
     }
-    true
+    Some((from, to))
 }
 
 /// The box a part RSpice draws natively stands in: its symbol's extent,
 /// turned with it, about its position.
-fn native_body(component: &Component) -> LayoutRect {
+pub(super) fn native_body(component: &Component) -> LayoutRect {
     let (width, height) = component.symbol_dimensions();
     let (width, height) = if component.rotation.is_vertical() {
         (height, width)
@@ -398,39 +441,125 @@ fn artwork_ink(component: &Component, runs: &[PlacedRun]) -> Vec<Ink> {
     ink
 }
 
-/// The boxes a part's shown name and value take where they are placed.
-pub(crate) fn lettering_boxes(component: &Component) -> Vec<LayoutRect> {
-    let origin = LayoutPoint::new(component.pos.x as f32, component.pos.y as f32);
-    let layout = instance_label_layout(origin, 1.0, component);
-    let shown = SchematicParameterLabelVisibility::NamesAndValues;
-    let mut boxes = Vec::new();
-    if component.kind == ComponentType::Ground {
-        return boxes;
+/// The symbol whose anchors `component`'s name and value stand at, as the
+/// canvas draws the part; `None` for a part the shared layout letters clear
+/// of its body. `resolved` gives the symbol a library cell instance is drawn
+/// with.
+pub fn lettering_symbol<'a>(
+    component: &'a Component,
+    resolved: impl FnOnce() -> Option<&'a ResolvedCellSymbol>,
+) -> Option<&'a ResolvedCellSymbol> {
+    if !component.is_drawn_from_a_symbol_document() {
+        return None;
     }
-    if component.display_mode.show_name(shown) && !component.name.trim().is_empty() {
-        boxes.push(text_box(
-            layout.name,
-            &component.name,
-            component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
-        ));
+    // A built-in artwork letters its texts as a catalog part does.
+    if component.source_symbol().is_none() && component.builtin_artwork().is_some() {
+        return None;
     }
-    if !component.display_mode.show_value(shown) {
-        return boxes;
+    component
+        .source_symbol()
+        .or_else(|| {
+            (component.kind == ComponentType::CellInstance)
+                .then(resolved)
+                .flatten()
+        })
+        .filter(|symbol| symbol.source() == ResolvedSymbolSource::Authored)
+}
+
+/// The box `component`'s `text` takes on the sheet in world units, and its
+/// type size, while `labels` shows it; `None` for a text that is not drawn. A
+/// value lettered in an imported drawing's own pieces is not one text, and
+/// is left to its part. `symbol` is the part's [`lettering_symbol`], and
+/// `value_label` reads the value a part without one letters.
+pub fn lettered_box<L: AsRef<str>>(
+    component: &Component,
+    symbol: Option<&ResolvedCellSymbol>,
+    labels: SchematicParameterLabelVisibility,
+    text: InstanceText,
+    value_label: impl FnOnce(&Component) -> L,
+) -> Option<(LayoutRect, f32)> {
+    let symbol = symbol.map(ResolvedCellSymbol::document);
+    if symbol.is_none()
+        && (component.kind == ComponentType::Ground
+            || labels == SchematicParameterLabelVisibility::Hidden)
+    {
+        return None;
     }
-    match value_pieces(component) {
-        Some(pieces) => boxes.extend(pieces.iter().filter_map(|piece| {
-            let placed = piece.position.placed_text(origin, 1.0)?;
-            Some(text_box(placed, &piece.text, piece.size_world()))
-        })),
-        None => {
-            let value = component_value_label(component);
-            if !value.trim().is_empty() {
-                boxes.push(text_box(
-                    layout.value,
-                    &value,
-                    component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
-                ));
+    let boxed = |lettering: &str, size: f32| {
+        (!lettering.trim().is_empty()).then(|| {
+            let placed = instance_text_placement(component, symbol, text);
+            (text_box(placed, lettering, size), size)
+        })
+    };
+    match text {
+        InstanceText::Name => {
+            let shown = component.display_mode.show_name(labels)
+                && !symbol.is_some_and(|document| document.name_hidden);
+            shown
+                .then(|| {
+                    boxed(
+                        &component.name,
+                        component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
+                    )
+                })
+                .flatten()
+        }
+        InstanceText::Value => {
+            let shown = component.display_mode.show_value(labels)
+                && !symbol.is_some_and(|document| document.value_hidden);
+            if !shown {
+                return None;
             }
+            let class = instance_value_class(component);
+            if value_pieces(component).is_some() && (symbol.is_some() || class == ValueClass::Value)
+            {
+                return None;
+            }
+            let size = match class {
+                ValueClass::NetName if symbol.is_none() => class.size_world(),
+                _ => component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
+            };
+            if symbol.is_some() {
+                boxed(&cell_instance_value(component), size)
+            } else {
+                boxed(value_label(component).as_ref(), size)
+            }
+        }
+    }
+}
+
+/// The boxes `component`'s name and value take on the sheet in world units
+/// while `labels` shows them: a box a text, or a box a piece of a value an
+/// imported drawing lettered in several. `symbol` and `value_label` are
+/// [`lettered_box`]'s.
+pub fn lettering_boxes<L: AsRef<str>>(
+    component: &Component,
+    symbol: Option<&ResolvedCellSymbol>,
+    labels: SchematicParameterLabelVisibility,
+    value_label: impl Fn(&Component) -> L,
+) -> Vec<LayoutRect> {
+    let mut boxes = [InstanceText::Name, InstanceText::Value]
+        .into_iter()
+        .filter_map(|text| lettered_box(component, symbol, labels, text, &value_label))
+        .map(|(rect, _)| rect)
+        .collect::<Vec<_>>();
+    if let Some(pieces) = value_pieces(component) {
+        let shown = component.display_mode.show_value(labels)
+            && match symbol {
+                Some(symbol) => !symbol.document().value_hidden,
+                None => instance_value_class(component) == ValueClass::Value,
+            };
+        if shown {
+            let origin = LayoutPoint::new(component.pos.x as f32, component.pos.y as f32);
+            boxes.extend(
+                pieces
+                    .iter()
+                    .filter(|piece| !piece.text.trim().is_empty())
+                    .filter_map(|piece| {
+                        let placed = piece.position.placed_text(origin, 1.0)?;
+                        Some(text_box(placed, &piece.text, piece.size_world()))
+                    }),
+            );
         }
     }
     boxes
@@ -476,4 +605,134 @@ pub(crate) fn note_box(note: &DesignNote, pos: Point) -> LayoutRect {
         min: LayoutPoint::new(x, y),
         max: LayoutPoint::new(x + width, y + height),
     }
+}
+
+/// The ink of a wire through `points`.
+pub(super) fn wire_ink(points: &[Point]) -> Vec<Ink> {
+    points
+        .windows(2)
+        .map(|run| Ink::Stroke(world(run[0]), world(run[1])))
+        .collect()
+}
+
+/// The ink of a bus: its two strands, and the signals it declares beside its
+/// last point.
+pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
+    let half = (BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD) / 2.0;
+    let mut ink = Vec::new();
+    for run in bus.points.windows(2) {
+        let (start, end) = (world(run[0]), world(run[1]));
+        let length = (end.x - start.x).hypot(end.y - start.y);
+        if length > 0.0 {
+            // Across the run, out to a strand's far edge.
+            let across = (
+                (start.y - end.y) / length * half,
+                (end.x - start.x) / length * half,
+            );
+            ink.extend([-1.0, 1.0].map(|side| {
+                let strand = |at: LayoutPoint| {
+                    LayoutPoint::new(at.x + across.0 * side, at.y + across.1 * side)
+                };
+                Ink::Stroke(strand(start), strand(end))
+            }));
+        }
+    }
+    if let (Some(placed), Some(declared)) = (bus_declaration_placement(bus), &bus.declaration) {
+        ink.push(Ink::Area(text_box(
+            placed,
+            &declared.to_string(),
+            SMALL_TEXT_WORLD,
+        )));
+    }
+    ink
+}
+
+/// The ink of a bus tap: its run from the bus, and the signals it takes
+/// beside its end.
+pub(super) fn tap_ink(tap: &BusTap) -> Vec<Ink> {
+    let mut ink = wire_ink(&bus_tap_route_points(tap));
+    ink.push(Ink::Area(text_box(
+        tap_slice_placement(tap),
+        &tap.slice.to_string(),
+        SMALL_TEXT_WORLD,
+    )));
+    ink
+}
+
+/// The ink of a junction's dot.
+pub(super) fn junction_ink(at: Point) -> Ink {
+    Ink::Area(square(world(at), JUNCTION_RADIUS_WORLD))
+}
+
+/// The ink of what a part's pins are marked with: the square on one left
+/// open, or the cross on one meant to be.
+pub(super) fn pin_mark_ink(
+    component: &Component,
+    symbol: Option<&ResolvedCellSymbol>,
+) -> impl Iterator<Item = Ink> {
+    let marked = component.has_no_connects();
+    component
+        .terminal_positions_resolved(symbol)
+        .into_iter()
+        .map(move |(pin, at)| {
+            let half = if marked && component.is_no_connect(&pin) {
+                NO_CONNECT_HALF_WORLD
+            } else {
+                OPEN_PIN_SIDE_WORLD / 2.0
+            };
+            Ink::Area(square(world(at), half))
+        })
+}
+
+/// The ink of a drawn shape's outline.
+pub(super) fn shape_ink(shape: &DocumentationShape) -> Vec<Ink> {
+    let outline = |points: &[Point]| {
+        let mut ink = wire_ink(points);
+        if let [first, .., last] = points {
+            ink.push(Ink::Stroke(world(*last), world(*first)));
+        }
+        ink
+    };
+    match &shape.geometry {
+        DocumentationShapeGeometry::Rectangle { first, opposite } => {
+            outline(&crate::symbol::rectangle_corners(*first, *opposite))
+        }
+        DocumentationShapeGeometry::Line { start, end } => wire_ink(&[*start, *end]),
+        DocumentationShapeGeometry::Polygon { points } => outline(points),
+        DocumentationShapeGeometry::Arc {
+            start,
+            through,
+            end,
+        } => {
+            const PIECES: u32 = 24;
+            let Some((x, y, radius, from, sweep)) = arc_parameters(*start, *through, *end) else {
+                return wire_ink(&[*start, *through, *end]);
+            };
+            let at = |piece: u32| {
+                let angle = from + sweep * f64::from(piece) / f64::from(PIECES);
+                LayoutPoint::new(
+                    (x + radius * angle.cos()) as f32,
+                    (y + radius * angle.sin()) as f32,
+                )
+            };
+            (0..PIECES)
+                .map(|piece| Ink::Stroke(at(piece), at(piece + 1)))
+                .collect()
+        }
+    }
+}
+
+/// The ink of a probe: its dot, its stem and its name's tag.
+pub(super) fn probe_ink(probe: &SchematicProbe) -> Vec<Ink> {
+    const DOT: f32 = 2.5;
+    let at = probe.position;
+    vec![
+        Ink::Area(square(world(at), DOT)),
+        Ink::Stroke(world(at), world(at + probe.flag_stem)),
+        Ink::Area(probe.flag_tag(probe.reference.chars().count())),
+    ]
+}
+
+fn world(point: Point) -> LayoutPoint {
+    LayoutPoint::new(point.x as f32, point.y as f32)
 }

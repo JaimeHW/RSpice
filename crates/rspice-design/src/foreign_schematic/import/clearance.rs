@@ -6,15 +6,18 @@ use super::{Builder, GRID};
 use crate::foreign_schematic::{
     ForeignPoint, ForeignShape, ForeignSymbol, ForeignSymbolDefinition,
 };
+use crate::schematic::component_display::SchematicParameterLabelVisibility;
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::design_note::{DESIGN_NOTE_TEXT_OFFSET_WORLD, DesignNote, DesignNoteKind};
 use crate::schematic::ink::{
-    Ink, body_ink, lettering_boxes, native_ink, net_label_boxes, note_box, overlaps,
+    Ink, body_ink, lettering_boxes, lettering_symbol, native_ink, net_label_boxes, note_box,
+    overlaps,
 };
 use crate::schematic::label_layout::{
     INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText, TextEdge,
     text_box,
 };
+use crate::schematic::value_label::component_value_label;
 
 /// The air an instance's name or value keeps from a body RSpice draws for
 /// it, as the shared layout keeps it.
@@ -146,12 +149,16 @@ impl Builder<'_> {
                     .flat_map(net_label_boxes)
                     .map(Ink::Area),
             )
-            .chain(
-                self.document
-                    .components
-                    .iter()
-                    .flat_map(|part| lettering_boxes(part).into_iter().map(Ink::Area)),
-            )
+            .chain(self.document.components.iter().flat_map(|part| {
+                lettering_boxes(
+                    part,
+                    lettering_symbol(part, || None),
+                    SchematicParameterLabelVisibility::NamesAndValues,
+                    |part| component_value_label(part).into_owned(),
+                )
+                .into_iter()
+                .map(Ink::Area)
+            }))
             .chain(self.document.wires.iter().flat_map(|wire| {
                 wire.points
                     .windows(2)

@@ -1,43 +1,58 @@
-//! Which side of its point a net label put down on a pin or a wire end
-//! letters its name on.
+//! Which side of its point a net label put down on a sheet letters its name
+//! on.
 //!
 //! A name stands away from what its label connects to, as KiCad turns a
 //! label to the pin it is put on: left of a pin that points left, right of
 //! one that points right, over a pin that points up and under one that
 //! points down; past the end of a wire, away from the way the wire runs. A
 //! label on the middle of a wire, or where things reach it from more than
-//! one side, is not settled here and keeps the side it has. The side is
-//! stored on the label, so the Inspector can still stand the name elsewhere.
+//! one side, is not settled by that and starts from the side it has. A name
+//! that would stand on anything the sheet draws there takes another side
+//! instead: the clear one that reads most nearly away from what its label
+//! connects to, or where none is clear the one it covers least on
+//! ([`placed_label_sides`]). The side is stored on the label, so the
+//! Inspector can still stand the name elsewhere.
 //!
 //! An edit that turns a pin under a label, or carries a label onto a pin or
 //! a wire end, settles the side again ([`followed_label_sides`]). A label
 //! whose ground the edit left reading the same way keeps the side it has,
 //! whoever chose it. A pasted label is judged against the copy it came
-//! from ([`pasted_label_sides`]), so an untouched copy reads as it did.
+//! from ([`pasted_label_sides`]), so a copy that lands clear reads as it did.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    bus::Bus,
+    bus::{Bus, BusTap},
     clipboard::ClipboardData,
     component::Component,
+    design_note::DesignNote,
     document::SchematicDocument,
-    net_label::{NetLabel, NetLabelSide},
+    documentation_shape::DocumentationShape,
+    history::SchematicSnapshot,
+    ink,
+    label_room::{SheetInk, name_reach},
+    net_label::{Junction, NetLabel, NetLabelSide},
+    probe::SchematicProbe,
     wire::Wire,
 };
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::symbol_generation::inward_step;
 use rspice_design_model::Point;
 
-/// One state of a drawing as a label's side is judged in it: its parts,
-/// wires, buses and labels, less the objects `hidden` names. Those are the
-/// cell view's other sheets, which share its coordinates.
+/// One state of a drawing as a label's side is judged in it: everything it
+/// draws, less the objects `hidden` names. Those are the cell view's other
+/// sheets, which share its coordinates.
 #[derive(Clone, Copy)]
 pub struct LabelGround<'d> {
     pub components: &'d [Component],
     pub wires: &'d [Wire],
     pub buses: &'d [Bus],
+    pub bus_taps: &'d [BusTap],
+    pub junctions: &'d [Junction],
     pub net_labels: &'d [NetLabel],
+    pub design_notes: &'d [DesignNote],
+    pub documentation_shapes: &'d [DocumentationShape],
+    pub probes: &'d [SchematicProbe],
     pub hidden: &'d dyn Fn(u64) -> bool,
 }
 
@@ -48,8 +63,49 @@ impl<'d> LabelGround<'d> {
             components: &document.components,
             wires: &document.wires,
             buses: &document.buses,
+            bus_taps: &document.bus_taps,
+            junctions: &document.junctions,
             net_labels: &document.net_labels,
+            design_notes: &document.design_notes,
+            documentation_shapes: &document.documentation_shapes,
+            probes: &document.probes,
             hidden,
+        }
+    }
+
+    /// The drawing `snapshot` holds, less the objects `hidden` names.
+    pub(super) fn of_snapshot(
+        snapshot: &'d SchematicSnapshot,
+        hidden: &'d dyn Fn(u64) -> bool,
+    ) -> Self {
+        Self {
+            components: &snapshot.components,
+            wires: &snapshot.wires,
+            buses: &snapshot.buses,
+            bus_taps: &snapshot.bus_taps,
+            junctions: &snapshot.junctions,
+            net_labels: &snapshot.net_labels,
+            design_notes: &snapshot.design_notes,
+            documentation_shapes: &snapshot.documentation_shapes,
+            probes: &snapshot.probes,
+            hidden,
+        }
+    }
+
+    /// A copy, which has no other sheets: nothing in it is hidden. Its
+    /// junctions' dots stand on its wires.
+    fn of_copy(copied: &'d ClipboardData) -> Self {
+        Self {
+            components: &copied.components,
+            wires: &copied.wires,
+            buses: &copied.buses,
+            bus_taps: &copied.bus_taps,
+            junctions: &[],
+            net_labels: &copied.net_labels,
+            design_notes: &copied.design_notes,
+            documentation_shapes: &copied.documentation_shapes,
+            probes: &copied.probes,
+            hidden: &|_| false,
         }
     }
 
@@ -73,29 +129,83 @@ impl<'d> LabelGround<'d> {
             .map(|bus| (bus.id, bus.points.as_slice()))
     }
 
-    fn labels(self) -> impl Iterator<Item = &'d NetLabel> {
+    pub(super) fn labels(self) -> impl Iterator<Item = &'d NetLabel> {
         self.net_labels
             .iter()
             .filter(move |label| !(self.hidden)(label.id))
     }
 }
 
-/// The side a net label at `at` letters its name on, away from the pin or
-/// wire end it stands on. `None` where nothing settles it: the middle of a
-/// wire, a point things reach from more than one side, or open sheet.
+/// The side `label`, not yet in `document`, letters its name on when it is
+/// put down there: a placement's ghost reads as the label will
+/// ([`placed_label_sides`]).
 ///
 /// `hidden` names the cell view's other sheets' objects, which share the
 /// sheet's coordinates but are not what the label stands on. `symbol`
 /// gives the authored symbol a library cell instance is drawn with, as the
 /// canvas resolves it, so the pin is judged where it is drawn.
-pub fn net_label_side_at<'s>(
+pub fn placed_label_side<'s>(
     document: &SchematicDocument,
-    at: Point,
+    label: &NetLabel,
     hidden: impl Fn(u64) -> bool,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
-) -> Option<NetLabelSide> {
+) -> NetLabelSide {
+    if label.kind.supply_glyph().is_some() {
+        return label.side;
+    }
     let ground = LabelGround::of(document, &hidden);
-    side_among(ground.parts(), ground, at, &symbol)
+    let sheet = SheetInk::of(ground, &symbol, name_reach(label));
+    side_on(&sheet, ground, label, &symbol)
+}
+
+/// The side each of `labels`, just put down in `ground`, letters its name
+/// on: away from the pin or wire end it stands on, or the side it has where
+/// nothing settles that, and clear of everything drawn there while any side
+/// is. Each is judged beside those before it as they stand now. A supply
+/// symbol's name follows its symbol and is left out.
+pub fn placed_label_sides<'s>(
+    ground: LabelGround<'_>,
+    labels: &[u64],
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Vec<(u64, NetLabelSide)> {
+    let placed =
+        |label: &NetLabel| labels.contains(&label.id) && label.kind.supply_glyph().is_none();
+    let reach = (ground
+        .labels()
+        .filter(|label| placed(label))
+        .map(name_reach))
+    .reduce(ink::joined);
+    let Some(reach) = reach else {
+        return Vec::new();
+    };
+    let sheet = SheetInk::of(ground, &symbol, reach);
+    (sheet.names().iter())
+        .filter(|name| placed(name.label))
+        .map(|name| {
+            let label = name.label;
+            name.side.set(side_on(&sheet, ground, label, &symbol));
+            (label.id, name.side.get())
+        })
+        .collect()
+}
+
+/// The side `label` letters its name on in `ground`, whose ink near it
+/// `sheet` holds.
+pub(super) fn side_on<'s, S>(
+    sheet: &SheetInk<'_, S>,
+    ground: LabelGround<'_>,
+    label: &NetLabel,
+    symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> NetLabelSide
+where
+    S: Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+{
+    let rule = side_among(ground.parts(), ground, label.pos, symbol);
+    sheet.clear_side(
+        label,
+        rule.map_or(label.side, |rule| rule.side),
+        rule.map(|rule| rule.away),
+    )
 }
 
 /// The labels an edit from `before` to `after` changed the ground under,
@@ -135,7 +245,8 @@ pub fn followed_label_sides<'s>(
         .filter_map(|(label, was)| {
             let now = side_among(pins_now.at(label.pos), after, label.pos, &symbol)?;
             let then = was.and_then(|was| side_among(pins_then.at(was), before, was, &symbol));
-            (then != Some(now) && label.side != now).then_some((label.id, now))
+            (then.map(|then| then.side) != Some(now.side) && label.side != now.side)
+                .then_some((label.id, now.side))
         })
         .collect()
 }
@@ -152,11 +263,6 @@ pub fn follow_label_sides<'s>(
     stand_labels(document, sides)
 }
 
-/// A copy has no other sheets: nothing in it is hidden.
-fn nothing_hidden(_: u64) -> bool {
-    false
-}
-
 /// The labels a paste laid down that read on another side than they have,
 /// each with that side. `copied` is the copy as it was taken, before R or M
 /// turned it while it floated, and `pasted` pairs each copied label's id
@@ -165,7 +271,9 @@ fn nothing_hidden(_: u64) -> bool {
 /// A label whose pin or wire end reads the same way where it landed as at
 /// its point in the copy keeps the side it was copied with, one chosen in
 /// the Inspector included. One the rule reads another way now, because the
-/// copy turned or landed on something, takes the rule's side.
+/// copy turned or landed on a pin or a wire end, takes the rule's side.
+/// Either way a name that would stand on something where it landed takes a
+/// side that is clear, as one put down there does.
 pub fn pasted_label_sides<'s>(
     copied: &ClipboardData,
     landed: LabelGround<'_>,
@@ -175,31 +283,29 @@ pub fn pasted_label_sides<'s>(
     if pasted.is_empty() {
         return Vec::new();
     }
-    let source = LabelGround {
-        components: &copied.components,
-        wires: &copied.wires,
-        buses: &copied.buses,
-        net_labels: &copied.net_labels,
-        hidden: &nothing_hidden,
-    };
+    let source = LabelGround::of_copy(copied);
     let copies: HashMap<u64, &NetLabel> = source.labels().map(|label| (label.id, label)).collect();
-    let laid: HashMap<u64, &NetLabel> = landed.labels().map(|label| (label.id, label)).collect();
+    let copy_of: HashMap<u64, u64> = pasted.iter().map(|&(from, to)| (to, from)).collect();
+    let laid = (landed.labels()).filter(|label| copy_of.contains_key(&label.id));
+    let Some(reach) = laid.map(name_reach).reduce(ink::joined) else {
+        return Vec::new();
+    };
+    let sheet = SheetInk::of(landed, &symbol, reach);
     let (pins_then, pins_now) = (PinIndex::of(source, &symbol), PinIndex::of(landed, &symbol));
-    pasted
-        .iter()
-        .filter_map(|(from, to)| {
-            let (was, now) = (copies.get(from)?, laid.get(to)?);
+    (sheet.names().iter())
+        .filter_map(|name| {
+            let (was, now) = (copies.get(copy_of.get(&name.label.id)?)?, name.label);
             if now.kind.supply_glyph().is_some() {
                 return None;
             }
             let then = side_among(pins_then.at(was.pos), source, was.pos, &symbol);
             let rule = side_among(pins_now.at(now.pos), landed, now.pos, &symbol);
-            let side = if then == rule {
-                was.side
-            } else {
-                rule.unwrap_or(was.side)
-            };
-            (side != now.side).then_some((*to, side))
+            let read = |rule: Option<Reading>| rule.map(|rule| rule.side);
+            let turned = rule.filter(|_| read(then) != read(rule));
+            let first = turned.map_or(was.side, |rule| rule.side);
+            name.side
+                .set(sheet.clear_side(now, first, rule.map(|rule| rule.away)));
+            (name.side.get() != now.side).then_some((now.id, name.side.get()))
         })
         .collect()
 }
@@ -219,7 +325,10 @@ pub fn settle_pasted_label_sides<'s>(
 }
 
 /// Stand each label `sides` names on its side. Says whether any did.
-fn stand_labels(document: &mut SchematicDocument, sides: Vec<(u64, NetLabelSide)>) -> bool {
+pub(super) fn stand_labels(
+    document: &mut SchematicDocument,
+    sides: Vec<(u64, NetLabelSide)>,
+) -> bool {
     let sides: HashMap<u64, NetLabelSide> = sides.into_iter().collect();
     if sides.is_empty() {
         return false;
@@ -310,14 +419,30 @@ impl ChangedGround {
     }
 }
 
-/// [`net_label_side_at`] in `ground`, of whose parts only `parts` can have
-/// a pin that ends at `at`.
+/// Which way a name reads to stand away from what its label is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    side: NetLabelSide,
+    /// The way from the pin or wire to its end, a unit step.
+    away: Point,
+}
+
+/// How a net label at `at` reads away from the pin or wire end it stands on
+/// in `ground`, of whose parts only `parts` can have a pin that ends there.
+/// `None` where nothing settles it: the middle of a wire, a point things
+/// reach from more than one side, or open sheet.
 fn side_among<'d, 's>(
     parts: impl Iterator<Item = &'d Component>,
     ground: LabelGround<'_>,
     at: Point,
     symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
-) -> Option<NetLabelSide> {
+) -> Option<Reading> {
+    let reading = |side: NetLabelSide, reach: Point| {
+        Some(Reading {
+            side,
+            away: Point::origin() - reach,
+        })
+    };
     let leads: Vec<Point> = parts
         .filter_map(|component| pin_lead_at(component, symbol(component), at))
         .collect();
@@ -333,18 +458,19 @@ fn side_among<'d, 's>(
         // pin's open side of the line through its point, it is clear of
         // both the wire and the body.
         if side == NetLabelSide::Above && runs.contains(&Point::new(0, -1)) {
-            return Some(NetLabelSide::Right);
+            return reading(NetLabelSide::Right, inward);
         }
         if side == NetLabelSide::Below && runs.contains(&Point::new(0, 1)) {
-            return Some(NetLabelSide::BelowRight);
+            return reading(NetLabelSide::BelowRight, inward);
         }
-        return Some(side);
+        return reading(side, inward);
     }
     let (&first, others) = runs.split_first()?;
     others
         .iter()
         .all(|run| *run == first)
-        .then(|| away_from(first))
+        .then(|| reading(away_from(first), first))
+        .flatten()
 }
 
 /// The side a name stands on to read away from something that reaches its
@@ -482,8 +608,10 @@ mod tests {
         }
     }
 
+    /// How a label at `at` reads away from what it stands on.
     fn side(document: &SchematicDocument, at: Point) -> Option<NetLabelSide> {
-        net_label_side_at(document, at, |_| false, |_| None)
+        let ground = LabelGround::of(document, &|_| false);
+        side_among(ground.parts(), ground, at, &|_| None).map(|rule| rule.side)
     }
 
     /// The pin ends of `part` at the far left, far right, top and bottom of
@@ -704,6 +832,63 @@ mod tests {
         assert_eq!(
             follow(&before, &after, |id| id == 2),
             [(10, NetLabelSide::Left), (13, NetLabelSide::Right)]
+        );
+    }
+
+    /// A name of ten letters at `at`.
+    fn long_name(id: u64, at: Point) -> NetLabel {
+        NetLabel::new(id, at, "A_LONG_NET".to_owned())
+    }
+
+    fn line(id: u64, from: (i32, i32), to: (i32, i32)) -> Wire {
+        Wire::new(id, vec![Point::new(from.0, from.1), Point::new(to.0, to.1)])
+    }
+
+    #[test]
+    fn a_name_put_down_takes_the_nearest_clear_side_or_the_one_it_covers_least_on() {
+        let origin = Point::origin();
+        let placed = |wires: Vec<Wire>| {
+            let document = sheet(vec![], wires);
+            placed_label_side(&document, &long_name(9, origin), |_| false, |_| None)
+        };
+        assert_eq!(placed(vec![]), NetLabelSide::Right);
+        // Past the end of a wire that comes from the left, with another wire
+        // over it: under the line, still to the right.
+        let over = line(2, (40, -40), (40, -2));
+        assert_eq!(
+            placed(vec![line(1, (-100, 0), (0, 0)), over.clone()]),
+            NetLabelSide::BelowRight
+        );
+        // Nothing says which way to read, and only the left side is clear.
+        let right = line(3, (24, -40), (24, 40));
+        assert_eq!(placed(vec![right.clone()]), NetLabelSide::Left);
+        // Every side is crossed, the left by one wire and the rest by more.
+        assert_eq!(
+            placed(vec![
+                right,
+                line(4, (28, -40), (28, 40)),
+                line(5, (-20, -40), (-20, 40)),
+            ]),
+            NetLabelSide::Left
+        );
+    }
+
+    #[test]
+    fn a_pasted_name_takes_a_clear_side_where_it_lands() {
+        let copied = ClipboardData {
+            net_labels: vec![long_name(1, Point::origin())],
+            ..ClipboardData::default()
+        };
+        let landed = |wires: Vec<Wire>| {
+            let mut document = sheet(vec![], wires);
+            document.net_labels.push(long_name(7, Point::new(100, 0)));
+            let ground = LabelGround::of(&document, &|_| false);
+            pasted_label_sides(&copied, ground, &[(1, 7)], |_| None)
+        };
+        assert_eq!(landed(vec![]), vec![]);
+        assert_eq!(
+            landed(vec![line(2, (124, -40), (124, 40))]),
+            vec![(7, NetLabelSide::Left)]
         );
     }
 }

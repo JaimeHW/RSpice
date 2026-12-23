@@ -15,17 +15,13 @@ use super::{
 use crate::source_labels::component_value_label_cached;
 use egui::{Pos2, Rect};
 use rspice_design::{
-    resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolSource},
+    resolved_symbol::ResolvedCellSymbol,
     schematic::{
         component::Component,
         component_display::SchematicParameterLabelVisibility,
-        component_type::ComponentType,
-        label_layout::{
-            self, INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText,
-            ValueClass,
-        },
+        ink,
+        label_layout::{self, LayoutRect, PlacedText},
         label_position::InstanceText,
-        value_label::{cell_instance_value, value_pieces},
     },
 };
 use std::borrow::Borrow;
@@ -49,21 +45,8 @@ pub fn lettering_symbol<'a>(
     component: &'a Component,
     symbols: &'a SchematicSymbolContext,
 ) -> Option<&'a ResolvedCellSymbol> {
-    if !component.is_drawn_from_a_symbol_document() {
-        return None;
-    }
-    // A built-in artwork letters its texts as a catalog part does.
-    if component.source_symbol().is_none() && component.builtin_artwork().is_some() {
-        return None;
-    }
-    let symbol = component.source_symbol().or_else(|| {
-        (component.kind == ComponentType::CellInstance)
-            .then(|| symbols.resolved_symbol(component))
-            .flatten()
-    })?;
-    (symbol.source() == ResolvedSymbolSource::Authored
-        && resolved_symbol_world_bounds(component, symbol).is_some())
-    .then_some(symbol)
+    ink::lettering_symbol(component, || symbols.resolved_symbol(component))
+        .filter(|symbol| resolved_symbol_world_bounds(component, symbol).is_some())
 }
 
 /// Where `component` letters `text` on the canvas, in world units.
@@ -80,101 +63,35 @@ pub fn placement(
 }
 
 /// The box `text` takes on the canvas in world units, and its type size,
-/// while the canvas letters it under `labels`; `None` for a text the canvas
-/// does not draw. A value lettered in an imported drawing's own pieces is
-/// not one text, and is left to its part.
+/// while the canvas letters it under `labels` ([`ink::lettered_box`]).
 pub fn lettered_box(
     component: &Component,
     symbols: &SchematicSymbolContext,
     labels: SchematicParameterLabelVisibility,
     text: InstanceText,
 ) -> Option<(LayoutRect, f32)> {
-    let symbol = lettering_symbol(component, symbols).map(ResolvedCellSymbol::document);
-    if symbol.is_none()
-        && (component.kind == ComponentType::Ground
-            || labels == SchematicParameterLabelVisibility::Hidden)
-    {
-        return None;
-    }
-    let placed = label_layout::instance_text_placement(component, symbol, text);
-    let boxed = |lettering: &str, size: f32| {
-        (!lettering.trim().is_empty())
-            .then(|| (label_layout::text_box(placed, lettering, size), size))
-    };
-    match text {
-        InstanceText::Name => {
-            let shown = component.display_mode.show_name(labels)
-                && !symbol.is_some_and(|document| document.name_hidden);
-            shown
-                .then(|| {
-                    boxed(
-                        &component.name,
-                        component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
-                    )
-                })
-                .flatten()
-        }
-        InstanceText::Value => {
-            let shown = component.display_mode.show_value(labels)
-                && !symbol.is_some_and(|document| document.value_hidden);
-            if !shown {
-                return None;
-            }
-            let class = label_layout::instance_value_class(component);
-            if value_pieces(component).is_some() && (symbol.is_some() || class == ValueClass::Value)
-            {
-                return None;
-            }
-            let size = match class {
-                ValueClass::NetName if symbol.is_none() => class.size_world(),
-                _ => component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
-            };
-            if symbol.is_some() {
-                boxed(&cell_instance_value(component), size)
-            } else {
-                boxed(&component_value_label_cached(component), size)
-            }
-        }
-    }
+    ink::lettered_box(
+        component,
+        lettering_symbol(component, symbols),
+        labels,
+        text,
+        component_value_label_cached,
+    )
 }
 
 /// The world boxes `component`'s name and value take as the canvas letters
-/// them under `labels`: a box a text, or a box a piece of a value an
-/// imported drawing lettered in several.
+/// them under `labels` ([`ink::lettering_boxes`]).
 pub fn lettering_boxes(
     component: &Component,
     symbols: &SchematicSymbolContext,
     labels: SchematicParameterLabelVisibility,
 ) -> Vec<LayoutRect> {
-    let mut boxes = [InstanceText::Name, InstanceText::Value]
-        .into_iter()
-        .filter_map(|text| lettered_box(component, symbols, labels, text))
-        .map(|(rect, _)| rect)
-        .collect::<Vec<_>>();
-    if let Some(pieces) = value_pieces(component) {
-        let shown = component.display_mode.show_value(labels)
-            && match lettering_symbol(component, symbols) {
-                Some(symbol) => !symbol.document().value_hidden,
-                None => label_layout::instance_value_class(component) == ValueClass::Value,
-            };
-        if shown {
-            let origin = LayoutPoint::new(component.pos.x as f32, component.pos.y as f32);
-            boxes.extend(
-                pieces
-                    .iter()
-                    .filter(|piece| !piece.text.trim().is_empty())
-                    .filter_map(|piece| {
-                        let placed = piece.position.placed_text(origin, 1.0)?;
-                        Some(label_layout::text_box(
-                            placed,
-                            &piece.text,
-                            piece.size_world(),
-                        ))
-                    }),
-            );
-        }
-    }
-    boxes
+    ink::lettering_boxes(
+        component,
+        lettering_symbol(component, symbols),
+        labels,
+        component_value_label_cached,
+    )
 }
 
 /// The names and values of `components` under `pointer`, topmost part first

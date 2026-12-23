@@ -55,7 +55,7 @@ pub const UNNAMED_NET_LABEL: &str = "<unnamed>";
 /// A connector tab's stroke, as a fraction of its height.
 pub const CONNECTOR_TAB_STROKE_PER_HEIGHT: f32 = 0.085;
 
-const NET_LABEL_OFFSET: LayoutPoint = LayoutPoint::new(7.0, -5.0);
+pub(super) const NET_LABEL_OFFSET: LayoutPoint = LayoutPoint::new(7.0, -5.0);
 /// Air between a wire's end and a name lettered beyond it: the name all but
 /// meets the wire, as LTspice sets it.
 const LETTERED_NAME_ACROSS_WORLD: f32 = 1.0;
@@ -522,6 +522,10 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
             NetLabelSide::BelowRight => {
                 LayoutPoint::new(x + across, y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM)
             }
+            NetLabelSide::BelowLeft => LayoutPoint::new(
+                x - across - width,
+                y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM,
+            ),
         };
     };
     // Past the bar or arrow, level, wherever the symbol points.
@@ -577,7 +581,9 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         let across = outlined_name_start(size, outline);
         let centred = size * (CAP_HEIGHT_EM * 0.5 + DESCENT_EM);
         return match label.side {
-            NetLabelSide::Left => LayoutPoint::new(x - across - width, y + centred),
+            NetLabelSide::Left | NetLabelSide::BelowLeft => {
+                LayoutPoint::new(x - across - width, y + centred)
+            }
             NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
                 LayoutPoint::new(x + centred, y - across)
             }
@@ -597,7 +603,7 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         // vertical wire with its foot at the point or its end there.
         let clear = size * CAP_HEIGHT_EM * OVER_WIRE_CLEARANCE - size * DESCENT_EM;
         return match label.side {
-            NetLabelSide::Left => LayoutPoint::new(x - width, y - clear),
+            NetLabelSide::Left | NetLabelSide::BelowLeft => LayoutPoint::new(x - width, y - clear),
             NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
                 LayoutPoint::new(x - clear, y)
             }
@@ -611,7 +617,7 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         NetLabelSide::Right | NetLabelSide::BelowRight => {
             LayoutPoint::new(x + LETTERED_NAME_ACROSS_WORLD, y + height * 0.5)
         }
-        NetLabelSide::Left => {
+        NetLabelSide::Left | NetLabelSide::BelowLeft => {
             LayoutPoint::new(x - LETTERED_NAME_ACROSS_WORLD - width, y + height * 0.5)
         }
         NetLabelSide::Above => LayoutPoint::new(
@@ -766,7 +772,7 @@ pub fn net_label_outline(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
     ];
     let (x, y) = (label.pos.x as f32, label.pos.y as f32);
     let at = |(along, across): (f32, f32)| match label.side {
-        NetLabelSide::Left => LayoutPoint::new(x - along, y + across),
+        NetLabelSide::Left | NetLabelSide::BelowLeft => LayoutPoint::new(x - along, y + across),
         NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
             LayoutPoint::new(x + across, y - along)
         }
@@ -822,7 +828,7 @@ pub struct NetLabelLayout<'a> {
 /// point, so its tab stands at the far end of it, clear of the point and of
 /// the pin or wire the label names; the tab's arrow turns with it.
 pub fn connector_tab_leads(label: &NetLabel) -> bool {
-    label.side == NetLabelSide::Left
+    matches!(label.side, NetLabelSide::Left | NetLabelSide::BelowLeft)
 }
 
 pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {

@@ -3,22 +3,29 @@
 //! ink it draws.
 
 use super::component::{Component, LibraryCellInstance};
+use super::component_display::SchematicParameterLabelVisibility;
 use super::component_type::ComponentType;
 use super::converter_catalog::{ConverterShape, converter_binding, converter_parts};
+use super::document::SchematicDocument;
 use super::functional_catalog::{
     conform_functional_inputs, functional_library_binding, functional_parts, placement_value,
 };
 use super::generated_veriloga_catalog::{
     generated_veriloga_devices, generated_veriloga_library_binding,
 };
-use super::ink::{Ink, overlaps, part_ink};
+use super::ink::{Ink, lettering_boxes, lettering_symbol, net_label_boxes, overlaps, part_ink};
 use super::label_layout::{
-    INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, instance_text_placement, text_box,
+    INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, instance_text_placement,
+    text_box,
 };
 use super::label_position::InstanceText;
+use super::label_room::{SIDES, SheetInk};
+use super::label_side::{LabelGround, side_on};
+use super::net_label::NetLabel;
 use super::nport_catalog::{NPortShape, nport_binding};
 use super::redrawn_pins;
 use super::rotation::Rotation;
+use super::value_label::component_value_label;
 use rspice_design_model::Point;
 
 /// Every primitive, functional part, converter, S-parameter block and
@@ -143,6 +150,76 @@ fn wires_on(part: &Component) -> Vec<Ink> {
         assert!(wires.len() > drawn, "pin {pin} of {part:?} is on its edge");
     }
     wires
+}
+
+/// A net name put down on any pin of any part stands clear of the part, its
+/// pins' names and its own name and value. On a turned built-in Verilog-A
+/// model the letter of a pin and the model's own name can take both sides of
+/// that pin's wire; only where they leave no side clear is one crossed.
+#[test]
+fn a_net_name_put_down_on_any_pin_stands_clear_of_the_part() {
+    let everywhere = LayoutRect {
+        min: LayoutPoint::new(-1.0e5, -1.0e5),
+        max: LayoutPoint::new(1.0e5, 1.0e5),
+    };
+    let ground = Component::new(1, ComponentType::Ground, Point::origin());
+    let mut parts = shelf_parts();
+    parts.push(("Ground".to_owned(), ground));
+    let mut crossed = Vec::new();
+    for (shown, part) in &parts {
+        let device = generated_veriloga_devices()
+            .iter()
+            .any(|device| device.model_name == shown);
+        for part in placements(part) {
+            let mut ink = part_ink(&part, None);
+            ink.extend(
+                lettering_boxes(
+                    &part,
+                    lettering_symbol(&part, || None),
+                    SchematicParameterLabelVisibility::NamesAndValues,
+                    |part| component_value_label(part).into_owned(),
+                )
+                .into_iter()
+                .map(Ink::Area),
+            );
+            let crosses = |label: &NetLabel| {
+                (net_label_boxes(label).into_iter())
+                    .any(|text| ink.iter().any(|ink| ink.meets(text)))
+            };
+            let mut document = SchematicDocument::default();
+            document.components.push(part.clone());
+            let ground = LabelGround::of(&document, &|_| false);
+            let sheet = SheetInk::of(ground, |_: &Component| None, everywhere);
+            for (pin, at) in part.terminal_positions() {
+                for name in ["n", "sens", "supply_mon"] {
+                    let mut label = NetLabel::new(2, at, name.to_owned());
+                    label.side = side_on(&sheet, ground, &label, &|_| None);
+                    let blocked = || {
+                        SIDES.into_iter().all(|side| {
+                            crosses(&NetLabel {
+                                side,
+                                ..label.clone()
+                            })
+                        })
+                    };
+                    if crosses(&label) && !(device && blocked()) {
+                        crossed.push(format!(
+                            "{shown} at {:?}{}, {name} on {pin}: {:?}",
+                            part.rotation,
+                            if part.mirror_h { ", mirrored" } else { "" },
+                            label.side,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        crossed.is_empty(),
+        "{} crossed:\n{}",
+        crossed.len(),
+        crossed.join("\n")
+    );
 }
 
 /// A part's name and value stand clear of its body, of its leads and the

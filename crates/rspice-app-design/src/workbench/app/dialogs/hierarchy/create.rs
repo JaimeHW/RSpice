@@ -482,6 +482,7 @@ pub fn commit_create_hierarchy(
     };
     // The instance always binds the schematic, which it is netlisted and
     // descended through; the View choice decides only which view opens.
+    let symbols = schematic_symbol_context(model);
     let candidate = model
         .schematic
         .materialize_hierarchy_extraction(
@@ -489,6 +490,7 @@ pub fn commit_create_hierarchy(
             &library_name,
             &cell_name,
             ViewType::Schematic.display_name(),
+            |part| symbols.resolved_symbol(part),
             |child| child_sheet_step(model, child),
         )
         .map_err(|error| sentence(&error.to_string()))?;

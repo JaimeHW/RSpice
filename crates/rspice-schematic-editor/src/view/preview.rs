@@ -19,7 +19,7 @@ use rspice_design::schematic::{
     bus::{Bus, BusTap},
     design_note::{DesignNote, DesignNoteRenderContext},
     documentation_shape::geometry_from_points,
-    label_side::net_label_side_at,
+    label_side::placed_label_side,
     net_label::NetLabel,
 };
 use rspice_design_model::{
@@ -221,16 +221,14 @@ pub fn draw_net_label_preview(
         None => NetLabel::new(0, position, name),
     };
     // The ghost reads the way the label will: away from the pin or wire end
-    // under the pointer on this sheet.
+    // under the pointer, and clear of what this sheet draws there.
     let visible = view.design.visibility_test();
-    if let Some(side) = net_label_side_at(
+    ghost.side = placed_label_side(
         view.design.document,
-        position,
+        &ghost,
         |id| !visible(id),
         |part| symbol_context.resolved_symbol(part),
-    ) {
-        ghost.side = side;
-    }
+    );
     draw_net_label(
         painter,
         viewport,

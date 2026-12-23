@@ -84,9 +84,9 @@ impl SchematicState {
         id
     }
 
-    /// Stand the name of each of `labels` away from the pin or wire end it
-    /// stands on; one on the middle of a wire keeps its side. `hidden` names
-    /// the cell view's other sheets' objects, and `symbol` gives the
+    /// Stand the name of each of `labels`, just put down, away from the pin
+    /// or wire end it stands on and clear of what is drawn there. `hidden`
+    /// names the cell view's other sheets' objects, and `symbol` gives the
     /// authored symbol a library cell instance is drawn with. Says whether
     /// any name moved.
     pub fn turn_net_labels_to_attachment<'s>(
@@ -134,7 +134,8 @@ impl SchematicState {
     }
 
     /// Stand each label a paste laid down as the copy it came from read,
-    /// unless its pin or wire end reads another way where it landed.
+    /// unless its pin or wire end reads another way where it landed, or its
+    /// name would stand on something there.
     /// `copied` is the copy as it was taken, before R or M turned it while
     /// it floated, and `pasted` pairs each copied label's id with the id of
     /// the label laid down for it. `hidden` names the cell view's other

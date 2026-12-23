@@ -184,7 +184,7 @@ struct HeldInPlace {
 /// or below its point; RSpice's own name stays level there.
 fn turned_side(label: &NetLabel, transform: SelectionTransform) -> NetLabelSide {
     use NetLabelSide::{
-        Above, Below, BelowRight, Left, Right, RisingAbove, RisingBelow, RisingBeside,
+        Above, Below, BelowLeft, BelowRight, Left, Right, RisingAbove, RisingBelow, RisingBeside,
     };
     let upward = label.drawing != NetLabelDrawing::Native;
     let (up, down) = if upward {
@@ -196,22 +196,26 @@ fn turned_side(label: &NetLabel, transform: SelectionTransform) -> NetLabelSide 
     match (transform, side) {
         (SelectionTransform::RotateClockwise, Right | BelowRight) => down,
         (SelectionTransform::RotateClockwise, Below | RisingBelow) => Left,
-        (SelectionTransform::RotateClockwise, Left | RisingBeside) => up,
+        (SelectionTransform::RotateClockwise, Left | BelowLeft | RisingBeside) => up,
         (SelectionTransform::RotateClockwise, Above | RisingAbove) => Right,
         (SelectionTransform::RotateCounterClockwise, Right | BelowRight) => up,
         (SelectionTransform::RotateCounterClockwise, Above | RisingAbove) => Left,
-        (SelectionTransform::RotateCounterClockwise, Left | RisingBeside) => down,
+        (SelectionTransform::RotateCounterClockwise, Left | BelowLeft | RisingBeside) => down,
         (SelectionTransform::RotateCounterClockwise, Below | RisingBelow) => Right,
-        (SelectionTransform::MirrorHorizontal, Right | BelowRight) => Left,
+        (SelectionTransform::MirrorHorizontal, Right) => Left,
+        (SelectionTransform::MirrorHorizontal, BelowRight) => BelowLeft,
+        (SelectionTransform::MirrorHorizontal, BelowLeft) => BelowRight,
         (SelectionTransform::MirrorHorizontal, Left | RisingBeside) => Right,
         (SelectionTransform::MirrorVertical, Right) => BelowRight,
         (SelectionTransform::MirrorVertical, BelowRight) => Right,
+        (SelectionTransform::MirrorVertical, Left) => BelowLeft,
+        (SelectionTransform::MirrorVertical, BelowLeft) => Left,
         (SelectionTransform::MirrorVertical, Above) => Below,
         (SelectionTransform::MirrorVertical, Below) => Above,
         (SelectionTransform::MirrorVertical, RisingAbove) => RisingBelow,
         (SelectionTransform::MirrorVertical, RisingBelow) => RisingAbove,
         (SelectionTransform::MirrorHorizontal, Above | Below | RisingAbove | RisingBelow)
-        | (SelectionTransform::MirrorVertical, Left | RisingBeside) => side,
+        | (SelectionTransform::MirrorVertical, RisingBeside) => side,
     }
 }
 

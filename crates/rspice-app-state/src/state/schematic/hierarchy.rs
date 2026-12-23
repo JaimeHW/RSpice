@@ -131,9 +131,14 @@ mod tests {
         assert_eq!(plan.source_net_count, 3);
         assert_eq!(plan.ports.len(), 1);
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "sensor_frontend", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "sensor_frontend",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         assert_eq!(candidate.parent.design.document().components.len(), 2);
         assert!(
@@ -219,9 +224,14 @@ mod tests {
             )
             .expect("plan");
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "child", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "child",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         assert!(
             candidate
@@ -285,9 +295,14 @@ mod tests {
             .expect("plan");
         assert!(plan.ports.is_empty());
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "closed", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "closed",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         assert_eq!(candidate.binding.interface(), Some(Vec::new()));
         assert!(
@@ -331,9 +346,14 @@ mod tests {
             .expect("plan");
         assert!(plan.ports.iter().all(|port| port.source_net != "0"));
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "grounded", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "grounded",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         assert!(
             candidate
@@ -432,9 +452,14 @@ mod tests {
             )
             .expect("plan");
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "loop", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "loop",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         let child_connectivity = connectivity(&candidate.child);
 
@@ -497,9 +522,14 @@ mod tests {
             )
             .expect("plan");
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "labels", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "labels",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
 
         assert!(candidate.child.design.document().wires.is_empty());
@@ -541,9 +571,14 @@ mod tests {
             .expect("plan");
         assert_eq!(plan.ports.len(), 1);
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "direct_pin", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "direct_pin",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("the exact pin contact is a valid route endpoint");
         let parent = generate_netlist(&candidate.parent);
         let child = generate_netlist(&candidate.child);
@@ -572,9 +607,14 @@ mod tests {
             )
             .expect("plan");
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "boundary", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "boundary",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
 
         assert_eq!(
@@ -763,9 +803,14 @@ mod tests {
             )
             .expect("plan");
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "wide_symbol", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "wide_symbol",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .expect("candidate");
         let child_port_terminal = candidate
             .child
@@ -821,9 +866,14 @@ mod tests {
             )
             .unwrap();
         let candidate = schematic
-            .materialize_hierarchy_extraction(&plan, "work", "child", "schematic", |_| {
-                Point::origin()
-            })
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "child",
+                "schematic",
+                |_| None,
+                |_| Point::origin(),
+            )
             .unwrap();
         assert!(before.is_equal_document(schematic.design.document()));
         assert_eq!(schematic.session.editor.selection, selection);

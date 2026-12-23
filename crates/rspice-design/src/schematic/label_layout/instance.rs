@@ -167,7 +167,7 @@ impl Surroundings {
                     (letters.min.y, letters.max.y)
                 }
             })
-            .filter(|&(near, _)| near >= 0.0 && near < MARGIN)
+            .filter(|(near, _)| (0.0..MARGIN).contains(near))
             .map(|(_, far)| far + LETTER_GAP)
             .fold(MARGIN, f32::max);
         let at = |y: f32, vertical: TextEdge| PlacedText {

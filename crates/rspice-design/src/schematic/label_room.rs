@@ -1,0 +1,433 @@
+//! Where a net name has room: the side of its label it covers nothing on.
+//!
+//! A name is judged by its box, its connector's tab included, against all
+//! the sheet inks ([`super::ink`]). It may stand beside its own pin's lead
+//! and its own wire, which every side it is offered clears, and never across
+//! them.
+
+use std::cell::{Cell, OnceCell};
+
+use super::{
+    bus::{Bus, BusTap},
+    component::Component,
+    component_display::SchematicParameterLabelVisibility,
+    design_note::DesignNote,
+    documentation_shape::DocumentationShape,
+    ink::{self, Ink},
+    label_layout::{
+        CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LINE_BOX_EM, LayoutPoint, LayoutRect,
+        NET_LABEL_FONT_WORLD, NET_LABEL_GLYPH_WIDTH_WORLD, NET_LABEL_OFFSET,
+        net_label_display_name, net_label_layout,
+    },
+    label_position::LabelPosition,
+    label_side::LabelGround,
+    net_label::{NetLabel, NetLabelDrawing, NetLabelSide},
+    probe::SchematicProbe,
+    value_label::component_value_label,
+};
+use crate::fast_hash::FastMap;
+use crate::resolved_symbol::ResolvedCellSymbol;
+use rspice_design_model::Point;
+
+/// The air a name keeps before and after it from what stands on its line,
+/// while some side has it.
+const AIR_ACROSS: f32 = 2.0;
+/// The side of a square of the sheet its ink is found by.
+const SQUARE: f32 = 120.0;
+/// The most squares one object is filed under; one that spans more is looked
+/// at wherever a name stands.
+const MOST_SQUARES: i64 = 256;
+
+/// The sides a name is offered, in the order they are taken where nothing
+/// says which way it should read.
+pub(super) const SIDES: [NetLabelSide; 6] = [
+    NetLabelSide::Right,
+    NetLabelSide::Above,
+    NetLabelSide::Left,
+    NetLabelSide::BelowRight,
+    NetLabelSide::Below,
+    NetLabelSide::BelowLeft,
+];
+
+/// `first`, then every other side, those that read most nearly `away` before
+/// the rest.
+fn sides_from(first: NetLabelSide, away: Option<Point>) -> impl Iterator<Item = NetLabelSide> {
+    let mut sides = SIDES;
+    if let Some(away) = away {
+        sides.sort_by_key(|side| {
+            // The way a name on this side lies from its point.
+            let (across, down) = match side {
+                NetLabelSide::Left => (-2, -1),
+                NetLabelSide::Above => (0, -2),
+                NetLabelSide::Below => (0, 2),
+                NetLabelSide::BelowRight => (2, 1),
+                NetLabelSide::BelowLeft => (-2, 1),
+                _ => (2, -1),
+            };
+            -(across * away.x + down * away.y)
+        });
+    }
+    std::iter::once(first).chain(sides.into_iter().filter(move |side| *side != first))
+}
+
+/// Whether a label's name is one this rule stands: a supply symbol's follows
+/// its symbol, and a name imported with its drawing stands as it was drawn.
+fn is_offered_sides(label: &NetLabel) -> bool {
+    label.kind.supply_glyph().is_none() && label.drawing == NetLabelDrawing::Native
+}
+
+/// Something that inks the sheet other than a net label.
+#[derive(Clone, Copy)]
+enum Drawn<'d> {
+    Part(&'d Component),
+    Wire(&'d [Point]),
+    Bus(&'d Bus),
+    Tap(&'d BusTap),
+    Junction(Point),
+    Note(&'d DesignNote),
+    Shape(&'d DocumentationShape),
+    Probe(&'d SchematicProbe),
+}
+
+impl<'d> Drawn<'d> {
+    /// All `ground` draws but its net labels.
+    fn all(ground: LabelGround<'d>) -> impl Iterator<Item = Self> {
+        let parts = (ground.components.iter()).map(|part| (part.id, Self::Part(part)));
+        let wires = (ground.wires.iter()).map(|wire| (wire.id, Self::Wire(&wire.points)));
+        let buses = ground.buses.iter().map(|bus| (bus.id, Self::Bus(bus)));
+        let taps = ground.bus_taps.iter().map(|tap| (tap.id, Self::Tap(tap)));
+        let dots = (ground.junctions.iter()).map(|dot| (dot.id, Self::Junction(dot.pos)));
+        let notes = (ground.design_notes.iter()).map(|note| (note.id, Self::Note(note)));
+        let shapes = (ground.documentation_shapes.iter()).map(|it| (it.id, Self::Shape(it)));
+        let probes = ground
+            .probes
+            .iter()
+            .map(|probe| (probe.id, Self::Probe(probe)));
+        parts
+            .chain(wires)
+            .chain(buses)
+            .chain(taps)
+            .chain(dots)
+            .chain(notes)
+            .chain(shapes)
+            .chain(probes)
+            .filter(move |(id, _)| !(ground.hidden)(*id))
+            .map(|(_, drawn)| drawn)
+    }
+}
+
+struct Object<'d> {
+    drawn: Drawn<'d>,
+    /// A box that holds all its ink and every point a label can stand on.
+    reach: LayoutRect,
+    ink: OnceCell<Vec<Ink>>,
+}
+
+/// A net label as the sheet holds it, on the side settled for it so far.
+pub(super) struct Name<'d> {
+    pub(super) label: &'d NetLabel,
+    pub(super) side: Cell<NetLabelSide>,
+}
+
+impl Name<'_> {
+    /// What the label inks: its name, its connector's tab, its supply symbol
+    /// and the diamond at its point.
+    fn ink(&self) -> impl Iterator<Item = Ink> {
+        let diamond = net_label_layout(self.label).diamond_half;
+        boxes_on(self.label, self.side.get())
+            .into_iter()
+            .chain([point_box(self.label.pos, diamond, diamond)])
+            .map(Ink::Area)
+    }
+}
+
+/// The boxes `label` takes with its name on `side`.
+fn boxes_on(label: &NetLabel, side: NetLabelSide) -> Vec<LayoutRect> {
+    if label.side == side {
+        return ink::net_label_boxes(label);
+    }
+    ink::net_label_boxes(&NetLabel {
+        side,
+        ..label.clone()
+    })
+}
+
+/// A box that holds `label`'s name on any side it is offered.
+pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
+    if !is_offered_sides(label) {
+        return ink::net_label_boxes(label)
+            .into_iter()
+            .reduce(ink::joined)
+            .unwrap_or_else(|| point_box(label.pos, 0.0, 0.0));
+    }
+    let letters = net_label_display_name(label).chars().count() as f32;
+    let tab = CONNECTOR_TAB_GAP_WORLD + CONNECTOR_TAB_WIDTH_WORLD;
+    point_box(
+        label.pos,
+        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + AIR_ACROSS,
+        -NET_LABEL_OFFSET.y + NET_LABEL_FONT_WORLD * LINE_BOX_EM + 1.0,
+    )
+}
+
+fn point_box(at: Point, half_width: f32, half_height: f32) -> LayoutRect {
+    let (x, y) = (at.x as f32, at.y as f32);
+    LayoutRect {
+        min: LayoutPoint::new(x - half_width, y - half_height),
+        max: LayoutPoint::new(x + half_width, y + half_height),
+    }
+}
+
+/// What one state of a sheet inks, found near a point.
+pub(super) struct SheetInk<'d, S> {
+    symbol: S,
+    objects: Vec<Object<'d>>,
+    names: Vec<Name<'d>>,
+    /// The objects, then the names after them, that reach into each square,
+    /// by index.
+    squares: FastMap<(i32, i32), Vec<u32>>,
+    /// Those that span too many squares to file.
+    wide: Vec<u32>,
+}
+
+impl<'d, 's, S> SheetInk<'d, S>
+where
+    S: Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+{
+    /// The ink of `ground` that reaches into `within`.
+    pub(super) fn of(ground: LabelGround<'d>, symbol: S, within: LayoutRect) -> Self {
+        let wanted = |reach: LayoutRect| ink::overlaps(reach, within);
+        let mut sheet = Self {
+            symbol,
+            objects: Vec::new(),
+            names: Vec::new(),
+            squares: FastMap::default(),
+            wide: Vec::new(),
+        };
+        for drawn in Drawn::all(ground) {
+            if matches!(drawn, Drawn::Part(part) if !may_reach(part, within)) {
+                continue;
+            }
+            let ink = OnceCell::new();
+            let reach = match drawn {
+                Drawn::Part(part) => sheet.part_reach(part, &ink),
+                Drawn::Wire(points) => ink::bounds(
+                    (points.iter()).map(|at| LayoutPoint::new(at.x as f32, at.y as f32)),
+                ),
+                _ => ink_bounds(ink.get_or_init(|| sheet.ink_of(drawn))),
+            };
+            // A level wire's box has no height of its own to be met by.
+            let Some(reach) = reach
+                .map(|reach| grown(reach, 1.0))
+                .filter(|&it| wanted(it))
+            else {
+                continue;
+            };
+            sheet.file(sheet.objects.len(), reach);
+            sheet.objects.push(Object { drawn, reach, ink });
+        }
+        let first = sheet.objects.len();
+        for label in ground.labels() {
+            let reach = name_reach(label);
+            if !wanted(reach) {
+                continue;
+            }
+            sheet.file(first + sheet.names.len(), reach);
+            sheet.names.push(Name {
+                label,
+                side: Cell::new(label.side),
+            });
+        }
+        sheet
+    }
+
+    pub(super) fn names(&self) -> &[Name<'d>] {
+        &self.names
+    }
+
+    fn file(&mut self, index: usize, reach: LayoutRect) {
+        let index = index as u32;
+        let (min, max) = squares_of(reach);
+        let (across, down) = (
+            i64::from(max.0) - i64::from(min.0) + 1,
+            i64::from(max.1) - i64::from(min.1) + 1,
+        );
+        if across.saturating_mul(down) > MOST_SQUARES {
+            self.wide.push(index);
+            return;
+        }
+        for x in min.0..=max.0 {
+            for y in min.1..=max.1 {
+                self.squares.entry((x, y)).or_default().push(index);
+            }
+        }
+    }
+
+    /// The objects and names that may reach into `area`, each once.
+    fn near(&self, area: LayoutRect) -> Vec<u32> {
+        let (min, max) = squares_of(area);
+        let mut found = self.wide.clone();
+        for x in min.0..=max.0 {
+            for y in min.1..=max.1 {
+                found.extend(self.squares.get(&(x, y)).into_iter().flatten());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// How much of `label`'s name, on `side` and with `air` before and after
+    /// it, what the sheet draws covers.
+    fn covered(&self, label: &NetLabel, side: NetLabelSide, air: f32) -> f32 {
+        let boxes = boxes_on(label, side)
+            .into_iter()
+            .map(|name| LayoutRect {
+                min: LayoutPoint::new(name.min.x - air, name.min.y),
+                max: LayoutPoint::new(name.max.x + air, name.max.y),
+            })
+            .collect::<Vec<_>>();
+        let Some(area) = boxes.iter().copied().reduce(ink::joined) else {
+            return 0.0;
+        };
+        let covers = |ink: Ink| boxes.iter().map(|name| ink.covers(*name)).sum::<f32>();
+        let mut covered = 0.0;
+        for index in self.near(area) {
+            let index = index as usize;
+            if let Some(object) = self.objects.get(index) {
+                if ink::overlaps(object.reach, area) {
+                    let ink = object.ink.get_or_init(|| self.ink_of(object.drawn));
+                    covered += ink.iter().copied().map(covers).sum::<f32>();
+                }
+            } else {
+                let name = &self.names[index - self.objects.len()];
+                if name.label.id != label.id {
+                    covered += name.ink().map(covers).sum::<f32>();
+                }
+            }
+        }
+        covered
+    }
+
+    /// The side `label`'s name stands on: `first` while it is clear there,
+    /// else the first clear side after it, those that read most nearly
+    /// `away` first, else the one it covers least of what is drawn on.
+    pub(super) fn clear_side(
+        &self,
+        label: &NetLabel,
+        first: NetLabelSide,
+        away: Option<Point>,
+    ) -> NetLabelSide {
+        if !is_offered_sides(label) {
+            return first;
+        }
+        if let Some(side) =
+            sides_from(first, away).find(|side| self.covered(label, *side, AIR_ACROSS) <= 0.0)
+        {
+            return side;
+        }
+        let mut least = (f32::INFINITY, first);
+        for side in sides_from(first, away) {
+            let covered = self.covered(label, side, 0.0);
+            if covered < least.0 {
+                least = (covered, side);
+            }
+        }
+        least.1
+    }
+
+    /// A box that holds all `part` draws and the ends of its pins. A symbol
+    /// document's is found from its ink, which `drawn` then keeps.
+    fn part_reach(&self, part: &Component, drawn: &OnceCell<Vec<Ink>>) -> Option<LayoutRect> {
+        if !is_drawn_from_artwork(part) {
+            return ink_bounds(drawn.get_or_init(|| self.ink_of(Drawn::Part(part))));
+        }
+        self.texts_of(part)
+            .into_iter()
+            .chain([grown(ink::native_body(part), ARTWORK_OVERHANG)])
+            .reduce(ink::joined)
+    }
+
+    /// The boxes `part`'s own name and value take.
+    fn texts_of(&self, part: &Component) -> Vec<LayoutRect> {
+        ink::lettering_boxes(
+            part,
+            ink::lettering_symbol(part, || (self.symbol)(part)),
+            SchematicParameterLabelVisibility::NamesAndValues,
+            |part| component_value_label(part).into_owned(),
+        )
+    }
+
+    fn ink_of(&self, drawn: Drawn<'_>) -> Vec<Ink> {
+        match drawn {
+            Drawn::Part(part) => {
+                let symbol = (self.symbol)(part);
+                let mut ink = ink::part_ink(part, symbol);
+                ink.extend(ink::pin_mark_ink(part, symbol));
+                ink.extend(self.texts_of(part).into_iter().map(Ink::Area));
+                ink
+            }
+            Drawn::Wire(points) => ink::wire_ink(points),
+            Drawn::Bus(bus) => ink::bus_ink(bus),
+            Drawn::Tap(tap) => ink::tap_ink(tap),
+            Drawn::Junction(dot) => vec![ink::junction_ink(dot)],
+            Drawn::Note(note) => vec![Ink::Area(ink::note_box(note, note.pos))],
+            Drawn::Shape(shape) => ink::shape_ink(shape),
+            Drawn::Probe(probe) => ink::probe_ink(probe),
+        }
+    }
+}
+
+/// How far a part's own artwork may ink outside the box its size gives it.
+const ARTWORK_OVERHANG: f32 = 10.0;
+
+/// Whether `part` is drawn from RSpice's own artwork, which stands in the
+/// box the part's size gives it.
+fn is_drawn_from_artwork(part: &Component) -> bool {
+    part.source_symbol().is_none()
+        && (!part.is_drawn_from_a_symbol_document() || part.builtin_artwork().is_some())
+}
+
+/// Whether anything of `part` can stand in `area`, from the length of what
+/// it letters alone: an answer that takes no layout, for a sheet whose parts
+/// are nearly all far from the one name judged.
+fn may_reach(part: &Component, area: LayoutRect) -> bool {
+    /// More than any artwork reaches from its part's position, less its pins'.
+    const BODY: f32 = 120.0;
+    /// Wider than a letter of a name or a value, at the size either is set.
+    const LETTER: f32 = 7.0;
+    if !is_drawn_from_artwork(part)
+        || part.name_label_pos != LabelPosition::default()
+        || part.value_label_pos != LabelPosition::default()
+        || !part.value_pieces.is_empty()
+    {
+        return true;
+    }
+    let pins = part
+        .library_cell
+        .as_ref()
+        .map_or(0, |cell| cell.terminal_order.len());
+    // A source's value label spells its parameters out, a line for each.
+    let letters = part.name.len() + part.value.len() + 2 * part.params.len();
+    let reach = BODY + 20.0 * pins as f32 + LETTER * letters as f32;
+    ink::overlaps(point_box(part.pos, reach, reach), area)
+}
+
+fn grown(area: LayoutRect, by: f32) -> LayoutRect {
+    LayoutRect {
+        min: LayoutPoint::new(area.min.x - by, area.min.y - by),
+        max: LayoutPoint::new(area.max.x + by, area.max.y + by),
+    }
+}
+
+fn ink_bounds(ink: &[Ink]) -> Option<LayoutRect> {
+    ink.iter().copied().map(Ink::bounds).reduce(ink::joined)
+}
+
+/// The first and last square `area` reaches into, across and down.
+fn squares_of(area: LayoutRect) -> ((i32, i32), (i32, i32)) {
+    let square = |at: f32| (at / SQUARE).floor() as i32;
+    (
+        (square(area.min.x), square(area.min.y)),
+        (square(area.max.x), square(area.max.y)),
+    )
+}

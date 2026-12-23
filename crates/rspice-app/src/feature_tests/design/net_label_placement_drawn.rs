@@ -1122,7 +1122,8 @@ fn a_part_snapped_onto_a_label_turns_the_label_in_the_snaps_step() {
     state.sync_active_schematic_to_workspace();
     let label = bench.place_label(left, "in");
     bench.forget_history();
-    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Right));
+    // To its right the name would stand on the part, one unit away.
+    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Above));
 
     bench.select(|selection| selection.select_component(resistor));
     bench
@@ -1134,7 +1135,7 @@ fn a_part_snapped_onto_a_label_turns_the_label_in_the_snaps_step() {
 
     bench.undo();
     assert_ne!(ends_of(&bench.app, resistor)[0], left);
-    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Right));
+    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Above));
     assert!(
         !bench.state().model.schematic.can_undo(),
         "the snap and the turn are one step"
