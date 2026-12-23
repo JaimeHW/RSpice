@@ -3193,7 +3193,7 @@ fn control_expressions_index_operands_and_other_expressions_do_not() {
     assert_eq!(parse("v(out)[3]"), index(vec![probe, Expr::Number(3.0)]));
     assert_eq!(
         parse("@m1[gm]"),
-        format!("{:?}", Expr::Param("@M1[GM]".into()))
+        format!("{:?}", Expr::Param("@M1[gm]".into()))
     );
     assert!(parse_control_expression_with_abort("x[1", &abort).is_err());
     assert_eq!(

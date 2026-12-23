@@ -700,7 +700,8 @@ impl<'a> ExprParser<'a> {
             }
         }
         // Each raw argument is a name, a leaf one level down.
-        let args = self.parse_raw_probe_arguments()?;
+        let reads_device_values = name.rsplit('.').next() == Some("N");
+        let args = self.parse_raw_probe_arguments(reads_device_values)?;
         let depth = if args.is_empty() { 1 } else { 2 };
         Ok((Expr::FnCall { name, args }, depth))
     }
@@ -748,9 +749,10 @@ impl<'a> ExprParser<'a> {
                 if end == start + 1 || self.pos == parameter_start || !self.consume(']') {
                     return Err(ExprError::UnexpectedChar(self.peek().unwrap_or('\0')));
                 }
-                return Ok(Identifier::Operand(Expr::Param(
-                    self.input[start..self.pos].to_uppercase(),
-                )));
+                // A Verilog-A module tells the variable `gm` from `GM`.
+                let device = self.input[start..parameter_start].to_uppercase();
+                let parameter = &self.input[parameter_start..self.pos];
+                return Ok(Identifier::Operand(Expr::Param(device + parameter)));
             }
         }
 
@@ -772,7 +774,8 @@ impl<'a> ExprParser<'a> {
         }
 
         // ASCII case folding, as the parameter tables key their names.
-        let name = self.input[start..self.pos].to_ascii_uppercase();
+        let authored = &self.input[start..self.pos];
+        let name = authored.to_ascii_uppercase();
 
         self.skip_ws();
 
@@ -785,14 +788,22 @@ impl<'a> ExprParser<'a> {
             "EXP" => Expr::Number(std::f64::consts::E),
             "TRUE" => Expr::Number(1.0),
             "FALSE" => Expr::Number(0.0),
-            _ => Expr::Param(name),
+            // `X1:gm`, the same device value.
+            _ => Expr::Param(match authored.rfind(':') {
+                Some(colon) => name[..colon].to_owned() + &authored[colon..],
+                None => name,
+            }),
         }))
     }
 
     /// Parse a raw probe's argument list after `(`, through the closing `)`:
-    /// each argument is a name taken verbatim, never an expression.
+    /// each argument is a name taken verbatim, never an expression. That of
+    /// `N(X1:gm)` keeps the case of its parameter.
     #[inline(never)]
-    fn parse_raw_probe_arguments(&mut self) -> Result<Vec<Expr>, ExprError> {
+    fn parse_raw_probe_arguments(
+        &mut self,
+        reads_device_values: bool,
+    ) -> Result<Vec<Expr>, ExprError> {
         let mut args = Vec::new();
         loop {
             self.skip_ws();
@@ -812,7 +823,9 @@ impl<'a> ExprParser<'a> {
                 }
                 return Err(ExprError::UnexpectedChar(self.peek().unwrap_or('\0')));
             }
-            args.push(Expr::Param(argument.to_uppercase()));
+            let parameter = argument.rfind(':').filter(|_| reads_device_values);
+            let (name, parameter) = argument.split_at(parameter.unwrap_or(argument.len()));
+            args.push(Expr::Param(name.to_uppercase() + parameter));
             self.skip_ws();
             if self.consume(',') {
                 continue;

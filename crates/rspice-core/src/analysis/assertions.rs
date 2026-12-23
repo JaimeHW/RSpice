@@ -521,19 +521,26 @@ impl<'a> Source<'a> {
             AssertAnalysis::Tran => {
                 let result = self.transient.expect("a transient source holds its result");
                 let wanted = canonical_symbol(instance);
-                let mut traces = result
+                let traces = result
                     .device_op_traces
                     .iter()
                     .filter(|trace| canonical_symbol(&trace.device_name) == wanted)
-                    .peekable();
-                if traces.peek().is_none() {
+                    .collect::<Vec<_>>();
+                if traces.is_empty() {
                     return Err(format!(
                         "{instance} is not a device this run recorded operating-point \
                          quantities for"
                     ));
                 }
+                // A Verilog-A module tells the variable `gm` from `GM`.
                 traces
-                    .find(|trace| trace.parameter.eq_ignore_ascii_case(parameter))
+                    .iter()
+                    .find(|trace| trace.parameter == parameter)
+                    .or_else(|| {
+                        traces
+                            .iter()
+                            .find(|trace| trace.parameter.eq_ignore_ascii_case(parameter))
+                    })
                     .map(|trace| Cow::Borrowed(trace.values.as_slice()))
                     .ok_or_else(|| {
                         format!("device {instance} does not report the quantity {parameter}")

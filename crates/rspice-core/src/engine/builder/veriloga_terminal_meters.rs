@@ -53,8 +53,9 @@
 use super::*;
 use crate::engine::UnsupportedCapabilityError;
 use crate::netlist::{
-    Element, OutputSymbolKind, SaveSet, SaveSignal, canonical_symbol, hierarchy_pattern_matches,
-    is_current_projection_accessor, measure_output_dependencies, measure_probe_signals,
+    AssertCheck, Element, OutputSymbolKind, SaveSet, SaveSignal, canonical_symbol,
+    expression_device_values, hierarchy_pattern_matches, is_current_projection_accessor,
+    measure_output_dependencies, measure_probe_signals, measure_texts,
 };
 
 /// Capability token of every refusal this module makes.
@@ -220,7 +221,7 @@ fn resolve_inside<'p>(
         return Ok(Some(Inside::Port(index)));
     }
     // Spelled with another case.
-    let ambiguous = |first: &str, second: &str| format!("names both '{first}' and '{second}'");
+    let ambiguous = names_both;
     let mut kinds: Vec<Inside<'p>> = Vec::new();
     if quantity {
         match find_declared(variables(), name) {
@@ -259,6 +260,10 @@ fn resolve_inside<'p>(
         return Ok(Some(Inside::Parameter(found)));
     }
     Ok(None)
+}
+
+fn names_both(first: &str, second: &str) -> String {
+    format!("names both '{first}' and '{second}'")
 }
 
 /// What an X-card instance is called in a diagnostic.
@@ -317,6 +322,10 @@ pub(super) struct CurrentRequests {
     /// instance is resolved against the module, any other is not refused
     /// here.
     bare_parameters: HashMap<String, Vec<AskedParameter>>,
+    /// `@device[param]` within an expression: parameters as authored, by
+    /// canonical device. An expression reads what the run records, and asks
+    /// for nothing more.
+    expression_parameters: HashMap<String, Vec<String>>,
     /// Names inside an instance a deck reads through `V()`, `I()` or a bare
     /// dotted name (`V(X1.di)`, `I(X1:d)`, `X1.di`), by canonical instance:
     /// the name as authored, how it was asked for, and the whole request as
@@ -339,6 +348,7 @@ impl CurrentRequests {
             parameters: HashMap::new(),
             parameter_patterns: Vec::new(),
             bare_parameters: HashMap::new(),
+            expression_parameters: HashMap::new(),
             inner: HashMap::new(),
             accessors: HashMap::new(),
             pattern_accessors: Vec::new(),
@@ -448,6 +458,36 @@ impl CurrentRequests {
                 _ => {}
             }
         }
+        let printed = netlist
+            .output_requests
+            .iter()
+            .flat_map(|request| request.operand_kinds().iter())
+            .filter_map(|kind| match kind {
+                crate::netlist::OutputOperandKind::Expression { body } => Some(body.as_str()),
+                crate::netlist::OutputOperandKind::Probe(_) => None,
+            });
+        let checked = netlist
+            .assertions
+            .iter()
+            .filter_map(|statement| match &statement.check {
+                AssertCheck::Expression { expression, .. } => Some(expression.as_str()),
+                AssertCheck::Condition { condition } => Some(condition.as_str()),
+                _ => None,
+            });
+        for (device, param) in netlist
+            .measurements
+            .iter()
+            .flat_map(measure_texts)
+            .chain(printed)
+            .chain(checked)
+            .flat_map(expression_device_values)
+        {
+            requests
+                .expression_parameters
+                .entry(canonical_symbol(device))
+                .or_default()
+                .push(param.to_owned());
+        }
         let measured = netlist
             .measurements
             .iter()
@@ -522,6 +562,7 @@ impl CurrentRequests {
             && self.parameters.is_empty()
             && self.parameter_patterns.is_empty()
             && self.bare_parameters.is_empty()
+            && self.expression_parameters.is_empty()
             && self.inner.is_empty()
             && self.accessors.is_empty()
             && self.pattern_accessors.is_empty()
@@ -551,6 +592,7 @@ impl CurrentRequests {
         self.selects_instance_current(instance)
             || self.parameters.contains_key(&canonical)
             || self.bare_parameters.contains_key(&canonical)
+            || self.expression_parameters.contains_key(&canonical)
             || self.inner.contains_key(&canonical)
             || self.patterned_parameters_of(&canonical).next().is_some()
             || self.accessors_of(&canonical).next().is_some()
@@ -1184,6 +1226,27 @@ pub(super) fn materialize(
                 };
                 if let Some(error) =
                     refuse_inside(instance, element, &ports, &written, asked, found)
+                {
+                    return Err(error);
+                }
+            }
+            // An expression that names two variables has no value either.
+            for param in requests
+                .expression_parameters
+                .get(&canonical)
+                .into_iter()
+                .flatten()
+            {
+                if let Lookup::Ambiguous(first, second) =
+                    find_declared(variables().map(String::as_str), param)
+                    && let Some(error) = refuse_inside(
+                        instance,
+                        element,
+                        &ports,
+                        &format!("@{instance}[{param}]"),
+                        Asked::Quantity,
+                        Err(names_both(first, second)),
+                    )
                 {
                     return Err(error);
                 }

@@ -3477,7 +3477,7 @@ fn a_device_quantity_no_device_answers_is_refused_by_name() {
         "unknown\nV1 1 0 1\nR1 1 0 1k\n.control\nop\nprint @r1[nope]\n.endc\n.end\n",
     );
     let error = error.expect("an unknown quantity refuses");
-    assert!(error.contains("@R1[NOPE]"), "{error}");
+    assert!(error.contains("@R1[nope]"), "{error}");
 }
 
 /// One section of a raw file: its plot, flags, `name type` variables and

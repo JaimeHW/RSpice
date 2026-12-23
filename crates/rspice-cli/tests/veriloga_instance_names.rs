@@ -130,6 +130,11 @@ struct Run {
 }
 
 fn run(tag: &str, module: &str, deck: &str) -> Run {
+    run_with(&[], tag, module, deck)
+}
+
+/// [`run`] with these further options of `rspice run`.
+fn run_with(options: &[&str], tag: &str, module: &str, deck: &str) -> Run {
     let dir = test_dir(tag);
     std::fs::write(dir.join("module.va"), module).expect("write module");
     let deck_path = dir.join("input.cir");
@@ -146,6 +151,7 @@ fn run(tag: &str, module: &str, deck: &str) -> Run {
             "csv",
             "--no-store",
         ])
+        .args(options)
         .output()
         .expect("run rspice");
     let csv = std::fs::read_to_string(&result).unwrap_or_default();
@@ -685,6 +691,114 @@ fn variables_alike_but_for_case_are_measured_by_their_exact_names() {
     }
 }
 
+/// An expression reads each of the two by its own name, printed or measured,
+/// and through a function.
+#[test]
+fn variables_alike_but_for_case_are_read_by_expressions() {
+    for (tag, options, rising, falling) in [
+        ("own", &[][..], "@X1[gm]", "@x1[GM]"),
+        ("own_n", &[][..], "N(X1:gm)", "N(x1:GM)"),
+        (
+            "xyce",
+            &["--spice-dialect", "xyce"][..],
+            "X1:gm",
+            "N(X1:GM)",
+        ),
+        (
+            "xyce_bare",
+            &["--spice-dialect", "xyce"][..],
+            "@X1[gm]",
+            "X1:GM",
+        ),
+    ] {
+        for (kind, analysis) in [("tran", ".tran 100n 1u"), ("dc", ".dc V1 0 1 0.25")] {
+            let run = run_with(
+                options,
+                &format!("va_names_two_cases_{tag}_{kind}_expressions"),
+                TWOCASE,
+                &format!(
+                    "* expressions of both\n.hdl \"module.va\"\n\
+                     .func own(x) {{x*{rising}}}\nV1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n\
+                     {analysis}\n\
+                     .print {kind} {{1*v(a)}} {{1*{rising}}} {{1*{falling}}} \
+                     {{{falling}+2*{rising}}} {{own(3)}}\n.end\n"
+                ),
+            );
+            run.succeeded();
+            let voltage = run.column("{1*v(a)}");
+            let (first, second) = (format!("{{1*{rising}}}"), format!("{{1*{falling}}}"));
+            assert_two_cases(
+                &format!("{tag} {kind}"),
+                &voltage,
+                &run.column(&first),
+                &run.column(&second),
+            );
+            let sum = run.column(&format!("{{{falling}+2*{rising}}}"));
+            assert!(sum.iter().all(|sum| close(*sum, 5e-3)), "{sum:?}");
+            for (own, volts) in run.column("{own(3)}").iter().zip(&voltage) {
+                assert!(close(*own, 3e-3 * volts), "{tag} {kind}: {own:e}");
+            }
+        }
+    }
+
+    for (kind, analysis) in [("tran", ".tran 100n 1u"), ("dc", ".dc V1 0 1 0.25")] {
+        let measured = measures(
+            &format!("va_names_two_cases_{kind}_expressions_measured"),
+            TWOCASE,
+            &format!(
+                "* expressions of both\n.hdl \"module.va\"\n\
+                 V1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n{analysis}\n\
+                 .meas {kind} rising max {{@X1[gm]}}\n\
+                 .meas {kind} falling max par('@X1[GM]')\n\
+                 .meas {kind} both max {{@X1[gm]*2+N(X1:GM)}}\n.end\n"
+            ),
+        );
+        for (name, value) in [("RISING", 1e-3), ("FALLING", 5e-3), ("BOTH", 5e-3)] {
+            assert!(close(measured[name], value), "{kind}: {measured:?}");
+        }
+    }
+}
+
+/// An assertion and a control script read each of the two by its own name.
+#[test]
+fn variables_alike_but_for_case_are_read_by_assertions_and_scripts() {
+    let module = "* both\n.hdl \"module.va\"\nV1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n";
+    let asserted = |rising: &str, falling: &str| {
+        run(
+            "va_names_two_cases_asserted",
+            TWOCASE,
+            &format!(
+                "{module}.tran 100n 1u\n\
+                 .assert low expr='@X1[gm]' max={rising} level=error\n\
+                 .assert high expr='@X1[GM]' max={falling} level=error\n.end\n"
+            ),
+        )
+        .output
+        .status
+        .success()
+    };
+    assert!(asserted("1.1m", "5.1m"));
+    assert!(!asserted("0.9m", "5.1m"));
+    assert!(!asserted("1.1m", "4.9m"));
+
+    let measured = run(
+        "va_names_two_cases_scripted",
+        TWOCASE,
+        &format!(
+            "{module}.save @X1[gm] @X1[GM]\n.control\ntran 100n 1u\n\
+             let first = @X1[gm][0]\nlet other = @X1[GM][0]\nprint first other\n.endc\n.end\n"
+        ),
+    );
+    let printed = String::from_utf8_lossy(&measured.succeeded().output.stdout).into_owned();
+    let values = printed
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_whitespace().nth(2)?.parse::<f64>().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(values.len(), 2, "{printed}");
+    assert!(close(values[0], 0.0) && close(values[1], 5e-3), "{printed}");
+}
+
 /// A spelling that is neither of the two names both, and is refused before
 /// the solve wherever a deck writes it.
 #[test]
@@ -699,6 +813,9 @@ fn a_spelling_between_two_variables_is_refused_before_the_solve() {
             ".print KIND @X1[Gm]",
             ".meas KIND m max X1:Gm",
             ".meas KIND m max N(X1:Gm)",
+            ".print KIND {2*@X1[Gm]}",
+            ".print KIND {2*N(X1:Gm)}",
+            ".meas KIND m max {2*@X1[Gm]}",
         ] {
             let request = request.replace("KIND", kind);
             let run = run(

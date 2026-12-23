@@ -3587,6 +3587,35 @@ pub fn measure_probe_signals(statement: &MeasureStatement) -> Vec<(&str, super::
         .collect()
 }
 
+/// The operands and expressions a measurement reads, as text.
+#[doc(hidden)]
+pub fn measure_texts(statement: &MeasureStatement) -> impl Iterator<Item = &str> {
+    let mut sources = Vec::new();
+    collect_measure_sources(statement, &mut sources);
+    sources.into_iter().map(|source| match source {
+        MeasureDependencySource::Direct(text) | MeasureDependencySource::Expression(text) => text,
+    })
+}
+
+/// The device values an expression reads (`@X1[gm]`): each device with its
+/// parameter, as authored.
+#[doc(hidden)]
+pub fn expression_device_values(expression: &str) -> impl Iterator<Item = (&str, &str)> {
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text.chars().all(|character| {
+                is_output_parameter_char(character) && !matches!(character, '[' | ']')
+            })
+    };
+    expression
+        .match_indices('@')
+        .filter_map(move |(start, sign)| {
+            let (device, rest) = expression[start + sign.len()..].split_once('[')?;
+            let (parameter, _) = rest.split_once(']')?;
+            (is_name(device) && is_name(parameter)).then_some((device, parameter))
+        })
+}
+
 /// Collect the typed circuit dependencies needed to evaluate one measurement.
 ///
 /// This is shared by the parser's output-request sidecar and by analysis

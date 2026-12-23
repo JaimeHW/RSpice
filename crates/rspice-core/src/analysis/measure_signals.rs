@@ -1387,7 +1387,8 @@ struct LiveRawOutputOperator {
     canonical_signal: String,
     voltage: Option<LiveVoltageOutputOperator>,
     current: Option<LiveCurrentOutputOperator>,
-    internal_candidates: Vec<String>,
+    /// What `N(X1:gm)` may name, each as spelled and in canonical form.
+    internal_candidates: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -1454,12 +1455,14 @@ impl LiveRawOutputOperator {
             };
             // Preserve the same node-first lookup for an expression probe as
             // for a direct output request, then try the device parameter.
-            internal_candidates.push(canonical_measure_signal_name(&format!("V({symbol})")));
-            internal_candidates.push(canonical_measure_signal_name(symbol));
+            let mut candidate = |spelled: String| {
+                let canonical = canonical_measure_signal_name(&spelled);
+                internal_candidates.push((spelled, canonical));
+            };
+            candidate(format!("V({symbol})"));
+            candidate(symbol.clone());
             if let Some((device, parameter)) = symbol.rsplit_once(':') {
-                internal_candidates.push(canonical_measure_signal_name(&format!(
-                    "@{device}[{parameter}]"
-                )));
+                candidate(format!("@{device}[{parameter}]"));
             }
         }
         let current = if is_current_projection_accessor(&prefix) {
@@ -1493,9 +1496,9 @@ impl LiveRawOutputOperator {
     ) -> Result<Value, String> {
         // N(...) must consult the node before a preformatted alias that may
         // also have been populated from an identically named device output.
-        if let Some(voltage) = self.internal_candidates.first()
+        if let Some((spelled, voltage)) = self.internal_candidates.first()
             && let Some(value) =
-                lookup_equation_signal_canonical_optional(signals, &self.authored, voltage, row)?
+                lookup_equation_signal_canonical_optional(signals, spelled, voltage, row)?
         {
             return Ok(value);
         }
@@ -1507,9 +1510,9 @@ impl LiveRawOutputOperator {
         )? {
             return Ok(value);
         }
-        for candidate in &self.internal_candidates {
+        for (spelled, candidate) in &self.internal_candidates {
             if let Some(value) =
-                lookup_equation_signal_canonical_optional(signals, &self.authored, candidate, row)?
+                lookup_equation_signal_canonical_optional(signals, spelled, candidate, row)?
             {
                 return Ok(value);
             }

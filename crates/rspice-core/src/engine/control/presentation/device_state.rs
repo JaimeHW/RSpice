@@ -488,14 +488,17 @@ impl ControlCircuit {
                     None => swept_axis(result, device, quantity).map(Column::DcAxis),
                 }
             }
-            ControlAnalysisResult::Transient(result) => result
-                .device_op_traces
-                .iter()
-                .position(|trace| {
-                    is_device(&trace.device_name, device)
-                        && trace.parameter.eq_ignore_ascii_case(quantity)
-                })
-                .map(Column::DeviceTrace),
+            // A Verilog-A module tells the variable `gm` from `GM`.
+            ControlAnalysisResult::Transient(result) => {
+                let named = |same: fn(&str, &str) -> bool| {
+                    result.device_op_traces.iter().position(|trace| {
+                        is_device(&trace.device_name, device) && same(&trace.parameter, quantity)
+                    })
+                };
+                named(|known, asked| known == asked)
+                    .or_else(|| named(str::eq_ignore_ascii_case))
+                    .map(Column::DeviceTrace)
+            }
             // The output of a small-signal run holds the one bias value, as
             // that analysis's complex data.
             _ => Some(Column::DeviceState {
