@@ -36,6 +36,7 @@ use rspice_simulation_contract::output_policy::{
 };
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
+use rspice_vocabulary::signal_name::signal_identity;
 
 /// The deck's save list for a plan, or `None` when the engine keeps
 /// everything it computes.
@@ -250,10 +251,11 @@ impl EngineSaveList {
     }
 
     fn push(&mut self, signal: String) {
+        let identity = signal_identity(&signal);
         if !self
             .signals
             .iter()
-            .any(|known| known.eq_ignore_ascii_case(&signal))
+            .any(|known| signal_identity(known) == identity)
         {
             self.signals.push(signal);
         }

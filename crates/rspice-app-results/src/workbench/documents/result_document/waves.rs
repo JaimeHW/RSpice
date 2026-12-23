@@ -277,9 +277,13 @@ fn matching_spec_limits(
         .filter(|trace| trace.visible && !trace.overlay)
     {
         for specification in specifications.iter().filter(|specification| {
-            specification
-                .measurement
-                .eq_ignore_ascii_case(&trace.source_waveform_name)
+            let named = &specification.measurement;
+            named.eq_ignore_ascii_case(&trace.source_waveform_name)
+                && (*named == trace.source_waveform_name
+                    || !model
+                        .traces
+                        .iter()
+                        .any(|other| other.source_waveform_name == *named))
         }) {
             if let Some(minimum) = specification.min.filter(|value| value.is_finite())
                 && seen.insert((

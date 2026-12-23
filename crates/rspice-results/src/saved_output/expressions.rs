@@ -3,11 +3,13 @@
 use super::SavedOutputKind;
 use crate::calculator::{ast::CalculatorExpr, parser::Parser};
 use rspice_vocabulary::raw_probe::{device_trace_probe, validate_raw_probe};
+use rspice_vocabulary::signal_name::signal_identity;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// A shared reference grammar for preparation and persisted receipt validation.
-/// Keys preserve literal node punctuation and numeric spellings.
+/// Keys preserve literal node punctuation and numeric spellings, and the case
+/// of a device value's parameter ([`signal_identity`]).
 pub fn saved_output_references(
     kind: SavedOutputKind,
     expression: &str,
@@ -18,7 +20,7 @@ pub fn saved_output_references(
             let expression = expression.trim();
             validate_raw_probe(expression)?;
             if device_trace_probe(expression).is_some() {
-                references.insert(expression.to_ascii_lowercase());
+                references.insert(signal_identity(expression));
                 return Ok(Some(references));
             }
             let (function, arguments) = expression.split_once('(').expect("validated probe");
@@ -40,7 +42,7 @@ pub fn saved_output_references(
                             return Err("saved outputs require sources from their owning analysis"
                                 .to_owned());
                         }
-                        references.insert(signal.to_ascii_lowercase());
+                        references.insert(signal_identity(signal));
                     }
                     CalculatorExpr::BinaryOp { left, right, .. } => {
                         pending.extend([left.as_ref(), right.as_ref()])
@@ -140,6 +142,24 @@ mod tests {
                 .then(|| "0".to_owned())
         })
         .expect("the expression parses")
+    }
+
+    #[test]
+    fn a_reference_keeps_the_case_of_a_device_values_parameter() {
+        let raw = SavedOutputKind::RawVoltageOrCurrent;
+        let derived = SavedOutputKind::DerivedExpression;
+        for (kind, expression, expected) in [
+            (raw, "@X1[GM]", &["@x1[GM]"][..]),
+            (raw, "V(Out,Ref)", &["v(out)", "v(ref)"]),
+            (derived, "X1:gm + X1:GM", &["x1:GM", "x1:gm"]),
+            (derived, "V(Out) * 2", &["v(out)"]),
+        ] {
+            let references = saved_output_references(kind, expression).unwrap().unwrap();
+            assert!(
+                references.iter().eq(expected),
+                "{expression}: {references:?}"
+            );
+        }
     }
 
     #[test]

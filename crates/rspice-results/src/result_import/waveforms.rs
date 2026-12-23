@@ -3,6 +3,7 @@
 use super::ResultImportFormat;
 use crate::analysis_type::AnalysisType;
 use crate::waveform::RetainedWaveform;
+use rspice_vocabulary::signal_name::signal_identity;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -120,7 +121,7 @@ pub fn assemble_imported_waveforms(
     let mut waveforms = Vec::with_capacity(signals.len());
     for signal in signals {
         validate_name(format, "signal", &signal.name, max_signal_name_bytes)?;
-        if !names.insert(signal.name.to_ascii_lowercase()) {
+        if !names.insert(signal_identity(&signal.name)) {
             return Err(adapter_error(
                 format,
                 format_args!("duplicate signal identity '{}'", signal.name),
@@ -389,7 +390,7 @@ impl ImportedRowsCheck {
         let mut names = HashSet::with_capacity(signals.len());
         for name in signals {
             validate_name(format, "signal", name, limits.max_signal_name_bytes)?;
-            if !names.insert(name.to_ascii_lowercase()) {
+            if !names.insert(signal_identity(name)) {
                 return Err(adapter_error(
                     format,
                     format_args!("duplicate signal identity '{name}'"),
@@ -822,19 +823,32 @@ mod tests {
             &imported.waveforms[0].x,
             &imported.waveforms[1].x
         ));
-        let signals = ["V(out)", "v(OUT)"].map(|name| ImportedSignal {
-            name: name.into(),
-            real: vec![1.0],
-            imag: None,
-            unit: None,
-        });
+        let signals = |names: [&str; 2]| {
+            names.map(|name| ImportedSignal {
+                name: name.into(),
+                real: vec![1.0],
+                imag: None,
+                unit: None,
+            })
+        };
+        // A Verilog-A module may declare both.
+        let both = assemble_imported_waveforms(
+            ResultImportFormat::NumpyNpz,
+            AnalysisType::Transient,
+            "time",
+            vec![0.0],
+            signals(["X1:gm", "X1:GM"]).into(),
+            limits,
+        )
+        .unwrap();
+        assert_eq!(both.waveforms.len(), 2);
         assert_eq!(
             assemble_imported_waveforms(
                 ResultImportFormat::NumpyNpz,
                 AnalysisType::Transient,
                 "time",
                 vec![0.0],
-                signals.into(),
+                signals(["V(out)", "v(OUT)"]).into(),
                 limits,
             )
             .unwrap_err(),

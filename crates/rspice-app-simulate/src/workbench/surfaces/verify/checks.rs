@@ -15,6 +15,7 @@ use rspice_core::ModelFinishPoint;
 use rspice_core::config::{HdlPoint, HdlSeverity};
 use rspice_core::netlist::AssertAnalysis;
 use rspice_results::verification::{AssertionOutcome, Check, CheckRow, CheckStatus, Checks};
+use rspice_vocabulary::signal_name::find_signal;
 
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, action_menu, empty_line};
 use super::verdict::{Verdict, VerdictCell};
@@ -705,10 +706,12 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
             .active_run()
             .and_then(|run| run.analyses.get(analysis))
             .and_then(|result| {
-                result
-                    .waveforms
-                    .iter()
-                    .position(|waveform| waveform.name.eq_ignore_ascii_case(&assertion.target))
+                find_signal(
+                    result.waveforms.iter().enumerate(),
+                    |(_, waveform)| waveform.name.as_str(),
+                    &assertion.target,
+                )
+                .map(|(index, _)| index)
             }),
         Check::Soa(_) | Check::Hdl { .. } | Check::Finish(_) => None,
     };

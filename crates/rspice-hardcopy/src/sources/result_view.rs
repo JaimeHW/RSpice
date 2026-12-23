@@ -20,6 +20,7 @@ use rspice_results::{
     waveform::{HeldColumn, RetainedWaveform, WaveformValues},
 };
 use rspice_vocabulary::product::{DatasetId, ObjectRevision, ProjectId, RunId};
+use rspice_vocabulary::signal_name::find_signal;
 use uuid::Uuid;
 
 mod plane;
@@ -1204,16 +1205,18 @@ fn selected_retained_waveform<'a, W: AsRef<RetainedWaveform>>(
     candidates.sort_by(|left, right| left.name.cmp(&right.name));
     let selected = preferred_name
         .and_then(|name| {
-            candidates
-                .iter()
-                .copied()
-                .find(|waveform| waveform.name == name || waveform.name.eq_ignore_ascii_case(name))
-                .or_else(|| {
-                    let preferred_core = derived_waveform_source_core(name);
-                    candidates.iter().copied().find(|waveform| {
-                        derived_waveform_source_core(&waveform.name) == preferred_core
-                    })
-                })
+            find_signal(
+                candidates.iter().copied(),
+                |waveform| waveform.name.as_str(),
+                name,
+            )
+            .or_else(|| {
+                let preferred_core = derived_waveform_source_core(name);
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|waveform| derived_waveform_source_core(&waveform.name) == preferred_core)
+            })
         })
         .or_else(|| candidates.first().copied())
         .ok_or(HardcopySourceError::MissingViewerEvidence(evidence))?;

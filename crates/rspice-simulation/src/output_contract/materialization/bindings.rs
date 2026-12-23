@@ -5,6 +5,7 @@ use crate::output_contract::SourceCandidate as Candidate;
 use rspice_results::saved_output::{
     SavedOutputAxis, SavedOutputBoundSource, SavedOutputSourceBindings, saved_output_references,
 };
+use rspice_vocabulary::signal_name::signal_identity;
 
 pub(super) fn capture<W: OutputWaveform>(
     contract: &PreparedSavedOutput,
@@ -37,18 +38,20 @@ pub(super) fn capture<W: OutputWaveform>(
             let bound = candidates
                 .iter()
                 .find_map(|candidate| match candidate {
-                    Candidate::Trace(name) if family.is_none() => source
-                        .iter()
-                        .find(|w| {
-                            w.as_ref().name.eq_ignore_ascii_case(name)
-                                || w.as_ref()
-                                    .complex
-                                    .as_ref()
-                                    .is_some_and(|c| c.source_name.eq_ignore_ascii_case(name))
-                        })
-                        .map(|w| SavedOutputBoundSource::Waveform {
-                            name: w.as_ref().name.clone(),
-                        }),
+                    Candidate::Trace(name) if family.is_none() => {
+                        find_signal(source.iter(), |w| w.as_ref().name.as_str(), name)
+                            .or_else(|| {
+                                source.iter().find(|w| {
+                                    w.as_ref()
+                                        .complex
+                                        .as_ref()
+                                        .is_some_and(|c| c.source_name.eq_ignore_ascii_case(name))
+                                })
+                            })
+                            .map(|w| SavedOutputBoundSource::Waveform {
+                                name: w.as_ref().name.clone(),
+                            })
+                    }
                     // A member's own trace is a value a device reports.
                     Candidate::Trace(name) => family.and_then(|family| {
                         family
@@ -110,7 +113,7 @@ impl<'a, W: OutputWaveform> Context<'a, W> {
     }
 
     pub fn resolve(&self, signal: &str) -> Result<probe::Source<'a, W>, String> {
-        match self.bindings.references.get(&signal.to_ascii_lowercase()) {
+        match self.bindings.references.get(&signal_identity(signal)) {
             Some(SavedOutputBoundSource::Ground) => Ok(probe::Source::Ground),
             Some(SavedOutputBoundSource::Waveform { name }) => self
                 .waveforms

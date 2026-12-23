@@ -53,6 +53,26 @@ fn close(left: &[f64], right: &[f64]) -> bool {
             .all(|(left, right)| (left - right).abs() <= 1e-12 * right.abs().max(1.0))
 }
 
+/// A Verilog-A module may declare `gm` and `GM`: each is read by its own
+/// name, in this run and in another.
+#[test]
+fn a_signal_is_read_by_its_exact_name_before_any_case() {
+    let x = [0.0, 1.0];
+    let own = [
+        wave("X1:gm", &x, &[1.0, 2.0]),
+        wave("X1:GM", &x, &[10.0, 20.0]),
+    ];
+    for (text, expected) in [
+        ("X1:gm", [1.0, 2.0]),
+        ("X1:GM", [10.0, 20.0]),
+        ("x1:GM", [10.0, 20.0]),
+        ("X1:GM - X1:gm", [9.0, 18.0]),
+    ] {
+        let value = evaluate_over(text, &own, Some("s"), &own, Some("s")).unwrap();
+        assert!(close(&real_samples(value).1, &expected), "{text}");
+    }
+}
+
 #[test]
 fn a_signal_names_the_run_it_is_read_from() {
     let of = |signal: &str, dataset: &str| CalculatorExpr::WaveformRef {

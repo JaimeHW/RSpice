@@ -8,6 +8,7 @@ use rspice_results::saved_output::{
     SavedOutputKind, SavedOutputMaterializationStatus, ScalarOutputValue,
 };
 use rspice_results::waveform::RetainedWaveform;
+use rspice_vocabulary::signal_name::find_signal;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -225,23 +226,25 @@ fn find_literal_waveform<'a, W: OutputWaveform>(
 ) -> Option<&'a W> {
     // Exact authored names win before compatibility with bare engine nodes.
     // A node named V1 and branch I(V1) are different physical quantities.
-    waveforms
-        .iter()
-        .find(|waveform| waveform.as_ref().name.eq_ignore_ascii_case(requested))
-        .or_else(|| {
-            waveforms.iter().find(|waveform| {
-                let source = waveform
-                    .as_ref()
-                    .complex
-                    .as_ref()
-                    .map_or(waveform.as_ref().name.as_str(), |complex| {
-                        complex.source_name.as_str()
-                    });
-                let (current, node) = probe_identity(source);
-                let (requested_current, requested_node) = probe_identity(requested);
-                current == requested_current && node.eq_ignore_ascii_case(requested_node)
-            })
+    find_signal(
+        waveforms.iter(),
+        |waveform| waveform.as_ref().name.as_str(),
+        requested,
+    )
+    .or_else(|| {
+        waveforms.iter().find(|waveform| {
+            let source = waveform
+                .as_ref()
+                .complex
+                .as_ref()
+                .map_or(waveform.as_ref().name.as_str(), |complex| {
+                    complex.source_name.as_str()
+                });
+            let (current, node) = probe_identity(source);
+            let (requested_current, requested_node) = probe_identity(requested);
+            current == requested_current && node.eq_ignore_ascii_case(requested_node)
         })
+    })
 }
 
 fn waveform_matches_requested<W: OutputWaveform>(waveform: &W, requested: &str) -> bool {

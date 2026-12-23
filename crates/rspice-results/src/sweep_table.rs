@@ -29,6 +29,7 @@ use crate::number_format::{spice_coordinate, swept_device_unit};
 use crate::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
 use crate::sampling::SampleInterpolation;
 use crate::waveform::RetainedWaveform;
+use rspice_vocabulary::signal_name::find_signal;
 
 /// One point's value of a swept quantity.
 #[derive(Debug, Clone, PartialEq)]
@@ -564,13 +565,16 @@ pub fn signal_values<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
         .analyses
         .iter()
         .map(|&member| {
-            let waveform = analyses
-                .get(member)?
-                .as_ref()
-                .waveforms
-                .iter()
-                .map(AsRef::as_ref)
-                .find(|waveform| waveform.name.eq_ignore_ascii_case(name))?;
+            let waveform = find_signal(
+                analyses
+                    .get(member)?
+                    .as_ref()
+                    .waveforms
+                    .iter()
+                    .map(AsRef::as_ref),
+                |waveform| waveform.name.as_str(),
+                name,
+            )?;
             let value = match at {
                 Some(at) => waveform
                     .y

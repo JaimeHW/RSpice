@@ -8,6 +8,7 @@ use super::value::{CalcValue, ComplexValue, RealValue, hole};
 use crate::interpolation;
 use crate::saved_output::ComplexExpressionPolicy;
 use crate::waveform::RetainedWaveform;
+use rspice_vocabulary::signal_name::find_signal;
 
 /// Preserve rectangular evidence when constructing a physical signal input.
 pub fn waveform_value(
@@ -387,11 +388,11 @@ fn find_literal_in<'a, W: AsRef<RetainedWaveform>>(
     waveforms: &'a [W],
     signal: &str,
 ) -> Option<&'a RetainedWaveform> {
-    if let Some(wf) = waveforms
-        .iter()
-        .map(AsRef::as_ref)
-        .find(|wf| wf.name.eq_ignore_ascii_case(signal))
-    {
+    if let Some(wf) = find_signal(
+        waveforms.iter().map(AsRef::as_ref),
+        |wf| wf.name.as_str(),
+        signal,
+    ) {
         return Some(wf);
     }
 

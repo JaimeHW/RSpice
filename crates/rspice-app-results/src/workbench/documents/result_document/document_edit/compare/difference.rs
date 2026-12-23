@@ -10,6 +10,7 @@ use rspice_results::feature_search::Direction;
 use rspice_results_ui::waves::navigation::{place_stepping_cursor, stepping_from};
 use rspice_results_ui::waves::pane::{ComparisonMarks, ResolvedExpr, ToleranceBand};
 use rspice_results_ui::waves::{StripModel, UnitPane};
+use rspice_vocabulary::signal_name::find_signal;
 
 use super::*;
 use crate::ui::tokens::Tokens;
@@ -207,10 +208,11 @@ pub(crate) fn comparison_marks(
         .filter_map(|&index| model.traces.get(index))
         .filter(|trace| trace.visible && !trace.overlay)
     {
-        if let Some(signal) = signals
-            .iter()
-            .position(|signal| signal.eq_ignore_ascii_case(&trace.source_waveform_name))
-        {
+        if let Some((signal, _)) = find_signal(
+            signals.iter().enumerate(),
+            |(_, signal)| signal.as_str(),
+            &trace.source_waveform_name,
+        ) {
             marked[signal] = true;
         }
     }

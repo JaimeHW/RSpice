@@ -33,6 +33,7 @@ use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::population::{self, ColumnKind, PopulationRequirements};
 use crate::waveform::RetainedWaveform;
 use crate::yield_analysis::YieldSpec;
+use rspice_vocabulary::signal_name::find_signal;
 
 /// Where one member's data lives.
 pub enum MemberSource<'a, W> {
@@ -237,8 +238,8 @@ fn finite_scalar(value: RealValue) -> Result<f64, String> {
     }
 }
 
-/// A Monte Carlo trial's named numbers, matched the way every other
-/// measurement join matches them: case-insensitively.
+/// A Monte Carlo trial's named numbers, matched as every signal is: spelled
+/// so first, then in any case.
 struct NamedValues<'a>(&'a [(String, f64)]);
 
 impl EvaluationContext for NamedValues<'_> {
@@ -252,9 +253,7 @@ impl EvaluationContext for NamedValues<'_> {
                 "{signal} of another dataset"
             )));
         }
-        self.0
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(signal))
+        find_signal(self.0.iter(), |(name, _)| name.as_str(), signal)
             .map(|(_, value)| CalcValue::from(RealValue::Scalar(*value)))
             .ok_or_else(|| {
                 EvaluationError::IdentifierNotFound(format!("{signal} was not kept for each trial"))
