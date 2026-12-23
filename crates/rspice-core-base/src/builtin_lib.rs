@@ -60,11 +60,15 @@ pub fn library_module(name: &str) -> Option<&'static LibraryModule> {
         .find(|module| module.name.eq_ignore_ascii_case(name))
 }
 
-/// Whether `deck` has a word that is a shipped module's name, so building it
-/// may compile one.
+/// Whether a shipped module's name stands anywhere in `deck`, ignoring case, so
+/// building it may compile one. A name in a comment counts too.
 pub fn names_library_module(deck: &str) -> bool {
-    deck.split_whitespace()
-        .any(|word| library_module(word).is_some())
+    let deck = deck.as_bytes();
+    LIBRARY_MODULES.iter().any(|module| {
+        let name = module.name.as_bytes();
+        deck.windows(name.len())
+            .any(|text| text.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The version of the library above: the application's own. A project
@@ -217,6 +221,23 @@ impl GenericDeviceFamily {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name counts wherever it stands: behind a continuation mark, in lower
+    /// case, or with a comment straight behind it.
+    #[test]
+    fn a_library_modules_name_is_found_anywhere_in_a_deck() {
+        for deck in [
+            "X1 in out RSPICE_FN_ZFILTER fs=1e6",
+            "X1 in out\n+RSPICE_FN_ZFILTER",
+            "x1 in out rspice_fn_zfilter",
+            "x1 in out rspice_fn_zfilter;a filter",
+        ] {
+            assert!(names_library_module(deck), "{deck}");
+        }
+        for deck in ["", "R1 in out 1k", "X1 in out RSPICE_FN_ZFILTE"] {
+            assert!(!names_library_module(deck), "{deck}");
+        }
+    }
 
     #[test]
     fn names_resolve_without_regard_to_case_and_unknown_names_do_not() {
