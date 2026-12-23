@@ -614,7 +614,9 @@ impl Lowerer<'_> {
             builder.end_block(terminator)?;
         }
 
-        builder.finish(BlockId::new(0)?, BlockId::new(position[layout.exit])?)
+        builder
+            .finish(BlockId::new(0)?, BlockId::new(position[layout.exit])?)?
+            .with_shared_values()
     }
 
     /// The prelude slots each value is published into, indexed by CFG value.

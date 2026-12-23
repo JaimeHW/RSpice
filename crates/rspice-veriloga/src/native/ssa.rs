@@ -167,6 +167,28 @@ impl Terminator {
         .flatten()
     }
 
+    /// Replace every value this terminator reads.
+    fn map_values(&mut self, value: impl Fn(ValueId) -> ValueId) {
+        let edge = |edge: &mut Edge| {
+            for argument in &mut edge.arguments {
+                *argument = value(*argument);
+            }
+        };
+        match self {
+            Self::Return(returned) => *returned = value(*returned),
+            Self::Jump(taken) => edge(taken),
+            Self::Branch {
+                condition,
+                then_edge,
+                else_edge,
+            } => {
+                *condition = value(*condition);
+                edge(then_edge);
+                edge(else_edge);
+            }
+        }
+    }
+
     /// Every value this terminator reads, in a fixed order.
     fn uses(&self) -> Vec<ValueId> {
         match self {
@@ -295,6 +317,9 @@ impl Effects {
     /// machine call and register-clobber effects remain intact. Every other
     /// call, failure, and state write is a sharing barrier; this never reassociates
     /// arithmetic or removes a runtime finite-value check.
+    ///
+    /// Across the blocks of a program that publishes, a context read is not
+    /// one computation: see [`Program::with_shared_values`].
     fn permits_result_sharing(self) -> bool {
         self.0 & (Self::WRITE_STATE | Self::WRITE_JOURNAL | Self::MAY_FAIL) == 0
             && (!self.may_call() || self.contains(Self::PURE_MATH_CALL))
@@ -1228,6 +1253,101 @@ impl Program {
         self.validate_dominance(&dominance)?;
         self.validate_structured_regions(&dominance, &loops)?;
         self.validate_effect_discipline(&dominance, &loops)
+    }
+
+    /// This program with each value computed once where one computation of it
+    /// dominates the others.
+    ///
+    /// A derivative is split into its lanes and each lane is lowered as it
+    /// stands, so all of them repeat what they share: the root, the quotient
+    /// and the exponential of the value they derive. Two instructions are one
+    /// value only if they are the same operation on the same operands in the
+    /// same order, so every result keeps its bits. Nothing moves into a path
+    /// that did not compute it, and what reads the context stays where it is,
+    /// because this program may write it in between.
+    pub(crate) fn with_shared_values(mut self) -> JitResult<Self> {
+        let idom = self.immediate_dominators(&self.predecessors());
+        let dominance = DominatorTree::new(&idom, self.entry);
+        let written = self.instructions.len();
+        // The value each one is read as, in the numbering it has now. An
+        // operand's computation comes first in layout order, so one pass
+        // finds what a repeat makes equal in turn.
+        let mut read_as = (0..self.value_count())
+            .map(ValueId::new)
+            .collect::<JitResult<Vec<_>>>()?;
+        let mut computed: HashMap<u64, Vec<(BlockId, ValueId)>> = HashMap::new();
+        for block in &self.blocks {
+            for index in block.instruction_start..block.instruction_end {
+                let instruction = &mut self.instructions[index];
+                for operand in &mut instruction.operands {
+                    *operand = read_as[operand.index()];
+                }
+                let (op, effects) = (instruction.op, instruction.effects);
+                // A math helper is passed the context and reads its operands.
+                if !effects.permits_result_sharing()
+                    || (effects.contains(Effects::READ_CONTEXT | Effects::READ_STATE)
+                        && !effects.contains(Effects::PURE_MATH_CALL))
+                {
+                    continue;
+                }
+                let instruction = &self.instructions[index];
+                let operands = instruction.operands.iter().map(|operand| operand.index());
+                let candidates = computed.entry(native_op_hash(op, operands)).or_default();
+                let earlier = candidates.iter().find(|(at, value)| {
+                    let earlier = &self.instructions[value.index()];
+                    native_ops_are_codegen_identical(earlier.op, op)
+                        && earlier.operands == instruction.operands
+                        && dominance.dominates(*at, block.id)
+                });
+                match earlier {
+                    Some((_, value)) => read_as[index] = *value,
+                    None => candidates.push((block.id, instruction.result)),
+                }
+            }
+        }
+
+        // Instructions number the values in order, and the parameters follow.
+        let mut kept = Vec::with_capacity(written + 1);
+        let mut count = 0;
+        for (index, value) in read_as[..written].iter().enumerate() {
+            kept.push(count);
+            count += usize::from(value.index() == index);
+        }
+        kept.push(count);
+        if count == written {
+            return Ok(self);
+        }
+        let renumbered = read_as
+            .iter()
+            .map(|value| {
+                ValueId::new(match value.index() {
+                    index if index < written => kept[index],
+                    index => index - written + count,
+                })
+            })
+            .collect::<JitResult<Vec<_>>>()?;
+        let renumber = |value: ValueId| renumbered[value.index()];
+        let mut index = 0;
+        self.instructions.retain(|_| {
+            index += 1;
+            read_as[index - 1].index() == index - 1
+        });
+        for instruction in &mut self.instructions {
+            instruction.result = renumber(instruction.result);
+            for operand in &mut instruction.operands {
+                *operand = renumber(*operand);
+            }
+        }
+        for parameter in &mut self.block_parameters {
+            parameter.value = renumber(parameter.value);
+        }
+        for block in &mut self.blocks {
+            block.instruction_start = kept[block.instruction_start];
+            block.instruction_end = kept[block.instruction_end];
+            block.terminator.map_values(renumber);
+        }
+        self.validate()?;
+        Ok(self)
     }
 
     /// The natural loops of this program, one per back edge, as contiguous
@@ -4606,6 +4726,96 @@ mod tests {
         ))
         .expect("state barrier program");
         assert_eq!(barrier.instructions().len(), 5);
+    }
+
+    /// A block, its two arms and their join, all computing the same root.
+    #[test]
+    fn a_value_is_shared_where_its_first_computation_dominates() {
+        let block = |index| BlockId::new(index).unwrap();
+        let mut builder =
+            ProgramBuilder::new(&[vec![], vec![], vec![], vec![ValueType::F64]]).unwrap();
+        let push = |builder: &mut ProgramBuilder, op, operands: &[_]| {
+            builder.push(op, operands, ValueType::F64).unwrap()
+        };
+        builder.begin_block(block(0)).unwrap();
+        let input = push(&mut builder, NativeOp::LoadVariable(0), &[]);
+        let root = push(&mut builder, NativeOp::Sqrt, &[input]);
+        let zero = push(&mut builder, NativeOp::Const(0.0), &[]);
+        let negative_zero = push(&mut builder, NativeOp::Const(-0.0), &[]);
+        let sum = push(&mut builder, NativeOp::Add, &[zero, negative_zero]);
+        push(&mut builder, NativeOp::StoreVariable(0), &[sum]);
+        builder
+            .end_block(BuilderTerminator::Branch {
+                condition: root,
+                then_target: block(1),
+                then_arguments: Vec::new(),
+                else_target: block(2),
+                else_arguments: Vec::new(),
+            })
+            .unwrap();
+        for arm in [1, 2] {
+            builder.begin_block(block(arm)).unwrap();
+            // The first is computed already, the second only in the other arm,
+            // and the variable has been written since it was read.
+            let again = push(&mut builder, NativeOp::Sqrt, &[input]);
+            let quotient = push(&mut builder, NativeOp::Div, &[again, input]);
+            let reread = push(&mut builder, NativeOp::LoadVariable(0), &[]);
+            let value = push(&mut builder, NativeOp::Mul, &[quotient, reread]);
+            builder
+                .end_block(BuilderTerminator::Jump {
+                    target: block(3),
+                    arguments: vec![value],
+                })
+                .unwrap();
+        }
+        builder.begin_block(block(3)).unwrap();
+        let joined = builder.parameter(block(3), 0).unwrap();
+        let again = push(&mut builder, NativeOp::Sqrt, &[input]);
+        let quotient = push(&mut builder, NativeOp::Div, &[again, input]);
+        let repeated = push(&mut builder, NativeOp::Div, &[root, input]);
+        let sum = push(&mut builder, NativeOp::Add, &[quotient, repeated]);
+        let result = push(&mut builder, NativeOp::Add, &[joined, sum]);
+        builder
+            .end_block(BuilderTerminator::Return(result))
+            .unwrap();
+
+        let program = builder.finish(block(0), block(3)).unwrap();
+        let shared = program.with_shared_values().unwrap();
+        let ops = |index: usize| {
+            let block = &shared.blocks()[index];
+            shared.instructions()[block.instruction_start()..block.instruction_end()]
+                .iter()
+                .map(Instruction::op)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ops(0),
+            [
+                NativeOp::LoadVariable(0),
+                NativeOp::Sqrt,
+                NativeOp::Const(0.0),
+                NativeOp::Const(-0.0),
+                NativeOp::Add,
+                NativeOp::StoreVariable(0),
+            ]
+        );
+        for arm in [1, 2] {
+            assert_eq!(
+                ops(arm),
+                [NativeOp::Div, NativeOp::LoadVariable(0), NativeOp::Mul]
+            );
+        }
+        assert_eq!(ops(3), [NativeOp::Div, NativeOp::Add, NativeOp::Add]);
+        let [quotient, sum, result] = &shared.instructions()[12..] else {
+            panic!("three instructions in the join");
+        };
+        assert_eq!(quotient.operands()[0].index(), 1);
+        assert_eq!(sum.operands(), [quotient.result(), quotient.result()]);
+        assert_eq!(
+            result.operands(),
+            [shared.block_parameters[0].value(), sum.result()]
+        );
+        assert_eq!(shared.result(), result.result());
     }
 
     #[test]

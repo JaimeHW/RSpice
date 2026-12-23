@@ -2737,6 +2737,54 @@ endmodule
         }
     }
 
+    /// Every lane of a derivative reads the roots, exponentials and constants
+    /// of the value it derives.
+    #[test]
+    fn a_prelude_computes_once_what_derivatives_share() {
+        use crate::jit::expr::{NativeOp, UnaryMathOp};
+        use crate::jit::plan_program::PlanProgram;
+        let report = VerilogACompiler::default()
+            .compile_runtime(
+                "module shared(p,n,c); inout p,n,c; electrical p,n,c;
+                 real root, gain; analog begin
+                   root=sqrt(1.0+V(p,n)*V(p,n)+V(c,n)*V(c,n));
+                   gain=exp(V(c,n)*V(p,n));
+                   I(p,n)<+gain*root/(2.0+root); I(c,n)<+2.0*gain/root;
+                 end endmodule",
+                None,
+            )
+            .unwrap();
+        let (plan, refusal) =
+            build_default_model_plan_reported(&report.model, &report.canonical_ir).unwrap();
+        assert!(refusal.is_none(), "{refusal:?}");
+        let PlanProgram::Blocks(program) = &plan.prelude.as_ref().unwrap().program else {
+            panic!("a CFG prelude");
+        };
+        let program = program.ssa();
+        let count = |op| {
+            let instructions = program.instructions().iter();
+            instructions
+                .filter(|instruction| instruction.op() == op)
+                .count()
+        };
+        assert_eq!(count(NativeOp::Sqrt), 1);
+        assert_eq!(count(NativeOp::UnaryMath(UnaryMathOp::Exp)), 1);
+        // A program that publishes returns a constant of its own.
+        let mut constants = program
+            .instructions()
+            .iter()
+            .filter(|instruction| instruction.result() != program.result())
+            .filter_map(|instruction| match instruction.op() {
+                NativeOp::Const(value) => Some(value.to_bits()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let written = constants.len();
+        constants.sort_unstable();
+        constants.dedup();
+        assert_eq!(written, constants.len());
+    }
+
     #[test]
     fn shared_circular_integrators_take_the_cfg_plan() {
         let report = VerilogACompiler::default()

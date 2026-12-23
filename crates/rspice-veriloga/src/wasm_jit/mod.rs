@@ -213,7 +213,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 25;
 /// instance records the charge its balance was solved with.
 /// Version 78 compiles the grouped-noise metadata of a module whose noise
 /// reads a filter or an event-controlled variable.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 78;
+/// Version 79 computes what the derivatives of a CFG entry share once.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 79;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

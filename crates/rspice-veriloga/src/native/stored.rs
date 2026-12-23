@@ -41,7 +41,8 @@ use std::sync::OnceLock;
 /// unknown it is along, which a 13 told only a site a periodic frame carries.
 /// 15 compiles the noise of a module whose noise sources read a filter or an
 /// event-controlled variable, which a 14 refuses.
-/// 16 names the variables an evaluation writes.
+/// 16 names the variables an evaluation writes, and computes what the
+/// derivatives of a CFG entry share once.
 const STORED_IMAGE_FORMAT: u32 = 16;
 
 /// A compiled native image another process can install.
