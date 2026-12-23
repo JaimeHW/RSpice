@@ -33,9 +33,11 @@ const OUTPUT_NOISE: f64 = 4.144e-18;
 ///
 /// Bounding linear interpolation between trapezoidal endpoints raised the
 /// counts from [135, 167, 472]. At reltol 1e-5 the worst midpoint error
-/// fell from 2.47 mV to 0.63 mV. Both representations are checked against
-/// the piecewise RC solution below.
-const NATIVE_CAP_POINTS: [usize; 3] = [165, 313, 1161];
+/// fell from 2.47 mV to 0.63 mV. A default TRTOL of 2, and a step rule that
+/// reads the trace's curvature without the trapezoid's ripple, moved them from
+/// [165, 313, 1161] and that error to 0.43 mV. Both representations are
+/// checked against the piecewise RC solution below.
+const NATIVE_CAP_POINTS: [usize; 3] = [169, 330, 1191];
 const RELTOLS: [&str; 3] = ["1e-2", "1e-3", "1e-5"];
 
 //=============================================================================
@@ -399,7 +401,9 @@ fn rc_voltage(time: f64, gain: f64) -> f64 {
 fn charge_step_points(authored: Option<&ModelFile>) -> [usize; 3] {
     let mut points = [0usize; 3];
     // Check the solver endpoints and the linear trace between them in volts.
-    let limits = [(0.010, 0.015), (0.005, 0.010), (0.00025, 0.00075)];
+    // The step rule lets that trace miss the curve by reltol^(2/3) of the 1 V
+    // swing, on top of what its endpoints miss: at 1e-3, 0.010 past 0.005.
+    let limits = [(0.010, 0.015), (0.005, 0.015), (0.00025, 0.00075)];
     for ((slot, reltol), (endpoint, midpoint)) in points.iter_mut().zip(RELTOLS).zip(limits) {
         let (element, include) = match authored {
             Some(model) => (

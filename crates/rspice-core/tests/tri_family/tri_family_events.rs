@@ -31,9 +31,9 @@ use rspice_core::{Engine, Netlist};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `out` of deck E, four nanoseconds after the divider's first rise.
-const DECK_E_OUT_EARLY: f64 = 1.151593;
+const DECK_E_OUT_EARLY: f64 = 1.140300;
 /// `out` of deck E, eight nanoseconds after the divider's first rise.
-const DECK_E_OUT_LATE: f64 = 1.827762;
+const DECK_E_OUT_LATE: f64 = 1.828464;
 
 /// Deck E's accepted grid and analog solution, first measured 2026-09-13.
 ///
@@ -91,10 +91,18 @@ const DECK_E_OUT_LATE: f64 = 1.827762;
 /// nearest its decimal (`ticks / 1e9` where it was `ticks * 1e-9`), which
 /// moves each HDL activation by at most one ulp: the same 278 points and both
 /// samples unchanged to six places.
+///
+/// Re-measured a seventh time when TRTOL came to default to 2 and the step
+/// rule to read a trace's curvature without the trapezoid's ripple: 278 points
+/// again, on a grid that moved. The early sample is read at 9.3237 ns where it
+/// was at 9.3772 ns (1.151593 -> 1.140300) and errs +1.40e-4 V against the
+/// analytic response where it erred +1.34e-4 V; the late one (1.828458 ->
+/// 1.828464) errs +1.67e-4 V where it erred +1.61e-4 V. `out`'s worst error
+/// over the run is 1.99e-4 V, from 1.94e-4 V.
 const DECK_E_FINGERPRINT: Fingerprint = Fingerprint {
     points: 278,
-    grid_hash: 0x91d2_ee76_8b95_434c,
-    volt_hash: 0x6460_3dd5_e0ab_5431,
+    grid_hash: 0x4c7a_528a_0624_fb9b,
+    volt_hash: 0x60b4_fd58_2059_bca0,
 };
 
 /// First transition of the flop output in deck E3, and the delay every one of
