@@ -20512,7 +20512,7 @@ D1 D 0 DMOD
         let tight = Engine::new(crate::SimulationConfig {
             transient_lte_reltol: Some(1.0e-14),
             transient_lte_abstol: Some(1.0e-18),
-            transient_trtol: 1.0e-6,
+            transient_trtol: Some(1.0e-6),
             ..base.clone()
         })
         .run_tran(&netlist, 30.0e-6, 5.0e-6)
@@ -20520,7 +20520,7 @@ D1 D 0 DMOD
         let loose = Engine::new(crate::SimulationConfig {
             transient_lte_reltol: Some(1.0),
             transient_lte_abstol: Some(1.0),
-            transient_trtol: 1.0e6,
+            transient_trtol: Some(1.0e6),
             ..base
         })
         .run_tran(&netlist, 30.0e-6, 5.0e-6)

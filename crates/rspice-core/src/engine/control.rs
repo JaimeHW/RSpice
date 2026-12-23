@@ -978,10 +978,10 @@ impl ControlCircuit {
             configured.digital_delay_type = delay_type;
         }
         if let Some(trtol) = self.settings.device_trtol
-            && configured.transient_trtol > 1.0
+            && configured.transient_trtol.is_none_or(|stated| stated > 1.0)
             && self.netlist.places_a_devices()
         {
-            configured.transient_trtol = trtol as Value;
+            configured.transient_trtol = Some(trtol as Value);
         }
         if let Some(workers) = self.settings.maximum_parallel_workers {
             configured.resource_limits.max_parallel_workers =

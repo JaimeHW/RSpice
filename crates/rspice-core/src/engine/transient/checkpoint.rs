@@ -1194,7 +1194,7 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     hash_field(
         &mut hasher,
         "transient_trtol",
-        config.transient_trtol.to_bits(),
+        config.resolved_transient_trtol().to_bits(),
     );
     hash_field(
         &mut hasher,

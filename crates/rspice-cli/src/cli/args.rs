@@ -663,7 +663,8 @@ pub struct RunArgs {
     #[arg(help_heading = "Solver")]
     pub integration_method: Option<String>,
 
-    /// Transient truncation-error tolerance (TRTOL)
+    /// Transient truncation-error tolerance (TRTOL; default: 2, or 7 with
+    /// --spice-dialect ngspice)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
     #[arg(help_heading = "Solver")]
     pub trtol: Option<f64>,

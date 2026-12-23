@@ -34,10 +34,11 @@ pub const CHGTOL: Value = 1e-14;
 /// Absolute flux-linkage tolerance for physical event conservation (weber-turns).
 pub(crate) const EVENT_FLUX_ABSTOL: Value = 1e-24;
 
-/// Default transient truncation tolerance factor.
-///
-/// Similar to SPICE TRTOL parameter.
-pub const TRTOL: Value = 7.0;
+/// Default transient truncation tolerance factor, SPICE's `TRTOL`: how many
+/// times a step's estimated truncation error may exceed its bound. This is
+/// LTspice's default; [`crate::config::SpiceDialect::default_trtol`] gives
+/// each dialect's.
+pub const TRTOL: Value = 2.0;
 
 /// Largest transistor terminal-voltage change allowed per accepted transient
 /// step (volts).

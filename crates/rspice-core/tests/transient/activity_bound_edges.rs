@@ -7,6 +7,10 @@
 //! both halves: with the bound its edges sit on a dense-step reference, and
 //! with the bound lifted the same deck moves them, so a deck cannot pass while
 //! the bound has silently stopped acting on its transistor family.
+//!
+//! The runs state TRTOL 7, ngspice's. At the default of 2 the charge error
+//! alone keeps the worst edge within 5 ps on both chains, too close to the
+//! bounded run to tell whether the bound acted.
 
 use rspice_core::engine::{Engine, SimulationConfig, TransientResult};
 use rspice_core::netlist::Netlist;
@@ -112,6 +116,7 @@ fn run(chain: &Chain, activity_bound: Option<f64>, max_step: f64) -> TransientRe
         Some(&netlist.options),
         &Default::default(),
     );
+    config.transient_trtol = Some(7.0);
     if let Some(bound) = activity_bound {
         config.transient_node_activity_bound = bound;
     }

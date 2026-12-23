@@ -1775,7 +1775,7 @@ fn legacy_bsim_junction_transient_integrates_charge_and_reports_terminal_current
                         // The prescribed grid isolates companion equations. Permit
                         // order promotion after the two startup intervals while
                         // retaining strict Newton tolerances on the deck.
-                        transient_trtol: 1e12,
+                        transient_trtol: Some(1e12),
                         locked_time_grid: Some(std::sync::Arc::new(vec![
                             0.0, 0.2e-6, 0.4e-6, 0.6e-6, 0.8e-6, 1e-6,
                         ])),

@@ -563,36 +563,43 @@ fn ccvs_source_slope_changes_have_finite_voltage_and_capacitor_charge() {
     let deck=Netlist::parse("CCVS source jets\nV1 in 0 PWL(0 0 1n 1 2n 1 3n 0)\nC1 in 0 2p\nH1 out 0 V1 3\nC2 out 0 5p\nR2 out 0 10\n.options GMIN=0 RELTOL=1e-7 ABSTOL=1e-16 VNTOL=1e-10 CHGTOL=1e-27\n.save all\n.end\n").unwrap();
     let result = ccvs_engine().run_tran(&deck, 4e-9, 5e-12).unwrap();
     let voltage = result.try_voltage_waveform_named("out").unwrap();
-    // t = 0 is the operating point and each corner row its left limit, as
-    // ngspice and Xyce publish them.
-    for (time, expected) in [(0.0, 0.0), (1e-9, -0.006), (2e-9, 0.0), (3e-9, 0.006)] {
-        let i = result.time.iter().position(|&t| t == time).unwrap();
-        assert!(
-            (voltage[i] - expected).abs() < 1e-12,
-            "V(out) at {time:e}: {}",
-            voltage[i]
-        );
-    }
-    // Each corner steps V(out) = 3 Ohm * I(V1) by 3 * C1 * 1 V/ns = 6 mV, so
-    // H1 delivers C2 * 6 mV = 3e-14 C. V(out) left of a corner is 3 * I(V1),
-    // the C1 companion current. A trapezoidal step forms it as
-    // (2 C1 / h) (v_n - v_{n-1}) - i_{n-1}: each unit-magnitude node value
-    // carries at most two roundings (source evaluation and solve), so the
-    // difference adds at most 4 C1 eps / h, and the trapezoidal rule carries
-    // every earlier step's addition forward undamped. Since the order-one
-    // restart at the previous corner, I(V1) is therefore exact to
-    // sum(4 C1 eps / h), and the charge to C2 * 3 Ohm times that. A tiny
-    // restart step dominates the sum (2.8 fs after 2 ns gives 2e-23 C).
-    let h1 = action_current(&result, "h1");
-    let mut previous_corner = 0.0;
-    for (time, expected) in [(0.0, 3e-14), (1e-9, -3e-14), (2e-9, -3e-14), (3e-9, 3e-14)] {
+    // V(out) left of a corner is 3 Ohm * I(V1), the C1 companion current. A
+    // trapezoidal step forms it as (2 C1 / h) (v_n - v_{n-1}) - i_{n-1}: each
+    // unit-magnitude node value carries at most two roundings (source
+    // evaluation and solve), so the difference adds at most 4 C1 eps / h, and
+    // the trapezoidal rule carries every earlier step's addition forward
+    // undamped. Since the order-one restart at the previous corner, I(V1) is
+    // therefore exact to sum(4 C1 eps / h). A tiny restart step dominates the
+    // sum: 2.8 fs after a corner gives 6e-13 A.
+    let current_roundoff = |previous_corner: f64, time: f64| -> f64 {
         let inverse_steps: f64 = result
             .time
             .windows(2)
             .filter(|step| step[0] >= previous_corner && step[1] <= time)
             .map(|step| 1.0 / (step[1] - step[0]))
             .sum();
-        let roundoff = 5e-12 * 3.0 * 4.0 * 2e-12 * f64::EPSILON * inverse_steps;
+        4.0 * 2e-12 * f64::EPSILON * inverse_steps
+    };
+    // t = 0 is the operating point and each corner row its left limit, as
+    // ngspice and Xyce publish them.
+    let mut previous_corner = 0.0;
+    for (time, expected) in [(0.0, 0.0), (1e-9, -0.006), (2e-9, 0.0), (3e-9, 0.006)] {
+        let i = result.time.iter().position(|&t| t == time).unwrap();
+        let roundoff = 3.0 * current_roundoff(previous_corner, time);
+        assert!(
+            (voltage[i] - expected).abs() <= roundoff,
+            "V(out) at {time:e}: {} (roundoff bound {roundoff:e})",
+            voltage[i]
+        );
+        previous_corner = time;
+    }
+    // Each corner steps V(out) = 3 Ohm * I(V1) by 3 * C1 * 1 V/ns = 6 mV, so
+    // H1 delivers C2 * 6 mV = 3e-14 C, exact to C2 * 3 Ohm times the
+    // current's roundoff.
+    let h1 = action_current(&result, "h1");
+    let mut previous_corner = 0.0;
+    for (time, expected) in [(0.0, 3e-14), (1e-9, -3e-14), (2e-9, -3e-14), (3e-9, 3e-14)] {
+        let roundoff = 5e-12 * 3.0 * current_roundoff(previous_corner, time);
         let actual = h1
             .points
             .iter()

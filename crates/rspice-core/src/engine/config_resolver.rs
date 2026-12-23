@@ -222,12 +222,13 @@ pub fn resolve_simulation_config(
             integration_method = method;
         }
         if let Some(trtol) = opts.trtol {
-            transient_trtol = trtol;
+            transient_trtol = Some(trtol);
         }
+        // Every default is above 1 where TRTOL applies.
         if let Some(trtol) = opts.xtrtol
-            && transient_trtol > 1.0
+            && transient_trtol.is_none_or(|stated| stated > 1.0)
         {
-            transient_trtol = trtol;
+            transient_trtol = Some(trtol);
         }
         if let Some(absolute) = opts.eventfluxtol {
             resolved.transient_event_flux_abstol = absolute;
@@ -374,8 +375,8 @@ pub fn resolve_simulation_config(
     if let Some(method) = overrides.integration_method {
         integration_method = method;
     }
-    if let Some(trtol) = overrides.transient_trtol {
-        transient_trtol = trtol;
+    if overrides.transient_trtol.is_some() {
+        transient_trtol = overrides.transient_trtol;
     }
     if let Some(absolute) = overrides.transient_event_flux_abstol {
         resolved.transient_event_flux_abstol = absolute;
@@ -698,7 +699,7 @@ mod tests {
     #[test]
     fn deck_trtol_updates_transient_tolerance_factor() {
         let base = SimulationConfig {
-            transient_trtol: 5.0,
+            transient_trtol: Some(5.0),
             ..Default::default()
         };
         let options = NetlistSimulationOptions {
@@ -709,7 +710,7 @@ mod tests {
         let resolved =
             resolve_simulation_config(&base, Some(&options), &SimulationConfigOverrides::default());
 
-        assert_eq!(resolved.transient_trtol, 2.25);
+        assert_eq!(resolved.transient_trtol, Some(2.25));
     }
 
     #[test]
@@ -1132,7 +1133,7 @@ mod tests {
 
         let resolved = resolve_simulation_config(&base, Some(&options), &overrides);
 
-        assert_eq!(resolved.transient_trtol, 4.5);
+        assert_eq!(resolved.transient_trtol, Some(4.5));
     }
 
     #[test]

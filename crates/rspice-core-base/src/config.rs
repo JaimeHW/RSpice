@@ -706,6 +706,19 @@ impl SpiceDialect {
         }
     }
 
+    /// How many times a step's estimated truncation error may exceed its
+    /// bound where the run states no `TRTOL`: LTspice's factor for the
+    /// best-available dialect, and ngspice's for its own. Xyce's step control
+    /// has no such factor.
+    #[must_use]
+    pub const fn default_trtol(self) -> Value {
+        match self {
+            Self::BestAvailable => crate::constants::TRTOL,
+            Self::Ngspice => 7.0,
+            Self::Xyce => 1.0,
+        }
+    }
+
     /// The pair a Verilog-A model's `$vt` reads under this dialect, which is
     /// the pair the dialect's simulator compiles Verilog-A with: CODATA 2018
     /// for the best-available dialect, as its native devices read; Xyce's
@@ -836,8 +849,10 @@ pub struct SimulationConfig {
     /// Realized as real capacitors, one per node, exactly as ngspice does
     /// (`inppas4.c`). Unset means none.
     pub cshunt: Option<Value>,
-    /// Transient truncation tolerance factor for charge-state timestep control.
-    pub transient_trtol: Value,
+    /// Explicit transient truncation tolerance factor (`TRTOL`) for
+    /// charge-state timestep control. `None` uses the dialect's own; see
+    /// [`Self::resolved_transient_trtol`].
+    pub transient_trtol: Option<Value>,
     /// Absolute flux-linkage tolerance at physical transient events, in
     /// weber-turns. Finite and positive; independent of charge tolerance and
     /// ordinary inductor timestep truncation. Defaults to 1e-24.
@@ -1033,7 +1048,9 @@ impl SimulationConfig {
         {
             return Err(SimulationConfigError::InvalidDigitalDelayType(delay_type));
         }
-        validate_positive("transient_trtol", self.transient_trtol)?;
+        if let Some(trtol) = self.transient_trtol {
+            validate_positive("transient_trtol", trtol)?;
+        }
         validate_positive(
             "transient_event_flux_abstol",
             self.transient_event_flux_abstol,
@@ -1179,6 +1196,17 @@ impl SimulationConfig {
         match self.jfet_level2_model {
             JfetLevel2Model::DialectDefault => self.spice_dialect.default_jfet_level2_model(),
             model => model,
+        }
+    }
+
+    /// The truncation tolerance factor a transient steps by: the stated one,
+    /// or the dialect's own. Xyce's step control reads no `TRTOL`, so a stated
+    /// one does not apply under its dialect.
+    #[must_use]
+    pub fn resolved_transient_trtol(&self) -> Value {
+        match (self.spice_dialect, self.transient_trtol) {
+            (SpiceDialect::BestAvailable | SpiceDialect::Ngspice, Some(trtol)) => trtol,
+            (dialect, _) => dialect.default_trtol(),
         }
     }
 }
@@ -1421,7 +1449,7 @@ impl Default for SimulationConfig {
             device_voltage_limiting: true,
             rshunt: None,
             cshunt: None,
-            transient_trtol: crate::constants::TRTOL,
+            transient_trtol: None,
             transient_event_flux_abstol: crate::constants::EVENT_FLUX_ABSTOL,
             transient_lte_reltol: None,
             transient_lte_abstol: None,

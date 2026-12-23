@@ -192,7 +192,7 @@ fn settings(
             "dc_transfer_max_iterations":effective.dc_transfer_max_iterations,
             "min_timestep":effective.min_timestep,"max_timestep":effective.max_timestep,
             "integration_method":format!("{:?}",effective.integration_method),
-            "trtol":effective.transient_trtol,"event_flux_abstol":effective.transient_event_flux_abstol,
+            "trtol":effective.resolved_transient_trtol(),"event_flux_abstol":effective.transient_event_flux_abstol,
             "abstol":effective.tolerance,"reltol":conv.voltage_reltol,"residual_reltol":conv.residual_reltol,
             "voltage_abstol":conv.voltage_abstol,"current_abstol":conv.current_abstol,"charge_abstol":conv.charge_abstol,
             "gmin_initial":conv.gmin_initial,"pivot_tolerance":effective.matrix_pivot_tolerance,

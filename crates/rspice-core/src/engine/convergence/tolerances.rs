@@ -112,20 +112,14 @@ impl Engine {
 
     #[inline]
     pub(crate) fn transient_trtol(&self) -> Value {
-        match self.config.spice_dialect {
-            // Xyce's StepErrorControl accepts normalized DAE-Q error at one;
-            // ngspice's CKTterr applies the independent TRTOL multiplier
-            // (default seven). RSpice's device charge estimators feed the
-            // same accepted-history Q error into both dialect paths, so the
-            // multiplier must remain dialect-specific.
-            SpiceDialect::Xyce => 1.0,
-            SpiceDialect::BestAvailable | SpiceDialect::Ngspice => {
-                Self::sanitize_positive_tolerance(
-                    self.config.transient_trtol,
-                    crate::constants::TRTOL,
-                )
-            }
-        }
+        // Xyce's StepErrorControl accepts normalized DAE-Q error at one, where
+        // SPICE's CKTterr applies the independent TRTOL multiplier. RSpice's
+        // device charge estimators feed the same accepted-history Q error into
+        // every dialect's path, so the multiplier is the dialect's own.
+        Self::sanitize_positive_tolerance(
+            self.config.resolved_transient_trtol(),
+            self.config.spice_dialect.default_trtol(),
+        )
     }
 
     #[inline]
@@ -699,7 +693,6 @@ mod tests {
             assert_eq!(engine.transient_nonlinear_deltaxtol(), 1.0);
             assert_eq!(engine.transient_nonlinear_rhstol(), 0.75);
             assert!(engine.transient_enforce_device_convergence());
-            assert_eq!(engine.transient_trtol(), crate::constants::TRTOL);
         }
 
         engine.config.spice_dialect = SpiceDialect::Xyce;
@@ -708,7 +701,20 @@ mod tests {
         assert_eq!(engine.transient_nonlinear_deltaxtol(), 0.33);
         assert_eq!(engine.transient_nonlinear_rhstol(), 1.0e-2);
         assert!(engine.transient_enforce_device_convergence());
-        assert_eq!(engine.transient_trtol(), 1.0);
+
+        // Unstated, TRTOL is LTspice's 2 and ngspice's 7, and Xyce, which has
+        // none, steps by the bound itself whatever is stated.
+        for (dialect, unstated, stated) in [
+            (SpiceDialect::BestAvailable, 2.0, 3.0),
+            (SpiceDialect::Ngspice, 7.0, 3.0),
+            (SpiceDialect::Xyce, 1.0, 1.0),
+        ] {
+            engine.config.spice_dialect = dialect;
+            engine.config.transient_trtol = None;
+            assert_eq!(engine.transient_trtol(), unstated, "{dialect:?}");
+            engine.config.transient_trtol = Some(3.0);
+            assert_eq!(engine.transient_trtol(), stated, "{dialect:?}");
+        }
 
         engine.config.transient_enforce_device_convergence = Some(false);
         assert!(!engine.transient_enforce_device_convergence());

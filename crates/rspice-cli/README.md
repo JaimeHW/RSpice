@@ -631,7 +631,7 @@ Solver:
 | `--event-flux-abstol TOL` | Flux-linkage conservation tolerance at physical transient events, in weber-turns (`EVENTFLUXTOL`, default `1e-24`) |
 | `--residual-reltol TOL` | Relative residual tolerance for equation convergence checks |
 | `--gmin G` | Initial GMIN for convergence aids |
-| `--trtol TOL` | Transient truncation-error tolerance (`TRTOL`) |
+| `--trtol TOL` | Transient truncation-error tolerance (`TRTOL`); 2 by default, 7 with `--spice-dialect ngspice` |
 | `--min-step TIME`, `--max-step TIME` | Transient timestep bounds |
 | `--integration-method METHOD` | `trap` (the default), `gear`, `euler` or `trapgear` (trapezoidal, switching to Gear-2 on ringing) |
 | `--convergence MODE` | DC convergence preset: `fast`, `default` or `robust` |

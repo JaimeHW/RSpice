@@ -473,7 +473,7 @@ fn every_stated_option_round_trips_through_the_deck_at_full_precision() {
     assert_eq!(resolved.matrix_absolute_pivot_tolerance, 3.25e-7);
     assert_eq!(resolved.max_iterations, 37);
     assert_eq!(resolved.transient_max_iterations, 37);
-    assert_eq!(resolved.transient_trtol, 3.25e-7);
+    assert_eq!(resolved.transient_trtol, Some(3.25e-7));
     assert_eq!(resolved.transient_lte_reltol, Some(3.25e-7));
     assert_eq!(resolved.transient_lte_abstol, Some(3.25e-7));
     assert_eq!(resolved.min_timestep, 3.25e-7);
