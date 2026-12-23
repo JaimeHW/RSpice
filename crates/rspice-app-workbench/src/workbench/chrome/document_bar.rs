@@ -1527,11 +1527,18 @@ pub fn close_document(
     if !state.commit_pending_edit() {
         return false;
     }
-    let was_active = authoritative_active_document(state, documents).as_ref() == Some(document);
-    let fallback = documents
-        .get(closed_index + 1)
-        .or_else(|| documents.get(closed_index.saturating_sub(1)))
-        .map(|document| document.id.clone());
+    // The document in front stays in front when another one closes. A cell
+    // view is brought forward to close, so the one it covered is put back.
+    let shown = authoritative_active_document(state, documents);
+    let was_active = shown.as_ref() == Some(document);
+    let fallback = if was_active {
+        documents
+            .get(closed_index + 1)
+            .or_else(|| documents.get(closed_index.saturating_sub(1)))
+            .map(|document| document.id.clone())
+    } else {
+        shown
+    };
 
     let closed = state.close_owned_document(document).unwrap_or_else(|| {
         state.workbench_mut().documents.close(document);
