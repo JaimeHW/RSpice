@@ -230,18 +230,16 @@ pub(super) fn materialize(
         selected.rules(),
     );
     record.location = selected.location.clone();
-    record.supply = match (selected.supply_net(), selected.stated_supply()) {
-        (Some(net), _) => Some(crate::circuit::ConverterSupply::new(
-            selected.stated_supply().unwrap_or(bridge.vcc),
-            Some(net.to_owned()),
-            crate::circuit::ConverterSource::ConnectStatement,
-        )),
-        (None, Some(level)) => Some(crate::circuit::ConverterSupply::new(
-            level,
-            None,
-            crate::circuit::ConverterSource::ConnectStatement,
-        )),
-        (None, None) => None,
+    record.supply = match super::connect_modules::planned_supply_authority(bridge) {
+        super::connect_modules::SupplyAuthority::Statement { net, level } => {
+            Some(crate::circuit::ConverterSupply::new(
+                level.unwrap_or(bridge.vcc),
+                net.map(str::to_owned),
+                crate::circuit::ConverterSource::ConnectStatement,
+            ))
+        }
+        super::connect_modules::SupplyAuthority::Attribute
+        | super::connect_modules::SupplyAuthority::Deck => None,
     };
     record.supply_ports = selected
         .supply_bindings

@@ -669,19 +669,10 @@ pub(super) fn live_supply_net(bridge: &super::PlannedXspiceAutoBridge) -> Option
         return None;
     }
     #[cfg(feature = "veriloga")]
-    if let Some(selected) = &bridge.connect_module {
-        if let Some(net) = selected.supply_net() {
-            return Some(net);
-        }
-        // An HDL port's supplySensitivity outranks a numeric vsup.
-        if selected.states_supply()
-            && !bridge
-                .supply
-                .as_ref()
-                .is_some_and(SupplyDerivation::is_attribute)
-        {
-            return None;
-        }
+    if let super::connect_modules::SupplyAuthority::Statement { net, .. } =
+        super::connect_modules::planned_supply_authority(bridge)
+    {
+        return net;
     }
     match bridge.supply.as_ref()? {
         SupplyDerivation::Derived { node, .. } => Some(node),

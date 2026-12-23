@@ -6,13 +6,14 @@
 //! it hands that planner a boundary the engine found, and it turns the module
 //! the planner names into a built-in bridge or an executable authored body.
 //!
-//! # Why the boundary is the auto-bridge planner's and not a second pass
+//! # Where the boundary comes from
 //!
-//! `super::plan_xspice_auto_bridges` is the one place that answers "is this
-//! node a boundary, and which way does it face". A connect module changes
-//! *which model* bridges a node, never whether the node is a boundary, so this
-//! runs after that planner and reads its answers. There is no second search
-//! for boundaries, which is what keeps the two from ever disagreeing.
+//! Two planners answer "is this node a boundary, and which way does it face":
+//! `super::plan_xspice_auto_bridges` for the event ports of code models, and
+//! `super::mixed_boundaries::plan_conversions` for the ports of modules. A
+//! connect module changes *which model* bridges a node, never whether the node
+//! is a boundary, so nothing here searches for one: it runs on the answers of
+//! those planners.
 //!
 //! # What a flat deck's boundary looks like to clause 7
 //!
@@ -224,6 +225,54 @@ impl PlannedConnectModule {
             earlier_signature: self.signature() == Some(BuiltinSignature::Legacy),
         }
     }
+}
+
+/// Who decides a boundary's supply, the first of these that speaks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum SupplyAuthority<'a> {
+    /// The connect statement's `vsup`: the net it names, or the level it
+    /// states.
+    Statement {
+        net: Option<&'a str>,
+        level: Option<f64>,
+    },
+    /// The HDL port's `supplySensitivity` attribute. It outranks a level a
+    /// statement states, and a net a statement names outranks it.
+    Attribute,
+    /// The deck: its supply parameter, a rail, a driving part or the default.
+    Deck,
+}
+
+/// Who decides the supply of a boundary `selected` converts, whose HDL port
+/// has the attribute when `attributed`. Every reader of a boundary's supply
+/// asks this, so the level, the live net, the report and the converter's
+/// record cannot rank the three differently.
+pub(super) fn supply_authority(
+    selected: Option<&PlannedConnectModule>,
+    attributed: bool,
+) -> SupplyAuthority<'_> {
+    let net = selected.and_then(PlannedConnectModule::supply_net);
+    let level = selected.and_then(PlannedConnectModule::stated_supply);
+    if net.is_some() || (level.is_some() && !attributed) {
+        SupplyAuthority::Statement { net, level }
+    } else if attributed {
+        SupplyAuthority::Attribute
+    } else {
+        SupplyAuthority::Deck
+    }
+}
+
+/// [`supply_authority`] of a planned boundary.
+pub(super) fn planned_supply_authority(
+    bridge: &super::PlannedXspiceAutoBridge,
+) -> SupplyAuthority<'_> {
+    supply_authority(
+        bridge.connect_module.as_ref(),
+        bridge
+            .supply
+            .as_ref()
+            .is_some_and(super::boundary_supply::SupplyDerivation::is_attribute),
+    )
 }
 
 /// The discrete discipline a boundary port converts as. A digital port
@@ -1268,22 +1317,17 @@ pub(super) fn event_node_drivers(
     circuit: &crate::CircuitData,
     node: usize,
 ) -> Vec<(String, String, usize)> {
-    use crate::xspice::{PortConnection, PortDirection};
+    use crate::xspice::PortDirection;
     let mut drivers = Vec::new();
     for instance in &circuit.xspice_instances {
         for (port_index, port) in instance.ports().iter().enumerate() {
             if !matches!(port.direction, PortDirection::Out | PortDirection::InOut) {
                 continue;
             }
-            let nodes: Vec<usize> = match instance.connection_at(port_index) {
-                Some(PortConnection::Digital(n) | PortConnection::DigitalInverted(n)) => vec![*n],
-                Some(PortConnection::DigitalVector(nodes)) => nodes.clone(),
-                Some(PortConnection::DigitalVectorMapped(nodes)) => {
-                    nodes.iter().map(|mapped| mapped.node).collect()
-                }
-                _ => continue,
+            let Some(connection) = instance.connection_at(port_index) else {
+                continue;
             };
-            for (element, connected) in nodes.into_iter().enumerate() {
+            for (element, connected) in connection.digital_nodes().enumerate() {
                 if connected == node {
                     drivers.push((instance.name.clone(), port.name.clone(), element));
                 }

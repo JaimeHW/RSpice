@@ -517,7 +517,7 @@ impl CircuitData {
     /// `instance (model)`, the model being the converter module the build's
     /// insertion record gives an inserted one.
     fn event_net_drivers(&self, node: usize) -> Vec<String> {
-        use crate::xspice::{PortConnection, PortDirection};
+        use crate::xspice::PortDirection;
         self.xspice_instances
             .iter()
             .filter(|instance| {
@@ -527,15 +527,7 @@ impl CircuitData {
                     .zip(instance.connections())
                     .any(|(port, connection)| {
                         port.direction != PortDirection::In
-                            && match connection {
-                                PortConnection::Digital(net)
-                                | PortConnection::DigitalInverted(net) => *net == node,
-                                PortConnection::DigitalVector(nets) => nets.contains(&node),
-                                PortConnection::DigitalVectorMapped(nets) => {
-                                    nets.iter().any(|net| net.node == node)
-                                }
-                                _ => false,
-                            }
+                            && connection.digital_nodes().any(|net| net == node)
                     })
             })
             .map(|instance| {
@@ -1445,21 +1437,11 @@ impl CircuitData {
         instance: &crate::xspice::XspiceInstance,
         element: usize,
     ) -> Option<usize> {
-        use crate::xspice::{PortConnection, PortDirection};
         let index = instance
             .ports()
             .iter()
-            .position(|port| port.direction == PortDirection::Out)?;
-        match instance.connection_at(index)? {
-            PortConnection::Digital(node) | PortConnection::DigitalInverted(node) => {
-                (element == 0).then_some(*node)
-            }
-            PortConnection::DigitalVector(nodes) => nodes.get(element).copied(),
-            PortConnection::DigitalVectorMapped(nodes) => {
-                nodes.get(element).map(|connection| connection.node)
-            }
-            _ => None,
-        }
+            .position(|port| port.direction == crate::xspice::PortDirection::Out)?;
+        instance.connection_at(index)?.digital_nodes().nth(element)
     }
 
     /// The mixed module port bound to one event net, as `instance.port`.

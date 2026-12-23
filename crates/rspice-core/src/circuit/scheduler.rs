@@ -717,7 +717,7 @@ pub(in crate::circuit) fn swap_candidate_ledgers_of(
 fn code_model_reach(
     instances: &[crate::xspice::SharedXspiceInstance],
 ) -> Vec<crate::xspice::verilog::CodeModelReach> {
-    use crate::xspice::{PortConnection, PortDirection};
+    use crate::xspice::PortDirection;
     instances
         .iter()
         .map(|instance| {
@@ -728,18 +728,7 @@ fn code_model_reach(
                 if !matches!(port.direction, PortDirection::Out | PortDirection::InOut) {
                     continue;
                 }
-                match connection {
-                    PortConnection::Digital(node)
-                    | PortConnection::DigitalInverted(node)
-                    | PortConnection::Real(node) => writes.push(*node),
-                    PortConnection::DigitalVector(nodes) | PortConnection::RealVector(nodes) => {
-                        writes.extend(nodes);
-                    }
-                    PortConnection::DigitalVectorMapped(nodes) => {
-                        writes.extend(nodes.iter().map(|connection| connection.node));
-                    }
-                    _ => {}
-                }
+                writes.extend(connection.event_nodes());
             }
             crate::xspice::verilog::CodeModelReach {
                 reads,

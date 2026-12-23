@@ -835,16 +835,47 @@ pub enum PortConnection {
 }
 
 impl PortConnection {
+    /// The digital nodes the port connects, in element order.
+    pub(crate) fn digital_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        let (single, plain, mapped) = match self {
+            Self::Digital(node) | Self::DigitalInverted(node) => (Some(*node), &[][..], &[][..]),
+            Self::DigitalVector(nodes) => (None, &nodes[..], &[][..]),
+            Self::DigitalVectorMapped(elements) => (None, &[][..], &elements[..]),
+            // Named one by one, so that a new kind of connection is decided on.
+            Self::Real(_)
+            | Self::RealVector(_)
+            | Self::Analog(_)
+            | Self::Differential(_, _)
+            | Self::AnalogVector(_)
+            | Self::TypedAnalogVector(_)
+            | Self::CurrentProbe { .. }
+            | Self::CurrentOutput { .. }
+            | Self::VoltageOutput { .. }
+            | Self::Hybrid { .. }
+            | Self::BranchCurrent { .. }
+            | Self::NamedBranchCurrent { .. }
+            | Self::NamedCurrentSource { .. }
+            | Self::Null => (None, &[][..], &[][..]),
+        };
+        single
+            .into_iter()
+            .chain(plain.iter().copied())
+            .chain(mapped.iter().map(|element| element.node))
+    }
+
+    /// The real-valued event nodes the port connects, in element order.
+    pub(crate) fn real_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        let nodes = match self {
+            Self::Real(node) => std::slice::from_ref(node),
+            Self::RealVector(nodes) => &nodes[..],
+            _ => &[],
+        };
+        nodes.iter().copied()
+    }
+
     /// The event nodes the port connects, digital or real, in element order.
-    pub(crate) fn event_nodes(&self) -> Vec<usize> {
-        match self {
-            Self::Digital(node) | Self::DigitalInverted(node) | Self::Real(node) => vec![*node],
-            Self::DigitalVector(nodes) | Self::RealVector(nodes) => nodes.clone(),
-            Self::DigitalVectorMapped(elements) => {
-                elements.iter().map(|element| element.node).collect()
-            }
-            _ => Vec::new(),
-        }
+    pub(crate) fn event_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.digital_nodes().chain(self.real_nodes())
     }
 
     /// Terminals of an analog output; branch-current inputs have no output terminals.

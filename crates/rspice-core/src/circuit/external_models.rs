@@ -708,28 +708,11 @@ fn mark_xspice_event_connection_nets(
     kinds: &mut NetKinds,
     connection: &crate::xspice::PortConnection,
 ) {
-    use crate::xspice::PortConnection;
-    match connection {
-        PortConnection::Digital(node) | PortConnection::DigitalInverted(node) => {
-            kinds.register(*node, NetKind::Digital);
-        }
-        PortConnection::Real(node) => kinds.register(*node, NetKind::Real),
-        PortConnection::DigitalVector(vector) => {
-            for &node in vector {
-                kinds.register(node, NetKind::Digital);
-            }
-        }
-        PortConnection::RealVector(vector) => {
-            for &node in vector {
-                kinds.register(node, NetKind::Real);
-            }
-        }
-        PortConnection::DigitalVectorMapped(vector) => {
-            for connection in vector {
-                kinds.register(connection.node, NetKind::Digital);
-            }
-        }
-        _ => {}
+    for node in connection.digital_nodes() {
+        kinds.register(node, NetKind::Digital);
+    }
+    for node in connection.real_nodes() {
+        kinds.register(node, NetKind::Real);
     }
 }
 

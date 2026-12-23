@@ -3549,23 +3549,6 @@ fn collect_flat_analog_nodes(
     }
 }
 
-fn collect_real_connection_nodes(
-    nodes: &mut BTreeSet<usize>,
-    connection: &crate::xspice::PortConnection,
-) {
-    use crate::xspice::PortConnection;
-
-    match connection {
-        PortConnection::Real(node) => insert_non_ground_node(nodes, *node),
-        PortConnection::RealVector(vector) => {
-            for node in vector {
-                insert_non_ground_node(nodes, *node);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn collect_analog_connection_nodes(
     nodes: &mut BTreeSet<usize>,
     connection: &crate::xspice::PortConnection,
@@ -3629,97 +3612,8 @@ fn count_discrete_connection_endpoints(
     endpoints: &mut BTreeMap<usize, usize>,
     connection: &crate::xspice::PortConnection,
 ) {
-    use crate::xspice::PortConnection;
-
-    let mut count = |node: usize| {
-        if node > 0 {
-            *endpoints.entry(node).or_insert(0) += 1;
-        }
-    };
-    match connection {
-        PortConnection::Digital(node)
-        | PortConnection::DigitalInverted(node)
-        | PortConnection::Real(node) => count(*node),
-        PortConnection::DigitalVector(vector) | PortConnection::RealVector(vector) => {
-            for &node in vector {
-                count(node);
-            }
-        }
-        PortConnection::DigitalVectorMapped(vector) => {
-            for connection in vector {
-                count(connection.node);
-            }
-        }
-        PortConnection::Analog(_)
-        | PortConnection::Differential(_, _)
-        | PortConnection::AnalogVector(_)
-        | PortConnection::TypedAnalogVector(_)
-        | PortConnection::CurrentProbe { .. }
-        | PortConnection::CurrentOutput { .. }
-        | PortConnection::VoltageOutput { .. }
-        | PortConnection::Hybrid { .. }
-        | PortConnection::BranchCurrent { .. }
-        | PortConnection::NamedBranchCurrent { .. }
-        | PortConnection::NamedCurrentSource { .. }
-        | PortConnection::Null => {}
-    }
-}
-
-fn register_explicit_digital_bridge_coverage(
-    nodes: &mut BTreeMap<usize, XspiceExplicitDigitalBridgeCoverage>,
-    connection: &crate::xspice::PortConnection,
-    kind: XspiceAutoBridgeKind,
-) {
-    use crate::xspice::PortConnection;
-
-    let mut register = |node: usize| {
-        if node > 0 {
-            nodes.entry(node).or_default().register(kind);
-        }
-    };
-
-    match connection {
-        PortConnection::Digital(node) | PortConnection::DigitalInverted(node) => register(*node),
-        PortConnection::DigitalVector(vector) => {
-            for node in vector {
-                register(*node);
-            }
-        }
-        PortConnection::DigitalVectorMapped(vector) => {
-            for connection in vector {
-                register(connection.node);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn register_digital_connection_nodes(
-    nodes: &mut BTreeMap<usize, XspiceAutoBridgeUsage>,
-    connection: &crate::xspice::PortConnection,
-    direction: crate::xspice::PortDirection,
-) {
-    use crate::xspice::PortConnection;
-
-    let mut register = |node: usize| {
-        if node > 0 {
-            nodes.entry(node).or_default().register(direction);
-        }
-    };
-
-    match connection {
-        PortConnection::Digital(node) | PortConnection::DigitalInverted(node) => register(*node),
-        PortConnection::DigitalVector(vector) => {
-            for node in vector {
-                register(*node);
-            }
-        }
-        PortConnection::DigitalVectorMapped(vector) => {
-            for connection in vector {
-                register(connection.node);
-            }
-        }
-        _ => {}
+    for node in connection.event_nodes().filter(|node| *node > 0) {
+        *endpoints.entry(node).or_insert(0) += 1;
     }
 }
 
@@ -3729,47 +3623,19 @@ fn register_digital_connection_family(
     family: Option<&str>,
     depth: usize,
 ) {
-    use crate::xspice::PortConnection;
-
     let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
         return;
     };
-    let family = family.to_string();
-    let mut register = |node: usize| {
-        if node == 0 {
-            return;
+    for node in connection.digital_nodes().filter(|node| *node > 0) {
+        if nodes.get(&node).is_none_or(|held| depth > held.depth) {
+            nodes.insert(
+                node,
+                XspiceAutoBridgeFamilyCandidate {
+                    depth,
+                    family: family.to_string(),
+                },
+            );
         }
-        match nodes.get_mut(&node) {
-            Some(candidate) if depth > candidate.depth => {
-                candidate.depth = depth;
-                candidate.family = family.clone();
-            }
-            Some(_) => {}
-            None => {
-                nodes.insert(
-                    node,
-                    XspiceAutoBridgeFamilyCandidate {
-                        depth,
-                        family: family.clone(),
-                    },
-                );
-            }
-        }
-    };
-
-    match connection {
-        PortConnection::Digital(node) | PortConnection::DigitalInverted(node) => register(*node),
-        PortConnection::DigitalVector(vector) => {
-            for node in vector {
-                register(*node);
-            }
-        }
-        PortConnection::DigitalVectorMapped(vector) => {
-            for connection in vector {
-                register(connection.node);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -3782,31 +3648,17 @@ fn register_real_connection_nodes(
     connection: &crate::xspice::PortConnection,
     direction: crate::xspice::PortDirection,
 ) {
-    use crate::xspice::{PortConnection, PortDirection};
+    use crate::xspice::PortDirection;
 
     let outputs = direction_outputs_events(direction);
     let inputs = matches!(direction, PortDirection::In | PortDirection::InOut);
     if !outputs && !inputs {
         return;
     }
-
-    let mut register = |node: usize| {
-        if node == 0 {
-            return;
-        }
+    for node in connection.real_nodes().filter(|node| *node > 0) {
         let usage = nodes.entry(node).or_default();
         usage.real_output |= outputs;
         usage.real_input |= inputs;
-    };
-
-    match connection {
-        PortConnection::Real(node) => register(*node),
-        PortConnection::RealVector(vector) => {
-            for node in vector {
-                register(*node);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -3844,13 +3696,15 @@ fn explicit_digital_bridge_kind_for_port(
     }
 }
 
-/// The one bridge planner.
+/// Plans the converters of the code models' event ports: the three digital
+/// bridges, and the two real-event ones added by the `Real` arm below.
 ///
-/// Every route that puts a converter between the matrix and an event world
-/// comes through here: the three digital bridges, and the two real-event ones
-/// added by the `Real` arm below. A second planner beside it would mean two
-/// answers to "is this node a boundary", and the only way to keep them
-/// agreeing would be to keep them identical.
+/// The ports of Verilog modules have a planner of their own,
+/// [`mixed_boundaries::plan_conversions`], because the two worlds convert
+/// different nets: ngspice puts one bridge on a node that has both kinds of
+/// connection, the LRM converts at each port. `module_nodes` are the nodes this
+/// planner leaves to that one. The converters of both are added to the circuit
+/// by [`add_planned_xspice_auto_bridges`].
 ///
 /// # Where a Verilog-AMS connect module joins
 ///
@@ -3890,10 +3744,11 @@ fn plan_xspice_auto_bridges(
         return Ok(Vec::new());
     }
     let mut analog_nodes = BTreeSet::new();
-    let mut digital_nodes = BTreeMap::new();
+    let mut digital_nodes: BTreeMap<usize, XspiceAutoBridgeUsage> = BTreeMap::new();
     let mut digital_node_families = BTreeMap::new();
     let mut real_nodes: BTreeMap<usize, XspiceRealBridgeUsage> = BTreeMap::new();
-    let mut explicit_digital_bridge_coverage = BTreeMap::new();
+    let mut explicit_digital_bridge_coverage: BTreeMap<usize, XspiceExplicitDigitalBridgeCoverage> =
+        BTreeMap::new();
     let mut explicit_real_bridge_nodes = BTreeSet::new();
 
     collect_flat_analog_nodes(&mut analog_nodes, circuit, flat_elements);
@@ -3919,22 +3774,30 @@ fn plan_xspice_auto_bridges(
                 if let Some(kind) =
                     explicit_digital_bridge_kind_for_port(instance.model_name(), port)
                 {
-                    register_explicit_digital_bridge_coverage(
-                        &mut explicit_digital_bridge_coverage,
-                        connection,
-                        kind,
-                    );
+                    for node in connection.digital_nodes().filter(|node| *node > 0) {
+                        explicit_digital_bridge_coverage
+                            .entry(node)
+                            .or_default()
+                            .register(kind);
+                    }
                 }
                 continue;
             }
             if explicit_real_bridge {
-                collect_real_connection_nodes(&mut explicit_real_bridge_nodes, connection);
+                for node in connection.real_nodes() {
+                    insert_non_ground_node(&mut explicit_real_bridge_nodes, node);
+                }
                 continue;
             }
 
             collect_analog_connection_nodes(&mut analog_nodes, connection);
             if port.default_type == crate::xspice::PortType::Digital {
-                register_digital_connection_nodes(&mut digital_nodes, connection, port.direction);
+                for node in connection.digital_nodes().filter(|node| *node > 0) {
+                    digital_nodes
+                        .entry(node)
+                        .or_default()
+                        .register(port.direction);
+                }
                 register_digital_connection_family(
                     &mut digital_node_families,
                     connection,
@@ -4051,7 +3914,7 @@ fn event_port_owners(circuit: &CircuitData) -> BTreeMap<usize, (String, String)>
             let Some(connection) = instance.connection_at(port_idx) else {
                 continue;
             };
-            let nodes = connection.event_nodes();
+            let nodes: Vec<usize> = connection.event_nodes().collect();
             for (element, &node) in nodes.iter().enumerate().filter(|(_, node)| **node > 0) {
                 owners.entry(node).or_insert_with(|| {
                     let port = if nodes.len() > 1 {
@@ -4152,11 +4015,12 @@ fn report_planned_xspice_auto_bridge_supplies(
                 }
                 continue;
             }
-            if let Some(net) = selected.supply_net() {
-                boundary_supply::report_declared_live(&node_label, net);
-                continue;
-            }
-            if selected.states_supply() && !derivation.is_attribute() {
+            if let connect_modules::SupplyAuthority::Statement { net, .. } =
+                connect_modules::planned_supply_authority(bridge)
+            {
+                if let Some(net) = net {
+                    boundary_supply::report_declared_live(&node_label, net);
+                }
                 continue;
             }
             // An authored body converts against its supply ports and the
@@ -6456,26 +6320,17 @@ fn add_connect_rule_converter(
         .unwrap_or_else(|| circuit.node_names_sorted());
     let node_label = xspice_auto_bridge_node_label(Some(&names), bridge.node);
     let net = boundary_supply::live_supply_net(bridge).map(str::to_string);
-    // An HDL port's supplySensitivity outranks a numeric vsup.
-    let attributed = bridge
-        .supply
-        .as_ref()
-        .is_some_and(boundary_supply::SupplyDerivation::is_attribute);
-    let stated = !attributed
-        && selected
-            .is_some_and(|selected| selected.supply_net().is_some() || selected.states_supply());
-    let supply = connect_modules::ConverterSupply::new(
-        selected
-            .and_then(connect_modules::PlannedConnectModule::stated_supply)
-            .filter(|_| !attributed)
-            .unwrap_or(bridge.vcc),
-        net,
-        if stated {
-            connect_modules::ParameterSource::ConnectStatement
-        } else {
-            boundary_supply::supply_source(bridge.supply.as_ref())
-        },
-    );
+    let (level, source) = match connect_modules::planned_supply_authority(bridge) {
+        connect_modules::SupplyAuthority::Statement { level, .. } => (
+            level.unwrap_or(bridge.vcc),
+            connect_modules::ParameterSource::ConnectStatement,
+        ),
+        _ => (
+            bridge.vcc,
+            boundary_supply::supply_source(bridge.supply.as_ref()),
+        ),
+    };
+    let supply = connect_modules::ConverterSupply::new(level, net, source);
     // What converts the boundary: as planned, or the bidirectional converter
     // where only a bidirectional rule covers a one-way port.
     let converts = selected.map_or(bridge.kind, |selected| {
@@ -12495,39 +12350,51 @@ impl Engine {
             &boundary_supplies,
             &mut auto_bridges,
         )?;
-        if !auto_bridges.is_empty() {
-            if netlist.options.auto_bridge.unwrap_or(true) {
-                report_planned_xspice_auto_bridge_supplies(
-                    &circuit,
-                    &auto_bridges,
-                    &boundary_supplies,
-                    &netlist.options.auto_bridge_templates,
-                    netlist.source_path.as_deref(),
-                    netlist.options.auto_bridge_family.unwrap_or(true),
-                )?;
-                add_planned_xspice_auto_bridges(
-                    &mut circuit,
-                    &auto_bridges,
-                    &netlist.options.auto_bridge_templates,
-                    XspiceAutoBridgeContext {
-                        source_path: netlist.source_path.as_deref(),
-                        temperature: self.config.temperature,
-                        ramptime: self.config.ramptime,
-                        digital_delay_type: self.config.digital_delay_type,
-                        spice_dialect: self.config.spice_dialect,
-                        family_enabled: netlist.options.auto_bridge_family.unwrap_or(true),
-                        show_generated: netlist.options.auto_bridge_show_generated.unwrap_or(false),
-                        node_names: None,
-                        resource_limits: self.config.resource_limits,
-                    },
-                    &flat_elements,
-                    &mut new_cards,
-                    abort,
-                )?;
-            } else {
-                reject_disabled_xspice_auto_bridge(&circuit, &auto_bridges)?;
+        // Both planners' converters go in the same way: the code models' first,
+        // so that what they add is in the circuit when the modules' ports are
+        // planned.
+        let convert = |circuit: &mut CircuitData,
+                       bridges: &[PlannedXspiceAutoBridge],
+                       new_cards: &mut TemplateCards|
+         -> Result<(), SimulationError> {
+            if bridges.is_empty() {
+                return Ok(());
             }
-        }
+            let options = &netlist.options;
+            if !options.auto_bridge.unwrap_or(true) {
+                reject_disabled_xspice_auto_bridge(circuit, bridges)?;
+            }
+            let source_path = netlist.source_path.as_deref();
+            let family_enabled = options.auto_bridge_family.unwrap_or(true);
+            report_planned_xspice_auto_bridge_supplies(
+                circuit,
+                bridges,
+                &boundary_supplies,
+                &options.auto_bridge_templates,
+                source_path,
+                family_enabled,
+            )?;
+            add_planned_xspice_auto_bridges(
+                circuit,
+                bridges,
+                &options.auto_bridge_templates,
+                XspiceAutoBridgeContext {
+                    source_path,
+                    temperature: self.config.temperature,
+                    ramptime: self.config.ramptime,
+                    digital_delay_type: self.config.digital_delay_type,
+                    spice_dialect: self.config.spice_dialect,
+                    family_enabled,
+                    show_generated: options.auto_bridge_show_generated.unwrap_or(false),
+                    node_names: None,
+                    resource_limits: self.config.resource_limits,
+                },
+                &flat_elements,
+                new_cards,
+                abort,
+            )
+        };
+        convert(&mut circuit, &auto_bridges, &mut new_cards)?;
 
         #[cfg(feature = "veriloga")]
         {
@@ -12540,38 +12407,7 @@ impl Engine {
                 &design_connect_rules,
                 template_cards,
             )?;
-            if !bridges.is_empty() {
-                if !netlist.options.auto_bridge.unwrap_or(true) {
-                    reject_disabled_xspice_auto_bridge(&circuit, &bridges)?;
-                }
-                report_planned_xspice_auto_bridge_supplies(
-                    &circuit,
-                    &bridges,
-                    &boundary_supplies,
-                    &netlist.options.auto_bridge_templates,
-                    netlist.source_path.as_deref(),
-                    netlist.options.auto_bridge_family.unwrap_or(true),
-                )?;
-                add_planned_xspice_auto_bridges(
-                    &mut circuit,
-                    &bridges,
-                    &netlist.options.auto_bridge_templates,
-                    XspiceAutoBridgeContext {
-                        source_path: netlist.source_path.as_deref(),
-                        temperature: self.config.temperature,
-                        ramptime: self.config.ramptime,
-                        digital_delay_type: self.config.digital_delay_type,
-                        spice_dialect: self.config.spice_dialect,
-                        family_enabled: netlist.options.auto_bridge_family.unwrap_or(true),
-                        show_generated: netlist.options.auto_bridge_show_generated.unwrap_or(false),
-                        node_names: None,
-                        resource_limits: self.config.resource_limits,
-                    },
-                    &flat_elements,
-                    &mut new_cards,
-                    abort,
-                )?;
-            }
+            convert(&mut circuit, &bridges, &mut new_cards)?;
         }
 
         // The deck is built again with these cards, once its reference is

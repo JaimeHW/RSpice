@@ -460,8 +460,8 @@ impl<'a> EventDrivers<'a> {
                 }
                 for node in instance
                     .connection_at(index)
-                    .map(PortConnection::event_nodes)
-                    .unwrap_or_default()
+                    .into_iter()
+                    .flat_map(PortConnection::event_nodes)
                 {
                     models.entry(node).or_default().push(&instance.name);
                 }
@@ -483,7 +483,7 @@ impl<'a> EventDrivers<'a> {
             .enumerate()
             .filter(|(_, port)| port.direction != PortDirection::Out)
             .filter_map(|(index, _)| converter.connection_at(index))
-            .map(PortConnection::event_nodes)
+            .map(|connection| connection.event_nodes().collect::<Vec<_>>())
             .find(|nodes| !nodes.is_empty())?;
         let node = nodes.get(element).or(nodes.first()).copied()?;
         if let Some(&(index, port)) = self.ports.get(&node) {

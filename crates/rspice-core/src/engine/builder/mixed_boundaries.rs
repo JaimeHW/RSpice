@@ -141,41 +141,35 @@ pub(super) fn plan_conversions(
             } else {
                 None
             };
-            let (vcc, supply) = if port.bit.is_some() {
-                if let Some(net) = attributed {
-                    let level = supplies.rail_level(&net).unwrap_or_else(|| {
-                        selected
-                            .as_ref()
-                            .and_then(connect_modules::PlannedConnectModule::stated_supply)
-                            .unwrap_or_else(|| {
-                                supplies
-                                    .resolve(&node_label, scoped.and_then(|item| item.vcc))
-                                    .level
-                            })
-                    });
-                    (
-                        level,
-                        Some(boundary_supply::SupplyDerivation::Attribute {
-                            attribute: "supplySensitivity".to_string(),
-                            net,
-                        }),
-                    )
-                } else if let Some(level) = selected
-                    .as_ref()
-                    .and_then(connect_modules::PlannedConnectModule::stated_supply)
-                {
-                    (
-                        level,
-                        Some(boundary_supply::SupplyDerivation::Declared {
-                            parameter: "vsup".to_string(),
-                        }),
-                    )
-                } else {
-                    let resolved = supplies.resolve(&node_label, scoped.and_then(|item| item.vcc));
-                    (resolved.level, Some(resolved.derivation))
-                }
-            } else {
+            let (vcc, supply) = if port.bit.is_none() {
                 (0.0, None)
+            } else {
+                use boundary_supply::SupplyDerivation;
+                use connect_modules::SupplyAuthority;
+                let stated = selected
+                    .as_ref()
+                    .and_then(connect_modules::PlannedConnectModule::stated_supply);
+                let resolve = || supplies.resolve(&node_label, scoped.and_then(|item| item.vcc));
+                match connect_modules::supply_authority(selected.as_ref(), attributed.is_some()) {
+                    SupplyAuthority::Attribute => {
+                        let net = attributed.expect("the port has the attribute");
+                        let level = supplies
+                            .rail_level(&net)
+                            .unwrap_or_else(|| stated.unwrap_or_else(|| resolve().level));
+                        let attribute = "supplySensitivity".to_string();
+                        (level, Some(SupplyDerivation::Attribute { attribute, net }))
+                    }
+                    SupplyAuthority::Statement {
+                        level: Some(level), ..
+                    } => {
+                        let parameter = "vsup".to_string();
+                        (level, Some(SupplyDerivation::Declared { parameter }))
+                    }
+                    SupplyAuthority::Statement { level: None, .. } | SupplyAuthority::Deck => {
+                        let resolved = resolve();
+                        (resolved.level, Some(resolved.derivation))
+                    }
+                }
             };
             let mut selected = selected;
             if let Some(selected) = selected.as_mut() {
@@ -460,14 +454,14 @@ fn split_segments(
             let Some(connection) = instance.connection_at(port_index) else {
                 continue;
             };
-            for_each_event_connection_node(connection, |node| {
+            for node in connection.event_nodes() {
                 if let Some(segment) = segments.get_mut(&node) {
                     segment.traffic.join(port.direction.into());
                     if port.direction != crate::xspice::PortDirection::In {
                         model_drivers.entry(node).or_insert(instance.name.as_str());
                     }
                 }
-            });
+            }
         }
     }
     for (node, model) in model_drivers {
@@ -530,9 +524,7 @@ pub(super) fn shared_segment_nodes(
                 continue;
             }
             if let Some(connection) = instance.connection_at(port_index) {
-                for_each_event_connection_node(connection, |node| {
-                    driven.insert(node);
-                });
+                driven.extend(connection.event_nodes());
             }
         }
     }
@@ -549,28 +541,6 @@ pub(super) fn shared_segment_nodes(
         .filter(|(node, count)| *count == 1 || driven.contains(node))
         .map(|(node, _)| node)
         .collect()
-}
-
-/// Every event node one XSPICE connection reaches.
-fn for_each_event_connection_node(
-    connection: &crate::xspice::PortConnection,
-    mut visit: impl FnMut(usize),
-) {
-    use crate::xspice::PortConnection;
-    match connection {
-        PortConnection::Digital(node)
-        | PortConnection::DigitalInverted(node)
-        | PortConnection::Real(node) => visit(*node),
-        PortConnection::DigitalVector(nodes) | PortConnection::RealVector(nodes) => {
-            nodes.iter().copied().for_each(visit);
-        }
-        PortConnection::DigitalVectorMapped(nodes) => {
-            for connection in nodes {
-                visit(connection.node);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Construction resolves template parameters and expands subcircuits. Bind
