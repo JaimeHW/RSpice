@@ -59,18 +59,37 @@ fn an_unset_truncation_bound_leaves_the_engines_own_in_force() {
 }
 
 #[test]
-fn projects_written_before_trtol_existed_open_on_the_spice_default() {
+fn a_plan_that_states_no_trtol_takes_its_compatibilitys_own() {
     let mut persisted = serde_json::to_value(SimulationOptions::default()).expect("options encode");
     let object = persisted.as_object_mut().expect("options are an object");
     object.remove("trtol");
     object.remove("transient_lte_reltol");
     object.remove("transient_lte_abstol");
 
-    let restored: SimulationOptions =
-        serde_json::from_value(persisted).expect("legacy options decode");
+    let restored: SimulationOptions = serde_json::from_value(persisted).expect("options decode");
 
-    assert_eq!(restored.trtol, 7.0);
+    assert_eq!(restored.trtol, None);
     assert_eq!(restored.transient_lte_reltol, None);
+    for (compatibility, applied) in [
+        (SimulationCompatibility::Inherit, 2.0),
+        (SimulationCompatibility::BestAvailable, 2.0),
+        (SimulationCompatibility::Ngspice, 7.0),
+    ] {
+        let options = SimulationOptions {
+            compatibility,
+            ..restored.clone()
+        };
+        assert_eq!(options.applied_trtol(), applied);
+        assert!(!options.to_spice_options(27.0).contains("TRTOL"));
+        // A stated factor reaches the deck even where it is another
+        // compatibility's own.
+        let stated = SimulationOptions {
+            trtol: Some(2.0),
+            ..options
+        };
+        let card = stated.to_spice_options(27.0);
+        assert!(card.lines().any(|line| line == "+ TRTOL=2"), "{card}");
+    }
 }
 
 #[test]

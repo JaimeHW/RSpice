@@ -91,8 +91,8 @@ impl OptionsDialogState {
             chgtol: option_text(opts.chgtol),
             itl1: opts.itl1.to_string(),
             itl4: opts.itl4.to_string(),
-            trtol: option_text(opts.trtol),
             // An empty buffer is the engine's own bound, not a value of zero.
+            trtol: opts.trtol.map(option_text).unwrap_or_default(),
             transient_lte_reltol: opts
                 .transient_lte_reltol
                 .map(option_text)
@@ -158,7 +158,7 @@ impl OptionsDialogState {
 
         let itl1 = parse_usize_field(&self.itl1, "itl1", 50, &mut errors);
         let itl4 = parse_usize_field(&self.itl4, "itl4", 6, &mut errors);
-        let trtol = parse_field(&self.trtol, "trtol", 7.0, &mut errors);
+        let trtol = parse_optional_field(&self.trtol, "trtol", &mut errors);
         let transient_lte_reltol =
             parse_optional_field(&self.transient_lte_reltol, "lte_reltol", &mut errors);
         let transient_lte_abstol =

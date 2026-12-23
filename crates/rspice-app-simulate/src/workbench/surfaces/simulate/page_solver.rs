@@ -325,7 +325,7 @@ pub(super) fn plan_preset_value(
         O::ArcLength => flag_preset(options.arc_length),
         O::Damping => options.damping.display_name().to_owned(),
         O::Chgtol => format_value(options.chgtol),
-        O::Trtol => format_value(options.trtol),
+        O::Trtol => format_value(options.applied_trtol()),
         O::IntegrationMethod => options.method.spice_name().to_owned(),
         // The plan may state no LTE bound at all, in which case the engine's
         // own dialect default stands and the plan has no number to show.

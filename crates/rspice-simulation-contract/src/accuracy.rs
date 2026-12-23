@@ -246,8 +246,8 @@ impl TransientAccuracy {
     /// at one, so the preset states none there.
     pub const fn lte_ratio(self) -> f64 {
         match self {
-            Self::Liberal | Self::Moderate => 7.0,
-            Self::Conservative => 3.5,
+            Self::Liberal => 7.0,
+            Self::Moderate | Self::Conservative => 2.0,
         }
     }
 

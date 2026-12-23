@@ -211,7 +211,7 @@ pub(super) const GLOBAL: [OptionSpec; 22] = [
         value_kind: OverrideValueKind::PositiveReal,
         value_hint: "positive real",
         config_field: "transient_trtol",
-        consumer: "engine/convergence/tolerances.rs:85 · transient_trtol",
+        consumer: "engine/convergence/tolerances.rs:114 · transient_trtol",
         reach: OptionReach::TimeStepped,
     },
     OptionSpec {

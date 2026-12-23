@@ -440,7 +440,7 @@ fn an_authored_option_wins_over_the_plan_block_that_states_the_same_key() {
         gmin: 9.0e-13,
         itl1: 111,
         itl4: 9,
-        trtol: 3.5,
+        trtol: Some(3.5),
         min_timestep: 2.0e-17,
         max_timestep: Some(4.0e-9),
         transient_lte_reltol: Some(1.0e-6),
@@ -512,7 +512,7 @@ fn an_authored_option_wins_over_the_plan_block_that_states_the_same_key() {
     assert_eq!(resolved.convergence_config.junction_gmin_target, 1.25e-8);
     assert_eq!(resolved.matrix_pivot_tolerance, 1.25e-8);
     assert_eq!(resolved.matrix_absolute_pivot_tolerance, 1.25e-8);
-    assert_eq!(resolved.transient_trtol, 1.25e-8);
+    assert_eq!(resolved.transient_trtol, Some(1.25e-8));
     assert_eq!(resolved.transient_lte_reltol, Some(1.25e-8));
     assert_eq!(resolved.transient_lte_abstol, Some(1.25e-8));
     assert_eq!(resolved.min_timestep, 1.25e-8);

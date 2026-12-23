@@ -11,10 +11,6 @@ use super::{
 pub type NamedPreset = (&'static str, fn() -> SimulationOptions);
 
 /// The SPICE default transient truncation-error tolerance.
-const fn default_trtol() -> f64 {
-    7.0
-}
-
 /// Solver tolerances, limits, and numerical policies authored by a simulation plan.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,9 +36,11 @@ pub struct SimulationOptions {
     pub itl4: usize,
     /// Transient truncation-error tolerance. Scales the local truncation
     /// error the timestep controller will accept, so it is the one knob that
-    /// trades transient run time against waveform fidelity directly.
-    #[serde(default = "default_trtol")]
-    pub trtol: f64,
+    /// trades transient run time against waveform fidelity directly. `None`
+    /// leaves the factor of the compatibility the run takes; see
+    /// [`Self::applied_trtol`].
+    #[serde(default)]
+    pub trtol: Option<f64>,
     /// Relative bound on the accepted local truncation error. `None` leaves
     /// the engine's own bound in force rather than asserting one.
     #[serde(default)]
@@ -130,7 +128,7 @@ impl Default for SimulationOptions {
             pivtol: 1e-13,
             itl1: 50,
             itl4: 6,
-            trtol: default_trtol(),
+            trtol: None,
             transient_lte_reltol: None,
             transient_lte_abstol: None,
             statistical_seed: None,
@@ -284,6 +282,18 @@ impl SimulationOptions {
             .map_or_else(|| "Custom".to_owned(), str::to_owned)
     }
 
+    /// The truncation factor a transient of these options steps by: the
+    /// stated one, or the engine's own for the compatibility they name.
+    #[must_use]
+    pub fn applied_trtol(&self) -> f64 {
+        self.trtol.unwrap_or_else(|| {
+            self.compatibility
+                .core_override()
+                .unwrap_or_default()
+                .default_trtol()
+        })
+    }
+
     /// Validate the options before they become an effective solver policy.
     pub fn validate(&self) -> Result<(), Vec<ValidationError>> {
         let mut errors = Vec::new();
@@ -294,7 +304,7 @@ impl SimulationOptions {
             ("iabstol", self.iabstol),
             ("chgtol", self.chgtol),
             ("pivtol", self.pivtol),
-            ("trtol", self.trtol),
+            ("trtol", self.applied_trtol()),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 errors.push(ValidationError::InvalidTolerance(name, value));
@@ -432,8 +442,8 @@ impl SimulationOptions {
         // fallback. Omission would execute ten iterations while Studio shows
         // six, so this value is an explicit part of every prepared deck.
         lines.push(format!("+ ITL4={}", self.itl4));
-        if self.trtol.to_bits() != default.trtol.to_bits() {
-            lines.push(format!("+ TRTOL={}", self.trtol));
+        if let Some(trtol) = self.trtol {
+            lines.push(format!("+ TRTOL={trtol}"));
         }
         // Emitted rather than applied through the override path: the parser
         // seeds the statistical stream before any parameter is evaluated, so

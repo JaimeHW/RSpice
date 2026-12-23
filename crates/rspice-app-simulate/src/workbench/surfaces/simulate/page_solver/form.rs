@@ -156,13 +156,12 @@ impl Field {
             | Self::Chgtol
             | Self::ResidualReltol
             | Self::MinTimestep
-            | Self::Trtol
             | Self::Pivtol => Takes::Positive,
             Self::Gmin | Self::BypassReltol | Self::BypassAbstol => Takes::NonNegative,
             Self::Pivrel => Takes::AtMostOne,
             Self::Itl1 | Self::Itl4 => Takes::Count,
             Self::Tnom => Takes::Temperature,
-            Self::Rshunt | Self::MaxTimestep | Self::LteReltol | Self::LteAbstol => {
+            Self::Rshunt | Self::MaxTimestep | Self::Trtol | Self::LteReltol | Self::LteAbstol => {
                 Takes::PositiveOrEmpty
             }
             Self::Seed => Takes::WholeOrEmpty,
@@ -257,6 +256,7 @@ impl Field {
         match self {
             // Each transient steps at up to its own step time.
             Self::MaxTimestep => "Transient step".to_owned(),
+            Self::Trtol => crate::simulation::plan::option_text(options.applied_trtol()),
             Self::LteReltol if xyce => "1e-3".to_owned(),
             Self::LteReltol => format!(
                 "{} (relative tolerance)",
@@ -895,10 +895,10 @@ mod tests {
     use super::{Choice, Field, SimulationCompatibility, SimulationOptions};
 
     /// An empty field says what the engine does while the plan states no
-    /// value: a transient steps at up to its own step, the step error is
-    /// bounded by the voltage tolerances (Xyce's own under Xyce
-    /// compatibility), no node is shunted, and the statistical functions
-    /// draw from the engine's fixed stream.
+    /// value: a transient steps at up to its own step, the truncation factor
+    /// is the compatibility's, the step error is bounded by the voltage
+    /// tolerances (Xyce's own under Xyce compatibility), no node is shunted,
+    /// and the statistical functions draw from the engine's fixed stream.
     #[test]
     fn an_empty_field_says_what_applies() {
         let options = SimulationOptions {
@@ -908,6 +908,7 @@ mod tests {
         };
         let shown = [
             Field::MaxTimestep,
+            Field::Trtol,
             Field::LteReltol,
             Field::LteAbstol,
             Field::Rshunt,
@@ -918,12 +919,18 @@ mod tests {
             shown,
             [
                 "Transient step",
+                "2",
                 "2e-3 (relative tolerance)",
                 "5e-6 (voltage tolerance)",
                 "None",
                 "1",
             ]
         );
+        let ngspice = SimulationOptions {
+            compatibility: SimulationCompatibility::Ngspice,
+            ..options.clone()
+        };
+        assert_eq!(Field::Trtol.stand_in(&ngspice), "7");
         let xyce = SimulationOptions {
             compatibility: SimulationCompatibility::Xyce,
             ..options.clone()

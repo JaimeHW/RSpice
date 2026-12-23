@@ -675,7 +675,7 @@ fn options(plan: &mut ForeignPlan, card: ForeignCard, steady: &mut Vec<(ForeignC
                 true
             }
             ("trtol", Some(number), _) => {
-                options.trtol = number;
+                options.trtol = Some(number);
                 true
             }
             ("tnom", Some(number), _) => {
