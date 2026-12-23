@@ -2923,10 +2923,17 @@ fn an_analog_event_takes_effect_at_its_instant() {
             "{what}: {actual:.9e}, expected {expected:.9e}"
         );
     };
+    // The delayed arrival at 550 us and the transition's end at 600 us are
+    // analog events too, and a step that lands on one is solved at order one:
+    // backward Euler over a step h leaves the capacitor (h / RC)^2 / 2 of what
+    // it still has to charge short. Two such steps of the largest size, 1 us,
+    // bound the error at 600 us; an event that acted one step late would miss
+    // by a hundred times as much.
+    let largest_step = 1.0e-6 / 1.0e-4_f64;
     close(
         trace_at(times, c, 600.0e-6),
         1.0 - (-1.0f64).exp(),
-        2.0e-5,
+        largest_step.powi(2) * (-1.0f64).exp(),
         "capacitor at 600 us",
     );
     close(trace_at(times, ti, 600.0e-6), 0.1, 1.0e-9, "idt at 600 us");
