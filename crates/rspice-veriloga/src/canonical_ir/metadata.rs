@@ -348,12 +348,18 @@ pub struct StableDigest(u64);
 
 impl StableDigest {
     pub fn from_text(text: &str) -> Self {
-        let mut hash = 0xcbf29ce484222325u64;
+        let mut digest = Self(0xcbf29ce484222325);
+        digest.append(text);
+        digest
+    }
+
+    /// Continue with `text`: the digest of all the text taken so far, however
+    /// it was divided.
+    pub(crate) fn append(&mut self, text: &str) {
         for byte in text.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100000001b3);
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
         }
-        Self(hash)
     }
 
     pub fn as_hex(self) -> String {

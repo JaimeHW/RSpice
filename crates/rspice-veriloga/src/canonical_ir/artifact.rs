@@ -931,30 +931,27 @@ fn artifact_error(message: impl Into<String>) -> IrDiagnostic {
     IrDiagnostic::global_error(CompilerPhase::Artifact, message)
 }
 
-fn digest_text(text: &str) -> SmolStr {
-    StableDigest::from_text(text).as_hex().into()
-}
-
 // A serialized artifact can carry folded values in either phase. Its
 // source identity and wire layout alone cannot distinguish older kernels.
 // Bump this independently of layout revisions when math semantics change.
 const NUMERIC_PROFILE: &str = "fpmath-0.2.0-v1";
 
+/// Each phase's text is its opening, its expression arena and its closing. The
+/// arena is most of it, so it is hashed as it is written and never held whole.
 fn phase_digests(hir: &HirModel, mir: &MirModel) -> (SmolStr, SmolStr) {
-    // Lowering hands the MIR a copy of the HIR's expression arena, which is
-    // most of either text, so it is written once for both.
-    let hir_expressions = expressions_text(&hir.expressions);
-    let own;
-    let mir_expressions = if same_text(&mir.expressions, &hir.expressions) {
-        &hir_expressions
+    let mut hir_digest = StableDigest::from_text(&hir_opening(hir));
+    let mut mir_digest = StableDigest::from_text(&mir_opening(mir));
+    // Lowering hands the MIR a copy of the HIR's arena, which is then written
+    // once for both.
+    if same_text(&mir.expressions, &hir.expressions) {
+        digest_expressions(&hir.expressions, [&mut hir_digest, &mut mir_digest]);
     } else {
-        own = expressions_text(&mir.expressions);
-        &own
-    };
-    (
-        digest_text(&hir_summary(hir, &hir_expressions)),
-        digest_text(&mir_summary(mir, mir_expressions)),
-    )
+        digest_expressions(&hir.expressions, [&mut hir_digest]);
+        digest_expressions(&mir.expressions, [&mut mir_digest]);
+    }
+    hir_digest.append(&hir_closing(hir));
+    mir_digest.append(&mir_closing(mir));
+    (hir_digest.as_hex().into(), mir_digest.as_hex().into())
 }
 
 /// Whether two arenas are written as one text. Equality alone would take a
@@ -973,16 +970,22 @@ fn same_text(left: &[HirExpression], right: &[HirExpression]) -> bool {
         })
 }
 
-fn expressions_text(expressions: &[HirExpression]) -> String {
-    let mut out = String::new();
+fn digest_expressions<const N: usize>(
+    expressions: &[HirExpression],
+    mut digests: [&mut StableDigest; N],
+) {
+    let mut text = String::new();
     for expression in expressions {
-        write_hir_expression(&mut out, expression);
+        text.clear();
+        write_hir_expression(&mut text, expression);
+        for digest in &mut digests {
+            digest.append(&text);
+        }
     }
-    out
 }
 
-/// `expressions` is the text of the HIR's own expression arena.
-fn hir_summary(hir: &HirModel, expressions: &str) -> String {
+/// The HIR's text up to its expression arena.
+fn hir_opening(hir: &HirModel) -> String {
     let mut out = String::new();
     writeln!(out, "hir").expect("write to string");
     writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
@@ -1059,7 +1062,12 @@ fn hir_summary(hir: &HirModel, expressions: &str) -> String {
         )
         .expect("write to string");
     }
-    out.push_str(expressions);
+    out
+}
+
+/// The HIR's text after its expression arena.
+fn hir_closing(hir: &HirModel) -> String {
+    let mut out = String::new();
     for contribution in &hir.contributions {
         write_hir_contribution(&mut out, contribution);
     }
@@ -1067,8 +1075,8 @@ fn hir_summary(hir: &HirModel, expressions: &str) -> String {
     out
 }
 
-/// `expressions` is the text of the MIR's own expression arena.
-fn mir_summary(mir: &MirModel, expressions: &str) -> String {
+/// The MIR's text up to its expression arena.
+fn mir_opening(mir: &MirModel) -> String {
     let mut out = String::new();
     writeln!(out, "mir").expect("write to string");
     writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
@@ -1099,7 +1107,12 @@ fn mir_summary(mir: &MirModel, expressions: &str) -> String {
     }
     writeln!(out, "value_symbols={}", join_smol(&mir.value_symbols)).expect("write to string");
     writeln!(out, "ground_nodes={}", join_smol(&mir.ground_nodes)).expect("write to string");
-    out.push_str(expressions);
+    out
+}
+
+/// The MIR's text after its expression arena.
+fn mir_closing(mir: &MirModel) -> String {
+    let mut out = String::new();
     for equation in &mir.equations {
         write_mir_equation(&mut out, equation);
     }
@@ -1911,7 +1924,7 @@ fn equation_kind_label(kind: MirEquationKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{NUMERIC_PROFILE, digest_text, expressions_text, hir_summary, mir_summary};
+    use super::*;
 
     #[test]
     fn phase_digests_reject_artifacts_folded_before_portable_math() {
@@ -1920,14 +1933,25 @@ mod tests {
             .unwrap();
         artifact.validate().unwrap();
         let profile = format!("numeric_profile={NUMERIC_PROFILE}\n");
+        let before = |opening: String, expressions: &[HirExpression], closing: String| {
+            assert!(opening.contains(&profile));
+            let mut digest = StableDigest::from_text(&opening.replace(&profile, ""));
+            digest_expressions(expressions, [&mut digest]);
+            digest.append(&closing);
+            SmolStr::from(digest.as_hex())
+        };
         let mut old = artifact.clone();
-        old.hir_digest = digest_text(
-            &hir_summary(&old.hir, &expressions_text(&old.hir.expressions)).replace(&profile, ""),
+        old.hir_digest = before(
+            hir_opening(&old.hir),
+            &old.hir.expressions,
+            hir_closing(&old.hir),
         );
         assert!(old.validate().is_err());
         let mut old = artifact;
-        old.mir_digest = digest_text(
-            &mir_summary(&old.mir, &expressions_text(&old.mir.expressions)).replace(&profile, ""),
+        old.mir_digest = before(
+            mir_opening(&old.mir),
+            &old.mir.expressions,
+            mir_closing(&old.mir),
         );
         assert!(old.validate().is_err());
     }
