@@ -41,6 +41,7 @@ mod tests;
 use self::arrivals::{Arrivals, Found};
 use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
+use rspice_matrix::HouseholderQr;
 use std::cell::Cell;
 
 pub use basis::Pole;
@@ -1178,7 +1179,11 @@ impl Problem {
     ///
     /// The band says little of what a long line does above it, and a model
     /// that rises there gains at every ripple.
-    fn held(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Option<Matrix>, FitError> {
+    fn held(
+        &self,
+        poles: &[Pole],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<HouseholderQr>, FitError> {
         if !self.has_arrivals() {
             return Ok(None);
         }
@@ -1192,8 +1197,7 @@ impl Problem {
             }
             rows.set(2 * i, order, 1.0);
         }
-        dense::householder(&mut rows, None, abort)?;
-        Ok(Some(rows))
+        dense::factor(rows, abort).map(Some)
     }
 
     /// The most poles the data supports: the relocation's unknowns per entry,
@@ -1628,7 +1632,7 @@ impl Problem {
                 for m in 0..=later.len() {
                     for r in 0..width {
                         for n in r..columns {
-                            a.set(2 * samples + m * width + r, m * columns + n, held.at(r, n));
+                            a.set(2 * samples + m * width + r, m * columns + n, held.r(r, n));
                         }
                     }
                 }
@@ -1664,10 +1668,10 @@ impl Problem {
                 a.set(i, numerator + order, g.re);
                 a.set(samples + i, numerator + order, g.im);
             }
-            dense::householder(&mut a, None, abort)?;
+            let qr = dense::factor(a, abort)?;
             for r in 0..width {
                 for c in r..width {
-                    stacked.set(entry * width + r, c, a.at(numerator + r, numerator + c));
+                    stacked.set(entry * width + r, c, qr.r(numerator + r, numerator + c));
                 }
             }
         }
@@ -1800,16 +1804,12 @@ impl Problem {
                 for r in 0..=order {
                     // The first arrival's constant, when it is not free, is
                     // what the rest leaves of the DC value.
-                    let left = if free_constant {
-                        0.0
-                    } else {
-                        held.at(r, order)
-                    };
+                    let left = if free_constant { 0.0 } else { held.r(r, order) };
                     for (n, phi) in at_dc.iter().enumerate() {
-                        a.set(2 * samples + r, n, held.at(r, n) - left * phi.re);
+                        a.set(2 * samples + r, n, held.r(r, n) - left * phi.re);
                     }
                     if free_constant {
-                        a.set(2 * samples + r, order, held.at(r, order));
+                        a.set(2 * samples + r, order, held.r(r, order));
                     }
                     b.set(2 * samples + r, 0, -left * target_dc.unwrap_or(0.0));
                     for m in 0..later.len() {
@@ -1818,7 +1818,7 @@ impl Problem {
                             let at_dc = at_dc.get(n).map_or(1.0, |phi| phi.re);
                             a.set(2 * samples + r, column + n, -left * at_dc);
                             let row = 2 * samples + (m + 1) * (order + 1) + r;
-                            a.set(row, column + n, held.at(r, n));
+                            a.set(row, column + n, held.r(r, n));
                         }
                     }
                 }
@@ -1939,7 +1939,7 @@ impl Problem {
                 for (m, d) in constants.iter().enumerate() {
                     for r in 0..=order {
                         let row = 2 * samples + m * (order + 1) + r;
-                        let at = |n: usize| above_band.at(r, n);
+                        let at = |n: usize| above_band.r(r, n);
                         let mut f = -d * at(order);
                         if let (Some(p), Some(r), 0) = (eliminated, held, m) {
                             f -= at(p) * (r / h[p]);

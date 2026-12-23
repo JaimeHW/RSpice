@@ -5,9 +5,9 @@
 use super::{FitError, poll};
 use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
+use rspice_matrix::HouseholderQr;
 
-/// A real matrix stored by columns, so a Householder reflector walks one
-/// contiguous column.
+/// A real matrix stored by columns, as its QR factorization takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Matrix {
     pub rows: usize,
@@ -45,52 +45,23 @@ impl Matrix {
     }
 }
 
-/// Householder QR of `a` in place: on return its upper triangle holds R, and
-/// each reflector has been applied to every column of `rhs` (which has as
-/// many rows as `a`), so `rhs` holds Qᵀ·rhs. Polls `abort` at each column.
-pub(super) fn householder(
-    a: &mut Matrix,
-    mut rhs: Option<&mut Matrix>,
+/// The QR factorization of `a`. Polls `abort` at each block of columns.
+pub(super) fn factor(a: Matrix, abort: &dyn AbortSignal) -> Result<HouseholderQr, FitError> {
+    HouseholderQr::factor(a.data, a.rows, a.cols, &|| abort.is_aborted()).ok_or(FitError::Aborted)
+}
+
+/// Bring `b`, with as many rows as the matrix `qr` is of, to `Qᵀ·b`. Polls
+/// `abort` at each block of columns.
+pub(super) fn turn(
+    qr: &HouseholderQr,
+    b: &mut Matrix,
     abort: &dyn AbortSignal,
 ) -> Result<(), FitError> {
-    let m = a.rows;
-    let steps = m.min(a.cols);
-    let mut v = vec![0.0; m];
-    for k in 0..steps {
-        poll(abort)?;
-        let column = &a.column(k)[k..];
-        let norm = column.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm == 0.0 {
-            continue;
-        }
-        let alpha = if column[0] > 0.0 { -norm } else { norm };
-        let v = &mut v[k..m];
-        v.copy_from_slice(column);
-        v[0] -= alpha;
-        let v_norm2 = v.iter().map(|x| x * x).sum::<f64>();
-        if v_norm2 == 0.0 {
-            continue;
-        }
-        let reflect = |target: &mut [f64]| {
-            let dot = v.iter().zip(target.iter()).map(|(a, b)| a * b).sum::<f64>();
-            let tau = 2.0 * dot / v_norm2;
-            for (t, vi) in target.iter_mut().zip(v.iter()) {
-                *t -= tau * vi;
-            }
-        };
-        for j in k + 1..a.cols {
-            reflect(&mut a.column_mut(j)[k..m]);
-        }
-        if let Some(rhs) = rhs.as_deref_mut() {
-            for j in 0..rhs.cols {
-                reflect(&mut rhs.column_mut(j)[k..m]);
-            }
-        }
-        let column = &mut a.column_mut(k)[k..m];
-        column[0] = alpha;
-        column[1..].fill(0.0);
+    if qr.apply_transpose(&mut b.data, &|| abort.is_aborted()) {
+        Ok(())
+    } else {
+        Err(FitError::Aborted)
     }
-    Ok(())
 }
 
 /// The least-squares solution of `a·x = b` for every column of `b`, with the
@@ -113,20 +84,22 @@ pub(super) fn least_squares(
             *value /= scale;
         }
     }
-    householder(&mut a, Some(&mut b), abort)?;
-    let steps = a.rows.min(n);
-    let largest = (0..steps).map(|i| a.at(i, i).abs()).fold(0.0, f64::max);
-    let floor = largest * f64::EPSILON * (a.rows.max(n) as f64);
+    let rows = a.rows;
+    let qr = factor(a, abort)?;
+    turn(&qr, &mut b, abort)?;
+    let steps = rows.min(n);
+    let largest = (0..steps).map(|i| qr.r(i, i).abs()).fold(0.0, f64::max);
+    let floor = largest * f64::EPSILON * (rows.max(n) as f64);
     let mut x = Matrix::zeros(n, b.cols);
     for rhs in 0..b.cols {
         for i in (0..steps).rev() {
-            let pivot = a.at(i, i);
+            let pivot = qr.r(i, i);
             if pivot.abs() <= floor {
                 continue;
             }
             let mut sum = b.at(i, rhs);
             for j in i + 1..steps {
-                sum -= a.at(i, j) * x.at(j, rhs);
+                sum -= qr.r(i, j) * x.at(j, rhs);
             }
             x.set(i, rhs, sum / pivot);
         }

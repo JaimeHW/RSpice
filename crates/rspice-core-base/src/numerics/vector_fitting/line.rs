@@ -997,12 +997,12 @@ impl Target {
             put(2 * order, -away);
             energy += self.values[i].norm_sqr() * size * size;
         }
-        dense::householder(&mut a, None, abort)?;
+        let qr = dense::factor(a, abort)?;
         let width = order + 1;
         let mut stacked = Matrix::zeros(width + 1, width);
         for r in 0..width {
             for c in r..width {
-                stacked.set(r, c, a.at(order + r, order + c));
+                stacked.set(r, c, qr.r(order + r, order + c));
             }
         }
         let scale = energy.sqrt() / count as f64;
@@ -1200,22 +1200,23 @@ impl<'a> Bounded<'a> {
             let size = norm(a.column(k)).max(f64::MIN_POSITIVE);
             a.set(2 * count + k, k, DAMPING * size);
         }
-        dense::householder(&mut a, Some(&mut b), abort)?;
+        let qr = dense::factor(a, abort)?;
+        dense::turn(&qr, &mut b, abort)?;
         // In y = R·c the distance to the least-squares answer is |y - y₀|.
         let mut nearest = Nearest::new((0..n).map(|k| b.at(k, 0)).collect());
         let to_y = |g: &[f64]| -> Vec<f64> {
             let mut z = vec![0.0; n];
             for k in 0..n {
-                let sum: f64 = (0..k).map(|j| a.at(j, k) * z[j]).sum();
-                z[k] = (g[k] - sum) / a.at(k, k);
+                let sum: f64 = (0..k).map(|j| qr.r(j, k) * z[j]).sum();
+                z[k] = (g[k] - sum) / qr.r(k, k);
             }
             z
         };
         let to_c = |y: &[f64]| -> Vec<f64> {
             let mut c = vec![0.0; n];
             for k in (0..n).rev() {
-                let sum: f64 = (k + 1..n).map(|j| a.at(k, j) * c[j]).sum();
-                c[k] = (y[k] - sum) / a.at(k, k);
+                let sum: f64 = (k + 1..n).map(|j| qr.r(k, j) * c[j]).sum();
+                c[k] = (y[k] - sum) / qr.r(k, k);
             }
             c
         };

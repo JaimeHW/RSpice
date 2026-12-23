@@ -2,7 +2,8 @@
 
 Sparse matrix storage and factorization for RSpice: a frozen CSC topology with
 O(1) stamping handles, a KLU-class real LU, faer-backed complex and fallback
-LU, and the dense eigensolve the periodic analyses share. It is a crate of its
+LU, the dense eigensolve the periodic analyses share, and a dense QR for the
+rational fits. It is a crate of its
 own, depending on no other RSpice crate, because the generated Verilog-A
 models stamp into these same matrices through `rspice-veriloga-runtime`: were
 the types inside `rspice-core`, every generated model would have to be a
@@ -27,6 +28,8 @@ KLU C library.
   eigenspectrum with a per-eigenpair residual check. It lives here so faer's
   generic eigen code compiles in a package the workspace optimizes in its
   development and test profiles.
+- **`dense_qr`**: `HouseholderQr`, a dense QR factorization by blocks of
+  columns, kept as its reflectors so further columns can be brought to it.
 - **Crate root**: `SolverOptions` and its policy enums
   (`RealSolverBackend`, `NumericFactorizationPolicy`, the circuit-LU
   orientation, scaling and robustness selectors), and `SolverError`.
