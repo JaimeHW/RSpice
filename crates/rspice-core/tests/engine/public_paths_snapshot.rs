@@ -2216,7 +2216,6 @@ use rspice_core::xspice::PortSpec as _;
 use rspice_core::xspice::PortType as _;
 use rspice_core::xspice::XspiceCheckpointSupport as _;
 use rspice_core::xspice::XspiceInstance as _;
-use rspice_core::xspice::XspiceRationalTransfer as _;
 use rspice_core::xspice::XspiceSmallSignalDescriptor as _;
 use rspice_core::xspice::event_scheduler::EventScheduler as _;
 use rspice_core::xspice::event_scheduler::EventTarget as _;

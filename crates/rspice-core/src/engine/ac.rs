@@ -1207,22 +1207,9 @@ impl Engine {
         circuit: &CircuitData,
         ac_matrix: &mut ComplexMatrix,
         frequency_hz: Value,
-        include_reduced_dynamic_stamps: bool,
     ) -> Result<(), SimulationError> {
         let num_nodes = circuit.num_nodes();
         for instance in &circuit.xspice_instances {
-            if !include_reduced_dynamic_stamps
-                && matches!(
-                    instance
-                        .small_signal_descriptor()
-                        .map_err(|error| SimulationError::Circuit(error.to_string()))?,
-                    crate::xspice::XspiceSmallSignalDescriptor::Rational { .. }
-                )
-            {
-                // PZ supplies the full port topology and private state equations.
-                // Sampling a reduced transfer would discard its natural modes.
-                continue;
-            }
             let ports = instance.ports();
             for (pos, neg, branch_ordinal) in instance.current_probe_branches() {
                 Self::stamp_xspice_ac_current_probe(circuit, ac_matrix, pos, neg, branch_ordinal);
@@ -3076,12 +3063,7 @@ impl Engine {
             }
         }
 
-        Self::stamp_xspice_small_signal_ac(
-            circuit,
-            ac_matrix,
-            frequency_hz,
-            include_reduced_dynamic_stamps,
-        )?;
+        Self::stamp_xspice_small_signal_ac(circuit, ac_matrix, frequency_hz)?;
         // Every small-signal analysis is assembled here -- AC, noise, SP, TF,
         // STB and pole-zero all reach this one fill -- so pinning the event
         // placeholder rows last gives them the same rank the DC and transient
@@ -3918,12 +3900,8 @@ mod tests {
                             circuit.add_xspice_instance(instance);
                             let structure = Engine::default().build_matrix(&circuit).unwrap();
                             let mut matrix = ComplexMatrix::from_real_structure(&structure);
-                            let result = Engine::stamp_xspice_small_signal_ac(
-                                &circuit,
-                                &mut matrix,
-                                17.0,
-                                true,
-                            );
+                            let result =
+                                Engine::stamp_xspice_small_signal_ac(&circuit, &mut matrix, 17.0);
                             let uses_conductance = !voltage_output && default == PortType::Current;
                             let invalid = if source == 2 {
                                 uses_conductance && !coefficient.re.is_finite()

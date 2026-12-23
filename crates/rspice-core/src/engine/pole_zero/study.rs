@@ -41,7 +41,6 @@ impl StudyContext {
         &self,
         circuit: &CircuitData,
         c: &crate::solver::ComplexMatrix,
-        has_xspice: bool,
     ) -> Result<(), SimulationError> {
         if self.method.is_some() && self.sites.is_empty() {
             return Err(SimulationError::Circuit(
@@ -54,7 +53,6 @@ impl StudyContext {
         let mut dynamic = false;
         c.for_each_stored(|_, _, value| dynamic |= value.im != 0.0);
         if dynamic
-            || has_xspice
             || Engine::pz_ac_nqs_state_count(circuit) != 0
             || circuit
                 .bjts

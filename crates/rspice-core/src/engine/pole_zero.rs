@@ -16,7 +16,6 @@ mod reduction;
 mod study;
 #[cfg(feature = "veriloga")]
 mod veriloga;
-mod xspice;
 
 impl Engine {
     /// Reduce a sparse `G + sC` descriptor to a dense state-space model whose

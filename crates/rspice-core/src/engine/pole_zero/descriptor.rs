@@ -1,7 +1,6 @@
 //! One frozen small-signal descriptor shared by transfer and natural-pole studies.
 #[cfg(feature = "veriloga")]
 use super::veriloga::VerilogADescriptor;
-use super::xspice::RationalDescriptor;
 use super::*;
 use crate::analysis::pole_zero::PoleSpectrum;
 use crate::engine::progress::StudyProgress;
@@ -13,7 +12,6 @@ pub(super) struct LinearizedDescriptor<'a> {
     pub c: ComplexMatrix,
     circuit: &'a CircuitData,
     operating_point: &'a [Value],
-    xspice: Vec<RationalDescriptor<'a>>,
     #[cfg(feature = "veriloga")]
     veriloga: Vec<VerilogADescriptor>,
 }
@@ -26,7 +24,6 @@ impl LinearizedDescriptor<'_> {
             .iter()
             .any(|bjt| bjt.uses_vbic_dynamic_charges())
             || Engine::pz_ac_nqs_state_count(self.circuit) != 0
-            || !self.xspice.is_empty()
             || self.veriloga_state_count() != 0
     }
 
@@ -50,12 +47,6 @@ impl LinearizedDescriptor<'_> {
             .g
             .nrows
             .saturating_add(Engine::pz_ac_nqs_state_count(self.circuit))
-            .saturating_add(
-                self.xspice
-                    .iter()
-                    .map(RationalDescriptor::state_count)
-                    .fold(0usize, usize::saturating_add),
-            )
             .saturating_add(self.veriloga_state_count());
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
@@ -71,7 +62,6 @@ impl LinearizedDescriptor<'_> {
             &mut g,
             &mut c,
         )?;
-        RationalDescriptor::stamp_all(&self.xspice, self.circuit, &mut g, &mut c);
         #[cfg(feature = "veriloga")]
         VerilogADescriptor::stamp_states(&self.veriloga, &mut g, &mut c);
         super::islands::deflate_floating_charge_islands(&mut g, &mut c);
@@ -122,7 +112,6 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let xspice = RationalDescriptor::collect(circuit)?;
         // Runtime devices and host analog halves are not in the base fill in
         // pole-zero mode; every one of them arrives through its descriptor.
         #[cfg(feature = "veriloga")]
@@ -134,12 +123,6 @@ impl Engine {
         let order = circuit
             .matrix_size()
             .saturating_add(Self::pz_ac_nqs_state_count(circuit))
-            .saturating_add(
-                xspice
-                    .iter()
-                    .map(RationalDescriptor::state_count)
-                    .fold(0usize, usize::saturating_add),
-            )
             .saturating_add(veriloga_states);
         ResourceLimitError::ensure(
             ResourceKind::MatrixUnknowns,
@@ -149,7 +132,7 @@ impl Engine {
         let g = Self::try_build_small_signal_pz_matrix(circuit, matrix, operating_point, 0.0)?;
         let c = Self::try_build_small_signal_pz_matrix(circuit, matrix, operating_point, 1.0)?;
         #[cfg(feature = "veriloga")]
-        study.check_clock_domain(circuit, &c, !xspice.is_empty())?;
+        study.check_clock_domain(circuit, &c)?;
         #[cfg(feature = "veriloga")]
         let (mut g, mut c) = (g, c);
         #[cfg(feature = "veriloga")]
@@ -162,7 +145,6 @@ impl Engine {
             c,
             circuit,
             operating_point,
-            xspice,
             #[cfg(feature = "veriloga")]
             veriloga,
         })

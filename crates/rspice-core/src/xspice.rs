@@ -163,6 +163,5 @@ pub use traits::{
     CmError, CmResult, CodeModel, DigitalWord, InputDataFileParameter, ParamSpec, ParamType,
     PortDirection, PortNoiseCurrent, PortSpec, PortType, UnknownOutput, WordCoding,
     XspiceCheckpointSupport, XspiceEventSource, XspiceEventState, XspiceEventTime,
-    XspiceInputThreshold, XspicePeriodicSupport, XspiceRationalTransfer,
-    XspiceSmallSignalDescriptor,
+    XspiceInputThreshold, XspicePeriodicSupport, XspiceSmallSignalDescriptor,
 };

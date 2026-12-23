@@ -630,29 +630,12 @@ impl ParamSpec {
 // Code Model Trait
 //=============================================================================
 
-/// Real rational transfer coefficients in ascending powers of `s` (rad/s).
-/// The transfer is `gain * numerator(s) / denominator(s)`. The realization
-/// retains every denominator state, including modes canceled by the numerator.
-#[derive(Debug, Clone)]
-pub struct XspiceRationalTransfer {
-    pub numerator: Vec<Value>,
-    pub denominator: Vec<Value>,
-    pub gain: Value,
-}
-
 /// A model's complete small-signal descriptor contract at the accepted bias.
 #[derive(Debug, Clone)]
 pub enum XspiceSmallSignalDescriptor {
     /// The ordinary AC stamp is exactly `G + j*omega*C` at every frequency,
     /// including zero, and contains every model state as an existing MNA row.
     AffineAc,
-    /// One scalar transfer, with no additional contributions or private modes.
-    /// Its input and output may each be a voltage or current port.
-    Rational {
-        input_port: &'static str,
-        output_port: &'static str,
-        coefficients: std::sync::Arc<XspiceRationalTransfer>,
-    },
     /// A complete finite-state descriptor is not available for this model.
     Unsupported(&'static str),
 }
