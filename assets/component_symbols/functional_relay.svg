@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Relay: the coil upright on the left, linked to a changeover contact
-     shown at rest on NC, every lead 10 long. Box 60x40, pins A1(10,0), A2(10,40), COM(40,40),
+<!-- Relay: one case around the coil, upright on the left, and the changeover
+     contact its dashed link moves, shown at rest on NC. Every lead is 10 long,
+     half of it outside the case. Box 60x40, pins A1(10,0), A2(10,40), COM(40,40),
      NO(50,0), NC(30,0). -->
 <svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0.5,5 H 53.5 V 35 H 0.5 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 10,0 V 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 4,10 H 16 V 30 H 4 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 10,30 V 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
@@ -11,5 +13,5 @@
   <path d="M 40,30 L 32.5,11.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 30,0 V 10 H 33.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 50,0 V 10 H 46.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 17.5,20 H 20.5 M 23.5,20 H 26.5 M 29.5,20 H 32.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 16,20 H 19 M 21.6,20 H 24.6 M 27.2,20 H 30.2 M 32.8,20 H 35.9" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

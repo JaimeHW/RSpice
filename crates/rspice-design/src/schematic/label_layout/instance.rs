@@ -132,9 +132,27 @@ impl Surroundings {
                 value: self.to_the_side(Side::Right, INSTANCE_VALUE_WORLD),
             };
         }
+        let (name, value) = (self.above(), self.below());
+        // A relay's leads all leave above and below, and keep both texts from
+        // the middle: beside its body the two are read together.
+        let apart = name.horizontal != TextEdge::Center && value.vertical == TextEdge::Center;
+        if apart && !self.lead_leaves(Side::Left) && !self.lead_leaves(Side::Right) {
+            return Self::stacked_beside(value);
+        }
+        InstanceLabelLayout { name, value }
+    }
+
+    /// The name over the value, where `middle` stands beside the body.
+    fn stacked_beside(middle: PlacedText) -> InstanceLabelLayout {
+        let top = -(NAME_LINE + VALUE_LINE) * 0.5;
+        let line = |y: f32| PlacedText {
+            anchor: LayoutPoint::new(middle.anchor.x, y),
+            vertical: TextEdge::Start,
+            ..middle
+        };
         InstanceLabelLayout {
-            name: self.above(),
-            value: self.below(),
+            name: line(top),
+            value: line(top + NAME_LINE),
         }
     }
 
