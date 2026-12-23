@@ -859,6 +859,10 @@ struct Problem {
     /// Each sample's least-squares weight, the reciprocal of its tolerance.
     weights: Vec<Vec<f64>>,
     dc: Option<Vec<f64>>,
+    /// For each entry, the first with the same samples, weights, delays and DC
+    /// value to the last bit, or itself. A reciprocal or symmetric network's
+    /// file has many such entries.
+    alike: Vec<usize>,
     /// Each entry's delays in scaled time, ascending.
     delays: Vec<Vec<f64>>,
     /// The turn `e^{-s·(τ_m - τ_0)}` of each of an entry's arrivals after its
@@ -1046,12 +1050,30 @@ impl Problem {
                 dc.to_vec()
             }
         });
+        let same = |a: usize, b: usize| {
+            same_bits(&delays[a], &delays[b])
+                && dc
+                    .as_ref()
+                    .is_none_or(|dc| dc[a].to_bits() == dc[b].to_bits())
+                && same_bits(&weights[a], &weights[b])
+                && responses[a].iter().zip(&responses[b]).all(|(x, y)| {
+                    x.re.to_bits() == y.re.to_bits() && x.im.to_bits() == y.im.to_bits()
+                })
+        };
+        let alike = (0..entries)
+            .map(|entry| {
+                (0..entry)
+                    .find(|&other| same(other, entry))
+                    .unwrap_or(entry)
+            })
+            .collect();
         Ok(Self {
             ports,
             omega_scale,
             s,
             responses,
             weights,
+            alike,
             dc,
             delays,
             later,
@@ -1117,6 +1139,15 @@ impl Problem {
             .flat_map(|entry| &found[entry].arrivals.delays)
             .fold(0.0_f64, |most, &delay| most.max(delay));
         2.0 * across <= arrivals::longest(omega)
+    }
+
+    /// An entry before `entry` whose least-squares problems are its own to the
+    /// last bit, so that what solves one solves the other: one [`Self::alike`],
+    /// that has the same of the constant terms `given`, where they are.
+    fn solved_as(&self, entry: usize, given: Option<&[Vec<f64>]>) -> Option<usize> {
+        let other = self.alike[entry];
+        let same = given.is_none_or(|given| same_bits(&given[other], &given[entry]));
+        (other < entry && same).then_some(other)
     }
 
     fn sample_count(&self) -> usize {
@@ -1566,6 +1597,25 @@ impl Problem {
         let mut energy = 0.0;
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
+            // What the numerator's constant leaves of each sample.
+            let targets: Vec<Complex64> = (0..samples)
+                .map(|i| match &self.fixed_constant {
+                    Some(constant) => response[i] - self.constant_at(entry, i, &constant[entry]),
+                    None => response[i],
+                })
+                .collect();
+            for (f, w) in targets.iter().zip(weights) {
+                energy += (f * w).norm_sqr();
+            }
+            if let Some(other) = self.solved_as(entry, self.fixed_constant.as_deref()) {
+                for r in 0..width {
+                    for c in r..width {
+                        let value = stacked.at(other * width + r, c);
+                        stacked.set(entry * width + r, c, value);
+                    }
+                }
+                continue;
+            }
             let later = &self.later[entry];
             let numerator = (later.len() + 1) * columns;
             let above = if held.is_some() {
@@ -1585,10 +1635,7 @@ impl Problem {
             }
             for i in 0..samples {
                 let w = weights[i];
-                let f = match &self.fixed_constant {
-                    Some(constant) => response[i] - self.constant_at(entry, i, &constant[entry]),
-                    None => response[i],
-                };
+                let f = targets[i];
                 for (n, phi) in basis_rows[i].iter().enumerate() {
                     let phi = phi * w;
                     a.set(i, n, phi.re);
@@ -1616,7 +1663,6 @@ impl Problem {
                 let g = -(f * w);
                 a.set(i, numerator + order, g.re);
                 a.set(samples + i, numerator + order, g.im);
-                energy += (f * w).norm_sqr();
             }
             dense::householder(&mut a, None, abort)?;
             for r in 0..width {
@@ -1727,6 +1773,11 @@ impl Problem {
         let mut constants = Vec::with_capacity(self.responses.len());
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
+            if let Some(other) = self.solved_as(entry, None) {
+                coefficients.push(Vec::clone(&coefficients[other]));
+                constants.push(Vec::clone(&constants[other]));
+                continue;
+            }
             let target_dc = self.dc.as_ref().map(|dc| dc[entry]);
             // The first arrival's coefficients and, when free, its constant;
             // then each later one's coefficients and constant.
@@ -1854,6 +1905,10 @@ impl Problem {
         let mut coefficients = Vec::with_capacity(self.responses.len());
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
+            if let Some(other) = self.solved_as(entry, Some(constants)) {
+                coefficients.push(Vec::clone(&coefficients[other]));
+                continue;
+            }
             let constants = &constants[entry];
             let width = constants.len() * order;
             let held = self
@@ -2068,6 +2123,11 @@ fn past_the_band(pole: Pole) -> Pole {
         }
         _ => pole,
     }
+}
+
+/// Whether `a` and `b` are the same numbers to the last bit.
+fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
 /// The largest relative move between two pole lists, or infinity when they
