@@ -2007,6 +2007,11 @@ impl<'a> CheckpointWordDecoder<'a> {
 pub struct MatrixIndices {
     /// Jacobian mappings grouped per stamp program.
     pub jacobian: Vec<Vec<JacobianIndex>>,
+    /// Those of `jacobian` a stamp by compiled code visits: all but the ones
+    /// that code finds zero whatever the bias. They keep their places in the
+    /// matrix, so its structure is the same either way.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    stamped: Vec<Vec<JacobianIndex>>,
     /// Reactive (charge) Jacobian mappings grouped per stamp program.
     pub reactive: Vec<Vec<JacobianIndex>>,
     /// RHS mappings grouped per stamp program.
@@ -8056,6 +8061,16 @@ impl VerilogADevice {
         Some(rows)
     }
 
+    /// The Jacobian entries of each stamp program that the compiled code can
+    /// find other than zero, where it names them.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn nonzero_jacobians(&self) -> Option<&[Vec<usize>]> {
+        #[cfg(feature = "native")]
+        return self.native_model.nonzero_jacobians();
+        #[cfg(not(feature = "native"))]
+        return Some(self.wasm_jit_model.nonzero_jacobians());
+    }
+
     /// Recompute cached matrix/RHS node mappings after topology changes.
     fn rebuild_matrix_indices(&mut self) {
         let mut rhs = vec![Vec::new(); self.model.stamp_programs.len()];
@@ -8121,8 +8136,22 @@ impl VerilogADevice {
             .filter(|switch| node(&switch.pos) == node(&switch.neg))
             .filter_map(|switch| Some((node(&switch.state)?, switch.kind)))
             .collect();
+        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+        let stamped = jacobian
+            .iter()
+            .enumerate()
+            .map(|(program_idx, entries)| match self.nonzero_jacobians() {
+                Some(nonzero) => nonzero[program_idx]
+                    .iter()
+                    .map(|&entry| entries[entry].clone())
+                    .collect(),
+                None => entries.clone(),
+            })
+            .collect();
         self.matrix_indices = std::sync::Arc::new(MatrixIndices {
             jacobian,
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            stamped,
             reactive,
             rhs,
             self_shorted_switches,
@@ -10403,9 +10432,10 @@ impl VerilogADevice {
             (result, (matrix, rhs))
         }
         // Each stamp summed in the order it arrived, as a solver assembles it.
+        // Only one of the two stamps the entries that are always zero.
         fn assembled(stamps: &Stamps) -> (Vec<((usize, usize), u64)>, Vec<(usize, u64)>) {
             let mut matrix = std::collections::BTreeMap::<(usize, usize), f64>::new();
-            for &(row, column, value) in &stamps.0 {
+            for &(row, column, value) in stamps.0.iter().filter(|entry| entry.2 != 0.0) {
                 *matrix.entry((row, column)).or_default() += value;
             }
             let mut rhs = std::collections::BTreeMap::<usize, f64>::new();
@@ -10702,12 +10732,12 @@ impl VerilogADevice {
                 {
                     self.context.set_branch_current(pos, neg, value);
                 }
-                for entry_idx in 0..program.jacobian_programs.len() {
+                for entry in &self.matrix_indices.stamped[program_idx] {
                     Self::finite_stamp_value(
-                        self.fused_stamp_jacobians[jacobian_base + entry_idx],
+                        self.fused_stamp_jacobians[jacobian_base + entry.jacobian_idx],
                         model,
                         program_idx,
-                        Some(entry_idx),
+                        Some(entry.jacobian_idx),
                         "Jacobian",
                     )?;
                 }
@@ -10756,7 +10786,7 @@ impl VerilogADevice {
                 "scaled contribution",
             )?;
 
-            for jacobian_entry in &self.matrix_indices.jacobian[program_idx] {
+            for jacobian_entry in &self.matrix_indices.stamped[program_idx] {
                 let model_entry = &program.jacobian_programs[jacobian_entry.jacobian_idx];
                 let deriv = Self::finite_stamp_value(
                     self.fused_stamp_jacobians[jacobian_base + jacobian_entry.jacobian_idx] * scale,
@@ -15013,6 +15043,62 @@ endmodule
             (0, 0),
             "fused stamping must publish atomically"
         );
+    }
+
+    /// Both arms of the conditional replace what `v` took from `c`, yet the
+    /// second contribution has an entry for `c`.
+    #[test]
+    fn a_fused_stamp_leaves_out_only_entries_that_are_always_zero() {
+        let source = r#"
+`include "disciplines.vams"
+module reused_variables(p, n, c);
+    inout p, n, c;
+    electrical p, n, c;
+    real v, i;
+    analog begin
+        v = V(c, n);
+        i = 1.0e-3 * v;
+        I(c, n) <+ i;
+        if (V(p, n) > 0.0)
+            v = V(p, n);
+        else
+            v = 2.0 * V(p, n);
+        i = 1.0e-3 * v * v;
+        I(p, n) <+ i + ddt(1.0e-12 * v);
+    end
+endmodule
+"#;
+        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        let model = compiler.compile(source).expect("compile the module");
+        let artifact = compiler
+            .compile_canonical_ir(source)
+            .expect("compile the module's canonical IR");
+        let mut device =
+            VerilogADevice::try_new_with_canonical_ir("REUSED1", model, &artifact, &[1, 2, 3])
+                .expect("build the device");
+        assert!(device.fused_stamp_driver_is_active());
+        let count = |entries: &[Vec<JacobianIndex>]| entries.iter().map(Vec::len).sum::<usize>();
+        let all = count(&device.matrix_indices.jacobian);
+        let stamped = count(&device.matrix_indices.stamped);
+        assert!(stamped < all, "{stamped} of {all} entries are stamped");
+
+        let mut assembled = |fused: bool| {
+            let mut places = std::collections::BTreeMap::<(usize, usize), f64>::new();
+            let mut sources = std::collections::BTreeMap::<usize, f64>::new();
+            let mode = crate::vm::VerilogAEvaluationMode::StaticProbe;
+            let solution = [0.7, 0.1, -0.4];
+            let matrix = |row, column, value| *places.entry((row, column)).or_default() += value;
+            let rhs = |row, value| *sources.entry(row).or_default() += value;
+            if fused {
+                device.try_stamp_with_mode(&solution, matrix, rhs, mode)
+            } else {
+                device.try_stamp_scalar_with_mode(&solution, matrix, rhs, mode)
+            }
+            .expect("stamp the device");
+            places.retain(|_, value| *value != 0.0);
+            (places, sources)
+        };
+        assert_eq!(assembled(true), assembled(false));
     }
 
     #[test]

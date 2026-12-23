@@ -981,6 +981,16 @@ impl Program {
         self.block_parameters.len()
     }
 
+    /// Whether this program only returns a zero, as the one of a derivative
+    /// that is structurally absent does.
+    pub(crate) fn is_zero(&self) -> bool {
+        matches!(
+            self.instructions(),
+            [instruction]
+                if matches!(instruction.op(), NativeOp::Const(value) if value.to_bits() == 0)
+        )
+    }
+
     /// Total number of distinct SSA values: instruction results then block
     /// parameters, in that identity order.
     pub(crate) fn value_count(&self) -> usize {

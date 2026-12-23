@@ -188,10 +188,10 @@ pub(crate) struct WasmKernelStamp {
     /// Terminal-pair matrix slots the value publishes into, forward then
     /// reverse. The reverse slot receives the negated value.
     pub(crate) current_pair: Option<(u32, u32)>,
-    /// Scalar entries producing this stamp's Jacobian row, in output order.
-    pub(crate) jacobian_entries: Vec<u32>,
-    /// Offset of this stamp's first Jacobian output in the flattened array.
-    pub(crate) jacobian_output_base: u32,
+    /// This stamp's Jacobian outputs that are not always zero: the place of
+    /// each in the flattened array, which holds zeros, and the scalar entry
+    /// producing it.
+    pub(crate) jacobian_entries: Vec<(u32, u32)>,
 }
 
 /// A driver that evaluates a whole model in one call.
@@ -944,13 +944,7 @@ fn encode_fused_kernel(
         }
 
         if kernel.with_jacobians {
-            for (output, entry) in stamp.jacobian_entries.iter().copied().enumerate() {
-                let output = u32::try_from(output)
-                    .ok()
-                    .and_then(|output| stamp.jacobian_output_base.checked_add(output))
-                    .ok_or_else(|| {
-                        WasmJitError::Encoding("fused kernel Jacobian output index overflow".into())
-                    })?;
+            for (output, entry) in stamp.jacobian_entries.iter().copied() {
                 emit_value_entry_call(&mut body, entry, scalar_count)?;
                 emit_f64_array_store(&mut body, JACOBIANS, output, &|body| {
                     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));

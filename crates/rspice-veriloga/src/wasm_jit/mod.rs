@@ -391,6 +391,7 @@ impl WasmJitValueEntry {
 pub struct WasmJitModelArtifact {
     one_step_dae_split_safe: bool,
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
+    nonzero_jacobians: Vec<Vec<usize>>,
     module: WasmJitArtifact,
     cache_key: String,
     entries: Vec<WasmJitValueEntry>,
@@ -988,16 +989,28 @@ fn emit_model_value_module(
     // is the shared contribution-ordering rule the machine backends use, so the
     // browser never fuses a model they would not.
     let mut fused = Vec::new();
+    let nonzero_jacobians = plan.nonzero_jacobians();
     let mut evaluation_kernel_export = None;
     let mut stamp_kernel_export = None;
     if plan.current_dependencies.evaluation_kernel_order_safe() {
         let mut stamps = Vec::with_capacity(stamp_value_entries.len());
-        let mut jacobian_output_base = 0_u32;
+        let mut jacobian_output_base = 0_usize;
         for (stamp_index, value_entry) in stamp_value_entries.iter().copied().enumerate() {
-            let jacobian_entries = stamp_jacobian_entries
+            let row = stamp_jacobian_entries
                 .get(stamp_index)
-                .cloned()
-                .unwrap_or_default();
+                .map_or(&[][..], Vec::as_slice);
+            let jacobian_entries = nonzero_jacobians
+                .get(stamp_index)
+                .into_iter()
+                .flatten()
+                .map(|&entry| {
+                    Ok((
+                        u32_index(jacobian_output_base + entry, "Jacobian output")?,
+                        row[entry],
+                    ))
+                })
+                .collect::<WasmJitResult<Vec<_>>>()?;
+            jacobian_output_base += row.len();
             let current_pair = plan
                 .published_current_pairs
                 .get(stamp_index)
@@ -1010,16 +1023,11 @@ fn emit_model_value_module(
                     ))
                 })
                 .transpose()?;
-            let entry_count = u32_index(jacobian_entries.len(), "Jacobian")?;
             stamps.push(codegen::WasmKernelStamp {
                 value_entry,
                 current_pair,
                 jacobian_entries,
-                jacobian_output_base,
             });
-            jacobian_output_base = jacobian_output_base
-                .checked_add(entry_count)
-                .ok_or_else(|| WasmJitError::Encoding("Jacobian output base overflow".into()))?;
         }
 
         evaluation_kernel_export = Some(codegen::WASM_JIT_EVALUATION_KERNEL_EXPORT.to_owned());
@@ -1083,6 +1091,7 @@ fn emit_model_value_module(
     Ok(WasmJitModelArtifact {
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
         periodic_frame_defect: plan.periodic_frame_defect,
+        nonzero_jacobians,
         module: WasmJitArtifact {
             digest: blake3::hash(&bytes).to_hex().to_string(),
             bytes,

@@ -26,7 +26,8 @@ type StampKernelEntry =
 /// Caller-owned buffers consumed by the whole-stamp native driver.
 ///
 /// The active mask and Jacobian buffer are validated by the device before
-/// entering native code. Contribution values are written directly to the
+/// entering native code, and the buffer holds zeros: an entry that is always
+/// zero is not written. Contribution values are written directly to the
 /// `EvalContext::currents` buffer so prior-contribution probes observe them
 /// without returning to Rust between expressions.
 #[repr(C)]
@@ -409,6 +410,7 @@ pub struct NativeModel {
     one_step_dae_split_safe: bool,
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     evaluated_variables: Option<Vec<usize>>,
+    nonzero_jacobians: Option<Vec<Vec<usize>>>,
     pub num_terminals: usize,
     pub num_internal_nodes: usize,
     pub num_variables: usize,
@@ -481,6 +483,17 @@ impl NativeModel {
     /// `NativeModelPlan::evaluated_variables`), where the image names them.
     pub(crate) fn evaluated_variables(&self) -> Option<&[usize]> {
         self.evaluated_variables.as_deref()
+    }
+
+    pub(crate) fn with_nonzero_jacobians(mut self, entries: Vec<Vec<usize>>) -> Self {
+        self.nonzero_jacobians = Some(entries);
+        self
+    }
+
+    /// The Jacobian entries this code can find other than zero (see
+    /// `NativeModelPlan::nonzero_jacobians`), where the image names them.
+    pub(crate) fn nonzero_jacobians(&self) -> Option<&[Vec<usize>]> {
+        self.nonzero_jacobians.as_deref()
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -604,6 +617,7 @@ impl NativeModel {
             one_step_dae_split_safe: false,
             periodic_frame_defect: None,
             evaluated_variables: None,
+            nonzero_jacobians: None,
             required_storage,
             assignment_coverage,
             noise,

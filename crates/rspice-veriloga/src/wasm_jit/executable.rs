@@ -41,6 +41,11 @@ pub(crate) struct WasmJitExecutable {
         allow(dead_code)
     )]
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
+    #[cfg_attr(
+        not(all(not(feature = "native"), target_arch = "wasm32")),
+        allow(dead_code)
+    )]
+    nonzero_jacobians: Vec<Vec<usize>>,
     cache_key: String,
     assignment_coverage: NativeAssignmentCoverage,
     /// The module assignment pass, when it has steps to run.
@@ -106,6 +111,13 @@ impl WasmJitExecutable {
         self.periodic_frame_defect
     }
 
+    /// The Jacobian entries this code can find other than zero (see
+    /// `NativeModelPlan::nonzero_jacobians`).
+    #[cfg(all(not(feature = "native"), target_arch = "wasm32"))]
+    pub(crate) fn nonzero_jacobians(&self) -> &[Vec<usize>] {
+        &self.nonzero_jacobians
+    }
+
     pub(crate) fn from_artifact(
         model: &CompiledModel,
         artifact: &WasmJitModelArtifact,
@@ -113,6 +125,7 @@ impl WasmJitExecutable {
         let mut executable = Self {
             one_step_dae_split_safe: artifact.one_step_dae_split_safe,
             periodic_frame_defect: artifact.periodic_frame_defect,
+            nonzero_jacobians: artifact.nonzero_jacobians.clone(),
             cache_key: artifact.cache_key().to_owned(),
             assignment_coverage: artifact.assignment_coverage,
             assignment_export: artifact.assignment_export().map(str::to_owned),

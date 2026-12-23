@@ -323,6 +323,23 @@ impl NativeModelPlan {
             })
     }
 
+    /// The Jacobian entries of each stamp program that can be other than zero,
+    /// in order. A model has an entry for every unknown that might reach a
+    /// contribution; most of a compact model's never do.
+    pub(crate) fn nonzero_jacobians(&self) -> Vec<Vec<usize>> {
+        self.jacobians
+            .iter()
+            .map(|programs| {
+                programs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, program)| !program.is_zero())
+                    .map(|(entry, _)| entry)
+                    .collect()
+            })
+            .collect()
+    }
+
     /// The variables an evaluation of this plan may write, in order: what its
     /// assignment passes and its prelude store. Every other entry is handed
     /// the variables read-only.

@@ -459,6 +459,9 @@ fn compile_fused_kernel_artifact(
                 .expect("Jacobian SSA and allocations are built together")[stamp_index];
             for group in plan_shared_outputs(stamp_jacobians) {
                 let representative = group.representative();
+                if stamp_jacobians[representative].is_zero() {
+                    continue;
+                }
                 if inlines(&stamp_jacobians[representative]) {
                     compiler.emit_allocated_program(
                         &stamp_jacobians[representative],

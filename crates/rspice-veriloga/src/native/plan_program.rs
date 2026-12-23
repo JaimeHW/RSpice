@@ -230,6 +230,16 @@ impl PlanProgram {
         }
     }
 
+    /// Whether this entry is the constant zero.
+    pub(crate) fn is_zero(&self) -> bool {
+        match self {
+            Self::Postfix(program) => {
+                matches!(program.ops(), [NativeOp::Const(value)] if value.to_bits() == 0)
+            }
+            Self::Blocks(program) => program.ssa().is_zero(),
+        }
+    }
+
     pub(crate) fn current_pair_dependencies(&self) -> &[usize] {
         self.borrow().current_pair_dependencies()
     }
