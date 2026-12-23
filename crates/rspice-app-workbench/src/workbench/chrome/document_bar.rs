@@ -14,10 +14,11 @@ use super::super::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use crate::ui::panels::{WorkbenchIcon, elide_text};
 use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
-pub const TAB_MAX_WIDTH: f32 = 190.0;
-/// The fewest characters of its name a cut tab keeps before its ellipsis:
-/// the strip shrinks no tab further, and scrolls instead.
-const CUT_NAME_KEEPS: usize = 4;
+/// How wide every tab stands while the strip has room for them all.
+pub const TAB_WIDTH: f32 = 160.0;
+/// The narrowest the tabs shrink, the start of a name beside its close:
+/// past that the strip scrolls.
+pub const TAB_MIN_WIDTH: f32 = 80.0;
 /// A tab's room before its name, and after it on a tab with no close.
 const TAB_PADDING_X: f32 = 8.0;
 /// The gap between a tab's name and the box that holds its dot or close.
@@ -97,11 +98,6 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             );
             let closable = closable_documents(app.session(), &documents);
             let messages = app.workbench().messages();
-            let widths = documents
-                .iter()
-                .zip(&closable)
-                .map(|(document, closable)| TabWidth::of(ui.painter(), document, *closable))
-                .collect::<Vec<_>>();
             // "+N" is as wide as the most tabs it can count, so the tabs
             // before it stay put as the count changes, and never narrower
             // than a control.
@@ -124,21 +120,17 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 0.0
             };
             let fit = StripFit::resolve(
-                &widths,
+                documents.len(),
                 (rect.width() - create_width).max(0.0),
                 hidden_button_width,
+                HeldTabs::extent(ui, rect, documents.len()),
             );
-            // Not scrolling, the tabs' widths do not hang on the scroll.
-            let unscrolled = (!fit.overflowing).then(|| {
-                let mut drawn = fit.widths(&widths, 0.0, fit.tabs_width);
-                hug_cut_tabs(ui, &documents, &closable, &widths, &mut drawn);
-                drawn
-            });
             // The tabs' track: the strip's width while tabs scroll in it, else
             // just the tabs, so the "+" stands right after the last one.
-            let track = match &unscrolled {
-                Some(drawn) if create.is_some() => drawn.iter().sum::<f32>().min(fit.tabs_width),
-                _ => fit.tabs_width,
+            let track = if create.is_some() && !fit.overflowing {
+                (documents.len() as f32 * fit.width).min(fit.tabs_width)
+            } else {
+                fit.tabs_width
             };
             let tab_menu = (app.workbench().workspace == Workspace::Results)
                 .then(|| result_document_tab_menu_rows(app, ctx));
@@ -166,14 +158,10 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                 .show(ui, |ui| {
                                     let clip = ui.clip_rect();
                                     let offset = clip.left() - ui.max_rect().left();
-                                    let drawn = unscrolled.clone().unwrap_or_else(|| {
-                                        let mut drawn = fit.widths(&widths, offset, clip.width());
-                                        hug_cut_tabs(
-                                            ui, &documents, &closable, &widths, &mut drawn,
-                                        );
+                                    let mut drawn = vec![fit.width; documents.len()];
+                                    if fit.overflowing {
                                         share_what_is_left(&mut drawn, offset, clip.width());
-                                        drawn
-                                    });
+                                    }
                                     // Scrolled, the strip ends on a whole
                                     // tab, as it starts on one: the tab its
                                     // right edge would cut is left out of
@@ -205,7 +193,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                                 },
                                                 height,
                                             );
-                                            ui.add_space(trailing_room(&tabs.0, track));
+                                            ui.add_space(trailing_room(&tabs.rects, track));
                                             tabs
                                         },
                                     );
@@ -213,9 +201,15 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                         node.set_role(egui::accesskit::Role::TabList);
                                         node.set_label("Open documents");
                                     });
-                                    let (rects, menu) = tabs.inner;
-                                    request.menu = menu;
-                                    rects
+                                    let tabs = tabs.inner;
+                                    request.menu = tabs.menu;
+                                    if let Some(closed) = tabs.closed_by_pointer
+                                        && !fit.overflowing
+                                    {
+                                        HeldTabs::after_closing(closed, documents.len(), fit.width)
+                                            .store(ui.ctx());
+                                    }
+                                    tabs.rects
                                 })
                         },
                     )
@@ -371,204 +365,104 @@ struct StripRequest {
 
 /// How the strip's tabs share its width.
 ///
-/// A tab is as wide as its name and its close. While every tab fits at its
-/// whole name, each shows it. Past that, the tabs share a cap: a tab wider
-/// than the cap is cut to it and a narrower one keeps its width, and no tab
-/// is cut below its floor, the first few characters of its name. Only past
-/// that does the strip scroll, and only then does it give up room for the
-/// button that lists the tabs scrolled out of view.
+/// Every tab is as wide as every other, the active one too, so choosing
+/// another document moves none of them: [`TAB_WIDTH`] while the strip has
+/// room, and past that they shrink together to [`TAB_MIN_WIDTH`], whatever
+/// they name. Only past that does the strip scroll, and only then does it give
+/// up room for the button that lists the tabs scrolled out of view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StripFit {
-    /// The widest a tab may be, when the tabs do not fit at their names.
-    pub cap: Option<f32>,
+    /// The width of every tab.
+    pub width: f32,
     /// The width the tabs scroll within.
     pub tabs_width: f32,
-    /// Whether some tabs are out of view even at the narrowest a tab may be.
+    /// Whether some tabs are out of view even at their narrowest.
     pub overflowing: bool,
 }
 
 impl StripFit {
-    /// How tabs `tabs` wide share `strip_width`.
-    pub fn resolve(tabs: &[TabWidth], strip_width: f32, hidden_button_width: f32) -> Self {
-        let narrowest: f32 = tabs.iter().map(|tab| tab.floor).sum();
-        let overflowing = narrowest > strip_width + 0.5;
-        let tabs_width = if overflowing {
-            (strip_width - hidden_button_width).max(1.0)
-        } else {
-            strip_width
-        };
+    /// How `count` tabs share `strip_width`, or `held` where the strip keeps
+    /// them to less ([`HeldTabs`]).
+    pub fn resolve(
+        count: usize,
+        strip_width: f32,
+        hidden_button_width: f32,
+        held: Option<f32>,
+    ) -> Self {
+        let room = held.map_or(strip_width, |held| held.min(strip_width));
+        let width = (room / count.max(1) as f32).min(TAB_WIDTH);
+        let overflowing = count > 1 && width < TAB_MIN_WIDTH - 0.01;
         Self {
-            cap: shared_width_cap(tabs, tabs_width),
-            tabs_width,
+            width: if overflowing { TAB_MIN_WIDTH } else { width },
+            tabs_width: if overflowing {
+                (strip_width - hidden_button_width).max(1.0)
+            } else {
+                strip_width
+            },
             overflowing,
         }
     }
-
-    /// The width `tab` is drawn while the strip does not scroll.
-    pub fn width(&self, tab: TabWidth) -> f32 {
-        self.cap
-            .map_or(tab.whole, |cap| cap.max(tab.floor).min(tab.whole))
-    }
-
-    /// The widths `tabs` are drawn at, the strip scrolled to `offset` in a
-    /// viewport `width` wide. Scrolled, the tabs wholly in view at their
-    /// floors share the whole viewport, so no band of strip stands empty
-    /// before "+N" while a tab in view is cut; the rest stand at their
-    /// floors. Not scrolled, each is drawn at [`Self::width`].
-    pub fn widths(&self, tabs: &[TabWidth], offset: f32, width: f32) -> Vec<f32> {
-        if !self.overflowing {
-            return tabs.iter().map(|tab| self.width(*tab)).collect();
-        }
-        let mut widths = tabs.iter().map(|tab| tab.floor).collect::<Vec<_>>();
-        let mut start = 0.0;
-        let mut shown: Option<(usize, usize, f32)> = None;
-        for (index, tab) in tabs.iter().enumerate() {
-            let end = start + tab.floor;
-            if start >= offset - 0.5 {
-                if end > offset + width + 0.5 {
-                    break;
-                }
-                shown =
-                    Some(shown.map_or((index, index, start), |(first, _, at)| (first, index, at)));
-            }
-            start = end;
-        }
-        if let Some((first, last, at)) = shown {
-            let cap = shared_width_cap(&tabs[first..=last], offset + width - at);
-            for (drawn, tab) in widths[first..=last].iter_mut().zip(&tabs[first..=last]) {
-                *drawn = cap.map_or(tab.whole, |cap| cap.max(tab.floor).min(tab.whole));
-            }
-        }
-        widths
-    }
 }
 
-/// A tab's width at its whole name, and the narrowest a cut leaves it.
+/// The room the tabs keep to after the pointer closed one, until it leaves
+/// the strip.
+///
+/// The tabs left would otherwise grow at once into the closed one's room and
+/// carry their closes away from under the pointer. Held, the next tab's close
+/// comes to where the closed one's was, so several tabs close one after
+/// another without moving the pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TabWidth {
-    /// Its width showing its label whole, up to [`TAB_MAX_WIDTH`].
-    pub whole: f32,
-    /// Its width keeping the first [`CUT_NAME_KEEPS`] characters of its
-    /// name, its ellipsis and its kind; never wider than `whole`.
-    pub floor: f32,
+struct HeldTabs {
+    /// How many tabs are left once the close is done.
+    count: usize,
+    /// The width they share.
+    extent: f32,
 }
 
-impl TabWidth {
-    /// The widths of `document`'s tab, which has a close if `closable`.
-    pub fn of(painter: &egui::Painter, document: &WorkspaceDocument, closable: bool) -> Self {
-        let whole = (natural_tab_width(painter, &document.label(), document.dirty, closable)
-            + lock_width(document))
-        .min(TAB_MAX_WIDTH);
-        let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-        let kept = match document.name.char_indices().nth(CUT_NAME_KEEPS) {
-            Some((end, _)) => format!("{}\u{2026}", &document.name[..end]),
-            None => document.name.clone(),
-        };
-        let kind = document
-            .kind
-            .as_deref()
-            .map_or(0.0, |kind| text_width(painter, kind_suffix(kind), &font));
-        // A point to spare, so the cut the tab paints in this room keeps
-        // every one of those characters.
-        let floor = TAB_PADDING_X
-            + lock_width(document)
-            + text_width(painter, kept, &font)
-            + kind
-            + mark_width(painter.ctx(), document.dirty, closable)
-            + 1.0;
+impl HeldTabs {
+    fn key() -> egui::Id {
+        egui::Id::new("workbench.document_tabs.held")
+    }
+
+    /// What `count` tabs, each `width` wide, keep to once the one at `closed`
+    /// is gone. The tab after it moves into its place at the width it has; the
+    /// last one has none after it, so the others grow to end where it ended.
+    fn after_closing(closed: usize, count: usize, width: f32) -> Self {
+        let left = count - 1;
+        let places = if closed == left { count } else { left };
         Self {
-            whole,
-            floor: floor.min(whole),
+            count: left,
+            extent: places as f32 * width,
         }
     }
-}
 
-/// The cap tabs `tabs` wide share to fill `available`, or `None` when they
-/// fit whole. Each tab is drawn at the cap, but no wider than its whole
-/// name and no narrower than its floor: a cap of nothing draws every tab at
-/// its floor.
-pub fn shared_width_cap(tabs: &[TabWidth], available: f32) -> Option<f32> {
-    if tabs.iter().map(|tab| tab.whole).sum::<f32>() <= available + 0.5 {
-        return None;
+    fn store(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(Self::key(), self));
     }
-    // What the tabs take at a cap rises with it, in a straight line between
-    // the widths where a tab stops at its floor or its whole name.
-    let taken = |cap: f32| -> f32 {
-        tabs.iter()
-            .map(|tab| cap.max(tab.floor).min(tab.whole))
-            .sum()
-    };
-    let mut low = 0.0;
-    let mut taken_low = taken(low);
-    if taken_low >= available {
-        return Some(low);
-    }
-    let mut bends = tabs
-        .iter()
-        .flat_map(|tab| [tab.floor, tab.whole])
-        .collect::<Vec<_>>();
-    bends.sort_by(f32::total_cmp);
-    bends.dedup();
-    for high in bends {
-        let taken_high = taken(high);
-        if taken_high >= available {
-            return Some(low + (high - low) * (available - taken_low) / (taken_high - taken_low));
+
+    /// The room `count` tabs keep to, while the pointer that closed the last
+    /// one is still over `strip`.
+    fn extent(ui: &Ui, strip: Rect, count: usize) -> Option<f32> {
+        let held = ui.data(|data| data.get_temp::<Self>(Self::key()))?;
+        let over = ui.input(|input| {
+            input
+                .pointer
+                .hover_pos()
+                .is_some_and(|pointer| strip.contains(pointer))
+        });
+        if !over || count < held.count {
+            ui.data_mut(|data| data.remove::<Self>(Self::key()));
+            return None;
         }
-        (low, taken_low) = (high, taken_high);
-    }
-    None
-}
-
-/// Tabs cut to `drawn` widths above their floors hug the text their cut
-/// leaves, and share between them what that frees, each at most as wide as
-/// its whole name: a cut that drops a library, "vendor/" from
-/// "vendor/filter · symbol", or a character leaves no gap between the
-/// tab's name and its close. `tabs` are the tabs' widths, whole and at
-/// their floors, and `closable` which have a close.
-fn hug_cut_tabs(
-    ui: &Ui,
-    documents: &[WorkspaceDocument],
-    closable: &[bool],
-    tabs: &[TabWidth],
-    drawn: &mut [f32],
-) {
-    let cut = (0..tabs.len())
-        .filter(|&index| {
-            drawn[index] > tabs[index].floor + 0.5 && drawn[index] < tabs[index].whole - 0.5
-        })
-        .collect::<Vec<_>>();
-    if cut.is_empty() {
-        return;
-    }
-    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    // Half a point to spare, so the tab paints the same cut in that room.
-    let hugged = |index: usize, width: f32| {
-        let around = TAB_PADDING_X
-            + lock_width(&documents[index])
-            + mark_width(ui.ctx(), documents[index].dirty, closable[index]);
-        let text = cut_label(ui, &documents[index], &font, width - around);
-        (around + text_width(ui.painter(), text, &font) + 0.5).min(width)
-    };
-    let shared: f32 = cut.iter().map(|&index| drawn[index]).sum();
-    let hugging = cut
-        .iter()
-        .map(|&index| TabWidth {
-            whole: tabs[index].whole,
-            floor: hugged(index, drawn[index]),
-        })
-        .collect::<Vec<_>>();
-    let cap = shared_width_cap(&hugging, shared);
-    for (&index, tab) in cut.iter().zip(&hugging) {
-        let width = cap.map_or(tab.whole, |cap| cap.max(tab.floor).min(tab.whole));
-        drawn[index] = hugged(index, width);
+        // A tab more than that is one whose close is still being asked about,
+        // or one just opened.
+        (count == held.count).then_some(held.extent)
     }
 }
 
 /// The tabs wholly in view of a scrolled strip, at `drawn` widths, share
 /// what the viewport `width` wide at `offset` has left after them, so they
-/// reach "+N" with no band of empty strip before it. A name cut whole
-/// characters at a time, or a next tab too wide to come into view, leaves
-/// such room.
+/// reach "+N" with no band of empty strip before it.
 fn share_what_is_left(drawn: &mut [f32], offset: f32, width: f32) {
     let mut start = 0.0;
     let mut shown: Option<(usize, usize, f32)> = None;
@@ -1138,8 +1032,17 @@ struct StripTabs<'a> {
     messages: crate::workbench::localization::MessageCatalog,
 }
 
-/// Draw every tab as the strip's fit has them share it, and return where
-/// each one went, in document order.
+/// What drawing the tabs came to.
+struct DrawnTabs {
+    /// Where each tab went, in document order.
+    rects: Vec<Rect>,
+    /// What a tab's menu asked for.
+    menu: Option<(WorkspaceDocumentId, TabMenuChoice)>,
+    /// The tab the pointer closed, by its close or the middle button.
+    closed_by_pointer: Option<usize>,
+}
+
+/// Draw every tab as the strip's fit has them share it.
 ///
 /// A tab wholly outside the strip's view is given its room and nothing
 /// else: no pointer can reach it and no key can focus it, since only the
@@ -1151,7 +1054,7 @@ fn document_tabs(
     state: &mut impl DocumentSession,
     tabs: StripTabs<'_>,
     height: f32,
-) -> (Vec<Rect>, Option<(WorkspaceDocumentId, TabMenuChoice)>) {
+) -> DrawnTabs {
     let StripTabs {
         documents,
         closable,
@@ -1166,6 +1069,7 @@ fn document_tabs(
     let mut open = None;
     let mut close = None;
     let mut focus_index = None;
+    let mut closed_by_pointer = None;
     let mut tab_ids = Vec::with_capacity(documents.len());
     let mut tab_rects = Vec::with_capacity(documents.len());
 
@@ -1205,6 +1109,7 @@ fn document_tabs(
         // The middle button closes a tab, as its close does.
         if tab.close_clicked || (tab.response.middle_clicked() && closable[index]) {
             close = Some((index, document.id.clone(), tab.response.has_focus()));
+            closed_by_pointer = Some(index);
         } else if tab.response.clicked() && !selected {
             open = Some(document.id.clone());
         }
@@ -1263,7 +1168,11 @@ fn document_tabs(
             ui.memory_mut(|memory| memory.request_focus(tab_ids[focus_after_close]));
         }
     }
-    (tab_rects, menu)
+    DrawnTabs {
+        rects: tab_rects,
+        menu,
+        closed_by_pointer,
+    }
 }
 
 /// The rows of a saved result document's tab menu: its name, closing it or
@@ -1596,17 +1505,6 @@ fn lock_width(document: &WorkspaceDocument) -> f32 {
     }
 }
 
-/// The width a tab takes showing `label` whole, up to [`TAB_MAX_WIDTH`]:
-/// the name and the box for its dot or close.
-pub fn natural_tab_width(painter: &egui::Painter, label: &str, dirty: bool, closable: bool) -> f32 {
-    let label_width = text_width(
-        painter,
-        label.to_owned(),
-        &theme::sans(tokens::FS_1, FontWeight::Regular),
-    );
-    (TAB_PADDING_X + label_width + mark_width(painter.ctx(), dirty, closable)).min(TAB_MAX_WIDTH)
-}
-
 fn text_width(painter: &egui::Painter, text: String, font: &egui::FontId) -> f32 {
     painter
         .layout_no_wrap(text, font.clone(), egui::Color32::WHITE)
@@ -1623,7 +1521,9 @@ fn kind_suffix(kind: &str) -> String {
 /// where it fits, else cut so that what tells it apart lasts longest. Its
 /// kind stays whole; a library before its name gives way first, cut from
 /// its end, "us…/filter", then dropped; only then is the name cut from its
-/// end, "bandg… · symbol". A label with neither is cut from its end.
+/// end, "bandg… · symbol". Where that would leave under three characters of
+/// the name, the whole label is cut from its end instead, "trim · sy…", as a
+/// label with neither is, and never just after its dot.
 fn cut_label(ui: &Ui, document: &WorkspaceDocument, font: &egui::FontId, room: f32) -> String {
     let label = document.label();
     if text_width(ui.painter(), label.clone(), font) <= room {
@@ -1653,10 +1553,18 @@ fn cut_label(ui: &Ui, document: &WorkspaceDocument, font: &egui::FontId, room: f
         }
     }
     let name = elide_text(ui, &document.name, font, name_room);
-    if name.is_empty() || name == "\u{2026}" {
-        elide_text(ui, &label, font, room)
-    } else {
+    if name == document.name
+        || name
+            .strip_suffix('\u{2026}')
+            .is_some_and(|start| start.chars().count() >= 3)
+    {
         name + &suffix
+    } else {
+        let cut = elide_text(ui, &label, font, room);
+        match cut.strip_suffix('\u{2026}') {
+            Some(kept) => format!("{}\u{2026}", kept.trim_end_matches([' ', '\u{b7}'])),
+            None => cut,
+        }
     }
 }
 
@@ -1764,21 +1672,14 @@ fn document_tab(
     let painted_label = cut_label(ui, document, &font, (label_right - label_left).max(0.0));
     let shortened = painted_label != label;
     let galley = ui.painter().layout_no_wrap(painted_label, font, ink);
-    // A tab wider than its name and close, as the tabs in view of a
-    // scrolled strip are when they share it, keeps the two together in its
-    // middle: the room goes to its ends, not between them.
-    let spare = ((label_right - label_left - galley.size().x) * 0.5).max(0.0);
     ui.painter().with_clip_rect(label_clip).galley(
-        egui::pos2(label_left + spare, rect.center().y - galley.size().y * 0.5),
+        egui::pos2(label_left, rect.center().y - galley.size().y * 0.5),
         galley,
         ink,
     );
     if lock > 0.0 {
         let lead = egui::Rect::from_center_size(
-            egui::pos2(
-                label_left + spare - lock + TAB_LOCK_SIZE * 0.5,
-                rect.center().y,
-            ),
+            egui::pos2(label_left - lock + TAB_LOCK_SIZE * 0.5, rect.center().y),
             Vec2::splat(TAB_LOCK_SIZE),
         );
         match &document.standing {
@@ -1799,7 +1700,7 @@ fn document_tab(
     // The box at the tab's end that holds its dot or its close.
     let mark = egui::Rect::from_center_size(
         egui::pos2(
-            rect.right() - TAB_MARK_PADDING - TAB_MARK_SIZE * 0.5 - spare,
+            rect.right() - TAB_MARK_PADDING - TAB_MARK_SIZE * 0.5,
             rect.center().y,
         ),
         Vec2::splat(TAB_MARK_SIZE),
@@ -1909,89 +1810,44 @@ fn dot_beside_close(ctx: &egui::Context, dirty: bool, closable: bool) -> bool {
 mod strip_fit_tests {
     use super::*;
 
-    /// A tab 180 pt wide at its whole name and 117 pt at its floor, one
-    /// 100 pt wide whose name is too short to cut, and one 180 pt wide whose
-    /// kind leaves it no narrower than 140 pt.
-    const LONG: TabWidth = TabWidth {
-        whole: 180.0,
-        floor: 117.0,
-    };
-    const SHORT: TabWidth = TabWidth {
-        whole: 100.0,
-        floor: 100.0,
-    };
-    const KIND: TabWidth = TabWidth {
-        whole: 180.0,
-        floor: 140.0,
-    };
+    const BUTTON: f32 = 40.0;
 
     #[test]
-    fn tabs_that_fit_show_their_whole_names() {
-        let fit = StripFit::resolve(&[LONG; 4], 720.0, 40.0);
-        assert!(!fit.overflowing);
-        assert_eq!(fit.cap, None);
-        assert_eq!(fit.width(LONG), 180.0);
+    fn tabs_are_one_width_and_shrink_together_down_to_their_narrowest() {
+        let widths = |count: usize, strip: f32| {
+            let fit = StripFit::resolve(count, strip, BUTTON, None);
+            (fit.width, fit.tabs_width, fit.overflowing)
+        };
+        assert_eq!(widths(1, 1000.0), (160.0, 1000.0, false));
+        assert_eq!(widths(6, 1000.0), (160.0, 1000.0, false));
+        assert_eq!(widths(8, 1000.0), (125.0, 1000.0, false));
+        // Twelve tabs at their narrowest take 960 pt, thirteen 1040.
+        assert_eq!(widths(12, 1000.0), (1000.0 / 12.0, 1000.0, false));
+        assert_eq!(widths(13, 1000.0), (80.0, 960.0, true));
     }
 
+    /// Closed by the pointer, a tab's place is taken by the next one at the
+    /// width it had; where the last tab closes, the others grow to end where
+    /// it ended. Either way a close is under the pointer again.
     #[test]
-    fn a_name_that_must_be_cut_shares_a_cap_no_narrower_than_the_floor() {
-        // Two cut tabs share what the two short ones leave.
-        let fit = StripFit::resolve(&[SHORT, SHORT, LONG, LONG], 520.0, 40.0);
-        assert!(!fit.overflowing);
-        assert_eq!(fit.cap, Some(160.0));
-        assert_eq!(fit.width(LONG), 160.0);
-        assert_eq!(fit.width(SHORT), 100.0);
-        // Past the floors, the strip scrolls and gives up the button's room.
-        let fit = StripFit::resolve(&[SHORT, SHORT, LONG, LONG], 420.0, 40.0);
-        assert!(fit.overflowing);
-        assert_eq!(fit.tabs_width, 380.0);
-        assert_eq!(fit.width(LONG), LONG.floor);
-        assert_eq!(fit.width(SHORT), 100.0);
-    }
-
-    #[test]
-    fn the_cap_leaves_narrower_tabs_their_widths() {
-        assert_eq!(shared_width_cap(&[SHORT, LONG, LONG], 500.0), None);
-        assert_eq!(shared_width_cap(&[SHORT, LONG, LONG], 420.0), Some(160.0));
-        assert_eq!(shared_width_cap(&[SHORT, LONG, LONG], 300.0), Some(0.0));
-    }
-
-    #[test]
-    fn a_tab_whose_kind_needs_room_stops_at_its_own_floor() {
-        // At 400 pt the cap falls to 130 pt: the tab naming its kind stops
-        // at 140 and the others share what it leaves.
-        let fit = StripFit::resolve(&[KIND, LONG, LONG], 400.0, 40.0);
-        assert!(!fit.overflowing);
-        assert_eq!(fit.cap, Some(130.0));
-        assert_eq!(fit.width(KIND), 140.0);
-        assert_eq!(fit.width(LONG), 130.0);
-        // Its floor counts toward what the strip holds before it scrolls.
-        let fit = StripFit::resolve(&[KIND, LONG, LONG], 370.0, 40.0);
-        assert!(fit.overflowing);
-        assert_eq!(fit.width(KIND), 140.0);
-        assert_eq!(fit.width(LONG), LONG.floor);
-    }
-
-    #[test]
-    fn scrolled_the_tabs_in_view_share_the_whole_viewport() {
-        let tabs = [LONG; 6];
-        let fit = StripFit::resolve(&tabs, 400.0, 40.0);
-        assert!(fit.overflowing);
-        // Three tabs stand in view at their floors, 351 pt of 360: they share
-        // all 360, and the rest stand at their floors out of view.
-        assert_eq!(
-            fit.widths(&tabs, 0.0, 360.0),
-            [120.0, 120.0, 120.0, 117.0, 117.0, 117.0]
-        );
-        // Stood on the second tab's start, the three from it share it.
-        assert_eq!(
-            fit.widths(&tabs, 117.0, 360.0),
-            [117.0, 120.0, 120.0, 120.0, 117.0, 117.0]
-        );
-        // Tabs whole in view stay as wide as their names.
-        let tabs = [SHORT; 5];
-        let fit = StripFit::resolve(&tabs, 250.0, 40.0);
-        assert_eq!(fit.widths(&tabs, 0.0, 210.0), [100.0; 5]);
+    fn a_tab_closed_by_the_pointer_brings_the_next_close_under_it() {
+        let end = |width: f32, index: usize| (index + 1) as f32 * width;
+        // Shrunk, shrunk nearly to the narrowest, and whole.
+        for strip in [1000.0, 700.0, 2000.0] {
+            let fit = StripFit::resolve(8, strip, BUTTON, None);
+            for closed in [2, 7] {
+                let held = HeldTabs::after_closing(closed, 8, fit.width);
+                assert_eq!(held.count, 7);
+                let left = StripFit::resolve(7, strip, BUTTON, Some(held.extent));
+                let next = closed.min(6);
+                if left.width < TAB_WIDTH {
+                    assert!(
+                        (end(left.width, next) - end(fit.width, closed)).abs() < 1.0e-3,
+                        "{strip} pt, tab {closed}: {left:?} after {fit:?}"
+                    );
+                }
+            }
+        }
     }
 }
 

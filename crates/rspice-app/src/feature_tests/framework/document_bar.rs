@@ -295,30 +295,43 @@ fn the_simulate_workspace_lists_no_document() {
 /// open, then a Verilog-A module, which is the active document.
 #[cfg(not(target_arch = "wasm32"))]
 fn design_session(extra: usize) -> RSpiceApp {
-    use rspice_app_state::state::CellViewRef;
-
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Design);
-    let library = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .root_library
-        .clone();
     for index in 0..extra {
-        app.state.model.workspace.open_view(
-            CellViewRef::new(&library, format!("stage_{index}"), "schematic"),
+        open_new_view(
+            &mut app,
+            &format!("stage_{index}"),
+            "schematic",
             ViewType::Schematic,
         );
     }
-    app.state.model.workspace.open_view(
-        CellViewRef::new(&library, "testdev", "veriloga"),
-        ViewType::VerilogA,
-    );
+    open_new_view(&mut app, "testdev", "veriloga", ViewType::VerilogA);
     app
+}
+
+/// Give the project's root library `view` of `cell` and open it: a tab whose
+/// view no library holds can be neither shown nor closed.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_new_view(app: &mut RSpiceApp, cell: &str, view: &str, view_type: ViewType) {
+    use rspice_app_state::state::{Cell, CellViewRef, View};
+
+    let model = &mut app.state.model;
+    let name = model.workspace.content.project.root_library.clone();
+    let library = model
+        .library_manager
+        .get_library_mut(&name)
+        .expect("the root library");
+    if library.get_cell(cell).is_none() {
+        library.add_cell(Cell::new(cell));
+    }
+    library
+        .get_cell_mut(cell)
+        .expect("the cell")
+        .add_view(View::new(view, view_type));
+    model
+        .workspace
+        .open_view(CellViewRef::new(&name, cell, view), view_type);
 }
 
 /// Draw the strip alone across a 1440 pt window, as `frame::show` does.
@@ -728,28 +741,30 @@ fn every_tab_offering_a_close_closes() {
     );
 }
 
-/// Ten tabs too wide for the window together shrink until they fit, so
-/// every one stays in view and nothing is offered as hidden.
+/// Tabs are one width whatever they name. Too many for the window at that
+/// width, they shrink together until they fit, so every one stays in view and
+/// nothing is offered as hidden. The active one is as wide as the rest.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn tabs_shrink_to_stay_in_view_before_the_strip_scrolls() {
+fn tabs_are_one_width_and_shrink_together_before_the_strip_scrolls() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut app = design_session(20);
+    let mut app = design_session(15);
 
     let nodes = settled_strip(&ctx, &mut app);
     let tabs = tab_nodes(&nodes);
-    assert_eq!(tabs.len(), 22);
-    let widest = tabs
-        .iter()
-        .filter_map(|tab| tab.bounds())
-        .map(|bounds| bounds.x1 - bounds.x0)
-        .fold(0.0, f64::max);
-    assert!(
-        widest < f64::from(TAB_MAX_WIDTH) - 1.0,
-        "the tabs shrank: the widest is {widest} pt"
-    );
+    assert_eq!(tabs.len(), 17);
+    let expected = 1440.0 / 17.0;
+    for tab in &tabs {
+        let bounds = tab.bounds().expect("a tab has bounds");
+        assert!(
+            (bounds.x1 - bounds.x0 - expected).abs() < 0.1,
+            "{:?} is {} pt wide, not {expected}",
+            name(tab),
+            bounds.x1 - bounds.x0
+        );
+    }
     for tab in &tabs {
         let bounds = tab.bounds().expect("a tab has bounds");
         assert!(
@@ -763,48 +778,95 @@ fn tabs_shrink_to_stay_in_view_before_the_strip_scrolls() {
     assert!(hidden_button(&nodes).is_none(), "nothing is hidden");
 }
 
+/// Closed with the pointer, a tab gives its place to the next one, whose
+/// close comes under the pointer, so several close one after another without
+/// moving it. Once the pointer leaves the strip, the tabs left share it again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn several_tabs_close_one_after_another_without_moving_the_pointer() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = design_session(13);
+    let nodes = settled_strip(&ctx, &mut app);
+    let tabs = tab_nodes(&nodes);
+    assert_eq!(tabs.len(), 15);
+    // The fifth from the left: the tree lists them in no such order.
+    let mut bounds: Vec<_> = tabs.iter().filter_map(|tab| tab.bounds()).collect();
+    bounds.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let bounds = bounds[4];
+    // The middle of the 16 pt box 4 pt from the tab's right edge.
+    let at = egui::pos2(
+        bounds.x1 as f32 - 12.0,
+        (bounds.y0 + bounds.y1) as f32 * 0.5,
+    );
+    let front = app.state.model.workspace.content.active_view.clone();
+    for left in [14, 13, 12] {
+        for pressed in [true, false] {
+            let mut events = vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            if pressed {
+                events.insert(0, egui::Event::PointerMoved(at));
+            }
+            strip_frame(&ctx, &mut app, events);
+        }
+        assert_eq!(visible_documents(&app.state).len(), left);
+        // The next tab stands under the pointer a frame later, which is when
+        // egui can tell that a press hits it.
+        strip_frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            app.state.model.workspace.content.active_view, front,
+            "the document in front stays there"
+        );
+    }
+    let strip_end = |nodes: &[egui::accesskit::Node]| {
+        tab_nodes(nodes)
+            .iter()
+            .filter_map(|tab| tab.bounds())
+            .map(|bounds| bounds.x1)
+            .fold(0.0, f64::max)
+    };
+    let held = strip_end(&settled_strip(&ctx, &mut app));
+    assert!(
+        held < 1300.0,
+        "the tabs end at {held}, held under the pointer"
+    );
+    strip_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0))],
+    );
+    let shared = strip_end(&settled_strip(&ctx, &mut app));
+    assert!((shared - 1440.0).abs() < 0.5, "the tabs end at {shared}");
+}
+
 /// A design of seven blocks with each block's schematic and symbol open
 /// after the top schematic: fifteen documents, the top one active.
 #[cfg(not(target_arch = "wasm32"))]
 fn block_session() -> RSpiceApp {
-    use rspice_app_state::state::CellViewRef;
-
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Design);
-    let library = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .root_library
-        .clone();
     let top = app.state.model.workspace.content.active_view.clone();
     for cell in [
         "class_ab", "opamp", "trim", "bandgap", "slice", "ldo", "refbuf",
     ] {
-        app.state.model.workspace.open_view(
-            CellViewRef::new(&library, cell, "schematic"),
-            ViewType::Schematic,
-        );
-        app.state
-            .model
-            .workspace
-            .open_view(CellViewRef::new(&library, cell, "symbol"), ViewType::Symbol);
+        open_new_view(&mut app, cell, "schematic", ViewType::Schematic);
+        open_new_view(&mut app, cell, "symbol", ViewType::Symbol);
     }
     app.state.model.workspace.content.active_view = top;
     app
 }
 
-/// Crowded, a tab whose name is shorter than the floor a cut name keeps is
-/// as wide as its name, not stretched to the floor, so the strip holds more
-/// tabs whole: across the 981 pt a 1600 pt window gives it, the fifteen
-/// documents of a design of seven blocks showed six whole tabs when every
-/// one was stretched to the floor.
+/// Crowded past the tabs' narrowest, the strip shows as many whole tabs as
+/// it holds, and those in view reach "+N", which counts the rest.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
+fn a_crowded_strip_fills_with_whole_tabs_up_to_the_hidden_tabs_button() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
@@ -821,7 +883,11 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
         .filter(|bounds| bounds.x0 >= -0.5 && bounds.x1 <= track_end + 0.5)
         .collect::<Vec<_>>();
     let whole = in_view.len();
-    assert!(whole > 6, "{whole} whole tabs in view");
+    assert_eq!(
+        whole,
+        (track_end / f64::from(TAB_MIN_WIDTH)) as usize,
+        "whole tabs in view"
+    );
     // The tabs in view reach "+N": no band of empty strip stands before it.
     let end = in_view.iter().map(|bounds| bounds.x1).fold(0.0, f64::max);
     assert!(
@@ -832,28 +898,10 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
         name(button),
         Some(format!("{} more open documents", 15 - whole).as_str())
     );
-    // The symbol tab of a block whose name is too short to cut is its
-    // name's width.
-    let painter = egui::Painter::new(
-        ctx.clone(),
-        egui::LayerId::background(),
-        egui::Rect::EVERYTHING,
-    );
-    let named = natural_tab_width(&painter, "ldo \u{b7} symbol", false, true);
-    let symbol = tabs
-        .iter()
-        .find(|tab| name(tab) == Some("ldo \u{b7} symbol"))
-        .and_then(|tab| tab.bounds())
-        .expect("the ldo symbol's tab");
-    assert!(
-        (symbol.x1 - symbol.x0 - f64::from(named)).abs() < 0.5,
-        "the ldo symbol's tab is {} pt, its name {named} pt",
-        symbol.x1 - symbol.x0
-    );
 }
 
-/// At the floor a tab keeps its kind whole and the start of its cell
-/// name, and its library goes first: a block open from two libraries reads
+/// A tab too narrow for its name keeps its kind whole and the start of its
+/// cell name, and its library goes first: a block open from two libraries reads
 /// "band…" and "band… · symbol" twice, not the library's first characters
 /// or a kind cut short.
 #[cfg(not(target_arch = "wasm32"))]
@@ -897,20 +945,8 @@ fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
     app.state.model.workspace.content.active_view = top;
     strip_frame_across(&ctx, &mut app, Vec::new(), 1440.0);
 
-    // A strip as wide as the tabs at their floors.
-    let painter = egui::Painter::new(
-        ctx.clone(),
-        egui::LayerId::background(),
-        egui::Rect::EVERYTHING,
-    );
-    let documents = visible_documents(&app.state);
-    assert_eq!(documents.len(), 4);
-    let width = documents
-        .iter()
-        .enumerate()
-        .map(|(index, document)| TabWidth::of(&painter, document, index > 0).floor)
-        .sum::<f32>()
-        + 1.0;
+    assert_eq!(visible_documents(&app.state).len(), 4);
+    let width = 4.0 * 130.0;
     let mut output = strip_frame_across(&ctx, &mut app, Vec::new(), width);
     for _ in 0..60 {
         output = strip_frame_across(&ctx, &mut app, Vec::new(), width);
@@ -1194,15 +1230,7 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
         Workspace::ALL.len() + 4,
         "documents listed in one frame"
     );
-    // No tab is narrower than its floor: four characters of its name, the
-    // ellipsis and its close.
-    let painter = egui::Painter::new(
-        ctx.clone(),
-        egui::LayerId::background(),
-        egui::Rect::EVERYTHING,
-    );
-    let narrowest = natural_tab_width(&painter, "stag\u{2026}", false, true);
-    let in_view = (1440.0 / narrowest).ceil() as usize + 1;
+    let in_view = (1440.0 / TAB_MIN_WIDTH).ceil() as usize + 1;
     assert!(
         (1..=in_view).contains(&laid_out),
         "{laid_out} of 202 tabs laid out; at most {in_view} fit in view"
@@ -1214,13 +1242,12 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
             _ => false,
         }
     }
-    // The active tab, the one Verilog-A view, keeps its kind however far
-    // its name is cut.
+    // The active tab, the one Verilog-A view, shows its name.
     assert!(
         output
             .shapes
             .iter()
-            .any(|clipped| says(&clipped.shape, "\u{b7} Verilog-A")),
+            .any(|clipped| says(&clipped.shape, "testdev")),
         "the active tab is drawn"
     );
 }
