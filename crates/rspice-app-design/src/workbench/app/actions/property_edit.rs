@@ -228,6 +228,7 @@ pub(crate) fn component_property_sheet<'a>(
 fn functional_property_sheet(
     binding: &crate::state::LibraryCellInstance,
 ) -> Result<PropertySheet, String> {
+    use rspice_vocabulary::property::VisibilityCondition;
     let descriptor = crate::state::validate_builtin_functional_binding(binding)?;
     let mut sheet = cell_instance_identity_sheet();
     if let Some(inputs) = descriptor.inputs {
@@ -320,6 +321,17 @@ fn functional_property_sheet(
             definition = definition.with_description(described.description);
             if !described.unit.is_empty() {
                 definition = definition.with_unit(described.unit);
+            }
+            if let Some((property, labels)) = described.shown_when {
+                definition = definition.with_visibility(VisibilityCondition::WhenAny(
+                    labels
+                        .iter()
+                        .map(|label| VisibilityCondition::WhenPropertyEquals {
+                            property: property.to_owned(),
+                            value: (*label).to_owned(),
+                        })
+                        .collect(),
+                ));
             }
         }
         sheet.add(definition);

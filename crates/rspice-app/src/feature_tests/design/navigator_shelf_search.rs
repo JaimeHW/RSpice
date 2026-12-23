@@ -54,6 +54,8 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("bsource", &["Behavioral Source"]),
     ("expression", &["Behavioral Source"]),
     ("pot", &["Potentiometer"]),
+    ("voltage regulator", &["Linear Regulator"]),
+    ("ldo", &["Linear Regulator"]),
     ("vcvs", &["VCVS (E)"]),
     ("switch", &["V-Switch (S)"]),
     ("s/h", &["Sample & Hold"]),

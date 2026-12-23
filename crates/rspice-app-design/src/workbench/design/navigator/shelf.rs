@@ -82,6 +82,7 @@ pub(super) fn category_glyph(category: ComponentCategory) -> ShelfGlyph {
         ComponentCategory::Sources => ShelfGlyph::Source,
         ComponentCategory::Semiconductors => ShelfGlyph::Text("Q"),
         ComponentCategory::AmplifiersComparators => ShelfGlyph::Amp,
+        ComponentCategory::RegulatorsDrivers => ShelfGlyph::Text("U"),
         ComponentCategory::ControlledSourcesSwitches => ShelfGlyph::Text("E"),
         ComponentCategory::LogicTiming => ShelfGlyph::Gate,
         ComponentCategory::MixedSignal => ShelfGlyph::Staircase,

@@ -2172,6 +2172,20 @@ pub fn inline_parameter_contract(
                 }
             }
         }
+        // A setting that a functional part's other settings switch off is
+        // read by nothing, and a preset may have filled it in: the component
+        // editor leaves it out, and so does this list.
+        if component
+            .library_cell
+            .as_ref()
+            .is_some_and(|binding| binding.is_builtin_functional())
+        {
+            seen.extend(
+                sheet
+                    .iter()
+                    .map(|definition| key_of(definition).to_ascii_lowercase()),
+            );
+        }
     }
 
     // A compiled module's sheet is its current contract; the placement's

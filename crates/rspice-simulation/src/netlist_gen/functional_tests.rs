@@ -78,6 +78,15 @@ impl Bench {
         generated.netlist
     }
 
+    /// The card the deck writes for the instance `name`.
+    fn card(&self, name: &str) -> String {
+        let text = self.text();
+        text.lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("no card for {name}\n{text}"))
+            .to_owned()
+    }
+
     fn deck(&self) -> Netlist {
         let text = self.text();
         Netlist::parse(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
@@ -880,4 +889,41 @@ fn a_placed_igbt_saturates_at_its_rated_current() {
     bench.part("rspice.functional.igbt", "Q1", "", &["c", "g", "0"]);
     let collector = bench.operating_point("c");
     assert!((collector - 1.8).abs() < 2e-3, "{collector}");
+}
+
+#[test]
+fn a_placed_linear_regulator_holds_its_output_fixed_or_by_two_resistors() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VIN", "9", &["in", "0"]);
+    // Each keeps a value for a setting its type does not read.
+    bench.part(
+        "rspice.functional.linear_regulator",
+        "X1",
+        "VOUT=3.3 VREF=2",
+        &["in", "0", "fixed"],
+    );
+    bench.primitive(ComponentType::Resistor, "RL1", "10", &["fixed", "0"]);
+    bench.part(
+        "rspice.functional.linear_regulator",
+        "X2",
+        "TYPE=Adjustable VOUT=12 VREF=1.2 IADJ=100u",
+        &["in", "adj", "set"],
+    );
+    bench.primitive(ComponentType::Resistor, "R1", "240", &["set", "adj"]);
+    bench.primitive(ComponentType::Resistor, "R2", "720", &["adj", "0"]);
+    bench.primitive(ComponentType::Resistor, "RL2", "50", &["set", "0"]);
+    assert_eq!(bench.card("X1"), "X1 in 0 fixed RSPICE_FN_LINREG VOUT=3.3");
+    assert_eq!(
+        bench.card("X2"),
+        "X2 in adj set RSPICE_FN_LINREG TYPE=1 VREF=1.2 IADJ=100u"
+    );
+    let [fixed, set] = bench.operating_points(&["fixed", "set"])[..] else {
+        unreachable!()
+    };
+    // The output falls by 8 mV from no load to 1 A, and the resistors carry
+    // the reference's fall to the output four times over.
+    let expected = 3.3 - 8e-3 * fixed / 10.0;
+    assert!((fixed - expected).abs() < 1e-3, "{fixed} vs {expected}");
+    let expected = 4.0 * (1.2 - 8e-3 * set / 50.0) + 100e-6 * 720.0;
+    assert!((set - expected).abs() < 2e-3, "{set} vs {expected}");
 }

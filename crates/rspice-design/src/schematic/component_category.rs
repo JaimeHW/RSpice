@@ -12,6 +12,7 @@ pub enum ComponentCategory {
     Sources,
     Semiconductors,
     AmplifiersComparators,
+    RegulatorsDrivers,
     ControlledSourcesSwitches,
     LogicTiming,
     MixedSignal,
@@ -24,12 +25,13 @@ pub enum ComponentCategory {
 
 impl ComponentCategory {
     /// Every group, in the order the shelf lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::HierarchyConnectivity,
         Self::Passives,
         Self::Sources,
         Self::Semiconductors,
         Self::AmplifiersComparators,
+        Self::RegulatorsDrivers,
         Self::ControlledSourcesSwitches,
         Self::LogicTiming,
         Self::MixedSignal,
@@ -47,6 +49,7 @@ impl ComponentCategory {
             Self::Sources => "Sources",
             Self::Semiconductors => "Semiconductors",
             Self::AmplifiersComparators => "Amplifiers & comparators",
+            Self::RegulatorsDrivers => "Regulators & drivers",
             Self::ControlledSourcesSwitches => "Controlled sources & switches",
             Self::LogicTiming => "Logic & timing",
             Self::MixedSignal => "Mixed-signal",

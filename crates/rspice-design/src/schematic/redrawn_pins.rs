@@ -53,11 +53,32 @@ fn named_pins(component: &Component) -> Vec<(String, rspice_design_model::Point)
         .collect()
 }
 
+/// The pins of a functional part that `after` names otherwise than `before`
+/// did, by the old name and the new one: the same pins, which one of its
+/// settings renamed.
+fn renamed_pins<'a>(
+    before: &'a Component,
+    after: &'a Component,
+) -> impl Iterator<Item = (&'a String, &'a String)> {
+    let functional = |component: &'a Component| {
+        let binding = component.library_cell.as_ref()?;
+        let contract = binding.builtin_functional.as_ref()?;
+        Some((&contract.stable_id, &binding.terminal_order))
+    };
+    functional(before)
+        .zip(functional(after))
+        .filter(|((was, old), (is, new))| was == is && old.len() == new.len())
+        .into_iter()
+        .flat_map(|((_, old), (_, new))| old.iter().zip(new))
+        .filter(|(was, now)| was != now)
+}
+
 /// Carry the wires on each redrawn part's pins to where the pins went,
 /// squared as a move squares them. `before` holds the parts as they stood.
 /// A pin the redraw keeps takes its wires with it; a pin it takes away
 /// leaves its wires' ends where they were, for the dangling-wire check to
-/// report. Returns whether any wire moved.
+/// report. A wire's connection to a pin that a setting renamed takes the
+/// pin's new name. Returns whether any wire moved.
 pub fn follow_redrawn_pins(
     document: &mut super::document::SchematicDocument,
     before: &[Component],
@@ -69,6 +90,13 @@ pub fn follow_redrawn_pins(
         };
         if old.library_cell == after.library_cell {
             continue;
+        }
+        for (was, now) in renamed_pins(old, after) {
+            for connection in &mut document.connections {
+                if connection.component_id == after.id && connection.terminal_name == *was {
+                    connection.terminal_name.clone_from(now);
+                }
+            }
         }
         let new_pins = named_pins(after);
         for (name, from) in named_pins(old) {
@@ -127,6 +155,36 @@ mod tests {
     use crate::schematic::component_type::ComponentType;
     use crate::schematic::converter_catalog::{converter_library_binding, converter_part};
     use crate::schematic::nport_catalog::nport_library_binding;
+
+    #[test]
+    fn a_wire_stays_connected_to_a_pin_a_setting_renames() {
+        use crate::schematic::document::SchematicDocument;
+        use crate::schematic::functional_catalog::{
+            conform_functional_inputs, functional_library_binding, functional_part,
+        };
+        use crate::schematic::wire::WireConnection;
+        let regulator = functional_part("rspice.functional.linear_regulator").expect("it ships");
+        let fixed = Component::new(1, ComponentType::CellInstance, Default::default())
+            .with_library_cell(functional_library_binding(regulator));
+        let mut adjustable = fixed.clone();
+        adjustable.params = "TYPE=Adjustable".to_owned();
+        conform_functional_inputs(&mut adjustable).expect("a setting it takes");
+        let mut document = SchematicDocument {
+            components: vec![adjustable],
+            connections: vec![
+                WireConnection::new(7, 0, 1, "GND"),
+                WireConnection::new(8, 0, 1, "OUT"),
+                WireConnection::new(9, 0, 2, "GND"),
+            ],
+            ..Default::default()
+        };
+        assert!(!follow_redrawn_pins(&mut document, &[fixed]));
+        let names = document
+            .connections
+            .iter()
+            .map(|connection| connection.terminal_name.as_str());
+        assert!(names.eq(["ADJ", "OUT", "GND"]));
+    }
 
     #[test]
     fn a_redraw_takes_the_wires_on_the_pins_it_keeps_along() {

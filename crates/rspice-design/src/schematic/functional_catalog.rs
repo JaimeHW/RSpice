@@ -24,6 +24,7 @@ mod discrete;
 mod logic;
 mod microstrip;
 mod oscillator;
+mod power;
 
 /// One pin of a functional part, in subcircuit port order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,17 @@ pub struct FunctionalParameter {
     pub description: &'static str,
     /// The settings of a selector parameter; empty for a numeric one.
     pub choices: &'static [FunctionalChoice],
+    /// Read, and so shown, only while this selector holds one of these labels.
+    pub shown_when: Option<(&'static str, &'static [&'static str])>,
+}
+
+impl FunctionalParameter {
+    /// The parameter, read only while the part's selector `setting` holds one
+    /// of `labels`.
+    const fn when(mut self, setting: &'static str, labels: &'static [&'static str]) -> Self {
+        self.shown_when = Some((setting, labels));
+        self
+    }
 }
 
 /// One setting of a preset and the parameter values it fills in.
@@ -102,11 +114,38 @@ pub struct FunctionalBlock {
 
 /// Artwork a placement draws instead of the part's own while one of its
 /// selector parameters holds a given setting: the parameter, then each such
-/// setting's label and the artwork it draws.
+/// setting and what it draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionalArtwork {
     pub parameter: &'static str,
-    pub settings: &'static [(&'static str, &'static str)],
+    pub settings: &'static [SettingArtwork],
+}
+
+/// What a placement draws while its selector holds the setting `label`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingArtwork {
+    pub label: &'static str,
+    pub asset: &'static str,
+    /// The pins this setting gives another name, as the part and then the
+    /// setting names each. The placement carries the setting's names.
+    pub renamed_pins: &'static [(&'static str, &'static str)],
+}
+
+impl SettingArtwork {
+    const fn new(label: &'static str, asset: &'static str) -> Self {
+        Self {
+            label,
+            asset,
+            renamed_pins: &[],
+        }
+    }
+
+    /// The artwork, with each pin of `pins` renamed: the part's name for it,
+    /// then the setting's.
+    const fn naming(mut self, pins: &'static [(&'static str, &'static str)]) -> Self {
+        self.renamed_pins = pins;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +203,7 @@ const fn number(
         default,
         description,
         choices: &[],
+        shown_when: None,
     }
 }
 
@@ -181,6 +221,7 @@ const fn selector(
         default,
         description,
         choices,
+        shown_when: None,
     }
 }
 
@@ -1025,8 +1066,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         artwork: Some(FunctionalArtwork {
             parameter: "OUTPUT",
             settings: &[
-                ("Open drain", "functional_inverter_open_drain.svg"),
-                ("Open source", "functional_inverter_open_source.svg"),
+                SettingArtwork::new("Open drain", "functional_inverter_open_drain.svg"),
+                SettingArtwork::new("Open source", "functional_inverter_open_source.svg"),
             ],
         }),
         ..logic_part(
@@ -1052,8 +1093,8 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         artwork: Some(FunctionalArtwork {
             parameter: "OUTPUT",
             settings: &[
-                ("Open drain", "functional_buffer_open_drain.svg"),
-                ("Open source", "functional_buffer_open_source.svg"),
+                SettingArtwork::new("Open drain", "functional_buffer_open_drain.svg"),
+                SettingArtwork::new("Open source", "functional_buffer_open_source.svg"),
             ],
         }),
         ..logic_part(
@@ -1176,6 +1217,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
         )
     },
     oscillator::VCO,
+    power::LINEAR_REGULATOR,
     discrete::POTENTIOMETER,
     discrete::CRYSTAL,
     discrete::VARISTOR,
@@ -1206,23 +1248,35 @@ pub fn functional_part(stable_id: &str) -> Option<&'static FunctionalPartDescrip
 
 /// The library-cell binding a new placement of `descriptor` carries.
 pub fn functional_library_binding(descriptor: &FunctionalPartDescriptor) -> LibraryCellInstance {
-    functional_library_binding_with_inputs(
+    placed_binding(
         descriptor,
         descriptor.inputs.map_or(0, |inputs| inputs.fewest),
+        None,
     )
 }
 
 /// The pins a placement drawing `inputs` of the part's variable inputs has,
-/// in subcircuit order; every pin for a part without them.
-fn placed_pins(descriptor: &FunctionalPartDescriptor, inputs: usize) -> Vec<FunctionalPin> {
-    match descriptor.inputs {
+/// in subcircuit order, every pin for a part without them, as the setting
+/// whose artwork it draws names them.
+fn placed_pins(
+    descriptor: &FunctionalPartDescriptor,
+    inputs: usize,
+    artwork: Option<&SettingArtwork>,
+) -> Vec<FunctionalPin> {
+    let mut pins: Vec<FunctionalPin> = match descriptor.inputs {
         None => descriptor.pins.to_vec(),
         Some(range) => descriptor.pins[..inputs.min(range.most)]
             .iter()
             .chain(&descriptor.pins[range.most..])
             .copied()
             .collect(),
+    };
+    for (name, shown) in artwork.map_or(&[][..], |artwork| artwork.renamed_pins) {
+        for pin in pins.iter_mut().filter(|pin| pin.name == *name) {
+            pin.name = shown;
+        }
     }
+    pins
 }
 
 /// How many of its part's variable inputs `binding` draws; None for a part
@@ -1239,12 +1293,14 @@ pub fn functional_input_count(
 }
 
 /// The binding of a placement that draws `inputs` of the part's variable
-/// inputs, with the artwork drawn for that many.
-fn functional_library_binding_with_inputs(
+/// inputs, with the artwork drawn for that many, or `artwork`, the one of a
+/// setting it holds.
+fn placed_binding(
     descriptor: &FunctionalPartDescriptor,
     inputs: usize,
+    artwork: Option<&SettingArtwork>,
 ) -> LibraryCellInstance {
-    let ports = placed_pins(descriptor, inputs)
+    let ports = placed_pins(descriptor, inputs, artwork)
         .iter()
         .map(|pin| PortSpec {
             name: pin.name.to_owned(),
@@ -1260,8 +1316,9 @@ fn functional_library_binding_with_inputs(
         .map(|parameter| parameter.name.to_owned())
         .collect();
     binding.bind_interface(&ports);
-    let symbol_asset = match descriptor.inputs {
-        Some(range) if inputs != range.fewest => {
+    let symbol_asset = match (artwork, descriptor.inputs) {
+        (Some(artwork), _) => artwork.asset.to_owned(),
+        (None, Some(range)) if inputs != range.fewest => {
             descriptor.symbol_asset.strip_suffix(".svg").map_or_else(
                 || descriptor.symbol_asset.to_owned(),
                 |stem| format!("{stem}_{inputs}.svg"),
@@ -1453,7 +1510,11 @@ pub fn updated_to_library(component: &Component) -> Result<Component, String> {
             .clamp(range.fewest, range.most)
     });
     let mut updated = component.clone();
-    updated.library_cell = Some(functional_library_binding_with_inputs(descriptor, inputs));
+    updated.library_cell = Some(placed_binding(
+        descriptor,
+        inputs,
+        setting_artwork(descriptor, &component.params),
+    ));
     for name in declared_interface(&kept.text).parameters {
         if !descriptor
             .parameters
@@ -1529,7 +1590,7 @@ fn gate_input_rows(inputs: usize) -> (i32, &'static [i32]) {
 pub fn functional_block_symbol(binding: &LibraryCellInstance) -> Option<GeneratedSymbol> {
     let descriptor = functional_part(&binding.builtin_functional.as_ref()?.stable_id)?;
     let inputs = functional_input_count(descriptor, binding).unwrap_or(0);
-    let pins = placed_pins(descriptor, inputs);
+    let pins = placed_pins(descriptor, inputs, drawn_artwork(descriptor, binding));
     let (width, height, geometry) = if descriptor.inputs.is_some() {
         let (height, rows) = gate_input_rows(inputs);
         let geometry = rows
@@ -1609,9 +1670,9 @@ pub fn validate_builtin_functional_binding(
         descriptor.inputs,
         functional_input_count(descriptor, binding),
     ) {
-        (None, _) => functional_library_binding(descriptor),
+        (None, _) => placed_binding(descriptor, 0, drawn_artwork(descriptor, binding)),
         (Some(range), Some(inputs)) if (range.fewest..=range.most).contains(&inputs) => {
-            functional_library_binding_with_inputs(descriptor, inputs)
+            placed_binding(descriptor, inputs, None)
         }
         (Some(range), _) => {
             return Err(format!(
@@ -1630,17 +1691,7 @@ pub fn validate_builtin_functional_binding(
             .zip(&expected.parameter_order)
             .all(|(placed, current)| placed.eq_ignore_ascii_case(current));
     let same_part = match (&binding.builtin_functional, &expected.builtin_functional) {
-        (Some(placed), Some(current)) => {
-            placed.same_part(current)
-                || descriptor.artwork.is_some_and(|artwork| {
-                    artwork
-                        .settings
-                        .iter()
-                        .any(|(_, asset)| *asset == placed.symbol_asset)
-                        && placed.stable_id == current.stable_id
-                        && placed.subcircuit == current.subcircuit
-                })
-        }
+        (Some(placed), Some(current)) => placed.same_part(current),
         _ => false,
     };
     if !same_part
@@ -1659,7 +1710,8 @@ pub fn validate_builtin_functional_binding(
 
 /// The parameter text a placement's instance card carries: the parameters
 /// the instance sets, in sheet order, with each selector's label replaced by
-/// the value the subcircuit reads.
+/// the value the subcircuit reads. A parameter its selector switches off is
+/// left out, whatever value the instance keeps for it.
 pub fn functional_instance_parameters(
     descriptor: &FunctionalPartDescriptor,
     raw: &str,
@@ -1780,6 +1832,9 @@ fn instance_parameters(
             .parameters
             .iter()
             .find(|parameter| parameter.name.eq_ignore_ascii_case(name));
+        if parameter.is_some_and(|parameter| !parameter_applies(descriptor, &parsed, parameter)) {
+            continue;
+        }
         let label = parameter.map_or(name, |parameter| parameter.label);
         let value = value.trim();
         if value.is_empty()
@@ -1793,11 +1848,7 @@ fn instance_parameters(
         let value = match parameter.filter(|parameter| !parameter.choices.is_empty()) {
             None => value,
             Some(parameter) => {
-                // A setting whose label has a space is stored quoted.
-                let setting = ['"', '\'']
-                    .into_iter()
-                    .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-                    .unwrap_or(value);
+                let setting = unquoted(value);
                 parameter
                     .choices
                     .iter()
@@ -1858,6 +1909,45 @@ fn instance_parameters(
         .into_iter()
         .map(|parameter| format!(" {parameter}"))
         .collect())
+}
+
+/// A setting as its choices spell it: one whose label has a space is stored
+/// quoted.
+fn unquoted(value: &str) -> &str {
+    let value = value.trim();
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
+}
+
+/// Whether the subcircuit reads `parameter` for an instance that sets
+/// `parsed`: always, unless a selector that holds another setting switches it
+/// off.
+fn parameter_applies(
+    descriptor: &FunctionalPartDescriptor,
+    parsed: &std::collections::HashMap<String, String>,
+    parameter: &FunctionalParameter,
+) -> bool {
+    let Some((name, labels)) = parameter.shown_when else {
+        return true;
+    };
+    let Some(selector) = descriptor
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == name)
+    else {
+        return true;
+    };
+    let setting = parsed
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or(selector.default, |(_, value)| unquoted(value));
+    selector
+        .choices
+        .iter()
+        .find(|choice| choice.label.eq_ignore_ascii_case(setting) || choice.value == setting)
+        .is_none_or(|choice| labels.contains(&choice.label))
 }
 
 /// The input count an Inputs setting names, inside the part's range.
@@ -1924,8 +2014,11 @@ fn drives_both_ways(descriptor: &FunctionalPartDescriptor, params: &str) -> bool
 }
 
 /// The artwork a placement of `descriptor` whose parameters are `params`
-/// draws, when a setting it holds draws its own; None for the part's.
-fn setting_artwork(descriptor: &FunctionalPartDescriptor, params: &str) -> Option<&'static str> {
+/// asks for, when a setting it holds draws its own; None for the part's.
+fn setting_artwork(
+    descriptor: &FunctionalPartDescriptor,
+    params: &str,
+) -> Option<&'static SettingArtwork> {
     let artwork = descriptor.artwork?;
     let value = crate::parameters::parse_params_string(params)
         .get(&artwork.parameter.to_ascii_lowercase())?
@@ -1935,16 +2028,28 @@ fn setting_artwork(descriptor: &FunctionalPartDescriptor, params: &str) -> Optio
     artwork
         .settings
         .iter()
-        .find(|(setting, _)| setting.eq_ignore_ascii_case(&value))
-        .map(|(_, asset)| *asset)
+        .find(|drawn| drawn.label.eq_ignore_ascii_case(&value))
+}
+
+/// The setting's artwork `binding` draws; None when it draws the part's.
+fn drawn_artwork(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+) -> Option<&'static SettingArtwork> {
+    let drawn = binding.builtin_symbol_asset()?;
+    descriptor
+        .artwork?
+        .settings
+        .iter()
+        .find(|artwork| artwork.asset == drawn)
 }
 
 /// Redraw a placement as its settings ask: a variable-input placement with
 /// as many inputs as its Inputs setting asks for (the part's fewest when it
 /// names none), and a placement whose setting draws its own artwork with
-/// that artwork. Wires stay where they are: the gate functions are symmetric
-/// in their inputs, so a wire that lands on another input pin still means the
-/// same circuit.
+/// that artwork and the pin names the setting gives. Wires stay where they
+/// are: the gate functions are symmetric in their inputs, so a wire that lands
+/// on another input pin still means the same circuit.
 pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String> {
     let Some(binding) = component
         .library_cell
@@ -1955,15 +2060,30 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
     };
     let descriptor = validate_builtin_functional_binding(binding)?;
     if descriptor.artwork.is_some() {
-        let asset = setting_artwork(descriptor, &component.params)
-            .unwrap_or(descriptor.symbol_asset)
-            .to_owned();
-        if let Some(contract) = component
-            .library_cell
-            .as_mut()
-            .and_then(|binding| binding.builtin_functional.as_mut())
-        {
-            contract.symbol_asset = asset;
+        let renamed = |artwork: Option<&'static SettingArtwork>| {
+            artwork.map_or(&[][..], |artwork| artwork.renamed_pins)
+        };
+        let before = renamed(drawn_artwork(descriptor, binding));
+        let artwork = setting_artwork(descriptor, &component.params);
+        let shown_as = |pin: &str| {
+            let name = (before.iter())
+                .find(|(_, shown)| pin.eq_ignore_ascii_case(shown))
+                .map_or(pin, |(name, _)| name);
+            (renamed(artwork).iter())
+                .find(|(part, _)| name.eq_ignore_ascii_case(part))
+                .map_or(name, |(_, shown)| shown)
+                .to_owned()
+        };
+        component.carry_no_connects(|pin| Some(shown_as(pin)));
+        if let Some(binding) = component.library_cell.as_mut() {
+            for pin in &mut binding.terminal_order {
+                *pin = shown_as(pin);
+            }
+            if let Some(contract) = binding.builtin_functional.as_mut() {
+                contract.symbol_asset = artwork
+                    .map_or(descriptor.symbol_asset, |artwork| artwork.asset)
+                    .to_owned();
+            }
         }
         return Ok(());
     }
@@ -1994,7 +2114,7 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
             .builtin_functional
             .as_ref()
             .and_then(|contract| contract.kept.clone());
-        let mut redrawn = functional_library_binding_with_inputs(descriptor, wanted);
+        let mut redrawn = placed_binding(descriptor, wanted, None);
         if let Some(contract) = redrawn.builtin_functional.as_mut() {
             contract.kept = kept;
         }
@@ -2095,11 +2215,7 @@ pub fn grounds_its_inputs(descriptor: &FunctionalPartDescriptor) -> bool {
 
 /// The setting of `preset` that `value` names, quoted or not.
 fn preset_choice(preset: &FunctionalPreset, value: &str) -> Option<FunctionalPresetChoice> {
-    let value = value.trim();
-    let setting = ['"', '\'']
-        .into_iter()
-        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(value);
+    let setting = unquoted(value);
     preset
         .choices
         .iter()
@@ -2167,6 +2283,42 @@ mod tests {
             typed.sort_unstable();
             listed.sort_unstable();
             assert_eq!(listed, typed, "{}", descriptor.subcircuit);
+        }
+    }
+
+    /// A parameter waits on a selector of its own part and on a label that
+    /// selector has, and the card leaves it out under every other label: the
+    /// value a preset filled in for it stays with the instance unread.
+    #[test]
+    fn a_switched_off_parameter_never_reaches_the_card() {
+        for descriptor in functional_parts() {
+            for parameter in descriptor.parameters {
+                let Some((name, labels)) = parameter.shown_when else {
+                    continue;
+                };
+                let selector = descriptor
+                    .parameters
+                    .iter()
+                    .find(|selector| selector.name == name)
+                    .expect("the part has the selector");
+                for label in labels {
+                    assert!(selector.choices.iter().any(|choice| choice.label == *label));
+                }
+                for choice in selector.choices {
+                    let card = functional_instance_parameters(
+                        descriptor,
+                        &format!("{name}=\"{}\" {}=2", choice.label, parameter.name),
+                    )
+                    .expect("a valid placement");
+                    assert_eq!(
+                        card.contains(&format!(" {}=2", parameter.name)),
+                        labels.contains(&choice.label),
+                        "{} {}: {card}",
+                        descriptor.display_name,
+                        parameter.name
+                    );
+                }
+            }
         }
     }
 
@@ -2540,6 +2692,48 @@ mod tests {
         );
     }
 
+    /// A setting that gives a pin another name gives it to the placement, so
+    /// everything that names the pin reads the name its symbol shows, and a
+    /// no-connect mark stays on the pin; another setting takes the name back,
+    /// and an update to this build's text keeps it.
+    #[test]
+    fn a_setting_names_the_pins_of_the_symbol_it_draws() {
+        let regulator = functional_part("rspice.functional.linear_regulator").expect("it ships");
+        let mut component = Component::new(
+            1,
+            super::super::component_type::ComponentType::CellInstance,
+            Point::origin(),
+        )
+        .with_library_cell(functional_library_binding(regulator));
+        component.set_no_connect("GND", true);
+        for (params, third) in [
+            ("TYPE=Adjustable", "ADJ"),
+            ("TYPE=Fixed", "GND"),
+            ("TYPE=Adjustable VREF=1.2", "ADJ"),
+            ("", "GND"),
+            ("TYPE=Adjustable", "ADJ"),
+        ] {
+            component.params = params.to_owned();
+            conform_functional_inputs(&mut component).expect("a setting it takes");
+            let binding = component.library_cell.as_ref().expect("bound");
+            assert_eq!(binding.terminal_order, ["IN", third, "OUT"], "{params}");
+            assert_eq!(validate_builtin_functional_binding(binding), Ok(regulator));
+            let symbol = functional_block_symbol(binding).expect("its own block");
+            assert_eq!(symbol.pins[1].name, third);
+            assert!(component.no_connect_pins().eq([third]));
+        }
+
+        let mut older = component.clone();
+        let contract = older
+            .library_cell
+            .as_mut()
+            .and_then(|binding| binding.builtin_functional.as_mut())
+            .expect("functional");
+        let kept = contract.kept.as_mut().expect("the library's text");
+        kept.text.push_str("\n* earlier");
+        assert_eq!(updated_to_library(&older).as_ref(), Ok(&component));
+    }
+
     #[test]
     fn a_part_drawing_its_own_block_keeps_every_pin_on_its_edge_and_on_the_grid() {
         for descriptor in functional_parts() {
@@ -2669,6 +2863,13 @@ mod tests {
                     .find(|(declared, _)| declared.eq_ignore_ascii_case(name))
                     .map(|(_, default)| *default)
                     .unwrap_or_else(|| panic!("{} has no {name}", descriptor.subcircuit));
+                // A selector is filled by a choice's label, which stands for its value.
+                let filled = descriptor
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.name == *name)
+                    .and_then(|parameter| parameter.choices.iter().find(|it| it.label == *filled))
+                    .map_or(*filled, |choice| choice.value);
                 assert_eq!(value(filled), default, "{}.{name}", descriptor.subcircuit);
             }
             for choice in preset.choices {

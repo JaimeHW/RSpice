@@ -3542,3 +3542,49 @@ fn microstrip_parts_are_their_code_models_with_every_setting_passed_through() {
         );
     }
 }
+
+/// Each overload limit clamps the drive, so it leaves the ripple of an output
+/// in regulation alone: the rejection is PSRR at any load and any voltage
+/// from IN to OUT, although the safe-area limit falls with that voltage.
+#[test]
+fn linear_regulator_rejects_ripple_by_its_setting_at_any_load_and_voltage() {
+    let deck = "* linear regulator ripple rejection
+V1 in1 0 13 AC 1
+X1 in1 0 out1 RSPICE_FN_LINREG PSRR=80
+R1 out1 0 5
+V2 in2 0 20 AC 1
+X2 in2 0 out2 RSPICE_FN_LINREG PSRR=80
+R2 out2 0 10
+.end
+";
+    let ac = Engine::default()
+        .run_ac(&parse(deck), &[120.0])
+        .expect("AC solves");
+    for output in ["out1", "out2"] {
+        let node = ac[0]
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(output))
+            .expect("the output is solved");
+        let rejection = -20.0 * ac[0].voltages[node].norm().log10();
+        assert_close(output, rejection, 80.0, 0.5);
+    }
+}
+
+/// The short-circuit currents of the 5 V part at 10 V in and of the 12 V part
+/// at 19 V in: the safe-area limit at the voltage across each.
+#[test]
+fn linear_regulator_carries_its_safe_area_limit_into_a_short() {
+    let deck = "* shorted linear regulators
+V1 in1 0 10
+X1 in1 0 out1 RSPICE_FN_LINREG VOUT=5 ILIM=2.4 VHALF=22.5
+VS1 out1 0 0
+V2 in2 0 19
+X2 in2 0 out2 RSPICE_FN_LINREG VOUT=12 ILIM=2.4 VHALF=22.5
+VS2 out2 0 0
+.end
+";
+    let currents = op_currents(deck, &["VS1", "VS2"]);
+    assert_close("5 V part", currents[0], 2.2, 0.05);
+    assert_close("12 V part", currents[1], 1.5, 0.05);
+}

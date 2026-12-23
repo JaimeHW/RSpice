@@ -4818,6 +4818,7 @@ mod tests {
                 "RSPICE_FN_SCR",
                 "RSPICE_FN_TRIAC",
                 "RSPICE_FN_IGBT",
+                "RSPICE_FN_LINREG",
                 "RSPICE_FN_MLIN",
                 "RSPICE_FN_CPMLIN",
                 "RSPICE_FN_MSOPEN",
