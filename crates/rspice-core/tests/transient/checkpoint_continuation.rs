@@ -352,6 +352,49 @@ fn interrupting_an_adaptive_ramp_preserves_the_accepted_grid() {
     );
 }
 
+/// A formula's samples are landed on without a restart, and nothing about
+/// them is saved: a resumed run finds them in the formula again. Interrupt
+/// between two samples (13 ns after one), on one, and at the accepted point
+/// that follows it, with and without a corner (at 1.03 us) in the formula.
+#[test]
+fn interrupting_a_formula_of_time_preserves_the_accepted_grid() {
+    for gate in ["1", "if(time<1.03u,1,0.5)"] {
+        let deck = format!(
+            "* tank beside a mixer
+Vin y 0 SIN(0 1 3meg)
+Ry y 0 1k
+B1 x 0 V=V(y)*{gate}*sin(2*pi*5meg*time)
+Rx x 0 1k
+Cx x 0 C={{1p*(1+0.1*exp(0-time/1u)*sin(2*pi*5meg*time))}}
+L1 a 0 1u
+C1 a 0 63.3p
+R1 a 0 37k
+Rc x a 1meg
+.tran 1n 2u
+.end"
+        );
+        let window = (2e-6, 40e-9);
+        let whole = Engine::default()
+            .run_tran_with_startup_mode_and_abort(
+                &Netlist::parse(&deck).unwrap(),
+                window.0,
+                window.1,
+                TransientStartupMode::OperatingPoint,
+                &NoAbort,
+            )
+            .unwrap();
+        let after = |time: f64| {
+            let mut points = whole.time.iter().copied();
+            points.find(|&point| point > time + 1e-15).unwrap()
+        };
+        check_adaptive_interruptions(
+            &deck,
+            window,
+            &[0.763e-6, 0.8e-6, after(0.8e-6), 1.03e-6, after(1.03e-6)],
+        );
+    }
+}
+
 #[test]
 fn interrupting_a_delayed_dac_preserves_the_accepted_grid() {
     check_adaptive_interruptions(

@@ -5,7 +5,6 @@
 //! control; unknown coordinates do not acquire a resolution certificate.
 
 use super::*;
-use crate::expr::{TimeEnclosure, TimeInterval, compile_time_expression};
 
 impl EventSchedule<'_> {
     pub(super) fn source_expression(
@@ -14,11 +13,11 @@ impl EventSchedule<'_> {
         context: &Context<'_>,
     ) -> Result<(), BehavioralBreakpointError> {
         if !needs_time_features(expr, self.tstop, context) {
-            return self.expression(expr, context, false);
+            return self.expression(expr, context, false).map(drop);
         }
         let program = compile_time_expression(expr, context);
         let Some(mut bounds) = TimeEnclosure::new(&program, self.tstop) else {
-            return self.expression(expr, context, true);
+            return self.expression(expr, context, true).map(drop);
         };
         let mut vm = Vm::new();
         // The search ends at the time precision or the event policy; Stop
@@ -50,18 +49,18 @@ impl EventSchedule<'_> {
         // Qualify only this source's internal geometry. A flat source must
         // never remove another source's clocks or pre-existing breakpoints.
         let mut source = EventSchedule {
-            events: BTreeSet::new(),
+            events: BTreeMap::new(),
             ..*self
         };
         source.expression(expr, context, true)?;
-        let mut retained = BTreeSet::new();
+        let mut retained = Vec::new();
         let mut previous = 0.0;
         let mut candidates = source.events.into_iter().peekable();
-        while let Some(bits) = candidates.next() {
+        while let Some((bits, kind)) = candidates.next() {
             let time = Value::from_bits(bits);
             let next = candidates
                 .peek()
-                .map_or(self.tstop, |&bits| Value::from_bits(bits));
+                .map_or(self.tstop, |&(bits, _)| Value::from_bits(bits));
             let mut lower = previous + 0.5 * (time - previous);
             let mut upper = time + 0.5 * (next - time);
             // Adjacent timestamps still require a nonzero neighborhood.
@@ -73,12 +72,12 @@ impl EventSchedule<'_> {
                 upper = next;
             }
             if lower == upper || !is_constant(lower, upper)? {
-                retained.insert(bits);
+                retained.push((kind, time));
             }
             previous = time;
         }
-        for bits in retained {
-            self.add(Value::from_bits(bits))?;
+        for (kind, time) in retained {
+            self.add_as(kind, time)?;
         }
         Ok(())
     }
@@ -473,16 +472,13 @@ impl EventSchedule<'_> {
         context: &Context<'_>,
     ) -> Result<(), BehavioralBreakpointError> {
         let mut candidates = EventSchedule {
-            tstop: self.tstop,
-            abort: self.abort,
-            max_values: self.max_values,
-            physical_corners: self.physical_corners,
-            events: BTreeSet::new(),
+            events: BTreeMap::new(),
+            ..*self
         };
         for &level in levels {
             candidates.level(input, level, context)?;
         }
-        self.jump_boundaries(expr, candidates.events, context, false)
+        self.jump_boundaries(expr, candidates.events.into_keys(), context, false)
     }
 
     fn polar_corners(
@@ -493,7 +489,7 @@ impl EventSchedule<'_> {
         context: &Context<'_>,
     ) -> Result<(), BehavioralBreakpointError> {
         let mut candidates = EventSchedule {
-            events: BTreeSet::new(),
+            events: BTreeMap::new(),
             ..*self
         };
         for coordinate in [y, x] {
@@ -503,17 +499,17 @@ impl EventSchedule<'_> {
             // candidates for the VM's actual angular branch transition.
             candidates.expression(coordinate, context, true)?;
         }
-        self.jump_boundaries(expr, candidates.events, context, true)
+        self.jump_boundaries(expr, candidates.events.into_keys(), context, true)
     }
 
     fn jump_boundaries(
         &mut self,
         expr: &Expr,
-        roots: BTreeSet<u64>,
+        roots: impl Iterator<Item = u64>,
         context: &Context<'_>,
         angular: bool,
     ) -> Result<(), BehavioralBreakpointError> {
-        let mut roots = roots.into_iter().map(Value::from_bits).peekable();
+        let mut roots = roots.map(Value::from_bits).peekable();
         if roots.peek().is_none() {
             return Ok(());
         }
@@ -727,14 +723,14 @@ impl EventSchedule<'_> {
                     // of the envelope need not have an exact VM zero or a
                     // sign change at adjacent representable timestamps.
                     let mut levels = EventSchedule {
-                        events: BTreeSet::new(),
+                        events: BTreeMap::new(),
                         ..*self
                     };
                     for arg in args {
                         levels.poll()?;
                         levels.level(arg, target, context)?;
                     }
-                    for bits in levels.events {
+                    for bits in levels.events.into_keys() {
                         self.add(Value::from_bits(bits))?;
                     }
                 }
@@ -743,6 +739,20 @@ impl EventSchedule<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// [`Self::level`], for times that are `kind`.
+    fn level_as(
+        &mut self,
+        kind: FormulaInstant,
+        expr: &Expr,
+        target: Value,
+        context: &Context<'_>,
+    ) -> Result<(), BehavioralBreakpointError> {
+        let outer = std::mem::replace(&mut self.kind, kind);
+        let found = self.level(expr, target, context);
+        self.kind = outer;
+        found
     }
 
     fn extrema_corners(
@@ -756,7 +766,7 @@ impl EventSchedule<'_> {
         // Pairwise equality contains every possible change of active branch:
         // n(n-1)/2 pairs, each polled for cancellation.
         let mut corners = EventSchedule {
-            events: BTreeSet::new(),
+            events: BTreeMap::new(),
             ..*self
         };
         for (index, left) in args.iter().enumerate() {
@@ -782,17 +792,27 @@ impl EventSchedule<'_> {
                 }
             }
         }
-        for bits in corners.events {
+        for bits in corners.events.into_keys() {
             self.add(Value::from_bits(bits))?;
         }
         Ok(())
     }
 
+    /// Add the times the operation `expr` itself names: its corners, and the
+    /// turning points and zeros of a smooth one. Those are samples where all
+    /// the corners of `expr` and around it are `derived`; elsewhere one of them
+    /// may be a corner the search has no other name for.
     pub(super) fn temporal_features(
         &mut self,
         expr: &Expr,
         context: &Context<'_>,
+        derived: bool,
     ) -> Result<(), BehavioralBreakpointError> {
+        let smooth = if derived && self.enclosing_corners_derived {
+            FormulaInstant::Sample
+        } else {
+            FormulaInstant::Corner
+        };
         match expr {
             Expr::Binary { op, left, right } => match op {
                 BinaryOp::Lt
@@ -830,7 +850,7 @@ impl EventSchedule<'_> {
                     }
                 }
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
-                    self.level(expr, 0.0, context)?;
+                    self.level_as(smooth, expr, 0.0, context)?;
                 }
                 _ => {}
             },
@@ -842,11 +862,11 @@ impl EventSchedule<'_> {
                 }
                 (Function::Sin | Function::Cos, [_]) => {
                     for level in [-1.0, 0.0, 1.0] {
-                        self.level(expr, level, context)?;
+                        self.level_as(smooth, expr, level, context)?;
                     }
                 }
                 (Function::Tan, [phase]) => {
-                    self.level(expr, 0.0, context)?;
+                    self.level_as(smooth, expr, 0.0, context)?;
                     if let Some((rate, offset)) = affine_time_coordinate(phase, context) {
                         self.trigonometric_levels(
                             Function::Tan,
@@ -880,17 +900,19 @@ impl EventSchedule<'_> {
                         let [bias, amplitude, _, _, _, _] =
                             crate::expr::spice_waveform_parameters(&values);
                         for level in [bias - amplitude, bias, bias + amplitude] {
-                            self.level(expr, level, context)?;
+                            self.level_as(smooth, expr, level, context)?;
                         }
                     }
                 }
-                (Function::Abs | Function::Sqr | Function::Sqrt | Function::Uramp, [input]) => {
+                (Function::Abs | Function::Sqrt | Function::Uramp, [input]) => {
                     self.level(input, 0.0, context)?
+                }
+                (Function::Sqr | Function::Cosh, [input]) => {
+                    self.level_as(smooth, input, 0.0, context)?
                 }
                 (Function::Ln | Function::Log10 | Function::Log, [input]) => {
                     self.level(input, crate::expr::LOGARITHM_MIN_ARGUMENT, context)?
                 }
-                (Function::Cosh, [input]) => self.level(input, 0.0, context)?,
                 (Function::Acosh, [input]) => self.level(input, 1.0, context)?,
                 (Function::Atanh, [input]) => {
                     let limit = if context.expression_dialect == ExpressionDialect::Xyce {

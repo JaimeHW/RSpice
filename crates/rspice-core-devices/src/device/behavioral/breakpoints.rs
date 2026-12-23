@@ -1,12 +1,14 @@
 //! Bounded event scheduling in the behavioral evaluator's resolved environment.
 
-use super::periodicity::{affine_time_coordinate, needs_time_features};
+use super::periodicity::{affine_time_coordinate, needs_time_features, polynomial_exponent};
 use super::*;
 use crate::abort_signal::AbortSignal;
-use crate::expr::{LookupInterpolation, constant_value};
-use crate::numerics::integration::BreakpointManager;
+use crate::expr::{
+    LookupInterpolation, TimeEnclosure, TimeInterval, compile_time_expression, constant_value,
+};
+use crate::numerics::integration::{BreakpointManager, FormulaInstant};
 use crate::resource::{ResourceKind, ResourceLimitError};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod features;
 
@@ -155,9 +157,14 @@ struct EventSchedule<'a> {
     abort: &'a dyn AbortSignal,
     max_values: usize,
     physical_corners: bool,
+    /// What the instants now being derived are.
+    kind: FormulaInstant,
+    /// Whether every operation around the part of the formula being searched
+    /// has its own corners derived ([`derives_own_corners`]).
+    enclosing_corners_derived: bool,
     // Nonnegative finite event times have the same bit and numeric ordering.
     // One ordered union avoids quadratic Vec insertion for interleaved clocks.
-    events: BTreeSet<u64>,
+    events: BTreeMap<u64, FormulaInstant>,
 }
 
 impl EventSchedule<'_> {
@@ -238,6 +245,15 @@ impl EventSchedule<'_> {
     }
 
     fn add(&mut self, time: Value) -> Result<(), BehavioralBreakpointError> {
+        self.add_as(self.kind, time)
+    }
+
+    /// Add `time`, which is a corner if any part of the formula has one there.
+    fn add_as(
+        &mut self,
+        kind: FormulaInstant,
+        time: Value,
+    ) -> Result<(), BehavioralBreakpointError> {
         self.poll()?;
         if !time.is_finite() {
             return Err(BehavioralBreakpointError::Invalid(
@@ -245,8 +261,9 @@ impl EventSchedule<'_> {
             ));
         }
         if (0.0..=self.tstop).contains(&time) {
-            self.events
-                .insert(if time == 0.0 { 0 } else { time.to_bits() });
+            let bits = if time == 0.0 { 0 } else { time.to_bits() };
+            let held = self.events.entry(bits).or_insert(kind);
+            *held = kind.max(*held);
             ResourceLimitError::ensure(
                 ResourceKind::ResultValues,
                 self.events.len(),
@@ -320,16 +337,46 @@ impl EventSchedule<'_> {
         Ok(())
     }
 
+    /// Add the times `expr` names. Returns whether every corner of it is one
+    /// of them, so that a time one of its smooth operations names is a sample.
     fn expression(
         &mut self,
         expr: &Expr,
         context: &Context<'_>,
         features: bool,
-    ) -> Result<(), BehavioralBreakpointError> {
+    ) -> Result<bool, BehavioralBreakpointError> {
         self.poll()?;
+        let own = features && derives_own_corners(expr, context);
+        let derived =
+            self.within(own, |schedule| schedule.operands(expr, context, features))? && own;
         if features {
-            self.temporal_features(expr, context)?;
+            self.temporal_features(expr, context, derived)?;
         }
+        Ok(derived)
+    }
+
+    /// Search an operand of an operation whose own corners are `derived`.
+    fn within<T>(
+        &mut self,
+        derived: bool,
+        search: impl FnOnce(&mut Self) -> Result<T, BehavioralBreakpointError>,
+    ) -> Result<T, BehavioralBreakpointError> {
+        let enclosing = self.enclosing_corners_derived;
+        self.enclosing_corners_derived &= derived;
+        let found = search(self);
+        self.enclosing_corners_derived = enclosing;
+        found
+    }
+
+    /// Add the times of a waveform or table `expr`, then those its operands
+    /// name. Returns whether every corner of the operands is one of them.
+    fn operands(
+        &mut self,
+        expr: &Expr,
+        context: &Context<'_>,
+        features: bool,
+    ) -> Result<bool, BehavioralBreakpointError> {
+        let mut derived = true;
         match expr {
             Expr::Function { func, args } => {
                 match func {
@@ -382,13 +429,17 @@ impl EventSchedule<'_> {
                     _ => {}
                 }
                 for arg in args {
-                    self.expression(arg, context, features)?;
+                    derived &= self.expression(arg, context, features)?;
                 }
             }
-            Expr::Unary { operand, .. } => self.expression(operand, context, features)?,
-            Expr::Binary { left, right, .. } => {
-                self.expression(left, context, features)?;
-                self.expression(right, context, features)?;
+            Expr::Unary { operand, .. } => derived = self.expression(operand, context, features)?,
+            Expr::Binary { op, left, right } => {
+                derived = self.expression(left, context, features)?;
+                // A quotient has a pole where its divisor is zero.
+                let defined = !features || *op != BinaryOp::Div || !self.may_vanish(right, context);
+                derived &= self.within(defined, |schedule| {
+                    schedule.expression(right, context, features)
+                })?;
             }
             Expr::LookupTable { input, table } => {
                 if let LookupInterpolation::Smoothed(law) = &table.interpolation {
@@ -397,11 +448,123 @@ impl EventSchedule<'_> {
                 } else if table.transient_breakpoints {
                     self.table(input, table.points.iter().copied(), context)?;
                 }
-                self.expression(input, context, features)?;
+                derived = self.expression(input, context, features)?;
             }
             _ => {}
         }
-        Ok(())
+        Ok(derived)
+    }
+
+    /// Whether `divisor`, where it depends on time alone, can be zero before
+    /// the stop time. One that reads the circuit has its zeros where the
+    /// solution puts them, at no time its formula names.
+    fn may_vanish(&self, divisor: &Expr, context: &Context<'_>) -> bool {
+        let program = compile_time_expression(divisor, context);
+        let window = TimeInterval {
+            lower: 0.0,
+            upper: self.tstop,
+        };
+        TimeEnclosure::new(&program, self.tstop).is_some_and(|mut bounds| {
+            bounds
+                .evaluate(window, context)
+                .is_none_or(|domain| domain.value.contains(0.0))
+        })
+    }
+}
+
+/// Whether the corners an operation adds to smooth operands are all among the
+/// times the search finds.
+///
+/// Where they are not, as for `floor` or `limit`, a time the operand names may
+/// be the operation's own step or change of slope, so it stays a corner.
+fn derives_own_corners(expr: &Expr, context: &Context<'_>) -> bool {
+    let derived = match expr {
+        Expr::Unary { op, operand } => *op == UnaryOp::Neg || is_condition(operand),
+        Expr::Binary { op, left, right } => match op {
+            BinaryOp::And | BinaryOp::Or => is_condition(left) && is_condition(right),
+            BinaryOp::Pow => polynomial_exponent(Function::Pow, right, context).is_some(),
+            BinaryOp::Mod => false,
+            _ => true,
+        },
+        Expr::LookupTable { input, table } => {
+            (table.transient_breakpoints
+                || matches!(table.interpolation, LookupInterpolation::Smoothed(_)))
+                && has_exact_table_clock(input, context)
+        }
+        Expr::Function { func, args } => match func {
+            Function::Abs
+            | Function::Sqrt
+            | Function::Exp
+            | Function::Log
+            | Function::Ln
+            | Function::Log10
+            | Function::Sin
+            | Function::Cos
+            | Function::Tan
+            | Function::Asin
+            | Function::Acos
+            | Function::Atan
+            | Function::Atan2
+            | Function::Sinh
+            | Function::Cosh
+            | Function::Tanh
+            | Function::Asinh
+            | Function::Acosh
+            | Function::Atanh
+            | Function::Sqr
+            | Function::Min
+            | Function::Max
+            | Function::Sign
+            | Function::Uramp
+            | Function::Stp
+            | Function::Ustep
+            | Function::Eq0
+            | Function::Ne0
+            | Function::Gt0
+            | Function::Lt0
+            | Function::Ge0
+            | Function::Le0
+            | Function::Sdt => true,
+            Function::Pow | Function::Pwr | Function::Pwrs => args
+                .get(1)
+                .is_some_and(|exponent| polynomial_exponent(*func, exponent, context).is_some()),
+            Function::If => args.first().is_some_and(is_condition),
+            Function::Table | Function::Pwl => args
+                .first()
+                .is_some_and(|input| has_exact_table_clock(input, context)),
+            Function::SpicePulse
+            | Function::SpiceSin
+            | Function::SpiceExp
+            | Function::SpiceSffm => args
+                .iter()
+                .all(|arg| constant_value(arg, context).is_some()),
+            _ => false,
+        },
+        _ => true,
+    };
+    derived || constant_value(expr, context).is_some()
+}
+
+/// Whether `expr` is a truth value that changes only where one of its
+/// comparisons does. The sign of an ordinary value is a comparison with zero
+/// the search does not derive.
+fn is_condition(expr: &Expr) -> bool {
+    match expr {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => is_condition(operand),
+        Expr::Binary { op, left, right } => match op {
+            BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge
+            | BinaryOp::Eq
+            | BinaryOp::Ne => true,
+            BinaryOp::And | BinaryOp::Or => is_condition(left) && is_condition(right),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -605,12 +768,13 @@ pub fn collect_expression_breakpoints<'a>(
     if expressions.peek().is_none() {
         return Ok(());
     }
-    let mut events = BTreeSet::new();
-    for (index, &time) in breakpoints.times().iter().enumerate() {
+    let mut events = BTreeMap::new();
+    for (index, time) in breakpoints.times().to_vec().into_iter().enumerate() {
         if index.is_multiple_of(256) && abort.is_aborted() {
             return Err(BehavioralBreakpointError::Aborted);
         }
-        events.insert(if time == 0.0 { 0 } else { time.to_bits() });
+        let bits = if time == 0.0 { 0 } else { time.to_bits() };
+        events.insert(bits, breakpoints.formula_instant(time));
     }
     let mut schedule = EventSchedule {
         tstop,
@@ -618,13 +782,20 @@ pub fn collect_expression_breakpoints<'a>(
         abort,
         max_values,
         physical_corners,
+        kind: FormulaInstant::Corner,
+        enclosing_corners_derived: true,
     };
     schedule.poll()?;
     for (expression, context) in expressions {
         schedule.source_expression(expression, &context)?;
     }
     schedule.poll()?;
-    breakpoints.extend(schedule.events.into_iter().map(Value::from_bits));
+    breakpoints.extend_formula_instants(
+        schedule
+            .events
+            .into_iter()
+            .map(|(bits, kind)| (Value::from_bits(bits), kind)),
+    );
     Ok(())
 }
 
@@ -635,12 +806,14 @@ pub(super) fn expression_transient_breakpoints(expr: &Expr, tstop: Value) -> Vec
         abort: &crate::abort_signal::NoAbort,
         max_values: usize::MAX,
         physical_corners: false,
-        events: BTreeSet::new(),
+        kind: FormulaInstant::Corner,
+        enclosing_corners_derived: true,
+        events: BTreeMap::new(),
     };
     schedule
         .expression(expr, &Context::transient(&[], &[], 0.0), false)
         .unwrap();
-    schedule.events.into_iter().map(Value::from_bits).collect()
+    schedule.events.into_keys().map(Value::from_bits).collect()
 }
 
 #[cfg(test)]
@@ -671,6 +844,101 @@ mod tests {
         times
             .iter()
             .any(|&time| (time - target).abs() <= 16.0 * Value::EPSILON * target.abs())
+    }
+
+    /// Each time of `sources` in microseconds and whether it is a corner.
+    fn corners_of(sources: &BehavioralSources, stop: Value) -> Vec<(Value, bool)> {
+        let mut manager = BreakpointManager::new_with_tolerance(1.0e-18);
+        sources
+            .collect_transient_breakpoints(stop, &mut manager, &NoAbort, usize::MAX, false)
+            .unwrap();
+        let times = manager.times().to_vec();
+        times
+            .into_iter()
+            .map(|time| {
+                let corner = manager.formula_instant(time) == FormulaInstant::Corner;
+                ((time * 1e9).round() / 1e3, corner)
+            })
+            .collect()
+    }
+
+    /// The turning points and zeros of a smooth formula are samples. A time
+    /// where any part of it steps or turns is a corner, and so is every time
+    /// inside an operation whose own corners the search cannot name.
+    #[test]
+    fn a_formula_names_its_corners_apart_from_the_samples_of_its_smooth_parts() {
+        let wave = "sin(2*pi*1meg*time)";
+        let decay = "exp(-time*1meg)";
+        let quarters = [0.0, 0.25, 0.5, 0.75];
+        let samples = |corners: &[Value]| {
+            let mut times = quarters.to_vec();
+            times.extend(corners);
+            times.sort_by(Value::total_cmp);
+            times.dedup();
+            times
+                .into_iter()
+                .map(|time| (time, corners.contains(&time)))
+                .collect::<Vec<_>>()
+        };
+        for (expression, corners) in [
+            (format!("{decay}*{wave}"), &[][..]),
+            (format!("pow(1.5+{wave},2)*{decay}"), &[]),
+            (format!("{decay}*{wave}/(1.5+{wave})"), &[]),
+            (format!("sqr(1.5+{wave})*{decay}"), &[]),
+            (format!("floor(3.7)*{decay}*{wave}"), &[]),
+            (format!("limit(v(a),-1,1)*{decay}*{wave}"), &[]),
+            (format!("if(time<0.3u,1,0.5)*{wave}*{decay}"), &[0.3]),
+            (
+                format!("if(!(time<0.3u)&&(time<0.6u),1,2)*{wave}*{decay}"),
+                &[0.3, 0.6],
+            ),
+            (
+                format!("pwl(time,0,0,0.25u,1,0.4u,0)*{wave}"),
+                &[0.0, 0.25, 0.4],
+            ),
+            (
+                format!("spice_pulse(0,1,0.1u,0.1u,0.1u,0.3u)*{wave}"),
+                &[0.1, 0.2, 0.5, 0.6],
+            ),
+            (format!("abs({wave})*{decay}"), &[0.0, 0.5]),
+            (format!("max(-0.5,{wave})*{decay}"), &[0.583]),
+            (format!("asin({wave})*{decay}"), &[0.25, 0.75]),
+            // The search names no corner of these, so each time may be one.
+            (format!("limit({wave},-0.25,0.25)*{decay}"), &quarters),
+            (format!("pwr(1.5+{wave},2)*{decay}"), &quarters),
+            (format!("if({wave},1,2)*{decay}"), &quarters),
+            (format!("(2+round({wave}))*{decay}"), &quarters),
+        ] {
+            let found = corners_of(&sources(&expression), 0.9e-6);
+            assert_eq!(found, samples(corners), "{expression}");
+        }
+    }
+
+    /// One schedule serves every formula of a circuit, and collecting another
+    /// device's formulas into it keeps what the first ones are.
+    #[test]
+    fn a_corner_of_one_formula_is_a_corner_of_the_schedule_they_share() {
+        let smooth = "exp(-time*1meg)*sin(2*pi*1meg*time)";
+        let step = "exp(-time*1meg)*abs(sin(2*pi*1meg*time))";
+        let expected = [(0.0, true), (0.25, false), (0.5, true), (0.75, false)];
+        for order in [[smooth, step], [step, smooth]] {
+            let mut both = sources(order[0]);
+            both.voltage_sources
+                .extend(sources(order[1]).voltage_sources);
+            assert_eq!(corners_of(&both, 0.9e-6), expected);
+
+            let mut manager = BreakpointManager::new_with_tolerance(1.0e-18);
+            for formula in order {
+                sources(formula)
+                    .collect_transient_breakpoints(0.9e-6, &mut manager, &NoAbort, 64, false)
+                    .unwrap();
+            }
+            let times = manager.times().to_vec();
+            let corners = times
+                .iter()
+                .map(|&time| manager.formula_instant(time) == FormulaInstant::Corner);
+            assert!(corners.eq(expected.map(|(_, corner)| corner)), "{times:?}");
+        }
     }
 
     /// A pwlts translation, a smoothed pwl law of time, lands on each

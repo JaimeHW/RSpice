@@ -11,6 +11,7 @@ mod conduction_change;
 mod differential_startup;
 mod dynamic_state_topology;
 mod energy_ledger;
+mod formula_clocks;
 mod inductor_ic_start;
 mod link_conditioning;
 mod monte_carlo_checkpoint_identity;
