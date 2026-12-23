@@ -2,7 +2,7 @@
 //! each terminal's lead runs one pin length straight in from the terminal
 //! and ends on the body.
 
-use super::{Symbol, SymbolLibrary};
+use super::{Symbol, SymbolLibrary, Turning};
 use crate::schematic::component::Component;
 use crate::schematic::component_category::ComponentCategory;
 use crate::schematic::component_palette::{PaletteRow, palette_rows};
@@ -12,6 +12,7 @@ use crate::schematic::functional_catalog::{conform_functional_inputs, functional
 use crate::schematic::nport_catalog::{
     NPORT_DISPLAY_NAME, nport_block_symbol, nport_library_binding,
 };
+use crate::schematic::rotation::Rotation;
 use crate::symbol::SYMBOL_PIN_LENGTH;
 use crate::symbol_generation::lead_inner;
 use rspice_design_model::Point;
@@ -406,4 +407,90 @@ fn every_shelf_part_draws_each_lead_one_pin_length_onto_its_body() {
             );
         }
     }
+}
+
+/// A current source's waveform clears the circle it stands in and the arrow
+/// under it by half a unit from ink to ink, and so does the arrow the circle,
+/// however the part is turned and mirrored.
+#[test]
+fn a_current_sources_waveform_clears_its_circle_and_its_arrow() {
+    const RADIUS: f32 = 10.0;
+    const HALF_LINE: f32 = 0.5;
+    const STEPS: u16 = 16;
+    let library = SymbolLibrary::load_embedded().expect("the artwork loads");
+    let mut tight = Vec::new();
+    for kind in [
+        ComponentType::CurrentSourcePulse,
+        ComponentType::CurrentSourceSin,
+        ComponentType::CurrentSourcePwl,
+        ComponentType::CurrentSourcePwlFile,
+        ComponentType::CurrentSourceExp,
+        ComponentType::CurrentSourceSffm,
+        ComponentType::CurrentSourceAm,
+        ComponentType::CurrentSourcePat,
+        ComponentType::CurrentSourceNoise,
+        ComponentType::CurrentSourceRandom,
+        ComponentType::CurrentSourcePrbs,
+        ComponentType::CurrentSourceMultiTone,
+    ] {
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for mirrored in [false, true] {
+                let component = Component::new(1, kind, Point::origin()).with_rotation(rotation);
+                let (symbol, degrees) = library.component_symbol(&component).expect("its symbol");
+                let drawn = |turning: Turning| {
+                    let part = Symbol {
+                        paths: symbol
+                            .paths
+                            .iter()
+                            .filter(|path| path.turning == turning)
+                            .cloned()
+                            .collect(),
+                        ..symbol.clone()
+                    };
+                    part.placed_runs(
+                        symbol.target_width,
+                        symbol.target_height,
+                        degrees,
+                        mirrored,
+                        false,
+                    )
+                };
+                let arrow = drawn(Turning::InPlace);
+                assert_eq!(arrow.len(), 2, "{kind:?}: a shaft and a head");
+                let to_circle = |(x, y): (f32, f32)| RADIUS - HALF_LINE - x.hypot(y);
+                let gap = drawn(Turning::Still)
+                    .iter()
+                    .flat_map(|run| segments(&run.points))
+                    .flat_map(|(from, to)| {
+                        (0..=STEPS).map(move |step| {
+                            let along = f32::from(step) / f32::from(STEPS);
+                            (
+                                from.0 + along * (to.0 - from.0),
+                                from.1 + along * (to.1 - from.1),
+                            )
+                        })
+                    })
+                    .map(|point| {
+                        let to_arrow = arrow.iter().flat_map(|run| {
+                            let half = if run.filled { 0.0 } else { HALF_LINE };
+                            segments(&run.points)
+                                .map(move |segment| point_to_segment(point, segment) - half)
+                        });
+                        to_arrow.fold(to_circle(point), f32::min) - HALF_LINE
+                    })
+                    .fold(f32::MAX, f32::min);
+                let gap = arrow
+                    .iter()
+                    .flat_map(|run| &run.points)
+                    .map(|&point| to_circle(point) - HALF_LINE)
+                    .fold(gap, f32::min);
+                if gap < 0.5 || gap == f32::MAX {
+                    tight.push(format!(
+                        "{kind:?} {rotation:?} mirrored {mirrored}: {gap:.2}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(tight.is_empty(), "{tight:#?}");
 }

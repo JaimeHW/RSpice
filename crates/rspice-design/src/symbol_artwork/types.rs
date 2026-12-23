@@ -20,6 +20,21 @@ pub enum PathCommand {
     Close,
 }
 
+/// What a path of a symbol does as its part turns and mirrors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turning {
+    /// It turns with the part, about the symbol's centre.
+    WithPart,
+    /// It draws a sign that is to be read, such as a minus or a pulse: its
+    /// middle turns with the part and the sign stays upright about it.
+    Upright,
+    /// It turns where it is drawn: all such paths of a symbol turn together,
+    /// about the middle of the box they take. An arrow under a waveform.
+    InPlace,
+    /// It stays as it is drawn, whichever way the part is turned.
+    Still,
+}
+
 /// A complete path within a symbol (may have multiple paths per symbol)
 #[derive(Debug, Clone)]
 pub struct SymbolPath {
@@ -27,28 +42,24 @@ pub struct SymbolPath {
     pub commands: Vec<PathCommand>,
     /// Whether to fill this path (vs stroke only)
     pub filled: bool,
-    /// Whether the path draws a sign that is to be read, such as a minus or
-    /// a pulse: its middle turns and mirrors with the part and the sign
-    /// stays upright about it.
-    pub upright: bool,
+    /// What the path does as the part turns.
+    pub turning: Turning,
 }
 
-impl SymbolPath {
-    /// The middle of the box the path's points take.
-    pub(super) fn middle(&self) -> (f32, f32) {
-        let mut low = (f32::MAX, f32::MAX);
-        let mut high = (f32::MIN, f32::MIN);
-        for command in &self.commands {
-            let (x, y) = match *command {
-                PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => (x, y),
-                PathCommand::CurveTo { end, .. } => end,
-                PathCommand::Close => continue,
-            };
-            low = (low.0.min(x), low.1.min(y));
-            high = (high.0.max(x), high.1.max(y));
-        }
-        (0.5 * (low.0 + high.0), 0.5 * (low.1 + high.1))
+/// The middle of the box the points of `paths` take.
+pub(super) fn middle_of<'a>(paths: impl IntoIterator<Item = &'a SymbolPath>) -> (f32, f32) {
+    let mut low = (f32::MAX, f32::MAX);
+    let mut high = (f32::MIN, f32::MIN);
+    for command in paths.into_iter().flat_map(|path| &path.commands) {
+        let (x, y) = match *command {
+            PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => (x, y),
+            PathCommand::CurveTo { end, .. } => end,
+            PathCommand::Close => continue,
+        };
+        low = (low.0.min(x), low.1.min(y));
+        high = (high.0.max(x), high.1.max(y));
     }
+    (0.5 * (low.0 + high.0), 0.5 * (low.1 + high.1))
 }
 
 // ============================================================================

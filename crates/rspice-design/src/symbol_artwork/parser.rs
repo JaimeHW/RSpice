@@ -2,12 +2,14 @@
 //!
 //! Reads the subset of SVG a symbol body uses — paths, lines, circles and
 //! the text it letters — and rejects anything else rather than dropping it
-//! silently. A path whose id starts with `upright` is a sign that stays
-//! upright as the part turns.
+//! silently. The start of a path's id says what it does as the part turns:
+//! `upright` for a sign that stays upright, `in-place` for one that turns where
+//! it is drawn, `still` for one that stays as it is drawn. Any other path turns
+//! with the part.
 
 use super::error::SymbolError;
 use super::lettering::read_letters;
-use super::types::{PathCommand, Symbol, SymbolPath};
+use super::types::{PathCommand, Symbol, SymbolPath, Turning};
 
 /// Parse an SVG string into a Symbol
 pub fn parse_svg(svg_data: &str) -> Result<Symbol, SymbolError> {
@@ -275,7 +277,7 @@ fn extract_paths(
                     paths.push(SymbolPath {
                         commands,
                         filled: path.fill().is_some() && path.stroke().is_none(),
-                        upright: path.id().starts_with("upright"),
+                        turning: turning(path.id()),
                     });
                 }
             }
@@ -285,6 +287,19 @@ fn extract_paths(
             // Text is read from the document itself.
             usvg::Node::Text(_) | usvg::Node::Image(_) => {}
         }
+    }
+}
+
+/// What the path with this id does as its part turns.
+fn turning(id: &str) -> Turning {
+    if id.starts_with("upright") {
+        Turning::Upright
+    } else if id.starts_with("in-place") {
+        Turning::InPlace
+    } else if id.starts_with("still") {
+        Turning::Still
+    } else {
+        Turning::WithPart
     }
 }
 

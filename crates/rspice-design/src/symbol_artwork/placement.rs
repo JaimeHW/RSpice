@@ -1,6 +1,6 @@
 //! A symbol's artwork as one placed instance draws it.
 
-use super::types::{PathCommand, Symbol, SymbolPath};
+use super::types::{PathCommand, Symbol, SymbolPath, Turning, middle_of};
 
 /// Straight pieces a cubic curve is drawn with.
 const CURVE_SEGMENTS: u16 = 16;
@@ -58,23 +58,28 @@ impl Placement {
     }
 
     pub(super) fn point(&self, x: f32, y: f32) -> (f32, f32) {
-        self.direction((
-            (x - self.centre.0) * self.scale.0,
-            (y - self.centre.1) * self.scale.1,
-        ))
+        self.direction(self.still(x, y))
     }
 
-    /// Where the instance puts the point `(x, y)` of `path`, whose middle is
-    /// `middle`.
-    fn on_path(&self, path: &SymbolPath, middle: (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
-        if !path.upright {
-            return self.point(x, y);
-        }
-        let at = self.point(middle.0, middle.1);
+    /// Where an instance that is neither turned nor mirrored puts a point.
+    pub(super) fn still(&self, x: f32, y: f32) -> (f32, f32) {
         (
-            at.0 + (x - middle.0) * self.scale.0,
-            at.1 + (y - middle.1) * self.scale.1,
+            (x - self.centre.0) * self.scale.0,
+            (y - self.centre.1) * self.scale.1,
         )
+    }
+
+    /// Where the instance puts the point `(x, y)` of a path that turns as
+    /// `turning` says, about `middle` where it has a middle of its own.
+    fn on_path(&self, turning: Turning, middle: (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
+        let from_middle = ((x - middle.0) * self.scale.0, (y - middle.1) * self.scale.1);
+        let (at, step) = match turning {
+            Turning::WithPart => return self.point(x, y),
+            Turning::Still => return self.still(x, y),
+            Turning::Upright => (self.point(middle.0, middle.1), from_middle),
+            Turning::InPlace => (self.still(middle.0, middle.1), self.direction(from_middle)),
+        };
+        (at.0 + step.0, at.1 + step.1)
     }
 
     /// Which way the instance points what points along `direction` in the
@@ -103,9 +108,9 @@ impl Symbol {
     /// The artwork as an instance draws it at `target_width` x
     /// `target_height`: scaled to fill that box, mirrored, then turned by
     /// `rotation_degrees` about the symbol's centre, with every curve drawn
-    /// as straight pieces and every sign left upright. The canvas and the
-    /// printed page paint this geometry, and whatever judges where a native
-    /// part's ink lies reads the same.
+    /// as straight pieces and every path turned as its [`Turning`] says. The
+    /// canvas and the printed page paint this geometry, and whatever judges
+    /// where a native part's ink lies reads the same.
     pub fn placed_runs(
         &self,
         target_width: f32,
@@ -122,10 +127,16 @@ impl Symbol {
             mirror_h,
             mirror_v,
         );
+        let in_place = |path: &&SymbolPath| path.turning == Turning::InPlace;
+        let turned_in_place = middle_of(self.paths.iter().filter(in_place));
         let mut runs = Vec::new();
         for path in &self.paths {
-            let middle = path.middle();
-            let place = |x: f32, y: f32| placement.on_path(path, middle, (x, y));
+            let middle = if in_place(&path) {
+                turned_in_place
+            } else {
+                middle_of([path])
+            };
+            let place = |x: f32, y: f32| placement.on_path(path.turning, middle, (x, y));
             let mut points: Vec<(f32, f32)> = Vec::new();
             let mut pen = (0.0_f32, 0.0_f32);
             let mut finish = |points: &mut Vec<(f32, f32)>| {
@@ -233,6 +244,37 @@ mod tests {
             ]
             .map(|(across, down)| (x + across, y + down));
             assert_eq!(runs[1].points, pulse, "turned {degrees}");
+        }
+    }
+
+    /// Paths that turn in place turn together about the middle of the box
+    /// they share, and a still path does not move.
+    #[test]
+    fn an_arrow_turns_where_it_is_drawn_under_a_still_sign() {
+        let symbol = parse_svg(
+            r#"<svg viewBox="0 0 40 60" xmlns="http://www.w3.org/2000/svg">
+                <path d="M 20,0 V 60" stroke="black"/>
+                <path id="still-sign" d="M 15,20 H 25" stroke="black"/>
+                <path id="in-place-shaft" d="M 20,36 V 40" stroke="black"/>
+                <path id="in-place-head" d="M 20,44 L 18,40 H 22 Z" fill="black" stroke="none"/>
+            </svg>"#,
+        )
+        .expect("a symbol with an arrow");
+        for ((degrees, mirror_h, mirror_v), tail, tip) in [
+            ((0, false, false), (0.0, 6.0), (0.0, 14.0)),
+            ((90, false, false), (4.0, 10.0), (-4.0, 10.0)),
+            ((180, false, false), (0.0, 14.0), (0.0, 6.0)),
+            ((270, false, false), (-4.0, 10.0), (4.0, 10.0)),
+            ((0, true, false), (0.0, 6.0), (0.0, 14.0)),
+            ((0, false, true), (0.0, 14.0), (0.0, 6.0)),
+        ] {
+            let runs = symbol.placed_runs(40.0, 60.0, degrees, mirror_h, mirror_v);
+            assert_eq!(runs[1].points, [(-5.0, -10.0), (5.0, -10.0)]);
+            assert_eq!(
+                (runs[2].points[0], runs[3].points[0]),
+                (tail, tip),
+                "turned {degrees}, mirrored {mirror_h} {mirror_v}"
+            );
         }
     }
 }

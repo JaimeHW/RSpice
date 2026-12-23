@@ -11,7 +11,8 @@
 //! Side by side under an edge, names need more room than they do down it.
 //! Where the drawing leaves too little, `data-turned` gives the point a run
 //! hangs off on a part turned a quarter, in the drawing's own coordinates,
-//! and `data-turned-size` the size it is set in there.
+//! and `data-turned-size` the size it is set in there. A run whose id starts
+//! with `still` stays where it is drawn, whichever way the part is turned.
 
 use super::error::SymbolError;
 use super::placement::Placement;
@@ -49,6 +50,8 @@ pub struct SymbolLetters {
     level: Hang,
     /// Where the run hangs on a part turned a quarter.
     turned: Hang,
+    /// Whether the run stays where it is drawn as the part turns.
+    still: bool,
 }
 
 /// The point a run hangs off, and the size it is set in.
@@ -101,14 +104,20 @@ impl Symbol {
 
 impl SymbolLetters {
     fn placed(&self, placement: &Placement) -> PlacedLetters {
-        let hang = if placement.is_quarter_turn() {
+        let hang = if placement.is_quarter_turn() && !self.still {
             self.turned
         } else {
             self.level
         };
         let size = hang.size * placement.scale();
-        let (x, y) = placement.point(hang.at.0, hang.at.1);
-        let (across, down) = placement.direction(self.side);
+        let ((x, y), (across, down)) = if self.still {
+            (placement.still(hang.at.0, hang.at.1), self.side)
+        } else {
+            (
+                placement.point(hang.at.0, hang.at.1),
+                placement.direction(self.side),
+            )
+        };
         let baseline = y + size
             * if down > 0.5 {
                 CAP_HEIGHT_EM
@@ -195,7 +204,8 @@ pub(super) fn read_letters(svg: &str) -> Result<Vec<SymbolLetters>, SymbolError>
 
 /// The attributes a run may carry itself. It takes its font from its groups
 /// as well, and is drawn in the symbol's ink whatever it is filled with.
-const RUN_ATTRIBUTES: [&str; 12] = [
+const RUN_ATTRIBUTES: [&str; 13] = [
+    "id",
     "x",
     "y",
     "text-anchor",
@@ -225,6 +235,14 @@ fn read_run(node: Node<'_, '_>) -> Result<SymbolLetters, String> {
         .any(|group| group.has_attribute("transform") || group.has_attribute("style"))
     {
         return Err("stands in a transformed or styled group".to_owned());
+    }
+    let still = match node.attribute("id") {
+        None => false,
+        Some(id) if id.starts_with("still") => true,
+        Some(id) => return Err(format!("has the unread id \"{id}\"")),
+    };
+    if still && node.has_attribute("data-turned") {
+        return Err("stays where it is drawn but has a data-turned".to_owned());
     }
     let text = node.text().unwrap_or_default().trim().to_owned();
     if text.is_empty() {
@@ -302,6 +320,7 @@ fn read_run(node: Node<'_, '_>) -> Result<SymbolLetters, String> {
         middle_em,
         level,
         turned,
+        still,
     })
 }
 

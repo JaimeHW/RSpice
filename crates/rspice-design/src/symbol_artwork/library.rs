@@ -12,7 +12,7 @@ use crate::schematic::ground_glyph::GroundGlyph;
 use super::error::SymbolError;
 use super::parser::parse_svg;
 use super::placement::PlacedRun;
-use super::types::{PathCommand, Symbol, SymbolPath};
+use super::types::{PathCommand, Symbol, SymbolPath, Turning};
 
 mod embedded_symbols {
     include!(concat!(env!("OUT_DIR"), "/embedded_symbols.rs"));
@@ -500,7 +500,7 @@ fn ground_flag(glyph: GroundGlyph) -> Option<Symbol> {
         paths: vec![SymbolPath {
             commands,
             filled: false,
-            upright: false,
+            turning: Turning::WithPart,
         }],
         letters: Vec::new(),
         bounds: (-half_width, -half_height, half_width, half_height),
@@ -663,7 +663,7 @@ mod tests {
             paths: vec![super::super::types::SymbolPath {
                 commands: vec![super::super::types::PathCommand::LineTo(f32::NAN, 0.0)],
                 filled: false,
-                upright: false,
+                turning: Turning::WithPart,
             }],
             letters: Vec::new(),
             bounds: (0.0, 0.0, 40.0, 20.0),

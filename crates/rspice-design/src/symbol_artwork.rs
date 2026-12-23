@@ -13,4 +13,4 @@ pub use error::SymbolError;
 pub use lettering::{PlacedLetters, SymbolLetters};
 pub use library::SymbolLibrary;
 pub use placement::PlacedRun;
-pub use types::{PathCommand, Symbol, SymbolPath};
+pub use types::{PathCommand, Symbol, SymbolPath, Turning};
