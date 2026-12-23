@@ -2188,16 +2188,23 @@ fn qspice_reads_vdmos_subthres_as_the_slope_in_volts() {
 }
 
 #[test]
-fn ngspice_vdmos_standard_channel_temperature_matches_ngspice_47() {
+fn a_vdmos_channel_over_temperature_matches_its_dialects_simulator() {
     // Unchanged ngspice 47 reference results for this same deck/model are
-    // V(D)=0.601032997 V at 25 C and V(D)=0.9492869 V at 125 C. The card
-    // intentionally relies on standard VDMOS's default MU=-1.5.
+    // V(D)=0.601032997 V at 25 C and V(D)=0.9492869 V at 125 C. QSPICE 80
+    // gives 0.601032980 V and 0.945946786 V: its threshold falls as the part
+    // warms. The card intentionally relies on standard VDMOS's default
+    // MU=-1.5.
     let model = r#".model 2N7000 VDMOS (NCHAN VTO=2.555 KP=0.65 RD=0 RS=0 RG=0 LAMBDA=0.005
 + MTRIODE=1.0105 THETA=0.6253 SUBSHIFT=0 KSUBTHRES=0.29069
 + CGS=16p CGDMIN=2.36p CGDMAX=37.71p A=0.336
 + IS=0.1p RB=0.137 N=1.09 TT=0
 + CJO=40.17p VJ=0.071 M=0.298 FC=0.5 TNOM=25)"#;
-    for (temperature, expected_drain) in [(25.0, 0.601_032_997), (125.0, 0.949_286_9)] {
+    for (dialect, temperature, expected_drain) in [
+        (SpiceDialect::Ngspice, 25.0, 0.601_032_997),
+        (SpiceDialect::Ngspice, 125.0, 0.949_286_9),
+        (SpiceDialect::BestAvailable, 25.0, 0.601_032_980),
+        (SpiceDialect::BestAvailable, 125.0, 0.945_946_786),
+    ] {
         let deck = format!(
             "* standard VDMOS channel temperature oracle\n\
              .options temp={temperature} tnom=25\n\
@@ -2208,11 +2215,11 @@ fn ngspice_vdmos_standard_channel_temperature_matches_ngspice_47() {
              .op\n\
              .end\n"
         );
-        let drain = vdmos_dc_node_voltage(&deck, "d");
+        let drain = vdmos_op_node_voltage(&deck, "d", dialect);
         let relative_error = (drain - expected_drain).abs() / expected_drain;
         assert!(
             relative_error < 2.0e-5,
-            "standard VDMOS temperature mismatch at {temperature} C: rspice={drain:.12e} ngspice47={expected_drain:.12e} relative_error={relative_error:.3e}"
+            "standard VDMOS temperature mismatch at {temperature} C in {dialect:?}: rspice={drain:.12e} expected={expected_drain:.12e} relative_error={relative_error:.3e}"
         );
     }
 }
@@ -2567,6 +2574,100 @@ fn vdmos_op_node_voltage(deck: &str, node: &str, dialect: SpiceDialect) -> f64 {
     result
         .try_voltage_named(node)
         .unwrap_or_else(|| panic!("missing voltage for node {node}"))
+}
+
+/// The drain current of a VDMOS `card` at `celsius`.
+fn vdmos_drain_current_at(
+    card: &str,
+    vgs: f64,
+    vds: f64,
+    celsius: f64,
+    dialect: SpiceDialect,
+) -> f64 {
+    let deck = format!(
+        "* threshold over temperature\n\
+         VG g 0 {vgs}\nVD d s {vds}\nVS s 0 0\n\
+         M1 d g 0 M\n.model M VDMOS({card})\n\
+         H1 0 i VS 1\nRI i 0 1k\n\
+         .options temp={celsius}\n.end\n"
+    );
+    vdmos_op_node_voltage(&deck, "i", dialect)
+}
+
+/// QSPICE 80 lowers a VDMOS's threshold as it warms by the drift of a
+/// Berkeley MOS1, about -1 mV/K, less with a larger PHI, and adds a VTOTC
+/// the card gives. LTspice 26.1.1 has the same drift on a card without
+/// VTOTC. At 27 C, or at the card's TNOM, the threshold is VTO.
+#[test]
+fn a_vdmos_threshold_follows_temperature_as_in_qspice() {
+    for (card, vgs, vds, qspice) in [
+        (
+            "VTO=2 KP=1",
+            2.4,
+            10.0,
+            [8.191237498e-2, 8.000000003e-2, 8.211789401e-2],
+        ),
+        (
+            "VTO=2 KP=1 PHI=0.8",
+            2.4,
+            10.0,
+            [9.319580423e-2, 8.000000003e-2, 6.978339151e-2],
+        ),
+        (
+            "VTO=2 KP=1 VTOTC=-2m",
+            2.8,
+            10.0,
+            [2.637095885e-1, 3.200000000e-1, 4.091186339e-1],
+        ),
+        (
+            "PCHAN VTO=-2 KP=1",
+            -2.4,
+            -10.0,
+            [-7.405879876e-2, -8.000000003e-2, -9.417716131e-2],
+        ),
+        (
+            "PCHAN VTO=-2 KP=1 VTOTC=-2m",
+            -2.8,
+            -10.0,
+            [-5.307022514e-1, -3.2e-1, -1.529196088e-1],
+        ),
+        (
+            "VTO=2 KP=1 TNOM=50",
+            2.4,
+            10.0,
+            [8.318707524e-2, 8.024438594e-2, 8.125558060e-2],
+        ),
+    ] {
+        for (celsius, qspice) in [-40.0, 27.0, 150.0].into_iter().zip(qspice) {
+            let current =
+                vdmos_drain_current_at(card, vgs, vds, celsius, SpiceDialect::BestAvailable);
+            assert!(
+                (current / qspice - 1.0).abs() < 1.0e-6,
+                "{card} at {celsius} C: {current:e} A, QSPICE {qspice:e} A"
+            );
+        }
+    }
+}
+
+/// TCVTH is ngspice's name for the coefficient, and a card that gives it
+/// means the whole drift. An ngspice card without one has none.
+#[test]
+fn a_vdmos_card_written_for_ngspice_keeps_its_own_threshold_drift() {
+    for (card, dialect, threshold) in [
+        ("VTO=2 KP=1 TCVTH=-2m", SpiceDialect::BestAvailable, 1.8),
+        ("VTO=2 KP=1 TCVTH=-2m", SpiceDialect::Ngspice, 1.8),
+        ("VTO=2 KP=1 VTOTC=-2m", SpiceDialect::Ngspice, 1.8),
+    ] {
+        // With KP held by MU=0 and no subthreshold slope the saturated
+        // current is KP/2 times the overdrive squared.
+        let card = format!("{card} MU=0 KSUBTHRES=1u");
+        let current = vdmos_drain_current_at(&card, 2.8, 10.0, 127.0, dialect);
+        let expected = 0.5 * (2.8_f64 - threshold).powi(2);
+        assert!(
+            (current / expected - 1.0).abs() < 1.0e-6,
+            "{card} {dialect:?}: {current:e} A, expected {expected:e} A"
+        );
+    }
 }
 
 #[test]

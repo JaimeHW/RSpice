@@ -192,8 +192,11 @@ pub struct Vdmos {
     nominal_rq: Value,
     /// ngspice gain temperature exponent (`MU`, alias `BEX`).
     ngspice_mu: Value,
-    /// ngspice linear threshold-temperature coefficient (`TCVTH`, alias `VTOTC`).
+    /// Linear threshold-temperature coefficient (`TCVTH`, alias `VTOTC`).
     ngspice_tcvth: Value,
+    /// Whether the threshold also follows silicon's bandgap and the surface
+    /// potential `PHI` with temperature, as QSPICE's does.
+    silicon_threshold_drift: bool,
     /// ngspice drain-resistance temperature exponent (`TEXP0`).
     ngspice_texp0: Value,
     /// True when `TEXP0` was explicitly supplied; otherwise RD uses TRD1/TRD2.
@@ -256,8 +259,9 @@ pub struct Vdmos {
     /// Xyce LEVEL=18's instance M, which scales its bulk junctions (and
     /// their GMIN) but not D1.
     xyce_parallel: Value,
-    /// Xyce body-effect surface potential.
-    pub xyce_phi: Value,
+    /// Surface potential `PHI`: Xyce LEVEL=18's body effect and QSPICE's
+    /// threshold drift read it.
+    pub phi: Value,
     /// Xyce body-effect square-root coefficient after geometry scaling.
     pub xyce_gammas: Value,
     /// Xyce body-effect linear coefficient after geometry scaling.
@@ -492,6 +496,7 @@ impl Vdmos {
             nominal_rq: 0.0,
             ngspice_mu: -1.5,
             ngspice_tcvth: 0.0,
+            silicon_threshold_drift: false,
             ngspice_texp0: 1.5,
             ngspice_texp0_given: false,
             ngspice_texp1: 0.3,
@@ -524,7 +529,7 @@ impl Vdmos {
             xyce_drift_param_b: 0.013,
             xyce_bulk_n2: 1.0,
             xyce_parallel: 1.0,
-            xyce_phi: 0.6,
+            phi: 0.6,
             xyce_gammas: 0.5,
             xyce_gammal: 0.0,
 
@@ -758,6 +763,9 @@ impl Vdmos {
             self.ngspice_ksubthres = 0.1;
             self.ngspice_mu = -1.5;
             self.ngspice_tcvth = 0.0;
+            // TCVTH is ngspice's name, and there it is the whole drift.
+            self.silicon_threshold_drift = dialect == crate::config::SpiceDialect::BestAvailable
+                && !params.contains_key("TCVTH");
             self.ngspice_texp0 = 1.5;
             self.ngspice_texp0_given = false;
             self.ngspice_texp1 = 0.3;
@@ -976,7 +984,7 @@ impl Vdmos {
             && v.is_finite()
             && v > 0.0
         {
-            self.xyce_phi = v;
+            self.phi = v;
         }
         // Capacitance parameters - support both old and new names
         if let Some(&v) = params.get("CGS") {
@@ -1393,6 +1401,9 @@ impl Vdmos {
 
         self.kp = self.nominal_kp * temperature_ratio.powf(self.ngspice_mu);
         self.vth = self.nominal_vth + self.polarity() * self.ngspice_tcvth * delta_temperature;
+        if self.silicon_threshold_drift {
+            self.vth += self.silicon_threshold_shift();
+        }
         self.ngspice_ksubthres = self.nominal_ngspice_ksubthres
             * (1.0
                 + self.ngspice_tksubthres1 * delta_temperature
@@ -1418,6 +1429,22 @@ impl Vdmos {
         } else {
             self.nominal_rq
         };
+    }
+
+    /// How far the threshold, positive where the gate must turn the channel
+    /// on, moves from TNOM to the device's temperature: the drift of a
+    /// Berkeley MOS1 with no body effect. The gate's work function moves with
+    /// half the bandgap, and the surface potential scales with temperature
+    /// around the intrinsic density.
+    fn silicon_threshold_shift(&self) -> Value {
+        let bandgap = |kelvin: Value| 1.16 - 7.02e-4 * kelvin * kelvin / (kelvin + 1108.0);
+        let (temperature, nominal) = (self.d1_temperature_kelvin, self.d1_tnom_kelvin);
+        let ratio = temperature / nominal;
+        let vt = self.physical_constants.thermal_voltage(temperature);
+        let (gap, nominal_gap) = (bandgap(temperature), bandgap(nominal));
+        let surface_potential_shift =
+            (ratio - 1.0) * self.phi - 3.0 * vt * ratio.ln() + gap - ratio * nominal_gap;
+        0.5 * (self.polarity() * (nominal_gap - gap) + surface_potential_shift)
     }
 
     fn capture_nominal_temperature_values(&mut self) {
@@ -2113,7 +2140,7 @@ impl Vdmos {
     }
 
     fn xyce_level18_von_and_derivative(&self, vbs_eff: Value) -> (Value, Value) {
-        let phi = self.xyce_phi.max(1.0e-12);
+        let phi = self.phi.max(1.0e-12);
         let phi_min_vbs = phi - vbs_eff;
         let (sarg, dsarg_dvbs) = if phi_min_vbs > 0.0 {
             let root = phi_min_vbs.sqrt();
@@ -2516,7 +2543,7 @@ impl Vdmos {
         let tox = self.xyce_oxide_thickness.max(1.0e-12);
         let length = self.xyce_length.max(1.0e-12);
         let width = self.xyce_width.max(0.0);
-        let phi = self.xyce_phi.max(1.0e-12);
+        let phi = self.phi.max(1.0e-12);
         if width <= 0.0 {
             return (0.0, 0.0, 0.0);
         }
