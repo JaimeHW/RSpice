@@ -6,14 +6,7 @@ use crate::xspice::{
     PortDirection, PortSpec, PortType,
 };
 use crate::{Complex64, Value};
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicUsize, Ordering},
-};
-
-const CORE_TABLE_RESOURCE: &str = "xspice.xtradev.core.table";
-const CORE_TABLE_UNSET_MIDPOINT_INDEX: usize = usize::MAX;
-const CORE_TABLE_CURSOR_LINEAR_STEPS: usize = 8;
+use std::sync::OnceLock;
 
 #[derive(Debug, Default)]
 pub struct Core;
@@ -26,43 +19,6 @@ pub struct InductorIc;
 
 #[derive(Debug, Default)]
 pub struct SeeGenerator;
-
-#[derive(Debug, Clone, Copy)]
-struct CorePoint {
-    h: Value,
-    b: Value,
-}
-
-#[derive(Debug)]
-struct CoreTable {
-    points: Vec<CorePoint>,
-    midpoints: Vec<Value>,
-    strictly_increasing_h: bool,
-    last_midpoint_index: AtomicUsize,
-}
-
-impl Clone for CoreTable {
-    fn clone(&self) -> Self {
-        Self {
-            points: self.points.clone(),
-            midpoints: self.midpoints.clone(),
-            strictly_increasing_h: self.strictly_increasing_h,
-            last_midpoint_index: AtomicUsize::new(CORE_TABLE_UNSET_MIDPOINT_INDEX),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CoreTableSignature {
-    h_revision: Option<u64>,
-    b_revision: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-struct CoreTableResource {
-    signature: CoreTableSignature,
-    data: CmResult<Arc<CoreTable>>,
-}
 
 #[derive(Debug, Clone, Copy)]
 struct CoreEval {
@@ -99,17 +55,6 @@ fn invalid_param(name: &str, message: impl Into<String>) -> CmError {
         name: name.to_string(),
         message: message.into(),
     }
-}
-
-fn reserve_core_points(point_count: usize) -> CmResult<Vec<CorePoint>> {
-    let mut points = Vec::new();
-    points.try_reserve_exact(point_count).map_err(|err| {
-        invalid_param(
-            "h_array/b_array",
-            format!("unable to reserve {point_count} core table point(s): {err}"),
-        )
-    })?;
-    Ok(points)
 }
 
 fn inout_conductance_port(name: &str, description: &str) -> PortSpec {
@@ -811,32 +756,8 @@ fn core_length(ctx: &CmContext) -> CmResult<Value> {
     Ok(length)
 }
 
-fn core_table_signature(ctx: &CmContext) -> CoreTableSignature {
-    CoreTableSignature {
-        h_revision: ctx.real_vector_param_revision("h_array"),
-        b_revision: ctx.real_vector_param_revision("b_array"),
-    }
-}
-
-fn core_table_signature_matches(ctx: &CmContext, signature: &CoreTableSignature) -> bool {
-    core_table_signature(ctx) == *signature
-}
-
-fn core_table_from_points(points: Vec<CorePoint>) -> CoreTable {
-    let midpoints = points
-        .windows(2)
-        .map(|window| (window[0].h + window[1].h) * 0.5)
-        .collect();
-    let strictly_increasing_h = points.windows(2).all(|window| window[0].h < window[1].h);
-    CoreTable {
-        points,
-        midpoints,
-        strictly_increasing_h,
-        last_midpoint_index: AtomicUsize::new(CORE_TABLE_UNSET_MIDPOINT_INDEX),
-    }
-}
-
-fn core_table_uncached(ctx: &CmContext) -> CmResult<CoreTable> {
+/// Refuse a flux table the model cannot read, whichever mode it is in.
+fn check_core_table(ctx: &CmContext) -> CmResult<()> {
     let h_values = ctx
         .real_vector_param("h_array")
         .ok_or_else(|| CmError::MissingParameter("h_array".to_string()))?;
@@ -864,7 +785,6 @@ fn core_table_uncached(ctx: &CmContext) -> CmResult<CoreTable> {
         ));
     }
 
-    let mut points = reserve_core_points(h_values.len())?;
     for (index, (&h, &b)) in h_values.iter().zip(b_values).enumerate() {
         if !h.is_finite() {
             return Err(invalid_param(
@@ -878,215 +798,18 @@ fn core_table_uncached(ctx: &CmContext) -> CmResult<CoreTable> {
                 format!("point {index} must be finite, got {b}"),
             ));
         }
-        points.push(CorePoint { h, b });
     }
 
-    Ok(core_table_from_points(points))
+    Ok(())
 }
 
-fn cache_core_table(ctx: &mut CmContext) -> CmResult<Arc<CoreTable>> {
-    if let Some(resource) = ctx.resource::<CoreTableResource>(CORE_TABLE_RESOURCE)
-        && core_table_signature_matches(ctx, &resource.signature)
-    {
-        return resource.data.clone();
-    }
-
-    let signature = core_table_signature(ctx);
-    let data = core_table_uncached(ctx).map(Arc::new);
-    ctx.set_resource(
-        CORE_TABLE_RESOURCE,
-        Arc::new(CoreTableResource {
-            signature,
-            data: data.clone(),
-        }),
-    );
-    data
-}
-
-fn core_validate_common(ctx: &mut CmContext) -> CmResult<()> {
+fn core_validate_common(ctx: &CmContext) -> CmResult<()> {
     core_mode(ctx)?;
-    cache_core_table(ctx)?;
+    check_core_table(ctx)?;
     core_area(ctx)?;
     core_length(ctx)?;
     core_input_domain(ctx)?;
     Ok(())
-}
-
-fn core_pwl_smoothing_allowed(table: &CoreTable, input_domain: Value, fraction: bool) -> bool {
-    if fraction {
-        return true;
-    }
-
-    for window in table.points.windows(2) {
-        let spacing = window[1].h - window[0].h;
-        if spacing < 2.0 * input_domain {
-            return false;
-        }
-    }
-    true
-}
-
-fn core_segment_slope(left: CorePoint, right: CorePoint) -> Value {
-    (right.b - left.b) / (right.h - left.h)
-}
-
-fn core_linear_value(point: CorePoint, slope: Value, h_input: Value) -> (Value, Value) {
-    (point.b + (h_input - point.h) * slope, slope)
-}
-
-fn core_midpoint_index_contains(table: &CoreTable, index: usize, h_input: Value) -> bool {
-    let last_index = table.points.len() - 1;
-    debug_assert!(index > 0);
-    debug_assert!(index < last_index);
-    table.midpoints[index - 1] <= h_input && h_input < table.midpoints[index]
-}
-
-fn core_midpoint_index_binary(table: &CoreTable, h_input: Value) -> usize {
-    let last_index = table.points.len() - 1;
-    table.midpoints[1..last_index].partition_point(|midpoint| h_input >= *midpoint) + 1
-}
-
-fn core_midpoint_index_with_cursor(table: &CoreTable, h_input: Value) -> usize {
-    let last_index = table.points.len() - 1;
-    let mut index = table.last_midpoint_index.load(Ordering::Relaxed);
-
-    if index == CORE_TABLE_UNSET_MIDPOINT_INDEX || index == 0 || index >= last_index {
-        index = core_midpoint_index_binary(table, h_input);
-        table.last_midpoint_index.store(index, Ordering::Relaxed);
-        return index;
-    }
-
-    if core_midpoint_index_contains(table, index, h_input) {
-        return index;
-    }
-
-    let mut steps = 0;
-    if h_input >= table.midpoints[index] {
-        while index + 1 < last_index
-            && h_input >= table.midpoints[index]
-            && steps < CORE_TABLE_CURSOR_LINEAR_STEPS
-        {
-            index += 1;
-            steps += 1;
-        }
-    } else {
-        while index > 1
-            && h_input < table.midpoints[index - 1]
-            && steps < CORE_TABLE_CURSOR_LINEAR_STEPS
-        {
-            index -= 1;
-            steps += 1;
-        }
-    }
-
-    if !core_midpoint_index_contains(table, index, h_input) {
-        index = core_midpoint_index_binary(table, h_input);
-    }
-    table.last_midpoint_index.store(index, Ordering::Relaxed);
-    index
-}
-
-fn core_pwl_flux_density(
-    table: &CoreTable,
-    h_input: Value,
-    input_domain: Value,
-    fraction: bool,
-) -> (Value, Value) {
-    let points = table.points.as_slice();
-    let last_index = points.len() - 1;
-    let lower_midpoint = table.midpoints[0];
-    if h_input <= lower_midpoint {
-        let slope = core_segment_slope(points[0], points[1]);
-        return core_linear_value(points[0], slope, h_input);
-    }
-
-    let upper_midpoint = table.midpoints[last_index - 1];
-    if h_input >= upper_midpoint {
-        let slope = core_segment_slope(points[last_index - 1], points[last_index]);
-        return core_linear_value(points[last_index], slope, h_input);
-    }
-
-    let index = if table.strictly_increasing_h {
-        core_midpoint_index_with_cursor(table, h_input)
-    } else {
-        let mut index = 1;
-        while index < last_index && h_input >= table.midpoints[index] {
-            index += 1;
-        }
-        index
-    };
-
-    if index < last_index {
-        let lower_seg = points[index].h - points[index - 1].h;
-        let upper_seg = points[index + 1].h - points[index].h;
-        let domain = if fraction {
-            input_domain * lower_seg.min(upper_seg)
-        } else {
-            input_domain
-        };
-        let threshold_lower = points[index].h - domain;
-        let threshold_upper = points[index].h + domain;
-
-        if h_input < threshold_lower {
-            let slope = core_segment_slope(points[index - 1], points[index]);
-            return core_linear_value(points[index], slope, h_input);
-        }
-        if h_input < threshold_upper {
-            return smooth_corner(
-                h_input,
-                points[index].h,
-                points[index].b,
-                domain,
-                core_segment_slope(points[index - 1], points[index]),
-                core_segment_slope(points[index], points[index + 1]),
-            );
-        }
-
-        let slope = core_segment_slope(points[index], points[index + 1]);
-        return core_linear_value(points[index], slope, h_input);
-    }
-
-    let slope = core_segment_slope(points[last_index - 1], points[last_index]);
-    core_linear_value(points[last_index], slope, h_input)
-}
-
-fn core_pwl_eval_from_table(ctx: &CmContext, table: &CoreTable) -> CmResult<CoreEval> {
-    let input_domain = core_input_domain(ctx)?;
-    let fraction = boolean_param(ctx, "fraction", true)?;
-    if !core_pwl_smoothing_allowed(table, input_domain, fraction) {
-        return Ok(CoreEval {
-            current: 0.0,
-            derivative: 0.0,
-        });
-    }
-
-    let area = core_area(ctx)?;
-    let length = core_length(ctx)?;
-    let h_input = ctx.input("mc") / length;
-    let (flux_density, dflux_density_dh) =
-        core_pwl_flux_density(table, h_input, input_domain, fraction);
-
-    Ok(CoreEval {
-        current: flux_density * area,
-        derivative: dflux_density_dh * area / length,
-    })
-}
-
-fn core_pwl_eval(ctx: &mut CmContext) -> CmResult<CoreEval> {
-    let table = cache_core_table(ctx)?;
-    core_pwl_eval_from_table(ctx, &table)
-}
-
-fn core_pwl_eval_for_context(ctx: &CmContext) -> CmResult<CoreEval> {
-    if let Some(resource) = ctx.resource::<CoreTableResource>(CORE_TABLE_RESOURCE)
-        && core_table_signature_matches(ctx, &resource.signature)
-    {
-        let table = resource.data.clone()?;
-        return core_pwl_eval_from_table(ctx, &table);
-    }
-
-    let table = core_table_uncached(ctx)?;
-    core_pwl_eval_from_table(ctx, &table)
 }
 
 fn core_hysteresis_params(ctx: &CmContext) -> CmResult<CoreHysteresisParams> {
@@ -1214,20 +937,25 @@ fn core_hysteresis_eval(ctx: &mut CmContext) -> CmResult<CoreEval> {
     Ok(eval)
 }
 
-fn core_eval(ctx: &mut CmContext) -> CmResult<CoreEval> {
-    match core_mode(ctx)? {
-        CORE_MODE_PWL => core_pwl_eval(ctx),
-        CORE_MODE_HYSTERESIS => core_hysteresis_eval(ctx),
-        _ => unreachable!("core_mode validates the mode range"),
+/// Refuse to evaluate a core in its table mode, whose instances are always
+/// built as native elements.
+fn core_must_have_hysteresis(ctx: &CmContext) -> CmResult<()> {
+    if core_mode(ctx)? == CORE_MODE_HYSTERESIS {
+        return Ok(());
     }
+    Err(CmError::EvaluationError(
+        "a core that follows its table is built as native elements".to_string(),
+    ))
+}
+
+fn core_eval(ctx: &mut CmContext) -> CmResult<CoreEval> {
+    core_must_have_hysteresis(ctx)?;
+    core_hysteresis_eval(ctx)
 }
 
 fn core_eval_for_context(ctx: &CmContext) -> CmResult<CoreEval> {
-    match core_mode(ctx)? {
-        CORE_MODE_PWL => core_pwl_eval_for_context(ctx),
-        CORE_MODE_HYSTERESIS => core_hysteresis_eval_for_context(ctx).map(|(eval, _)| eval),
-        _ => unreachable!("core_mode validates the mode range"),
-    }
+    core_must_have_hysteresis(ctx)?;
+    core_hysteresis_eval_for_context(ctx).map(|(eval, _)| eval)
 }
 
 fn ilimit_check(ctx: &CmContext) -> CmResult<()> {
@@ -2388,104 +2116,6 @@ mod tests {
                 && (out[2] - expected).abs() <= 1.0e-12,
             "ngspice computes one delayed pulse tail and assigns it after one channel advance; expected out[2]={expected:e}, got {out:?}"
         );
-    }
-
-    #[test]
-    fn core_table_cache_reloads_when_h_or_b_vectors_change() {
-        let mut ctx = CmContext::new();
-        ctx.set_real_vector_param("h_array", vec![0.0, 1.0, 2.0]);
-        ctx.set_real_vector_param("b_array", vec![0.0, 1.0, 4.0]);
-
-        let first = cache_core_table(&mut ctx).expect("core table caches");
-        let second = cache_core_table(&mut ctx).expect("core table reuses cache");
-        assert!(Arc::ptr_eq(&first, &second));
-        assert!(first.strictly_increasing_h);
-        assert_eq!(first.midpoints, vec![0.5, 1.5]);
-        assert_eq!(
-            first.last_midpoint_index.load(Ordering::Relaxed),
-            CORE_TABLE_UNSET_MIDPOINT_INDEX
-        );
-
-        ctx.set_real_vector_param("unrelated", vec![9.0, 10.0]);
-        let after_unrelated =
-            cache_core_table(&mut ctx).expect("unrelated vector preserves core table");
-        assert!(Arc::ptr_eq(&first, &after_unrelated));
-
-        ctx.set_real_vector_param("b_array", vec![0.0, 2.0, 8.0]);
-        let updated = cache_core_table(&mut ctx).expect("updated core table caches");
-        assert!(!Arc::ptr_eq(&first, &updated));
-        assert_eq!(updated.points[1].b, 2.0);
-    }
-
-    #[test]
-    fn core_pwl_binary_midpoint_lookup_matches_legacy_scan_path() {
-        let table = core_table_from_points(vec![
-            CorePoint { h: 0.0, b: 0.0 },
-            CorePoint { h: 1.0, b: 1.0 },
-            CorePoint { h: 2.0, b: 4.0 },
-            CorePoint { h: 3.0, b: 9.0 },
-            CorePoint { h: 4.0, b: 16.0 },
-        ]);
-        assert!(table.strictly_increasing_h);
-
-        let mut legacy = table.clone();
-        legacy.strictly_increasing_h = false;
-
-        for h_input in [0.25, 0.5, 1.25, 1.5, 1.9, 2.5, 3.6] {
-            let fast = core_pwl_flux_density(&table, h_input, 0.2, false);
-            let scanned = core_pwl_flux_density(&legacy, h_input, 0.2, false);
-            assert_eq!(fast, scanned, "h_input={h_input}");
-        }
-    }
-
-    #[test]
-    fn core_pwl_midpoint_cursor_falls_back_for_large_h_jumps() {
-        let table = core_table_from_points(
-            (0..=24)
-                .map(|h| CorePoint {
-                    h: h as Value,
-                    b: (h * h) as Value,
-                })
-                .collect(),
-        );
-        assert!(table.strictly_increasing_h);
-
-        let mut legacy = table.clone();
-        legacy.strictly_increasing_h = false;
-
-        let low = core_pwl_flux_density(&table, 2.25, 0.2, false);
-        assert_eq!(low, core_pwl_flux_density(&legacy, 2.25, 0.2, false));
-        assert_eq!(table.last_midpoint_index.load(Ordering::Relaxed), 2);
-
-        let high = core_pwl_flux_density(&table, 22.25, 0.2, false);
-        assert_eq!(high, core_pwl_flux_density(&legacy, 22.25, 0.2, false));
-        assert_eq!(
-            table.last_midpoint_index.load(Ordering::Relaxed),
-            22,
-            "large non-local h jumps should land on the binary-search midpoint index"
-        );
-    }
-
-    #[test]
-    fn core_pwl_partials_match_flux_derivative() {
-        let mut ctx = CmContext::new();
-        ctx.set_real_vector_param("h_array", vec![0.0, 1.0, 2.0]);
-        ctx.set_real_vector_param("b_array", vec![0.0, 2.0, 5.0]);
-        ctx.set_param("area", 2.0);
-        ctx.set_param("length", 4.0);
-        ctx.set_param("mode", CORE_MODE_PWL as Value);
-        ctx.set_param("input_domain", 0.1);
-        ctx.set_param("fraction", 0.0);
-        ctx.set_input_analog("mc", 6.4);
-
-        Core.init(&mut ctx).expect("core init");
-        let eval = core_eval_for_context(&ctx).expect("read-only core eval");
-        let partials = Core.output_input_partials(&ctx, "mc");
-
-        assert_eq!(partials.len(), 1);
-        assert_eq!(partials[0].0, "mc");
-        assert!((eval.derivative - 1.5).abs() < 1.0e-15);
-        assert!((partials[0].1 - eval.derivative).abs() < 1.0e-15);
     }
 
     #[test]
