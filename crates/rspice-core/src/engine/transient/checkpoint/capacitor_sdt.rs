@@ -132,6 +132,7 @@ pub(super) fn read(
                 time,
                 input,
                 integral,
+                ..Default::default()
             });
         }
         states.push(State { name, integrals });

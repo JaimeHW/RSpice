@@ -940,6 +940,7 @@ impl<'a> Lowering<'a> {
             | Instruction::SpiceSffm(_)
             | Instruction::SeededRandom(..)
             | Instruction::Sdt(_)
+            | Instruction::Wrap
             | Instruction::Limit(_)
             | Instruction::IfElse => return None,
         })
@@ -1060,6 +1061,14 @@ impl<'a> Lowering<'a> {
                     };
                     let integral = self.sdt(*index, input);
                     stack.push(integral);
+                }
+                Instruction::Wrap => {
+                    if stack.len() >= 2 {
+                        let modulus = stack.pop().expect("two operands");
+                        let value = stack.pop().expect("two operands");
+                        let phase = self.wrap(value, modulus);
+                        stack.push(phase);
+                    }
                 }
                 Instruction::Limit(count) => match count {
                     2 if stack.len() >= 2 => {
@@ -1368,6 +1377,14 @@ impl<'a> Lowering<'a> {
                     }
                     None => malformed = true,
                 },
+                Instruction::Wrap => match stack.len().checked_sub(2) {
+                    Some(start) => {
+                        let operands = stack.split_off(start);
+                        let result = self.bounded_wrap(operands[0], operands[1]);
+                        stack.push(result);
+                    }
+                    None => malformed = true,
+                },
                 Instruction::Limit(count) => match (*count, stack.len()) {
                     (2, length) if length >= 2 => {
                         let nominal = stack[length - 2];
@@ -1513,6 +1530,38 @@ impl<'a> Lowering<'a> {
         self.builder.output(slot, input);
         self.builder.output(slot + 1, integral);
         integral
+    }
+
+    /// `value` in `[0, modulus)`, or `value` itself where `modulus` is not
+    /// positive: [`crate::expr::wrap`], operation for operation.
+    fn wrap(&mut self, value: Node, modulus: Node) -> Node {
+        let remainder = self.op_of(SpiceOp::Modulo, &[value, modulus]);
+        let negative = self.compare_constant(Comparison::Less, remainder, 0.0);
+        let turned = self.builder.add(remainder, modulus);
+        let phase = self.builder.select(negative, turned, remainder);
+        // A remainder just below zero rounds up to the modulus itself.
+        let full = self.compare(Comparison::GreaterEqual, phase, modulus);
+        let zero = self.constant(0.0);
+        let phase = self.builder.select(full, zero, phase);
+        let wraps = self.compare_constant(Comparison::Greater, modulus, 0.0);
+        self.builder.select(wraps, phase, value)
+    }
+
+    /// [`Self::wrap`] and its running rounding bound, as the VM's walk gives
+    /// it: the remainder's, and the sum's where a turn is added.
+    fn bounded_wrap(&mut self, value: (Node, Node), modulus: (Node, Node)) -> (Node, Node) {
+        let phase = self.wrap(value.0, modulus.0);
+        let (remainder, bound) = self.bounded_op(SpiceOp::Modulo, &[value, modulus]);
+        let negative = self.compare_constant(Comparison::Less, remainder, 0.0);
+        let turned = self.rounding(
+            SpiceOp::Add,
+            &[remainder, modulus.0],
+            phase,
+            &[bound, modulus.1],
+        );
+        let bound = self.builder.select(negative, turned, bound);
+        let wraps = self.compare_constant(Comparison::Greater, modulus.0, 0.0);
+        (phase, self.builder.select(wraps, bound, value.1))
     }
 
     fn log_op(&self) -> SpiceOp {
@@ -2716,10 +2765,22 @@ impl<'a> Lowering<'a> {
                 ));
             }
             Function::Sdt
+            | Function::IdtMod
             | Function::SpicePulse
             | Function::SpiceSin
             | Function::SpiceExp
             | Function::SpiceSffm => return Ok(Err(Abandoned)),
+            Function::Wrap => {
+                // The turns taken out are a constant between two wraps, and
+                // the modulus is one for the whole run.
+                let x = arg!(0);
+                let modulus = arg!(1);
+                Walked {
+                    value: self.wrap(x.value, modulus.value),
+                    abandon: self.or(x.abandon, modulus.abandon),
+                    lanes: x.lanes,
+                }
+            }
             Function::SmallSig => {
                 let value = self.variable(variable::SMALL_SIGNAL);
                 return Ok(self.leaf(value));

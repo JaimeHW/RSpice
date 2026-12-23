@@ -160,6 +160,7 @@ const BINARY: &[Function] = &[
     Function::Pow,
     Function::HspiceSign,
     Function::Mod,
+    Function::Wrap,
 ];
 
 const BINARY_OPS: &[BinaryOp] = &[
@@ -584,6 +585,7 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
             },
             input: rng.value(),
             integral: rng.value(),
+            ..Default::default()
         })
         .collect();
     let mut context = Context::transient(&nodes, &branches, time)
@@ -931,6 +933,7 @@ fn the_rounding_companion_matches_the_vm_walk_bit_for_bit() {
         "table(v(a), -1, 0, 0, 1, 2, 3) + pwl(v(b), 0, 0, 1, 2) + sdt(v(a))",
         "rand(v(a)) + time + temper",
         "sdt(v(a)*v(b)) + 3*sdt(v(a))",
+        "idtmod(v(a)*v(b), -2.5+temper, 0.7, v(b)) + idtmod(v(a), 0.1, -1)",
     ];
     let trees = expressions
         .iter()
@@ -944,11 +947,13 @@ fn the_rounding_companion_matches_the_vm_walk_bit_for_bit() {
             time: 2.5e-7,
             input: 0.75,
             integral: -3.0e-7,
+            ..Default::default()
         },
         AcceptedSdtState {
             time: 5.0e-7,
             input: -1.5,
             integral: 1.0e-6,
+            ..Default::default()
         },
     ];
     let mut bounded = 0;
@@ -1827,6 +1832,7 @@ fn malformed_bytecode_matches_the_vm() {
                 time: 5e-5,
                 input: rng.value(),
                 integral: rng.value(),
+                ..Default::default()
             }; 2];
             let mut reference = Vm::new();
             reference.restore_sdt_history(&history);
@@ -1889,6 +1895,7 @@ fn random_instruction(rng: &mut Rng) -> Instruction {
         I::Pwr,
         I::Pwrs,
         I::Mod,
+        I::Wrap,
         I::IfElse,
     ];
     match rng.below(12) {

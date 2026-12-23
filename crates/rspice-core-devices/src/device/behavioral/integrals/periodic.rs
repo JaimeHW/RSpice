@@ -204,6 +204,14 @@ macro_rules! sample_source {
             #[doc(hidden)]
             pub fn validate_periodic_integral_rates(&self) -> Result<(), String> {
                 let Some(equations) = &self.integral_equations else { return Ok(()); };
+                if !self.program.phases.is_empty() {
+                    return Err(format!(
+                        "idtmod() in behavioral source '{}' runs in the operating point, .tran and \
+                         the small-signal analyses about an operating point; a periodic steady \
+                         state does not carry it",
+                        self.name,
+                    ));
+                }
                 let context = self.periodicity_context();
                 for (index, equation) in equations.rates.iter().enumerate() {
                     if equation.inputs.is_empty()

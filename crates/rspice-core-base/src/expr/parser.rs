@@ -4,6 +4,7 @@
 //! Uses a simple recursive descent parser with operator precedence.
 
 use super::ast::{BinaryOp, Expr, Function, UnaryOp};
+use super::compiler::fixed_for_a_run;
 use crate::abort_signal::AbortSignal;
 use std::iter::Peekable;
 use std::str::Chars;
@@ -839,6 +840,9 @@ impl<'a> Parser<'a> {
 
             if let Some(f) = func {
                 self.validate_function_arity(name, f, &args);
+                if f == Function::IdtMod {
+                    return self.circular_integral(args);
+                }
                 return Expr::Function { func: f, args };
             }
             if upper == "UPLIM" || upper == "DNLIM" {
@@ -931,6 +935,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `idtmod(x, ic, m[, o])`; see [`Function::IdtMod`]. The initial value
+    /// is read once and the modulus counts whole turns, so both are fixed
+    /// for the run.
+    fn circular_integral(&mut self, mut args: Vec<Expr>) -> Expr {
+        for (value, role) in args.iter().skip(1).zip(["initial value", "modulus"]) {
+            if !fixed_for_a_run(value) {
+                self.errors.push(format!(
+                    "the {role} of idtmod() must be a number or an expression of parameters: \
+                     it cannot read the circuit, the time or the frequency"
+                ));
+                return Expr::Const(0.0);
+            }
+        }
+        let offset = (args.len() > 3).then(|| args.pop()).flatten();
+        let phase = Expr::Function {
+            func: Function::IdtMod,
+            args,
+        };
+        match offset {
+            Some(offset) => Expr::add(phase, offset),
+            None => phase,
+        }
+    }
+
     fn validate_function_arity(&mut self, function_name: &str, func: Function, args: &[Expr]) {
         let arg_count = args.len();
         if matches!(func, Function::Table | Function::Akima) {
@@ -962,6 +990,7 @@ impl<'a> Parser<'a> {
             | Function::Barycentric
             | Function::BarycentricFile => Some((1, 3)),
             Function::Sdt => Some((1, 1)),
+            Function::IdtMod => Some((3, 4)),
             Function::Rand | Function::Random | Function::White => Some((1, 2)),
             Function::SmallSig => Some((0, 0)),
             _ => None,

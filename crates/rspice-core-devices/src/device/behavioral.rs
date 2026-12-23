@@ -809,6 +809,7 @@ impl BehavioralVoltageSource {
     pub fn set_temperature(&mut self, temperature: Value) {
         self.invalidate_cached_exact_constraint();
         self.temperature = temperature;
+        self.refresh_moduli();
     }
 
     pub fn set_frequency(&mut self, frequency: Value) {
@@ -857,6 +858,7 @@ impl BehavioralVoltageSource {
         self.invalidate_cached_exact_constraint();
         self.constant_partials.forget();
         self.expression_dialect = dialect;
+        self.refresh_moduli();
     }
 
     #[inline]
@@ -2220,6 +2222,7 @@ impl BehavioralCurrentSource {
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
     pub fn set_temperature(&mut self, temperature: Value) {
         self.temperature = temperature;
+        self.refresh_moduli();
     }
 
     pub fn set_frequency(&mut self, frequency: Value) {
@@ -2262,6 +2265,7 @@ impl BehavioralCurrentSource {
     pub fn set_expression_dialect(&mut self, dialect: ExpressionDialect) {
         self.constant_partials.forget();
         self.expression_dialect = dialect;
+        self.refresh_moduli();
     }
 
     /// Mark this current expression as the constitutive law of a two-terminal

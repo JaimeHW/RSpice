@@ -4,6 +4,7 @@
 mod op_point;
 
 mod behavioral_nonfinite_fail_closed;
+mod behavioral_phase;
 mod behavioral_power_macro_dc;
 mod behavioral_random_functions;
 mod behavioral_time_operators;

@@ -162,6 +162,7 @@ where
                         | Function::Barycentric
                         | Function::BarycentricFile
                         | Function::Sdt
+                        | Function::IdtMod
                 )
             })
             .ok_or_else(|| {

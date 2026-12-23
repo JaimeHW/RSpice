@@ -7276,7 +7276,7 @@ impl TransientCheckpoint {
                 words
                     .saturating_add(7)
                     .saturating_add(state.name.len().div_ceil(8))
-                    .saturating_add(state.integrals.len().saturating_mul(3))
+                    .saturating_add(state.integrals.len().saturating_mul(4))
             }))
             .saturating_add(
                 self.capacitor_sdt_states

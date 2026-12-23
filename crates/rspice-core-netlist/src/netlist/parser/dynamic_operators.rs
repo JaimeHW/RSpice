@@ -21,6 +21,11 @@
 //!   `t-td(t)`; a delay outside `[0, tdmax]` stops the simulation. In AC it is
 //!   `x·e^(-jω·td)` at the operating point's delay.
 //!
+//! `idtmod(x[,ic[,m[,o]]])` is `idt(x,ic)` counted in turns of `m`:
+//! `((ic + ∫x) mod m) + o`. With a modulus the expression evaluator keeps the
+//! integral, wrapped, in the call itself. Without one, or with one that is not
+//! positive, nothing wraps and the call is `idt(x,ic) + o`.
+//!
 //! `rand(x)`, `random(x)` and `white(x)` are pure functions of `x` and a seed.
 //! A call without its own seed is given the deck's `.options seed` here, so
 //! every behavioral source draws the same samples the parameter evaluator does.
@@ -51,6 +56,8 @@ struct Call {
 enum Operator {
     /// A time-domain operator realized by elements.
     Dynamic(SynthesizedTransferForm),
+    /// `idtmod`.
+    CircularIntegral,
     /// A random function, by its canonical name.
     Random(&'static str),
 }
@@ -59,6 +66,7 @@ fn operator(name: &str) -> Option<Operator> {
     match name.to_ascii_uppercase().as_str() {
         "DDT" => Some(Operator::Dynamic(SynthesizedTransferForm::Derivative)),
         "IDT" => Some(Operator::Dynamic(SynthesizedTransferForm::Integral)),
+        "IDTMOD" => Some(Operator::CircularIntegral),
         "DELAY" | "ABSDELAY" => Some(Operator::Dynamic(SynthesizedTransferForm::Delay)),
         "RAND" => Some(Operator::Random("rand")),
         "RANDOM" => Some(Operator::Random("random")),
@@ -247,22 +255,58 @@ impl Lowering<'_> {
                     }
                     format!("{name}({})", call.args.join(","))
                 }
-                Operator::Dynamic(form) => {
-                    self.ordinal += 1;
-                    realize(
-                        self.owner,
-                        self.ordinal,
-                        form,
-                        &call.args,
-                        self.line,
-                        self.elements,
-                    )?
-                }
+                Operator::CircularIntegral => self.circular_integral(&call.args)?,
+                Operator::Dynamic(form) => self.realize(form, &call.args)?,
             };
             text.replace_range(call.start..call.end, &replacement);
             cursor = call.start + replacement.len();
         }
         Ok(text)
+    }
+
+    fn realize(
+        &mut self,
+        form: SynthesizedTransferForm,
+        args: &[String],
+    ) -> Result<String, ParseError> {
+        self.ordinal += 1;
+        realize(
+            self.owner,
+            self.ordinal,
+            form,
+            args,
+            self.line,
+            self.elements,
+        )
+    }
+
+    /// `idtmod(args)`: the evaluator's own call when it wraps, and `idt`
+    /// when it does not.
+    fn circular_integral(&mut self, args: &[String]) -> Result<String, ParseError> {
+        if !(1..=4).contains(&args.len()) || args.iter().any(String::is_empty) {
+            return Err(ParseError::Syntax {
+                line: self.line,
+                message: format!(
+                    "behavioral source '{}': idtmod() takes 1 to 4 arguments, got {}",
+                    self.owner,
+                    args.len()
+                ),
+            });
+        }
+        let wraps = args.get(2).is_some_and(|modulus| {
+            parse_spice_value_complete(modulus).map_or(true, |modulus| modulus > 0.0)
+        });
+        if wraps {
+            return Ok(format!("idtmod({})", args.join(",")));
+        }
+        let integral = self.realize(
+            SynthesizedTransferForm::Integral,
+            &args[..args.len().min(2)],
+        )?;
+        Ok(match args.get(3) {
+            Some(offset) => format!("({integral}+({offset}))"),
+            None => integral,
+        })
     }
 }
 

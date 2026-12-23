@@ -289,6 +289,7 @@ fn lookup_point_expression_is_pure(expr: &Expr) -> bool {
             !matches!(
                 func,
                 Function::Sdt
+                    | Function::IdtMod
                     | Function::SpicePulse
                     | Function::SpiceSin
                     | Function::SpiceExp

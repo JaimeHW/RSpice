@@ -183,6 +183,73 @@ fn behavioral_checkpoint_restores_nested_and_independent_integrals() {
     }
 }
 
+/// An `idtmod` phase resumes within its turn and with the turns it has made.
+#[test]
+fn behavioral_checkpoint_restores_the_turns_of_a_phase() {
+    let netlist = Netlist::parse(
+        "Phase checkpoint\nvin in 0 dc 1\n\
+        bphase phase 0 v=idtmod(12.5k*v(in), 0.25, 1)\nrphase phase 0 1k\n\
+        .tran 10u 1m\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let (_, checkpoint) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 400e-6, 10e-6, &rspice_core::NoAbort)
+        .unwrap();
+    let checkpoint = checkpoint.into_checkpoint().unwrap();
+    let text = checkpoint.to_text();
+    let record = text
+        .lines()
+        .find(|line| line.starts_with("behavioral_sdt "))
+        .expect("the phase is saved");
+    // 12.5 kHz turns five times in 400 us. The sum of the steps may close
+    // the fifth turn a rounding short of it.
+    let fields: Vec<f64> = record
+        .split_whitespace()
+        .skip(1)
+        .map(|field| field.parse().unwrap())
+        .collect();
+    let turned = fields[2] + fields.get(3).copied().unwrap_or(0.0);
+    assert!((turned - 5.0).abs() < 1e-12, "{record}");
+    assert!(fields[3] == 4.0 || fields[3] == 5.0, "{record}");
+
+    let loaded = TransientCheckpoint::from_bytes(
+        &checkpoint
+            .to_bytes(TransientCheckpointEncoding::Unpacked)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(loaded, checkpoint);
+    let resume = |checkpoint| {
+        engine
+            .run_tran_resume_with_abort(&netlist, checkpoint, 1e-3, 10e-6, &rspice_core::NoAbort)
+            .unwrap()
+    };
+    let (reference, reference_final) = resume(&checkpoint);
+    let (resumed, resumed_final) = resume(&loaded);
+    assert_eq!(resumed_final, reference_final);
+    assert_eq!(resumed.voltages, reference.voltages);
+    let phase = *resumed
+        .try_voltage_waveform_named("phase")
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!((phase - 0.75).abs() < 1e-12, "{phase}");
+
+    // Turns belong only to an integral that wraps.
+    let unwrapped = Netlist::parse(
+        "Phase checkpoint\nvin in 0 dc 1\n\
+        bphase phase 0 v=12.5k*sdt(v(in))\nrphase phase 0 1k\n\
+        .tran 10u 1m\n.end\n",
+    )
+    .unwrap();
+    assert!(
+        engine
+            .run_tran_resume_with_abort(&unwrapped, &loaded, 1e-3, 10e-6, &rspice_core::NoAbort)
+            .is_err()
+    );
+}
+
 #[test]
 fn behavioral_checkpoint_rejects_corrupt_or_mismatched_operator_history() {
     let (engine, netlist, checkpoint) = fixture();

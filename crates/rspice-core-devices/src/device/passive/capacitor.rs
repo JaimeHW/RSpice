@@ -127,6 +127,12 @@ impl SolutionDependentCapacitor {
         // The program keeps its tree, so the circuit builder can compile it.
         let ast = Arc::new(ast);
         let program = compile_shared(&ast);
+        if !program.phases.is_empty() {
+            return Err(format!(
+                "Invalid capacitor value expression '{expression}': a capacitance cannot read \
+                 idtmod(); compute the phase in a behavioral source and read its node"
+            ));
+        }
         let integral_equations =
             crate::device::behavioral::integrals::IntegralEquations::new(&ast, &program);
 

@@ -145,6 +145,17 @@ pub enum Function {
     SpiceSffm, // spice_sffm(vo, va[, fc[, mdi[, fs]]])
     // Conditional
     If, // if(cond, then, else)
+    /// The phase of `idtmod(x, ic, m, o)`, `(ic + ∫x dt) mod m` in `[0, m)`;
+    /// the parser adds `o` to it. `o` is LTspice's: it moves the wrapped
+    /// value, so the result lies in `[o, o + m)` and starts at
+    /// `(ic mod m) + o`. Verilog-A's offset moves the interval the integral
+    /// is wrapped into and not its start: `idtmod(x, ic, m, o)` here is
+    /// `idtmod(x, ic + o, m, o)` there. A modulus that is not positive
+    /// leaves the integral unwrapped.
+    IdtMod,
+    /// `x mod m` in `[0, m)`, or `x` where `m` is not positive: what
+    /// `idtmod` makes of its integral. It has no name of its own.
+    Wrap,
 }
 
 impl Function {
@@ -212,6 +223,7 @@ impl Function {
             "BLI" => Some(Self::Barycentric),
             "BLIFILE" => Some(Self::BarycentricFile),
             "SDT" => Some(Self::Sdt),
+            "IDTMOD" => Some(Self::IdtMod),
             "RAND" => Some(Self::Rand),
             "RANDOM" => Some(Self::Random),
             "WHITE" => Some(Self::White),

@@ -5,7 +5,7 @@
 use super::ast::{BinaryOp, Expr, Function, UnaryOp};
 #[cfg(test)]
 use super::vm::Vm;
-use super::vm::{CompiledExpr, Context, Instruction, fold_program};
+use super::vm::{CompiledExpr, Context, Instruction, PhaseIntegral, fold_program};
 use crate::Value;
 use std::sync::Arc;
 
@@ -90,11 +90,35 @@ pub fn function_uses_implicit_time(function: Function) -> bool {
     matches!(
         function,
         Function::Sdt
+            | Function::IdtMod
             | Function::SpiceSin
             | Function::SpicePulse
             | Function::SpiceExp
             | Function::SpiceSffm
     )
+}
+
+/// Whether `expr` has one value through every solve of a run at one
+/// temperature: numbers, parameters already replaced by theirs, and
+/// `temper`.
+pub(crate) fn fixed_for_a_run(expr: &Expr) -> bool {
+    match expr {
+        Expr::Const(_) | Expr::Temperature | Expr::ThermalVoltage => true,
+        Expr::Time
+        | Expr::Frequency
+        | Expr::Gmin
+        | Expr::NodeVoltage(_)
+        | Expr::BranchCurrent(_)
+        | Expr::StringLiteral(_) => false,
+        Expr::Unary { operand, .. } => fixed_for_a_run(operand),
+        Expr::Binary { left, right, .. } => fixed_for_a_run(left) && fixed_for_a_run(right),
+        Expr::Function { func, args } => {
+            !function_uses_implicit_time(*func)
+                && *func != Function::SmallSig
+                && args.iter().all(fixed_for_a_run)
+        }
+        Expr::LookupTable { input, .. } => fixed_for_a_run(input),
+    }
 }
 
 #[doc(hidden)]
@@ -232,6 +256,26 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
             program.instructions.push(instr);
         }
 
+        Expr::Function {
+            func: Function::IdtMod,
+            args,
+        } => {
+            let [input, initial, modulus] = args.as_slice() else {
+                unreachable!("the parser gives idtmod its input, initial value and modulus");
+            };
+            compile_expr(input, program, context);
+            let integral = program.add_sdt();
+            program.phases.push(PhaseIntegral {
+                integral,
+                modulus: modulus.clone(),
+            });
+            program.instructions.push(Instruction::Sdt(integral));
+            compile_expr(initial, program, context);
+            program.instructions.push(Instruction::Add);
+            compile_expr(modulus, program, context);
+            program.instructions.push(Instruction::Wrap);
+        }
+
         Expr::Function { func, args } => {
             // Compile all arguments
             let mut previous = None;
@@ -301,6 +345,8 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
                 | Function::Barycentric
                 | Function::BarycentricFile => Instruction::PushConst(0.0),
                 Function::Sdt => Instruction::Sdt(program.add_sdt()),
+                Function::IdtMod => unreachable!("compiled above"),
+                Function::Wrap => Instruction::Wrap,
                 Function::Rand | Function::Random | Function::White => {
                     Instruction::SeededRandom(*func, args.len())
                 }

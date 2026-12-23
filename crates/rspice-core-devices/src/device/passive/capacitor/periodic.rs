@@ -291,7 +291,8 @@ mod tests {
             AcceptedSdtState {
                 time: 1.0,
                 input: 1.0,
-                integral: 1e10
+                integral: 1e10,
+                ..Default::default()
             };
             4
         ];

@@ -113,17 +113,19 @@ impl BehavioralSources {
         if self.stateful_vms().count() != history.len() {
             return Err("behavioral SDT checkpoint source count does not match the circuit".into());
         }
-        for ((voltage, name, count, _), state) in self.stateful_vms().zip(history) {
+        for ((voltage, name, count, vm), state) in self.stateful_vms().zip(history) {
             if state.voltage != voltage || state.name != name || state.integrals.len() != count {
                 return Err(format!(
                     "behavioral SDT checkpoint identity or operator count does not match source '{name}'"
                 ));
             }
-            if state
-                .integrals
-                .iter()
-                .any(|s| s.time != time || !s.input.is_finite() || !s.integral.is_finite())
-            {
+            if state.integrals.iter().enumerate().any(|(index, s)| {
+                let wraps = vm.modulus(index) > 0.0;
+                s.time != time
+                    || !s.input.is_finite()
+                    || !s.integral.is_finite()
+                    || (s.turns != 0 && !wraps)
+            }) {
                 return Err(format!(
                     "behavioral SDT checkpoint for '{name}' has invalid accepted history"
                 ));

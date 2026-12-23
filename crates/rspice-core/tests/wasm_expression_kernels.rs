@@ -238,11 +238,13 @@ fn the_rounding_companion_matches_the_vm_walk_in_webassembly() {
             time: 2.5e-7,
             input: 0.75,
             integral: -3.0e-7,
+            ..Default::default()
         },
         AcceptedSdtState {
             time: 5.0e-7,
             input: -1.5,
             integral: 1.0e-6,
+            ..Default::default()
         },
     ];
     let mut programs = Vec::new();

@@ -155,7 +155,7 @@ fn instantaneous_solution_dependence(expr: &Expr) -> bool {
     match expr {
         Expr::NodeVoltage(_) | Expr::BranchCurrent(_) => true,
         Expr::Function {
-            func: Function::Sdt,
+            func: Function::Sdt | Function::IdtMod,
             ..
         } => false,
         Expr::Unary { operand, .. } => instantaneous_solution_dependence(operand),
@@ -544,8 +544,8 @@ pub(crate) fn time_increment_with_state(
             }
         }
         Expr::Function { func, args } => {
-            if integral_states && *func == Function::Sdt {
-                return (args.len() == 1 && shift(&args[0]) == Some(0.0)).then_some(0.0);
+            if integral_states && matches!(func, Function::Sdt | Function::IdtMod) {
+                return (shift(args.first()?) == Some(0.0)).then_some(0.0);
             }
             if implicit_time(*func) {
                 let values = args

@@ -38,12 +38,14 @@ fn sdt_answers_a_small_signal_by_its_integral() {
          B4 product 0 V=V(a)*sdt(1k*V(a))\n\
          B5 0 current I=sdt(I(VS))\n\
          B6 forced 0 V=sdt(1k*V(a))+spice_sin(0,1,1k)\n\
+         B7 phase 0 V=sin(6.283185307179586*idtmod(1k*V(a),0.2,1))\n\
          R1 one 0 1k\n\
          R2 nested 0 1k\n\
          R3 sine 0 1k\n\
          R4 product 0 1k\n\
          R5 current 0 1k\n\
-         R6 forced 0 1k",
+         R6 forced 0 1k\n\
+         R7 phase 0 1k",
     );
     let frequencies = [1.0, 100.0, 1e6];
     let results = Engine::default().run_ac(&netlist, &frequencies).unwrap();
@@ -59,6 +61,8 @@ fn sdt_answers_a_small_signal_by_its_integral() {
             // source is differenced there: about 0, where the difference of
             // `z + 0` over the step is exact.
             ("forced", 1e3 * integral),
+            // Between two wraps a phase moves as its integral does.
+            ("phase", (TAU * 0.2).cos() * TAU * 1e3 * integral),
         ] {
             let gain = voltage(result, node);
             assert!(

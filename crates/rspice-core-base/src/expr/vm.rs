@@ -114,11 +114,37 @@ pub enum Instruction {
     SpiceSffm(usize),
     /// Rollback-safe trapezoidal time integral for one expression occurrence.
     Sdt(usize),
+    /// The value under the top wrapped into `[0, m)` by the modulus `m` atop
+    /// it; see [`wrap`].
+    Wrap,
     /// `rand`, `random` or `white` of the argument count's operands.
     SeededRandom(super::Function, usize),
 
     /// Conditional: if cond != 0, keep second, else keep third
     IfElse,
+}
+
+/// `value` in `[0, modulus)`, or `value` itself where `modulus` is not
+/// positive. A NaN stays one.
+#[doc(hidden)]
+pub fn wrap(value: Value, modulus: Value) -> Value {
+    if modulus > 0.0 {
+        let phase = value.rem_euclid(modulus);
+        // A value just below zero rounds up to the modulus itself.
+        if phase >= modulus { 0.0 } else { phase }
+    } else {
+        value
+    }
+}
+
+/// An integral of a program that is a phase: it counts in whole turns of
+/// `modulus`, which [`Vm::set_moduli`] evaluates.
+#[derive(Debug, Clone)]
+#[doc(hidden)]
+pub struct PhaseIntegral {
+    /// Its place among the program's integrals.
+    pub integral: usize,
+    pub modulus: Expr,
 }
 
 /// Compiled bytecode program
@@ -132,8 +158,11 @@ pub struct CompiledExpr {
     pub branch_map: HashMap<String, usize>,
     /// Lookup tables resolved and precomputed during circuit build.
     pub lookup_tables: Vec<LookupTable>,
-    /// Number of independently stateful SDT occurrences in this program.
+    /// Number of independently stateful SDT occurrences in this program,
+    /// the integral of an `idtmod` among them.
     pub sdt_count: usize,
+    /// Which of them are phases.
+    pub phases: Vec<PhaseIntegral>,
     /// The constants `smallsig()` compiled to.
     pub small_signal_constants: Vec<usize>,
     /// The tree this program was compiled from, when its owner shares it
@@ -383,6 +412,27 @@ pub struct SdtState {
     pub accepted_integral: Value,
     pub trial_input: Value,
     pub trial_integral: Value,
+    /// The turn an `idtmod` integral counts in: every accepted integral is
+    /// kept in `[0, modulus)`, however long the run. Zero for an integral
+    /// that is not wrapped.
+    pub modulus: Value,
+    /// The whole turns taken out of the accepted integral so far.
+    pub turns: i64,
+}
+
+impl SdtState {
+    /// Make the trial the accepted state at `time`.
+    fn accept(&mut self, time: Value) {
+        if self.modulus > 0.0 {
+            let phase = wrap(self.trial_integral, self.modulus);
+            // The difference is a whole number of turns to a rounding.
+            self.turns += ((self.trial_integral - phase) / self.modulus).round() as i64;
+            self.trial_integral = phase;
+        }
+        self.accepted_time = time;
+        self.accepted_input = self.trial_input;
+        self.accepted_integral = self.trial_integral;
+    }
 }
 
 /// Only accepted history survives a restart; trial frames are reconstructed.
@@ -392,6 +442,8 @@ pub struct AcceptedSdtState {
     pub time: Value,
     pub input: Value,
     pub integral: Value,
+    /// The whole turns taken out of `integral`; see [`SdtState::turns`].
+    pub turns: i64,
 }
 
 impl Default for Vm {
@@ -420,6 +472,7 @@ impl Vm {
                         time: state.accepted_time,
                         input: state.accepted_input,
                         integral: state.accepted_integral,
+                        turns: state.turns,
                     })
             })
             .collect()
@@ -430,14 +483,44 @@ impl Vm {
         self.stack.clear();
         self.sdt_states = history
             .iter()
-            .map(|state| SdtState {
+            .enumerate()
+            .map(|(index, state)| SdtState {
                 accepted_time: state.time,
                 accepted_input: state.input,
                 accepted_integral: state.integral,
                 trial_input: state.input,
                 trial_integral: state.integral,
+                modulus: self.modulus(index),
+                turns: state.turns,
             })
             .collect();
+    }
+
+    /// The modulus of integral `index`, zero where it has none. Only a
+    /// positive one wraps.
+    #[doc(hidden)]
+    pub fn modulus(&self, index: usize) -> Value {
+        self.sdt_states
+            .get(index)
+            .map_or(0.0, |state| state.modulus)
+    }
+
+    /// Give each `idtmod` integral of `program` its modulus at `ctx`. The
+    /// parser admits only one that nothing within a run moves, so the
+    /// program's owner calls this once it knows the temperature.
+    #[doc(hidden)]
+    pub fn set_moduli(&mut self, program: &CompiledExpr, ctx: &Context) {
+        if program.phases.is_empty() {
+            return;
+        }
+        if self.sdt_states.len() < program.sdt_count {
+            self.sdt_states
+                .resize(program.sdt_count, SdtState::default());
+        }
+        for phase in &program.phases {
+            self.sdt_states[phase.integral].modulus =
+                super::constant_value(&phase.modulus, ctx).unwrap_or(Value::NAN);
+        }
     }
 
     /// Create a new VM with preallocated stack
@@ -451,9 +534,7 @@ impl Vm {
     /// Commit every SDT occurrence after a successful transient timestep.
     pub fn accept_transient_step(&mut self, time: Value) {
         for state in &mut self.sdt_states {
-            state.accepted_time = time;
-            state.accepted_input = state.trial_input;
-            state.accepted_integral = state.trial_integral;
+            state.accept(time);
         }
     }
 
@@ -685,6 +766,39 @@ impl Vm {
                     };
                     let r = state.accepted_integral + 0.5 * (state.accepted_input + input) * dt;
                     let mu = sdt_rounding_bound(state.accepted_input, input, dt, r, mu_input);
+                    stack.push((r, mu));
+                }
+                Instruction::Wrap => {
+                    let (modulus, mu_modulus) = stack.pop()?;
+                    let (value, mu) = stack.pop()?;
+                    let r = wrap(value, modulus);
+                    // The remainder's rule, and the turn added to a negative
+                    // one, which rounds.
+                    let mu = if modulus > 0.0 {
+                        let remainder = spice_expr::modulo(value, modulus);
+                        let bound = binary_rounding_bound(
+                            SpiceOp::Modulo,
+                            value,
+                            modulus,
+                            remainder,
+                            mu,
+                            mu_modulus,
+                        );
+                        if remainder < 0.0 {
+                            binary_rounding_bound(
+                                SpiceOp::Add,
+                                remainder,
+                                modulus,
+                                r,
+                                bound,
+                                mu_modulus,
+                            )
+                        } else {
+                            bound
+                        }
+                    } else {
+                        mu
+                    };
                     stack.push((r, mu));
                 }
                 Instruction::Limit(count) => match count {
@@ -948,6 +1062,7 @@ impl Vm {
                         state.accepted_integral + 0.5 * (state.accepted_input + input) * dt;
                     self.stack.push(state.trial_integral);
                 }
+                Instruction::Wrap => self.binary_op(wrap),
 
                 Instruction::Limit(arg_count) => match arg_count {
                     2 if self.stack.len() >= 2 => {
@@ -1136,6 +1251,10 @@ fn fold<const FIRST_NAN: bool>(program: &CompiledExpr, ctx: &Context) -> Option<
             Instruction::PushGmin => ctx.gmin,
             Instruction::LoadVoltage(index) => ctx.voltages.get(*index).copied().unwrap_or(0.0),
             Instruction::LoadCurrent(index) => ctx.currents.get(*index).copied().unwrap_or(0.0),
+            Instruction::Wrap => {
+                let operands = operands(&mut stack, 2)?;
+                wrap(operands[0], operands[1])
+            }
             Instruction::Min(count) | Instruction::Max(count) => {
                 let step = if matches!(instruction, Instruction::Min(_)) {
                     spice_expr::min
@@ -1351,6 +1470,37 @@ pub fn spice_waveform_is_periodic(
 mod tests {
     use super::*;
     use crate::expr::{LOGARITHM_MIN_ARGUMENT, compile, parse_expression_strict};
+
+    /// An accepted phase is kept within one turn and its turns are counted
+    /// once, however often a step is tried; what it reads does not change.
+    #[test]
+    fn a_phase_counts_each_accepted_turn_once() {
+        let program = compile(&parse_expression_strict("idtmod(v(a), 0.25, 2)").unwrap());
+        let mut vm = Vm::new();
+        vm.set_moduli(&program, &Context::transient(&[], &[], 0.0));
+        let at = |vm: &mut Vm, rate: Value, time: Value| {
+            vm.execute(&program, &Context::transient(&[rate], &[], time))
+        };
+        assert_eq!(at(&mut vm, 1.0, 0.0), 0.25);
+        vm.accept_transient_step(0.0);
+        // A trial that is thrown away turns many times and leaves nothing.
+        assert_eq!(at(&mut vm, 1.0, 100.0), 0.25);
+        assert_eq!(at(&mut vm, 1.0, 5.0), 1.25);
+        assert_eq!(at(&mut vm, 1.0, 5.0), 1.25);
+        vm.accept_transient_step(5.0);
+        let history = vm.accepted_sdt_history(1);
+        assert_eq!((history[0].integral, history[0].turns), (1.0, 2));
+        assert_eq!(at(&mut vm, 1.0, 5.0), 1.25);
+        let mut restored = Vm::new();
+        restored.set_moduli(&program, &Context::transient(&[], &[], 0.0));
+        restored.restore_sdt_history(&history);
+        for vm in [&mut vm, &mut restored] {
+            assert_eq!(at(vm, -7.0, 7.0), 1.25 - 6.0 + 6.0);
+            vm.accept_transient_step(7.0);
+            let state = vm.accepted_sdt_history(1)[0];
+            assert_eq!((state.integral, state.turns), (1.0, -1));
+        }
+    }
 
     /// A constant folded while compiling has the bytecode's bits, in every
     /// dialect and logarithm domain, at every kind of instruction a constant

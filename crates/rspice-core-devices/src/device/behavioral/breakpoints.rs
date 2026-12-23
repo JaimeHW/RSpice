@@ -525,6 +525,8 @@ fn derives_own_corners(expr: &Expr, context: &Context<'_>) -> bool {
             | Function::Ge0
             | Function::Le0
             | Function::Sdt => true,
+            // Its wraps are the solution's, at no time the formula names.
+            Function::IdtMod => true,
             Function::Pow | Function::Pwr | Function::Pwrs => args
                 .get(1)
                 .is_some_and(|exponent| polynomial_exponent(*func, exponent, context).is_some()),

@@ -816,7 +816,14 @@ fn eval_function_with_derivative<const FIRST_NAN: bool>(
         | Function::WodickaFile
         | Function::Barycentric
         | Function::BarycentricFile => derivative_pair(0.0, 0.0),
-        Function::Sdt => None,
+        Function::Sdt | Function::IdtMod => None,
+        Function::Wrap => {
+            // The turns taken out are a constant between two wraps, and the
+            // modulus is one for the whole run.
+            let (value, derivative) = eval_arg(0)?;
+            let (modulus, _) = eval_arg(1)?;
+            derivative_pair(super::vm::wrap(value, modulus), derivative)
+        }
         Function::SmallSig => derivative_pair(context.program.small_signal_value(), 0.0),
         Function::Rand | Function::Random | Function::White => {
             let (x, dx) = eval_arg(0)?;

@@ -104,7 +104,7 @@ fn instruction(instruction: &Instruction) -> (Discriminant<Instruction>, u64) {
         LoadCurrent, LoadVoltage, Log, Log10, LookupTable, Lt, Lt0, Max, Min, Mod, Mul, Ne, Ne0,
         Neg, Not, Or, Pow, PushConst, PushFreq, PushGmin, PushTemperature, PushThermalVoltage,
         PushTime, Pwl, Pwr, Pwrs, Round, Sdt, SeededRandom, Sign, Sin, Sinh, SpiceExp, SpicePulse,
-        SpiceSffm, SpiceSin, Sqr, Sqrt, Stp, Sub, Table, Tan, Tanh, Trunc, U2, Uramp, Ustep,
+        SpiceSffm, SpiceSin, Sqr, Sqrt, Stp, Sub, Table, Tan, Tanh, Trunc, U2, Uramp, Ustep, Wrap,
     };
     let operand = match instruction {
         PushConst(value) => value.to_bits(),
@@ -117,7 +117,7 @@ fn instruction(instruction: &Instruction) -> (Discriminant<Instruction>, u64) {
         | Abs | Sqrt | Exp | Log | Ln | Log10 | Sin | Cos | Tan | Asin | Acos | Atan | Atan2
         | Sinh | Cosh | Tanh | Asinh | Acosh | Atanh | Trunc | Floor | Ceil | Round | Sqr | Pwr
         | Pwrs | Sign | HspiceSign | Uramp | Stp | Ustep | U2 | Eq0 | Ne0 | Gt0 | Lt0 | Ge0
-        | Le0 | Mod | IfElse => 0,
+        | Le0 | Mod | Wrap | IfElse => 0,
     };
     (std::mem::discriminant(instruction), operand)
 }

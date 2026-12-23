@@ -20,9 +20,14 @@ pub(super) fn write(
         for (index, integral) in state.integrals.iter().enumerate() {
             poll_checkpoint_abort(abort, index)?;
             out.push_str(&format!(
-                "behavioral_sdt {} {} {}\n",
+                "behavioral_sdt {} {} {}",
                 integral.time, integral.input, integral.integral
             ));
+            // Only an `idtmod` that has gone round has turns to keep.
+            if integral.turns != 0 {
+                out.push_str(&format!(" {}", integral.turns));
+            }
+            out.push('\n');
         }
     }
     Ok(())
@@ -74,6 +79,12 @@ pub(super) fn read(
             }
             let [time, input, integral] =
                 read_fixed_finite_values(&mut fields, "behavioral", index, "SDT")?;
+            let turns = match fields.next() {
+                None => 0,
+                Some(turns) => turns
+                    .parse()
+                    .map_err(|_| format!("invalid behavioral integral turns '{turns}'"))?,
+            };
             if fields.next().is_some() {
                 return Err("extra behavioral integral fields".into());
             }
@@ -81,6 +92,7 @@ pub(super) fn read(
                 time,
                 input,
                 integral,
+                turns,
             });
         }
         states.push(BehavioralAcceptedState {

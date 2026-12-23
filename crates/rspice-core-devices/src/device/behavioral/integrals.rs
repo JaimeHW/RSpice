@@ -106,15 +106,18 @@ impl Lower<'_> {
             },
             Expr::Function { func, args } => {
                 let mut args = args.iter().map(|arg| self.lower(arg)).collect::<Vec<_>>();
-                if *func == Function::Sdt {
-                    let index = self.rates.len();
-                    self.rates.push(Equation::new(
-                        args.pop().expect("SDT has one input"),
-                        &self.inputs,
-                    ));
-                    self.scalar(Input::Integral(index))
-                } else {
-                    Expr::Function { func: *func, args }
+                if !matches!(func, Function::Sdt | Function::IdtMod) {
+                    return Expr::Function { func: *func, args };
+                }
+                let index = self.rates.len();
+                self.rates.push(Equation::new(args.remove(0), &self.inputs));
+                let integral = self.scalar(Input::Integral(index));
+                match <[Expr; 2]>::try_from(args) {
+                    Ok([initial, modulus]) => Expr::Function {
+                        func: Function::Wrap,
+                        args: vec![Expr::add(integral, initial), modulus],
+                    },
+                    Err(_) => integral,
                 }
             }
             Expr::LookupTable { input, table } => Expr::LookupTable {
@@ -303,6 +306,34 @@ macro_rules! integral_source {
                 )
             }
 
+            /// Give each `idtmod` integral its modulus at this source's
+            /// temperature.
+            pub(super) fn refresh_moduli(&mut self) {
+                let context = Context::transient(&[], &[], 0.0)
+                    .with_temperature(self.temperature)
+                    .with_gmin(self.gmin)
+                    .with_expression_dialect(self.expression_dialect)
+                    .with_ieee_logarithm();
+                self.vm.set_moduli(&self.program, &context);
+            }
+
+            /// Refuse an `idtmod` whose modulus has no finite value at this
+            /// source's temperature.
+            #[doc(hidden)]
+            pub fn validate_moduli(&self) -> Result<(), String> {
+                let phases = &self.program.phases;
+                match phases
+                    .iter()
+                    .find(|phase| !self.vm.modulus(phase.integral).is_finite())
+                {
+                    Some(_) => Err(format!(
+                        "the modulus of idtmod() in behavioral source '{}' is not a finite number",
+                        self.name
+                    )),
+                    None => Ok(()),
+                }
+            }
+
             /// What the circuit builder compiles of this source: its
             /// program, and its integrals' equations.
             #[doc(hidden)]
@@ -404,7 +435,8 @@ mod tests {
             AcceptedSdtState {
                 time: 1.0,
                 input: 1.0,
-                integral: 1e10
+                integral: 1e10,
+                ..Default::default()
             };
             4
         ];
