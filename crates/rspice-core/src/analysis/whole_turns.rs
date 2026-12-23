@@ -127,22 +127,26 @@ pub(crate) fn phase_moves(
     moves
 }
 
-/// The refusal of an `idtmod` in the instance or source `name` that makes
-/// `turns`, not a whole number, in a period of `fundamental`.
-pub(crate) fn refusal(name: &str, turns: Value, fundamental: Value) -> String {
+/// The refusal of a phase that makes `turns`, not a whole number, in a period
+/// of `fundamental`. `subject` names it: `idtmod in 'X1'`.
+pub(crate) fn refusal(subject: &str, turns: Value, fundamental: Value) -> String {
+    let turns = turns.abs();
     // Enough decimals that a count a hair off a whole number does not print
     // as one.
-    let count = (1..=9)
+    let count = (2..=9)
         .map(|decimals| format!("{turns:.decimals$}"))
         .find(|text| {
             text.parse::<Value>()
                 .is_ok_and(|value| value.fract() != 0.0)
         })
-        .unwrap_or_else(|| format!("{turns}"));
+        .map_or_else(
+            || format!("{turns}"),
+            |text| text.trim_end_matches('0').to_string(),
+        );
     format!(
-        "idtmod in '{name}' turns {count} times in one period of the {} fundamental, so its \
-         phase cannot repeat at that fundamental. Choose a fundamental whose period holds a \
-         whole number of its turns.",
+        "{subject} turns {count} times in one period of the {} fundamental, so its phase cannot \
+         repeat at that fundamental. Choose a fundamental whose period holds a whole number of \
+         its turns.",
         hertz(fundamental)
     )
 }
@@ -170,6 +174,22 @@ mod tests {
         let gains: Vec<Vec<Value>> = gains.iter().map(|row| row.to_vec()).collect();
         let count = gains.len();
         phase_moves(&gains, wanted, &vec![1.0; count], &vec![TOLERANCE; count])
+    }
+
+    /// A count names what is left over a whole number, and no more digits.
+    #[test]
+    fn a_refusal_gives_the_count_as_short_as_it_can_be() {
+        for (turns, count) in [
+            (10.37, "10.37"),
+            (-3.4, "3.4"),
+            (100.0004, "100.0004"),
+            (20.0, "20"),
+        ] {
+            let text = refusal("idtmod in 'X1'", turns, 1.0e5);
+            let expected =
+                format!("idtmod in 'X1' turns {count} times in one period of the 100 kHz");
+            assert!(text.starts_with(&expected), "{text}");
+        }
     }
 
     /// Copies of one phase have one equation between them, whichever of them

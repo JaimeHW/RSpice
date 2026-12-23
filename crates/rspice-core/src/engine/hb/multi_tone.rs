@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::analysis::quasi_periodic::QuasiPeriodicGrid;
+use crate::analysis::whole_turns::hertz;
 use crate::netlist::MultiTone;
 
 /// The multi-tone sine inside `spec`, through the wrappers a source card can
@@ -33,10 +34,7 @@ fn off_basis_tone(
     analysis: &str,
     fundamentals: &[Value],
 ) -> String {
-    let named: Vec<String> = fundamentals
-        .iter()
-        .map(|&f| super::drive::hertz(f))
-        .collect();
+    let named: Vec<String> = fundamentals.iter().map(|&f| hertz(f)).collect();
     let fundamentals = match named.as_slice() {
         [] => String::new(),
         [only] => only.clone(),
@@ -45,7 +43,7 @@ fn off_basis_tone(
     format!(
         "{source}'s tone at {} is neither a fundamental of the {analysis} ({fundamentals}) \
          nor a mixing product it keeps; add the tone to the analysis or remove it from {source}",
-        super::drive::hertz(frequency)
+        hertz(frequency)
     )
 }
 

@@ -578,7 +578,7 @@ impl HbSolver {
             if closure > self.config.tolerance * peak + self.voltage_abstol {
                 let turns = mean * period / phase.modulus;
                 return Some(HbError::InvalidCircuit(whole_turns::refusal(
-                    &phase.instance,
+                    &format!("idtmod in '{}'", phase.instance),
                     turns,
                     self.config.fundamental_freq,
                 )));

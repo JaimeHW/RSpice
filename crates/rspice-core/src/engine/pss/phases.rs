@@ -257,7 +257,7 @@ impl PssPhases {
             .max_by(|left, right| left.1.total_cmp(&right.1))
             .map(|(phase, _)| {
                 SimulationError::Circuit(whole_turns::refusal(
-                    &phase.source,
+                    &format!("idtmod in '{}'", phase.source),
                     phase.advance() / phase.modulus,
                     period.recip(),
                 ))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::analysis::whole_turns::hertz;
 use faer::Mat;
 use faer::linalg::solvers::Solve;
 
@@ -1232,17 +1233,4 @@ impl Engine {
     pub(in crate::engine::hb) fn hb_node_to_solver_index(node: usize, num_nodes: usize) -> usize {
         if node == 0 { num_nodes } else { node - 1 }
     }
-}
-
-/// `value` hertz with an SI prefix, as a refusal states a frequency: `1 MHz`.
-pub(super) fn hertz(value: Value) -> String {
-    const PREFIXES: [(Value, &str); 5] =
-        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
-    let (scale, prefix) = PREFIXES
-        .into_iter()
-        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
-        .unwrap_or((1.0, ""));
-    let digits = format!("{:.6}", value / scale);
-    let digits = digits.trim_end_matches('0').trim_end_matches('.');
-    format!("{digits} {prefix}Hz")
 }

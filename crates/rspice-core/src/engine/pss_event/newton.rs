@@ -37,7 +37,7 @@ use super::Refusal;
 use super::basis::{AngleOwner, CoordinateUnit, DiscreteFingerprint, ShootingBasis};
 use super::boundary::{self, ObservedEvent};
 use crate::abort_signal::AbortSignal;
-use crate::analysis::PssConfig;
+use crate::analysis::{PssConfig, whole_turns};
 use crate::engine::pss::PssDenseLu;
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
@@ -988,8 +988,7 @@ impl Orbit<'_> {
         let turns = place
             .and_then(|place| traversal.turns.get(place))
             .copied()
-            .unwrap_or(0.0)
-            .abs();
+            .unwrap_or(0.0);
         let subject = place.map_or_else(
             || "A code model".to_string(),
             |place| {
@@ -1001,21 +1000,7 @@ impl Orbit<'_> {
             (Some(first), Some(last)) => last.time - first.time,
             _ => 0.0,
         };
-        // Enough decimals that a count a hair off a whole number does not
-        // print as one.
-        let count = (2..=9)
-            .map(|decimals| format!("{turns:.decimals$}"))
-            .find(|text| {
-                text.parse::<Value>()
-                    .is_ok_and(|value| value.fract() != 0.0)
-            })
-            .unwrap_or_else(|| format!("{turns}"));
-        SimulationError::Circuit(format!(
-            "{subject} turns {count} times in one period of the {} fundamental, so its phase \
-             cannot repeat at that fundamental. Choose a fundamental whose period holds a \
-             whole number of its turns.",
-            super::hertz(1.0 / period)
-        ))
+        SimulationError::Circuit(whole_turns::refusal(&subject, turns, 1.0 / period))
     }
 
     /// The refusal for an iteration that cannot keep the held orbit's events.
