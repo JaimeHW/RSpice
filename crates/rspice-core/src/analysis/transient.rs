@@ -2136,15 +2136,22 @@ impl TransientResult {
         let observed = observed
             .iter()
             .map(|(device, parameter, value)| (device.as_str(), parameter.as_str(), *value));
+        // The samples of a run name their values in one order, so a value's
+        // trace is the one after the trace of the value before it. Only a
+        // sample that departs from that order is searched for.
+        let mut next = 0;
         for (device, parameter, value) in reported.chain(observed) {
             // A parameter is its own trace by its exact name first: a module
             // may declare `gm` and `GM`.
+            let named = |trace: &TransientDeviceOpTrace| {
+                trace.device_name.eq_ignore_ascii_case(device) && trace.parameter == parameter
+            };
             let trace_index = self
                 .device_op_traces
-                .iter()
-                .position(|trace| {
-                    trace.device_name.eq_ignore_ascii_case(device) && trace.parameter == parameter
-                })
+                .get(next)
+                .is_some_and(named)
+                .then_some(next)
+                .or_else(|| self.device_op_traces.iter().position(named))
                 .or_else(|| {
                     // Another case of a name is the same trace, unless that
                     // trace already took a value at this sample.
@@ -2181,6 +2188,7 @@ impl TransientResult {
                 *slot = value;
             }
             seen[trace_index] = true;
+            next = trace_index + 1;
         }
 
         for (trace_index, trace) in self.device_op_traces.iter_mut().enumerate() {
@@ -2838,6 +2846,64 @@ mod tests {
             wave_files: Vec::new(),
             fft_results: Vec::new(),
         }
+    }
+
+    #[test]
+    fn device_values_find_their_traces_in_whatever_order_a_sample_names_them() {
+        let samples: [&[(&str, &str, Value)]; 4] = [
+            &[("X1", "gm", 1.0), ("X1", "GM", 2.0), ("X2", "gm", 3.0)],
+            &[("X2", "gm", 6.0), ("X1", "GM", 5.0), ("x1", "gm", 4.0)],
+            // Without `gm` of X1, and `gm` of X2 in another case.
+            &[("X1", "GM", 8.0), ("X2", "GM", 9.0)],
+            &[
+                ("X1", "gm", 10.0),
+                ("X1", "GM", 11.0),
+                ("X1", "id", 12.0),
+                ("X2", "gm", 13.0),
+            ],
+        ];
+        let mut result = result_on_grid(vec![0.0, 1.0, 2.0, 3.0]);
+        let mut added = 0;
+        for (row, sample) in samples.iter().enumerate() {
+            let observed = sample
+                .iter()
+                .map(|&(device, parameter, value)| (device.into(), parameter.into(), value))
+                .collect::<Vec<(String, String, Value)>>();
+            added += result.record_device_op_sample(row + 1, Default::default(), &observed);
+        }
+
+        let recorded = result
+            .device_op_traces
+            .iter()
+            .map(|trace| {
+                let values = trace.values.iter();
+                (
+                    trace.device_name.as_str(),
+                    trace.parameter.as_str(),
+                    values
+                        .map(|value| (!value.is_nan()).then_some(*value))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            [
+                ("X1", "gm", vec![Some(1.0), Some(4.0), None, Some(10.0)]),
+                (
+                    "X1",
+                    "GM",
+                    vec![Some(2.0), Some(5.0), Some(8.0), Some(11.0)]
+                ),
+                (
+                    "X2",
+                    "gm",
+                    vec![Some(3.0), Some(6.0), Some(9.0), Some(13.0)]
+                ),
+                ("X1", "id", vec![None, None, None, Some(12.0)]),
+            ]
+        );
+        assert_eq!(added, 16, "every value and every gap is counted once");
     }
 
     #[test]
