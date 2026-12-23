@@ -109,7 +109,7 @@ fn d_pullup_and_d_pulldown_expose_official_load_parameter() {
 
     for model_name in ["d_pullup", "d_pulldown"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         let load = model
             .parameters()
@@ -187,7 +187,7 @@ fn basic_digital_gates_clamp_delays_below_official_minimum_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         for (delay_name, value) in [("rise_delay", 0.0), ("fall_delay", -1.0e-9)] {
@@ -293,7 +293,7 @@ fn basic_digital_vector_gates_reject_input_vector_below_official_minimum_length_
 
     for model_name in ["d_and", "d_or", "d_xor", "d_nand", "d_nor", "d_xnor"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         let err = XspiceInstance::new(
@@ -321,7 +321,7 @@ fn basic_digital_vector_gates_reject_input_vector_below_official_minimum_length_
 fn digital_lookup_and_ram_enforce_official_port_bounds() {
     let registry = CodeModelRegistry::with_builtins();
 
-    let lut = registry.get("d_lut").expect("d_lut is registered");
+    let lut = registry.running("d_lut").expect("d_lut is registered");
     let err = XspiceInstance::new(
         "a_d_lut_empty_in",
         lut,
@@ -340,7 +340,7 @@ fn digital_lookup_and_ram_enforce_official_port_bounds() {
         "d_lut empty input vector should be rejected like ngspice, got {err}"
     );
 
-    let ram = registry.get("d_ram").expect("d_ram is registered");
+    let ram = registry.running("d_ram").expect("d_ram is registered");
     let err = XspiceInstance::new(
         "a_d_ram_wide_select",
         ram,
@@ -366,7 +366,7 @@ fn digital_lookup_and_ram_enforce_official_port_bounds() {
 #[test]
 fn d_ram_accepts_and_clamps_read_delay_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let ram = registry.get("d_ram").expect("d_ram is registered");
+    let ram = registry.running("d_ram").expect("d_ram is registered");
 
     for read_delay in [0.0, -1.0e-9] {
         XspiceInstance::new(
@@ -393,7 +393,7 @@ fn d_ram_accepts_and_clamps_read_delay_below_official_minimum_like_ngspice() {
 #[test]
 fn d_ram_accepts_and_clamps_bounded_integer_params_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let ram = registry.get("d_ram").expect("d_ram is registered");
+    let ram = registry.running("d_ram").expect("d_ram is registered");
 
     for (case, param_name, value) in [
         ("select_low", "select_value", -1.0),
@@ -426,7 +426,7 @@ fn d_ram_accepts_and_clamps_bounded_integer_params_like_ngspice() {
 fn digital_state_and_bidi_bridge_reject_official_vector_port_bounds_at_construction() {
     let registry = CodeModelRegistry::with_builtins();
 
-    let d_state = registry.get("d_state").expect("d_state is registered");
+    let d_state = registry.running("d_state").expect("d_state is registered");
     let err = XspiceInstance::new(
         "a_d_state_empty_out",
         d_state,
@@ -448,7 +448,7 @@ fn digital_state_and_bidi_bridge_reject_official_vector_port_bounds_at_construct
     );
 
     let bidi = registry
-        .get("bidi_bridge")
+        .running("bidi_bridge")
         .expect("bidi_bridge is registered");
     let err = XspiceInstance::new(
         "a_bidi_empty_a",
@@ -475,7 +475,7 @@ fn bridge_models_accept_and_clamp_timing_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
 
     let adc = registry
-        .get("adc_bridge")
+        .running("adc_bridge")
         .expect("adc_bridge is registered");
     for (delay_name, value) in [("rise_delay", 0.0), ("fall_delay", -1.0e-9)] {
         XspiceInstance::new(
@@ -496,7 +496,7 @@ fn bridge_models_accept_and_clamp_timing_below_official_minimum_like_ngspice() {
     }
 
     let dac = registry
-        .get("dac_bridge")
+        .running("dac_bridge")
         .expect("dac_bridge is registered");
     for (time_name, value) in [("t_rise", 0.0), ("t_fall", -1.0e-9)] {
         XspiceInstance::new(
@@ -517,7 +517,7 @@ fn bridge_models_accept_and_clamp_timing_below_official_minimum_like_ngspice() {
     }
 
     let bidi = registry
-        .get("bidi_bridge")
+        .running("bidi_bridge")
         .expect("bidi_bridge is registered");
     for (param_name, value) in [
         ("t_rise", 0.0),
@@ -548,7 +548,7 @@ fn bridge_models_accept_and_clamp_timing_below_official_minimum_like_ngspice() {
 fn bidi_bridge_accepts_and_clamps_resistances_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
     let bidi = registry
-        .get("bidi_bridge")
+        .running("bidi_bridge")
         .expect("bidi_bridge is registered");
 
     for (param_name, value) in [
@@ -580,7 +580,7 @@ fn bidi_bridge_accepts_and_clamps_resistances_below_official_minimum_like_ngspic
 fn bidi_bridge_accepts_and_clamps_bounded_integer_params_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
     let bidi = registry
-        .get("bidi_bridge")
+        .running("bidi_bridge")
         .expect("bidi_bridge is registered");
 
     for (param_name, value) in [
@@ -1003,7 +1003,7 @@ a_on a on driven tri
 fn digital_oscillators_accept_and_clamp_table_values_outside_official_limits() {
     let registry = CodeModelRegistry::with_builtins();
 
-    let d_osc = registry.get("d_osc").expect("d_osc is registered");
+    let d_osc = registry.running("d_osc").expect("d_osc is registered");
     XspiceInstance::new(
         "a_d_osc_bad_freq",
         d_osc,
@@ -1018,7 +1018,7 @@ fn digital_oscillators_accept_and_clamp_table_values_outside_official_limits() {
     )
     .expect("ngspice accepts and clamps d_osc freq_array values below the official limit");
 
-    let d_pwm = registry.get("d_pwm").expect("d_pwm is registered");
+    let d_pwm = registry.running("d_pwm").expect("d_pwm is registered");
     XspiceInstance::new(
         "a_d_pwm_bad_duty",
         d_pwm,
@@ -1097,7 +1097,7 @@ fn digital_oscillators_accept_and_clamp_initial_phase_outside_official_limits() 
 
     for model_name in ["d_osc", "d_pwm"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         for phase in [-270.0, 720.0] {
             XspiceInstance::new(
@@ -1146,7 +1146,7 @@ aosc ctrl [out] osc
 #[test]
 fn d_osc_accepts_and_clamps_duty_cycle_outside_official_limits() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("d_osc").expect("d_osc is registered");
+    let model = registry.running("d_osc").expect("d_osc is registered");
 
     for duty in [-0.25, 1.2] {
         XspiceInstance::new(
@@ -1192,7 +1192,7 @@ aosc ctrl [out] osc
 #[test]
 fn d_pwm_accepts_and_clamps_frequency_below_official_limit() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("d_pwm").expect("d_pwm is registered");
+    let model = registry.running("d_pwm").expect("d_pwm is registered");
 
     for frequency in [-1.0, 0.0] {
         XspiceInstance::new(
@@ -1241,7 +1241,7 @@ fn digital_oscillators_accept_and_ignore_unused_compat_delays_outside_official_l
 
     for model_name in ["d_osc", "d_pwm"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         for delay_name in ["rise_delay", "fall_delay"] {
@@ -1318,7 +1318,7 @@ apwm ctrl [out] pwm
 #[test]
 fn nco_registers_official_example_model_and_enforces_seven_bit_input() {
     let registry = CodeModelRegistry::with_builtins();
-    let nco = registry.get("nco").expect("nco is registered");
+    let nco = registry.running("nco").expect("nco is registered");
 
     XspiceInstance::new(
         "a_nco",
@@ -1410,7 +1410,7 @@ a_nco [b6 b5 b4 b3 b2 b1 b0] [out] osc
 fn digital_oscillators_reject_table_vectors_below_official_minimum_length() {
     let registry = CodeModelRegistry::with_builtins();
 
-    let d_osc = registry.get("d_osc").expect("d_osc is registered");
+    let d_osc = registry.running("d_osc").expect("d_osc is registered");
     let err = XspiceInstance::new(
         "a_d_osc_short_table",
         d_osc,
@@ -1430,7 +1430,7 @@ fn digital_oscillators_reject_table_vectors_below_official_minimum_length() {
         "d_osc one-point tables should be rejected like ngspice, got {err}"
     );
 
-    let d_pwm = registry.get("d_pwm").expect("d_pwm is registered");
+    let d_pwm = registry.running("d_pwm").expect("d_pwm is registered");
     let err = XspiceInstance::new(
         "a_d_pwm_short_table",
         d_pwm,
@@ -1454,7 +1454,7 @@ fn digital_oscillators_reject_table_vectors_below_official_minimum_length() {
 #[test]
 fn digital_lookup_delays_clamp_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let d_lut = registry.get("d_lut").expect("d_lut is registered");
+    let d_lut = registry.running("d_lut").expect("d_lut is registered");
 
     for (delay_name, value) in [("rise_delay", 0.0), ("fall_delay", -1.0e-9)] {
         XspiceInstance::new(
@@ -1474,7 +1474,9 @@ fn digital_lookup_delays_clamp_below_official_minimum_like_ngspice() {
         });
     }
 
-    let d_genlut = registry.get("d_genlut").expect("d_genlut is registered");
+    let d_genlut = registry
+        .running("d_genlut")
+        .expect("d_genlut is registered");
     for (delay_name, value) in [("rise_delay", 0.0), ("fall_delay", -1.0e-9)] {
         XspiceInstance::new(
             format!("a_genlut_{delay_name}_clamp"),
@@ -1655,7 +1657,9 @@ rload out 0 1k
 #[test]
 fn d_source_accepts_unbounded_negative_input_load_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("d_source").expect("d_source is registered");
+    let model = registry
+        .running("d_source")
+        .expect("d_source is registered");
 
     XspiceInstance::new(
         "a_d_source_negative_input_load",
@@ -2589,7 +2593,7 @@ fn open_output_models_clamp_delays_below_official_minimum_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         XspiceInstance::new(
             format!("a_{model_name}_delay_clamp"),
@@ -2828,7 +2832,7 @@ a_buf [din] [out] buf
 fn d_tristate_clamps_delay_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
     let model = registry
-        .get("d_tristate")
+        .running("d_tristate")
         .expect("d_tristate is registered");
 
     for value in [0.0, -1.0e-9] {
@@ -3058,7 +3062,7 @@ a_lut [a b] [sum carry] lut
 #[test]
 fn d_fdiv_clamps_delays_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("d_fdiv").expect("d_fdiv is registered");
+    let model = registry.running("d_fdiv").expect("d_fdiv is registered");
 
     XspiceInstance::new(
         "a_fdiv_delay_clamp".to_string(),
@@ -3078,7 +3082,7 @@ fn d_fdiv_clamps_delays_below_official_minimum_like_ngspice() {
 #[test]
 fn d_fdiv_accepts_and_clamps_counter_params_below_official_minimum_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("d_fdiv").expect("d_fdiv is registered");
+    let model = registry.running("d_fdiv").expect("d_fdiv is registered");
 
     for (param_name, value) in [
         ("div_factor", 0.0),
@@ -3415,7 +3419,7 @@ a_state null clk null [out] sm
 #[test]
 fn d_state_accepts_unbounded_negative_delay_and_load_parameters_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let d_state = registry.get("d_state").expect("d_state is registered");
+    let d_state = registry.running("d_state").expect("d_state is registered");
 
     XspiceInstance::new(
         "a_d_state_negative_unbounded_params",
@@ -3486,7 +3490,7 @@ fn latches_clamp_delays_below_official_minimum_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         XspiceInstance::new(
             format!("a_{model_name}_delay_clamp"),
@@ -3689,7 +3693,7 @@ fn sequential_models_accept_and_clamp_ic_outside_official_range_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         for ic in [-1.0, 3.0] {
@@ -3769,7 +3773,7 @@ fn edge_flipflops_clamp_delays_below_official_minimum_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         XspiceInstance::new(
             format!("a_{model_name}_delay_clamp"),

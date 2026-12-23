@@ -4,9 +4,8 @@ use crate::{
     Complex64, Value,
     numerics::scaled_product::ScaledProduct,
     xspice::{
-        AnalysisType, CmContext, CmError, CmResult, CodeModel, EvaluationPhase, ParamSpec,
-        PortDirection, PortSpec, PortType, XspiceRationalTransfer, XspiceSmallSignalDescriptor,
-        data_file,
+        AnalysisType, CmContext, CmError, CmResult, CodeModel, CodeModelDeclaration, ParamSpec,
+        PortDirection, PortSpec, PortType, XspiceSmallSignalDescriptor, data_file,
     },
 };
 use std::f64::consts::PI;
@@ -16,8 +15,6 @@ use std::sync::{
 };
 
 const XFER_TABLE_RESOURCE: &str = "xspice.xfer.table";
-const SXFER_COEFFICIENT_RESOURCE: &str = "xspice.s_xfer.coefficients";
-const SXFER_TRANSIENT_SCRATCH_RESOURCE: &str = "xspice.s_xfer.transient_scratch";
 const XFER_UNSET_UPPER_INDEX: usize = usize::MAX;
 const XFER_CURSOR_LINEAR_STEPS: usize = 8;
 
@@ -33,8 +30,6 @@ struct XferTableData {
     strictly_increasing_frequency: bool,
     last_upper_index: AtomicUsize,
 }
-
-type SXferCoefficients = XspiceRationalTransfer;
 
 #[derive(Debug, Clone, PartialEq)]
 struct XferTableSignature {
@@ -57,22 +52,6 @@ struct XferTableResource {
     signature: XferTableSignature,
     result: CmResult<Arc<XferTableData>>,
 }
-
-#[derive(Debug, Clone, PartialEq)]
-struct SXferCoefficientSignature {
-    gain: Value,
-    denormalized_freq: Value,
-    num_coeff_revision: Option<u64>,
-    den_coeff_revision: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-struct SXferCoefficientResource {
-    signature: SXferCoefficientSignature,
-    coefficients: Option<Arc<SXferCoefficients>>,
-}
-
-type SXferTransientScratchResource = Vec<Value>;
 
 fn transfer_ports() -> &'static [PortSpec] {
     static PORTS: OnceLock<Vec<PortSpec>> = OnceLock::new();
@@ -136,27 +115,24 @@ fn xfer_params() -> &'static [ParamSpec] {
     })
 }
 
-fn s_xfer_params() -> &'static [ParamSpec] {
-    static PARAMS: OnceLock<Vec<ParamSpec>> = OnceLock::new();
-    PARAMS.get_or_init(|| {
-        vec![
-            ParamSpec::real("in_offset", 0.0).with_description("Input offset"),
-            ParamSpec::real("gain", 1.0).with_description("Transfer-function gain"),
-            ParamSpec::real_vector("num_coeff", Vec::new())
-                .required()
-                .with_vector_min_len(1)
-                .with_description("Numerator coefficients in descending powers of s"),
-            ParamSpec::real_vector("den_coeff", Vec::new())
-                .required()
-                .with_vector_min_len(1)
-                .with_description("Denominator coefficients in descending powers of s"),
-            ParamSpec::real_vector("int_ic", Vec::new()).with_description(
-                "Integrator initial conditions, defaulting missing states to official 0.0",
-            ),
-            ParamSpec::real("denormalized_freq", 1.0)
-                .with_description("Coefficient denormalization frequency in radians/second"),
-        ]
-    })
+fn s_xfer_params() -> Vec<ParamSpec> {
+    vec![
+        ParamSpec::real("in_offset", 0.0).with_description("Input offset"),
+        ParamSpec::real("gain", 1.0).with_description("Transfer-function gain"),
+        ParamSpec::real_vector("num_coeff", Vec::new())
+            .required()
+            .with_vector_min_len(1)
+            .with_description("Numerator coefficients in descending powers of s"),
+        ParamSpec::real_vector("den_coeff", Vec::new())
+            .required()
+            .with_vector_min_len(1)
+            .with_description("Denominator coefficients in descending powers of s"),
+        ParamSpec::real_vector("int_ic", Vec::new()).with_description(
+            "Integrator initial conditions, defaulting missing states to official 0.0",
+        ),
+        ParamSpec::real("denormalized_freq", 1.0)
+            .with_description("Coefficient denormalization frequency in radians/second"),
+    ]
 }
 
 fn xfer_error(message: impl Into<String>) -> CmError {
@@ -188,19 +164,6 @@ fn s_xfer_error(message: impl Into<String>) -> CmError {
         name: "s_xfer".to_string(),
         message: message.into(),
     }
-}
-
-fn resize_s_xfer_values(context: &str, values: &mut Vec<Value>, len: usize) -> CmResult<()> {
-    if values.capacity() < len {
-        let additional = len - values.capacity();
-        values.try_reserve_exact(additional).map_err(|err| {
-            s_xfer_error(format!(
-                "{context}: unable to reserve {len} value(s): {err}"
-            ))
-        })?;
-    }
-    values.resize(len, 0.0);
-    Ok(())
 }
 
 fn s_xfer_param_error(name: &str, message: impl Into<String>) -> CmError {
@@ -810,7 +773,19 @@ fn s_xfer_realization_value(
     Ok(value)
 }
 
-fn s_xfer_coefficients(ctx: &CmContext) -> CmResult<SXferCoefficients> {
+/// Refuses coefficients that are not finite, a denominator without a highest
+/// power, and a transfer whose canonical realization leaves the double range.
+fn s_xfer_check(ctx: &CmContext) -> CmResult<()> {
+    if s_xfer_has_improper_order(ctx) {
+        // ngspice diagnoses an improper transfer function and leaves the
+        // instance unstamped rather than aborting the analysis.
+        return Ok(());
+    }
+    check_s_xfer_coefficients(ctx)?;
+    finite_s_xfer_vector_param(ctx, "int_ic").map(drop)
+}
+
+fn check_s_xfer_coefficients(ctx: &CmContext) -> CmResult<()> {
     let numerator_desc = ctx.real_vector_param("num_coeff").unwrap_or(&[]);
     let denominator_desc = ctx.real_vector_param("den_coeff").unwrap_or(&[]);
     finite_coefficients("Numerator", numerator_desc)?;
@@ -837,35 +812,28 @@ fn s_xfer_coefficients(ctx: &CmContext) -> CmResult<SXferCoefficients> {
         ));
     }
     if denominator_desc.len() == 1 {
-        // A constant transfer has no integrator states to normalize. Keep
-        // its factors separate until the complete response is evaluated.
-        return Ok(SXferCoefficients {
-            numerator: numerator_desc.to_vec(),
-            denominator: denominator_desc.to_vec(),
-            gain,
-        });
+        // A constant transfer has no integrator states to normalize.
+        return Ok(());
     }
 
     // For degree n, the monic denominator coefficient at s^i is
     // d[i] * frequency^(n-i) / d[n]. Materialize only that complete ratio,
     // never a frequency power or the denormalized leading term on its own.
-    let mut denominator = Vec::with_capacity(denominator_desc.len());
     let mut frequency_power = ScaledProduct::ONE;
     for (index, &coefficient) in denominator_desc.iter().enumerate() {
         if index > 0 {
             frequency_power = frequency_power.multiply(denormalized_freq);
         }
-        denominator.push(s_xfer_realization_value(
+        s_xfer_realization_value(
             frequency_power
                 .multiply(coefficient)
                 .without_factor(leading),
             coefficient,
             "den_coeff",
             Some(index),
-        )?);
+        )?;
     }
-    denominator.reverse();
-    let gain = s_xfer_realization_value(
+    s_xfer_realization_value(
         frequency_power.multiply(gain).without_factor(leading),
         gain,
         "gain",
@@ -874,307 +842,25 @@ fn s_xfer_coefficients(ctx: &CmContext) -> CmResult<SXferCoefficients> {
 
     // Preserve ngspice's canonical state units: numerator denormalization
     // stays separate from the input gain, so authored int_ic needs no scaling.
-    let mut numerator = Vec::with_capacity(numerator_desc.len());
     let mut inverse_frequency_power = ScaledProduct::ONE;
     for (power, &coefficient) in numerator_desc.iter().rev().enumerate() {
         if power > 0 {
             inverse_frequency_power = inverse_frequency_power.without_factor(denormalized_freq);
         }
-        numerator.push(s_xfer_realization_value(
+        s_xfer_realization_value(
             inverse_frequency_power.multiply(coefficient),
             coefficient,
             "num_coeff",
             Some(numerator_desc.len() - 1 - power),
-        )?);
+        )?;
     }
-
-    Ok(SXferCoefficients {
-        numerator,
-        denominator,
-        gain,
-    })
-}
-
-fn s_xfer_coefficient_signature(ctx: &CmContext) -> SXferCoefficientSignature {
-    SXferCoefficientSignature {
-        gain: ctx.param("gain"),
-        denormalized_freq: ctx.param_or("denormalized_freq", 1.0),
-        num_coeff_revision: ctx.real_vector_param_revision("num_coeff"),
-        den_coeff_revision: ctx.real_vector_param_revision("den_coeff"),
-    }
-}
-
-fn s_xfer_coefficient_signature_matches(
-    ctx: &CmContext,
-    signature: &SXferCoefficientSignature,
-) -> bool {
-    signature.gain == ctx.param("gain")
-        && signature.denormalized_freq == ctx.param_or("denormalized_freq", 1.0)
-        && ctx.real_vector_param_revision("num_coeff") == signature.num_coeff_revision
-        && ctx.real_vector_param_revision("den_coeff") == signature.den_coeff_revision
+    Ok(())
 }
 
 fn s_xfer_has_improper_order(ctx: &CmContext) -> bool {
     let numerator_len = ctx.real_vector_param("num_coeff").map_or(0, <[Value]>::len);
     let denominator_len = ctx.real_vector_param("den_coeff").map_or(0, <[Value]>::len);
     numerator_len > denominator_len
-}
-
-fn cache_s_xfer_coefficients(ctx: &mut CmContext) -> CmResult<Option<Arc<SXferCoefficients>>> {
-    let signature = s_xfer_coefficient_signature(ctx);
-    if let Some(resource) = ctx.resource::<SXferCoefficientResource>(SXFER_COEFFICIENT_RESOURCE)
-        && resource.signature == signature
-    {
-        return Ok(resource.coefficients.clone());
-    }
-
-    let coefficients = if s_xfer_has_improper_order(ctx) {
-        // ngspice diagnoses an improper transfer function and leaves the
-        // code-model instance unstamped rather than aborting the analysis.
-        None
-    } else {
-        Some(Arc::new(s_xfer_coefficients(ctx)?))
-    };
-    ctx.set_resource(
-        SXFER_COEFFICIENT_RESOURCE,
-        Arc::new(SXferCoefficientResource {
-            signature,
-            coefficients: coefficients.clone(),
-        }),
-    );
-    Ok(coefficients)
-}
-
-fn s_xfer_coefficients_for_context(ctx: &CmContext) -> CmResult<Option<Arc<SXferCoefficients>>> {
-    if let Some(resource) = ctx.resource::<SXferCoefficientResource>(SXFER_COEFFICIENT_RESOURCE)
-        && s_xfer_coefficient_signature_matches(ctx, &resource.signature)
-    {
-        return Ok(resource.coefficients.clone());
-    }
-    if s_xfer_has_improper_order(ctx) {
-        Ok(None)
-    } else {
-        s_xfer_coefficients(ctx).map(Arc::new).map(Some)
-    }
-}
-
-fn evaluate_ascending_polynomial(
-    coefficients: &[Value],
-    omega: ScaledProduct,
-) -> (ScaledProduct, ScaledProduct) {
-    let (mut real, mut imaginary) = (ScaledProduct::ZERO, ScaledProduct::ZERO);
-    for coefficient in coefficients.iter().rev() {
-        // Horner evaluation at s=j*omega. Separate exponents also retain a
-        // small component when the other component is much larger than f64.
-        (real, imaginary) = (
-            imaginary
-                .multiply_scaled(omega)
-                .multiply(-1.0)
-                .add_scaled(ScaledProduct::ONE.multiply(*coefficient)),
-            real.multiply_scaled(omega),
-        );
-    }
-    (real, imaginary)
-}
-
-fn s_xfer_origin_factored_coefficients(coefficients: &SXferCoefficients) -> (&[Value], &[Value]) {
-    // Exact common powers of s are removable in the port response. Keep the
-    // cached realization intact so natural poles still include those states.
-    let common = coefficients
-        .numerator
-        .iter()
-        .zip(&coefficients.denominator)
-        .take_while(|(n, d)| **n == 0.0 && **d == 0.0)
-        .count();
-    (
-        &coefficients.numerator[common..],
-        &coefficients.denominator[common..],
-    )
-}
-
-fn s_xfer_gain_at(coefficients: &SXferCoefficients, frequency: Value) -> Complex64 {
-    if coefficients.gain == 0.0 || coefficients.numerator.iter().all(|value| *value == 0.0) {
-        return Complex64::new(0.0, 0.0);
-    }
-    let (numerator, denominator) = s_xfer_origin_factored_coefficients(coefficients);
-    let omega = ScaledProduct::ONE.multiply(2.0 * PI).multiply(frequency);
-    let (nr, ni) = evaluate_ascending_polynomial(numerator, omega);
-    let (dr, di) = evaluate_ascending_polynomial(denominator, omega);
-    let norm_squared = dr.multiply_scaled(dr).add_scaled(di.multiply_scaled(di));
-    // Apply f64's exponent range only after the complete quotient. Neither a
-    // polynomial value, the numerator gain, nor |D|^2 has to fit on its own.
-    // An unresolved zero denominator remains non-finite so AC can refuse it.
-    Complex64::new(
-        nr.multiply_scaled(dr)
-            .add_scaled(ni.multiply_scaled(di))
-            .multiply(coefficients.gain)
-            .divide(norm_squared)
-            .value(),
-        ni.multiply_scaled(dr)
-            .add_scaled(nr.multiply_scaled(di).multiply(-1.0))
-            .multiply(coefficients.gain)
-            .divide(norm_squared)
-            .value(),
-    )
-}
-
-fn s_xfer_dc_gain(ctx: &CmContext) -> Value {
-    let Ok(Some(coefficients)) = s_xfer_coefficients_for_context(ctx) else {
-        return 0.0;
-    };
-    let (numerator, denominator) = s_xfer_origin_factored_coefficients(&coefficients);
-    let den0 = denominator.first().copied().unwrap_or(0.0);
-    if den0 == 0.0 {
-        0.0
-    } else {
-        ScaledProduct::ONE
-            .multiply(coefficients.gain)
-            .multiply(numerator.first().copied().unwrap_or(0.0))
-            .without_factor(den0)
-            .value()
-    }
-}
-
-fn ensure_s_xfer_transient_scratch(ctx: &mut CmContext) {
-    if ctx
-        .resource::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-        .is_none()
-    {
-        ctx.set_resource(
-            SXFER_TRANSIENT_SCRATCH_RESOURCE,
-            Arc::new(Vec::<Value>::new()),
-        );
-    }
-}
-
-fn with_s_xfer_transient_scratch<R>(
-    ctx: &mut CmContext,
-    f: impl FnOnce(&mut CmContext, &mut Vec<Value>) -> CmResult<R>,
-) -> CmResult<R> {
-    ensure_s_xfer_transient_scratch(ctx);
-    let mut scratch = {
-        let scratch = ctx
-            .resource_make_mut::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-            .ok_or_else(|| {
-                s_xfer_error("transient scratch is not initialized or has an unexpected type")
-            })?;
-        std::mem::take(scratch)
-    };
-    let result = f(ctx, &mut scratch);
-    let restore = ctx
-        .resource_make_mut::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-        .ok_or_else(|| {
-            s_xfer_error("transient scratch is not initialized or has an unexpected type")
-        })
-        .map(|slot| {
-            *slot = scratch;
-        });
-
-    match (result, restore) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(err), Ok(())) => Err(err),
-        (_, Err(err)) => Err(err),
-    }
-}
-
-fn s_xfer_input_partial_for_context(ctx: &CmContext) -> CmResult<Value> {
-    let Some(coefficients) = s_xfer_coefficients_for_context(ctx)? else {
-        return Ok(0.0);
-    };
-
-    Ok(s_xfer_transient_partial(&coefficients, ctx.timestep).value())
-}
-
-fn s_xfer_transient_partial(coefficients: &SXferCoefficients, timestep: Value) -> ScaledProduct {
-    let order = coefficients.denominator.len() - 1;
-    if order == 0 {
-        return ScaledProduct::ONE
-            .multiply(coefficients.gain)
-            .multiply(coefficients.numerator[0])
-            .without_factor(coefficients.denominator[0]);
-    }
-
-    let dt = if timestep.is_finite() && timestep > 0.0 {
-        timestep
-    } else {
-        0.0
-    };
-    // Previous states are fixed throughout a Newton trial. Thus dx[i]/d(input) is
-    // gain*dt^(order-i), including the algebraic highest-order state. The
-    // zero-step fallback leaves only direct feedthrough. A state value is
-    // not this derivative, even though the legacy ngspice callback used one.
-    let mut partial = ScaledProduct::ZERO;
-    for index in 0..=order {
-        partial = partial.multiply(dt).add_scaled(
-            ScaledProduct::ONE.multiply(coefficients.numerator.get(index).copied().unwrap_or(0.0)),
-        );
-    }
-    partial.multiply(coefficients.gain)
-}
-
-fn s_xfer_canonical_transient_eval(
-    ctx: &CmContext,
-    coefficients: &SXferCoefficients,
-    state: &mut Vec<Value>,
-) -> CmResult<(Value, Value)> {
-    let order = coefficients.denominator.len() - 1;
-    let offset = finite_s_xfer_param(ctx, "in_offset")?;
-
-    if order == 0 {
-        let gain = s_xfer_transient_partial(coefficients, ctx.timestep);
-        let input = ScaledProduct::ONE
-            .multiply(ctx.input("in"))
-            .add_scaled(ScaledProduct::ONE.multiply(offset));
-        return Ok((gain.multiply_scaled(input).value(), gain.value()));
-    }
-
-    let input = ctx.input("in") + offset;
-    let u = coefficients.gain * input;
-    resize_s_xfer_values("transient state scratch", state, order + 1)?;
-
-    state[order] = u;
-    for index in 0..order {
-        state[order] -= ctx.state_prev(index) * coefficients.denominator[index];
-    }
-
-    let dt = ctx.timestep;
-    if dt.is_finite() && dt > 0.0 {
-        for index in (1..=order).rev() {
-            state[index - 1] = ctx.state_prev(index - 1) + dt * state[index];
-        }
-    } else {
-        for (index, entry) in state.iter_mut().enumerate().take(order) {
-            *entry = ctx.state_prev(index);
-        }
-    }
-
-    let output = coefficients
-        .numerator
-        .iter()
-        .enumerate()
-        .map(|(index, coefficient)| coefficient * state.get(index).copied().unwrap_or(0.0))
-        .sum();
-    let partial = s_xfer_transient_partial(coefficients, ctx.timestep).value();
-    Ok((output, partial))
-}
-
-fn s_xfer_transient_eval(
-    ctx: &mut CmContext,
-    coefficients: &Arc<SXferCoefficients>,
-) -> CmResult<(Value, Value)> {
-    with_s_xfer_transient_scratch(ctx, |ctx, state| {
-        let (output, partial) = s_xfer_canonical_transient_eval(ctx, coefficients.as_ref(), state)?;
-        if transfer_commits_state(ctx) {
-            for (index, value) in state.iter().copied().enumerate() {
-                ctx.set_state(index, value);
-            }
-        }
-        Ok((output, partial))
-    })
-}
-
-fn transfer_commits_state(ctx: &CmContext) -> bool {
-    ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe
 }
 
 /// Official XSPICE `xfer` AC transfer-function table.
@@ -1256,115 +942,13 @@ impl CodeModel for Xfer {
 }
 
 /// Official XSPICE `s_xfer` s-domain transfer-function block.
-#[derive(Debug, Default)]
-pub struct SXfer;
-
-impl CodeModel for SXfer {
-    fn small_signal_descriptor(&self, ctx: &CmContext) -> CmResult<XspiceSmallSignalDescriptor> {
-        Ok(match s_xfer_coefficients_for_context(ctx)? {
-            // A constant quotient has no private state. Its range-safe AC
-            // derivative is the complete descriptor, without an extra row.
-            Some(coefficients) if coefficients.denominator.len() == 1 => {
-                XspiceSmallSignalDescriptor::AffineAc
-            }
-            Some(coefficients) => XspiceSmallSignalDescriptor::Rational {
-                input_port: "in",
-                output_port: "out",
-                coefficients,
-            },
-            // ngspice disables improper transfers before allocating states.
-            None => XspiceSmallSignalDescriptor::AffineAc,
-        })
-    }
-
-    fn name(&self) -> &str {
-        "s_xfer"
-    }
-
-    fn description(&self) -> &str {
-        "S-domain transfer function"
-    }
-
-    fn ports(&self) -> &[PortSpec] {
-        transfer_ports()
-    }
-
-    fn parameters(&self) -> &[ParamSpec] {
-        s_xfer_params()
-    }
-
-    fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let Some(coefficients) = cache_s_xfer_coefficients(ctx)? else {
-            ctx.allocate_states(0);
-            return Ok(());
-        };
-
-        let order = coefficients.denominator.len().saturating_sub(1);
-        ctx.allocate_states(if order == 0 { 0 } else { order + 1 });
-        if order > 0 {
-            ensure_s_xfer_transient_scratch(ctx);
-        }
-        let int_ic = finite_s_xfer_vector_param(ctx, "int_ic")?;
-        for index in 0..order {
-            let source_index = order - 1 - index;
-            let value = int_ic.get(source_index).copied().unwrap_or(0.0);
-            ctx.set_initial_state(index, value);
-        }
-        if order > 0 {
-            ctx.set_initial_state(order, 0.0);
-        }
-        Ok(())
-    }
-
-    fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        if ctx.analysis == AnalysisType::Ac {
-            return Ok(());
-        }
-        let Some(coefficients) = s_xfer_coefficients_for_context(ctx)? else {
-            ctx.set_output_with_partial("out", 0.0, 0.0);
-            return Ok(());
-        };
-
-        let (output, partial) = s_xfer_transient_eval(ctx, &coefficients)?;
-        ctx.set_output_with_partial("out", output, partial);
-        Ok(())
-    }
-
-    fn ac_gain(&self, ctx: &CmContext) -> Vec<Value> {
-        vec![s_xfer_dc_gain(ctx)]
-    }
-
-    fn output_input_partials(&self, ctx: &CmContext, output_port: &str) -> Vec<(String, Value)> {
-        if output_port.eq_ignore_ascii_case("out") {
-            vec![(
-                "in".to_string(),
-                s_xfer_input_partial_for_context(ctx).unwrap_or(0.0),
-            )]
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn excludes_output_from_transient_voltage_lte(&self, output_port: &str) -> bool {
-        output_port.eq_ignore_ascii_case("out")
-    }
-
-    fn output_input_ac_partials(
-        &self,
-        ctx: &CmContext,
-        output_port: &str,
-        frequency: Value,
-    ) -> Vec<(String, Complex64)> {
-        if !output_port.eq_ignore_ascii_case("out") {
-            return Vec::new();
-        }
-        match s_xfer_coefficients_for_context(ctx) {
-            Ok(Some(coefficients)) => {
-                vec![("in".to_string(), s_xfer_gain_at(&coefficients, frequency))]
-            }
-            Err(_) => Vec::new(),
-            Ok(None) => Vec::new(),
-        }
+pub(super) fn s_xfer() -> CodeModelDeclaration {
+    CodeModelDeclaration {
+        name: "s_xfer",
+        description: "S-domain transfer function",
+        ports: transfer_ports().to_vec(),
+        parameters: s_xfer_params(),
+        check: s_xfer_check,
     }
 }
 
@@ -1387,9 +971,8 @@ mod tests {
         Option<usize>,
     );
 
-    fn port_summary(model: &dyn CodeModel) -> Vec<PortShape<'_>> {
-        model
-            .ports()
+    fn port_summary(ports: &[PortSpec]) -> Vec<PortShape<'_>> {
+        ports
             .iter()
             .map(|port| {
                 (
@@ -1422,9 +1005,8 @@ mod tests {
         Option<Vec<Value>>,
     );
 
-    fn param_summary(model: &dyn CodeModel) -> Vec<ParamShape<'_>> {
-        model
-            .parameters()
+    fn param_summary(parameters: &[ParamSpec]) -> Vec<ParamShape<'_>> {
+        parameters
             .iter()
             .map(|param| {
                 (
@@ -1476,9 +1058,9 @@ mod tests {
 
     #[test]
     fn transfer_metadata_matches_ngspice46_interfaces() {
-        assert_eq!(port_summary(&Xfer), transfer_port_summary());
+        assert_eq!(port_summary(Xfer.ports()), transfer_port_summary());
         assert_eq!(
-            param_summary(&Xfer),
+            param_summary(Xfer.parameters()),
             vec![
                 (
                     "table",
@@ -1567,9 +1149,9 @@ mod tests {
             ]
         );
 
-        assert_eq!(port_summary(&SXfer), transfer_port_summary());
+        assert_eq!(port_summary(&s_xfer().ports), transfer_port_summary());
         assert_eq!(
-            param_summary(&SXfer),
+            param_summary(&s_xfer().parameters),
             vec![
                 (
                     "in_offset",
@@ -1666,232 +1248,6 @@ mod tests {
         ctx.set_input_analog("in", 1.0);
         ctx.init_output("out", PortType::Voltage);
         ctx
-    }
-
-    fn first_order_lowpass_context() -> CmContext {
-        let mut ctx = CmContext::new();
-        ctx.analysis = AnalysisType::Transient;
-        ctx.set_param("in_offset", 0.0);
-        ctx.set_param("gain", 1.0);
-        ctx.set_real_vector_param("num_coeff", vec![1.0]);
-        ctx.set_real_vector_param("den_coeff", vec![1.0, 1.0]);
-        ctx.set_real_vector_param("int_ic", vec![0.0]);
-        ctx.set_param("denormalized_freq", 1.0);
-        ctx.set_input_analog("in", 1.0);
-        ctx.time_prev = 0.0;
-        ctx.time = 0.25;
-        ctx.timestep = 0.25;
-        ctx.init_output("out", PortType::Voltage);
-        ctx
-    }
-
-    #[test]
-    fn s_xfer_disables_improper_transfer_order_like_ngspice() {
-        let mut ctx = CmContext::new();
-        ctx.analysis = AnalysisType::Transient;
-        ctx.set_real_vector_param("num_coeff", vec![1.0, 0.0]);
-        ctx.set_real_vector_param("den_coeff", vec![1.0]);
-
-        SXfer
-            .init(&mut ctx)
-            .expect("ngspice-compatible improper s_xfer disables the instance");
-        assert!(
-            s_xfer_coefficients_for_context(&ctx)
-                .expect("disabled coefficient lookup remains valid")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn s_xfer_rejects_nonfinite_transient_params() {
-        let mut ctx = first_order_lowpass_context();
-        ctx.set_real_vector_param("int_ic", vec![f64::NAN]);
-        let err = SXfer
-            .init(&mut ctx)
-            .expect_err("s_xfer must reject nonfinite initial conditions");
-        assert!(
-            matches!(&err, CmError::InvalidParameter { .. }),
-            "s_xfer int_ic produced {err:?}"
-        );
-        assert!(
-            err.to_string().contains("int_ic"),
-            "s_xfer error should name rejected int_ic: {err}"
-        );
-
-        let mut ctx = first_order_lowpass_context();
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        ctx.set_param("in_offset", f64::INFINITY);
-        let err = SXfer
-            .evaluate(&mut ctx)
-            .expect_err("s_xfer must reject nonfinite input offsets");
-        assert!(
-            matches!(&err, CmError::InvalidParameter { .. }),
-            "s_xfer in_offset produced {err:?}"
-        );
-        assert!(
-            err.to_string().contains("in_offset"),
-            "s_xfer error should name rejected in_offset: {err}"
-        );
-    }
-
-    #[test]
-    fn s_xfer_rollbackable_probe_does_not_commit_filter_state() {
-        let mut ctx = first_order_lowpass_context();
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-
-        ctx.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
-        SXfer.evaluate(&mut ctx).expect("probes s_xfer transient");
-        assert!(
-            ctx.output("out") > 0.0,
-            "rollbackable s_xfer probe should still compute trial output"
-        );
-        assert_eq!(ctx.partial("out"), 0.25);
-        assert_eq!(SXfer.output_input_partials(&ctx, "out")[0].1, 0.25);
-        assert_eq!(
-            ctx.state(0),
-            0.0,
-            "rollbackable s_xfer probe must not commit filter state"
-        );
-
-        ctx.set_evaluation_phase(EvaluationPhase::AcceptedStep);
-        SXfer.evaluate(&mut ctx).expect("commits s_xfer transient");
-        assert!(
-            ctx.state(0) > 0.0,
-            "accepted s_xfer evaluation should commit filter state"
-        );
-    }
-
-    #[test]
-    fn s_xfer_transient_state_scratch_overwrites_and_reuses_buffer() {
-        let mut ctx = first_order_lowpass_context();
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        {
-            let state = ctx
-                .resource_mut::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-                .expect("s_xfer installs transient scratch for dynamic systems");
-            state.resize(16, Value::NAN);
-        }
-
-        SXfer.evaluate(&mut ctx).expect("s_xfer overwrites scratch");
-        assert!(ctx.output("out").is_finite());
-        assert!(ctx.state(0).is_finite());
-
-        let scratch = ctx
-            .resource::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-            .expect("s_xfer transient scratch remains installed");
-        let (state_ptr, state_capacity) = {
-            let state = scratch.as_ref();
-            assert_eq!(state.len(), 2);
-            assert!(state[0].is_finite());
-            assert!(state[1].is_finite());
-            (state.as_ptr(), state.capacity())
-        };
-        drop(scratch);
-
-        ctx.set_input_analog("in", 0.5);
-        SXfer.evaluate(&mut ctx).expect("s_xfer reuses scratch");
-        let scratch = ctx
-            .resource::<SXferTransientScratchResource>(SXFER_TRANSIENT_SCRATCH_RESOURCE)
-            .expect("s_xfer transient scratch remains installed");
-        let state = scratch.as_ref();
-        assert_eq!(state.as_ptr(), state_ptr);
-        assert_eq!(state.capacity(), state_capacity);
-        assert_eq!(state.len(), 2);
-        assert!(state[0].is_finite());
-        assert!(state[1].is_finite());
-    }
-
-    #[test]
-    fn s_xfer_nonpositive_timestep_keeps_previous_state_on_commit() {
-        let mut ctx = first_order_lowpass_context();
-        ctx.set_real_vector_param("int_ic", vec![0.5]);
-        ctx.timestep = 0.0;
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        ctx.set_state(0, 9.0);
-
-        SXfer
-            .evaluate(&mut ctx)
-            .expect("s_xfer handles zero timestep fallback");
-
-        assert_eq!(
-            ctx.state(0),
-            0.5,
-            "accepted zero-timestep fallback should restore the previous integrator state"
-        );
-        assert!(ctx.output("out").is_finite());
-    }
-
-    #[test]
-    fn s_xfer_partials_compute_from_context_without_prior_evaluate() {
-        let mut ctx = first_order_lowpass_context();
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-
-        assert_eq!(
-            ctx.partial("out"),
-            0.0,
-            "test must start without an evaluated output partial"
-        );
-
-        let partials = SXfer.output_input_partials(&ctx, "out");
-        assert_eq!(partials.len(), 1);
-        assert_eq!(partials[0].0, "in");
-        assert!(
-            (partials[0].1 - 0.25).abs() < 1.0e-12,
-            "s_xfer should differentiate the current integrator step, got {partials:?}"
-        );
-    }
-
-    #[test]
-    fn s_xfer_partials_recompute_for_timestep_without_mutating_output() {
-        let mut ctx = first_order_lowpass_context();
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        SXfer
-            .evaluate(&mut ctx)
-            .expect("s_xfer evaluates at original step");
-        assert!(
-            (ctx.partial("out") - 0.25).abs() < 1.0e-12,
-            "baseline partial should differentiate the quarter-second step"
-        );
-
-        ctx.timestep = 0.5;
-        let partials = SXfer.output_input_partials(&ctx, "out");
-
-        assert_eq!(partials.len(), 1);
-        assert_eq!(partials[0].0, "in");
-        assert!(
-            (partials[0].1 - 0.5).abs() < 1.0e-12,
-            "s_xfer should differentiate the half-second step instead of reusing stale output storage, got {partials:?}"
-        );
-        assert!(
-            (ctx.partial("out") - 0.25).abs() < 1.0e-12,
-            "partial lookup should not mutate the stored output partial"
-        );
-    }
-
-    #[test]
-    fn s_xfer_transient_chain_matches_ngspice_controller_canonical_update() {
-        let mut ctx = CmContext::new();
-        ctx.analysis = AnalysisType::Transient;
-        ctx.set_param("in_offset", 0.0);
-        ctx.set_param("gain", 1.0);
-        ctx.set_real_vector_param("num_coeff", vec![1.0, 0.0]);
-        ctx.set_real_vector_param("den_coeff", vec![1.0, 1.0, 1.0]);
-        ctx.set_real_vector_param("int_ic", vec![0.2, 0.4]);
-        ctx.set_param("denormalized_freq", 1.0);
-        ctx.set_input_analog("in", 1.0);
-        ctx.timestep = 0.5;
-        ctx.init_output("out", PortType::Voltage);
-
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        SXfer
-            .evaluate(&mut ctx)
-            .expect("s_xfer evaluates controller-canonical chain");
-
-        assert!((ctx.state(2) - 0.4).abs() < 1.0e-12);
-        assert!((ctx.state(1) - 0.4).abs() < 1.0e-12);
-        assert!((ctx.state(0) - 0.6).abs() < 1.0e-12);
-        assert!((ctx.output("out") - 0.4).abs() < 1.0e-12);
-        assert!((ctx.partial("out") - 0.5).abs() < 1.0e-12);
     }
 
     #[test]
@@ -2094,45 +1450,5 @@ mod tests {
             Complex64::new(200.0, 0.0),
             "unordered file-compatible tables should keep the original endpoint clamp"
         );
-    }
-
-    #[test]
-    fn s_xfer_cached_coefficients_reload_when_gain_changes() {
-        let mut ctx = CmContext::new();
-        ctx.set_param("gain", 2.0);
-        ctx.set_param("denormalized_freq", 1.0);
-        ctx.set_real_vector_param("num_coeff", vec![1.0]);
-        ctx.set_real_vector_param("den_coeff", vec![1.0]);
-
-        SXfer.init(&mut ctx).expect("s_xfer initializes");
-        let first = s_xfer_coefficients_for_context(&ctx)
-            .expect("cached coefficients")
-            .expect("proper s_xfer order");
-        assert_eq!(s_xfer_dc_gain(&ctx), 2.0);
-
-        let after_mutable_cache = cache_s_xfer_coefficients(&mut ctx)
-            .expect("mutable coefficient cache reuses")
-            .expect("proper s_xfer order");
-        assert!(
-            Arc::ptr_eq(&first, &after_mutable_cache),
-            "unchanged s_xfer parameters should reuse the context coefficient resource"
-        );
-
-        ctx.set_real_vector_param("unrelated", vec![1.0, 2.0]);
-        let after_unrelated_mutable = cache_s_xfer_coefficients(&mut ctx)
-            .expect("mutable coefficients after unrelated vector")
-            .expect("proper s_xfer order");
-        assert!(Arc::ptr_eq(&first, &after_unrelated_mutable));
-        let after_unrelated = s_xfer_coefficients_for_context(&ctx)
-            .expect("coefficients after unrelated vector")
-            .expect("proper s_xfer order");
-        assert!(Arc::ptr_eq(&first, &after_unrelated));
-
-        ctx.set_param("gain", 4.0);
-        let updated = s_xfer_coefficients_for_context(&ctx)
-            .expect("updated coefficients")
-            .expect("proper s_xfer order");
-        assert!(!Arc::ptr_eq(&first, &updated));
-        assert_eq!(s_xfer_dc_gain(&ctx), 4.0);
     }
 }

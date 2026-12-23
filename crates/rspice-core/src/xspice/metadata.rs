@@ -7,9 +7,24 @@ use std::sync::Arc;
 
 use crate::{Complex64, Value};
 
-use super::{CmContext, CmResult, CodeModel, ParamSpec, PortSpec, XspiceCheckpointSupport};
+use super::{
+    CmContext, CmResult, CodeModel, ParamSpec, PortSpec, RegisteredModel, XspiceCheckpointSupport,
+};
 
-pub(crate) fn with_builtin_metadata(model: Arc<dyn CodeModel>) -> Arc<dyn CodeModel> {
+pub(crate) fn with_builtin_metadata(model: RegisteredModel) -> RegisteredModel {
+    match model {
+        RegisteredModel::Running(model) => {
+            RegisteredModel::Running(with_running_model_metadata(model))
+        }
+        RegisteredModel::Declared(model) => {
+            let mut model = Arc::unwrap_or_clone(model);
+            apply_builtin_metadata(model.name, &mut model.ports, &mut model.parameters);
+            RegisteredModel::Declared(Arc::new(model))
+        }
+    }
+}
+
+fn with_running_model_metadata(model: Arc<dyn CodeModel>) -> Arc<dyn CodeModel> {
     let mut ports = model.ports().to_vec();
     let mut parameters = model.parameters().to_vec();
     let changed = apply_builtin_metadata(model.name(), &mut ports, &mut parameters);
@@ -302,18 +317,9 @@ impl CodeModel for MetadataOverlayModel {
 fn apply_builtin_metadata(
     model: &str,
     _ports: &mut Vec<PortSpec>,
-    params: &mut Vec<ParamSpec>,
+    params: &mut [ParamSpec],
 ) -> bool {
     let mut changed = false;
-
-    match model {
-        "cmeter" | "lmeter" => {
-            let before = params.len();
-            params.retain(|param| param.name != "__rspice_measured_value");
-            changed |= params.len() != before;
-        }
-        _ => {}
-    }
 
     match model {
         "adc_bridge" => {

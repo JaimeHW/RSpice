@@ -175,12 +175,44 @@ mod debug;
 // Digital primitives
 mod digital;
 
-// Re-export all models
-pub use analog::{
-    AnalogDelayLine, AnalogOneShot, AnalogStateReturn, ControlledLimiter, Differentiator,
-    DifferentiatorAlias, DivideAlias, Divider, Gain, HysteresisBlock, Integrator, IntegratorAlias,
-    Limiter, Multiplier, SlewRateFollower, Summer,
-};
+/// The models whose instances are always built as native elements.
+pub(super) fn declarations() -> Vec<super::CodeModelDeclaration> {
+    vec![
+        analog::gain(),
+        analog::summer(),
+        analog::mult(),
+        analog::divide(),
+        analog::divide().under("divider"),
+        analog::limit(),
+        analog::climit(),
+        analog::hyst(),
+        analog::int(),
+        analog::int().under("integrator"),
+        analog::d_dt(),
+        analog::d_dt().under("differentiator"),
+        lookup::pwl(),
+        lookup::pwlts(),
+        spice2poly::spice2poly(),
+        spice2poly::spice2poly().under("icm_spice2poly"),
+        transfer::s_xfer(),
+        microstrip::mlin(),
+        microstrip::cpmlin(),
+        microstrip::msopen(),
+        xtradev::potentiometer(),
+        xtradev::aswitch(),
+        xtradev::pswitch(),
+        xtradev::sidiode(),
+        xtradev::zener(),
+        xtradev::memristor(),
+        xtradev::cmeter(),
+        xtradev::lmeter(),
+        xtradev::lcouple(),
+        xtradev::ilimit(),
+    ]
+}
+
+// Re-export the models the simulator evaluates
+pub use analog::{AnalogDelayLine, AnalogOneShot, AnalogStateReturn, SlewRateFollower};
 
 #[cfg(feature = "veriloga")]
 pub(crate) use bridges::OFFICIAL_BRIDGE_TIMING_MIN;
@@ -212,8 +244,6 @@ pub(crate) use digital::PspiceDigitalStimulus;
 #[doc(hidden)]
 pub use digital::{vcd_source_digest, vcd_source_file};
 
-pub use lookup::{PiecewiseLinear, PiecewiseLinearTimeSeries};
-
 pub(crate) use file_source::file_source_table;
 pub use file_source::{FileSource, FileSourceAlias};
 
@@ -221,22 +251,15 @@ pub use table::{Table2D, Table3D};
 
 pub use multi_input::MultiInputPwl;
 
-pub use spice2poly::{IcmSpice2Poly, Spice2Poly};
-
-pub use transfer::{SXfer, Xfer};
+pub use transfer::Xfer;
 
 pub use waveform::{SineOscillator, SquareOscillator, TriangleOscillator};
-
-pub use microstrip::{CoupledMicrostripLine, MicrostripLine, MicrostripOpenEnd};
 
 pub use tlines::{CoupledTransmissionLine, GenericTransmissionLine};
 
 #[doc(hidden)]
-pub use xtradev::XTRADEV_METER_MEASURED_VALUE_PARAM;
 pub use xtradev::{
-    AnalogSwitch, CapacitanceMeter, CapacitorAlias, CapacitorIc, Core, Ilimit, InductanceMeter,
-    InductorAlias, InductorIc, LcCouple, Memristor, Potentiometer, Pswitch, SeeGenerator,
-    SeeGeneratorAlias, Sidiode, Zener,
+    CapacitorAlias, CapacitorIc, Core, InductorAlias, InductorIc, SeeGenerator, SeeGeneratorAlias,
 };
 
 pub use xtraevt::{DigitalToReal, RealDelay, RealGain, RealToVoltage, RealToVoltageAlias};

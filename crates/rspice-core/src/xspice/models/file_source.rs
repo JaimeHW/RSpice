@@ -2,8 +2,8 @@
 
 use crate::Value;
 use crate::xspice::{
-    AnalysisType, CmContext, CmError, CmResult, CodeModel, EvaluationPhase, ParamSpec,
-    PortDirection, PortSpec, PortType, XspiceInstance, data_file,
+    AnalysisType, CmContext, CmError, CmResult, CodeModel, EvaluationPhase, InstanceParameters,
+    ParamSpec, PortDirection, PortSpec, PortType, data_file,
 };
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -727,17 +727,17 @@ impl RowParams for CmContext {
     }
 }
 
-impl RowParams for XspiceInstance {
+impl RowParams for InstanceParameters {
     fn param(&self, name: &str) -> Value {
-        XspiceInstance::param(self, name)
+        InstanceParameters::param(self, name)
     }
 
     fn string_param(&self, name: &str) -> Option<&str> {
-        XspiceInstance::string_param(self, name)
+        InstanceParameters::string_param(self, name)
     }
 
     fn real_vector_param(&self, name: &str) -> Option<&[Value]> {
-        XspiceInstance::real_vector_param(self, name)
+        InstanceParameters::real_vector_param(self, name)
     }
 }
 
@@ -765,7 +765,7 @@ impl FileSourceTable {
 /// The table `instance`, an initialized `filesource` whose output has `width`
 /// elements, plays, read under `resource_limits` as the host reads it.
 pub(crate) fn file_source_table(
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
     width: usize,
     resource_limits: crate::resource::ResourceLimits,
 ) -> CmResult<FileSourceTable> {

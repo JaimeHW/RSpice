@@ -2469,22 +2469,23 @@ mod tests {
     }
 
     #[test]
-    fn pwlts_models_schedule_smoothed_table_time_breakpoints() {
+    fn a_code_model_schedules_its_table_time_breakpoints() {
         use std::sync::Arc;
 
+        // The table jumps at 1 ns, so its instance runs as a code model.
+        let file = "rspice-breakpoints-test-table.txt";
+        crate::xspice::register_data_file(file, "0 0\n1e-9 10\n1e-9 20\n2e-9 30\n3e-9 40\n")
+            .expect("the table is registered");
         let instance = crate::xspice::XspiceInstance::new(
             "ATABLE",
-            Arc::new(crate::xspice::models::PiecewiseLinearTimeSeries),
-            vec![crate::xspice::PortConnection::Analog(1)],
+            Arc::new(crate::xspice::models::FileSource),
+            vec![crate::xspice::PortConnection::AnalogVector(vec![1])],
             &[],
+            &[("file".to_string(), file.to_string())],
             &[],
-            &[
-                ("x_array".to_string(), vec![0.0, 1.0e-9, 2.0e-9, 3.0e-9]),
-                ("y_array".to_string(), vec![0.0, 10.0, 20.0, 30.0]),
-            ],
             &[],
         )
-        .expect("pwlts instance constructs");
+        .expect("filesource instance constructs");
         let mut circuit = crate::circuit::CircuitData::new();
         circuit.add_xspice_instance(instance);
 
@@ -2503,10 +2504,10 @@ mod tests {
         )
         .expect("bounded source breakpoint collection");
 
-        assert_delays_close(
-            breakpoints.times(),
-            &[0.99e-9, 1.0e-9, 1.01e-9, 1.99e-9, 2.0e-9, 2.01e-9],
-        );
+        crate::xspice::unregister_data_file(file).expect("the table is unregistered");
+
+        // Every row up to the stop time, each time once.
+        assert_delays_close(breakpoints.times(), &[0.0, 1.0e-9, 2.0e-9]);
     }
 
     #[test]

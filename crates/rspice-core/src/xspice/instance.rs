@@ -1213,6 +1213,314 @@ impl std::fmt::Debug for XspiceInstance {
     }
 }
 
+/// The context of one instance of a model that declares `ports` and
+/// `parameters`: its connections checked against the ports, every parameter
+/// defaulted and checked against its declaration, and every port's width.
+pub(super) fn declared_context(
+    name: &str,
+    ports: &[PortSpec],
+    parameters: &[ParamSpec],
+    connections: &[PortConnection],
+    params: &[(String, Value)],
+    vectors: CodeModelVectorParams<'_>,
+) -> CmResult<CmContext> {
+    let CodeModelVectorParams {
+        string_params,
+        string_vector_params,
+        real_vector_params,
+        integer_vector_params,
+    } = vectors;
+    // Validate connection count
+    if connections.len() != ports.len() {
+        return Err(CmError::PortCountMismatch {
+            expected: ports.len(),
+            actual: connections.len(),
+        });
+    }
+
+    for (port, connection) in ports.iter().zip(connections.iter()) {
+        validate_port_connection(name, port, connection)?;
+    }
+
+    // Create context and initialize parameters
+    let mut context = CmContext::new();
+    context.set_element_name(name);
+
+    // Set default parameter values
+    for param_spec in parameters {
+        if param_spec.required {
+            continue;
+        }
+
+        match param_spec.param_type {
+            super::ParamType::Complex => {
+                if let Some(default) = param_spec.complex_default {
+                    validate_complex_param(param_spec, default)?;
+                    context.set_complex_param(&param_spec.name, default);
+                }
+            }
+            super::ParamType::String => {
+                if let Some(default) = &param_spec.string_default {
+                    context.set_string_param(&param_spec.name, default);
+                }
+            }
+            super::ParamType::ComplexVector => {
+                if let Some(default) = &param_spec.complex_vector_default {
+                    validate_vector_default_len(param_spec, default.len())?;
+                    for value in default {
+                        validate_complex_param(param_spec, *value)?;
+                    }
+                    context.set_complex_vector_param(&param_spec.name, default.clone());
+                }
+            }
+            super::ParamType::StringVector => {
+                if let Some(default) = &param_spec.string_vector_default {
+                    validate_vector_default_len(param_spec, default.len())?;
+                    context.set_string_vector_param(&param_spec.name, default.clone());
+                }
+            }
+            super::ParamType::RealVector => {
+                if let Some(default) = &param_spec.real_vector_default {
+                    validate_vector_default_len(param_spec, default.len())?;
+                    for value in default {
+                        validate_numeric_param(param_spec, *value)?;
+                    }
+                    context.set_real_vector_param(&param_spec.name, default.clone());
+                }
+            }
+            super::ParamType::IntegerVector => {
+                if let Some(default) = &param_spec.integer_vector_default {
+                    validate_vector_default_len(param_spec, default.len())?;
+                    for value in default {
+                        validate_numeric_param(param_spec, *value as Value)?;
+                    }
+                    context.set_integer_vector_param(&param_spec.name, default.clone());
+                }
+            }
+            _ => context.set_param(&param_spec.name, param_spec.default),
+        }
+    }
+
+    let param_specs: HashMap<String, &ParamSpec> = parameters
+        .iter()
+        .map(|spec| (canonical_param_key(&spec.name), spec))
+        .collect();
+    let provided_param_keys: HashSet<String> = params
+        .iter()
+        .map(|(name, _)| canonical_param_key(name))
+        .chain(
+            string_params
+                .iter()
+                .map(|(name, _)| canonical_param_key(name)),
+        )
+        .chain(
+            string_vector_params
+                .iter()
+                .map(|(name, _)| canonical_param_key(name)),
+        )
+        .chain(
+            real_vector_params
+                .iter()
+                .map(|(name, _)| canonical_param_key(name)),
+        )
+        .chain(
+            integer_vector_params
+                .iter()
+                .map(|(name, _)| canonical_param_key(name)),
+        )
+        .collect();
+    for key in &provided_param_keys {
+        context.mark_param_provided(key);
+    }
+
+    // Override with instance parameters
+    for (name, value) in params {
+        if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
+            match spec.param_type {
+                ParamType::Real | ParamType::Integer | ParamType::Boolean => {
+                    validate_numeric_param(spec, *value)?;
+                }
+                ParamType::Complex | ParamType::String => {
+                    return Err(invalid_param_channel_type(spec, "scalar"));
+                }
+                ParamType::StringVector
+                | ParamType::RealVector
+                | ParamType::IntegerVector
+                | ParamType::ComplexVector => {
+                    return Err(CmError::InvalidParameter {
+                        name: spec.name.clone(),
+                        message: "expected vector parameter, got scalar parameter".to_string(),
+                    });
+                }
+            }
+        }
+        let value = if param_specs
+            .get(&canonical_param_key(name))
+            .is_some_and(|spec| matches!(spec.param_type, ParamType::Integer))
+        {
+            value.round()
+        } else {
+            *value
+        };
+        context.set_param(name, value);
+    }
+    for (name, value) in string_params {
+        if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
+            match spec.param_type {
+                ParamType::String => {}
+                ParamType::Complex => {
+                    let value = parse_complex_param(spec, value)?;
+                    context.set_complex_param(name, value);
+                    continue;
+                }
+                ParamType::StringVector
+                | ParamType::RealVector
+                | ParamType::IntegerVector
+                | ParamType::ComplexVector => {
+                    return Err(CmError::InvalidParameter {
+                        name: spec.name.clone(),
+                        message: "expected vector parameter, got string parameter".to_string(),
+                    });
+                }
+                ParamType::Real | ParamType::Integer | ParamType::Boolean => {
+                    return Err(invalid_param_channel_type(spec, "string"));
+                }
+            }
+        }
+        context.set_string_param(name, value);
+    }
+    for (name, values) in string_vector_params {
+        if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
+            match spec.param_type {
+                ParamType::StringVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                }
+                ParamType::ComplexVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                    let mut complex_values = Vec::new();
+                    complex_values
+                        .try_reserve_exact(values.len())
+                        .map_err(|err| CmError::InvalidParameter {
+                            name: spec.name.clone(),
+                            message: format!(
+                                "unable to reserve {} complex vector value(s): {err}",
+                                values.len()
+                            ),
+                        })?;
+                    for value in values {
+                        complex_values.push(parse_complex_param(spec, value)?);
+                    }
+                    context.set_complex_vector_param(name, complex_values);
+                    continue;
+                }
+                _ => return Err(invalid_param_channel_type(spec, "string-vector")),
+            }
+        }
+        context.set_string_vector_param(name, values.clone());
+    }
+    for (name, values) in real_vector_params {
+        if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
+            match spec.param_type {
+                ParamType::RealVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                    for value in values {
+                        validate_numeric_param(spec, *value)?;
+                    }
+                }
+                ParamType::IntegerVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                    let mut integer_values = Vec::new();
+                    integer_values
+                        .try_reserve_exact(values.len())
+                        .map_err(|err| CmError::InvalidParameter {
+                            name: spec.name.clone(),
+                            message: format!(
+                                "unable to reserve {} integer vector value(s): {err}",
+                                values.len()
+                            ),
+                        })?;
+                    for value in values {
+                        validate_numeric_param(spec, *value)?;
+                        integer_values.push(value.round() as i64);
+                    }
+                    context.set_integer_vector_param(name, integer_values);
+                    continue;
+                }
+                ParamType::StringVector => {
+                    return Err(invalid_param_channel_type(spec, "real-vector"));
+                }
+                ParamType::ComplexVector => {
+                    return Err(invalid_param_channel_type(spec, "real-vector"));
+                }
+                _ => return Err(invalid_param_channel_type(spec, "real-vector")),
+            }
+        }
+        context.set_real_vector_param(name, values.clone());
+    }
+    for (name, values) in integer_vector_params {
+        if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
+            match spec.param_type {
+                ParamType::IntegerVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                    for value in values {
+                        validate_numeric_param(spec, *value as Value)?;
+                    }
+                }
+                ParamType::RealVector => {
+                    validate_vector_param_len(spec, values.len())?;
+                    let real_values: Vec<Value> =
+                        values.iter().map(|value| *value as Value).collect();
+                    for value in &real_values {
+                        validate_numeric_param(spec, *value)?;
+                    }
+                    context.set_real_vector_param(name, real_values);
+                    continue;
+                }
+                ParamType::StringVector => {
+                    return Err(invalid_param_channel_type(spec, "integer-vector"));
+                }
+                ParamType::ComplexVector => {
+                    return Err(invalid_param_channel_type(spec, "integer-vector"));
+                }
+                _ => return Err(invalid_param_channel_type(spec, "integer-vector")),
+            }
+        }
+        context.set_integer_vector_param(name, values.clone());
+    }
+    for spec in parameters {
+        if spec.required && !provided_param_keys.contains(&canonical_param_key(&spec.name)) {
+            return Err(CmError::MissingParameter(spec.name.clone()));
+        }
+    }
+
+    for (port, connection) in ports.iter().zip(connections.iter()) {
+        let width = match connection {
+            PortConnection::AnalogVector(nodes)
+            | PortConnection::DigitalVector(nodes)
+            | PortConnection::RealVector(nodes) => nodes.len(),
+            PortConnection::DigitalVectorMapped(nodes) => nodes.len(),
+            PortConnection::TypedAnalogVector(elements) => elements.len(),
+            PortConnection::Null => 0,
+            _ => 1,
+        };
+        context.set_port_width(&port.name, width);
+    }
+    Ok(context)
+}
+
+/// The error for a model that panicked in `phase` on the instance `name`.
+pub(super) fn model_panic_error(
+    model: &str,
+    name: &str,
+    phase: &str,
+    payload: Box<dyn Any + Send + 'static>,
+) -> CmError {
+    CmError::EvaluationError(format!(
+        "XSPICE code model '{model}' on instance '{name}' panicked during {phase}: {}",
+        panic_payload_message(payload.as_ref())
+    ))
+}
+
 impl XspiceInstance {
     /// Create a new XSPICE instance
     ///
@@ -1256,297 +1564,22 @@ impl XspiceInstance {
         params: &[(String, Value)],
         vectors: CodeModelVectorParams<'_>,
     ) -> CmResult<Self> {
-        let CodeModelVectorParams {
-            string_params,
-            string_vector_params,
-            real_vector_params,
-            integer_vector_params,
-        } = vectors;
         let name = name.into();
         let ports = model.ports().to_vec();
         let port_count = ports.len();
-
-        // Validate connection count
-        if connections.len() != ports.len() {
-            return Err(CmError::PortCountMismatch {
-                expected: ports.len(),
-                actual: connections.len(),
-            });
-        }
-
-        for (port, connection) in ports.iter().zip(connections.iter()) {
-            validate_port_connection(&name, port, connection)?;
-        }
+        let mut context = declared_context(
+            &name,
+            &ports,
+            model.parameters(),
+            &connections,
+            params,
+            vectors,
+        )?;
 
         // Build port index map
         let mut port_indices = rustc_hash::FxHashMap::default();
         for (i, port) in ports.iter().enumerate() {
             port_indices.insert(port.name.clone(), i);
-        }
-
-        // Create context and initialize parameters
-        let mut context = CmContext::new();
-        context.set_element_name(&name);
-
-        // Set default parameter values
-        for param_spec in model.parameters() {
-            if param_spec.required {
-                continue;
-            }
-
-            match param_spec.param_type {
-                super::ParamType::Complex => {
-                    if let Some(default) = param_spec.complex_default {
-                        validate_complex_param(param_spec, default)?;
-                        context.set_complex_param(&param_spec.name, default);
-                    }
-                }
-                super::ParamType::String => {
-                    if let Some(default) = &param_spec.string_default {
-                        context.set_string_param(&param_spec.name, default);
-                    }
-                }
-                super::ParamType::ComplexVector => {
-                    if let Some(default) = &param_spec.complex_vector_default {
-                        validate_vector_default_len(param_spec, default.len())?;
-                        for value in default {
-                            validate_complex_param(param_spec, *value)?;
-                        }
-                        context.set_complex_vector_param(&param_spec.name, default.clone());
-                    }
-                }
-                super::ParamType::StringVector => {
-                    if let Some(default) = &param_spec.string_vector_default {
-                        validate_vector_default_len(param_spec, default.len())?;
-                        context.set_string_vector_param(&param_spec.name, default.clone());
-                    }
-                }
-                super::ParamType::RealVector => {
-                    if let Some(default) = &param_spec.real_vector_default {
-                        validate_vector_default_len(param_spec, default.len())?;
-                        for value in default {
-                            validate_numeric_param(param_spec, *value)?;
-                        }
-                        context.set_real_vector_param(&param_spec.name, default.clone());
-                    }
-                }
-                super::ParamType::IntegerVector => {
-                    if let Some(default) = &param_spec.integer_vector_default {
-                        validate_vector_default_len(param_spec, default.len())?;
-                        for value in default {
-                            validate_numeric_param(param_spec, *value as Value)?;
-                        }
-                        context.set_integer_vector_param(&param_spec.name, default.clone());
-                    }
-                }
-                _ => context.set_param(&param_spec.name, param_spec.default),
-            }
-        }
-
-        let param_specs: HashMap<String, &ParamSpec> = model
-            .parameters()
-            .iter()
-            .map(|spec| (canonical_param_key(&spec.name), spec))
-            .collect();
-        let provided_param_keys: HashSet<String> = params
-            .iter()
-            .map(|(name, _)| canonical_param_key(name))
-            .chain(
-                string_params
-                    .iter()
-                    .map(|(name, _)| canonical_param_key(name)),
-            )
-            .chain(
-                string_vector_params
-                    .iter()
-                    .map(|(name, _)| canonical_param_key(name)),
-            )
-            .chain(
-                real_vector_params
-                    .iter()
-                    .map(|(name, _)| canonical_param_key(name)),
-            )
-            .chain(
-                integer_vector_params
-                    .iter()
-                    .map(|(name, _)| canonical_param_key(name)),
-            )
-            .collect();
-        for key in &provided_param_keys {
-            context.mark_param_provided(key);
-        }
-
-        // Override with instance parameters
-        for (name, value) in params {
-            if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
-                match spec.param_type {
-                    ParamType::Real | ParamType::Integer | ParamType::Boolean => {
-                        validate_numeric_param(spec, *value)?;
-                    }
-                    ParamType::Complex | ParamType::String => {
-                        return Err(invalid_param_channel_type(spec, "scalar"));
-                    }
-                    ParamType::StringVector
-                    | ParamType::RealVector
-                    | ParamType::IntegerVector
-                    | ParamType::ComplexVector => {
-                        return Err(CmError::InvalidParameter {
-                            name: spec.name.clone(),
-                            message: "expected vector parameter, got scalar parameter".to_string(),
-                        });
-                    }
-                }
-            }
-            let value = if param_specs
-                .get(&canonical_param_key(name))
-                .is_some_and(|spec| matches!(spec.param_type, ParamType::Integer))
-            {
-                value.round()
-            } else {
-                *value
-            };
-            context.set_param(name, value);
-        }
-        for (name, value) in string_params {
-            if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
-                match spec.param_type {
-                    ParamType::String => {}
-                    ParamType::Complex => {
-                        let value = parse_complex_param(spec, value)?;
-                        context.set_complex_param(name, value);
-                        continue;
-                    }
-                    ParamType::StringVector
-                    | ParamType::RealVector
-                    | ParamType::IntegerVector
-                    | ParamType::ComplexVector => {
-                        return Err(CmError::InvalidParameter {
-                            name: spec.name.clone(),
-                            message: "expected vector parameter, got string parameter".to_string(),
-                        });
-                    }
-                    ParamType::Real | ParamType::Integer | ParamType::Boolean => {
-                        return Err(invalid_param_channel_type(spec, "string"));
-                    }
-                }
-            }
-            context.set_string_param(name, value);
-        }
-        for (name, values) in string_vector_params {
-            if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
-                match spec.param_type {
-                    ParamType::StringVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                    }
-                    ParamType::ComplexVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                        let mut complex_values = Vec::new();
-                        complex_values
-                            .try_reserve_exact(values.len())
-                            .map_err(|err| CmError::InvalidParameter {
-                                name: spec.name.clone(),
-                                message: format!(
-                                    "unable to reserve {} complex vector value(s): {err}",
-                                    values.len()
-                                ),
-                            })?;
-                        for value in values {
-                            complex_values.push(parse_complex_param(spec, value)?);
-                        }
-                        context.set_complex_vector_param(name, complex_values);
-                        continue;
-                    }
-                    _ => return Err(invalid_param_channel_type(spec, "string-vector")),
-                }
-            }
-            context.set_string_vector_param(name, values.clone());
-        }
-        for (name, values) in real_vector_params {
-            if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
-                match spec.param_type {
-                    ParamType::RealVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                        for value in values {
-                            validate_numeric_param(spec, *value)?;
-                        }
-                    }
-                    ParamType::IntegerVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                        let mut integer_values = Vec::new();
-                        integer_values
-                            .try_reserve_exact(values.len())
-                            .map_err(|err| CmError::InvalidParameter {
-                                name: spec.name.clone(),
-                                message: format!(
-                                    "unable to reserve {} integer vector value(s): {err}",
-                                    values.len()
-                                ),
-                            })?;
-                        for value in values {
-                            validate_numeric_param(spec, *value)?;
-                            integer_values.push(value.round() as i64);
-                        }
-                        context.set_integer_vector_param(name, integer_values);
-                        continue;
-                    }
-                    ParamType::StringVector => {
-                        return Err(invalid_param_channel_type(spec, "real-vector"));
-                    }
-                    ParamType::ComplexVector => {
-                        return Err(invalid_param_channel_type(spec, "real-vector"));
-                    }
-                    _ => return Err(invalid_param_channel_type(spec, "real-vector")),
-                }
-            }
-            context.set_real_vector_param(name, values.clone());
-        }
-        for (name, values) in integer_vector_params {
-            if let Some(spec) = param_specs.get(&canonical_param_key(name)) {
-                match spec.param_type {
-                    ParamType::IntegerVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                        for value in values {
-                            validate_numeric_param(spec, *value as Value)?;
-                        }
-                    }
-                    ParamType::RealVector => {
-                        validate_vector_param_len(spec, values.len())?;
-                        let real_values: Vec<Value> =
-                            values.iter().map(|value| *value as Value).collect();
-                        for value in &real_values {
-                            validate_numeric_param(spec, *value)?;
-                        }
-                        context.set_real_vector_param(name, real_values);
-                        continue;
-                    }
-                    ParamType::StringVector => {
-                        return Err(invalid_param_channel_type(spec, "integer-vector"));
-                    }
-                    ParamType::ComplexVector => {
-                        return Err(invalid_param_channel_type(spec, "integer-vector"));
-                    }
-                    _ => return Err(invalid_param_channel_type(spec, "integer-vector")),
-                }
-            }
-            context.set_integer_vector_param(name, values.clone());
-        }
-        for spec in model.parameters() {
-            if spec.required && !provided_param_keys.contains(&canonical_param_key(&spec.name)) {
-                return Err(CmError::MissingParameter(spec.name.clone()));
-            }
-        }
-
-        for (port, connection) in ports.iter().zip(connections.iter()) {
-            let width = match connection {
-                PortConnection::AnalogVector(nodes)
-                | PortConnection::DigitalVector(nodes)
-                | PortConnection::RealVector(nodes) => nodes.len(),
-                PortConnection::DigitalVectorMapped(nodes) => nodes.len(),
-                PortConnection::TypedAnalogVector(elements) => elements.len(),
-                PortConnection::Null => 0,
-                _ => 1,
-            };
-            context.set_port_width(&port.name, width);
         }
 
         // Initialize output ports in context
@@ -4697,13 +4730,7 @@ impl XspiceInstance {
     }
 
     fn model_panic_error(&self, phase: &str, payload: Box<dyn Any + Send + 'static>) -> CmError {
-        CmError::EvaluationError(format!(
-            "XSPICE code model '{}' on instance '{}' panicked during {}: {}",
-            self.model.name(),
-            self.name,
-            phase,
-            panic_payload_message(payload.as_ref())
-        ))
+        model_panic_error(self.model.name(), &self.name, phase, payload)
     }
 }
 

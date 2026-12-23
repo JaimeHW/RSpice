@@ -53,7 +53,7 @@ fn has_time_sample(times: &[f64], target: f64) -> bool {
 #[test]
 fn seegen_rejects_output_vector_below_official_minimum_length_at_construction() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("seegen").expect("seegen is registered");
+    let model = registry.running("seegen").expect("seegen is registered");
 
     let err = XspiceInstance::new(
         "asee_empty_out",
@@ -338,7 +338,7 @@ r1 out1 0 1k
 #[test]
 fn seegen_perlim_exhaustion_does_not_force_last_output_to_zero_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("seegen").expect("seegen is registered");
+    let model = registry.running("seegen").expect("seegen is registered");
     let mut instance = XspiceInstance::new(
         "asee_perlim_exhaustion",
         model,
@@ -394,7 +394,7 @@ fn seegen_perlim_exhaustion_does_not_force_last_output_to_zero_like_ngspice() {
 #[test]
 fn seegen_zero_period_default_perlim_suppresses_nonzero_tail_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("seegen").expect("seegen is registered");
+    let model = registry.running("seegen").expect("seegen is registered");
     let mut instance = XspiceInstance::new(
         "asee_zero_period_perlim",
         model,

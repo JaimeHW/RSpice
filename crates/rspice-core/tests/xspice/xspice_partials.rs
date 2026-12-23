@@ -1,4 +1,4 @@
-//! The declared partials of the gain, limit, pwl and summer code models agree
+//! The declared partials of the slew, delay and multi_input_pwl code models agree
 //! with a central finite difference of their own outputs, for scalar and
 //! vector inputs alike.
 
@@ -11,40 +11,26 @@ use std::collections::BTreeMap;
 #[test]
 fn scalar_analog_partials_match_finite_difference() {
     let registry = CodeModelRegistry::with_builtins();
-    verify_scalar_model(&registry, "gain", |ctx| {
+    verify_scalar_model(&registry, "slew", |ctx| {
         ctx.set_input_analog("in", 0.375);
-        ctx.set_param("gain", 2.75);
-        ctx.set_param("in_offset", -0.125);
-        ctx.set_param("out_offset", 0.5);
     });
-    verify_scalar_model(&registry, "limit", |ctx| {
+    verify_scalar_model(&registry, "delay", |ctx| {
         ctx.set_input_analog("in", 0.25);
-        ctx.set_param("gain", 1.5);
-        ctx.set_param("in_offset", 0.0);
-        ctx.set_param("out_lower_limit", -10.0);
-        ctx.set_param("out_upper_limit", 10.0);
-    });
-    verify_scalar_model(&registry, "pwl", |ctx| {
-        ctx.set_input_analog("in", 0.25);
-        ctx.set_real_vector_param("x_array", vec![-1.0, 0.0, 1.0]);
-        ctx.set_real_vector_param("y_array", vec![-2.0, 0.0, 4.0]);
-        ctx.set_param("input_domain", 0.0);
-        ctx.set_param("fraction", 1.0);
     });
 }
 
 #[test]
 fn vector_analog_partials_match_finite_difference() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("summer").expect("summer registered");
+    let model = registry
+        .running("multi_input_pwl")
+        .expect("multi_input_pwl registered");
     let mut ctx = context_with_model_defaults(model.as_ref());
     ctx.set_port_width("in", 3);
     ctx.set_input_analog_vector("in", &[0.25, -0.5, 0.75])
-        .expect("seed summer vector input");
-    ctx.set_real_vector_param("in_offset", vec![0.0, 0.1, -0.2]);
-    ctx.set_real_vector_param("in_gain", vec![1.0, -2.0, 0.5]);
-    ctx.set_param("out_gain", 1.25);
-    ctx.set_param("out_offset", -0.375);
+        .expect("seed the vector input");
+    ctx.set_real_vector_param("x", vec![-1.0, 0.0, 1.0]);
+    ctx.set_real_vector_param("y", vec![-2.0, 0.0, 4.0]);
 
     let mismatches = verify_model_partials(
         model.as_ref(),
@@ -55,7 +41,7 @@ fn vector_analog_partials_match_finite_difference() {
             ..PartialVerificationOptions::default()
         },
     )
-    .expect("summer partials verify");
+    .expect("multi_input_pwl partials verify");
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
@@ -64,7 +50,7 @@ fn verify_scalar_model(
     name: &str,
     configure: impl FnOnce(&mut CmContext),
 ) {
-    let model = registry.get(name).expect("model registered");
+    let model = registry.running(name).expect("model registered");
     let mut ctx = context_with_model_defaults(model.as_ref());
     configure(&mut ctx);
     let mismatches = verify_model_partials(

@@ -826,7 +826,7 @@ r0 out 0 1k
 fn filesource_rejects_vector_ports_and_params_below_official_minimum_at_construction() {
     let registry = CodeModelRegistry::with_builtins();
     let model = registry
-        .get("filesource")
+        .running("filesource")
         .expect("filesource is registered");
 
     let err = XspiceInstance::new(

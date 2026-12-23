@@ -415,7 +415,7 @@ fn xspice_waveform_oscillators_accept_official_current_output_ports() {
 
     for model_name in ["sine", "square", "triangle"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         XspiceInstance::new(
@@ -440,7 +440,7 @@ fn xspice_waveform_oscillators_accept_and_clamp_frequency_tables_outside_officia
 
     for model_name in ["sine", "square", "triangle"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         XspiceInstance::new(
@@ -621,7 +621,7 @@ fn waveform_oscillators_clamp_duty_cycle_outside_official_bounds_like_ngspice() 
 
     for model_name in ["square", "triangle"] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
         for duty in [-0.25, 1.2] {
             XspiceInstance::new(
@@ -672,7 +672,7 @@ rhigh high 0 1meg
 #[test]
 fn square_accepts_unbounded_negative_transition_times_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("square").expect("square is registered");
+    let model = registry.running("square").expect("square is registered");
 
     XspiceInstance::new(
         "a_square_negative_transition_times",
@@ -716,22 +716,6 @@ fn xspice_scalar_analog_models_accept_official_current_output_ports() {
     let registry = CodeModelRegistry::with_builtins();
     let cases = [
         (
-            "climit",
-            vec![
-                PortConnection::Analog(1),
-                PortConnection::Analog(2),
-                PortConnection::Analog(3),
-                PortConnection::CurrentOutput { pos: 4, neg: 0 },
-            ],
-        ),
-        (
-            "hyst",
-            vec![
-                PortConnection::Analog(1),
-                PortConnection::CurrentOutput { pos: 2, neg: 0 },
-            ],
-        ),
-        (
             "slew",
             vec![
                 PortConnection::Analog(1),
@@ -756,7 +740,7 @@ fn xspice_scalar_analog_models_accept_official_current_output_ports() {
 
     for (model_name, connections) in cases {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         XspiceInstance::new(
@@ -772,10 +756,33 @@ fn xspice_scalar_analog_models_accept_official_current_output_ports() {
     }
 }
 
+/// A current output drives its law's value out of its node, so a load to
+/// ground reads it negative.
+#[test]
+fn climit_and_hyst_accept_official_current_output_ports() {
+    for (card, model, expected) in [
+        ("alaw in upper lower %i out law", "climit(gain=0.5)", -0.25),
+        (
+            "alaw in %id (out 0) law",
+            "hyst(in_low=0 in_high=1 hyst=0.1 out_lower_limit=0 out_upper_limit=1)",
+            -0.4,
+        ),
+    ] {
+        let out = op_voltage(
+            &format!(
+                "* current output\nvin in 0 0.5\nvupper upper 0 2\nvlower lower 0 -2\n{card}\n\
+                 .model law {model}\nrload out 0 1\n.end\n"
+            ),
+            "out",
+        );
+        assert!((out - expected).abs() < 1.0e-9, "{card}: {out}");
+    }
+}
+
 #[test]
 fn xspice_delay_accepts_official_differential_output_and_current_control_port() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("delay").expect("delay is registered");
+    let model = registry.running("delay").expect("delay is registered");
 
     XspiceInstance::new(
         "a_delay",
@@ -803,7 +810,7 @@ fn xspice_delay_accepts_official_differential_output_and_current_control_port() 
 fn xspice_multi_input_pwl_accepts_official_differential_current_ports() {
     let registry = CodeModelRegistry::with_builtins();
     let model = registry
-        .get("multi_input_pwl")
+        .running("multi_input_pwl")
         .expect("multi_input_pwl is registered");
     let ports = model.ports();
     assert!(
@@ -1325,51 +1332,6 @@ rl out 0 1k
 }
 
 #[test]
-fn integrator_transient_partial_matches_ngspice_integration_coefficient() {
-    let model = rspice_core::xspice::models::Integrator;
-    let mut ctx = CmContext::new();
-    ctx.analysis = AnalysisType::Transient;
-    ctx.set_param("in_offset", 0.0);
-    ctx.set_param("gain", 1.0);
-    ctx.set_param("out_ic", 1.0);
-    ctx.set_param("out_lower_limit", -10.0);
-    ctx.set_param("out_upper_limit", 10.0);
-    ctx.set_param("limit_range", 1.0e-6);
-
-    model.init(&mut ctx).expect("int init");
-    ctx.set_input_analog("in", 2.0);
-    model.evaluate(&mut ctx).expect("int evaluates at t=0");
-    assert!(
-        (ctx.output("out") - 1.0).abs() < 1.0e-12 && ctx.partial("out").abs() < 1.0e-12,
-        "ngspice int starts from out_ic with zero input partial"
-    );
-
-    ctx.advance_state();
-    ctx.time = 0.25;
-    ctx.timestep = 0.25;
-    ctx.set_input_analog("in", 4.0);
-    model
-        .evaluate(&mut ctx)
-        .expect("int evaluates transient step");
-
-    let partials = model.output_input_partials(&ctx, "out");
-    assert!(
-        (ctx.output("out") - 1.75).abs() < 1.0e-12,
-        "int output should use trapezoidal integration, got {}",
-        ctx.output("out")
-    );
-    assert_eq!(
-        partials.len(),
-        1,
-        "int should expose one scalar input partial"
-    );
-    assert!(
-        partials[0].0 == "in" && (partials[0].1 - 0.125).abs() < 1.0e-12,
-        "ngspice int transient partial should be dt / 2 for gain=1, got {partials:?}"
-    );
-}
-
-#[test]
 fn xspice_official_d_dt_alias_matches_differentiator() {
     let deck = "\
 * XSPICE official d_dt alias
@@ -1385,50 +1347,6 @@ rl out 0 1k
     assert!(
         out.abs() < 1e-9,
         "ngspice d_dt emits zero derivative output at the initial point before applying out_offset: got {out}"
-    );
-}
-
-#[test]
-fn d_dt_transient_partial_matches_ngspice_gain_over_timestep() {
-    let model = rspice_core::xspice::models::Differentiator;
-    let mut ctx = CmContext::new();
-    ctx.analysis = AnalysisType::Transient;
-    ctx.set_param("gain", 1.0e-9);
-    ctx.set_param("out_offset", 0.5);
-    ctx.set_param("out_lower_limit", -10.0);
-    ctx.set_param("out_upper_limit", 10.0);
-    ctx.set_param("limit_range", 1.0e-6);
-
-    model.init(&mut ctx).expect("d_dt init");
-    ctx.set_input_analog("in", 1.0);
-    model.evaluate(&mut ctx).expect("d_dt evaluates at t=0");
-    assert!(
-        ctx.output("out").abs() < 1.0e-12 && ctx.partial("out").abs() < 1.0e-12,
-        "ngspice d_dt starts with zero output and zero input partial"
-    );
-
-    ctx.advance_state();
-    ctx.time = 1.0e-9;
-    ctx.timestep = 1.0e-9;
-    ctx.set_input_analog("in", 3.0);
-    model
-        .evaluate(&mut ctx)
-        .expect("d_dt evaluates transient step");
-
-    let partials = model.output_input_partials(&ctx, "out");
-    assert!(
-        (ctx.output("out") - 2.5).abs() < 1.0e-12,
-        "d_dt output should be gain * delta / dt + out_offset, got {}",
-        ctx.output("out")
-    );
-    assert_eq!(
-        partials.len(),
-        1,
-        "d_dt should expose one scalar input partial"
-    );
-    assert!(
-        partials[0].0 == "in" && (partials[0].1 - 1.0).abs() < 1.0e-12,
-        "ngspice d_dt transient partial should be gain / dt, got {partials:?}"
     );
 }
 
@@ -1581,76 +1499,38 @@ rload out 0 1meg
 }
 
 #[test]
-fn xspice_analog_vector_input_models_reject_ports_below_official_minimum_length_at_construction() {
-    let registry = CodeModelRegistry::with_builtins();
-
-    for model_name in ["summer", "mult"] {
-        let model = registry
-            .get(model_name)
-            .unwrap_or_else(|| panic!("{model_name} is registered"));
-
-        let err = XspiceInstance::new(
-            format!("a_{model_name}_short_in"),
-            model,
-            vec![
-                PortConnection::AnalogVector(vec![1]),
-                PortConnection::Analog(2),
-            ],
-            &[],
-            &[],
-            &[],
-            &[],
-        )
-        .expect_err("official analog vector input lower bound must be enforced");
-
+fn xspice_analog_vector_input_models_reject_ports_below_official_minimum_length() {
+    for model in ["summer", "mult"] {
+        let error = op_error(&format!(
+            "* one input\nvin in 0 1\nalaw [in] out law\n.model law {model}\nrload out 0 1k\n.end\n"
+        ));
         assert!(
-            err.to_string().contains("in") && err.to_string().contains("at least 2"),
-            "{model_name} one-element input vector should be rejected like ngspice, got {err}"
+            error.contains("vector port 'in'") && error.contains(&format!("model '{model}'")),
+            "{model} one-element input vector should be rejected like ngspice, got {error}"
         );
     }
 }
 
 #[test]
 fn xspice_analog_vector_input_models_reject_parameter_vectors_that_do_not_match_input_width() {
-    let registry = CodeModelRegistry::with_builtins();
-
-    for model_name in ["summer", "mult"] {
-        let model = registry
-            .get(model_name)
-            .unwrap_or_else(|| panic!("{model_name} is registered"));
-
-        let mut instance = XspiceInstance::new(
-            format!("a_{model_name}_short_gain"),
-            model,
-            vec![
-                PortConnection::AnalogVector(vec![1, 2]),
-                PortConnection::Analog(3),
-            ],
-            &[],
-            &[],
-            &[("in_gain".to_string(), vec![3.0])],
-            &[],
-        )
-        .expect("instance construction records vector parameter for init validation");
-
-        let err = instance
-            .init()
-            .expect_err("official vector parameter bound to input port width must be enforced");
+    for model in ["summer", "mult"] {
+        let error = op_error(&format!(
+            "* short gains\nv1 a 0 1\nv2 b 0 1\nalaw [a b] out law\n\
+             .model law {model}(in_gain=[3])\nrload out 0 1k\n.end\n"
+        ));
         assert!(
-            err.to_string().contains("in_gain")
-                && err.to_string().contains("input width")
-                && err.to_string().contains("2"),
-            "{model_name} one-value in_gain should be rejected like ngspice, got {err}"
+            error.contains("in_gain") && error.contains("input width 2"),
+            "{model} one-value in_gain should be rejected like ngspice, got {error}"
         );
     }
 }
 
 #[test]
-fn xspice_remaining_analog_vector_ports_reject_below_official_minimum_length_at_construction() {
+fn xspice_remaining_analog_vector_ports_reject_below_official_minimum_length() {
     let registry = CodeModelRegistry::with_builtins();
 
     let multi = registry
-        .get("multi_input_pwl")
+        .running("multi_input_pwl")
         .expect("multi_input_pwl is registered");
     let err = XspiceInstance::new(
         "amulti_short_in",
@@ -1673,25 +1553,12 @@ fn xspice_remaining_analog_vector_ports_reject_below_official_minimum_length_at_
         "multi_input_pwl one-element input vector should be rejected like ngspice, got {err}"
     );
 
-    let spice2poly = registry
-        .get("spice2poly")
-        .expect("spice2poly is registered");
-    let err = XspiceInstance::new(
-        "apoly_empty_in",
-        spice2poly,
-        vec![
-            PortConnection::AnalogVector(Vec::new()),
-            PortConnection::Differential(1, 0),
-        ],
-        &[],
-        &[],
-        &[("coef".to_string(), vec![1.0, 2.0])],
-        &[],
-    )
-    .expect_err("official spice2poly input vector lower bound must be enforced");
+    let error = op_error(
+        "* no input\nalaw [] out law\n.model law spice2poly(coef=[1 2])\nrload out 0 1k\n.end\n",
+    );
     assert!(
-        err.to_string().contains("in") && err.to_string().contains("at least 1"),
-        "spice2poly empty input vector should be rejected like ngspice, got {err}"
+        error.contains("vector port 'in'") && error.contains("model 'spice2poly'"),
+        "spice2poly empty input vector should be rejected like ngspice, got {error}"
     );
 }
 
@@ -1819,7 +1686,7 @@ rload out 0 1meg
 #[test]
 fn xspice_xfer_rejects_table_below_official_minimum_length_at_construction() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("xfer").expect("xfer is registered");
+    let model = registry.running("xfer").expect("xfer is registered");
 
     let err = XspiceInstance::new(
         "axfer_short_table",
@@ -2417,29 +2284,6 @@ rload out 0 1meg
         (ac_out - Complex64::new(9.0, 0.0)).norm() < 1.0e-9,
         "order-zero s_xfer AC gain should use gain*num[0]/den[0] after normalization, got {ac_out}"
     );
-
-    let model = rspice_core::xspice::models::SXfer;
-    let mut ctx = CmContext::new();
-    ctx.analysis = AnalysisType::Transient;
-    ctx.timestep = 1.0e-9;
-    ctx.set_param("gain", 6.0);
-    ctx.set_real_vector_param("num_coeff", vec![3.0]);
-    ctx.set_real_vector_param("den_coeff", vec![2.0]);
-
-    model.init(&mut ctx).expect("s_xfer init");
-    ctx.set_input_analog("in", 0.5);
-    model.evaluate(&mut ctx).expect("s_xfer evaluates");
-
-    let partials = model.output_input_partials(&ctx, "out");
-    assert!(
-        (ctx.output("out") - 4.5).abs() < 1.0e-12,
-        "order-zero s_xfer transient output should be pure normalized feedthrough, got {}",
-        ctx.output("out")
-    );
-    assert!(
-        partials == vec![("in".to_string(), 9.0)],
-        "order-zero s_xfer transient partial should match the normalized feedthrough gain, got {partials:?}"
-    );
 }
 
 #[test]
@@ -2519,52 +2363,37 @@ rload out 0 1meg
 }
 
 #[test]
-fn xspice_s_xfer_rejects_coeff_vectors_below_official_minimum_length_at_construction() {
-    let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("s_xfer").expect("s_xfer is registered");
-
-    for param_name in ["num_coeff", "den_coeff"] {
-        let err = XspiceInstance::new(
-            format!("a_s_xfer_empty_{param_name}"),
-            model.clone(),
-            vec![PortConnection::Analog(1), PortConnection::Analog(2)],
-            &[],
-            &[],
-            &[(param_name.to_string(), Vec::new())],
-            &[],
-        )
-        .expect_err("official s_xfer coefficient vector lower bound must be enforced");
-
+fn xspice_s_xfer_rejects_empty_coeff_vectors() {
+    for (name, parameters) in [
+        ("num_coeff", "num_coeff=[] den_coeff=[1]"),
+        ("den_coeff", "num_coeff=[1] den_coeff=[]"),
+    ] {
+        let error = Netlist::parse(&format!(
+            "* empty\nvin in 0 1\nalaw in out law\n.model law s_xfer({parameters})\n\
+             rload out 0 1k\n.end\n"
+        ))
+        .expect_err("official s_xfer coefficient vector lower bound must be enforced")
+        .to_string();
         assert!(
-            err.to_string().contains(param_name) && err.to_string().contains("at least 1"),
-            "s_xfer explicit empty {param_name} vector should be rejected like ngspice, got {err}"
+            error.to_ascii_lowercase().contains(name) && error.contains("cannot be empty"),
+            "s_xfer explicit empty {name} vector should be rejected like ngspice, got {error}"
         );
     }
 }
 
 #[test]
-fn xspice_s_xfer_rejects_missing_required_coeff_vectors_at_construction() {
-    let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("s_xfer").expect("s_xfer is registered");
-
-    for (case, real_vectors) in [
-        ("num_coeff", vec![("den_coeff".to_string(), vec![1.0])]),
-        ("den_coeff", vec![("num_coeff".to_string(), vec![1.0])]),
+fn xspice_s_xfer_rejects_missing_required_coeff_vectors() {
+    for (missing, given) in [
+        ("num_coeff", "den_coeff=[1]"),
+        ("den_coeff", "num_coeff=[1]"),
     ] {
-        let err = XspiceInstance::new(
-            format!("a_s_xfer_missing_{case}"),
-            model.clone(),
-            vec![PortConnection::Analog(1), PortConnection::Analog(2)],
-            &[],
-            &[],
-            &real_vectors,
-            &[],
-        )
-        .expect_err("official s_xfer coefficient arrays have no defaults");
-
+        let error = op_error(&format!(
+            "* missing\nvin in 0 1\nalaw in out law\n.model law s_xfer({given})\n\
+             rload out 0 1k\n.end\n"
+        ));
         assert!(
-            err.to_string().contains(case),
-            "missing s_xfer {case} should be rejected at construction like ngspice, got {err}"
+            error.contains(missing),
+            "missing s_xfer {missing} should be rejected like ngspice, got {error}"
         );
     }
 }
@@ -2640,20 +2469,6 @@ rload out 0 1meg
 
 #[test]
 fn hyst_accepts_unbounded_negative_input_domain_like_ngspice() {
-    let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("hyst").expect("hyst is registered");
-
-    XspiceInstance::new(
-        "a_hyst_negative_input_domain",
-        model,
-        vec![PortConnection::Analog(1), PortConnection::Analog(2)],
-        &[("input_domain".to_string(), -0.1)],
-        &[],
-        &[],
-        &[],
-    )
-    .expect("ngspice hyst ifspec leaves input_domain unbounded");
-
     let out = op_voltage(
         "\
 * XSPICE hyst negative input_domain oracle
@@ -2757,7 +2572,7 @@ rload out 0 1meg
 #[test]
 fn slew_accepts_unbounded_negative_slope_parameters_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("slew").expect("slew is registered");
+    let model = registry.running("slew").expect("slew is registered");
 
     XspiceInstance::new(
         "a_slew_negative_slopes",
@@ -2897,7 +2712,7 @@ rloadf outf 0 1
 #[test]
 fn delay_clamps_negative_controlled_delay_bounds_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("delay").expect("delay is registered");
+    let model = registry.running("delay").expect("delay is registered");
 
     XspiceInstance::new(
         "a_delay_negative_bounds",
@@ -3437,7 +3252,7 @@ rload out 0 1meg
 #[test]
 fn oneshot_rejects_control_tables_below_official_minimum_length() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("oneshot").expect("oneshot is registered");
+    let model = registry.running("oneshot").expect("oneshot is registered");
 
     let err = XspiceInstance::new(
         "a_oneshot_short_table",
@@ -3516,7 +3331,7 @@ rload out 0 1k
 #[test]
 fn oneshot_clamps_negative_pulse_width_table_entries_like_ngspice() {
     let registry = CodeModelRegistry::with_builtins();
-    let model = registry.get("oneshot").expect("oneshot is registered");
+    let model = registry.running("oneshot").expect("oneshot is registered");
 
     XspiceInstance::new(
         "a_oneshot_negative_pulse_width",
@@ -3816,7 +3631,7 @@ rload out 0 1meg
 fn xspice_multi_input_pwl_rejects_table_vectors_below_official_minimum_length_at_construction() {
     let registry = CodeModelRegistry::with_builtins();
     let model = registry
-        .get("multi_input_pwl")
+        .running("multi_input_pwl")
         .expect("multi_input_pwl is registered");
 
     let err = XspiceInstance::new(
@@ -4006,33 +3821,6 @@ rload out 0 1k
     assert!(
         message.contains("coef") && message.contains("at least 2"),
         "short coef error should name the minimum length, got {message}"
-    );
-}
-
-#[test]
-fn spice2poly_rejects_coef_vector_below_official_minimum_length_at_construction() {
-    let registry = CodeModelRegistry::with_builtins();
-    let model = registry
-        .get("spice2poly")
-        .expect("spice2poly is registered");
-
-    let err = XspiceInstance::new(
-        "apoly_short_coef",
-        model,
-        vec![
-            PortConnection::AnalogVector(vec![1]),
-            PortConnection::Differential(2, 0),
-        ],
-        &[],
-        &[],
-        &[("coef".to_string(), vec![1.0])],
-        &[],
-    )
-    .expect_err("official spice2poly coef vector lower bound must be enforced");
-
-    assert!(
-        err.to_string().contains("coef") && err.to_string().contains("at least 2"),
-        "spice2poly one-value coef vector should be rejected like ngspice, got {err}"
     );
 }
 
@@ -4899,38 +4687,15 @@ r1 out 0 1k
 }
 
 #[test]
-fn xspice_lookup_tables_reject_arrays_below_official_minimum_length_at_construction() {
-    let registry = CodeModelRegistry::with_builtins();
-    let cases = [
-        (
-            "pwl",
-            vec![PortConnection::Analog(1), PortConnection::Analog(2)],
-        ),
-        ("pwlts", vec![PortConnection::Analog(1)]),
-    ];
-
-    for (model_name, ports) in cases {
-        let model = registry
-            .get(model_name)
-            .unwrap_or_else(|| panic!("{model_name} is registered"));
-
-        let err = XspiceInstance::new(
-            format!("a_{model_name}_short_table"),
-            model,
-            ports,
-            &[],
-            &[],
-            &[
-                ("x_array".to_string(), vec![0.0]),
-                ("y_array".to_string(), vec![1.0]),
-            ],
-            &[],
-        )
-        .expect_err("official lookup table vector lower bound must be enforced");
-
+fn xspice_lookup_tables_reject_arrays_below_official_minimum_length() {
+    for (model, ports) in [("pwl", "in out"), ("pwlts", "out")] {
+        let error = op_error(&format!(
+            "* one point\nvin in 0 1\nrin in 0 1k\nalaw {ports} law\n\
+             .model law {model}(x_array=[0] y_array=[1])\nrload out 0 1k\n.end\n"
+        ));
         assert!(
-            err.to_string().contains("at least 2"),
-            "{model_name} one-point lookup arrays should be rejected like ngspice, got {err}"
+            error.contains("at least 2"),
+            "{model} one-point lookup arrays should be rejected like ngspice, got {error}"
         );
     }
 }

@@ -1682,8 +1682,7 @@ impl Engine {
                     .as_ref()
                     .and_then(|registry| registry.get(model_type));
                 if let Some(resolved) = &resolved {
-                    xspice_models
-                        .insert(model.to_ascii_uppercase(), std::sync::Arc::clone(resolved));
+                    xspice_models.insert(model.to_ascii_uppercase(), resolved.clone());
                 }
                 resolved
             } else {

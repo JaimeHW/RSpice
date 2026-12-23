@@ -46,7 +46,7 @@ pub(super) fn materialize(
     let node_label = xspice_auto_bridge_node_label(Some(&names), bridge.node);
     let law = connect_modules::real_converter_law(selected, bridge.kind)?;
     let stock = |name: &str| {
-        circuit.xspice_registry.get(name).ok_or_else(|| {
+        circuit.xspice_registry.running(name).ok_or_else(|| {
             SimulationError::Circuit(format!("Failed to resolve the stock XSPICE model '{name}'"))
         })
     };

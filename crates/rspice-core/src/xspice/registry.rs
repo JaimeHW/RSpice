@@ -3,6 +3,7 @@
 //! Central registry for discovering and instantiating XSPICE code models.
 //! Supports both built-in models and dynamically loaded external models.
 
+use super::declaration::{CodeModelDeclaration, RegisteredModel};
 use super::traits::CodeModel;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct CodeModelRegistry {
     /// Registered models by name (lowercase)
-    models: HashMap<String, Arc<dyn CodeModel>>,
+    models: HashMap<String, RegisteredModel>,
 }
 
 #[inline]
@@ -49,16 +50,30 @@ impl CodeModelRegistry {
         registry
     }
 
-    /// Register a code model
+    /// Register a code model the simulator evaluates
     ///
     /// The model is registered under its name (case-insensitive).
     pub fn register(&mut self, model: Arc<dyn CodeModel>) {
-        let name = canonical_model_key(model.name());
-        self.models.insert(name, model);
+        self.insert(RegisteredModel::Running(model));
     }
 
-    /// Get a code model by name
-    pub fn get(&self, name: &str) -> Option<Arc<dyn CodeModel>> {
+    /// Register the declaration of a code model whose instances are always
+    /// built as native elements.
+    pub fn declare(&mut self, model: CodeModelDeclaration) {
+        self.insert(RegisteredModel::Declared(Arc::new(model)));
+    }
+
+    fn insert(&mut self, model: RegisteredModel) {
+        self.models.insert(canonical_model_key(model.name()), model);
+    }
+
+    /// Get a code model by name, if the simulator evaluates it.
+    pub fn running(&self, name: &str) -> Option<Arc<dyn CodeModel>> {
+        self.get(name)?.running()
+    }
+
+    /// Get a code model of either kind by name
+    pub fn get(&self, name: &str) -> Option<RegisteredModel> {
         let key = canonical_model_lookup_key(name);
         self.models.get(key.as_ref()).cloned()
     }
@@ -86,59 +101,34 @@ impl CodeModelRegistry {
 
     /// Register all built-in models
     pub fn register_builtins(&mut self) {
+        // The models whose instances are always built as native elements
+        for model in super::models::declarations() {
+            self.declare(model);
+        }
+
         // Analog behavioral models
-        self.register(Arc::new(super::models::Gain));
-        self.register(Arc::new(super::models::Summer));
-        self.register(Arc::new(super::models::Multiplier));
-        self.register(Arc::new(super::models::Divider));
-        self.register(Arc::new(super::models::DivideAlias));
-        self.register(Arc::new(super::models::PiecewiseLinear));
-        self.register(Arc::new(super::models::PiecewiseLinearTimeSeries));
         self.register(Arc::new(super::models::FileSource));
         self.register(Arc::new(super::models::FileSourceAlias));
         self.register(Arc::new(super::models::Table2D));
         self.register(Arc::new(super::models::Table3D));
         self.register(Arc::new(super::models::MultiInputPwl));
-        self.register(Arc::new(super::models::Spice2Poly));
-        self.register(Arc::new(super::models::IcmSpice2Poly));
         self.register(Arc::new(super::models::Xfer));
-        self.register(Arc::new(super::models::SXfer));
         self.register(Arc::new(super::models::SineOscillator));
         self.register(Arc::new(super::models::SquareOscillator));
         self.register(Arc::new(super::models::TriangleOscillator));
-        self.register(Arc::new(super::models::Limiter));
-        self.register(Arc::new(super::models::ControlledLimiter));
-        self.register(Arc::new(super::models::HysteresisBlock));
         self.register(Arc::new(super::models::AnalogDelayLine));
         self.register(Arc::new(super::models::AnalogStateReturn));
         self.register(Arc::new(super::models::AnalogOneShot));
-        self.register(Arc::new(super::models::Integrator));
-        self.register(Arc::new(super::models::IntegratorAlias));
-        self.register(Arc::new(super::models::Differentiator));
-        self.register(Arc::new(super::models::DifferentiatorAlias));
         self.register(Arc::new(super::models::SlewRateFollower));
-        self.register(Arc::new(super::models::AnalogSwitch));
-        self.register(Arc::new(super::models::Potentiometer));
-        self.register(Arc::new(super::models::Pswitch));
-        self.register(Arc::new(super::models::Sidiode));
-        self.register(Arc::new(super::models::Zener));
-        self.register(Arc::new(super::models::Memristor));
         self.register(Arc::new(super::models::Core));
         self.register(Arc::new(super::models::CapacitorAlias));
         self.register(Arc::new(super::models::CapacitorIc));
         self.register(Arc::new(super::models::InductorAlias));
         self.register(Arc::new(super::models::InductorIc));
-        self.register(Arc::new(super::models::CapacitanceMeter));
-        self.register(Arc::new(super::models::InductanceMeter));
-        self.register(Arc::new(super::models::LcCouple));
-        self.register(Arc::new(super::models::Ilimit));
         self.register(Arc::new(super::models::SeeGenerator));
         self.register(Arc::new(super::models::SeeGeneratorAlias));
-        self.register(Arc::new(super::models::CoupledMicrostripLine));
         self.register(Arc::new(super::models::CoupledTransmissionLine));
         self.register(Arc::new(super::models::GenericTransmissionLine));
-        self.register(Arc::new(super::models::MicrostripLine));
-        self.register(Arc::new(super::models::MicrostripOpenEnd));
 
         // Debug/example models
         self.register(Arc::new(super::models::PrintParamTypes));

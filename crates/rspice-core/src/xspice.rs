@@ -9,7 +9,7 @@
 //! ┌─────────────────────────────────────────────────────────────────┐
 //! │                     XSPICE Subsystem                            │
 //! ├─────────────────────────────────────────────────────────────────┤
-//! │  CodeModelRegistry ─────► Built-in Models (gain, d_source...)   │
+//! │  CodeModelRegistry ─────► Built-in Models (slew, d_source...)   │
 //! │         │                                                       │
 //! │         ▼                                                       │
 //! │  XspiceInstance ◄────── CmContext (runtime state)               │
@@ -21,9 +21,12 @@
 //!
 //! # Code Model Types
 //!
-//! - **Analog Models**: Behavioral blocks (gain, summer, multiplier, etc.)
+//! - **Analog Models**: Behavioral blocks (slew, delay, sine, etc.)
 //! - **Digital Models**: Event-driven logic (gates, flip-flops, RAM)
 //! - **A/D-D/A Bridges**: Interface converters between domains
+//!
+//! The models whose instances are always built as native elements (gain, pwl,
+//! int and the like) are registered as declarations: see [`RegisteredModel`].
 //!
 //! # Usage
 //!
@@ -35,13 +38,14 @@
 //! registry.register_builtins();
 //!
 //! // Instantiate a code model
-//! let model = registry.get("gain").unwrap();
+//! let model = registry.running("slew").unwrap();
 //! let instance = XspiceInstance::new("A1", model, &ports, &params);
 //! ```
 
 mod context;
 mod copy_on_write;
 mod data_file;
+mod declaration;
 mod digital;
 mod event;
 #[doc(hidden)]
@@ -126,6 +130,8 @@ pub use data_file::read_to_string as read_data_file_to_string;
 pub use data_file::read_to_string_limited as read_data_file_to_string_limited;
 pub(crate) use data_file::registered_contents as registered_data_file;
 pub use data_file::{register_data_file, register_data_file_with_limits, unregister_data_file};
+pub(crate) use declaration::InstanceParameters;
+pub use declaration::{CodeModelDeclaration, RegisteredModel};
 pub use digital::{DigitalState, DigitalStrength, DigitalValue};
 pub(crate) use event::EventNodeMap;
 pub use event::EventValue;

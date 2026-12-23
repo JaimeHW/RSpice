@@ -5523,6 +5523,21 @@ fn resolve_generated_xspice_model(
     })
 }
 
+/// The code model of an instance the simulator evaluates. The instances of
+/// every other model became native elements before the circuit was built.
+fn running_code_model(
+    resolved: &ResolvedXspiceModel,
+    element: &str,
+) -> Result<std::sync::Arc<dyn crate::xspice::CodeModel>, SimulationError> {
+    resolved.code_model.running().ok_or_else(|| {
+        SimulationError::Circuit(format!(
+            "'{element}' is an instance of the code model '{}', which only native elements \
+             stand for, and it reached the circuit as a code model",
+            resolved.code_model.name()
+        ))
+    })
+}
+
 /// The refusal of an element a template may not write.
 fn unsupported_template_element(template_key: &str, element: &str) -> SimulationError {
     SimulationError::Circuit(format!(
@@ -5561,7 +5576,7 @@ fn add_generated_xspice_auto_bridge_instance(
 
     let mut instance = crate::xspice::XspiceInstance::new_with_string_vectors(
         element.name.clone(),
-        resolved_model.code_model.clone(),
+        running_code_model(&resolved_model, &element.name)?,
         connections,
         &resolved_model.numeric_params,
         CodeModelVectorParams {
@@ -6278,7 +6293,7 @@ fn add_planned_xspice_auto_bridge(
         if bridge.kind == XspiceAutoBridgeKind::RealToV {
             std::sync::Arc::new(crate::xspice::models::RealBoundaryToVoltage)
         } else {
-            circuit.xspice_registry.get(model_name).ok_or_else(|| {
+            circuit.xspice_registry.running(model_name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "Failed to resolve generated XSPICE auto-bridge model '{}'",
                     model_name
@@ -8219,8 +8234,6 @@ impl Engine {
         circuit.diodes.devices.reserve(diode_count);
         let mut diode_model_setups: HashMap<*const crate::netlist::ModelDef, DiodeModelSetup> =
             HashMap::new();
-        // What cmeters and lmeters read, gathered once.
-        let mut meter_readings: Option<XspiceMeterReadings<'_, '_>> = None;
         for (element_index, element) in flat_elements.iter().enumerate() {
             if element_index.is_multiple_of(64) {
                 check_build_abort(abort)?;
@@ -12348,29 +12361,6 @@ impl Engine {
                         // their category across the construction boundary.
                         error => error,
                     })?;
-                    let mut numeric_params = resolved_model.numeric_params.clone();
-                    if let Some(kind) = xspice_meter_kind(resolved_model.code_model.name()) {
-                        let measured = meter_readings
-                            .get_or_insert_with(|| {
-                                XspiceMeterReadings::new(
-                                    netlist,
-                                    &flat_elements,
-                                    self.config.temperature,
-                                    self.config.spice_dialect,
-                                )
-                            })
-                            .measured_value(XspiceMeterProbe {
-                                element_name: &element.name,
-                                model_name: model,
-                                ports,
-                                kind,
-                            })?;
-                        numeric_params.push((
-                            crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM.to_string(),
-                            measured,
-                        ));
-                    }
-
                     let ports_spec = resolved_model.code_model.ports().to_vec();
                     let connections = coerce_xspice_connections(
                         &mut circuit,
@@ -12381,9 +12371,9 @@ impl Engine {
                     )?;
                     let mut instance = crate::xspice::XspiceInstance::new_with_string_vectors(
                         element.name.clone(),
-                        resolved_model.code_model.clone(),
+                        running_code_model(&resolved_model, &element.name)?,
                         connections,
-                        &numeric_params,
+                        &resolved_model.numeric_params,
                         CodeModelVectorParams {
                             string_params: &resolved_model.string_params,
                             string_vector_params: &resolved_model.string_vector_params,

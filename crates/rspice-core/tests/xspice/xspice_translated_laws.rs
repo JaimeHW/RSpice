@@ -216,6 +216,34 @@ fn pswitch_refuses_a_control_resistance_with_no_finite_conductance() {
     assert!(error.contains("r_cntl_in"), "{error}");
 }
 
+/// A meter puts out its gain times the capacitance or inductance at its input
+/// node, and a product past the double range is refused by the instance.
+/// `lmeter` reads the inductors there in parallel with the 1e12 H that
+/// ngspice's `cm_netlist_get_l` starts its sum from.
+#[test]
+fn a_meter_reads_its_gain_times_the_element_at_its_input() {
+    let deck = |meter: &str, element: &str, gain: &str| {
+        format!(
+            "* meter\n{element}\nrin in 0 1\na1 in out law\nrload out 0 1k\n\
+             .model law {meter}(gain={gain})\n.end\n"
+        )
+    };
+    for (meter, element, reading) in [
+        ("cmeter", "c1 in 0 3", 3.0),
+        ("lmeter", "l1 in 0 3", 1.0 / (1.0 / 1.0e12 + 1.0 / 3.0)),
+    ] {
+        near(op_out(&deck(meter, element, "2")), 2.0 * reading, 1.0e-12);
+        let error = Engine::default()
+            .run_dc_op(&parse(&deck(meter, element, "1e308")))
+            .expect_err("the product overflows")
+            .to_string();
+        assert!(
+            error.to_ascii_lowercase().contains("'a1'") && error.contains("not a finite number"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn sidiode_conducts_through_its_on_resistance() {
     let (current, conductance) = drawn(

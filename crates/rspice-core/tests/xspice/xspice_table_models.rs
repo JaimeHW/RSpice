@@ -1016,7 +1016,7 @@ fn table_models_accept_and_clamp_verbose_outside_official_range_like_ngspice() {
         ),
     ] {
         let model = registry
-            .get(model_name)
+            .running(model_name)
             .unwrap_or_else(|| panic!("{model_name} is registered"));
 
         for verbose in [-1.0, 3.0] {

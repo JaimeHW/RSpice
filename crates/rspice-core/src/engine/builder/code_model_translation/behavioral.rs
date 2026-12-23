@@ -199,7 +199,7 @@ impl Emitter<'_> {
 pub(super) fn translate_mult(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let inputs = ports.require(owner, "mult", "in", ports.vector_input("in"))?;
@@ -249,7 +249,7 @@ pub(super) fn translate_mult(
 pub(super) fn translate_divide(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let num = ports.require(owner, "divide", "num", ports.input("num"))?;
@@ -332,7 +332,7 @@ pub(super) fn translate_divide(
 pub(super) fn translate_limit(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "limit", "in", ports.input("in"))?;
@@ -496,7 +496,7 @@ fn climit_law(raw: Expr, low: Expr, high: Expr, limit_range: f64, fraction: bool
 pub(super) fn translate_climit(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "climit", "in", ports.input("in"))?;
@@ -521,13 +521,13 @@ pub(super) fn translate_climit(
 }
 
 /// A lookup's corner half-width as the code models clamp it.
-fn input_domain(instance: &XspiceInstance) -> f64 {
+fn input_domain(instance: &InstanceParameters) -> f64 {
     instance.param("input_domain").clamp(1.0e-12, 0.5)
 }
 
 /// The (x, y) points of two arrays the code model's `init` has checked are
 /// as long as each other, finite and, but for core's, strictly increasing.
-fn points(instance: &XspiceInstance, x: &str, y: &str) -> Vec<(f64, f64)> {
+fn points(instance: &InstanceParameters, x: &str, y: &str) -> Vec<(f64, f64)> {
     let x = instance.real_vector_param(x).unwrap_or(&[]);
     let y = instance.real_vector_param(y).unwrap_or(&[]);
     x.iter().copied().zip(y.iter().copied()).collect()
@@ -538,7 +538,7 @@ fn points(instance: &XspiceInstance, x: &str, y: &str) -> Vec<(f64, f64)> {
 fn pwl_table(
     owner: &str,
     model: &str,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<LookupTable, SimulationError> {
     let points = points(instance, "x_array", "y_array");
     let domain = input_domain(instance);
@@ -579,7 +579,7 @@ fn pwl_table(
 pub(super) fn translate_pwl(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "pwl", "in", ports.input("in"))?;
@@ -603,7 +603,7 @@ pub(super) fn translate_pwl(
 pub(super) fn translate_pwlts(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let output = ports.require(owner, "pwlts", "out", ports.output("out"))?;
@@ -627,7 +627,7 @@ pub(super) fn translate_pwlts(
 pub(super) fn translate_core(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<bool, SimulationError> {
     // The code model's `init` has checked `mode` is an integer; it rounds
     // and clamps it to 1 (pwl) or 2 (hysteresis).
@@ -668,7 +668,7 @@ pub(super) fn translate_core(
 pub(super) fn translate_aswitch(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let control = ports.require(owner, "aswitch", "cntl_in", ports.input("cntl_in"))?;
@@ -738,7 +738,7 @@ pub(super) fn translate_aswitch(
 pub(super) fn translate_zener(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     const VT: f64 = 0.026;
     let owner = emitter.owner;
@@ -816,7 +816,7 @@ pub(super) fn translate_zener(
 pub(super) fn translate_pswitch(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let (cntl_pos, cntl_neg) =
@@ -912,7 +912,7 @@ pub(super) fn translate_pswitch(
 pub(super) fn translate_sidiode(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let (pos, neg) = ports.require(owner, "sidiode", "ds", ports.conductance("ds"))?;
@@ -1018,7 +1018,7 @@ fn next_powers(powers: &mut [usize]) {
 pub(super) fn translate_spice2poly(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let inputs = ports.require(owner, "spice2poly", "in", ports.vector_input("in"))?;
@@ -1090,7 +1090,7 @@ fn fade(distance: Expr, width: f64) -> Expr {
 
 /// The limits of `int` and `d_dt`, the lower first as their code models
 /// order them.
-fn output_limits(instance: &XspiceInstance) -> (f64, f64) {
+fn output_limits(instance: &InstanceParameters) -> (f64, f64) {
     let (lower, upper) = (
         instance.param("out_lower_limit"),
         instance.param("out_upper_limit"),
@@ -1116,7 +1116,7 @@ fn output_limits(instance: &XspiceInstance) -> (f64, f64) {
 pub(super) fn translate_int(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "int", "in", ports.input("in"))?;
@@ -1187,7 +1187,7 @@ pub(super) fn translate_int(
 pub(super) fn translate_d_dt(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "d_dt", "in", ports.input("in"))?;
@@ -1260,7 +1260,7 @@ pub(super) fn translate_d_dt(
 pub(super) fn translate_memristor(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
     newton: NewtonTolerance,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
@@ -1378,7 +1378,7 @@ fn discontinuity(x: Expr, x_lower: f64, y_lower: f64, x_upper: f64, y_upper: f64
 pub(super) fn translate_ilimit(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "ilimit", "in", ports.input("in"))?;
@@ -1561,7 +1561,7 @@ pub(super) fn translate_ilimit(
 pub(super) fn translate_hyst(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let input = ports.require(owner, "hyst", "in", ports.input("in"))?;

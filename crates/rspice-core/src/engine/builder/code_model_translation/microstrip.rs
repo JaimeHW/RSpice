@@ -62,7 +62,7 @@ const OPEN_END: Choices<OpenEndFormulas> = &[
 /// `device` has none of that number.
 fn chosen<T: Copy>(
     owner: &str,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
     parameter: &str,
     device: &'static str,
     choice: &'static str,
@@ -91,7 +91,7 @@ fn chosen<T: Copy>(
 }
 
 /// Tell a deck that sets `TRANMODEL` what becomes of it.
-fn note_transient_model(owner: &str, instance: &XspiceInstance) {
+fn note_transient_model(owner: &str, instance: &InstanceParameters) {
     if instance.param_was_provided("tranmodel") {
         let stated = crate::log_scope::warn_line!("{}", microstrip_transient_model_message(owner));
         crate::notice::record(
@@ -103,7 +103,7 @@ fn note_transient_model(owner: &str, instance: &XspiceInstance) {
     }
 }
 
-fn substrate(instance: &XspiceInstance) -> Substrate {
+fn substrate(instance: &InstanceParameters) -> Substrate {
     Substrate {
         permittivity: instance.param("er"),
         height: instance.param("h"),
@@ -162,7 +162,7 @@ fn emit(emitter: &mut Emitter<'_>, formulas: Formulas, terminals: Vec<(String, S
 }
 
 /// The strip an `mlin` or an `msopen` describes.
-fn strip(owner: &str, instance: &XspiceInstance, device: &'static str) -> Microstrip {
+fn strip(owner: &str, instance: &InstanceParameters, device: &'static str) -> Microstrip {
     Microstrip::new(
         substrate(instance),
         instance.param("w"),
@@ -189,7 +189,7 @@ fn strip(owner: &str, instance: &XspiceInstance, device: &'static str) -> Micros
 pub(super) fn translate_mlin(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let terminals = vec![
@@ -212,7 +212,7 @@ pub(super) fn translate_mlin(
 pub(super) fn translate_cpmlin(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let mut terminals = Vec::with_capacity(4);
@@ -256,7 +256,7 @@ pub(super) fn translate_cpmlin(
 pub(super) fn translate_msopen(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let terminal = ports.require(owner, "msopen", "p1", ports.conductance("p1"))?;

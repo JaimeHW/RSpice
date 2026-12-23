@@ -35,7 +35,8 @@ use crate::netlist::rational_realization::{
 };
 use crate::netlist::{CodeModelTranslationRole, ElementProvenance, SourceMultiplicity, SourceSpec};
 use crate::xspice::{
-    AnalogInputConnection, CodeModelRegistry, PortConnection, PortSpec, PortType, XspiceInstance,
+    AnalogInputConnection, CodeModelRegistry, InstanceParameters, PortConnection, PortSpec,
+    PortType,
 };
 
 /// What a translation needs from the build besides the deck.
@@ -402,31 +403,16 @@ fn translate_instance(
         &element.name,
         resolved.code_model.name(),
     )?;
-    let mut numeric_params = resolved.numeric_params.clone();
-    let meter = match model_type {
-        "cmeter" => Some(XspiceMeterKind::Capacitance),
-        "lmeter" => Some(XspiceMeterKind::Inductance),
-        _ => None,
-    };
-    if let Some(kind) = meter {
-        let measured = meter_readings.measured_value(XspiceMeterProbe {
+    let measured = match xspice_meter_kind(model_type) {
+        Some(kind) => meter_readings.measured_value(XspiceMeterProbe {
             element_name: &element.name,
             model_name: model,
             ports,
             kind,
-        })?;
-        numeric_params.push((
-            crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM.to_string(),
-            measured,
-        ));
-    }
-    let instance = validated_instance(
-        element,
-        &resolved,
-        &numeric_params,
-        connections.clone(),
-        settings.resource_limits,
-    )?;
+        })?,
+        None => 0.0,
+    };
+    let instance = validated_instance(element, &resolved, &connections, settings.resource_limits)?;
     let ports = Ports {
         specs: resolved.code_model.ports(),
         connections: &connections,
@@ -437,7 +423,7 @@ fn translate_instance(
         "gain" => translate_gain(&mut emitter, &ports, &instance)?,
         "summer" => translate_summer(&mut emitter, &ports, &instance)?,
         "potentiometer" => translate_potentiometer(&mut emitter, &ports, &instance)?,
-        "cmeter" | "lmeter" => translate_meter(&mut emitter, &ports, &instance)?,
+        "cmeter" | "lmeter" => translate_meter(&mut emitter, &ports, &instance, measured)?,
         "s_xfer" => translate_s_xfer(&mut emitter, &ports, &instance)?,
         "lcouple" => translate_lcouple(&mut emitter, &ports, &instance)?,
         "capacitoric" | "inductoric" => {
@@ -514,22 +500,20 @@ fn translate_instance(
     }))
 }
 
-/// The code model's own instance, built and initialized as the host builds
-/// it, under the run's limits, so its declarations default and validate
-/// every parameter and its `init` refuses what it refuses, in the same words.
-/// Translations read their parameters from it.
+/// The A-card's parameters, defaulted and validated by the code model's
+/// declarations under the run's limits, and refused where the model refuses
+/// them, in its words. Translations read their parameters from it.
 fn validated_instance(
     element: &Element,
     resolved: &ResolvedXspiceModel,
-    numeric_params: &[(String, f64)],
-    connections: Vec<PortConnection>,
+    connections: &[PortConnection],
     resource_limits: crate::resource::ResourceLimits,
-) -> Result<XspiceInstance, SimulationError> {
-    let mut instance = XspiceInstance::new_with_string_vectors(
-        element.name.clone(),
-        resolved.code_model.clone(),
+) -> Result<InstanceParameters, SimulationError> {
+    let mut instance = InstanceParameters::new(
+        &element.name,
+        &resolved.code_model,
         connections,
-        numeric_params,
+        &resolved.numeric_params,
         CodeModelVectorParams {
             string_params: &resolved.string_params,
             string_vector_params: &resolved.string_vector_params,
@@ -544,12 +528,14 @@ fn validated_instance(
         )
     })?;
     instance.set_resource_limits(resource_limits);
-    instance.init().map_err(|error| {
-        SimulationError::Circuit(format!(
-            "Failed to initialize XSPICE instance '{}': {}",
-            element.name, error
-        ))
-    })?;
+    instance
+        .check(&element.name, &resolved.code_model)
+        .map_err(|error| {
+            SimulationError::Circuit(format!(
+                "Failed to initialize XSPICE instance '{}': {}",
+                element.name, error
+            ))
+        })?;
     Ok(instance)
 }
 
@@ -1045,7 +1031,7 @@ fn reject_hidden_node_collisions(
 fn translate_gain(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let input = ports.require(emitter.owner, "gain", "in", ports.input("in"))?;
     let output = ports.require(emitter.owner, "gain", "out", ports.output("out"))?;
@@ -1062,7 +1048,7 @@ fn translate_gain(
 fn translate_summer(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let inputs = ports.require(emitter.owner, "summer", "in", ports.vector_input("in"))?;
     let output = ports.require(emitter.owner, "summer", "out", ports.output("out"))?;
@@ -1100,7 +1086,7 @@ fn translate_summer(
 fn translate_potentiometer(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner;
     let r0 = ports.require(owner, "potentiometer", "r0", ports.conductance_node("r0"))?;
@@ -1155,17 +1141,17 @@ fn noiseless_resistor(value: f64) -> ElementKind {
     }
 }
 
-/// `cmeter` and `lmeter`: the output is a constant, the gain times the
-/// capacitance or inductance the build measured at the input node.
+/// `cmeter` and `lmeter`: the output is a constant, the gain times
+/// `measured`, the capacitance or inductance at the input node.
 fn translate_meter(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
+    measured: Value,
 ) -> Result<(), SimulationError> {
     let model = emitter.model_type;
     let output = ports.require(emitter.owner, model, "out", ports.output("out"))?;
-    let value = instance.param("gain")
-        * instance.param(crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM);
+    let value = instance.param("gain") * measured;
     if !value.is_finite() {
         return Err(SimulationError::Circuit(format!(
             "XSPICE instance '{}' ({model}): its gain times the value it measures is not a \
@@ -1192,7 +1178,7 @@ fn translate_meter(
 fn translate_s_xfer(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let input = ports.require(emitter.owner, "s_xfer", "in", ports.input("in"))?;
     let output = ports.require(emitter.owner, "s_xfer", "out", ports.output("out"))?;
@@ -1316,7 +1302,7 @@ impl RealizationSink for TranslatedStates<'_, '_> {
 fn translate_lcouple(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<(), SimulationError> {
     let (l_pos, l_neg) = ports.require(emitter.owner, "lcouple", "l", ports.hybrid("l"))?;
     let (m_pos, m_neg) =
@@ -1383,7 +1369,7 @@ fn translate_lcouple(
 fn translate_reactive(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
     model_type: &'static str,
 ) -> Result<(), SimulationError> {
     let owner = emitter.owner.to_string();
@@ -1449,7 +1435,7 @@ const DELAY_NONE: f64 = 1.0e-18;
 fn translate_delay(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<bool, SimulationError> {
     if instance.param("has_delay_cnt") > 0.5 {
         return Ok(false);
@@ -1533,7 +1519,7 @@ fn translate_delay(
 fn translate_filesource(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<bool, SimulationError> {
     let owner = emitter.owner;
@@ -1593,7 +1579,7 @@ fn translate_filesource(
 fn translate_cpline(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<bool, SimulationError> {
     if instance.param("ae") > 0.0 || instance.param("ao") > 0.0 {
         return Ok(false);
@@ -1705,7 +1691,7 @@ fn translate_cpline(
 fn translate_tline(
     emitter: &mut Emitter<'_>,
     ports: &Ports<'_>,
-    instance: &XspiceInstance,
+    instance: &InstanceParameters,
 ) -> Result<bool, SimulationError> {
     let attenuation = instance.param("a");
     if attenuation < 0.0 {
@@ -1760,7 +1746,29 @@ fn translate_tline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xspice::CodeModel;
+    use crate::xspice::RegisteredModel;
+
+    /// A model the registry only declares has nothing to evaluate, so every
+    /// card of it has to translate. The translated models that can still leave
+    /// a card to the simulator are these, and the registry runs them.
+    #[test]
+    fn the_models_with_only_a_declaration_always_translate() {
+        const CAN_STAY: [&str; 7] = [
+            "tline",
+            "capacitoric",
+            "inductoric",
+            "core",
+            "delay",
+            "filesource",
+            "cpline",
+        ];
+        let registry = CodeModelRegistry::with_builtins();
+        for name in registry.model_names() {
+            let declared = matches!(registry.get(name), Some(RegisteredModel::Declared(_)));
+            let always = translated_name(name).is_some_and(|name| !CAN_STAY.contains(&name));
+            assert_eq!(declared, always, "{name}");
+        }
+    }
 
     /// A code model registered under a second name runs on the code-model
     /// host when only its first name translates, and the periodic analyses
@@ -1771,7 +1779,7 @@ mod tests {
         let registry = CodeModelRegistry::with_builtins();
         // The interface by name and type: a second name may lack the limits
         // the metadata overlay adds under the first.
-        let interface = |model: &dyn CodeModel| {
+        let interface = |model: &RegisteredModel| {
             let ports: Vec<_> = model
                 .ports()
                 .iter()
@@ -1794,7 +1802,7 @@ mod tests {
             let model = registry.get(name).expect("a listed model is registered");
             let shares = TRANSLATED_MODELS.iter().copied().find(|translated| {
                 let translated = registry.get(translated).expect("a translated model");
-                interface(model.as_ref()) == interface(translated.as_ref())
+                interface(&model) == interface(&translated)
             });
             if let Some(translated) = shares {
                 assert!(

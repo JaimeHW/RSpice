@@ -18,7 +18,7 @@ fn validate_registry(registry: &CodeModelRegistry, model_names: &[&str]) -> Vec<
     let mut errors = Vec::new();
 
     for model_name in PINNED_CONTRACT_INTERFACES {
-        let Some(model) = registry.get(model_name) else {
+        let Some(model) = registry.running(model_name) else {
             errors.push(format!("pinned interface '{model_name}' is not registered"));
             continue;
         };

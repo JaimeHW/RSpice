@@ -34,7 +34,7 @@
 
 use super::*;
 use crate::netlist::PspiceUTiming;
-use crate::xspice::CodeModel;
+use crate::xspice::RegisteredModel;
 
 /// An output that drives an interface the deck defines, with its I/O
 /// model's switching times at its DtoA level.
@@ -217,14 +217,14 @@ pub(super) fn adjust(
             let mut element = elements[index].clone();
             element.name = format!("{}$COPY{copy}", element.name);
             drive_only(&mut element, &outputs, *change);
-            change_delays(&mut element, &*code_model, model_card.as_ref(), *change);
+            change_delays(&mut element, &code_model, model_card.as_ref(), *change);
             copies.push(element);
         }
         let element = &mut elements[index];
         if changes.len() > 1 {
             drive_only(element, &outputs, changes[0]);
         }
-        change_delays(element, &*code_model, model_card.as_ref(), changes[0]);
+        change_delays(element, &code_model, model_card.as_ref(), changes[0]);
     }
     elements.extend(copies);
 }
@@ -250,7 +250,7 @@ fn drive_only(element: &mut Element, outputs: &[Output], change: Change) {
 /// Change the delay parameters of `element`, of `code_model`, by `change`.
 fn change_delays(
     element: &mut Element,
-    code_model: &dyn CodeModel,
+    code_model: &RegisteredModel,
     card: Option<&ModelDef>,
     change: Change,
 ) {
@@ -279,7 +279,7 @@ fn change_delays(
 /// nonnegative.
 fn change_delay(
     element: &mut Element,
-    code_model: &dyn CodeModel,
+    code_model: &RegisteredModel,
     card: Option<&ModelDef>,
     name: &str,
     by: Value,
@@ -319,7 +319,7 @@ fn change_delay(
     }
 }
 
-fn default_of(code_model: &dyn CodeModel, name: &str) -> Value {
+fn default_of(code_model: &RegisteredModel, name: &str) -> Value {
     code_model
         .parameters()
         .iter()
