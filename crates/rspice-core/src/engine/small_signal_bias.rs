@@ -346,6 +346,8 @@ impl Engine {
         {
             circuit.accept_mixed_equilibrium(bias)?;
         }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = bias;
         Ok(self.held_findings(circuit))
     }
 
