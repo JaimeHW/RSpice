@@ -2078,10 +2078,14 @@ impl TransientCapturePlan {
             .map(|name| {
                 if crate::xspice::is_auto_bridge_name(name) {
                     // An inserted converter's output branch is plumbing the
-                    // deck never named: a blanket selection leaves it out and
-                    // a `.save` naming it keeps it.
+                    // deck never named: a blanket selection or a pattern
+                    // leaves it out and a `.save` naming it keeps it.
                     return !netlist.saves.keeps_everything()
-                        && netlist.saves.selects(&format!("I({name})"));
+                        && netlist.saves.selects(&format!("I({name})"))
+                        && netlist.saves.signals.iter().any(|signal| {
+                            matches!(signal, SaveSignal::Current(saved)
+                                if crate::xspice::is_auto_bridge_name(saved))
+                        });
                 }
                 let is_xyce_voltage_source = xyce_voltage_sources.is_some_and(|sources| {
                     sources.iter().any(|source| {

@@ -473,6 +473,51 @@ pub(crate) fn project_complex<'a>(
     complex_columns(instance, projected.into_signals(), modules)
 }
 
+/// The power of each of `devices` a save names by pattern, `P(*)` or `W(X1.*)`,
+/// spelled as the save spells it. A power is no column of a result, so a
+/// pattern finds it only where it is listed for it.
+fn saved_power_signals<'a>(
+    netlist: &rspice_core::Netlist,
+    instance: &str,
+    devices: impl Iterator<Item = (&'a str, &'a [Value])> + Clone,
+) -> Result<Vec<ProjectionSourceSignal<'a>>, rspice_core::SimulationError> {
+    let mut signals = Vec::new();
+    for operator in ["P", "W"] {
+        let patterns = rspice_core::netlist::SaveSet {
+            signals: netlist
+                .saves
+                .signals
+                .iter()
+                .filter(|signal| {
+                    matches!(signal, rspice_core::netlist::SaveSignal::Raw(raw)
+                    if raw.contains('*')
+                        && raw.split('(').next().is_some_and(|name| {
+                            name.trim().eq_ignore_ascii_case(operator)
+                        }))
+                })
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        for (device, values) in devices.clone() {
+            if !patterns.selects_power(device) {
+                continue;
+            }
+            let name = format!("{operator}({device})");
+            signals.push(
+                ProjectionSourceSignal::new(
+                    &name,
+                    probe_registry_name(&name),
+                    SignalKind::Scalar,
+                    ProjectionValues::Real(std::borrow::Cow::Borrowed(values)),
+                )
+                .map_err(|error| schema_error(instance, error))?,
+            );
+        }
+    }
+    Ok(signals)
+}
+
 fn schema_error(
     instance: &str,
     error: rspice_core::execution::SignalSchemaError,
@@ -1079,6 +1124,14 @@ fn project_dc_rows(
             }
         }
     }
+    source_signals.extend(saved_power_signals(
+        netlist,
+        "DC",
+        observables.iter().filter_map(|(name, values)| {
+            let device = name.strip_prefix("P(")?.strip_suffix(')')?;
+            Some((device, values.as_slice()))
+        }),
+    )?);
     // A deck that keeps everything, as one that restricts nothing does,
     // keeps each module instance's variables with the instance, named as a
     // deck names them (`X1:vdiff`).
@@ -1167,6 +1220,15 @@ pub(crate) fn transient_export_signals(
     // keeps each module instance's variables the run recorded with the
     // instance, named as a deck names them (`X1:vdiff`).
     let mut source_signals = source_signals;
+    source_signals.extend(saved_power_signals(
+        netlist,
+        "TRAN",
+        result
+            .device_op_traces
+            .iter()
+            .filter(|trace| trace.parameter == "P" && trace.values.len() == result.time.len())
+            .map(|trace| (trace.device_name.as_str(), trace.values.as_slice())),
+    )?);
     if keeps_module_variables(&projection) {
         for trace in &result.device_op_traces {
             if modules

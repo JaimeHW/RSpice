@@ -106,6 +106,10 @@ enum Operand {
 }
 
 impl TokenStream<'_> {
+    pub(super) fn read_aliases_as_top_level(&mut self) {
+        self.tokens.read_aliases_as_top_level();
+    }
+
     pub(super) fn new(tokens: Vec<crate::netlist::lexer::Token>) -> Self {
         Self {
             tokens: crate::netlist::lexer::TokenStream::new(tokens),

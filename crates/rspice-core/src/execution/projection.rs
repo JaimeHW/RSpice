@@ -973,6 +973,10 @@ impl SignalProjection {
                 }
                 continue;
             }
+            // A pattern is a filter: one that names nothing keeps nothing.
+            if is_save_pattern(signal) {
+                continue;
+            }
             if columns
                 .iter()
                 .any(|column| source.is_named(column.descriptor.display_name(), &authored))
@@ -1594,6 +1598,23 @@ fn save_parameters_match(first: &SaveSignal, second: &SaveSignal) -> bool {
             parameter(first) == parameter(second)
         }
         _ => true,
+    }
+}
+
+/// Whether a save names signals by pattern, `V(x1.*)` or PSpice's `D(*)` and
+/// `NOISE(*)`, rather than one signal or an expression that multiplies.
+fn is_save_pattern(signal: &SaveSignal) -> bool {
+    match signal {
+        SaveSignal::Voltage(name) | SaveSignal::Current(name) => name.contains(['*', '?']),
+        SaveSignal::Raw(raw) => raw.split_once('(').is_some_and(|(operator, rest)| {
+            ["D", "E", "NOISE", "P", "W"]
+                .iter()
+                .any(|known| operator.trim().eq_ignore_ascii_case(known))
+                && rest
+                    .strip_suffix(')')
+                    .is_some_and(|name| name.contains(['*', '?']) && !name.contains(['(', ')']))
+        }),
+        SaveSignal::All | SaveSignal::VoltageDiff(..) | SaveSignal::DeviceParam { .. } => false,
     }
 }
 

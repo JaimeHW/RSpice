@@ -1509,10 +1509,11 @@ impl SaveSet {
                 SaveSignal::All => return true,
                 SaveSignal::Voltage(node) => {
                     // A voltage names a node, `v(out)` or the bare `out`;
-                    // never a current, whatever its pattern.
+                    // never a current or a power, whatever its pattern.
                     let node = node.to_ascii_lowercase();
-                    let current = inner_i.is_some() || branch.is_some();
-                    if !current && pattern_selects(&node, inner_v.unwrap_or(var.as_str())) {
+                    let other =
+                        inner_i.is_some() || branch.is_some() || power_save_pattern(&var).is_some();
+                    if !other && pattern_selects(&node, inner_v.unwrap_or(var.as_str())) {
                         return true;
                     }
                 }

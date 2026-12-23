@@ -405,6 +405,7 @@ pub(super) fn parse_command(
             } else {
                 OutputDirectiveKind::Probe
             };
+            stream.read_aliases_as_top_level();
             let request = OutputRequest::from_source(
                 directive,
                 origin.clone(),

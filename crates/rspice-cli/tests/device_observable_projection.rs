@@ -314,3 +314,37 @@ fn unavailable_ac_device_parameter_fails_even_without_an_output_file() {
     );
     cleanup(&dir);
 }
+
+/// The line OrCAD Capture writes into every deck, and power by pattern.
+#[test]
+fn pspice_saves_everything_outside_the_subcircuits() {
+    let deck = |save: &str, analysis: &str| {
+        format!(
+            "saved by pattern\n\
+             V1 in 0 PULSE(0 1 0 1n 1n 5n 10n)\n\
+             X1 in out rr\n\
+             .SUBCKT rr a b\nR1 a m 1k\nR2 m b 1k\n.ENDS\n\
+             RL out 0 2k\n{save}\n{analysis}\n.END\n"
+        )
+    };
+    let columns = |tag: &str, save: &str, analysis: &str| {
+        let (_dir, path, output) = run_source(tag, &deck(save, analysis), "csv");
+        assert_success(&output);
+        let csv = std::fs::read_to_string(path).expect("saved table");
+        csv.lines().next().unwrap_or_default().to_owned()
+    };
+    let capture = ".PROBE V(alias(*)) I(alias(*)) W(alias(*)) D(alias(*)) NOISE(alias(*))";
+    assert_eq!(
+        columns("capture-tran", capture, ".TRAN 1n 10n"),
+        "time,V(IN),V(OUT),I(V1),I(RL),W(V1),W(RL)"
+    );
+    let sweep = columns("capture-dc", capture, ".DC V1 0 1 0.5");
+    assert!(
+        sweep.contains(",W(RL)") && !sweep.contains("X1."),
+        "{sweep}"
+    );
+    assert_eq!(
+        columns("power-pattern", ".SAVE P(X1.*) V(zz*)", ".TRAN 1n 10n"),
+        "time,P(X1.R1),P(X1.R2)"
+    );
+}

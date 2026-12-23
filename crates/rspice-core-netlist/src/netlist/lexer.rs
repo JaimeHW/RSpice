@@ -986,6 +986,23 @@ impl TokenStream {
         Self { tokens, pos: 0 }
     }
 
+    /// Read PSpice's `alias(*)`, every name outside a subcircuit, as the `*`
+    /// of a save, which stays within one level already.
+    pub(super) fn read_aliases_as_top_level(&mut self) {
+        let mut at = self.pos;
+        while let Some([name, open, star, close]) = self.tokens.get(at..at + 4) {
+            if matches!(&name.kind, TokenKind::Ident(name) if name.eq_ignore_ascii_case("alias"))
+                && matches!(open.kind, TokenKind::LParen)
+                && matches!(star.kind, TokenKind::Star)
+                && matches!(close.kind, TokenKind::RParen)
+            {
+                self.tokens.remove(at + 3);
+                self.tokens.drain(at..at + 2);
+            }
+            at += 1;
+        }
+    }
+
     /// Peek at the current token without consuming
     #[inline]
     pub fn peek(&self) -> &Token {
