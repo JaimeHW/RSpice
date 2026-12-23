@@ -695,9 +695,9 @@ mod tests {
     fn a_bundle_holds_two_module_variables_alike_but_for_case() {
         let bundle = |names: [&str; 2]| {
             let analysis = AnalysisResult::new(1, AnalysisType::Transient, "Two cases", 0.0)
-                .with_waveforms(names.map(|name| {
+                .with_waveforms(Vec::from(names.map(|name| {
                     RetainedWaveform::new(name, vec![0.0, 1.0], vec![0.5, name.len() as f64])
-                }));
+                })));
             let waveforms = analysis.waveforms.iter().collect::<Vec<_>>();
             let projected = project_native_bundle(&analysis, &waveforms, WaveformDomain::Transient)
                 .map_err(|error| error.to_string())?;
