@@ -167,15 +167,25 @@ fn distributed_rc_h1dash_twice_integral(time: Value, c_by_r: Value) -> Value {
     (4.0 * c_by_r * time / std::f64::consts::PI).sqrt()
 }
 
+/// What the h2 and h3dash integrals share at one time: `erfc(sqrt(x))` and
+/// `exp(-x)` with `x = RC*len^2 / 4t`. They are most of a long history's cost.
 #[inline]
-fn distributed_rc_h2_twice_integral(time: Value, rc_len_squared: Value) -> Value {
+fn distributed_rc_diffusion(time: Value, rc_len_squared: Value) -> (Value, Value) {
     if time == 0.0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let temp = rc_len_squared / (4.0 * time);
-    let erfc = complementary_error_function(temp.sqrt());
+    (complementary_error_function(temp.sqrt()), (-temp).exp())
+}
+
+#[inline]
+fn distributed_rc_h2_twice_integral(
+    time: Value,
+    rc_len_squared: Value,
+    (erfc, exp): (Value, Value),
+) -> Value {
     (time + 0.5 * rc_len_squared) * erfc
-        - (time * rc_len_squared / std::f64::consts::PI).sqrt() * (-temp).exp()
+        - (time * rc_len_squared / std::f64::consts::PI).sqrt() * exp
 }
 
 #[inline]
@@ -183,14 +193,9 @@ fn distributed_rc_h3dash_twice_integral(
     time: Value,
     c_by_r: Value,
     rc_len_squared: Value,
+    (erfc, exp): (Value, Value),
 ) -> Value {
-    if time == 0.0 {
-        return 0.0;
-    }
-    let temp = rc_len_squared / (4.0 * time);
-    let erfc = complementary_error_function(temp.sqrt());
-    let value =
-        2.0 * (time / std::f64::consts::PI).sqrt() * (-temp).exp() - rc_len_squared.sqrt() * erfc;
+    let value = 2.0 * (time / std::f64::consts::PI).sqrt() * exp - rc_len_squared.sqrt() * erfc;
     c_by_r.sqrt() * value
 }
 
@@ -239,12 +244,14 @@ pub(in crate::device::transmission_line) fn distributed_rc_coefficients(
     let h1dash_first = h1_dummy;
     let h1_relval = (h1_dummy * reltol).abs();
 
-    let mut h2_hivalue = distributed_rc_h2_twice_integral(delta_first, rc_len_squared);
+    let diffusion = distributed_rc_diffusion(delta_first, rc_len_squared);
+    let mut h2_hivalue = distributed_rc_h2_twice_integral(delta_first, rc_len_squared, diffusion);
     let mut h2_dummy = h2_hivalue / delta_first;
     let h2_first = h2_dummy;
     let h2_relval = (h2_dummy * reltol).abs();
 
-    let mut h3_hivalue = distributed_rc_h3dash_twice_integral(delta_first, c_by_r, rc_len_squared);
+    let mut h3_hivalue =
+        distributed_rc_h3dash_twice_integral(delta_first, c_by_r, rc_len_squared, diffusion);
     let mut h3_dummy = h3_hivalue / delta_first;
     let h3dash_first = h3_dummy;
     let h3_relval = (h3_dummy * reltol).abs();
@@ -272,10 +279,14 @@ pub(in crate::device::transmission_line) fn distributed_rc_coefficients(
                 do_h1 = false;
             }
         }
+        if !(do_h2 || do_h3) {
+            continue;
+        }
+        let diffusion = distributed_rc_diffusion(hi, rc_len_squared);
         if do_h2 {
             let h2_previous_hivalue = h2_hivalue;
             let h2_previous_dummy = h2_dummy;
-            h2_hivalue = distributed_rc_h2_twice_integral(hi, rc_len_squared);
+            h2_hivalue = distributed_rc_h2_twice_integral(hi, rc_len_squared, diffusion);
             h2_dummy = (h2_hivalue - h2_previous_hivalue) / delta;
             h2[i] = h2_dummy - h2_previous_dummy;
             if h2[i].abs() < h2_relval {
@@ -285,7 +296,8 @@ pub(in crate::device::transmission_line) fn distributed_rc_coefficients(
         if do_h3 {
             let h3_previous_hivalue = h3_hivalue;
             let h3_previous_dummy = h3_dummy;
-            h3_hivalue = distributed_rc_h3dash_twice_integral(hi, c_by_r, rc_len_squared);
+            h3_hivalue =
+                distributed_rc_h3dash_twice_integral(hi, c_by_r, rc_len_squared, diffusion);
             h3_dummy = (h3_hivalue - h3_previous_hivalue) / delta;
             h3dash[i] = h3_dummy - h3_previous_dummy;
             if h3dash[i].abs() < h3_relval {
