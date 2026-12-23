@@ -154,6 +154,11 @@ pub struct CompiledModel {
     /// it; `None` when no choice of records leaves it so.
     #[serde(default)]
     pub periodic_derivative_slots: Option<Vec<u32>>,
+    /// The nested `ddt` records; `None` where the module's body did not say.
+    pub nested_derivatives: Option<Vec<NestedDerivative>>,
+    /// Where the module takes rates to and from; empty where its body did not
+    /// say.
+    pub rate_flow: RateFlow,
     /// The analog operators with state the module's noise depends on, by
     /// record. Required of a stored artifact: read as empty, a missing list
     /// would say the noise depends on none.
@@ -509,6 +514,37 @@ pub struct CompiledParameter {
 
 const fn default_true() -> bool {
     true
+}
+
+/// A `ddt` whose charge holds the value of other `ddt`s of its module, by the
+/// slots their records own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NestedDerivative {
+    /// The outer `ddt`.
+    pub slot: u32,
+    /// The `ddt`s whose values its charge holds, at any depth.
+    pub rates: Vec<u32>,
+}
+
+/// What a quantity of a module is formed from by arithmetic alone, as far as
+/// the next `ddt`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FormedFrom {
+    /// The nodes whose potentials it holds.
+    pub nodes: Vec<StampIndex>,
+    /// The slots of the `ddt`s whose values it holds.
+    pub rates: Vec<u32>,
+}
+
+/// Where a module takes rates to and from: it may differentiate what a node
+/// brings it, and set a node to a rate.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RateFlow {
+    /// The operand of each `ddt`, by the slot of its record.
+    pub operands: Vec<(u32, FormedFrom)>,
+    /// What each direct potential contribution sets its branch to, by stamp
+    /// program.
+    pub voltages: Vec<(usize, FormedFrom)>,
 }
 
 /// One analog operator with state a module's noise depends on, and how.
@@ -1150,6 +1186,13 @@ impl CompiledModel {
     /// or `None` when it cannot sample the module's residual.
     pub fn periodic_derivative_slots(&self) -> Option<&[u32]> {
         self.periodic_derivative_slots.as_deref()
+    }
+
+    /// The `ddt` records of this module whose charge holds the value of
+    /// another of its `ddt`s. A rate that reaches a charge through a node or
+    /// from another instance is not among them.
+    pub fn nested_derivatives(&self) -> &[NestedDerivative] {
+        self.nested_derivatives.as_deref().unwrap_or_default()
     }
 
     /// Where the operator owning slot `slot` of state family `family` (a

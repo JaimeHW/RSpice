@@ -140,6 +140,76 @@ fn nested_ddt_is_pointwise_accurate_after_variable_step_startup() {
     }
 }
 
+/// Where a circuit on the trapezoid has a nested `ddt` and the one inside it
+/// take Gear's rule, a third `ddt` of the module keeps the trapezoid, and so
+/// do all of them from the point on where they are given back to it.
+#[test]
+fn a_nested_ddt_takes_gears_rule_beside_one_on_the_trapezoid() {
+    let mut device = device(&model("I(a) <+ ddt(ddt(V(a)*V(a))) + ddt(3.0*V(a));"));
+    let [nested] = device.nested_derivatives() else {
+        panic!("one ddt holds another's rate");
+    };
+    let [inner] = nested.rates[..] else {
+        panic!("one rate is in its charge");
+    };
+    let slots = [nested.slot as usize, inner as usize];
+    let h = 0.5;
+    let rule = |derivative, previous, older, rate| IntegrationCoefficients {
+        active: true,
+        derivative_scale: derivative / h,
+        previous_value_scale: previous / h,
+        older_value_scale: older / h,
+        previous_derivative_scale: rate,
+    };
+    let trapezoid = rule(2.0, 2.0, 0.0, 1.0);
+    // From rest, the squares are 0, 4, 16 and 25 and three times the voltage
+    // 0, 6, 12 and 15. By Euler's rule their rates are 8 and 12 and the outer
+    // one 16; then by Gear's 32 and 64 beside the trapezoid's 12; then all by
+    // the trapezoid 4, -176 and 0.
+    for (n, voltage, circuit, own, current, slope) in [
+        (1.0, 2.0, rule(1.0, 1.0, 0.0, 0.0), None, 28.0, 22.0),
+        (
+            2.0,
+            4.0,
+            trapezoid,
+            Some(rule(1.5, 2.0, -0.5, 0.0)),
+            76.0,
+            84.0,
+        ),
+        (3.0, 5.0, trapezoid, None, -176.0, 172.0),
+    ] {
+        if own.is_some() {
+            assert!(device.put_ddt_on_gear(&slots));
+            assert!(!device.put_ddt_on_gear(&slots));
+        } else {
+            device.release_ddt_from_gear();
+        }
+        device.set_time(n * h);
+        device.set_timestep(h);
+        device.set_integration_coefficients(circuit);
+        device.set_gear_rule(own);
+        let (mut jacobian, mut rhs) = (0.0, 0.0);
+        device
+            .try_stamp(
+                &[voltage],
+                |_, _, value| jacobian += value,
+                |_, value| rhs += value,
+            )
+            .unwrap();
+        // Whole numbers and halves: every operation is exact.
+        assert_eq!((jacobian, jacobian * voltage - rhs), (slope, current));
+        // The square moves by twice the voltage a volt, and is its half.
+        let square = (0..device.dynamic_charge_count())
+            .find(|&charge| device.charge_ddt_slots(charge) == slots[1..])
+            .expect("the inner ddt has a charge");
+        assert_eq!(
+            device.charge_rounding(square),
+            1.5 * f64::EPSILON * voltage * voltage
+        );
+        device.try_advance_state().unwrap();
+    }
+}
+
 #[test]
 fn nested_sine_converges_as_the_step_shrinks() {
     let errors = [20.0, 10.0, 5.0].map(|step| {

@@ -26,8 +26,8 @@ pub use model::{
     AnalogOperatorOrigin, AssignmentProgram, AssignmentStep, BytecodeProgram, CodeGenerator,
     ColumnAxis, CompiledBranchSource, CompiledModel, CompiledNoiseInjection, CompiledNoiseSource,
     CompiledParameter, CompiledShortingSwitch, CompiledZiFilterDefinition, CompiledZiPolynomial,
-    Instruction, JacobianEntry, LookupTable, NoiseOperatorSite, StampIndex, StampLocation,
-    StampProgram, TableControl, TableDerivative, TableExtrapolation, TableInterpolation,
-    ZiPolynomialLayout, ZiRuntimeLayout,
+    FormedFrom, Instruction, JacobianEntry, LookupTable, NestedDerivative, NoiseOperatorSite,
+    RateFlow, StampIndex, StampLocation, StampProgram, TableControl, TableDerivative,
+    TableExtrapolation, TableInterpolation, ZiPolynomialLayout, ZiRuntimeLayout,
 };
 pub use state_renumbering::StateRenumberingError;

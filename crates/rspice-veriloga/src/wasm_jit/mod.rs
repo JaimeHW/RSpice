@@ -3617,6 +3617,77 @@ endmodule
         }
     }
 
+    /// The browser's kernels ask the host for every `ddt` by its slot, so a
+    /// slot on Gear's rule stands beside one on the trapezoid. The numbers are
+    /// those of `a_nested_ddt_takes_gears_rule_beside_one_on_the_trapezoid`.
+    #[test]
+    fn a_nested_ddt_on_gears_rule_reaches_the_wasm_kernels() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        use crate::vm::{IntegrationCoefficients as Rule, VerilogAEvaluationMode as Mode};
+        let source = "module nested(p, n); inout p, n; electrical p, n;\n\
+             analog I(p, n) <+ ddt(ddt(V(p, n) * V(p, n))) + ddt(3.0 * V(p, n)); endmodule";
+        let runtime = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(source, None)
+            .unwrap();
+        let [nested] = runtime.model.nested_derivatives() else {
+            panic!("one ddt holds another's rate");
+        };
+        let slots = [nested.slot as usize, nested.rates[0] as usize];
+        let rule = |derivative, previous, older, rate| Rule {
+            active: true,
+            derivative_scale: derivative,
+            previous_value_scale: previous,
+            older_value_scale: older,
+            previous_derivative_scale: rate,
+        };
+        let trapezoid = rule(4.0, 4.0, 0.0, 1.0);
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "nested", postfix);
+            harness.reset();
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            for (time, voltage, circuit, own, current, slope) in [
+                (0.0, 0.0, Rule::inactive(), None, 0.0, 0.0),
+                (0.5, 2.0, rule(2.0, 2.0, 0.0, 0.0), None, 28.0, 22.0),
+                (
+                    1.0,
+                    4.0,
+                    trapezoid,
+                    Some(rule(3.0, 4.0, -1.0, 0.0)),
+                    76.0,
+                    84.0,
+                ),
+                (1.5, 5.0, trapezoid, None, -176.0, 172.0),
+            ] {
+                let context = harness.store.data_mut().context_mut();
+                context.analysis_type = 2;
+                context.time = time;
+                context.set_timestep(if time == 0.0 { 0.0 } else { 0.5 });
+                context.try_set_integration_rules(circuit, circuit).unwrap();
+                context.gear_derivatives.clear();
+                if own.is_some() {
+                    for slot in slots {
+                        assert!(context.gear_derivatives.insert(slot));
+                    }
+                }
+                context.gear_derivatives.set_rule(own);
+                context.evaluation_mode = Mode::NewtonLimited;
+                context.begin_stateful_evaluation();
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, voltage);
+                harness.call_assignments();
+                harness.call_prelude();
+                assert_eq!(harness.call(&value), 0);
+                let actual = harness.read_f64(FRAME_RESULT_OFFSET as usize);
+                assert_eq!(actual, current, "postfix={postfix}, t={time}");
+                assert_eq!(harness.call(&jacobian), 0);
+                let actual = harness.read_f64(FRAME_RESULT_OFFSET as usize);
+                assert_eq!(actual, slope, "postfix={postfix}, t={time}");
+                let context = harness.store.data_mut().context_mut();
+                context.advance_state().unwrap();
+            }
+        }
+    }
+
     #[test]
     fn static_dae_wasm_laplace_retains_candidate_and_direct_jacobian() {
         use super::abi::FRAME_RESULT_OFFSET;

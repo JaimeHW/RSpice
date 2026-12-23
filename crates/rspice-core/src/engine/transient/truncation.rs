@@ -2745,6 +2745,7 @@ impl Engine {
                     older: q_prev_prev,
                     third_back: q_prev_prev_prev,
                     companion_previous: cq_prev,
+                    ..
                 } = charge;
                 // The accepted companion current belongs to the step it was
                 // accepted on. This candidate step may be a different length,

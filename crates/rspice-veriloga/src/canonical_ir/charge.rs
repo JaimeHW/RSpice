@@ -1284,6 +1284,99 @@ fn derivatives_reached(
     found
 }
 
+/// The `ddt` operators whose charge holds the value of other `ddt`s, each
+/// with those others.
+pub(crate) fn nested_derivatives(
+    cfg: &super::CfgModel,
+) -> Vec<(super::ExprId, Vec<super::ExprId>)> {
+    let incoming = block_parameter_arguments(&cfg.function);
+    cfg.function
+        .values
+        .iter()
+        .filter_map(|value| {
+            let CfgValueKind::Ddt { operator, input } = value.kind else {
+                return None;
+            };
+            let rates = derivatives_reached(&cfg.function, &incoming, &mut std::iter::once(input));
+            (!rates.is_empty()).then_some((operator, rates))
+        })
+        .collect()
+}
+
+/// What a value is formed from by arithmetic alone, as far as the next `ddt`.
+#[derive(Debug, Default)]
+pub(crate) struct FormedFrom {
+    /// The nodes whose potentials it holds.
+    pub(crate) nodes: Vec<super::NodeId>,
+    /// The `ddt` operators whose values it holds.
+    pub(crate) rates: Vec<super::ExprId>,
+}
+
+/// What `root` is formed from. An operator with a state of its own ends the
+/// walk: what it leaves of a rate is not in the module's text.
+fn formed_from(
+    function: &CfgFunction,
+    incoming: &HashMap<ValueId, Vec<ValueId>>,
+    root: ValueId,
+) -> FormedFrom {
+    let mut seen = vec![false; function.values.len()];
+    let mut pending = vec![root];
+    let mut found = FormedFrom::default();
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut seen[usize::from(id)], true) {
+            continue;
+        }
+        match &function.value(id).kind {
+            CfgValueKind::Ddt { operator, .. } if !found.rates.contains(operator) => {
+                found.rates.push(*operator);
+            }
+            CfgValueKind::NodePotential(node) if !found.nodes.contains(node) => {
+                found.nodes.push(*node);
+            }
+            CfgValueKind::BlockParameter => {
+                pending.extend(incoming.get(&id).into_iter().flatten().copied());
+            }
+            CfgValueKind::Select {
+                then_value,
+                else_value,
+                ..
+            } => pending.extend([*then_value, *else_value]),
+            kind @ (CfgValueKind::Unary { .. }
+            | CfgValueKind::Binary { .. }
+            | CfgValueKind::SumProductsDiv { .. }) => pending.extend(kind.operands()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// What the operand of each `ddt` of `cfg` is formed from, and what each of
+/// the contributions `potentials` sets its branch to.
+pub(crate) fn rate_flow(
+    cfg: &super::CfgModel,
+    potentials: &[usize],
+) -> (Vec<(super::ExprId, FormedFrom)>, Vec<(usize, FormedFrom)>) {
+    let function = &cfg.function;
+    let incoming = block_parameter_arguments(function);
+    let operands = (function.values.iter())
+        .filter_map(|value| {
+            let CfgValueKind::Ddt { operator, input } = value.kind else {
+                return None;
+            };
+            Some((operator, formed_from(function, &incoming, input)))
+        })
+        .collect();
+    let voltages = (potentials.iter())
+        .map(|&index| {
+            (
+                index,
+                formed_from(function, &incoming, cfg.residuals[index]),
+            )
+        })
+        .collect();
+    (operands, voltages)
+}
+
 /// `cfg` with every `ddt` of `carried` read as an opaque input, which varies
 /// with bias and stores no charge: the residual as harmonic balance samples it
 /// with those sites' outputs supplied.

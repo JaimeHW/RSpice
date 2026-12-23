@@ -106,6 +106,20 @@ impl ChargeLedger {
         }
     }
 
+    /// The sum over the unknowns of how much of the operand of the `ddt` at
+    /// `slot` each of them makes, by size, in the last recorded evaluation:
+    /// the derivative along it times the unknown. Zero before the first.
+    pub(crate) fn size_along_unknowns(&self, slot: usize) -> f64 {
+        let (unknowns, partials) = self.balance.last_load();
+        if slot >= self.slots || partials.is_empty() || partials[slot].is_nan() {
+            return 0.0;
+        }
+        let along = &partials[self.slots + slot * (self.unknowns + 1)..][..self.unknowns];
+        std::iter::zip(along, unknowns)
+            .map(|(partial, unknown)| (partial * unknown).abs())
+            .sum()
+    }
+
     /// See [`ChargeBalance::hold_solved_load`].
     #[inline]
     pub(crate) fn hold_solved_load(&mut self) {

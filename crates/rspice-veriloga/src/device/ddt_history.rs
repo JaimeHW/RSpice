@@ -8,7 +8,18 @@ use crate::vm::IntegrationCoefficients;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DdtHistory {
     pub(super) intervals: [f64; 2],
-    pub(super) sites: Vec<(f64, u8)>,
+    pub(super) sites: Vec<DdtSite>,
+}
+
+/// What one `ddt` keeps beside the accepted companion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DdtSite {
+    /// The charge three accepted points back.
+    pub(super) third_back: f64,
+    /// How many steps in a row the trapezoid has had its rate alternate.
+    pub(super) alternations: u8,
+    /// Whether it takes Gear's rule while the circuit takes the trapezoid.
+    pub(super) gear: bool,
 }
 
 impl DdtHistory {
@@ -16,13 +27,19 @@ impl DdtHistory {
         intervals: [f64; 2],
         third_back: &[f64],
         rotation: &[DynamicChargeRotation],
+        gear: impl Iterator<Item = bool>,
     ) -> Self {
         Self {
             intervals,
             sites: third_back
                 .iter()
                 .zip(rotation)
-                .map(|(&q, r)| (q, r.alternations))
+                .zip(gear)
+                .map(|((&third_back, rotation), gear)| DdtSite {
+                    third_back,
+                    alternations: rotation.alternations,
+                    gear,
+                })
                 .collect(),
         }
     }
@@ -32,9 +49,10 @@ impl DdtHistory {
             encoder.float(dt);
         }
         encoder.word(self.sites.len() as u64);
-        for &(q, streak) in &self.sites {
-            encoder.float(q);
-            encoder.word(u64::from(streak));
+        for site in &self.sites {
+            encoder.float(site.third_back);
+            encoder.word(u64::from(site.alternations));
+            encoder.word(u64::from(site.gear));
         }
     }
 
@@ -43,13 +61,19 @@ impl DdtHistory {
             decoder.float("ddt previous interval")?,
             decoder.float("ddt older interval")?,
         ];
-        let count = decoder.length("ddt charge histories", 2)?;
+        let count = decoder.length("ddt charge histories", 3)?;
         let mut sites = Vec::with_capacity(count);
         for _ in 0..count {
-            let value = decoder.float("ddt third-back charge")?;
-            let streak = u8::try_from(decoder.word("ddt alternations")?)
-                .map_err(|_| "invalid ddt alternation count")?;
-            sites.push((value, streak));
+            sites.push(DdtSite {
+                third_back: decoder.float("ddt third-back charge")?,
+                alternations: u8::try_from(decoder.word("ddt alternations")?)
+                    .map_err(|_| "invalid ddt alternation count")?,
+                gear: match decoder.word("ddt rule")? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("invalid ddt rule".into()),
+                },
+            });
         }
         let history = Self { intervals, sites };
         if !history.valid() {
@@ -60,7 +84,7 @@ impl DdtHistory {
 
     pub(super) fn valid(&self) -> bool {
         self.intervals.iter().all(|&h| h.is_finite() && h >= 0.0)
-            && self.sites.iter().all(|(value, _)| value.is_finite())
+            && self.sites.iter().all(|site| site.third_back.is_finite())
     }
 }
 

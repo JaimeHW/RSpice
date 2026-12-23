@@ -295,7 +295,7 @@ impl RowChargePlan {
     }
 
     /// Each row's lanes, with the sign each lane's charge has on the row.
-    pub(crate) fn rows(&self) -> impl Iterator<Item = &[(usize, f64)]> + '_ {
+    pub(crate) fn rows(&self) -> impl ExactSizeIterator<Item = &[(usize, f64)]> + '_ {
         self.rows.iter().map(Vec::as_slice)
     }
 

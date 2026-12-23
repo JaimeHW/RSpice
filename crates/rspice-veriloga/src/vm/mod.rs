@@ -23,14 +23,14 @@ pub(crate) use context::INTEGRATION_CANDIDATE_FAILED;
 #[doc(hidden)]
 pub use context::IdtModState;
 #[cfg(feature = "native")]
-pub(crate) use context::gate_analog_event;
-#[cfg(feature = "native")]
 pub(crate) use context::idtmod_wrapped_value;
 pub use context::{
     CURRENT_PAIR_GROUND, IntegrationCoefficients, IntegrationRules, PreparedIntegrationStep,
     VerilogAEvaluationMode, VmAcceptedCheckpoint, VmContext, terminal_pair_current_endpoints,
     terminal_pair_current_index, terminal_pair_current_len,
 };
+#[cfg(feature = "native")]
+pub(crate) use context::{GearDerivatives, gate_analog_event};
 #[cfg(feature = "native")]
 pub(crate) use context::{INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE};
 #[cfg(feature = "native")]

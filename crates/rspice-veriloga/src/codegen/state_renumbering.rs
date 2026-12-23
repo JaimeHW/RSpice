@@ -1179,6 +1179,8 @@ pub(crate) fn for_each_program_mut(
         contribution_sources: _,
         analog_operator_origins: _,
         periodic_derivative_slots: _,
+        nested_derivatives: _,
+        rate_flow: _,
         noise_operators: _,
         noise_moves_at_fixed_bias: _,
         row_charges: _,

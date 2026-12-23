@@ -1330,7 +1330,7 @@ impl VerilogACompiler {
     /// The `ddt` records harmonic balance carries as unknowns of their own,
     /// by the slot the renumbered state layout gives the executed site each
     /// body-copy operator names.
-    fn periodic_derivative_slots(
+    fn derivative_slots(
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
         operators: Vec<canonical_ir::ExprId>,
     ) -> Option<Vec<u32>> {
@@ -1343,6 +1343,48 @@ impl VerilogACompiler {
                 (site.kind == canonical_ir::state::CanonicalStateOperator::Ddt).then_some(site.slot)
             })
             .collect()
+    }
+
+    /// Where the module takes rates to and from, read from its lowered body
+    /// `cfg`; `None` where a `ddt` has no record.
+    fn rate_flow(
+        model: &CompiledModel,
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        cfg: &canonical_ir::CfgModel,
+    ) -> Option<codegen::RateFlow> {
+        let potentials: Vec<usize> = (model.stamp_programs.iter().enumerate())
+            .filter(|(_, program)| {
+                program
+                    .branch_ordinal
+                    .is_some_and(|ordinal| !model.branch_sources[ordinal].indirect)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let stamp_index = |node| {
+            let node = usize::from(node);
+            node.checked_sub(model.num_terminals).map_or(
+                codegen::StampIndex::Terminal(node),
+                codegen::StampIndex::Internal,
+            )
+        };
+        let formed = |found: canonical_ir::charge::FormedFrom| {
+            Some(codegen::FormedFrom {
+                nodes: found.nodes.into_iter().map(stamp_index).collect(),
+                rates: Self::derivative_slots(canonical_ir, found.rates)?,
+            })
+        };
+        let (operands, voltages) = canonical_ir::charge::rate_flow(cfg, &potentials);
+        Some(codegen::RateFlow {
+            operands: (operands.into_iter())
+                .map(|(operator, found)| {
+                    let slot = Self::derivative_slots(canonical_ir, vec![operator])?[0];
+                    Some((slot, formed(found)?))
+                })
+                .collect::<Option<_>>()?,
+            voltages: (voltages.into_iter())
+                .map(|(program, found)| Some((program, formed(found)?)))
+                .collect::<Option<_>>()?,
+        })
     }
 
     /// The analog operators with state the module's noise depends on, by the
@@ -1437,7 +1479,21 @@ impl VerilogACompiler {
             carried(MergeReading::Chosen)
         };
         model.periodic_derivative_slots =
-            carried.and_then(|carried| Self::periodic_derivative_slots(canonical_ir, carried));
+            carried.and_then(|carried| Self::derivative_slots(canonical_ir, carried));
+        model.nested_derivatives = cfg.as_ref().and_then(|cfg| {
+            canonical_ir::charge::nested_derivatives(cfg)
+                .into_iter()
+                .map(|(operator, rates)| {
+                    let slot = Self::derivative_slots(canonical_ir, vec![operator])?[0];
+                    let rates = Self::derivative_slots(canonical_ir, rates)?;
+                    Some(codegen::NestedDerivative { slot, rates })
+                })
+                .collect()
+        });
+        model.rate_flow = cfg
+            .as_ref()
+            .and_then(|cfg| Self::rate_flow(model, canonical_ir, cfg))
+            .unwrap_or_default();
     }
 
     /// Put `plan`'s row integration into `model`'s programs. A compiled

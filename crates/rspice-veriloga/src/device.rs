@@ -1275,7 +1275,7 @@ impl Clone for VerilogADevice {
 /// The accepted-state payload's own version, independent of the outer
 /// checkpoint file format. Version 17 requires complete absdelay input
 /// corners and settled mixed-signal samples. The word layout is unchanged.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 17;
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 18;
 const BEFORE_DELAY_CORNERS: u32 = 16;
 
 /// What one charge slot held immediately before an accepted-state rotation.
@@ -1327,6 +1327,14 @@ pub struct RuntimeDynamicCharge {
     pub third_back: f64,
     /// The accepted companion current `dQ/dt` the site last published.
     pub companion_previous: f64,
+    /// Its place among the instance's charges
+    /// ([`VerilogADevice::dynamic_charge_count`]).
+    pub index: usize,
+    /// The companion current of the latest evaluation.
+    pub companion: f64,
+    /// Whether it integrates by Gear's rule while the circuit takes the
+    /// trapezoid ([`VerilogADevice::put_ddt_on_gear`]).
+    pub on_gear: bool,
 }
 
 /// What one evaluation gave the quantities a step's error is estimated from:
@@ -5361,6 +5369,7 @@ impl VerilogADevice {
             self.dynamic_charge_third_back.fill(0.0);
             self.dynamic_charge_rotation_scratch
                 .fill(Default::default());
+            self.context.gear_derivatives.clear();
         }
         result
     }
@@ -6263,13 +6272,15 @@ impl VerilogADevice {
             }
             LaplaceControlSlot::Coupled { index, abstol } => {
                 let (rule, solved) = match solved {
-                    None => (ctx.integration_coefficients(), self.solved_charge(index)?),
+                    None => (ctx.ddt_coefficients(index), self.solved_charge(index)?),
                     Some(solved) => {
                         let at = self
                             .dynamic_charge_slots
                             .iter()
                             .position(|&slot| slot == index)?;
-                        (solved.ddt_rule, *solved.charges.get(at)?)
+                        let own = ctx.gear_derivatives.of(index);
+                        let rule = own.filter(|_| solved.ddt_rule.active);
+                        (*rule.unwrap_or(&solved.ddt_rule), *solved.charges.get(at)?)
                     }
                 };
                 if !rule.active || !*ctx.state_initialized.get(index)? || !solved.evaluated {
@@ -6457,6 +6468,7 @@ impl VerilogADevice {
             // departures from a quadratic. Require two complete cycles if
             // the changing curvature could account for those departures.
             if initialized
+                && !self.context.gear_derivatives.contains(slot)
                 && let Some(rule) = &trapezoid
                 && let Some(quadratic) = rule.alternates(
                     [
@@ -6515,12 +6527,12 @@ impl VerilogADevice {
         visit: &mut dyn FnMut(RuntimeDynamicCharge),
     ) {
         let charge = |index: usize, slot: usize| {
-            let current = match solved {
-                Some(solved) => solved.charges.get(index).map(|solved| &solved.charge),
-                None => self.context.state_values.get(slot),
+            let solved = match solved {
+                Some(solved) => solved.charges.get(index).copied(),
+                None => self.solved_charge(slot),
             };
-            let (Some(&current), Some(&previous), Some(&older), Some(&companion_previous)) = (
-                current,
+            let (Some(solved), Some(&previous), Some(&older), Some(&companion_previous)) = (
+                solved,
                 self.context.state_values_prev.get(slot),
                 self.context.state_values_older.get(slot),
                 self.context.state_derivatives_prev.get(slot),
@@ -6537,11 +6549,14 @@ impl VerilogADevice {
                 return None;
             }
             Some(RuntimeDynamicCharge {
-                current,
+                current: solved.charge,
                 previous,
                 older,
                 third_back: self.dynamic_charge_third_back[index],
                 companion_previous,
+                index,
+                companion: solved.rate,
+                on_gear: self.context.gear_derivatives.contains(slot),
             })
         };
         let plan = self.model.row_charges.as_ref();
@@ -6558,14 +6573,17 @@ impl VerilogADevice {
         let Some(plan) = plan else {
             return;
         };
-        for row in plan.rows() {
-            let summed = row.iter().try_fold(
+        for (row, lanes) in plan.rows().enumerate() {
+            let summed = lanes.iter().try_fold(
                 RuntimeDynamicCharge {
                     current: 0.0,
                     previous: 0.0,
                     older: 0.0,
                     third_back: 0.0,
                     companion_previous: 0.0,
+                    index: sites + row,
+                    companion: 0.0,
+                    on_gear: false,
                 },
                 |sum, &(lane, sign)| {
                     let lane = charge(sites + lane, plan.lane_slot(lane))?;
@@ -6575,6 +6593,9 @@ impl VerilogADevice {
                         older: sum.older + sign * lane.older,
                         third_back: sum.third_back + sign * lane.third_back,
                         companion_previous: sum.companion_previous + sign * lane.companion_previous,
+                        index: sum.index,
+                        companion: sum.companion + sign * lane.companion,
+                        on_gear: sum.on_gear || lane.on_gear,
                     })
                 },
             );
@@ -6582,6 +6603,128 @@ impl VerilogADevice {
                 visit(summed);
             }
         }
+    }
+
+    /// How many charges [`Self::visit_dynamic_charges`] has to visit: one for
+    /// each `ddt` with a history of its own and one for each row whose
+    /// contributions integrate theirs.
+    pub fn dynamic_charge_count(&self) -> usize {
+        let slots = self.dynamic_charge_slots.len();
+        self.model
+            .row_charges
+            .as_ref()
+            .map_or(slots, |plan| slots - plan.lane_count() + plan.rows().len())
+    }
+
+    /// The `ddt` records that integrate the charge `index` of
+    /// [`Self::visit_dynamic_charges`].
+    pub fn charge_ddt_slots(&self, index: usize) -> Vec<usize> {
+        let Some(plan) = self.model.row_charges.as_ref() else {
+            return vec![self.dynamic_charge_slots[index]];
+        };
+        let sites = self.dynamic_charge_slots.len() - plan.lane_count();
+        match index.checked_sub(sites) {
+            None => vec![self.dynamic_charge_slots[index]],
+            Some(row) => plan
+                .rows()
+                .nth(row)
+                .into_iter()
+                .flatten()
+                .map(|&(lane, _)| plan.lane_slot(lane))
+                .collect(),
+        }
+    }
+
+    /// How far the charge `index` of [`Self::visit_dynamic_charges`] may be
+    /// off by rounding alone, in the last evaluation: by half an ulp of each
+    /// unknown it is computed from, as its derivatives pass that on, and half
+    /// an ulp of its own.
+    pub fn charge_rounding(&self, index: usize) -> f64 {
+        self.charge_ddt_slots(index)
+            .into_iter()
+            .map(|slot| {
+                let unknowns = self.context.charge_ledger.size_along_unknowns(slot);
+                0.5 * f64::EPSILON * (unknowns + self.context.state_values[slot].abs())
+            })
+            .sum()
+    }
+
+    /// The `ddt` records of this module that nest ([`crate::codegen::CompiledModel::nested_derivatives`]).
+    pub fn nested_derivatives(&self) -> &[crate::codegen::NestedDerivative] {
+        self.model.nested_derivatives()
+    }
+
+    /// The operand of each `ddt`: the slot of its record, the circuit nodes
+    /// whose potentials it holds, 0 for ground, and the slots of the `ddt`s
+    /// whose values it holds, as far as arithmetic takes them.
+    pub fn ddt_operands(&self) -> impl Iterator<Item = (usize, Vec<usize>, &[u32])> {
+        (self.model.rate_flow.operands.iter())
+            .map(|(slot, from)| (*slot as usize, self.nodes_of(from), from.rates.as_slice()))
+    }
+
+    /// The branches whose voltage this instance sets: the circuit nodes at
+    /// their ends, 0 for ground, and what the voltage is formed from, as in
+    /// [`Self::ddt_operands`].
+    pub fn voltage_branches(&self) -> impl Iterator<Item = ([usize; 2], Vec<usize>, Vec<u32>)> {
+        let model = &self.model;
+        (model.branch_sources.iter().enumerate())
+            .filter(|&(ordinal, source)| !source.indirect && self.branch_active[ordinal])
+            .map(move |(ordinal, source)| {
+                let ends = [&source.pos, &source.neg].map(|end| self.circuit_node(end));
+                let (mut nodes, mut rates) = (Vec::new(), Vec::new());
+                for (program, from) in &model.rate_flow.voltages {
+                    if self.program_active[*program]
+                        && model.stamp_programs[*program].branch_ordinal == Some(ordinal)
+                    {
+                        nodes.extend(self.nodes_of(from));
+                        rates.extend(&from.rates);
+                    }
+                }
+                (ends, nodes, rates)
+            })
+    }
+
+    fn nodes_of(&self, from: &crate::codegen::FormedFrom) -> Vec<usize> {
+        from.nodes
+            .iter()
+            .map(|node| self.circuit_node(node))
+            .collect()
+    }
+
+    /// The circuit node of `index`, 0 for ground.
+    fn circuit_node(&self, index: &StampIndex) -> usize {
+        self.stamp_index_to_node(index).map_or(0, |row| row + 1)
+    }
+
+    /// Have the `ddt`s `slots` take Gear's rule from the next evaluation on,
+    /// while the circuit takes the trapezoid. Returns whether one of them did
+    /// not yet.
+    ///
+    /// Gear's rule takes no rate of the step before, so an error in such a
+    /// rate ends there. It is for a `ddt` whose charge holds another rate,
+    /// and for that rate's own `ddt`.
+    pub fn put_ddt_on_gear(&mut self, slots: &[usize]) -> bool {
+        let mut new = false;
+        for &slot in slots {
+            new |= self.context.gear_derivatives.insert(slot);
+        }
+        new
+    }
+
+    /// Whether [`Self::put_ddt_on_gear`] holds for any `ddt`.
+    pub fn has_ddt_on_gear(&self) -> bool {
+        !self.context.gear_derivatives.is_empty()
+    }
+
+    /// Have every `ddt` take the circuit's rule again.
+    pub fn release_ddt_from_gear(&mut self) {
+        self.context.gear_derivatives.clear();
+    }
+
+    /// Gear's rule for the step to come, or `None` where the circuit's own
+    /// step is not the trapezoid's at order two.
+    pub fn set_gear_rule(&mut self, rule: Option<crate::vm::IntegrationCoefficients>) {
+        self.context.gear_derivatives.set_rule(rule);
     }
 
     /// Whether this model defines behavior for the initial nodeset solve.
@@ -6879,6 +7022,9 @@ impl VerilogADevice {
                 self.ddt_intervals,
                 &self.dynamic_charge_third_back,
                 &self.dynamic_charge_rotation_scratch,
+                self.dynamic_charge_slots
+                    .iter()
+                    .map(|&slot| self.context.gear_derivatives.contains(slot)),
             ),
             accepted: self.context.accepted_checkpoint()?,
             prev_discontinuity: self.prev_discontinuity,
@@ -6950,14 +7096,19 @@ impl VerilogADevice {
         self.context
             .restore_accepted_checkpoint(&checkpoint.accepted);
         self.ddt_intervals = checkpoint.ddt_history.intervals;
-        for ((third, rotation), &(value, count)) in self
+        self.context.gear_derivatives.clear();
+        for (((third, rotation), &slot), site) in self
             .dynamic_charge_third_back
             .iter_mut()
             .zip(&mut self.dynamic_charge_rotation_scratch)
+            .zip(self.dynamic_charge_slots.iter())
             .zip(&checkpoint.ddt_history.sites)
         {
-            *third = value;
-            rotation.alternations = count;
+            *third = site.third_back;
+            rotation.alternations = site.alternations;
+            if site.gear {
+                self.context.gear_derivatives.insert(slot);
+            }
         }
         self.prev_discontinuity = checkpoint.prev_discontinuity;
     }
@@ -10136,7 +10287,8 @@ impl VerilogADevice {
     /// [`rspice_veriloga_runtime::ChargeBalance`].
     pub fn settle_solved_charges(&mut self) {
         let context = &mut self.context;
-        let scale = context.integration_coefficients().derivative_scale;
+        let circuit = context.integration_coefficients();
+        let gear = &context.gear_derivatives;
         let (values, derivatives) = (&mut context.state_values, &mut context.state_derivatives);
         let (initialized, valid) = (&context.state_initialized, &context.state_candidate_valid);
         context
@@ -10146,7 +10298,8 @@ impl VerilogADevice {
                 // charge it has is where it starts.
                 if initialized[slot] && valid[slot] == crate::vm::INTEGRATION_CANDIDATE_VALID {
                     values[slot] += excess;
-                    derivatives[slot] += scale * excess;
+                    let rule = gear.of(slot).filter(|_| circuit.active).unwrap_or(&circuit);
+                    derivatives[slot] += rule.derivative_scale * excess;
                 }
             });
     }

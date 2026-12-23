@@ -273,6 +273,67 @@ impl IntegrationRules {
     }
 }
 
+/// The `ddt` records of one instance that take Gear's rule while the circuit
+/// takes the trapezoid. Every step copies the context of every instance, so
+/// one without such a record holds no more than an empty pointer.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GearDerivatives(Option<Box<GearRecords>>);
+
+#[derive(Debug, Clone, Default)]
+struct GearRecords {
+    /// By record.
+    slots: Vec<bool>,
+    /// Gear's rule for the present step.
+    ///
+    /// `None` while the circuit's own step is not the trapezoid's at order
+    /// two: these records then take the circuit's rule as all others do.
+    rule: Option<IntegrationCoefficients>,
+}
+
+impl GearDerivatives {
+    /// The rule of the record `slot`, where it is not the circuit's.
+    #[inline]
+    pub(crate) fn of(&self, slot: usize) -> Option<&IntegrationCoefficients> {
+        self.rule().filter(|_| self.contains(slot))
+    }
+
+    #[inline]
+    fn rule(&self) -> Option<&IntegrationCoefficients> {
+        self.0.as_ref().and_then(|records| records.rule.as_ref())
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, slot: usize) -> bool {
+        let records = self.0.as_ref();
+        records.is_some_and(|records| records.slots.get(slot).copied().unwrap_or(false))
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Whether `slot` was not here yet.
+    pub(crate) fn insert(&mut self, slot: usize) -> bool {
+        let slots = &mut self.0.get_or_insert_default().slots;
+        if slots.len() <= slot {
+            slots.resize(slot + 1, false);
+        }
+        !std::mem::replace(&mut slots[slot], true)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// The rule for these records, where there are any.
+    pub(crate) fn set_rule(&mut self, rule: Option<IntegrationCoefficients>) {
+        if let Some(records) = &mut self.0 {
+            records.rule = rule;
+        }
+    }
+}
+
 /// Immutable, validated solver input. No device history is shared.
 #[derive(Debug)]
 pub struct PreparedIntegrationStep {
@@ -455,6 +516,8 @@ pub struct VmContext {
     /// Internal integrators and filters may need a full companion while ddt
     /// stamps participate in an externally weighted F/Q equation.
     state_integration: Option<IntegrationCoefficients>,
+    /// The `ddt` records that are off the trapezoid.
+    pub(crate) gear_derivatives: GearDerivatives,
     /// Lookup tables for $table_model interpolation
     pub lookup_tables: Shared<Vec<LookupTable>>,
     /// Delay buffers for absdelay function
@@ -571,6 +634,7 @@ impl Clone for VmContext {
             timestep,
             integration,
             state_integration,
+            gear_derivatives,
             lookup_tables,
             delay_buffers,
             transition_filters,
@@ -634,6 +698,7 @@ impl Clone for VmContext {
             timestep: timestep.clone(),
             integration: integration.clone(),
             state_integration: state_integration.clone(),
+            gear_derivatives: gear_derivatives.clone(),
             lookup_tables: lookup_tables.clone(),
             delay_buffers: delay_buffers.clone(),
             transition_filters: transition_filters.clone(),
@@ -700,6 +765,7 @@ impl Clone for VmContext {
             timestep,
             integration,
             state_integration,
+            gear_derivatives,
             lookup_tables,
             delay_buffers,
             transition_filters,
@@ -768,6 +834,7 @@ impl Clone for VmContext {
         self.timestep.clone_from(timestep);
         self.integration.clone_from(integration);
         self.state_integration.clone_from(state_integration);
+        self.gear_derivatives.clone_from(gear_derivatives);
         self.lookup_tables.clone_from(lookup_tables);
         self.delay_buffers.clone_from(delay_buffers);
         self.transition_filters.clone_from(transition_filters);
@@ -883,6 +950,7 @@ impl Default for VmContext {
             timestep: 0.0,
             integration: IntegrationCoefficients::inactive(),
             state_integration: None,
+            gear_derivatives: GearDerivatives::default(),
             lookup_tables: Shared::default(),
             delay_buffers: Vec::new(),
             transition_filters: Vec::new(),
@@ -1195,6 +1263,7 @@ impl VmContext {
             timestep: 0.0,
             integration: IntegrationCoefficients::inactive(),
             state_integration: None,
+            gear_derivatives: GearDerivatives::default(),
             lookup_tables: Shared::default(),
             delay_buffers: Vec::new(),
             transition_filters: Vec::new(),
@@ -2573,6 +2642,22 @@ impl VmContext {
     #[inline]
     pub fn integration_coefficients(&self) -> IntegrationCoefficients {
         self.integration
+    }
+
+    /// The `ddt` records that take a rule of their own in this evaluation.
+    #[inline]
+    pub(crate) fn own_rule_derivatives(&self) -> Option<&GearDerivatives> {
+        (self.gear_derivatives.rule().is_some() && self.integration.active)
+            .then_some(&self.gear_derivatives)
+    }
+
+    /// Companion coefficients of the `ddt` record `slot`.
+    #[inline]
+    pub fn ddt_coefficients(&self, slot: usize) -> IntegrationCoefficients {
+        self.own_rule_derivatives()
+            .and_then(|own| own.of(slot))
+            .copied()
+            .unwrap_or(self.integration)
     }
 
     /// Companion used by internal integral and state-space filter states.

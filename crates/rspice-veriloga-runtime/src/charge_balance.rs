@@ -106,6 +106,19 @@ impl ChargeBalance {
         &mut self.cells[from..from + self.partials]
     }
 
+    /// The unknowns and the derivatives of the last evaluation, also where the
+    /// system solved since was loaded from it. Both are empty before the first.
+    #[inline]
+    pub fn last_load(&self) -> (&[f64], &[f64]) {
+        let half = self.cells.len() / 2;
+        let from = if self.solved && !self.loaded {
+            half - self.load
+        } else {
+            self.load
+        };
+        self.cells[from..from + half][self.charges..].split_at(self.unknowns)
+    }
+
     /// End the record with the charges the evaluation found and the unknowns
     /// it found them at.
     #[inline]
@@ -251,6 +264,18 @@ mod tests {
         let solved = balance.take_solved_charges()?;
         let moved = solved.moved().next()?;
         solved.excess(0, solved.partials[0] * moved)
+    }
+
+    #[test]
+    fn the_last_load_is_found_before_and_after_its_solve() {
+        let mut balance = ChargeBalance::default();
+        assert_eq!(balance.last_load(), (&[][..], &[][..]));
+        for x in [3.0, 4.0] {
+            load(&mut balance, x);
+            assert_eq!(balance.last_load(), (&[x][..], &[2.0 * x][..]));
+            balance.hold_solved_load();
+            assert_eq!(balance.last_load(), (&[x][..], &[2.0 * x][..]));
+        }
     }
 
     #[test]

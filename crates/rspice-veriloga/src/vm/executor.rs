@@ -785,7 +785,7 @@ impl<'a> Vm<'a> {
                 }
                 self.context.state_candidate_valid[*idx] = INTEGRATION_CANDIDATE_FAILED;
                 let candidate = rspice_veriloga_runtime::evaluate_generated_ddt_candidate(
-                    self.context.integration_coefficients().into(),
+                    self.context.ddt_coefficients(*idx).into(),
                     current_value,
                     rspice_veriloga_runtime::GeneratedDdtAcceptedHistory {
                         initialized: self.context.state_initialized[*idx],
@@ -1001,7 +1001,7 @@ impl<'a> Vm<'a> {
                     ));
                 }
                 let value = rspice_veriloga_runtime::evaluate_generated_ddt_derivative(
-                    self.context.integration_coefficients().into(),
+                    self.context.ddt_coefficients(*idx).into(),
                     initialized,
                     input,
                 )

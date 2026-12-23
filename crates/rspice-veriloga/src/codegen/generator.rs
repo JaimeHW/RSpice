@@ -535,6 +535,8 @@ impl CodeGenerator {
             contribution_sources: Vec::new(),
             analog_operator_origins: Vec::new(),
             periodic_derivative_slots: Some(Vec::new()),
+            nested_derivatives: Some(Vec::new()),
+            rate_flow: RateFlow::default(),
             noise_operators: Vec::new(),
             noise_moves_at_fixed_bias: false,
             row_charges: None,
