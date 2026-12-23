@@ -34,6 +34,7 @@
 
 mod ddt_history;
 mod delay;
+mod model_facts;
 mod pole_zero;
 mod setup;
 pub use ddt_history::DdtHistory;
@@ -1060,18 +1061,8 @@ pub struct VerilogADevice {
     noise_mode: crate::vm::VerilogAEvaluationMode,
     /// Noise sources this instance has reported a negative power for.
     negative_noise_reports: NegativeNoiseReports,
-    /// Required noise-gain variables, computed once on first noise observation.
-    /// Clones share the mask; compiled assignment programs are never copied.
-    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
-    noise_gain_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
-    /// Variables the module's equations read, computed once on first use
-    /// (`equation_live_variables`). Clones share the mask.
-    equation_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
-    /// The state slot of every named limiter the module's programs read,
-    /// resolved from the instruction stream on the first operating point
-    /// (`begin_initial_junction_limiting`) rather than at every one: a DC
-    /// sweep starts an operating point per point. Clones share the list.
-    named_limiter_slots: std::sync::OnceLock<std::sync::Arc<[usize]>>,
+    /// What the model alone determines, shared by its instances.
+    facts: std::sync::Arc<model_facts::ModelFacts>,
     delay_inputs: Option<std::sync::Arc<[delay::Input]>>,
     /// Native compiled model. In native mode this is required: construction
     /// fails if a complete native image cannot be produced.
@@ -1084,8 +1075,6 @@ pub struct VerilogADevice {
     /// Dense semantic export table for the worker-installed secondary module.
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     wasm_jit_model: std::sync::Arc<WasmJitExecutable>,
-    /// Resolved once so Newton convergence checks do not scan model variables.
-    discontinuity_slot: Option<usize>,
     /// $discontinuity level at the last accepted timestep (edge detector)
     prev_discontinuity: bool,
     /// Integration-state slots that hold a `ddt` operand, ascending and
@@ -1139,19 +1128,12 @@ impl Clone for VerilogADevice {
             canonical_noise_plan,
             noise_mode,
             negative_noise_reports,
-            #[cfg(not(any(
-                feature = "native",
-                all(feature = "wasm-jit", target_arch = "wasm32")
-            )))]
-            noise_gain_live_variables,
-            equation_live_variables,
-            named_limiter_slots,
+            facts,
             delay_inputs,
             #[cfg(feature = "native")]
             native_model,
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm_jit_model,
-            discontinuity_slot,
             prev_discontinuity,
             dynamic_charge_slots,
             dynamic_charge_third_back,
@@ -1184,19 +1166,12 @@ impl Clone for VerilogADevice {
             canonical_noise_plan: canonical_noise_plan.clone(),
             noise_mode: *noise_mode,
             negative_noise_reports: negative_noise_reports.clone(),
-            #[cfg(not(any(
-                feature = "native",
-                all(feature = "wasm-jit", target_arch = "wasm32")
-            )))]
-            noise_gain_live_variables: noise_gain_live_variables.clone(),
-            equation_live_variables: equation_live_variables.clone(),
-            named_limiter_slots: named_limiter_slots.clone(),
+            facts: facts.clone(),
             delay_inputs: delay_inputs.clone(),
             #[cfg(feature = "native")]
             native_model: native_model.clone(),
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm_jit_model: wasm_jit_model.clone(),
-            discontinuity_slot: discontinuity_slot.clone(),
             prev_discontinuity: prev_discontinuity.clone(),
             dynamic_charge_slots: dynamic_charge_slots.clone(),
             dynamic_charge_third_back: dynamic_charge_third_back.clone(),
@@ -1232,19 +1207,12 @@ impl Clone for VerilogADevice {
             canonical_noise_plan,
             noise_mode,
             negative_noise_reports,
-            #[cfg(not(any(
-                feature = "native",
-                all(feature = "wasm-jit", target_arch = "wasm32")
-            )))]
-            noise_gain_live_variables,
-            equation_live_variables,
-            named_limiter_slots,
+            facts,
             delay_inputs,
             #[cfg(feature = "native")]
             native_model,
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm_jit_model,
-            discontinuity_slot,
             prev_discontinuity,
             dynamic_charge_slots,
             dynamic_charge_third_back,
@@ -1280,18 +1248,12 @@ impl Clone for VerilogADevice {
         self.noise_mode = *noise_mode;
         self.negative_noise_reports
             .clone_from(negative_noise_reports);
-        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
-        self.noise_gain_live_variables
-            .clone_from(noise_gain_live_variables);
-        self.equation_live_variables
-            .clone_from(equation_live_variables);
-        self.named_limiter_slots.clone_from(named_limiter_slots);
+        self.facts.clone_from(facts);
         self.delay_inputs.clone_from(delay_inputs);
         #[cfg(feature = "native")]
         self.native_model.clone_from(native_model);
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         self.wasm_jit_model.clone_from(wasm_jit_model);
-        self.discontinuity_slot.clone_from(discontinuity_slot);
         self.prev_discontinuity.clone_from(prev_discontinuity);
         self.dynamic_charge_slots.clone_from(dynamic_charge_slots);
         self.dynamic_charge_third_back
@@ -2341,10 +2303,11 @@ impl<'scope, 'env> NoisePlanning<'scope, 'env> {
 }
 
 /// What constructing a device derives from its model and canonical artifact
-/// alone: the artifact checked against the model, and the grouped-noise plan.
-/// For a large model that costs more than the rest of construction together,
-/// so it is kept while both are alive, and a design's further instances of
-/// the model take it instead of repeating it.
+/// alone: the artifact checked against the model, the grouped-noise plan and
+/// the model's [`ModelFacts`](model_facts::ModelFacts). For a large model
+/// that costs more than the rest of construction together, so it is kept
+/// while both are alive, and a design's further instances of the model take
+/// it instead of repeating it.
 ///
 /// An entry holds the model and the artifact weakly. While it does, neither
 /// allocation can be reused, so a live `Arc` at the same address is the same
@@ -2353,6 +2316,7 @@ struct CheckedModel {
     model: std::sync::Weak<CompiledModel>,
     artifact: std::sync::Weak<CanonicalIrArtifact>,
     noise_plan: CanonicalNoisePlan,
+    facts: std::sync::Arc<model_facts::ModelFacts>,
 }
 
 static CHECKED_MODELS: std::sync::Mutex<Vec<CheckedModel>> = std::sync::Mutex::new(Vec::new());
@@ -2376,15 +2340,16 @@ impl CheckedModel {
         entries
     }
 
-    /// The noise plan of a model and artifact an earlier instance checked.
+    /// The noise plan and facts of a model and artifact an earlier instance
+    /// checked.
     fn find(
         model: &std::sync::Arc<CompiledModel>,
         artifact: &std::sync::Arc<CanonicalIrArtifact>,
-    ) -> Option<CanonicalNoisePlan> {
+    ) -> Option<(CanonicalNoisePlan, std::sync::Arc<model_facts::ModelFacts>)> {
         Self::entries()
             .iter()
             .find(|entry| entry.is(model, artifact))
-            .map(|entry| entry.noise_plan.clone())
+            .map(|entry| (entry.noise_plan.clone(), entry.facts.clone()))
     }
 
     /// Keep a model and artifact construction has checked, with their plan.
@@ -2392,6 +2357,7 @@ impl CheckedModel {
         model: &std::sync::Arc<CompiledModel>,
         artifact: &std::sync::Arc<CanonicalIrArtifact>,
         noise_plan: &CanonicalNoisePlan,
+        facts: &std::sync::Arc<model_facts::ModelFacts>,
     ) {
         let mut entries = Self::entries();
         if !entries.iter().any(|entry| entry.is(model, artifact)) {
@@ -2399,6 +2365,7 @@ impl CheckedModel {
                 model: std::sync::Arc::downgrade(model),
                 artifact: std::sync::Arc::downgrade(artifact),
                 noise_plan: noise_plan.clone(),
+                facts: facts.clone(),
             });
         }
     }
@@ -3503,9 +3470,12 @@ impl VerilogADevice {
         // both (`CheckedModel`), and this one takes its plan.
         let checked = shared_artifact.and_then(|artifact| CheckedModel::find(&model, artifact));
         let already_checked = checked.is_some();
-        let canonical_noise_plan = match checked {
-            Some(plan) => NoisePlanning::Checked(plan),
-            None => NoisePlanning::start(scope, &model, canonical_artifact),
+        let (canonical_noise_plan, facts) = match checked {
+            Some((plan, facts)) => (NoisePlanning::Checked(plan), facts),
+            None => (
+                NoisePlanning::start(scope, &model, canonical_artifact),
+                model_facts::ModelFacts::of(&model),
+            ),
         };
         // Validate before looking up a compiled image: a cache hit skips the
         // backend compiler, including its artifact checks.
@@ -3622,7 +3592,7 @@ impl VerilogADevice {
         };
         let canonical_noise_plan = canonical_noise_plan.finish()?;
         if !already_checked && let Some(artifact) = shared_artifact {
-            CheckedModel::keep(&model, artifact, &canonical_noise_plan);
+            CheckedModel::keep(&model, artifact, &canonical_noise_plan, &facts);
         }
         #[cfg(feature = "native")]
         let native_model = native_model?;
@@ -3659,10 +3629,6 @@ impl VerilogADevice {
             .sum();
         let mut device = Self {
             name,
-            discontinuity_slot: model
-                .variable_names
-                .iter()
-                .position(|name| name == "$discontinuity"),
             model,
             context,
             node_mapping: std::sync::Arc::new(node_mapping),
@@ -3685,13 +3651,7 @@ impl VerilogADevice {
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
             has_assigned_ddt: false,
-            #[cfg(not(any(
-                feature = "native",
-                all(feature = "wasm-jit", target_arch = "wasm32")
-            )))]
-            noise_gain_live_variables: std::sync::OnceLock::new(),
-            equation_live_variables: std::sync::OnceLock::new(),
-            named_limiter_slots: std::sync::OnceLock::new(),
+            facts,
             delay_inputs: None,
             #[cfg(feature = "native")]
             native_model,
@@ -4180,7 +4140,11 @@ impl VerilogADevice {
     /// Checked transient bound for callers that surface event-scheduling
     /// errors instead of panicking.
     pub fn try_transient_bound_step(&self) -> Result<Option<f64>, VmError> {
-        let model_bound = match self.variable("$bound_step") {
+        let model_bound = match self
+            .facts
+            .bound_step_slot
+            .and_then(|slot| self.context.variables.get(slot).copied())
+        {
             None | Some(f64::INFINITY) => None,
             Some(bound) if bound.is_finite() && bound >= 0.0 => Some(bound),
             Some(bound) => {
@@ -4240,7 +4204,8 @@ impl VerilogADevice {
 
     #[inline]
     fn discontinuity_flags(&self) -> Option<f64> {
-        self.discontinuity_slot
+        self.facts
+            .discontinuity_slot
             .and_then(|slot| self.context.variables.get(slot).copied())
     }
 
@@ -4274,7 +4239,7 @@ impl VerilogADevice {
         let mut pass = self.event_image(false, evaluate)?;
         self.context.take_event_pass(&mut pass.context);
         if pass.discontinuity_pending()
-            && let Some(slot) = self.discontinuity_slot
+            && let Some(slot) = self.facts.discontinuity_slot
             && let Some(flags) = pass.context.variables.get(slot).copied()
         {
             self.context.variables[slot] = flags;
@@ -5371,7 +5336,7 @@ impl VerilogADevice {
         if self.context.analysis_initialized {
             return Ok(());
         }
-        if !self.model.has_initialization() {
+        if !self.facts.has_initialization {
             self.context.analysis_initialized = true;
             return Ok(());
         }
@@ -5589,7 +5554,7 @@ impl VerilogADevice {
     }
 
     fn validate_initialization_ready(&self) -> Result<(), VmError> {
-        if self.model.has_initialization() && !self.context.analysis_initialized {
+        if self.facts.has_initialization && !self.context.analysis_initialized {
             return Err(VmError::InvalidNumericResult(
                 "analog initialization has not completed".into(),
             ));
@@ -6835,11 +6800,7 @@ impl VerilogADevice {
                 "invalid checkpoint ddt history or site count".into(),
             ));
         }
-        let bound_step_index = self
-            .model
-            .variable_names
-            .iter()
-            .position(|name| name == "$bound_step");
+        let bound_step_index = self.facts.bound_step_slot;
         for (index, value) in checkpoint.accepted.variables.iter().copied().enumerate() {
             if self
                 .model
@@ -6852,7 +6813,9 @@ impl VerilogADevice {
                     "checkpoint switch-branch source kind is invalid".into(),
                 ));
             }
-            if Some(index) == self.discontinuity_slot && !matches!(value, 0.0 | 1.0 | 2.0 | 3.0) {
+            if Some(index) == self.facts.discontinuity_slot
+                && !matches!(value, 0.0 | 1.0 | 2.0 | 3.0)
+            {
                 return Err(invalid(
                     "checkpoint $discontinuity flags are invalid".into(),
                 ));
@@ -7063,54 +7026,8 @@ impl VerilogADevice {
     /// value (`pnjlim` the junction's critical voltage) and a source-defined
     /// one with the proposal. A limiter with history keeps it.
     pub fn begin_initial_junction_limiting(&mut self) {
-        let model = &self.model;
-        let slots = self
-            .named_limiter_slots
-            .get_or_init(|| Self::named_limiter_slots_of(model));
-        self.context.begin_initial_junction_limiting(slots);
-    }
-
-    /// The state slot of every `NamedLimiterPrevious` read in the model's
-    /// assignment pass, value programs and limiter corrections.
-    fn named_limiter_slots_of(model: &CompiledModel) -> std::sync::Arc<[usize]> {
-        let mut slots = Vec::new();
-        let mut scan =
-            |program: &crate::codegen::BytecodeProgram| {
-                slots.extend(program.instructions.iter().filter_map(
-                    |instruction| match instruction {
-                        Instruction::NamedLimiterPrevious(slot) => Some(*slot),
-                        _ => None,
-                    },
-                ));
-            };
-        fn scan_steps(
-            steps: &[AssignmentStep],
-            scan: &mut impl FnMut(&crate::codegen::BytecodeProgram),
-        ) {
-            for step in steps {
-                match step {
-                    AssignmentStep::Initialization { body, .. } => scan_steps(body, scan),
-                    AssignmentStep::Task(task) => task.expressions().for_each(&mut *scan),
-                    AssignmentStep::Assign(assignment) => scan(&assignment.program),
-                    AssignmentStep::AssignIndexed { index, value, .. } => {
-                        scan(index);
-                        scan(value);
-                    }
-                    AssignmentStep::Loop { condition, body } => {
-                        scan(condition);
-                        scan_steps(body, scan);
-                    }
-                }
-            }
-        }
-        scan_steps(&model.assignment_steps, &mut scan);
-        for stamp in &model.stamp_programs {
-            scan(&stamp.value_program);
-            if let Some(program) = &stamp.limiter_correction {
-                scan(program);
-            }
-        }
-        slots.into()
+        self.context
+            .begin_initial_junction_limiting(self.facts.named_limiter_slots(&self.model));
     }
 
     /// Read terminals the device was given a node for as unconnected:
@@ -7221,7 +7138,7 @@ impl VerilogADevice {
     /// active potential contribution is forced to zero current.
     #[cfg(feature = "native")]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if !self.context.analysis_initialized && self.model.has_initialization() {
+        if !self.context.analysis_initialized && self.facts.has_initialization {
             return Ok(());
         }
         let model = &self.model;
@@ -7299,7 +7216,7 @@ impl VerilogADevice {
 
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if (!self.context.analysis_initialized && self.model.has_initialization())
+        if (!self.context.analysis_initialized && self.facts.has_initialization)
             || Self::collecting_browser_models()
         {
             return Ok(());
@@ -7498,7 +7415,7 @@ impl VerilogADevice {
         not(all(feature = "wasm-jit", target_arch = "wasm32"))
     ))]
     fn try_refresh_static_conditions(&mut self) -> Result<(), VmError> {
-        if !self.context.analysis_initialized && self.model.has_initialization() {
+        if !self.context.analysis_initialized && self.facts.has_initialization {
             return Ok(());
         }
         let model = &self.model;
@@ -7704,11 +7621,7 @@ impl VerilogADevice {
     /// one of those holds whatever [`Self::observe_variables`] last wrote there
     /// — zero if it was never called.
     pub fn variable(&self, name: &str) -> Option<f64> {
-        let idx = self
-            .model
-            .variable_names
-            .iter()
-            .position(|n| n.as_str() == name)?;
+        let idx = self.facts.variable_slot(&self.model, name)?;
         self.context.variables.get(idx).copied()
     }
 
@@ -7718,11 +7631,7 @@ impl VerilogADevice {
     /// equations there hold the left limit. The ordinary value where no event
     /// ran.
     pub fn variable_after_events(&self, name: &str) -> Option<f64> {
-        let idx = self
-            .model
-            .variable_names
-            .iter()
-            .position(|n| n.as_str() == name)?;
+        let idx = self.facts.variable_slot(&self.model, name)?;
         self.context
             .event_lane_value(idx)
             .or_else(|| self.context.variables.get(idx).copied())
@@ -11263,50 +11172,10 @@ impl VerilogADevice {
         )
     }
 
-    /// Variables the module's equations read, closed over the analog
-    /// assignments that compute them: every contribution's value, limiter
-    /// correction, activation condition and Jacobians, and the retained kind
-    /// of every switch branch. A task is not an equation, so a variable that
-    /// only `$strobe` or `$fdisplay` reads is not live.
-    fn equation_live_variables(&self) -> &[bool] {
-        use crate::codegen::assignment_liveness::{
-            AssignmentEffects, mark_program_variable_reads, propagate_live_assignment_slots,
-        };
-        self.equation_live_variables.get_or_init(|| {
-            let mut live = vec![
-                false;
-                self.model
-                    .num_variables
-                    .max(self.model.variable_names.len())
-            ];
-            for stamp in &self.model.stamp_programs {
-                let programs = std::iter::once(&stamp.value_program)
-                    .chain(&stamp.limiter_correction)
-                    .chain(&stamp.static_condition)
-                    .chain(stamp.jacobian_programs.iter().map(|entry| &entry.program))
-                    .chain(stamp.reactive_jacobians.iter().map(|entry| &entry.program));
-                for program in programs {
-                    mark_program_variable_reads(program, &mut live);
-                }
-            }
-            for &slot in &self.model.switch_branch_variables {
-                if let Some(slot) = live.get_mut(slot) {
-                    *slot = true;
-                }
-            }
-            propagate_live_assignment_slots(
-                &self.model.assignment_steps,
-                &mut live,
-                AssignmentEffects::SkipTasks,
-            );
-            live.into()
-        })
-    }
-
     /// Whether the module's equations read variable `slot`, directly or
     /// through the analog assignments that feed them.
     pub fn equations_read_variable(&self, slot: usize) -> bool {
-        self.equation_live_variables().get(slot) == Some(&true)
+        self.facts.equation_live_variables(&self.model).get(slot) == Some(&true)
     }
 
     /// Whether a `@(final_step)` body can change the module's equations: it
@@ -11316,55 +11185,7 @@ impl VerilogADevice {
     /// exactly when an assignment the equations depend on reads that query.
     /// A body that only runs tasks (`$strobe`, `$fdisplay`) feeds none.
     pub fn final_step_feeds_equations(&self) -> bool {
-        use crate::codegen::assignment_liveness::{
-            AssignmentEffects, assignment_range_live, assignment_step_is_live,
-        };
-        let Some(final_step) = rspice_veriloga_runtime::analysis_query_id("__rspice_final_step")
-        else {
-            return false;
-        };
-        let queries = |program: &crate::codegen::BytecodeProgram| {
-            program.instructions.iter().any(
-                |instruction| matches!(instruction, Instruction::Analysis(id) if *id == final_step),
-            )
-        };
-        fn live_step_queries(
-            steps: &[AssignmentStep],
-            live: &[bool],
-            queries: &dyn Fn(&crate::codegen::BytecodeProgram) -> bool,
-        ) -> bool {
-            steps.iter().any(|step| match step {
-                AssignmentStep::Assign(assignment) => {
-                    live.get(assignment.var_index) == Some(&true) && queries(&assignment.program)
-                }
-                AssignmentStep::AssignIndexed {
-                    base,
-                    len,
-                    index,
-                    value,
-                    ..
-                } => assignment_range_live(*base, *len, live) && (queries(index) || queries(value)),
-                AssignmentStep::Loop { condition, body } => {
-                    body.iter().any(|step| {
-                        assignment_step_is_live(step, live, AssignmentEffects::SkipTasks)
-                    }) && (queries(condition) || live_step_queries(body, live, queries))
-                }
-                // Initialization runs before the analysis; a task is not an
-                // equation.
-                AssignmentStep::Initialization { .. } | AssignmentStep::Task(_) => false,
-            })
-        }
-        let stamps_query = self.model.stamp_programs.iter().any(|stamp| {
-            queries(&stamp.value_program)
-                || stamp.limiter_correction.as_ref().is_some_and(queries)
-                || stamp.static_condition.as_ref().is_some_and(queries)
-        });
-        stamps_query
-            || live_step_queries(
-                &self.model.assignment_steps,
-                self.equation_live_variables(),
-                &queries,
-            )
+        self.facts.final_step_feeds_equations(&self.model)
     }
 
     fn try_grouped_noise_processes_from_canonical_cfg(
@@ -11945,6 +11766,7 @@ impl VerilogADevice {
     ) -> Result<Vec<f64>, VmError> {
         let live = std::sync::Arc::clone(
             device
+                .facts
                 .noise_gain_live_variables
                 .get_or_init(|| noise_gain_live_variables(&device.model)),
         );
@@ -14003,6 +13825,62 @@ endmodule
                 .all(|entry| !std::ptr::eq(entry.artifact.as_ptr(), dropped.as_ptr()))
         );
     }
+
+    /// A parameter specialization is another model, with a layout of its own.
+    /// Its instances answer from facts found in it, not from those of the
+    /// model it was made from.
+    #[test]
+    fn a_parameter_specialization_has_facts_of_its_own() {
+        let source = r#"
+`include "disciplines.vams"
+module sized(p, n);
+    inout p, n;
+    electrical p, n;
+    parameter integer N = 2;
+    real taps[0:N-1];
+    real last;
+    integer k;
+    analog begin
+        for (k = 0; k < N; k = k + 1) taps[k] = k * V(p, n);
+        last = taps[N-1];
+        I(p, n) <+ 1e-3 * last;
+    end
+endmodule
+"#;
+        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        let parent = compiler
+            .compile_runtime(source, None)
+            .expect("the module compiles");
+        let specialized = compiler
+            .specialize_mixed_runtime_typed(
+                &parent.canonical_ir,
+                &[("N", crate::ScalarParameterValue::Integer(5))],
+                &crate::NoPipelineControl,
+            )
+            .expect("the module takes the wider array");
+        let instance = |report: crate::RuntimeCompileReport| {
+            VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+                "X1",
+                Arc::new(report.model),
+                Some(&Arc::new(report.canonical_ir)),
+                &[1, 0],
+                &[],
+                Default::default(),
+                &crate::NoPipelineControl,
+            )
+            .expect("the instance constructs")
+        };
+        let slot_of_last = |device: &VerilogADevice| {
+            let found = device.facts.variable_slot(&device.model, "last");
+            let names = &device.model.variable_names;
+            assert_eq!(found, names.iter().position(|name| name == "last"));
+            found.expect("the module declares the variable")
+        };
+
+        let (parent, specialized) = (instance(parent), instance(specialized));
+        assert!(!Arc::ptr_eq(&parent.facts, &specialized.facts));
+        assert_ne!(slot_of_last(&parent), slot_of_last(&specialized));
+    }
 }
 
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
@@ -14304,11 +14182,8 @@ endmodule
 
         let mut device = VerilogADevice {
             name: SmolStr::new("NTEST"),
+            facts: model_facts::ModelFacts::of(&model),
             delay_inputs: None,
-            discontinuity_slot: model
-                .variable_names
-                .iter()
-                .position(|name| name == "$discontinuity"),
             model,
             context,
             node_mapping: std::sync::Arc::new(vec![0; num_terminals]),
@@ -14339,13 +14214,6 @@ endmodule
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
             has_assigned_ddt: false,
-            #[cfg(not(any(
-                feature = "native",
-                all(feature = "wasm-jit", target_arch = "wasm32")
-            )))]
-            noise_gain_live_variables: std::sync::OnceLock::new(),
-            equation_live_variables: std::sync::OnceLock::new(),
-            named_limiter_slots: std::sync::OnceLock::new(),
             prev_discontinuity: false,
             dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),

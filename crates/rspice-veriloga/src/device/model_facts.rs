@@ -1,0 +1,200 @@
+//! What a compiled model alone determines about each of its instances.
+
+use crate::codegen::assignment_liveness::{
+    AssignmentEffects, assignment_range_live, assignment_step_is_live, mark_program_variable_reads,
+    propagate_live_assignment_slots,
+};
+use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
+use smol_str::SmolStr;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// Answers read out of a compiled model once and shared by its instances and
+/// their clones, for the walks that ask at every step or every point.
+///
+/// Built from the model an instance is constructed with. An instance keeps
+/// that model for its whole life behind an `Arc` nothing writes through, so an
+/// answer cannot go stale. The ones only some runs need are found on first
+/// use.
+#[derive(Debug)]
+pub(super) struct ModelFacts {
+    /// Whether the module has a cold pre-simulation phase at all.
+    pub(super) has_initialization: bool,
+    /// The variable `$bound_step` writes.
+    pub(super) bound_step_slot: Option<usize>,
+    /// The variable `$discontinuity` writes.
+    pub(super) discontinuity_slot: Option<usize>,
+    /// The first variable of each name.
+    variable_slots: OnceLock<HashMap<SmolStr, usize>>,
+    equation_live_variables: OnceLock<Box<[bool]>>,
+    named_limiter_slots: OnceLock<Box<[usize]>>,
+    final_step_feeds_equations: OnceLock<bool>,
+    /// Required noise-gain variables.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    pub(super) noise_gain_live_variables: OnceLock<Arc<[bool]>>,
+}
+
+impl ModelFacts {
+    pub(super) fn of(model: &CompiledModel) -> Arc<Self> {
+        let slot = |wanted: &str| model.variable_names.iter().position(|name| name == wanted);
+        Arc::new(Self {
+            has_initialization: model.has_initialization(),
+            bound_step_slot: slot("$bound_step"),
+            discontinuity_slot: slot("$discontinuity"),
+            variable_slots: OnceLock::new(),
+            equation_live_variables: OnceLock::new(),
+            named_limiter_slots: OnceLock::new(),
+            final_step_feeds_equations: OnceLock::new(),
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            noise_gain_live_variables: OnceLock::new(),
+        })
+    }
+
+    /// The slot of the variable called `name`.
+    pub(super) fn variable_slot(&self, model: &CompiledModel, name: &str) -> Option<usize> {
+        self.variable_slots
+            .get_or_init(|| {
+                let mut slots = HashMap::with_capacity(model.variable_names.len());
+                for (slot, name) in model.variable_names.iter().enumerate() {
+                    slots.entry(name.clone()).or_insert(slot);
+                }
+                slots
+            })
+            .get(name)
+            .copied()
+    }
+
+    /// Variables the module's equations read, closed over the analog
+    /// assignments that compute them: every contribution's value, limiter
+    /// correction, activation condition and Jacobians, and the retained kind
+    /// of every switch branch. A task is not an equation, so a variable that
+    /// only `$strobe` or `$fdisplay` reads is not live.
+    pub(super) fn equation_live_variables(&self, model: &CompiledModel) -> &[bool] {
+        self.equation_live_variables.get_or_init(|| {
+            let mut live = vec![false; model.num_variables.max(model.variable_names.len())];
+            for stamp in &model.stamp_programs {
+                let programs = std::iter::once(&stamp.value_program)
+                    .chain(&stamp.limiter_correction)
+                    .chain(&stamp.static_condition)
+                    .chain(stamp.jacobian_programs.iter().map(|entry| &entry.program))
+                    .chain(stamp.reactive_jacobians.iter().map(|entry| &entry.program));
+                for program in programs {
+                    mark_program_variable_reads(program, &mut live);
+                }
+            }
+            for &slot in &model.switch_branch_variables {
+                if let Some(slot) = live.get_mut(slot) {
+                    *slot = true;
+                }
+            }
+            propagate_live_assignment_slots(
+                &model.assignment_steps,
+                &mut live,
+                AssignmentEffects::SkipTasks,
+            );
+            live.into()
+        })
+    }
+
+    /// The state slot of every `NamedLimiterPrevious` read in the model's
+    /// assignment pass, value programs and limiter corrections.
+    pub(super) fn named_limiter_slots(&self, model: &CompiledModel) -> &[usize] {
+        self.named_limiter_slots.get_or_init(|| {
+            let mut slots = Vec::new();
+            let mut scan = |program: &BytecodeProgram| {
+                slots.extend(program.instructions.iter().filter_map(
+                    |instruction| match instruction {
+                        Instruction::NamedLimiterPrevious(slot) => Some(*slot),
+                        _ => None,
+                    },
+                ));
+            };
+            scan_steps(&model.assignment_steps, &mut scan);
+            for stamp in &model.stamp_programs {
+                scan(&stamp.value_program);
+                if let Some(program) = &stamp.limiter_correction {
+                    scan(program);
+                }
+            }
+            slots.into()
+        })
+    }
+
+    /// Whether a `@(final_step)` body can change the module's equations
+    /// ([`super::VerilogADevice::final_step_feeds_equations`]).
+    pub(super) fn final_step_feeds_equations(&self, model: &CompiledModel) -> bool {
+        *self.final_step_feeds_equations.get_or_init(|| {
+            let Some(final_step) =
+                rspice_veriloga_runtime::analysis_query_id("__rspice_final_step")
+            else {
+                return false;
+            };
+            let queries = |program: &BytecodeProgram| {
+                program.instructions.iter().any(|instruction| {
+                    matches!(instruction, Instruction::Analysis(id) if *id == final_step)
+                })
+            };
+            let stamps_query = model.stamp_programs.iter().any(|stamp| {
+                queries(&stamp.value_program)
+                    || stamp.limiter_correction.as_ref().is_some_and(queries)
+                    || stamp.static_condition.as_ref().is_some_and(queries)
+            });
+            stamps_query
+                || live_step_queries(
+                    &model.assignment_steps,
+                    self.equation_live_variables(model),
+                    &queries,
+                )
+        })
+    }
+}
+
+fn scan_steps(steps: &[AssignmentStep], scan: &mut impl FnMut(&BytecodeProgram)) {
+    for step in steps {
+        match step {
+            AssignmentStep::Initialization { body, .. } => scan_steps(body, scan),
+            AssignmentStep::Task(task) => task.expressions().for_each(&mut *scan),
+            AssignmentStep::Assign(assignment) => scan(&assignment.program),
+            AssignmentStep::AssignIndexed { index, value, .. } => {
+                scan(index);
+                scan(value);
+            }
+            AssignmentStep::Loop { condition, body } => {
+                scan(condition);
+                scan_steps(body, scan);
+            }
+        }
+    }
+}
+
+/// Whether an assignment the live variables depend on holds a program that
+/// `queries` picks.
+fn live_step_queries(
+    steps: &[AssignmentStep],
+    live: &[bool],
+    queries: &dyn Fn(&BytecodeProgram) -> bool,
+) -> bool {
+    steps.iter().any(|step| match step {
+        AssignmentStep::Assign(assignment) => {
+            live.get(assignment.var_index) == Some(&true) && queries(&assignment.program)
+        }
+        AssignmentStep::AssignIndexed {
+            base,
+            len,
+            index,
+            value,
+            ..
+        } => assignment_range_live(*base, *len, live) && (queries(index) || queries(value)),
+        AssignmentStep::Loop { condition, body } => {
+            body.iter()
+                .any(|step| assignment_step_is_live(step, live, AssignmentEffects::SkipTasks))
+                && (queries(condition) || live_step_queries(body, live, queries))
+        }
+        // Initialization runs before the analysis; a task is not an
+        // equation.
+        AssignmentStep::Initialization { .. } | AssignmentStep::Task(_) => false,
+    })
+}
