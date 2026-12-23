@@ -4771,7 +4771,12 @@ impl Engine {
                         )
                         .map_err(SimulationError::from)?;
                 }
-                let solved = Self::solve_uncut_newton_iteration(matrix, &proposal, &mut rhs);
+                let solved = Self::solve_shooting_newton_iteration(
+                    matrix,
+                    &proposal,
+                    &mut rhs,
+                    !circuit.nports.is_empty(),
+                );
                 if solved.is_ok() {
                     if correction_form {
                         circuit.capture_capacitor_trial_currents(&new_solution, &rhs, step);
@@ -4793,7 +4798,12 @@ impl Engine {
                 }
                 solved
             } else {
-                Self::solve_uncut_newton_iteration(matrix, &rhs, &mut proposal)
+                Self::solve_shooting_newton_iteration(
+                    matrix,
+                    &rhs,
+                    &mut proposal,
+                    !circuit.nports.is_empty(),
+                )
             };
             match solved {
                 Ok(()) => {
@@ -6969,6 +6979,95 @@ mod tests {
                 assert_eq!(actual, expected, "{method:?}, cancelled={cancelled}");
             }
         }
+    }
+
+    /// A solve that misses the linear certificate is left to the step's own
+    /// tests. They accept the step's answer and refuse it with any one unknown
+    /// wrong.
+    fn assert_one_wrong_unknown_is_refused(engine: &Engine, circuit: CircuitData) {
+        let mut circuit = PssCircuit::new(circuit).unwrap();
+        circuit
+            .set_state(&vec![0.0; circuit.state_dimension()])
+            .unwrap();
+        let start = engine
+            .pss_initial_node_solution(&mut circuit, &NoAbort)
+            .unwrap();
+        let mut matrix = engine.build_matrix(&circuit).unwrap();
+        circuit.link_indices(&matrix);
+        let coeff = CompanionCoefficients::for_method(IntegrationMethod::Trapezoidal);
+        let step = PssCompanionStep {
+            coeff: &coeff,
+            t_next: 1e-9,
+            dt: 1e-9,
+            initialization: false,
+        };
+        let solution = engine
+            .pss_newton_trial(&mut circuit, &mut matrix, step, &start, &NoAbort)
+            .unwrap()
+            .unwrap();
+        let mut accepts = |candidate: &[Value]| {
+            let mut rhs = vec![0.0; candidate.len()];
+            engine
+                .pss_check_physical_candidate(
+                    &mut circuit,
+                    &mut matrix,
+                    step,
+                    candidate,
+                    &mut rhs,
+                    &mut Vec::new(),
+                    false,
+                )
+                .unwrap()
+        };
+        assert!(accepts(&solution));
+        for unknown in 0..solution.len() {
+            let mut wrong = solution.clone();
+            wrong[unknown] += 0.01 * wrong[unknown].abs().max(1e-3);
+            assert!(!accepts(&wrong), "unknown {unknown} of {solution:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_with_one_unknown_wrong_is_refused() {
+        let engine = Engine::default();
+        let netlist = Netlist::parse(
+            "a line between reactances\nV1 in 0 SIN(0 1 100meg)\nR1 in a 50\nC1 a 0 10p\n\
+             L1 a b 50n\nT1 b 0 c 0 Z0=75 TD=0.4n\nR2 c 0 50\n.end\n",
+        )
+        .unwrap();
+        let circuit = engine
+            .build_time_domain_circuit_with_abort(&netlist, &NoAbort)
+            .unwrap();
+        assert_one_wrong_unknown_is_refused(&engine, circuit);
+    }
+
+    /// The waves inside a block are unknowns too.
+    #[test]
+    fn a_step_through_a_block_with_one_unknown_wrong_is_refused() {
+        // 10 pF across a 50 Ω line.
+        let shunt =
+            |f: f64| num_complex::Complex64::new(2.0, std::f64::consts::TAU * f * 10e-12 * 50.0);
+        let mut file = String::from("# Hz S RI R 50\n");
+        for f in (0..=100).map(|k| f64::from(k) * 1e7) {
+            let (s, r) = (2.0 / shunt(f), 2.0 / shunt(f) - 1.0);
+            file += &format!(
+                "{f} {} {} {} {} {} {} {} {}\n",
+                r.re, r.im, s.re, s.im, s.re, s.im, r.re, r.im
+            );
+        }
+        let name = "pss-one-unknown-wrong.s2p";
+        crate::xspice::register_data_file(name, &file).unwrap();
+        let netlist = Netlist::parse(&format!(
+            "block\nV1 in 0 SIN(0 1 100meg)\nR1 in a 50\nS1 a b 0 shunt\nR2 b 0 50\n\
+             .model shunt S TSTONEFILE={name}\n.end\n"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let circuit = engine
+            .build_time_domain_circuit_with_abort(&netlist, &NoAbort)
+            .unwrap();
+        crate::xspice::unregister_data_file(name).unwrap();
+        assert_one_wrong_unknown_is_refused(&engine, circuit);
     }
 
     #[test]

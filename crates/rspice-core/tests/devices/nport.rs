@@ -477,21 +477,135 @@ fn a_fast_pulse_through_the_block_of_a_lossy_cable_settles_at_any_end() {
     }
 }
 
+/// What a mode of two coupled lines scatters: `z0` Ω and `delay` seconds,
+/// with a loss of its own.
+fn mode(z0: f64, delay: f64, f: f64) -> [Complex64; 4] {
+    let ghz = c(0.0, f / 1e9);
+    let line = c(0.0, std::f64::consts::TAU * f * delay) + ghz.sqrt() * 0.004;
+    let (sh, ch) = (line.sinh(), line.cosh());
+    from_chain(ch, sh * z0, sh / z0, ch)
+}
+
+/// Driven alike, two coupled lines are their even mode.
+fn even_mode(f: f64) -> [Complex64; 4] {
+    mode(60.0, 66e-12, f)
+}
+
+/// The file of two coupled lines, ports 1 and 2 at the ends of one and ports
+/// 3 and 4 at those of the other: half the sum of its even and its odd mode
+/// within a line, and half their difference across.
+fn pair_file(name: &str) -> DataFile {
+    let mut text = String::from("# Hz S RI R 50\n");
+    for f in (0..=100).map(|k| f64::from(k) * 1e8) {
+        let (even, odd) = (even_mode(f), mode(42.0, 58e-12, f));
+        text += &format!("{f:e}");
+        for (to, from) in (0..4).flat_map(|to| (0..4).map(move |from| (to, from))) {
+            let entry = 2 * (to % 2) + from % 2;
+            let side = if to / 2 == from / 2 { 1.0 } else { -1.0 };
+            let s = (even[entry] + odd[entry] * side) / 2.0;
+            text += &format!(" {:.17e} {:.17e}", s.re, s.im);
+        }
+        text.push('\n');
+    }
+    DataFile::new(name, &text)
+}
+
+/// Two lines driven alike: the odd mode carries nothing but roundings of the
+/// even one, at every step of a transient and of a shooting orbit. Both
+/// settle to the even mode's own answer, and to each other.
+#[test]
+fn a_pair_driven_alike_settles_to_its_even_mode() {
+    const FREQUENCY: f64 = 4e9;
+    const PERIOD: f64 = 1.0 / FREQUENCY;
+    let file = pair_file("nport-pair-alike.s4p");
+    let netlist = Netlist::parse(&format!(
+        "alike\nV1 src 0 SIN(0 2 {FREQUENCY})\nR1 src a 50\nR2 b 0 50\nR3 src d 50\nR4 e 0 50\n\
+         S1 a b d e 0 pair\n.model pair S TSTONEFILE={}\n.end\n",
+        file.0
+    ))
+    .expect("deck parses");
+    let config = rspice_core::analysis::PssConfig::new(FREQUENCY).with_tstab_periods(4);
+    let pss = engine()
+        .run_pss(&netlist, config)
+        .expect("PSS converges")
+        .result;
+    let orbit = |node: &str| {
+        let index = pss
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(node))
+            .expect("the node is there");
+        &pss.waveforms[index].values
+    };
+    let settled = |node| waveform(&netlist, node, 12.0 * PERIOD, PERIOD / 200.0);
+    let ((times, far), (_, other)) = (settled("b"), settled("e"));
+
+    // Roundings of a volt, however often they are passed on.
+    let apart = |one: &[f64], two: &[f64]| {
+        let apart = one.iter().zip(two).map(|(one, two)| (one - two).abs());
+        apart.fold(0.0, f64::max)
+    };
+    assert!(apart(&far, &other) < 1e-9);
+    assert!(apart(orbit("b"), orbit("e")) < 1e-9);
+
+    // The trapezoidal rule turns a wave by (ωh)²/12 of its phase too little,
+    // and between two points a sine is off by (ωh)²/8.
+    let phase = std::f64::consts::TAU * FREQUENCY * 66e-12;
+    let step_error = |step: f64| {
+        let turn = std::f64::consts::TAU * FREQUENCY * step;
+        turn * turn * (phase / 12.0 + 1.0 / 8.0)
+    };
+    let longest = |times: &[f64]| {
+        let steps = times.windows(2).map(|pair| pair[1] - pair[0]);
+        steps.fold(0.0, f64::max)
+    };
+    let steps = step_error(longest(&pss.time)) + step_error(longest(&times));
+    let passed = even_mode(FREQUENCY)[2];
+    let (mut from_line, mut from_transient) = (0.0_f64, 0.0_f64);
+    for (&time, &got) in pss.time.iter().zip(orbit("b")) {
+        let time = time - pss.time[0];
+        let turn = c(0.0, std::f64::consts::TAU * FREQUENCY * time).exp();
+        from_line = from_line.max((got - (passed * turn).im).abs());
+        from_transient = from_transient.max((got - at(&times, &far, 11.0 * PERIOD + time)).abs());
+    }
+    assert!(from_transient < steps, "{from_transient} V, past {steps}");
+    // The fit follows the file within 1 %.
+    assert!(from_line < 0.01 + steps, "{from_line} V");
+}
+
 /// A source whose gain on itself reaches 1 leaves its node without an
-/// equation. A block in the same circuit does not hide that.
+/// equation. A block in the same circuit does not hide that, neither from a
+/// transient nor from shooting.
 #[test]
 fn a_singular_circuit_with_a_block_is_refused() {
-    let file = lossy_cable_file("nport-singular.s2p");
-    let block = format!("S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n", file.0);
-    for between in [block.as_str(), "R3 p1 p2 1\n"] {
+    let file = DataFile::new("nport-singular.s2p", &touchstone(&megahertz(200), pad, ""));
+    let block = format!("S1 p1 p2 0 pad\n.model pad S TSTONEFILE={}\n", file.0);
+    for between in [block.as_str(), PAD] {
         let netlist = Netlist::parse(&format!(
-            "singular\nV1 src 0 SIN(0 1 100meg)\nR1 src p1 50\nR2 p2 0 50\n{between}\
-             B1 x 0 V=v(x)*min(1,time/5n)\nR4 x 0 1k\n.end\n"
+            "singular\nV1 src 0 SIN(0 1 100meg)\nRS src p1 50\nRL p2 0 50\n{between}\
+             B1 x 0 V=v(x)*min(1,time/5n)\nRX x 0 1k\n.end\n"
         ))
         .expect("deck parses");
         let refused = engine()
             .run_tran(&netlist, 20e-9, 50e-12)
             .expect_err("from 5 ns on nothing says what v(x) is");
+        assert!(
+            refused.to_string().starts_with("Convergence failed"),
+            "{between}: {refused}"
+        );
+
+        let netlist = Netlist::parse(&format!(
+            "singular in part of each period\nV1 src 0 SIN(0 1 100meg)\nRS src p1 50\n\
+             RL p2 0 50\n{between}B1 x 0 V=v(x)*min(1,2*abs(v(src)))\nRX x 0 1k\n.end\n"
+        ))
+        .expect("deck parses");
+        let refused = engine()
+            .run_pss(
+                &netlist,
+                rspice_core::analysis::PssConfig::new(100e6).with_tstab_periods(1),
+            )
+            .map(|_| ())
+            .expect_err("while v(src) is past 0.5 V nothing says what v(x) is");
         assert!(
             refused.to_string().starts_with("Convergence failed"),
             "{between}: {refused}"
