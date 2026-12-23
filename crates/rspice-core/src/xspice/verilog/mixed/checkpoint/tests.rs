@@ -1,3 +1,5 @@
+use super::super::shared::SharedTrialCursor;
+use super::super::standalone::StandaloneInputs;
 use super::*;
 
 const SOURCE: &str = "module bridge(p,n,adc,dac); inout p,n; electrical p,n;
@@ -72,59 +74,75 @@ fn step(
     if cursor.opened_on_scheduled_activation() {
         host.note_scheduled_activation();
     }
-    let converted = if solution[1] > 0.6 { "1" } else { "0" };
-    let bank = (host.read_digital("adc").unwrap() != converted).then(|| {
-        let level = super::super::super::parse_four_state(converted).unwrap();
-        coordinator
-            .standalone_input_bank(&[(host.state.digital.signal("adc").unwrap(), level)])
-            .unwrap()
-    });
-    let mut converter = bank.map(|bank| super::super::standalone::StandaloneInputs::at(time, bank));
-    let hosts = std::slice::from_mut(host);
-    let mut quiet = false;
-    let mut stamp = (Vec::new(), Vec::new());
+    let mut converter = converter(coordinator, host, time, solution);
+    let mut stamp = None;
     for _ in 0..8 {
-        coordinator
-            .advance_with(
-                &mut cursor,
-                hosts,
-                solution,
-                converter.as_mut().map(|converter| converter as _),
-            )
-            .unwrap();
-        let mut changed = coordinator.synchronize(hosts).unwrap();
-        stamp.0.clear();
-        stamp.1.clear();
-        hosts[0]
-            .stamp(
-                solution,
-                |r, c, v| stamp.0.push((r, c, v.to_bits())),
-                |r, v| stamp.1.push((r, v.to_bits())),
-            )
-            .unwrap();
-        hosts[0]
-            .sample_converter_inputs(|_, _, _, _| Some(solution[1]))
-            .unwrap();
-        changed |= hosts[0].settle_analog_bridges(solution).unwrap();
-        changed |= coordinator
-            .publish_analog_events(
-                &crate::abort_signal::NoAbort,
-                &mut cursor,
-                hosts,
-                solution,
-                None,
-            )
-            .unwrap();
-        changed |= coordinator.synchronize(hosts).unwrap();
+        let (changed, latest) = iterate(coordinator, host, &mut cursor, &mut converter, solution);
         if !changed {
-            quiet = true;
+            stamp = Some(latest);
             break;
         }
     }
-    assert!(quiet);
-    hosts[0].accept_trial().unwrap();
+    let stamp = stamp.expect("the step settles");
+    host.accept_trial().unwrap();
     coordinator.commit_trial(cursor);
     stamp
+}
+
+/// What the converter on `adc` drives at `time` under `solution`, where that
+/// changes it.
+fn converter(
+    coordinator: &MixedDigitalCoordinator,
+    host: &MixedSignalHost,
+    time: f64,
+    solution: &[f64],
+) -> Option<StandaloneInputs> {
+    let converted = if solution[1] > 0.6 { "1" } else { "0" };
+    (host.read_digital("adc").unwrap() != converted).then(|| {
+        let level = super::super::super::parse_four_state(converted).unwrap();
+        let bank = coordinator
+            .standalone_input_bank(&[(host.state.digital.signal("adc").unwrap(), level)])
+            .unwrap();
+        StandaloneInputs::at(time, bank)
+    })
+}
+
+/// One iteration of an open trial at `solution`: whether it changed anything,
+/// and what it stamped.
+fn iterate(
+    coordinator: &mut MixedDigitalCoordinator,
+    host: &mut MixedSignalHost,
+    cursor: &mut SharedTrialCursor,
+    converter: &mut Option<StandaloneInputs>,
+    solution: &[f64],
+) -> (bool, StampBits) {
+    let hosts = std::slice::from_mut(host);
+    coordinator
+        .advance_with(
+            cursor,
+            hosts,
+            solution,
+            converter.as_mut().map(|converter| converter as _),
+        )
+        .unwrap();
+    let mut changed = coordinator.synchronize(hosts).unwrap();
+    let mut stamp = (Vec::new(), Vec::new());
+    hosts[0]
+        .stamp(
+            solution,
+            |r, c, v| stamp.0.push((r, c, v.to_bits())),
+            |r, v| stamp.1.push((r, v.to_bits())),
+        )
+        .unwrap();
+    hosts[0]
+        .sample_converter_inputs(|_, _, _, _| Some(solution[1]))
+        .unwrap();
+    changed |= hosts[0].settle_analog_bridges(solution).unwrap();
+    changed |= coordinator
+        .publish_analog_events(&crate::abort_signal::NoAbort, cursor, hosts, solution, None)
+        .unwrap();
+    changed |= coordinator.synchronize(hosts).unwrap();
+    (changed, stamp)
 }
 
 #[test]
@@ -522,4 +540,87 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
             .restored_participant_checkpoint(&foreign, &resumed_coordinator, Default::default())
             .is_err()
     );
+}
+
+/// A trial the solver rejects, however far it went, leaves neither half of a
+/// mixed module different from one that never saw it.
+///
+/// The module has no `$limit`: a mixed trial hands its last iterate on to the
+/// next as one Newton iteration does to another, rejected or not (see
+/// [`MixedSignalHost::reject_trial`]). A crossing that a rejected trial located
+/// at a converter's input also outlives it (see [`CandidateLedger`]), and with
+/// it the date of the edge it becomes, which is not compared.
+#[test]
+fn a_rejected_trial_leaves_no_trace_in_a_mixed_module() {
+    const MODULE: &str = "module mixed(p,n,adc,dac); inout p,n; electrical p,n;
+        input adc; wire adc; output dac; reg dac;
+        integer code; real held, rises;
+        initial begin code=1; dac=0; end
+        always @(posedge adc) begin code=code+1; #1 dac=~dac; end
+        analog begin
+          @(posedge adc) held=code;
+          @(cross(V(p,n)-0.5,1)) rises=rises+1;
+          I(p,n)<+1e-14*(limexp(V(p,n)/0.026)-1);
+          I(p,n)<+ddt(1e-12*V(p,n)*V(p,n))+1e-3*laplace_nd(V(p,n),{1.0},{1.0,1e-9});
+          I(p,n)<+1e-3*absdelay(V(p,n),0.3n)+1e-3*transition(rises,0,0.5n);
+          I(p,n)<+V(p,n)*(held+dac)/1000.0+white_noise(1e-20*held,\"code\");
+        end endmodule";
+    let (mut coordinator, mut host) = started(MODULE);
+    let (mut undisturbed_coordinator, mut undisturbed) = started(MODULE);
+    let (mut completed, mut refused) = (0, 0);
+    for point in 0..16 {
+        let time = f64::from(point) * 1e-9;
+        for (reach, trial) in [(2.6e-9, 2.5), (0.3e-9, -1.5), (1e-9, 0.7)] {
+            if point == 0 {
+                break;
+            }
+            let from = host.state.accepted_time;
+            // The longest one is refused where it passes a digital event.
+            let Ok(mut cursor) = coordinator.open_trial(from + reach, false) else {
+                refused += 1;
+                continue;
+            };
+            completed += 1;
+            host.begin_trial(
+                from + reach,
+                reach,
+                IntegrationCoefficients::backward_euler(reach).unwrap(),
+                false,
+                false,
+            )
+            .unwrap();
+            for solution in [[trial, 1.0, 0.0], [0.5 * trial, 0.0, 5.0]] {
+                let mut converter = converter(&coordinator, &host, from + reach, &solution);
+                iterate(
+                    &mut coordinator,
+                    &mut host,
+                    &mut cursor,
+                    &mut converter,
+                    &solution,
+                );
+            }
+            coordinator.rollback_trial(cursor);
+            host.reject_trial().unwrap();
+        }
+        let voltage = 0.6 - 0.6 * (f64::from(point) * 0.55).cos();
+        let adc = f64::from(u8::from(point % 4 > 1));
+        let solution = [voltage, adc, 0.0];
+        assert_eq!(
+            step(&mut coordinator, &mut host, time, &solution),
+            step(
+                &mut undisturbed_coordinator,
+                &mut undisturbed,
+                time,
+                &solution
+            ),
+            "point {point}"
+        );
+        let [left, right] = [&host, &undisturbed].map(|host| {
+            let mut image = host.participant_checkpoint(Default::default()).unwrap();
+            image.adc_transitions.clear();
+            image
+        });
+        assert_eq!(left, right, "point {point}");
+    }
+    assert!(completed > 30 && refused > 0, "{completed}, {refused}");
 }

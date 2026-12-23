@@ -41,7 +41,8 @@ use std::sync::OnceLock;
 /// unknown it is along, which a 13 told only a site a periodic frame carries.
 /// 15 compiles the noise of a module whose noise sources read a filter or an
 /// event-controlled variable, which a 14 refuses.
-const STORED_IMAGE_FORMAT: u32 = 15;
+/// 16 names the variables an evaluation writes.
+const STORED_IMAGE_FORMAT: u32 = 16;
 
 /// A compiled native image another process can install.
 ///
@@ -87,6 +88,7 @@ pub(crate) struct StoredImageLayout {
     pub(crate) entry_starts: Vec<CodeOffset>,
     pub(crate) current_dependencies: NativeCurrentDependencies,
     pub(crate) prelude_slots: usize,
+    pub(crate) evaluated_variables: Vec<usize>,
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
     pub(crate) one_step_dae_split_safe: bool,
     pub(crate) periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,

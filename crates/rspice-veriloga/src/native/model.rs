@@ -408,6 +408,7 @@ impl PlanStats {
 pub struct NativeModel {
     one_step_dae_split_safe: bool,
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
+    evaluated_variables: Option<Vec<usize>>,
     pub num_terminals: usize,
     pub num_internal_nodes: usize,
     pub num_variables: usize,
@@ -469,6 +470,17 @@ impl NativeModel {
         &self,
     ) -> Option<crate::jit::model_plan::PeriodicFrameDefect> {
         self.periodic_frame_defect
+    }
+
+    pub(crate) fn with_evaluated_variables(mut self, slots: Vec<usize>) -> Self {
+        self.evaluated_variables = Some(slots);
+        self
+    }
+
+    /// The variables an evaluation by this code may write (see
+    /// `NativeModelPlan::evaluated_variables`), where the image names them.
+    pub(crate) fn evaluated_variables(&self) -> Option<&[usize]> {
+        self.evaluated_variables.as_deref()
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -591,6 +603,7 @@ impl NativeModel {
             stamp_kernel_current_order_safe,
             one_step_dae_split_safe: false,
             periodic_frame_defect: None,
+            evaluated_variables: None,
             required_storage,
             assignment_coverage,
             noise,

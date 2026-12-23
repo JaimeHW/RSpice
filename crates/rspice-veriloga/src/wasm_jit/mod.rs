@@ -2955,7 +2955,7 @@ endmodule
                             harness.read_f64(FusedKernelHarness::VARIABLES as usize + slot * 8)
                         })
                         .collect::<Vec<_>>();
-                    harness.store.data_mut().context_mut().variables = candidate;
+                    harness.store.data_mut().context_mut().variables = candidate.into();
                 }
                 harness
                     .store
@@ -3074,7 +3074,7 @@ endmodule
                         expected,
                         "postfix={postfix}, sense={sense}: the candidate must start from {accepted:?}"
                     );
-                    harness.store.data_mut().context_mut().variables = candidate;
+                    harness.store.data_mut().context_mut().variables = candidate.into();
                 }
                 if accept {
                     harness
@@ -3818,11 +3818,11 @@ endmodule
                     .unwrap(),
                 pending
             );
-            let variables = (0..variable_count)
+            let variables: Vec<f64> = (0..variable_count)
                 .map(|index| harness.read_f64(FusedKernelHarness::VARIABLES as usize + index * 8))
                 .collect();
             let context = harness.store.data_mut().context_mut();
-            context.variables = variables;
+            context.variables = variables.into();
             context.advance_state().unwrap();
             let levels: Vec<_> = context
                 .drain_accepted_analog_tasks()
@@ -3997,7 +3997,7 @@ endmodule
             for _ in 0..2 {
                 let context = harness.store.data_mut().context_mut();
                 context.begin_stateful_evaluation();
-                let variables = context.variables.clone();
+                let variables = context.variables.to_vec();
                 for (index, value) in variables.into_iter().enumerate() {
                     harness.write_f64(FusedKernelHarness::VARIABLES as usize + index * 8, value);
                 }
@@ -4857,11 +4857,11 @@ endmodule
                     accepted
                 );
             }
-            let variables = (0..report.model.num_variables)
+            let variables: Vec<f64> = (0..report.model.num_variables)
                 .map(|index| harness.read_f64(FusedKernelHarness::VARIABLES as usize + index * 8))
                 .collect();
             let context = harness.store.data_mut().context_mut();
-            context.variables = variables;
+            context.variables = variables.into();
             context.advance_state().unwrap();
         }
     }
@@ -4914,7 +4914,7 @@ endmodule
                     })
                     .collect::<Vec<_>>();
                 let context = harness.store.data_mut().context_mut();
-                context.variables.clone_from(&variables);
+                (*context.variables).clone_from(&variables);
                 context.evaluation_mode = Mode::StaticDaeProbe;
                 context.begin_stateful_evaluation();
                 let mask = context.analysis_query_mask();

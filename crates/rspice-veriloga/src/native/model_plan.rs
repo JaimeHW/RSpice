@@ -12,6 +12,7 @@ use super::expr::{FramedOperator, NativeOp, NativeProgram};
 use super::plan_program::PlanProgram;
 use super::{JitError, JitResult};
 use crate::codegen::CompiledModel;
+use std::collections::BTreeSet;
 
 /// An operator derivative a plan evaluates without the column a periodic
 /// frame needs ([`NativeModelPlan::untagged_carried_derivative`]).
@@ -320,6 +321,47 @@ impl NativeModelPlan {
                     .chain(reactive_jacobians.iter().flatten())
                     .find_map(program)
             })
+    }
+
+    /// The variables an evaluation of this plan may write, in order: what its
+    /// assignment passes and its prelude store. Every other entry is handed
+    /// the variables read-only.
+    pub(crate) fn evaluated_variables(&self) -> Vec<usize> {
+        fn assigned(assignments: &[NativeAssignment], written: &mut BTreeSet<usize>) {
+            for assignment in assignments {
+                match assignment {
+                    NativeAssignment::Direct { var_index, .. } => {
+                        written.insert(*var_index);
+                    }
+                    NativeAssignment::Indexed { base, len, .. } => {
+                        written.extend(*base..base.saturating_add(*len));
+                    }
+                    NativeAssignment::Loop { body, .. } => assigned(body, written),
+                    NativeAssignment::Task(_) => {}
+                }
+            }
+        }
+        let mut written = BTreeSet::new();
+        assigned(&self.assignments, &mut written);
+        assigned(&self.post_assignments, &mut written);
+        let mut store = |op: NativeOp| {
+            if let NativeOp::StoreVariable(slot) = op {
+                written.insert(slot);
+            }
+        };
+        match self.prelude.as_ref().map(|prelude| &prelude.program) {
+            Some(PlanProgram::Postfix(program)) => {
+                program.ops().iter().copied().for_each(&mut store);
+            }
+            Some(PlanProgram::Blocks(program)) => program
+                .ssa()
+                .instructions()
+                .iter()
+                .map(|instruction| instruction.op())
+                .for_each(&mut store),
+            None => {}
+        }
+        written.into_iter().collect()
     }
 
     /// How many `f64` prelude slots an evaluation of this plan writes.

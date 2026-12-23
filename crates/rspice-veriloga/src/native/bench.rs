@@ -608,7 +608,7 @@ fn benchmark_context(model: &CompiledModel) -> VmContext {
         .map(|parameter| parameter.default)
         .collect();
     context.param_given = vec![0; model.parameters.len()].into();
-    context.variables = vec![0.0; model.num_variables.max(1)];
+    context.variables = vec![0.0; model.num_variables.max(1)].into();
     context.currents = vec![0.0; model.stamp_programs.len()];
     context.branch_current_values = vec![0.0; model.branch_sources.len()];
     context.lookup_tables = model.lookup_tables.clone().into();

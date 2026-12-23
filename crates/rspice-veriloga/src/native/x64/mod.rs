@@ -471,6 +471,7 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
             entry_starts,
             current_dependencies: plan.current_dependencies.clone(),
             prelude_slots: plan.prelude_slot_count(),
+            evaluated_variables: plan.evaluated_variables(),
             assignment_coverage: plan.assignment_coverage,
             one_step_dae_split_safe: plan.one_step_dae_split_safe,
             periodic_frame_defect: plan.periodic_frame_defect,
@@ -640,6 +641,7 @@ pub(crate) fn emit_observation_image(
             entry_starts,
             current_dependencies: plan.current_dependencies.clone(),
             prelude_slots: 0,
+            evaluated_variables: Vec::new(),
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
             one_step_dae_split_safe: false,
             periodic_frame_defect: None,
@@ -6256,7 +6258,7 @@ endmodule
             .map(|parameter| parameter.default)
             .collect();
         context.param_given = vec![0; model.parameters.len()].into();
-        context.variables = vec![0.0; model.num_variables.max(1)];
+        context.variables = vec![0.0; model.num_variables.max(1)].into();
         context
             .configure_event_state_variables(&model.event_state_variables)
             .expect("native fixture state layout configures");

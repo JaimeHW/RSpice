@@ -36,6 +36,8 @@ mod ddt_history;
 mod delay;
 mod model_facts;
 mod pole_zero;
+#[cfg(all(test, feature = "native"))]
+mod rollback_tests;
 mod setup;
 mod verified_artifact;
 pub use ddt_history::DdtHistory;
@@ -1121,8 +1123,9 @@ impl Clone for VerilogADevice {
             branch_active,
             branch_equation_abstols,
             matrix_indices,
-            stamp_matrix_buffer,
-            stamp_rhs_buffer,
+            // Every stamp clears these before it fills them.
+            stamp_matrix_buffer: _,
+            stamp_rhs_buffer: _,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
@@ -1159,12 +1162,12 @@ impl Clone for VerilogADevice {
             branch_active: branch_active.clone(),
             branch_equation_abstols: branch_equation_abstols.clone(),
             matrix_indices: matrix_indices.clone(),
-            stamp_matrix_buffer: stamp_matrix_buffer.clone(),
-            stamp_rhs_buffer: stamp_rhs_buffer.clone(),
+            stamp_matrix_buffer: Vec::new(),
+            stamp_rhs_buffer: Vec::new(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active: fused_program_active.clone(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_stamp_jacobians: fused_stamp_jacobians.clone(),
+            fused_stamp_jacobians: vec![0.0; fused_stamp_jacobians.len()],
             canonical_noise_plan: canonical_noise_plan.clone(),
             noise_mode: *noise_mode,
             negative_noise_reports: negative_noise_reports.clone(),
@@ -1371,7 +1374,7 @@ struct SolvedCharge {
 #[derive(Clone, Default)]
 pub struct VerilogAEvaluationSnapshot {
     model: Option<std::sync::Arc<CompiledModel>>,
-    variables: Vec<f64>,
+    variables: crate::vm::Variables,
     timer_event_bound: f64,
     limiter_active: u8,
 }
@@ -3640,6 +3643,13 @@ impl VerilogADevice {
         }
         #[cfg(feature = "native")]
         let native_model = native_model?;
+        #[cfg(feature = "native")]
+        if let Some(compiled) = native_model.evaluated_variables() {
+            // A `$discontinuity` of a deferred event pass is kept beside them.
+            context.declare_evaluated_variables(
+                compiled.iter().copied().chain(facts.discontinuity_slot),
+            );
+        }
 
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         let wasm_jit_model = match canonical_artifact {
@@ -4286,7 +4296,7 @@ impl VerilogADevice {
             && let Some(slot) = self.facts.discontinuity_slot
             && let Some(flags) = pass.context.variables.get(slot).copied()
         {
-            self.context.variables[slot] = flags;
+            self.context.variables.write_evaluated(slot, flags);
         }
         Ok(())
     }
@@ -5116,7 +5126,7 @@ impl VerilogADevice {
             ));
         }
         self.context.discard_trial_candidate();
-        self.context.variables.copy_from_slice(&snapshot.variables);
+        self.context.variables.clone_from(&snapshot.variables);
         self.context.timer_event_bound = snapshot.timer_event_bound;
         self.context.limiter_active = snapshot.limiter_active;
         Ok(())
@@ -8899,7 +8909,7 @@ impl VerilogADevice {
                 program_active: self.fused_program_active.as_ptr(),
                 jacobians: std::ptr::null_mut(),
             };
-            let vars = context.variables.as_mut_ptr();
+            let vars = context.variables.evaluation_ptr();
             ctx.clear_runtime_error();
             if !native.run_evaluation_kernel(&ctx, vars, &io) {
                 return Err(VmError::NativeJit(
@@ -9516,7 +9526,7 @@ impl VerilogADevice {
         // numerical evaluation. Static topology queries never read them.
         Self::validate_native_branch_unknowns(vm.context, native.prelude_branch_unknowns())?;
         let ctx = crate::native::EvalContext::from_vm_context(vm.context);
-        let vars_ptr = vm.context.variables.as_mut_ptr();
+        let vars_ptr = vm.context.variables.evaluation_ptr();
         ctx.clear_runtime_error();
         native.run_prelude(&ctx, vars_ptr);
         if let Some(error) = ctx.take_native_runtime_error() {
@@ -9548,7 +9558,7 @@ impl VerilogADevice {
         Self::validate_native_prior_currents(vm.context, native.assignment_prior_currents())?;
         Self::validate_native_branch_unknowns(vm.context, native.assignment_branch_unknowns())?;
         let ctx = crate::native::EvalContext::from_vm_context(vm.context);
-        let vars_ptr = vm.context.variables.as_mut_ptr();
+        let vars_ptr = vm.context.variables.evaluation_ptr();
         ctx.clear_runtime_error();
         native.run_assignments(&ctx, vars_ptr);
         if let Some(error) = ctx.take_native_runtime_error() {
@@ -9649,7 +9659,7 @@ impl VerilogADevice {
             native.post_assignment_branch_unknowns(),
         )?;
         let ctx = crate::native::EvalContext::from_vm_context(vm.context);
-        let vars_ptr = vm.context.variables.as_mut_ptr();
+        let vars_ptr = vm.context.variables.evaluation_ptr();
         ctx.clear_runtime_error();
         if !native.run_post_assignments(&ctx, vars_ptr) {
             return Err(VmError::NativeJit(
@@ -10622,7 +10632,7 @@ impl VerilogADevice {
                 program_active: self.fused_program_active.as_ptr(),
                 jacobians: self.fused_stamp_jacobians.as_mut_ptr(),
             };
-            let vars = context.variables.as_mut_ptr();
+            let vars = context.variables.evaluation_ptr();
             ctx.clear_runtime_error();
             if !native.run_stamp_kernel(&ctx, vars, &io) {
                 return Err(VmError::NativeJit(
@@ -11681,7 +11691,7 @@ impl VerilogADevice {
         Ok(NoisePlan {
             processes,
             gains,
-            variable_seed: self.context.variables.clone(),
+            variable_seed: self.context.variables.to_vec(),
         })
     }
 
@@ -12171,7 +12181,7 @@ impl VerilogADevice {
         analysis: SourceAnalysis,
     ) -> Result<NoisePlan, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
-        let variable_seed = self.context.variables.clone();
+        let variable_seed = self.context.variables.to_vec();
         let scalar_sources = self.evaluate_scalar_sources(circuit_voltages, analysis)?;
         let multiplicity = self.context.multiplicity;
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
@@ -12939,7 +12949,7 @@ mod bytecode_assignment_integrity_tests {
     #[test]
     fn scalar_assignment_outside_runtime_storage_fails_closed() {
         let mut context = VmContext::default();
-        context.variables = vec![7.0];
+        context.variables = vec![7.0].into();
         let mut vm = Vm::new(&mut context);
         let steps = [AssignmentStep::Assign(AssignmentProgram {
             occurrence_source: None,
@@ -12953,13 +12963,13 @@ mod bytecode_assignment_integrity_tests {
             .expect_err("malformed scalar assignment targets must not disappear");
         assert!(matches!(&error, VmError::InvalidInstruction(_)));
         assert!(error.to_string().contains("assignment target variable"));
-        assert_eq!(vm.context.variables, vec![7.0]);
+        assert_eq!(*vm.context.variables, vec![7.0]);
     }
 
     #[test]
     fn indexed_assignment_outside_runtime_storage_fails_closed() {
         let mut context = VmContext::default();
-        context.variables = vec![7.0];
+        context.variables = vec![7.0].into();
         let mut vm = Vm::new(&mut context);
         let steps = [AssignmentStep::AssignIndexed {
             occurrence_source: None,
@@ -12978,7 +12988,7 @@ mod bytecode_assignment_integrity_tests {
             .expect_err("malformed indexed assignment targets must not disappear");
         assert!(matches!(&error, VmError::InvalidInstruction(_)));
         assert!(error.to_string().contains("indexed assignment target"));
-        assert_eq!(vm.context.variables, vec![7.0]);
+        assert_eq!(*vm.context.variables, vec![7.0]);
     }
 
     #[test]
@@ -13830,7 +13840,7 @@ mod analysis_lifecycle_tests {
                 "failed finalization retained partial dependent values: {source}"
             );
             assert_eq!(device.context.param_given, previous.param_given);
-            assert_eq!(device.context.variables, previous.variables);
+            assert_eq!(*device.context.variables, *previous.variables);
             assert_eq!(
                 device.context.analysis_initialized,
                 previous.analysis_initialized

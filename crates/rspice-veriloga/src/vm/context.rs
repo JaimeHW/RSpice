@@ -423,7 +423,7 @@ pub struct VmContext {
     /// Native and secondary-WASM JIT ABIs both address this as a `u8` array.
     pub param_given: Shared<Vec<u8>>,
     /// Variable values (indexed by variable)
-    pub variables: Vec<f64>,
+    pub variables: super::Variables,
     /// Pre-simulation assignments have completed for this analysis/configuration.
     pub(crate) analysis_initialized: bool,
     /// Variable storage comes from a successful evaluation at the current inputs.
@@ -829,7 +829,10 @@ impl Clone for VmContext {
         self.state_initialized.clone_from(state_initialized);
         self.state_candidate_valid.clone_from(state_candidate_valid);
         self.state_older_candidate.clone_from(state_older_candidate);
-        self.idtmod_origins.clone_from(idtmod_origins);
+        // A map gives up its nodes to be assigned, even to an empty one.
+        if !(self.idtmod_origins.is_empty() && idtmod_origins.is_empty()) {
+            self.idtmod_origins.clone_from(idtmod_origins);
+        }
         self.prelude_slots.clone_from(prelude_slots);
         self.timestep.clone_from(timestep);
         self.integration.clone_from(integration);
@@ -922,7 +925,7 @@ impl Default for VmContext {
             port_connected: Shared::default(),
             parameters: Shared::default(),
             param_given: Shared::default(),
-            variables: Vec::new(),
+            variables: Default::default(),
             analysis_initialized: false,
             numerical_evaluation_valid: false,
             event_slots: Shared::default(),
@@ -1235,7 +1238,7 @@ impl VmContext {
             port_connected: vec![1; num_terminals].into(),
             parameters: Shared::default(),
             param_given: Shared::default(),
-            variables: Vec::new(),
+            variables: Default::default(),
             analysis_initialized: false,
             numerical_evaluation_valid: false,
             event_slots: Shared::default(),
@@ -1349,6 +1352,19 @@ impl VmContext {
         self.evaluation_state_inputs
             .clone_from(&self.accepted_event_variables);
         Ok(())
+    }
+
+    /// Declare which variables an evaluation writes: the slots of `compiled`,
+    /// and those with accepted state of their own, which
+    /// [`Self::begin_stateful_evaluation_with_tasks`] resets.
+    #[cfg(feature = "native")]
+    pub(crate) fn declare_evaluated_variables(&mut self, compiled: impl Iterator<Item = usize>) {
+        let evaluated = compiled
+            .chain(self.event_slots.state.iter().copied())
+            .chain(self.event_slots.input_derivatives.iter().copied())
+            .chain(self.event_slots.state_derivatives.iter().copied())
+            .collect();
+        self.variables.set_evaluated_slots(evaluated);
     }
 
     pub(crate) fn configure_digital_events(
@@ -1720,7 +1736,7 @@ impl VmContext {
                     .as_ref()
                     .is_some_and(|journal| journal.counts_in(index));
                 lane_stepped |= !counter && after.to_bits() != self.variables[index].to_bits();
-                self.variables[index] = after;
+                self.variables.write_evaluated(index, after);
                 after
             } else {
                 self.variables[index]
@@ -1880,7 +1896,7 @@ impl VmContext {
                 .validate_checkpoint_ready()
                 .map_err(|error| invalid(format!("Zi filter {index}: {error}")))?;
         }
-        let mut variables = self.variables.clone();
+        let mut variables = self.variables.to_vec();
         for (&index, &accepted) in self
             .event_slots
             .state
@@ -2169,7 +2185,7 @@ impl VmContext {
             debug_assert!(restored.is_ok(), "{restored:?}");
         }
         self.time = checkpoint.time;
-        self.variables.clone_from(&checkpoint.variables);
+        (*self.variables).clone_from(&checkpoint.variables);
         for (&index, accepted) in self
             .event_slots
             .state
@@ -2363,19 +2379,13 @@ impl VmContext {
     /// Event-owned variables and analog operator candidates remain untouched.
     pub(crate) fn prepare_procedural_replay(&mut self) {
         for &slot in &self.event_slots.inputs {
-            if let Some(variable) = self
-                .event_slots
-                .state
-                .get(slot)
-                .and_then(|&index| self.variables.get_mut(index))
-            {
-                *variable = self.evaluation_state_inputs[slot];
+            if let Some(&index) = self.event_slots.state.get(slot) {
+                self.variables
+                    .write_evaluated(index, self.evaluation_state_inputs[slot]);
             }
         }
         for &index in &self.event_slots.input_derivatives {
-            if let Some(variable) = self.variables.get_mut(index) {
-                *variable = 0.0;
-            }
+            self.variables.write_evaluated(index, 0.0);
         }
     }
 
@@ -2445,9 +2455,7 @@ impl VmContext {
         self.apply_transition_input_step_origin();
         self.prepare_procedural_replay();
         for &index in &self.event_slots.state_derivatives {
-            if let Some(value) = self.variables.get_mut(index) {
-                *value = 0.0;
-            }
+            self.variables.write_evaluated(index, 0.0);
         }
         for origin in self.idtmod_origins.values_mut() {
             origin.candidate = None;
@@ -2478,9 +2486,7 @@ impl VmContext {
             .iter()
             .zip(&self.evaluation_state_inputs)
         {
-            if let Some(variable) = self.variables.get_mut(index) {
-                *variable = accepted;
-            }
+            self.variables.write_evaluated(index, accepted);
         }
         if record_tasks && let Some(journal) = &mut self.analog_occurrences {
             journal.reset(&self.variables);
@@ -2745,7 +2751,7 @@ impl VmContext {
                 &context.branch_current_values,
                 &context.currents,
                 &context.terminal_pair_currents,
-                &context.variables,
+                &*context.variables,
                 &context.state_values,
                 &context.state_derivatives,
                 &context.state_older_candidate,
@@ -2790,7 +2796,8 @@ impl VmContext {
         // Edge flags are trial inputs. A task-only wake must neither
         // request an outgoing step nor leave a flag in committed history.
         for &slot in &self.event_slots.digital {
-            pass.variables[self.event_slots.state[slot]] = 0.0;
+            pass.variables
+                .write_evaluated(self.event_slots.state[slot], 0.0);
         }
         for &index in &self.event_slots.state {
             let after = pass.variables[index];
@@ -3278,7 +3285,7 @@ impl VmContext {
             )));
         }
         self.accepted_event_variables[position] = value;
-        self.variables[index] = value;
+        self.variables.write_evaluated(index, value);
         self.numerical_evaluation_valid = false;
         Ok(())
     }
@@ -3319,7 +3326,7 @@ mod tests {
     #[test]
     fn event_derivatives_reset_at_numerical_entry_and_survive_observation() {
         let mut context = VmContext::new(1);
-        context.variables = vec![3.0, 7.0, 11.0];
+        context.variables = vec![3.0, 7.0, 11.0].into();
         context.configure_event_state_variables(&[0]).unwrap();
         context.configure_evaluation_inputs(&[], &[], &[1]).unwrap();
         for invalid in [&[0][..], &[3], &[1, 1], &[2, 1]] {
@@ -3335,21 +3342,21 @@ mod tests {
                 .is_err()
         );
         context.begin_stateful_evaluation();
-        assert_eq!(context.variables, [3.0, 0.0, 11.0]);
+        assert_eq!(*context.variables, [3.0, 0.0, 11.0]);
         context.variables[0] = 5.0;
         context.variables[1] = 2.0;
         context.begin_stateful_observation();
         context.prepare_procedural_replay();
-        assert_eq!(context.variables, [5.0, 2.0, 11.0]);
+        assert_eq!(*context.variables, [5.0, 2.0, 11.0]);
         context.advance_state().unwrap();
         context.begin_stateful_evaluation();
-        assert_eq!(context.variables, [5.0, 0.0, 11.0]);
+        assert_eq!(*context.variables, [5.0, 0.0, 11.0]);
     }
 
     #[test]
     fn evaluation_input_derivatives_reset_only_at_numerical_entry() {
         let mut context = VmContext::new(1);
-        context.variables = vec![3.0, 7.0, 11.0];
+        context.variables = vec![3.0, 7.0, 11.0].into();
         context.configure_event_state_variables(&[0]).unwrap();
         context
             .configure_evaluation_inputs(&[0], &[1], &[])
@@ -3362,17 +3369,17 @@ mod tests {
             );
         }
         context.begin_stateful_evaluation_with_tasks(false);
-        assert_eq!(context.variables, [3.0, 0.0, 11.0]);
+        assert_eq!(*context.variables, [3.0, 0.0, 11.0]);
         context.variables[0] = 5.0;
         context.variables[1] = 2.0;
         context.begin_stateful_observation();
-        assert_eq!(context.variables, [5.0, 2.0, 11.0]);
+        assert_eq!(*context.variables, [5.0, 2.0, 11.0]);
         context.prepare_procedural_replay();
-        assert_eq!(context.variables, [3.0, 0.0, 11.0]);
+        assert_eq!(*context.variables, [3.0, 0.0, 11.0]);
         context.variables[0] = 5.0;
         context.advance_state().unwrap();
         context.begin_stateful_evaluation_with_tasks(false);
-        assert_eq!(context.variables, [5.0, 0.0, 11.0]);
+        assert_eq!(*context.variables, [5.0, 0.0, 11.0]);
         context.variables.truncate(1);
         assert!(context.validate_event_state_layout().is_err());
     }
@@ -3804,7 +3811,7 @@ mod tests {
         context.temperature = 325.0;
         context.multiplicity = 7.0;
         context.branch_current_values = vec![8.0];
-        context.variables = vec![9.0, -10.0];
+        context.variables = vec![9.0, -10.0].into();
         context.time = 1.0;
         context.try_set_timestep(0.25).unwrap();
         context.analysis_type = 1;
@@ -3876,7 +3883,7 @@ mod tests {
         assert_eq!(context.analysis_type, 1);
         assert_eq!(context.evaluation_mode, VerilogAEvaluationMode::SmallSignal);
 
-        assert_eq!(context.variables, vec![0.0, 0.0]);
+        assert_eq!(*context.variables, vec![0.0, 0.0]);
         assert_eq!(context.time, 0.0);
         assert_eq!(context.state_values, vec![0.0, 0.0]);
         assert_eq!(context.state_values_prev, vec![0.0, 0.0]);
@@ -3949,7 +3956,7 @@ mod tests {
     #[test]
     fn evaluation_state_inputs_remain_pinned_through_trials_acceptance_and_observation() {
         let mut context = VmContext {
-            variables: vec![10.0, 20.0, 30.0],
+            variables: vec![10.0, 20.0, 30.0].into(),
             ..VmContext::default()
         };
         context.configure_event_state_variables(&[0, 2]).unwrap();
@@ -3993,7 +4000,7 @@ mod tests {
     #[test]
     fn event_variables_are_transactional_without_resetting_ordinary_variables() {
         let mut context = VmContext {
-            variables: vec![10.0, 20.0, 30.0],
+            variables: vec![10.0, 20.0, 30.0].into(),
             ..VmContext::default()
         };
         context
@@ -4003,7 +4010,7 @@ mod tests {
         context.variables[0] = 11.0;
         context.variables[1] = 21.0;
         context.begin_stateful_evaluation();
-        assert_eq!(context.variables, vec![11.0, 20.0, 30.0]);
+        assert_eq!(*context.variables, vec![11.0, 20.0, 30.0]);
 
         context.variables[0] = 12.0;
         context.variables[1] = 22.0;
@@ -4021,22 +4028,22 @@ mod tests {
         );
 
         context.begin_stateful_evaluation();
-        assert_eq!(context.variables, vec![13.0, 22.0, 30.0]);
+        assert_eq!(*context.variables, vec![13.0, 22.0, 30.0]);
     }
 
     #[test]
     fn event_variable_checkpoint_restore_rebuilds_the_committed_lane() {
         let mut source = VmContext {
-            variables: vec![1.0, 2.0, 3.0],
+            variables: vec![1.0, 2.0, 3.0].into(),
             ..VmContext::default()
         };
         source.configure_event_state_variables(&[0, 2]).unwrap();
-        source.variables = vec![4.0, 5.0, 6.0];
+        source.variables = vec![4.0, 5.0, 6.0].into();
         source.advance_state().unwrap();
         let checkpoint = source.accepted_checkpoint().unwrap();
 
         let mut restored = VmContext {
-            variables: vec![0.0; 3],
+            variables: vec![0.0; 3].into(),
             ..VmContext::default()
         };
         restored.configure_event_state_variables(&[0, 2]).unwrap();
@@ -4047,16 +4054,16 @@ mod tests {
         restored.variables[2] = 60.0;
         restored.begin_stateful_evaluation();
 
-        assert_eq!(restored.variables, vec![4.0, 50.0, 6.0]);
+        assert_eq!(*restored.variables, vec![4.0, 50.0, 6.0]);
         restored.reset_analysis_state();
-        assert_eq!(restored.variables, vec![0.0; 3]);
+        assert_eq!(*restored.variables, vec![0.0; 3]);
         assert_eq!(restored.accepted_event_variables, vec![0.0; 2]);
     }
 
     #[test]
     fn malformed_event_variable_layout_is_rejected_without_mutation() {
         let mut context = VmContext {
-            variables: vec![1.0, 2.0],
+            variables: vec![1.0, 2.0].into(),
             ..VmContext::default()
         };
         context.configure_event_state_variables(&[0]).unwrap();

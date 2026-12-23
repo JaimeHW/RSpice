@@ -618,9 +618,9 @@ impl WasmJitExecutable {
         let WasmJitNoiseMetadata::Compiled { export, .. } = &self.noise_metadata else {
             return Err("model module has no compiled noise metadata".to_owned());
         };
-        std::mem::swap(&mut context.variables, variables);
+        std::mem::swap(&mut *context.variables, variables);
         let result = self.dispatch(export, context).map(|_| ());
-        std::mem::swap(&mut context.variables, variables);
+        std::mem::swap(&mut *context.variables, variables);
         result
     }
 

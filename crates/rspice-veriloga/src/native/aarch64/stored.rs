@@ -104,6 +104,7 @@ mod emitted {
                 native
                     .with_one_step_dae_split_safe(layout.one_step_dae_split_safe)
                     .with_periodic_frame_defect(layout.periodic_frame_defect)
+                    .with_evaluated_variables(layout.evaluated_variables)
             })
         }
 
