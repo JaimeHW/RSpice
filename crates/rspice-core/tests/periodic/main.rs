@@ -6,7 +6,7 @@ mod family_src;
 #[path = "../common/log_capture.rs"]
 mod log_capture;
 
-mod behavioral_phase;
+mod behavioral_phase_orbits;
 mod envelope_behavioral;
 mod envelope_bjt;
 mod envelope_bsim3;
