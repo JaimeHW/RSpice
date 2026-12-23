@@ -12,6 +12,8 @@ mod periodic;
 pub use periodic::BehavioralFqPoint;
 pub(crate) use periodic::{IntegralBindings, PeriodicExpressionSample};
 mod phases;
+mod wraps;
+pub use wraps::BehavioralPhase;
 mod prescribed;
 pub(crate) use prescribed::PrescribedIntegralRate;
 mod small_signal;
@@ -309,29 +311,9 @@ macro_rules! integral_source {
             /// Give each `idtmod` integral its modulus at this source's
             /// temperature.
             pub(super) fn refresh_moduli(&mut self) {
-                let context = Context::transient(&[], &[], 0.0)
-                    .with_temperature(self.temperature)
-                    .with_gmin(self.gmin)
-                    .with_expression_dialect(self.expression_dialect)
-                    .with_ieee_logarithm();
+                let context =
+                    wraps::fixed_context(self.temperature, self.gmin, self.expression_dialect);
                 self.vm.set_moduli(&self.program, &context);
-            }
-
-            /// Refuse an `idtmod` whose modulus has no finite value at this
-            /// source's temperature.
-            #[doc(hidden)]
-            pub fn validate_moduli(&self) -> Result<(), String> {
-                let phases = &self.program.phases;
-                match phases
-                    .iter()
-                    .find(|phase| !self.vm.modulus(phase.integral).is_finite())
-                {
-                    Some(_) => Err(format!(
-                        "the modulus of idtmod() in behavioral source '{}' is not a finite number",
-                        self.name
-                    )),
-                    None => Ok(()),
-                }
             }
 
             /// What the circuit builder compiles of this source: its

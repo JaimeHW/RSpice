@@ -251,7 +251,7 @@ impl HbSolver {
         self.kept_small_signal_spectra = None;
         self.veriloga_nonlinear_devices.push(device);
         for network in networks {
-            self.try_add_exact_periodic_network(ExactPeriodicNetwork::VerilogAOperator {
+            self.try_add_exact_periodic_network(ExactPeriodicNetwork::StatefulOperator {
                 name: network.name,
                 input: network.input,
                 output: network.output,
@@ -351,7 +351,7 @@ impl HbSolver {
             &ports,
         )?;
         for (index, (input, output, transfer)) in transfers.into_iter().enumerate() {
-            self.try_add_exact_periodic_network(ExactPeriodicNetwork::VerilogAOperator {
+            self.try_add_exact_periodic_network(ExactPeriodicNetwork::StatefulOperator {
                 name: format!("{name}:operator{index}"),
                 input,
                 output,

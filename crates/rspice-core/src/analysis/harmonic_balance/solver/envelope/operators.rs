@@ -26,16 +26,13 @@ pub(super) fn add_network(
     storage: &mut Vec<JacobianEntry>,
     rows: &mut OutputRows,
 ) -> Result<(), Error> {
-    #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
-    let _ = storage;
     // Generated models carry derivatives in storage. Only runtime integrals
     // and Laplace filters replace output equations in the slow-time solve.
     #[cfg(not(feature = "veriloga"))]
     let _ = rows;
     match network {
         // A carried derivative y-su=0 stores -u on its output row.
-        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-        ExactPeriodicNetwork::VerilogAOperator {
+        ExactPeriodicNetwork::StatefulOperator {
             input,
             output,
             transfer: HbOperatorTransfer::Derivative,
@@ -45,7 +42,7 @@ pub(super) fn add_network(
             Ok(())
         }
         #[cfg(feature = "veriloga")]
-        ExactPeriodicNetwork::VerilogAOperator {
+        ExactPeriodicNetwork::StatefulOperator {
             input,
             output,
             transfer: HbOperatorTransfer::Integral | HbOperatorTransfer::MeanFreeIntegral,
@@ -64,7 +61,7 @@ pub(super) fn add_network(
             Ok(())
         }
         #[cfg(feature = "veriloga")]
-        ExactPeriodicNetwork::VerilogAOperator {
+        ExactPeriodicNetwork::StatefulOperator {
             name,
             input,
             output,
@@ -103,8 +100,7 @@ pub(super) fn add_network(
             );
             Ok(())
         }
-        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-        ExactPeriodicNetwork::VerilogAOperator { name, .. } => Err(Error::InvalidCircuit(format!(
+        ExactPeriodicNetwork::StatefulOperator { name, .. } => Err(Error::InvalidCircuit(format!(
             "multirate Envelope does not carry the slow-time state of operator '{name}'"
         ))),
         _ => Err(Error::InvalidCircuit(

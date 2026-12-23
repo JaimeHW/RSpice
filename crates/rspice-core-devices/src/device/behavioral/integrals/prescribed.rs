@@ -1,10 +1,14 @@
 //! Borrowed integral rates with explicit circuit, integral, and phase bindings.
 
 use super::*;
+use crate::device::behavioral::history::integral_name;
 
 #[doc(hidden)]
 pub struct PrescribedIntegralRate<'a> {
     pub name: String,
+    /// Whether the integral is an `idtmod` phase, which turns at a rate of
+    /// its own and so has no periodic primitive to prescribe.
+    pub is_phase: bool,
     equation: &'a Equation,
     environment: BehavioralEnvironment,
     source_start: usize,
@@ -26,6 +30,7 @@ impl IntegralEquations {
         for (index, equation) in self.rates.iter().enumerate() {
             plans.push(PrescribedIntegralRate {
                 name: format!("{prefix}:{}:sdt:{index}", bindings.name),
+                is_phase: false,
                 equation,
                 environment: bindings.environment,
                 source_start,
@@ -180,6 +185,7 @@ impl BehavioralSources {
             .map(|s| {
                 (
                     &s.name,
+                    &s.vm,
                     &s.integral_equations,
                     s.temperature,
                     s.frequency,
@@ -192,6 +198,7 @@ impl BehavioralSources {
             .chain(self.current_sources.iter().map(|s| {
                 (
                     &s.name,
+                    &s.vm,
                     &s.integral_equations,
                     s.temperature,
                     s.frequency,
@@ -203,6 +210,7 @@ impl BehavioralSources {
             }));
         for (
             name,
+            vm,
             equations,
             temperature,
             frequency,
@@ -218,7 +226,8 @@ impl BehavioralSources {
             let source_start = plans.len();
             for (index, equation) in equations.rates.iter().enumerate() {
                 plans.push(PrescribedIntegralRate {
-                    name: format!("B:{name}:sdt:{index}"),
+                    name: integral_name(name, vm, index),
+                    is_phase: vm.modulus(index) > 0.0,
                     equation,
                     environment: BehavioralEnvironment {
                         time: 0.0,

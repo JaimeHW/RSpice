@@ -267,6 +267,7 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
             let integral = program.add_sdt();
             program.phases.push(PhaseIntegral {
                 integral,
+                initial: initial.clone(),
                 modulus: modulus.clone(),
             });
             program.instructions.push(Instruction::Sdt(integral));

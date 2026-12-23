@@ -500,8 +500,10 @@ impl HbOperatingPointIdentity {
 
 /// One auxiliary descriptor coordinate, separate from electrical currents.
 /// SDT coordinates retain integrand-times-seconds units and their solved DC
-/// constant. `C:<instance>:voltage_rate` holds dV/dt divided by the carrier
-/// frequency, in volts. The type name is retained for payload compatibility.
+/// constant. An `idtmod` phase leaves out its whole turns, whose mean rate is
+/// the DC term of `B:<source>:idtmod:<n>:input`. `C:<instance>:voltage_rate`
+/// holds dV/dt divided by the carrier frequency, in volts. The type name is
+/// retained for payload compatibility.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "veriloga", derive(serde::Serialize, serde::Deserialize))]
 pub struct HbIntegralSpectrum {
@@ -1338,6 +1340,37 @@ fn fill_orbit_spectrum(spectrum: &mut [Complex64], components: &[(Value, Value)]
     }
 }
 
+/// Take a phase's whole turns out of its integral over one `period` from the
+/// start of `times`, leaving the part that repeats, and give their rate: what
+/// the integral gains over the period.
+fn take_turns(integral: &mut [Value], times: &[Value], period: Value) -> Value {
+    let (Some(first), Some(last)) = (integral.first(), integral.last()) else {
+        return 0.0;
+    };
+    let rate = (last - first) / period;
+    for (value, time) in integral.iter_mut().zip(times) {
+        *value -= rate * (time - times[0]);
+    }
+    rate
+}
+
+/// The input of a phase whose integral repeats with `integral` beside turns
+/// at `rate`.
+fn phase_input_spectrum(integral: &[Complex64], rate: Value, frequency: Value) -> Vec<Complex64> {
+    integral
+        .iter()
+        .enumerate()
+        .map(|(harmonic, coefficient)| {
+            if harmonic == 0 {
+                Complex64::new(rate, 0.0)
+            } else {
+                Complex64::new(0.0, std::f64::consts::TAU * frequency * harmonic as Value)
+                    * coefficient
+            }
+        })
+        .collect()
+}
+
 impl Engine {
     /// Project an authenticated shooting-PSS orbit into the HB spectral basis
     /// used by periodic small-signal kernels. This is a representation change,
@@ -1367,12 +1400,14 @@ impl Engine {
             .integral_names()
             .chain(circuit.capacitors.integral_names())
             .collect::<Vec<_>>();
+        let phases = circuit.behavioral_sources.phases();
         let rate_names = circuit
             .capacitors
             .value_expressions
             .iter()
             .flatten()
             .map(|expression| format!("C:{}:voltage_rate", expression.name))
+            .chain(phases.iter().map(|phase| phase.input_name()))
             .collect::<Vec<_>>();
         let response_names = circuit
             .bsim3v3
@@ -1606,7 +1641,7 @@ impl Engine {
                         })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let integrals = self.hb_replay_integral_samples(
+            let mut integrals = self.hb_replay_integral_samples(
                 circuit,
                 &initial_integrals,
                 &result.time,
@@ -1622,6 +1657,16 @@ impl Engine {
                     .map(|(name, waveform)| (name.as_str(), waveform.values.as_slice())),
                 abort,
             )?;
+            let turn_rates = phases
+                .iter()
+                .map(|phase| {
+                    take_turns(
+                        &mut integrals[phase.coordinate],
+                        &result.time,
+                        analysis.period,
+                    )
+                })
+                .collect::<Vec<_>>();
             let integrals = integrals.iter().map(Vec::as_slice).collect::<Vec<_>>();
             let components = self.hb_orbit_components(
                 &result.time,
@@ -1636,6 +1681,15 @@ impl Engine {
                 .zip(&mut state.mna_branch_currents[physical_count..])
             {
                 fill_orbit_spectrum(spectrum, &components.map_err(projection_error)?);
+            }
+            let inputs =
+                branch_names.len() - response_names.len() - mos_rate_names.len() - phases.len();
+            for (index, (phase, rate)) in phases.iter().zip(turn_rates).enumerate() {
+                state.mna_branch_currents[inputs + index] = phase_input_spectrum(
+                    &state.mna_branch_currents[physical_count + phase.coordinate],
+                    rate,
+                    result.frequency,
+                );
             }
         }
         let rate_start = physical_count + integral_names.len();
@@ -2099,7 +2153,7 @@ impl Engine {
             .map_err(|error| HbError::InvalidConfig(error.to_string()))?;
         // The switch check before the solve runs this same transient and
         // hands it over, so a run with a switch pays for it once.
-        let (transient, integrals) = match transient {
+        let (transient, mut integrals) = match transient {
             Some(run) => run,
             None => self.hb_first_tone_transient(
                 netlist,
@@ -2206,6 +2260,14 @@ impl Engine {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             state.mna_branch_currents[branch_index] = fft.to_frequency_domain(&samples);
+        }
+        // The solve fixes each phase's turns from the inputs this start shows.
+        for &phase in &integrals.phases {
+            take_turns(
+                &mut integrals.values[phase],
+                &transient.time,
+                transient_period,
+            );
         }
         for (index, (name, values)) in integrals.names.iter().zip(&integrals.values).enumerate() {
             let samples = sample_times

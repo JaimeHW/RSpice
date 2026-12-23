@@ -52,6 +52,7 @@ impl Capacitors {
             unknowns: inputs.len(),
             integral_start: solution.len(),
             prescribed_integrals: &[],
+            phase_inputs: &[],
         };
         let mut state_start = solution.len();
         for (index, expression) in self.value_expressions.iter_mut().enumerate() {

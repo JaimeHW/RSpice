@@ -38,8 +38,7 @@ impl ExactPeriodicNetwork {
         unknowns: usize,
         visitor: impl FnMut(usize, usize, Complex64),
     ) -> Result<(), HbError> {
-        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-        if let Self::VerilogAOperator {
+        if let Self::StatefulOperator {
             name,
             input,
             output,
@@ -48,7 +47,7 @@ impl ExactPeriodicNetwork {
         {
             if name.trim().is_empty() || input == output || *output >= unknowns {
                 return Err(HbError::InvalidCircuit(format!(
-                    "periodic Verilog-A operator '{name}' has a malformed coordinate pair"
+                    "periodic operator '{name}' has a malformed coordinate pair"
                 )));
             }
             let mut visitor = visitor;
@@ -242,8 +241,7 @@ impl ExactPeriodicNetwork {
                     }
                 }
             }
-            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-            Self::VerilogAOperator {
+            Self::StatefulOperator {
                 name,
                 input,
                 output,
@@ -251,13 +249,13 @@ impl ExactPeriodicNetwork {
             } => {
                 if name.trim().is_empty() || input == output {
                     return Err(HbError::InvalidCircuit(format!(
-                        "periodic Verilog-A operator '{name}' has a malformed coordinate pair"
+                        "periodic operator '{name}' has a malformed coordinate pair"
                     )));
                 }
                 if omega == 0.0 && matches!(transfer, super::HbOperatorTransfer::MeanFreeIntegral) {
                     if difference.is_some() {
                         return Err(HbError::InvalidCircuit(format!(
-                            "periodic Verilog-A operator '{name}' cannot take a frequency \
+                            "periodic operator '{name}' cannot take a frequency \
                              difference across its DC row"
                         )));
                     }
@@ -269,9 +267,7 @@ impl ExactPeriodicNetwork {
                 add(*output, *output, Complex64::new(constant, 0.0))?;
                 if let Some(coefficient) = operator_coefficient(transfer, omega, difference)
                     .map_err(|reason| {
-                        HbError::InvalidCircuit(format!(
-                            "periodic Verilog-A operator '{name}' {reason}"
-                        ))
+                        HbError::InvalidCircuit(format!("periodic operator '{name}' {reason}"))
                     })?
                 {
                     add(*output, *input, -coefficient)?;
@@ -468,10 +464,9 @@ fn complex_exprel(z: Complex64) -> Complex64 {
     expm1 / z
 }
 
-/// The transfer `T(jω)` of a Verilog-A operator, or its divided difference
+/// The transfer `T(jω)` of an operator with memory, or its divided difference
 /// `(T(j(ω + δ)) - T(jω)) / (jδ)`; `None` where it couples nothing, which is
 /// an `idt` at DC, whose output its initial condition fixes instead.
-#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn operator_coefficient(
     transfer: &super::HbOperatorTransfer,
     omega: Value,
@@ -618,6 +613,7 @@ impl HbSolver {
             periodic_capacitors: Vec::new(),
             behavioral_sources: Default::default(),
             behavioral_phase_dimensions: 0,
+            behavioral_phases: Vec::new(),
             prescribed_integrals: Vec::new(),
             periodic_integral_budget: None,
             quasi_prescribed_integrals: None,
@@ -669,6 +665,7 @@ impl HbSolver {
             periodic_capacitors: Vec::new(),
             behavioral_sources: Default::default(),
             behavioral_phase_dimensions: 0,
+            behavioral_phases: Vec::new(),
             prescribed_integrals: Vec::new(),
             periodic_integral_budget: None,
             quasi_prescribed_integrals: None,
@@ -1299,20 +1296,15 @@ impl HbSolver {
     /// Only these integrators replace their DC initial-condition row with
     /// a zero-mean input constraint when the periodic solve begins.
     pub(crate) fn has_bias_dependent_integral(&self) -> bool {
-        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-        {
-            self.exact_periodic_networks.iter().any(|network| {
-                matches!(
-                    network,
-                    ExactPeriodicNetwork::VerilogAOperator {
-                        transfer: HbOperatorTransfer::MeanFreeIntegral,
-                        ..
-                    }
-                )
-            })
-        }
-        #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
-        false
+        self.exact_periodic_networks.iter().any(|network| {
+            matches!(
+                network,
+                ExactPeriodicNetwork::StatefulOperator {
+                    transfer: HbOperatorTransfer::MeanFreeIntegral,
+                    ..
+                }
+            )
+        })
     }
 
     /// Names aligned exactly with [`Self::exact_mna_branches`].

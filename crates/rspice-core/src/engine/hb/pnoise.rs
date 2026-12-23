@@ -909,7 +909,6 @@ impl Engine {
                 ))
             })?;
         // A retained orbit's `idtmod` phases keep the turns it solved with.
-        #[cfg(feature = "veriloga")]
         if !solve_operating_point {
             solver.adopt_wrapped_turns(&state).map_err(|error| {
                 SimulationError::Circuit(format!(

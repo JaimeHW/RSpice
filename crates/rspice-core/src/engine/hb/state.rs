@@ -276,6 +276,16 @@ impl Engine {
     }
 
     fn ensure_hb_envelope_state_supported(circuit: &CircuitData) -> Result<(), SimulationError> {
+        if let Some(phase) = circuit.behavioral_sources.phases().first() {
+            return Err(SimulationError::unsupported_capability(
+                "analysis.hb.envelope.continuation",
+                format!(
+                    "HB Envelope continuation does not carry the phase of idtmod() in behavioral \
+                     source '{}'",
+                    phase.source
+                ),
+            ));
+        }
         match periodic_capability::summarize(&periodic_capability::envelope_gaps(circuit)) {
             None => Ok(()),
             Some(blockers) => Err(SimulationError::unsupported_capability(
@@ -536,6 +546,13 @@ impl Engine {
                     .iter()
                     .flatten()
                     .map(|expression| format!("C:{}:voltage_rate", expression.name)),
+            )
+            .chain(
+                circuit
+                    .behavioral_sources
+                    .phases()
+                    .iter()
+                    .map(|phase| phase.input_name()),
             )
             .chain(
                 circuit

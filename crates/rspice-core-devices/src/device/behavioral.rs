@@ -49,7 +49,7 @@ mod physical;
 #[doc(hidden)]
 pub use history::BehavioralAcceptedState;
 #[doc(hidden)]
-pub use integrals::BehavioralFqPoint;
+pub use integrals::{BehavioralFqPoint, BehavioralPhase};
 #[doc(hidden)]
 pub use physical::PhysicalSample;
 pub(crate) use physical::prepared as prepare_physical_time_program;

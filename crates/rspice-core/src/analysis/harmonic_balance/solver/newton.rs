@@ -53,9 +53,8 @@ pub(super) struct HbNewtonStep {
 }
 
 /// The right-hand side an exact Newton solve takes. Only the `idtmod`
-/// phases of Verilog-A ask for a held or a unit one.
+/// phases ask for a held or a unit one.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
 pub(super) enum ExactRhs<'a> {
     /// The residual's, `-R`.
     Residual,
@@ -1136,7 +1135,6 @@ impl HbSolver {
         }
         // A solve that did not settle with a phase whose input's mean is
         // off the rate of its whole turns is refused by its count.
-        #[cfg(feature = "veriloga")]
         if matches!(solved, Err(HbError::ConvergenceFailed { .. }))
             && let Some(refusal) = self.wrapped_turns_refusal(state)
         {
@@ -1151,7 +1149,6 @@ impl HbSolver {
                 self.voltage_abstol,
             )?;
         }
-        #[cfg(feature = "veriloga")]
         if state.converged {
             if let Some(refusal) = self.wrapped_turns_refusal(state) {
                 return Err(refusal);
@@ -1278,7 +1275,6 @@ impl HbSolver {
         // while a successful DC seed must not subsequently erase this orbit.
         self.prepare_nonlinear_integral_inputs(state, needed_inputs, abort)?;
         // Each `idtmod` phase keeps the whole turns its start shows.
-        #[cfg(feature = "veriloga")]
         self.fix_wrapped_turns(state)?;
 
         // Step 1: Try direct Newton first
@@ -2139,12 +2135,7 @@ impl HbSolver {
         gmin: Value,
         abort: &dyn AbortSignal,
     ) -> Result<Result<HbNewtonStep, HbError>, HbError> {
-        #[cfg(feature = "veriloga")]
-        if self
-            .veriloga_nonlinear_devices
-            .iter()
-            .any(HbVerilogADevice::has_wrapped_phases)
-        {
+        if self.has_wrapped_phases() {
             return self.wrapped_newton_correction(state, gmin, abort);
         }
         Ok(if self.config.use_exact_jacobian {

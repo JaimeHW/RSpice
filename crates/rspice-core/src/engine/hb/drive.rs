@@ -1188,6 +1188,8 @@ impl Engine {
                     .filter(|bjt| bjt.legacy_excess_phase_delay() > 0.0)
                     .count(),
             )
+            // A behavioural source's phase carries its input beside its integral.
+            .saturating_add(circuit.behavioral_sources.phases().len())
             .saturating_add(Self::hb_veriloga_operator_auxiliary_count(circuit))
             .saturating_add(Self::hb_generated_operator_auxiliary_count(circuit))
     }

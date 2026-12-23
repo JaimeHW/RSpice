@@ -10954,7 +10954,7 @@ impl Engine {
                     ));
                     bvs.set_gmin(self.config.convergence_config.junction_gmin_target);
                     bvs.set_expression_dialect(netlist.params.expression_dialect());
-                    bvs.validate_moduli().map_err(SimulationError::Circuit)?;
+                    bvs.validate_phases().map_err(SimulationError::Circuit)?;
                     bvs.set_jacobian(*jacobian);
                     circuit.behavioral_sources.add_voltage(bvs);
                 }
@@ -11015,7 +11015,7 @@ impl Engine {
                     ));
                     bcs.set_gmin(self.config.convergence_config.junction_gmin_target);
                     bcs.set_expression_dialect(netlist.params.expression_dialect());
-                    bcs.validate_moduli().map_err(SimulationError::Circuit)?;
+                    bcs.validate_phases().map_err(SimulationError::Circuit)?;
                     bcs.set_jacobian(*jacobian);
                     circuit.behavioral_sources.add_current(bcs);
                 }

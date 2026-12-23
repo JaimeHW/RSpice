@@ -377,6 +377,11 @@ impl HbSolver {
             if abort.is_aborted() {
                 return Err(HbError::Aborted);
             }
+            // The solve owns a phase, whose input's mean is its turns'.
+            if plan.is_phase {
+                spectra.push(None);
+                continue;
+            }
             let dependencies = if retained {
                 plan.dependencies()
             } else {

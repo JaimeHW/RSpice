@@ -60,6 +60,7 @@ pub mod stb;
 pub mod temperature;
 pub mod transfer;
 pub mod transient;
+pub(crate) mod whole_turns;
 mod working_memory;
 pub(crate) use working_memory::confirm_working_values;
 

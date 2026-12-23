@@ -17,6 +17,11 @@ pub struct BehavioralFqPoint<'a> {
     /// Prescribed primitive values and inverse-time row scales. Empty for
     /// continuous F/Q callers that retain the original integral-rate equations.
     pub prescribed_integrals: &'a [Option<(Value, Value)>],
+    /// For each integral coordinate that is a phase, the solver's unknown for
+    /// its input. The solver owns the phase's own equation, and `inputs`
+    /// gives the phase unwrapped, whole turns included. Empty when no
+    /// integral is one.
+    pub phase_inputs: &'a [Option<usize>],
 }
 
 #[doc(hidden)]
@@ -98,9 +103,8 @@ impl IntegralEquations {
         }
         for (index, equation) in self.rates.iter().enumerate() {
             let state = bindings.state_start + index;
-            if let Some(Some((target, scale))) =
-                point.prescribed_integrals.get(state - point.integral_start)
-            {
+            let coordinate = state - point.integral_start;
+            if let Some(Some((target, scale))) = point.prescribed_integrals.get(coordinate) {
                 f.stamp_rhs(state + 1, scale * target);
                 f.stamp_rhs(state + 1, -scale * point.inputs[state]);
                 f.stamp(state + 1, state + 1, *scale);
@@ -114,6 +118,14 @@ impl IntegralEquations {
                     false,
                 )
                 .map_err(|error| format!("expression '{}' SDT {index}: {error}", bindings.name))?;
+            if let Some(&Some(input)) = point.phase_inputs.get(coordinate) {
+                f.stamp_rhs(input + 1, sample.value - point.inputs[input]);
+                f.stamp(input + 1, input + 1, 1.0);
+                for (column, partial) in sample.partials {
+                    f.stamp(input + 1, column + 1, -partial);
+                }
+                continue;
+            }
             // dz/dt = input. RHS contains -F/-Q; matrix entries are dF/dx,dQ/dx.
             f.stamp_rhs(state + 1, sample.value);
             for (column, partial) in sample.partials {
@@ -127,7 +139,7 @@ impl IntegralEquations {
 }
 
 impl Equation {
-    fn periodic_sample(
+    pub(super) fn periodic_sample(
         &self,
         point: BehavioralFqPoint<'_>,
         environment: BehavioralEnvironment,
@@ -204,17 +216,10 @@ macro_rules! sample_source {
             #[doc(hidden)]
             pub fn validate_periodic_integral_rates(&self) -> Result<(), String> {
                 let Some(equations) = &self.integral_equations else { return Ok(()); };
-                if !self.program.phases.is_empty() {
-                    return Err(format!(
-                        "idtmod() in behavioral source '{}' runs in the operating point, .tran and \
-                         the small-signal analyses about an operating point; a periodic steady \
-                         state does not carry it",
-                        self.name,
-                    ));
-                }
                 let context = self.periodicity_context();
                 for (index, equation) in equations.rates.iter().enumerate() {
                     if equation.inputs.is_empty()
+                        && self.vm.modulus(index) <= 0.0
                         && let Some(value) = crate::expr::constant_value(&equation.ast, &context)
                         && value != 0.0
                     {
@@ -395,6 +400,12 @@ impl BehavioralSources {
             || point.inputs.iter().any(|value| !value.is_finite())
             || (!point.prescribed_integrals.is_empty()
                 && point.prescribed_integrals.len() != self.integral_count())
+            || (!point.phase_inputs.is_empty() && point.phase_inputs.len() != self.integral_count())
+            || point
+                .phase_inputs
+                .iter()
+                .flatten()
+                .any(|&input| input >= point.unknowns)
             || point
                 .prescribed_integrals
                 .iter()
@@ -537,6 +548,7 @@ mod tests {
                         unknowns: 4,
                         integral_start: 3,
                         prescribed_integrals: &[],
+                        phase_inputs: &[],
                     },
                     &mut f,
                     &mut q,
@@ -602,6 +614,7 @@ mod tests {
                 unknowns: 8,
                 integral_start: 4,
                 prescribed_integrals: &[],
+                phase_inputs: &[],
             };
             sources.stamp_periodic_fq(point, &mut f, &mut q).unwrap();
             for (actual, expected) in f.rhs.iter().zip([0.0, -2.0, 0.0, 8.7, 1.0, 4.0, 0.2, 6.0]) {

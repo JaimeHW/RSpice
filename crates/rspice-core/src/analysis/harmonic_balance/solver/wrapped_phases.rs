@@ -6,10 +6,15 @@
 //! solve fixes `k` from the state it starts at, moves each phase only through
 //! what the circuit makes of it, and refuses an orbit whose phase does not
 //! close or whose equations see the wrap itself.
+//!
+//! The phases are Verilog-A's, which each instance carries among its operator
+//! sites, and those of the behavioural sources, which are carried here.
 
 use super::integrals::prescribed::primitive_value;
 use super::newton::{ExactRhs, HbNewtonStep};
 use super::*;
+use crate::analysis::whole_turns::{self, phase_moves};
+use crate::device::behavioral::{BehavioralFqPoint, BehavioralPhase};
 
 /// An `idtmod` site's modulus and offset, fixed by constants and parameters,
 /// and `k·M/T`, the mean rate of the `k` whole turns its integral makes in a
@@ -79,33 +84,240 @@ impl Wrap {
     }
 }
 
+/// An `idtmod` phase of a behavioural source as the solver carries it.
+#[derive(Debug, Clone)]
+pub(super) struct BehavioralPhasePorts {
+    phase: BehavioralPhase,
+    /// Zero-based augmented rows of its input and of its integral's periodic
+    /// part.
+    input: usize,
+    output: usize,
+    wrap: Wrap,
+    /// Whether the samples are the DC operating point, where nothing turns.
+    operating_point: bool,
+}
+
+impl BehavioralPhasePorts {
+    fn rate(&self) -> Value {
+        if self.operating_point {
+            0.0
+        } else {
+            self.wrap.rate
+        }
+    }
+}
+
 impl HbSolver {
-    /// Fix each `idtmod` phase's whole turns per period from the state the
-    /// periodic solve starts from.
-    pub(super) fn fix_wrapped_turns(&mut self, state: &HbSolverState) -> Result<(), HbError> {
-        if !self
+    /// Whether the circuit has an `idtmod` phase.
+    pub(super) fn has_wrapped_phases(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        if self
             .veriloga_nonlinear_devices
             .iter()
             .any(HbVerilogADevice::has_wrapped_phases)
         {
+            return true;
+        }
+        !self.behavioral_phases.is_empty()
+    }
+
+    fn wrapped_phases(&self) -> Vec<WrappedPhase> {
+        let behavioral = self.behavioral_phases.iter().map(|ports| WrappedPhase {
+            input: ports.input,
+            output: ports.output,
+            modulus: ports.wrap.modulus,
+            rate: ports.wrap.rate,
+            instance: ports.phase.source.clone(),
+        });
+        #[cfg(feature = "veriloga")]
+        let behavioral = self
+            .veriloga_nonlinear_devices
+            .iter()
+            .flat_map(HbVerilogADevice::wrapped_phases)
+            .chain(behavioral);
+        behavioral.collect()
+    }
+
+    /// The branch position of the first behavioural phase's input, after the
+    /// capacitor rates.
+    pub(super) fn behavioral_phase_input_start(&self) -> usize {
+        self.capacitor_rate_start() + self.periodic_capacitors.len()
+    }
+
+    /// Carry each phase of the registered behavioural sources by its input
+    /// and its integral's periodic part, tied at every harmonic.
+    pub(super) fn bind_behavioral_phases(&mut self) -> Result<(), HbError> {
+        let bound = std::mem::take(&mut self.behavioral_phases);
+        self.exact_periodic_networks.retain(|network| {
+            !matches!(
+                network,
+                ExactPeriodicNetwork::StatefulOperator { output, .. }
+                    if bound.iter().any(|ports| ports.output == *output)
+            )
+        });
+        let integrals = self.num_nodes + self.physical_branch_count();
+        let inputs = self.num_nodes + self.behavioral_phase_input_start();
+        for (index, phase) in self.behavioral_sources.phases().into_iter().enumerate() {
+            let ports = BehavioralPhasePorts {
+                input: inputs + index,
+                output: integrals + phase.coordinate,
+                wrap: Wrap {
+                    modulus: phase.modulus,
+                    // The integral leaves the initial value out.
+                    offset: -phase.initial,
+                    rate: 0.0,
+                },
+                operating_point: false,
+                phase,
+            };
+            self.try_add_exact_periodic_network(ExactPeriodicNetwork::StatefulOperator {
+                name: ports.phase.input_name(),
+                input: ports.input,
+                output: ports.output,
+                transfer: HbOperatorTransfer::MeanFreeIntegral,
+            })?;
+            self.behavioral_phases.push(ports);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_behavioral_operating_point(&mut self, operating_point: bool) {
+        for ports in &mut self.behavioral_phases {
+            ports.operating_point = operating_point;
+        }
+    }
+
+    /// For each integral of the behavioural sources, the unknown that holds
+    /// its input if it is a phase. Empty when none is.
+    pub(super) fn behavioral_phase_inputs(&self) -> Vec<Option<usize>> {
+        if self.behavioral_phases.is_empty() {
+            return Vec::new();
+        }
+        let mut inputs = vec![None; self.behavioral_sources.integral_count()];
+        for ports in &self.behavioral_phases {
+            inputs[ports.phase.coordinate] = Some(ports.input);
+        }
+        inputs
+    }
+
+    /// Give each phase in `inputs`, the unknowns at `time`, its whole turns.
+    pub(super) fn add_behavioral_turns(&self, inputs: &mut [Value], time: Value) {
+        for ports in &self.behavioral_phases {
+            inputs[ports.output] = ports.rate().mul_add(time, inputs[ports.output]);
+        }
+    }
+
+    /// The DC row of each phase holds its input's mean at the rate of its
+    /// turns, and at the operating point its integral at zero.
+    pub(super) fn stamp_behavioral_turns(&self, f: &mut native_bjt::NativeStamp) {
+        use crate::device::MatrixStamper;
+        for ports in &self.behavioral_phases {
+            f.stamp_rhs(ports.output + 1, ports.rate());
+        }
+    }
+
+    /// Fix each behavioural phase's turns from `waves`, every unknown's
+    /// samples over `period` where the solve starts: its input's mean there,
+    /// with each phase handed its periodic part alone.
+    fn fix_behavioral_turns(&mut self, waves: &[Vec<Value>], period: Value) -> Result<(), HbError> {
+        if self.behavioral_phases.is_empty() {
+            return Ok(());
+        }
+        let integrals = self.num_nodes + self.physical_branch_count();
+        let count = waves.first().map_or(0, Vec::len);
+        let rates = self
+            .behavioral_sources
+            .prescribed_integral_rates()
+            .map_err(HbError::InvalidCircuit)?;
+        let mut sums = vec![0.0; self.behavioral_phases.len()];
+        for sample in 0..count {
+            let time = period * sample as Value / count as Value;
+            for (ports, sum) in self.behavioral_phases.iter().zip(&mut sums) {
+                *sum += rates[ports.phase.coordinate]
+                    .sample_with_coordinates(
+                        time,
+                        &[],
+                        |integral| waves[integrals + integral][sample],
+                        |unknown| waves[unknown][sample],
+                    )
+                    .map_err(HbError::InvalidCircuit)?;
+            }
+        }
+        for (ports, sum) in self.behavioral_phases.iter_mut().zip(sums) {
+            ports.wrap.turn_at(sum / count.max(1) as Value, period);
+        }
+        Ok(())
+    }
+
+    /// Refuse a behavioural source whose value, or the input of any of its
+    /// integrals, jumps where its phase wraps: at each wrap on the orbit both
+    /// sides must agree within `reltol` of the larger plus the absolute
+    /// tolerance of the quantity.
+    fn check_behavioral_wrap_jumps(
+        &self,
+        at: &dyn Fn(Value) -> Vec<Value>,
+        grid: (Value, usize),
+        (reltol, current_abstol, voltage_abstol): (Value, Value, Value),
+    ) -> Result<(), HbError> {
+        for ports in &self.behavioral_phases {
+            for time in ports.wrap.crossings(|time| at(time)[ports.output], grid) {
+                let mut inputs = at(time);
+                self.add_behavioral_turns(&mut inputs, time);
+                let point = BehavioralFqPoint {
+                    inputs: &inputs,
+                    time,
+                    num_nodes: self.num_nodes,
+                    unknowns: inputs.len(),
+                    integral_start: self.num_nodes + self.physical_branch_count(),
+                    prescribed_integrals: &[],
+                    phase_inputs: &[],
+                };
+                let quantities = self
+                    .behavioral_sources
+                    .phase_sides(&ports.phase, point)
+                    .map_err(HbError::InvalidCircuit)?;
+                let jumps = quantities.iter().any(|quantity| {
+                    let [after, before] = quantity.sides;
+                    let abstol = if quantity.voltage {
+                        voltage_abstol
+                    } else {
+                        current_abstol
+                    };
+                    (after - before).abs() > reltol * after.abs().max(before.abs()) + abstol
+                });
+                if jumps {
+                    return Err(HbError::InvalidCircuit(format!(
+                        "harmonic balance cannot carry idtmod() in behavioral source '{}': the \
+                         source's value jumps where its phase wraps, a sawtooth no spectrum \
+                         holds. Use the phase inside a function that is continuous across the \
+                         wrap, such as sin(2*pi*idtmod(...)).",
+                        ports.phase.source
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fix each `idtmod` phase's whole turns per period from the state the
+    /// periodic solve starts from.
+    pub(super) fn fix_wrapped_turns(&mut self, state: &HbSolverState) -> Result<(), HbError> {
+        if !self.has_wrapped_phases() {
             return Ok(());
         }
         let waves = self.native_state_waveforms(state)?;
         let period = self.config.fundamental_freq.recip();
+        #[cfg(feature = "veriloga")]
         for device in &mut self.veriloga_nonlinear_devices {
             device.fix_turns(&waves, period)?;
         }
-        Ok(())
+        self.fix_behavioral_turns(&waves, period)
     }
 
     /// Take each `idtmod` phase's whole turns per period from `state`, a
     /// solved orbit an analysis linearizes about without solving it again.
     pub(crate) fn adopt_wrapped_turns(&mut self, state: &HbSolverState) -> Result<(), HbError> {
-        if !self
-            .veriloga_nonlinear_devices
-            .iter()
-            .any(HbVerilogADevice::has_wrapped_phases)
-        {
+        if !self.has_wrapped_phases() {
             return Ok(());
         }
         self.kept_small_signal_spectra = None;
@@ -118,8 +330,18 @@ impl HbSolver {
                 .first()
                 .map(|coefficient| coefficient.re)
         };
+        #[cfg(feature = "veriloga")]
         for device in &mut self.veriloga_nonlinear_devices {
             device.adopt_turns(mean, period)?;
+        }
+        for ports in &mut self.behavioral_phases {
+            let mean = mean(ports.input).ok_or_else(|| {
+                HbError::InvalidCircuit(format!(
+                    "the orbit holds no value for the input of idtmod() in behavioral source '{}'",
+                    ports.phase.source
+                ))
+            })?;
+            ports.wrap.turn_at(mean, period);
         }
         Ok(())
     }
@@ -127,11 +349,7 @@ impl HbSolver {
     /// Refuse an `idtmod` whose equations jump where its phase wraps on the
     /// solved orbit (see [`HbVerilogADevice::check_wrap_jumps`]).
     pub(super) fn check_wrap_jumps(&mut self, state: &HbSolverState) -> Result<(), HbError> {
-        if !self
-            .veriloga_nonlinear_devices
-            .iter()
-            .any(HbVerilogADevice::has_wrapped_phases)
-        {
+        if !self.has_wrapped_phases() {
             return Ok(());
         }
         let frequency = self.config.fundamental_freq;
@@ -153,11 +371,14 @@ impl HbSolver {
             self.config.abstol,
             self.voltage_abstol,
         );
-        let nodes = self.num_nodes;
-        for device in &mut self.veriloga_nonlinear_devices {
-            device.check_wrap_jumps(&at, grid, tolerances, nodes)?;
+        #[cfg(feature = "veriloga")]
+        {
+            let nodes = self.num_nodes;
+            for device in &mut self.veriloga_nonlinear_devices {
+                device.check_wrap_jumps(&at, grid, tolerances, nodes)?;
+            }
         }
-        Ok(())
+        self.check_behavioral_wrap_jumps(&at, grid, tolerances)
     }
 
     /// The Newton correction of a solve that carries `idtmod` phases.
@@ -174,7 +395,8 @@ impl HbSolver {
     /// row's own convergence test, `reltol` of its input's largest
     /// coefficient plus `abstol`, has no pivot. It stays where the solve
     /// has it, as shooting holds a free phase, and its row closes only where
-    /// the circuit already runs its input's mean at the rate.
+    /// the circuit already runs its input's mean at the rate. Phases whose
+    /// inputs run together move together (see [`phase_moves`]).
     pub(super) fn wrapped_newton_correction(
         &mut self,
         state: &HbSolverState,
@@ -188,11 +410,7 @@ impl HbSolver {
                     .into(),
             ));
         }
-        let phases: Vec<WrappedPhase> = self
-            .veriloga_nonlinear_devices
-            .iter()
-            .flat_map(HbVerilogADevice::wrapped_phases)
-            .collect();
+        let phases = self.wrapped_phases();
         let held: Vec<usize> = phases.iter().map(|phase| phase.output).collect();
         self.hold_wrapped_phases(&phases, true);
         let mut solved =
@@ -255,63 +473,39 @@ impl HbSolver {
             *column = unit;
         }
         let (reltol, abstol) = (self.config.tolerance, self.config.abstol);
-        let closed: Vec<usize> = (0..phases.len())
-            .filter(|&index| {
-                let phase = &phases[index];
+        let tolerances: Vec<Value> = phases
+            .iter()
+            .map(|phase| {
                 let peak = state.mna_branch_currents[phase.input - nodes]
                     .iter()
                     .map(|value| value.norm())
-                    .fold(0.0, Value::max);
-                read(&columns[index], phase.input).abs() * phase.modulus > reltol * peak + abstol
+                    .fold(phase.rate.abs(), Value::max);
+                reltol * peak + abstol
             })
             .collect();
-        // The closed phases move together so that each row's step takes its
-        // input's mean onto the rate: the residual of the row is the rate
-        // less the mean.
-        let size = closed.len();
-        let mut system: Vec<Vec<Value>> = closed
+        let gains: Vec<Vec<Value>> = phases
             .iter()
-            .map(|&row| {
-                let phase = &phases[row];
-                let mut equation: Vec<Value> = closed
+            .map(|phase| {
+                columns
                     .iter()
-                    .map(|&column| read(&columns[column], phase.input))
-                    .collect();
-                equation.push(
-                    state.mna_branch_residual[phase.output - nodes][0].re
-                        - read(&step, phase.input),
-                );
-                equation
+                    .map(|column| read(column, phase.input))
+                    .collect()
             })
             .collect();
-        for pivot in 0..size {
-            let Some(best) = (pivot..size)
-                .max_by(|&a, &b| system[a][pivot].abs().total_cmp(&system[b][pivot].abs()))
-            else {
-                break;
-            };
-            if system[best][pivot] == 0.0 {
-                return Ok(Err(HbError::SingularMatrix));
+        // Each row's step takes its input's mean onto the rate: the residual
+        // of the row is the rate less the mean.
+        let wanted: Vec<Value> = phases
+            .iter()
+            .map(|phase| {
+                state.mna_branch_residual[phase.output - nodes][0].re - read(&step, phase.input)
+            })
+            .collect();
+        let moduli: Vec<Value> = phases.iter().map(|phase| phase.modulus).collect();
+        let moves = phase_moves(&gains, &wanted, &moduli, &tolerances);
+        for (column, &distance) in columns.iter().zip(&moves) {
+            if distance != 0.0 {
+                add(&mut step, column, distance);
             }
-            system.swap(pivot, best);
-            for row in pivot + 1..size {
-                let (upper, lower) = system.split_at_mut(row);
-                let (source, target) = (&upper[pivot], &mut lower[0]);
-                let factor = target[pivot] / source[pivot];
-                for (value, &held) in target[pivot..].iter_mut().zip(&source[pivot..]) {
-                    *value -= factor * held;
-                }
-            }
-        }
-        let mut moves = vec![0.0; size];
-        for row in (0..size).rev() {
-            let known: Value = (row + 1..size)
-                .map(|column| system[row][column] * moves[column])
-                .sum();
-            moves[row] = (system[row][size] - known) / system[row][row];
-        }
-        for (&index, &distance) in closed.iter().zip(&moves) {
-            add(&mut step, &columns[index], distance);
         }
         Ok(Ok(step))
     }
@@ -321,7 +515,7 @@ impl HbSolver {
     /// row holds its input's mean).
     fn hold_wrapped_phases(&mut self, phases: &[WrappedPhase], held: bool) {
         for network in &mut self.exact_periodic_networks {
-            if let ExactPeriodicNetwork::VerilogAOperator {
+            if let ExactPeriodicNetwork::StatefulOperator {
                 input,
                 output,
                 transfer,
@@ -344,21 +538,25 @@ impl HbSolver {
     /// of its whole turns: what its integral gains over the period, the mean
     /// times the period, misses those turns by more than `reltol` of the
     /// integral's peak over the period plus the absolute tolerance, the test
-    /// the transient applies to the integral. `None` when every phase closes.
+    /// the transient applies to the integral. `None` when every phase closes,
+    /// and of a phase whose input a failed solve never brought to what the
+    /// circuit makes of it: its mean counts no turns.
     pub(super) fn wrapped_turns_refusal(&mut self, state: &HbSolverState) -> Option<HbError> {
-        let phases: Vec<_> = self
-            .veriloga_nonlinear_devices
-            .iter()
-            .flat_map(HbVerilogADevice::wrapped_phases)
-            .collect();
+        let phases = self.wrapped_phases();
         let period = self.config.fundamental_freq.recip();
         let nodes = self.num_nodes;
         for phase in phases {
-            let mean = state
-                .mna_branch_currents
+            let input = state.mna_branch_currents.get(phase.input - nodes)?;
+            let mean = input.first()?.re;
+            let peak = input.iter().map(|value| value.norm()).fold(0.0, Value::max);
+            let unsolved = state
+                .mna_branch_residual
                 .get(phase.input - nodes)?
                 .first()?
-                .re;
+                .norm();
+            if unsolved > self.config.tolerance * peak + self.config.abstol {
+                continue;
+            }
             let output = self
                 .fft
                 .to_time_domain(state.mna_branch_currents.get(phase.output - nodes)?);
@@ -377,37 +575,13 @@ impl HbSolver {
             let closure = (mean - phase.rate).abs() * period;
             if closure > self.config.tolerance * peak + self.voltage_abstol {
                 let turns = mean * period / phase.modulus;
-                // Enough decimals that a count a hair off a whole number
-                // does not print as one.
-                let count = (1..=9)
-                    .map(|decimals| format!("{turns:.decimals$}"))
-                    .find(|text| {
-                        text.parse::<Value>()
-                            .is_ok_and(|value| value.fract() != 0.0)
-                    })
-                    .unwrap_or_else(|| format!("{turns}"));
-                return Some(HbError::InvalidCircuit(format!(
-                    "idtmod in '{}' turns {count} times in one period of the {} fundamental, so \
-                     its phase cannot repeat at that fundamental. Choose a fundamental whose \
-                     period holds a whole number of its turns.",
-                    phase.instance,
-                    hertz(self.config.fundamental_freq)
+                return Some(HbError::InvalidCircuit(whole_turns::refusal(
+                    &phase.instance,
+                    turns,
+                    self.config.fundamental_freq,
                 )));
             }
         }
         None
     }
-}
-
-/// A frequency as a message writes it: `100 kHz`.
-fn hertz(value: Value) -> String {
-    const PREFIXES: [(Value, &str); 5] =
-        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
-    let (scale, prefix) = PREFIXES
-        .into_iter()
-        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
-        .unwrap_or((1.0, ""));
-    let digits = format!("{:.6}", value / scale);
-    let digits = digits.trim_end_matches('0').trim_end_matches('.');
-    format!("{digits} {prefix}Hz")
 }

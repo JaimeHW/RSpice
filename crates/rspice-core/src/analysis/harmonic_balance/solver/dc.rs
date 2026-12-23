@@ -40,9 +40,10 @@ impl HbSolver {
         seed
     }
 
-    /// Have every Verilog-A sampler stamp the DC operating point's `idt`
-    /// rows, or the periodic solve's.
+    /// Have every sampler stamp the DC operating point's integral rows, or
+    /// the periodic solve's.
     fn set_operating_point_integrals(&mut self, operating_point: bool) {
+        self.set_behavioral_operating_point(operating_point);
         #[cfg(feature = "veriloga")]
         for device in &mut self.veriloga_nonlinear_devices {
             device.set_operating_point(operating_point);
@@ -51,7 +52,6 @@ impl HbSolver {
         for device in &mut self.generated_nonlinear_devices {
             device.set_operating_point(operating_point);
         }
-        let _ = operating_point;
     }
 
     fn solve_dc_operating_point_body(

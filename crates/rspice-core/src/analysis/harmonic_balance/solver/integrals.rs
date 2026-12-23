@@ -29,6 +29,7 @@ impl HbSolver {
                     .flat_map(|cap| cap.expression.integral_names()),
             )
             .chain(self.periodic_capacitors.iter().map(|cap| cap.rate_name()))
+            .chain(sources.phases().iter().map(|phase| phase.input_name()))
             .chain(self.bjt_transport_names())
             .chain(
                 self.native_bsim3

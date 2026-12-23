@@ -271,9 +271,10 @@ pub(crate) type NativeNoiseDevices<'a> = (
 
 impl HbSolver {
     /// The first BJT forward-transport unknown, one for each BJT with a PTF
-    /// excess phase, in device order after the capacitor rates.
+    /// excess phase, in device order after the inputs of the behavioural
+    /// sources' phases.
     pub(super) fn bjt_transport_start(&self) -> usize {
-        self.capacitor_rate_start() + self.periodic_capacitors.len()
+        self.behavioral_phase_input_start() + self.behavioral_phases.len()
     }
 
     pub(super) fn ac_response_branch_start(&self) -> usize {
@@ -412,7 +413,7 @@ impl HbSolver {
         self.kept_small_signal_spectra = None;
         self.behavioral_sources = sources.clone();
         self.behavioral_phase_dimensions = 0;
-        Ok(())
+        self.bind_behavioral_phases()
     }
 
     fn validate_behavioral_bindings(
@@ -493,6 +494,13 @@ impl HbSolver {
     ) -> Result<(), HbError> {
         // Validate physical references before appending any independent inputs.
         self.validate_behavioral_bindings(sources)?;
+        if let Some(phase) = sources.phases().first() {
+            return Err(HbError::InvalidCircuit(format!(
+                "quasi-periodic analysis cannot carry idtmod() in behavioral source '{}': its \
+                 phase turns at a rate that need not be one of the tones'",
+                phase.source
+            )));
+        }
         let unknowns = self
             .num_nodes
             .checked_add(self.physical_branch_count())
@@ -1001,6 +1009,16 @@ impl HbSolver {
             device.stamp_periodic_f(solution, time, f)?;
             NativeStamp::verdict(f, q, || format!("Code-model instance '{}'", device.name()))?;
         }
+        let turned;
+        let behavioral_inputs = if self.behavioral_phases.is_empty() {
+            behavioral_inputs
+        } else {
+            let mut inputs = behavioral_inputs.to_vec();
+            self.add_behavioral_turns(&mut inputs, time);
+            turned = inputs;
+            &turned
+        };
+        let phase_inputs = self.behavioral_phase_inputs();
         let prescribed = if let Some(prescribed) = &self.quasi_prescribed_integrals {
             prescribed.sample(
                 &behavioral_inputs[solution.len()..],
@@ -1033,6 +1051,7 @@ impl HbSolver {
             unknowns: solution.len(),
             integral_start,
             prescribed_integrals: &prescribed,
+            phase_inputs: &[],
         };
         let rate_start = self.num_nodes + self.capacitor_rate_start();
         let behavioral_count = self.behavioral_sources.integral_count();
@@ -1060,6 +1079,7 @@ impl HbSolver {
         }
         let point = crate::device::behavioral::BehavioralFqPoint {
             prescribed_integrals: &prescribed[..prescribed.len().min(behavioral_count)],
+            phase_inputs: &phase_inputs,
             ..point
         };
         match selected {
@@ -1069,6 +1089,7 @@ impl HbSolver {
             None => self.behavioral_sources.stamp_periodic_fq(point, f, q),
         }
         .map_err(HbError::InvalidCircuit)?;
+        self.stamp_behavioral_turns(f);
         NativeStamp::verdict(f, q, || "the behavioral sources".to_string())?;
         Ok(())
     }

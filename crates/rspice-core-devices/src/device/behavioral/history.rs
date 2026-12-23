@@ -10,6 +10,16 @@ pub struct BehavioralAcceptedState {
     pub integrals: Vec<AcceptedSdtState>,
 }
 
+/// What the periodic analyses call integral `index` of source `name`.
+pub(super) fn integral_name(name: &str, vm: &Vm, index: usize) -> String {
+    let operator = if vm.modulus(index) > 0.0 {
+        "idtmod"
+    } else {
+        "sdt"
+    };
+    format!("B:{name}:{operator}:{index}")
+}
+
 impl BehavioralSources {
     fn stateful_vms(&self) -> impl Iterator<Item = (bool, &str, usize, &Vm)> {
         self.voltage_sources
@@ -30,8 +40,8 @@ impl BehavioralSources {
 
     #[doc(hidden)]
     pub fn integral_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.stateful_vms().flat_map(|(_, name, count, _)| {
-            (0..count).map(move |index| format!("B:{name}:sdt:{index}"))
+        self.stateful_vms().flat_map(|(_, name, count, vm)| {
+            (0..count).map(move |index| integral_name(name, vm, index))
         })
     }
 
@@ -39,6 +49,13 @@ impl BehavioralSources {
     pub fn accepted_integrals(&self) -> impl Iterator<Item = Value> + '_ {
         self.stateful_vms()
             .flat_map(|(_, _, count, vm)| vm.accepted_integrals(count))
+    }
+
+    /// The accepted integrals, each phase's with its whole turns put back.
+    #[doc(hidden)]
+    pub fn accepted_unwrapped_integrals(&self) -> impl Iterator<Item = Value> + '_ {
+        self.stateful_vms()
+            .flat_map(|(_, _, count, vm)| vm.accepted_unwrapped_integrals(count))
     }
 
     /// A shooting state supplies integration constants, not prior trial frames.

@@ -3,10 +3,13 @@
 use super::*;
 use std::cell::RefCell;
 
+/// Every accepted integral, a phase's with its whole turns put back.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct TransientIntegralTrace {
     pub names: Vec<String>,
     pub values: Vec<Vec<Value>>,
+    /// The rows that are phases.
+    pub phases: Vec<usize>,
 }
 
 impl TransientIntegralTrace {
@@ -23,6 +26,12 @@ impl TransientIntegralTrace {
             .chain(circuit.capacitors.integral_names())
             .collect();
         self.values = self.names.iter().map(|_| Vec::new()).collect();
+        self.phases = circuit
+            .behavioral_sources
+            .phases()
+            .iter()
+            .map(|phase| phase.coordinate)
+            .collect();
     }
 
     pub(super) fn record(
@@ -39,7 +48,7 @@ impl TransientIntegralTrace {
         for (row, value) in self.values.iter_mut().zip(
             circuit
                 .behavioral_sources
-                .accepted_integrals()
+                .accepted_unwrapped_integrals()
                 .chain(circuit.capacitors.accepted_integrals()),
         ) {
             if !value.is_finite() {

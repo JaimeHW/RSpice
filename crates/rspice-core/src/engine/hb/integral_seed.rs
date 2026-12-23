@@ -34,7 +34,8 @@ impl Engine {
     /// Replay only the expression integrators. Physical node/branch values are
     /// taken from every original accepted point, never resampled or re-solved.
     /// This uses the same VM, nested operator order and accepted-time arithmetic
-    /// as the producer, starting from its actual integration constants.
+    /// as the producer, starting from its actual integration constants. A
+    /// phase keeps the whole turns it makes on the way.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn hb_replay_integral_samples<'a>(
         &self,
@@ -143,7 +144,7 @@ impl Engine {
             }
             for (row, value) in rows.iter_mut().zip(
                 sources
-                    .accepted_integrals()
+                    .accepted_unwrapped_integrals()
                     .chain(capacitors.accepted_integrals()),
             ) {
                 if !value.is_finite() {

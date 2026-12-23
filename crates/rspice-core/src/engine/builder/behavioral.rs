@@ -146,7 +146,7 @@ pub(in crate::engine::builder) fn add_behavioral_resistor(
         source.set_expression_dialect(netlist.params.expression_dialect());
         source.set_temperature(policy.temperature_celsius);
         source.set_gmin(expression_gmin);
-        source.validate_moduli().map_err(SimulationError::Circuit)?;
+        source.validate_phases().map_err(SimulationError::Circuit)?;
         Ok(source)
     };
     let mut bcs = compile(&current_expression)?;

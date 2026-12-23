@@ -25,7 +25,7 @@
 //! residual is sampled with every output held at the solver's `y` (see
 //! [`rspice_veriloga::vm::PeriodicOperatorRecord`]), the input row holds
 //! `u - x(v, y) = 0` for the input `x` the module computes,
-//! and a [`super::ExactPeriodicNetwork::VerilogAOperator`] holds
+//! and a [`super::ExactPeriodicNetwork::StatefulOperator`] holds
 //! `Y - T(jω) U = 0` at every harmonic: `1/(jω)` for `idt`, whose DC output
 //! its initial condition fixes instead, `H(jω)` for a Laplace filter,
 //! `e^{-jωτ}` for a delay and `jω` for a `ddt`. The other `ddt` sites keep

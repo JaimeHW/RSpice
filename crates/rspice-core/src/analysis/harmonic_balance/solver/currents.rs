@@ -347,6 +347,7 @@ impl HbSolver {
                                     unknowns: solution.len(),
                                     integral_start,
                                     prescribed_integrals: &[],
+                                    phase_inputs: &[],
                                 },
                                 state_start,
                             )
@@ -389,22 +390,25 @@ impl HbSolver {
             for index in 0..self.behavioral_sources.current_sources.len() {
                 let mut source = self.behavioral_sources.current_sources[index].clone();
                 let mut current = vec![0.0; count];
-                for (time, sample) in current.iter_mut().enumerate() {
+                for (sample, current) in current.iter_mut().enumerate() {
                     if abort.is_aborted() {
                         return Err(HbError::Aborted);
                     }
                     for (value, wave) in solution.iter_mut().zip(&waves) {
-                        *value = wave[time];
+                        *value = wave[sample];
                     }
-                    *sample = source
+                    let time = sample as Value / count as Value / self.config.fundamental_freq;
+                    self.add_behavioral_turns(&mut solution, time);
+                    *current = source
                         .evaluate_periodic_output(
                             crate::device::behavioral::BehavioralFqPoint {
                                 inputs: &solution,
-                                time: time as Value / count as Value / self.config.fundamental_freq,
+                                time,
                                 num_nodes: self.num_nodes,
                                 unknowns: solution.len(),
                                 integral_start,
                                 prescribed_integrals: &[],
+                                phase_inputs: &[],
                             },
                             state_start,
                         )

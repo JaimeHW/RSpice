@@ -144,6 +144,8 @@ pub fn wrap(value: Value, modulus: Value) -> Value {
 pub struct PhaseIntegral {
     /// Its place among the program's integrals.
     pub integral: usize,
+    /// The value the phase starts at, which the integral leaves out.
+    pub initial: Expr,
     pub modulus: Expr,
 }
 
@@ -459,6 +461,20 @@ impl Vm {
             self.sdt_states
                 .get(index)
                 .map_or(0.0, |state| state.accepted_integral)
+        })
+    }
+
+    /// Each accepted integral with a phase's whole turns put back.
+    #[doc(hidden)]
+    pub fn accepted_unwrapped_integrals(&self, count: usize) -> impl Iterator<Item = Value> + '_ {
+        (0..count).map(|index| {
+            self.sdt_states.get(index).map_or(0.0, |state| {
+                if state.turns == 0 {
+                    state.accepted_integral
+                } else {
+                    (state.turns as Value).mul_add(state.modulus, state.accepted_integral)
+                }
+            })
         })
     }
 

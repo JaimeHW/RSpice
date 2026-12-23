@@ -1942,6 +1942,18 @@ impl Engine {
             // Independent piecewise source corners are integrated explicitly.
             ensure_sampling(name, cycles, None)?;
         }
+        if let Some(phase) = circuit.behavioral_sources.phases().first() {
+            return Err(UnsupportedCapabilityError::new(
+                "analysis.pss.behavioral_phase",
+                format!(
+                    "PSS does not carry the phase of idtmod() in behavioral source '{}'; \
+                     harmonic balance does",
+                    phase.source
+                ),
+            )
+            .for_instance(&phase.source)
+            .into());
+        }
         let behavioral = circuit
             .behavioral_sources
             .voltage_sources

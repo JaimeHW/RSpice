@@ -34,21 +34,23 @@ mod result_builder;
 mod veriloga;
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 mod veriloga_integrals;
-#[cfg(feature = "veriloga")]
 mod wrapped_phases;
 
-/// The transfer a Verilog-A operator site carried as unknowns of its own
+/// The transfer an operator with memory, carried as unknowns of its own,
 /// applies at each harmonic.
-#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(any(feature = "veriloga", feature = "veriloga-builtins-base")),
+    allow(dead_code)
+)]
 pub(crate) enum HbOperatorTransfer {
     /// `idt`: `1/(jω)`, its DC output fixed by its initial condition.
     Integral,
-    /// `idt` whose initial condition depends on the circuit's unknowns:
-    /// `1/(jω)`, its DC row holding its input's mean at zero. A periodic
-    /// orbit has no start time for the initial condition to act at, so the
-    /// condition drops out and the rest of the circuit sets the output's DC
-    /// term.
+    /// An integral whose start fixes nothing over an orbit, which has none:
+    /// an `idtmod` phase, or an `idt` whose initial condition depends on the
+    /// circuit's unknowns. `1/(jω)`, its DC row holding its input's mean at
+    /// zero, or at the rate of a phase's whole turns; the rest of the
+    /// circuit sets the output's DC term.
     MeanFreeIntegral,
     /// A rational `laplace_*` filter: `H(jω)`.
     #[cfg(feature = "veriloga")]
@@ -1041,11 +1043,10 @@ pub(crate) enum ExactPeriodicNetwork {
         total_capacitance: Value,
         total_resistance: Value,
     },
-    /// A Verilog-A operator with state carried as two unknowns of its own:
-    /// the output row holds `y - T(jω) u = 0`, where `u` is the operator's
-    /// input, which the module's sampler constrains, and `T` its transfer.
-    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-    VerilogAOperator {
+    /// An operator with memory carried as two unknowns of its own: the output
+    /// row holds `y - T(jω) u = 0`, where `u` is the operator's input, which
+    /// the sampler of its device constrains, and `T` its transfer.
+    StatefulOperator {
         name: String,
         input: usize,
         output: usize,
@@ -1227,6 +1228,9 @@ pub struct HbSolver {
     /// Bound constitutive expressions over the complete physical/integral basis.
     behavioral_sources: crate::device::behavioral::BehavioralSources,
     behavioral_phase_dimensions: usize,
+    /// The `idtmod` phases among their integrals, each with unknowns for its
+    /// input and for the periodic part of its integral.
+    behavioral_phases: Vec<wrapped_phases::BehavioralPhasePorts>,
     /// Zero-origin primitives for rates independent of physical coordinates.
     /// Other integrals keep their continuous rate equations and solved constants.
     prescribed_integrals: Vec<Option<integrals::prescribed::PrescribedIntegral>>,
