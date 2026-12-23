@@ -889,6 +889,78 @@ fn variables_alike_but_for_case_are_two_columns_of_a_file() {
     assert_eq!(compare(&other, &["--variables", "X1:GM"]).0, Some(3));
 }
 
+/// A stored run opened again measures and derives each of the two by its own
+/// name.
+#[test]
+fn variables_alike_but_for_case_are_read_from_a_stored_run() {
+    let dir = test_dir("va_names_two_cases_opened");
+    std::fs::write(dir.join("module.va"), TWOCASE).expect("write module");
+    std::fs::write(
+        dir.join("input.cir"),
+        "* stored\n.hdl \"module.va\"\nV1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n\
+         .tran 100n 1u\n.end\n",
+    )
+    .expect("write deck");
+    let rspice = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&*dir)
+            .arg("--quiet")
+            .args(arguments)
+            .output()
+            .expect("run rspice");
+        common::passed(&output);
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    rspice(&["run", "input.cir", "-o", "result.csv", "-f", "csv"]);
+    let measured = rspice(&[
+        "results",
+        "measure",
+        "result.rsr",
+        "--meas",
+        "rising MAX X1:gm",
+        "--meas",
+        "falling MAX @X1[GM]",
+        "--json",
+    ]);
+    let measured: serde_json::Value = serde_json::from_str(&measured).expect("one document");
+    let value = |name: &str| {
+        measured["measurements"]
+            .as_array()
+            .expect("measurements")
+            .iter()
+            .find(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(name))
+            })
+            .and_then(|entry| entry["value"].as_f64())
+            .unwrap_or_else(|| panic!("no {name} in {measured}"))
+    };
+    assert!(close(value("rising"), 1e-3) && close(value("falling"), 5e-3));
+
+    rspice(&[
+        "results",
+        "derive",
+        "result.rsr",
+        "--expression",
+        "V(a)",
+        "--expression",
+        "@X1[gm]",
+        "--expression",
+        "@X1[GM]",
+        "-o",
+        "derived.csv",
+    ]);
+    let derived = dir.join("derived.csv");
+    let column = |name: &str| values_in(&derived, "csv", name);
+    assert_two_cases(
+        "derived",
+        &column("V(a)"),
+        &column("@X1[gm]"),
+        &column("@X1[GM]"),
+    );
+}
+
 /// Every point of a `.step` keeps both, each with its own values.
 #[test]
 fn variables_alike_but_for_case_are_two_columns_of_every_step() {

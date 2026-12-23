@@ -350,7 +350,12 @@ fn project(
     let mut columns = Vec::with_capacity(values.len());
     for (expression, (_, kind, samples)) in expressions.iter().zip(values) {
         let name = expression.trim().to_string();
-        if !names.insert(name.to_ascii_lowercase()) || name.eq_ignore_ascii_case("time") {
+        // `@X1[gm]` and `@X1[GM]` are two variables of a Verilog-A module: one
+        // text in any case is one column only where it reads the same signals.
+        let reads = rspice_core::netlist::expr::parse_expression(&name)
+            .map(|expression| format!("{expression:?}"))
+            .unwrap_or_default();
+        if !names.insert((name.to_ascii_lowercase(), reads)) || name.eq_ignore_ascii_case("time") {
             return Err(invalid(format!("duplicate output column '{name}'")));
         }
         if samples.len() != shell.time.len() || !samples.iter().all(|v| v.is_finite()) {
