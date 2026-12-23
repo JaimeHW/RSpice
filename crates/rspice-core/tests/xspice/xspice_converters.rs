@@ -144,7 +144,7 @@ fn dac_checkpoint_rejects_a_missing_network_or_an_old_event_schema() {
     assert_ne!(old, text);
     for (invalid, reason) in [
         (missing, "event network"),
-        (old, "XSPICE checkpoint schema"),
+        (old, "code-model checkpoint schema"),
     ] {
         let image = TransientCheckpoint::from_text(&invalid).unwrap();
         let error = engine
