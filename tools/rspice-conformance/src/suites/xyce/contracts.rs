@@ -39,6 +39,14 @@ pub(super) const XYCE_DECK_DISPOSITIONS: &[XyceDeckDisposition] = &[
                  0.13 V, so 122 edge points miss the 1e-2 tolerance",
     },
     XyceDeckDisposition {
+        deck: "Netlists/Certification_Tests/BUG_1222_SON/bug_1222_son_1.cir",
+        contract: "unsupported_xyce_reference",
+        reason: "stored {DINO(...)} columns are 0 where the deck's functions and Xyce's own \
+                 {BETTY(...)} columns of 7e-9 and 9e-9 give 6e-9 and 9e-9: Xyce loses the \
+                 arguments of a .FUNC called again inside its own argument; QSPICE and RSpice \
+                 give 6e-9 and 9e-9",
+    },
+    XyceDeckDisposition {
         deck: "Netlists/VANOISE/gain-stage1_psp.cir",
         contract: "unsupported_xyce_contract",
         reason: "deck prints white_NOI2_gnd_igig, a noise source of Xyce's modified PSP 103 \

@@ -216,29 +216,19 @@ fn expanded_function_sums_are_not_refused_as_deep_nesting() {
     )
     .expect("every authored .PRINT column evaluates");
 
-    // Xyce 7.10, OutputData/Certification_Tests/BUG_1222_SON/bug_1222_son_1.cir.prn,
-    // for V(1), V(2) and the three BETTY columns. The two DINO columns are
-    // only required to evaluate here: Xyce prints 0 for both, where the
-    // deck's lexically scoped .FUNC tables give 6e-9 and 9e-9.
-    let expected = [
-        Some(1.0),
-        Some(0.0),
-        None,
-        None,
-        Some(7.0e-9),
-        Some(7.0e-9),
-        Some(9.0e-9),
-    ];
+    // The deck's own tables: DINO reads BETTY at (0.039u, 0.085u) and at
+    // (0.044u, 0.097u), and V(2) is a divider of the first over 1 ohm. QSPICE
+    // gives the same. Xyce 7.10 agrees on V(1) and the BETTY columns, but
+    // prints 0 for DINO and so for V(2): it loses the arguments of a function
+    // called again inside its own argument.
+    let expected = [1.0, 6.0e-9, 6.0e-9, 9.0e-9, 7.0e-9, 7.0e-9, 9.0e-9];
     assert_eq!(columns.len(), expected.len(), "{columns:?}");
     for ((name, _, values), expected) in columns.iter().zip(expected) {
         assert_eq!(values.len(), 1, "{name}");
-        assert!(values[0].is_finite(), "{name}: got {}", values[0]);
-        if let Some(expected) = expected {
-            assert!(
-                (values[0] - expected).abs() <= 1.0e-6 * expected.abs() + 1.0e-15,
-                "{name}: got {}, Xyce 7.10 gives {expected}",
-                values[0]
-            );
-        }
+        assert!(
+            (values[0] - expected).abs() <= 1.0e-6 * expected,
+            "{name}: got {}, the deck gives {expected}",
+            values[0]
+        );
     }
 }
