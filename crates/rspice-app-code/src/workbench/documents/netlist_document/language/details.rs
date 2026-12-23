@@ -495,9 +495,20 @@ impl NetlistProjectIndex {
             .filter(|target| target.kind() == DeckSymbolKind::Model);
         let mut value_from = after_pins;
         if let Some(model) = model {
-            // The model's name is the word after the pins.
+            // The model's name is the word after the pins. An A-device writes
+            // the end of its last port list, and the ports it leaves open,
+            // before it.
+            let named = symbol.as_ref().map(|symbol| symbol.detail());
+            let is_name = |range: &Range<usize>| {
+                if letter.eq_ignore_ascii_case(&'a') {
+                    range.start >= after_pins
+                        && named.as_deref() == Some(written.text(range.clone()).as_str())
+                } else {
+                    range.start == after_pins
+                }
+            };
             if let Some(end) = written.items.iter().find_map(|item| match item {
-                Item::Word(range) if range.start == after_pins => Some(range.end),
+                Item::Word(range) if is_name(range) => Some(range.end),
                 _ => None,
             }) {
                 value_from = end;

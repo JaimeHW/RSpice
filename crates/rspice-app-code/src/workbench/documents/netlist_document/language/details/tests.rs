@@ -126,6 +126,22 @@ fn a_device_lists_its_pins_its_model_where_that_is_defined_and_what_the_model_wr
     );
 }
 
+/// The end of an A-device's port list and a port it leaves open come before
+/// its model's name, and are no value of it.
+#[test]
+fn an_a_device_lists_its_ports_and_its_model_and_no_value() {
+    let index = Arc::new(NetlistProjectIndex::of_generated_texts(
+        "deck\nA1 [clk] [q0 q1] null counter\n.model counter d_cosim(simulation=\"c\")\n.end\n",
+        &[],
+    ));
+    let device = details(&index, None, 2).expect("a device").remove(0).1;
+    let labels = device.iter().map(|(label, _)| label.as_str());
+    assert_eq!(
+        labels.collect::<Vec<_>>(),
+        ["pin 1", "pin 2", "pin 3", "Model", "Defined at"]
+    );
+}
+
 #[test]
 fn an_instance_of_a_subcircuit_lists_its_ports_and_where_the_subcircuit_is_defined() {
     assert_eq!(
