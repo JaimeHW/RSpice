@@ -89,7 +89,10 @@ impl SemanticSceneCompiler<'_> {
     }
 
     /// A world-unit point of the shared layout in this scene.
-    fn layout_point(&self, point: LayoutPoint) -> Result<ScenePoint, HardcopyRenderError> {
+    pub(super) fn layout_point(
+        &self,
+        point: LayoutPoint,
+    ) -> Result<ScenePoint, HardcopyRenderError> {
         let um = |value: f32| (f64::from(value) * SCHEMATIC_UNIT_UM as f64).round() as i64;
         self.signed_micrometre_point(um(point.x), um(point.y))
     }

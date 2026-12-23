@@ -6,7 +6,10 @@
 
 use egui::{Painter, Pos2, Shape, Stroke, Vec2};
 
-use rspice_design::symbol_artwork::Symbol;
+use crate::view::{drawing::text_align, lod};
+use rspice_design::schematic::label_layout::LayoutPoint;
+use rspice_design::symbol_artwork::{PlacedLetters, Symbol};
+use rspice_ui_kit::theme::{self, FontWeight};
 
 // =============================================================================
 // Baked symbols — flattened once, painted with one multiply-add per point
@@ -24,6 +27,7 @@ pub struct BakedSymbol {
     /// stroke color.
     filled: Vec<Vec<Vec2>>,
     corner_dots: Vec<Vec2>,
+    letters: Vec<PlacedLetters>,
 }
 
 /// Flatten a symbol into caller-selected schematic dimensions without
@@ -36,7 +40,16 @@ pub fn bake_symbol_with_dimensions(
     mirror_h: bool,
     mirror_v: bool,
 ) -> BakedSymbol {
-    let mut baked = BakedSymbol::default();
+    let mut baked = BakedSymbol {
+        letters: symbol.placed_letters(
+            target_width,
+            target_height,
+            rotation_degrees,
+            mirror_h,
+            mirror_v,
+        ),
+        ..BakedSymbol::default()
+    };
     for run in symbol.placed_runs(
         target_width,
         target_height,
@@ -193,6 +206,41 @@ pub fn draw_baked(
             Stroke::new(stroke.width * 0.5, stroke.color),
         ));
     }
+    draw_letters(painter, &baked.letters, center, scale, stroke);
+}
+
+/// Set the text a symbol letters, in the ink of its strokes. It hides below
+/// the size it can be read at, as any annotation does.
+fn draw_letters(
+    painter: &Painter,
+    letters: &[PlacedLetters],
+    center: Pos2,
+    scale: f32,
+    stroke: Stroke,
+) {
+    let ppp = painter.pixels_per_point();
+    for run in letters {
+        let Some(size) = lod::annotation_size(run.size, scale, ppp) else {
+            continue;
+        };
+        let weight = if run.medium {
+            FontWeight::Medium
+        } else {
+            FontWeight::Regular
+        };
+        let ink = stroke.color.gamma_multiply(run.opacity);
+        let at = |point: LayoutPoint| center + Vec2::new(point.x, point.y) * scale;
+        painter.text(
+            at(run.placed.anchor),
+            text_align(run.placed.horizontal, run.placed.vertical),
+            &run.text,
+            theme::mono(size, weight),
+            ink,
+        );
+        if let Some(bar) = run.bar {
+            painter.line_segment(bar.map(at), Stroke::new(stroke.width, ink));
+        }
+    }
 }
 
 // =============================================================================
@@ -267,6 +315,14 @@ pub fn draw_symbol_with_dimensions(
             draw_path_segment(painter, &points, stroke);
         }
     }
+    let letters = symbol.placed_letters(
+        target_width,
+        target_height,
+        rotation_degrees,
+        mirror_h,
+        mirror_v,
+    );
+    draw_letters(painter, &letters, center, scale, stroke);
 }
 
 /// Draw a sequence of connected line segments using individual line calls

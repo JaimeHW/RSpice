@@ -500,7 +500,9 @@ fn ground_flag(glyph: GroundGlyph) -> Option<Symbol> {
         paths: vec![SymbolPath {
             commands,
             filled: false,
+            upright: false,
         }],
+        letters: Vec::new(),
         bounds: (-half_width, -half_height, half_width, half_height),
         target_width: 2.0 * half_width,
         target_height: 2.0 * half_height,
@@ -661,7 +663,9 @@ mod tests {
             paths: vec![super::super::types::SymbolPath {
                 commands: vec![super::super::types::PathCommand::LineTo(f32::NAN, 0.0)],
                 filled: false,
+                upright: false,
             }],
+            letters: Vec::new(),
             bounds: (0.0, 0.0, 40.0, 20.0),
             target_width: 40.0,
             target_height: 20.0,
@@ -743,10 +747,9 @@ fn parse_asset(filename: &str, svg_data: &str) -> Result<Symbol, SymbolError> {
 mod parse_sanity {
     use super::*;
 
-    /// No embedded asset letters text, which the parser refuses: every one
-    /// of them parses.
+    /// Every embedded asset parses, the text it letters included.
     #[test]
-    fn no_embedded_asset_letters_text() {
+    fn every_embedded_asset_parses() {
         let assets = self::embedded_symbols::EMBEDDED_SYMBOLS;
         assert!(!assets.is_empty(), "the build embeds the symbol folder");
         for &(filename, svg_data) in assets {
@@ -756,14 +759,14 @@ mod parse_sanity {
         }
     }
 
-    /// An asset that letters text is refused by its name.
+    /// An asset with lettering that cannot be set is refused by its name.
     #[test]
-    fn an_asset_that_letters_text_is_refused_by_name() {
+    fn an_asset_with_unreadable_text_is_refused_by_name() {
         let error = parse_asset(
             "labelled_resistor.svg",
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><path d="M0 10 H40" stroke="black"/><text x="20" y="8">R1</text></svg>"#,
         )
-        .expect_err("a symbol may not letter text");
+        .expect_err("text in no font");
         let message = error.to_string();
         assert!(
             message.contains("'labelled_resistor.svg'") && message.contains("\"R1\""),

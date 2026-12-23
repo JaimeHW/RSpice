@@ -8,7 +8,7 @@
 
 use super::*;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
-use rspice_design::schematic::label_layout::{LayoutPoint, PlacedText, TextEdge};
+use rspice_design::schematic::label_layout::{LayoutPoint, PlacedText};
 use rspice_design::schematic::{component_type::ComponentType, drawing_metrics};
 
 pub(super) struct SemanticSceneCompiler<'a> {
@@ -914,131 +914,85 @@ impl<'a> SemanticSceneCompiler<'a> {
             })?;
             (symbol, rotation, symbol.target_width, symbol.target_height)
         };
-        let (cx, cy) = symbol.center();
-        let scale_x = f64::from(target_width / symbol.width().max(0.001));
-        let scale_y = f64::from(target_height / symbol.height().max(0.001));
-        // A quarter turn is exact: the sine of a half turn in floating point
-        // is not zero, and would tilt a level line.
-        let (cosine, sine) = match rotation.rem_euclid(360) {
-            0 => (1.0, 0.0),
-            90 => (0.0, 1.0),
-            180 => (-1.0, 0.0),
-            270 => (0.0, -1.0),
-            degrees => {
-                let radians = f64::from(degrees).to_radians();
-                (radians.cos(), radians.sin())
-            }
-        };
         // The artwork lands in micrometres, as the canvas draws it, not on
         // the schematic's whole units: a circle stays round and a curve
         // smooth instead of stepping a quarter millimetre at a time.
-        let unit = SCHEMATIC_UNIT_UM as f64;
-        let (origin_x, origin_y) = (f64::from(component.pos.x), f64::from(component.pos.y));
-        let transform = |x: f32, y: f32| {
-            let mut x = (f64::from(x) - f64::from(cx)) * scale_x;
-            let mut y = (f64::from(y) - f64::from(cy)) * scale_y;
-            if component.mirror_h {
-                x = -x;
-            }
-            if component.mirror_v {
-                y = -y;
-            }
-            let rotated_x = x * cosine - y * sine;
-            let rotated_y = x * sine + y * cosine;
-            (
-                ((origin_x + rotated_x) * unit).round() as i64,
-                ((origin_y + rotated_y) * unit).round() as i64,
-            )
+        let micrometres = |origin: i32, offset: f32| {
+            ((f64::from(origin) + f64::from(offset)) * SCHEMATIC_UNIT_UM as f64).round() as i64
         };
-        for path in &symbol.paths {
-            let mut points = Vec::<(i64, i64)>::new();
-            let mut current = (0.0_f32, 0.0_f32);
-            let flush = |this: &mut Self,
-                         points: &mut Vec<(i64, i64)>|
-             -> Result<(), HardcopyRenderError> {
-                if points.len() >= 2 {
-                    let closed = points.first() == points.last() && points.len() >= 4;
-                    if closed {
-                        points.pop();
-                    }
-                    this.primitives.push(ScenePrimitive::Polyline {
-                        points: points
-                            .drain(..)
-                            .map(|(x, y)| this.signed_micrometre_point(x, y))
-                            .collect::<Result<_, _>>()?,
-                        closed,
-                        stroke,
-                        fill: if path.filled { mapped_fill } else { None },
-                    });
-                } else {
-                    points.clear();
-                }
-                Ok(())
-            };
-            for command in &path.commands {
-                match command {
-                    PathCommand::MoveTo(x, y) => {
-                        flush(self, &mut points)?;
-                        points.push(transform(*x, *y));
-                        current = (*x, *y);
-                    }
-                    PathCommand::LineTo(x, y) => {
-                        points.push(transform(*x, *y));
-                        current = (*x, *y);
-                    }
-                    PathCommand::CurveTo { ctrl1, ctrl2, end } => {
-                        for index in 1..=16 {
-                            let t = index as f32 / 16.0;
-                            let one_minus_t = 1.0 - t;
-                            let x = one_minus_t.powi(3) * current.0
-                                + 3.0 * one_minus_t.powi(2) * t * ctrl1.0
-                                + 3.0 * one_minus_t * t.powi(2) * ctrl2.0
-                                + t.powi(3) * end.0;
-                            let y = one_minus_t.powi(3) * current.1
-                                + 3.0 * one_minus_t.powi(2) * t * ctrl1.1
-                                + 3.0 * one_minus_t * t.powi(2) * ctrl2.1
-                                + t.powi(3) * end.1;
-                            points.push(transform(x, y));
-                        }
-                        current = *end;
-                    }
-                    PathCommand::Close => {
-                        if let Some(first) = points.first().copied() {
-                            points.push(first);
-                        }
-                    }
-                }
+        for run in symbol.placed_runs(
+            target_width,
+            target_height,
+            rotation,
+            component.mirror_h,
+            component.mirror_v,
+        ) {
+            let mut points: Vec<(i64, i64)> = run
+                .points
+                .iter()
+                .map(|&(x, y)| {
+                    (
+                        micrometres(component.pos.x, x),
+                        micrometres(component.pos.y, y),
+                    )
+                })
+                .collect();
+            let closed = points.first() == points.last() && points.len() >= 4;
+            if closed {
+                points.pop();
             }
-            flush(self, &mut points)?;
+            self.primitives.push(ScenePrimitive::Polyline {
+                points: points
+                    .into_iter()
+                    .map(|(x, y)| self.signed_micrometre_point(x, y))
+                    .collect::<Result<_, _>>()?,
+                closed,
+                stroke,
+                fill: if run.filled { mapped_fill } else { None },
+            });
         }
         if drew_builtin_asset {
             self.artwork_lead_extensions(component, stroke)?;
         }
-        self.symbol_letters(component, stroke)
+        let letters = symbol.placed_letters(
+            target_width,
+            target_height,
+            rotation,
+            component.mirror_h,
+            component.mirror_v,
+        );
+        self.symbol_letters(component, letters, stroke)
     }
 
-    /// The text a primitive's symbol letters in its body, upright at every
-    /// turn and centred on its anchor, as the canvas letters it: the load's
-    /// "Load", heavier, and its terminals' names.
+    /// The text a symbol letters, level at every turn, as the canvas letters
+    /// it, all of it in the symbol's own ink.
     fn symbol_letters(
         &mut self,
         component: &Component,
+        letters: Vec<PlacedLetters>,
         stroke: StrokeStyle,
     ) -> Result<(), HardcopyRenderError> {
-        for run in component.kind.symbol_letters() {
-            let (x, y) = component.transform_offset(run.at);
+        let world = |point: LayoutPoint| {
+            LayoutPoint::new(
+                component.pos.x as f32 + point.x,
+                component.pos.y as f32 + point.y,
+            )
+        };
+        for run in letters {
+            if let Some([start, end]) = run.bar {
+                self.primitives.push(ScenePrimitive::Line {
+                    from: self.layout_point(world(start))?,
+                    to: self.layout_point(world(end))?,
+                    stroke,
+                });
+            }
             self.placed_lines(
                 PlacedText {
-                    anchor: LayoutPoint {
-                        x: component.pos.x as f32 + x,
-                        y: component.pos.y as f32 + y + run.ink_drop,
-                    },
-                    horizontal: TextEdge::Center,
-                    vertical: TextEdge::Center,
-                    upward: false,
+                    anchor: world(run.placed.anchor),
+                    ..run.placed
                 },
-                run.text,
-                if run.title {
+                &run.text,
+                if run.medium {
                     SceneFont::MonospaceMedium
                 } else {
                     SceneFont::Monospace

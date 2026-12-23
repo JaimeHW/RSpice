@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Electronic load: the + lead and its arrow into a 32x44 box, then the - lead. The canvas letters "Load", + and - in the box, upright at every turn. Pins +(16,0), -(16,60). -->
+<!-- Electronic load: the + lead and its arrow into a 32x44 box, then the - lead, with "Load" and the signs of its terminals in the box. Pins +(16,0), -(16,60). -->
 <svg viewBox="0 0 32 60" xmlns="http://www.w3.org/2000/svg">
   <path d="M 16,0 V 3.2" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 16,8 L 13.6,3.2 H 18.4 Z" fill="#000000" stroke="none"/>
   <path d="M 0,8 H 32 V 52 H 0 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 16,52 V 60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <g fill="#000000" font-family="monospace" font-size="8">
+    <text x="16" y="30" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="500">Load</text>
+    <text x="16" y="14" text-anchor="middle" dominant-baseline="mathematical" fill-opacity="0.75">+</text>
+    <text x="16" y="46" text-anchor="middle" dominant-baseline="mathematical" fill-opacity="0.75">−</text>
+  </g>
 </svg>

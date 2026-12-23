@@ -49,7 +49,7 @@ use rspice_design::symbol::{
     SymbolCurve, SymbolDash, SymbolDocument, SymbolFill, SymbolShape, SymbolStyle, SymbolTextAlign,
     SymbolTextRotation, rectangle_corners,
 };
-use rspice_design::symbol_artwork::{PathCommand, SymbolLibrary};
+use rspice_design::symbol_artwork::{PlacedLetters, SymbolLibrary};
 use rspice_design_model::Point as SchematicPoint;
 use rspice_design_model::design_management::{
     DRAWING_SHEET_TITLE_OUTLINE_UM, DrawingSheetBorderTemplate, DrawingSheetRect,

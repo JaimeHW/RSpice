@@ -272,15 +272,6 @@ impl ComponentType {
             .flatten()
     }
 
-    /// The text the type's symbol letters inside its body, upright at every
-    /// turn: none for a symbol whose artwork says what it is.
-    pub fn symbol_letters(&self) -> &'static [crate::schematic::electronic_load::SymbolLetters] {
-        match self {
-            ComponentType::ElectronicLoad => &crate::schematic::electronic_load::LOAD_LETTERS,
-            _ => &[],
-        }
-    }
-
     /// Get symbol dimensions in grid units (width, height).
     pub const fn symbol_dimensions(&self) -> (i32, i32) {
         match self {
