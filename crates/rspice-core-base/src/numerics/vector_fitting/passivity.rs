@@ -215,7 +215,7 @@ fn find_every(
     abort: &dyn AbortSignal,
 ) -> Result<Vec<Violation>, FitError> {
     let points = if model.has_delay() {
-        delayed_points(model, abort)?
+        delayed_points(model, problem.margin, abort)?
     } else {
         sampled_points(problem, model, true, abort)?
     };
@@ -450,14 +450,33 @@ fn curvature(model: &RationalModel, lo: f64, hi: f64) -> Option<f64> {
 /// derivative of `S` between them ([`curvature`]). Two points under `1 -
 /// K·h²/8` have no gain between them, and any others get a point halfway,
 /// until the model is seen to gain there.
+///
+/// Where it does gain at one of the two, the same bound says what the points
+/// leave unseen: the peak between them is at `σ` at most `K·h²/8` over the
+/// nearer point. A cut at a peak brings the model `margin` under 1 there, so
+/// once `K·h²/8` is no more than a tenth of that share of what the model is
+/// seen to gain, no peak left unseen between the two points matters beside
+/// the ones that are cut. Far above the poles a long delay still turns, but
+/// what it turns is small, and few points are enough there. Points an
+/// [`EIGHTH_TURN`] of the longest delay apart are close enough whatever the
+/// bound.
 fn delayed_points(
     model: &RationalModel,
+    margin: f64,
     abort: &dyn AbortSignal,
 ) -> Result<(Vec<f64>, Vec<bool>), FitError> {
     struct Point {
         omega: f64,
         matrix: Vec<Complex64>,
         gains: bool,
+    }
+    impl Point {
+        /// What the largest singular value is at least: the root mean square
+        /// of them all.
+        fn least(&self, ports: usize) -> f64 {
+            let squares: f64 = self.matrix.iter().map(|value| value.norm_sqr()).sum();
+            (squares / ports as f64).sqrt()
+        }
     }
     let ports = model.ports;
     let at = |omega: f64| {
@@ -509,10 +528,13 @@ fn delayed_points(
             }
             let width = to.omega - from.omega;
             let done = most.is_none_or(|most| {
+                let unseen = most * width * width / 8.0;
                 if from.gains || to.gains {
-                    return width <= spacing;
+                    // A point that gains is over 1 there.
+                    let seen = from.least(ports).max(to.least(ports)).max(1.0);
+                    return width <= spacing || unseen <= 0.1 * margin * seen;
                 }
-                let level = 1.0 + ROUNDING - most * width * width / 8.0;
+                let level = 1.0 + ROUNDING - unseen;
                 level > 0.0
                     && all_under(&from.matrix, ports, level)
                     && all_under(&to.matrix, ports, level)
@@ -956,35 +978,38 @@ fn scale(
     model: &mut RationalModel,
     abort: &dyn AbortSignal,
 ) -> Result<Ending, FitError> {
-    let peak = find_every(problem, model, abort)?
-        .iter()
-        .map(|v| v.top.value)
-        .fold(0.0_f64, f64::max);
-    if peak <= 1.0 {
-        return Ok(Ending::Cut);
-    }
     // A DC value moves with the rest, so no further than the gain asks.
     let under = if problem.dc.is_some() {
         LEAST_MARGIN * problem.margin
     } else {
         problem.margin
     };
-    let share = (1.0 - under) / peak;
-    model
-        .coefficients
-        .iter_mut()
-        .flatten()
-        .for_each(|c| *c *= share);
-    model
-        .constants
-        .iter_mut()
-        .flatten()
-        .for_each(|d| *d *= share);
-    Ok(if find_every(problem, model, abort)?.is_empty() {
-        Ending::Scaled
-    } else {
-        Ending::Failed
-    })
+    let mut ending = Ending::Cut;
+    // A search of a model that gains can miss a peak a little over those it
+    // finds, which the next one, of the model scaled by them, then sees. Each
+    // round scales by less than 1, and the last search finds no gain at all.
+    loop {
+        poll(abort)?;
+        let peak = find_every(problem, model, abort)?
+            .iter()
+            .map(|v| v.top.value)
+            .fold(0.0_f64, f64::max);
+        if peak <= 1.0 {
+            return Ok(ending);
+        }
+        ending = Ending::Scaled;
+        let share = (1.0 - under) / peak;
+        model
+            .coefficients
+            .iter_mut()
+            .flatten()
+            .for_each(|c| *c *= share);
+        model
+            .constants
+            .iter_mut()
+            .flatten()
+            .for_each(|d| *d *= share);
+    }
 }
 
 /// `model` with every response times `(p + (1 − loss)·s)/(p + s)`, `p` the
