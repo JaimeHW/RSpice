@@ -25,7 +25,9 @@ use rspice_core::engine::{
     TransientOutputRow, TransientOutputWalk, TransientPostResults, TransientResult,
     TransientStartupMode, TransientState,
 };
-use rspice_core::execution::{EventPoints, EventProjectionError, EventSource, HeldEvents};
+use rspice_core::execution::{
+    EventPoints, EventProjectionError, EventSource, HeldEvents, SignalKind,
+};
 use rspice_core::netlist::{
     AnalysisCommand, OutputAnalysisKind, OutputDirectiveKind, OutputScheduleError,
     XyceOutputIntervalSchedule,
@@ -800,6 +802,9 @@ impl StoredTransient {
                 .iter()
                 .any(|column| matches!(column, Column::Derived(_)))
             {
+                if rspice_core::analysis::tran_print_operands_read_digital_nodes(netlist) {
+                    self.hold_events()?;
+                }
                 // An event dump writes no rows; a table or a `.prn` file reads them staged.
                 let stage = !event_dump
                     && (ctx.output.is_some()
@@ -1801,7 +1806,12 @@ pub(crate) fn plan_columns(
             log::debug!("{} is read back whole: {why}", signal.display_name);
             None
         };
-        let event = events.and_then(|_| event_column(shell, &signal.display_name));
+        // A deck's own function `D` names its column as a digital node's is.
+        let event = events
+            .and_then(|_| event_column(shell, &signal.display_name))
+            .filter(|column| {
+                signal.kind == SignalKind::Digital || !matches!(column, Column::Digital(_))
+            });
         let Some(column) = event else {
             if derived {
                 columns.push(Column::Derived(derived_columns));

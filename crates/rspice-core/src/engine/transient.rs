@@ -7866,6 +7866,8 @@ impl Engine {
                     .is_none()
             });
         }
+        // A digital node the run records has a trace by now.
+        crate::analysis::measure_signals::digital::refuse_unrecorded(netlist, &result, abort)?;
         // Initial values use the same retained-node contract as later changes.
         for &(node, value) in &digital_snapshot {
             if node > 0

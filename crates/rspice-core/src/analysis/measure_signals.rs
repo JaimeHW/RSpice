@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use super::measure::events::EventOperands;
 
+pub(crate) mod digital;
 mod parameters;
 pub(crate) use parameters::MeasureParameterSeries;
 pub(crate) use parameters::MeasureParameters;
@@ -1004,7 +1005,7 @@ impl LivePreparedExpression {
         params: &crate::netlist::ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<Self, LivePreparedExpressionCompileError> {
-        Self::compile_using(params, abort, |bindings| {
+        Self::compile_using(params, abort, false, |bindings| {
             PreparedExpression::compile_with_bindings(expression, params, &HashSet::new(), bindings)
         })
     }
@@ -1015,7 +1016,7 @@ impl LivePreparedExpression {
         params: &crate::netlist::ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<Self, LivePreparedExpressionCompileError> {
-        Self::compile_using(params, abort, |bindings| {
+        Self::compile_using(params, abort, true, |bindings| {
             PreparedExpression::compile_output(
                 output.root(),
                 output,
@@ -1026,10 +1027,12 @@ impl LivePreparedExpression {
         })
     }
 
-    /// Compile with each probe accessor bound to a typed external read.
+    /// Compile with each probe accessor bound to a typed external read, an
+    /// output card's `D(node)` among them where `digital` is set.
     fn compile_using(
         params: &crate::netlist::ParamContext,
         abort: &dyn AbortSignal,
+        digital: bool,
         compile: impl FnOnce(
             &mut dyn FnMut(&NetExpr) -> Result<Option<String>, crate::netlist::expr::ExprError>,
         ) -> Result<PreparedExpression, crate::netlist::expr::ExprError>,
@@ -1046,8 +1049,10 @@ impl LivePreparedExpression {
             let NetExpr::FnCall { name, args } = node else {
                 return Ok(None);
             };
+            let digital = digital && name.eq_ignore_ascii_case("D");
             if params.has_function(name)
-                || !(is_equation_probe_accessor(name)
+                || !(digital
+                    || is_equation_probe_accessor(name)
                     || is_equation_noise_accessor(name)
                     || is_equation_generic_output_accessor(name))
             {
@@ -1068,11 +1073,13 @@ impl LivePreparedExpression {
             // Parsed identifiers cannot contain NUL. The compiler stores
             // this as a typed external node, separate from formal arguments.
             let key = format!("\0RSPICE_LIVE_PROBE_{}", probes.len());
-            probes.insert(
-                key.clone(),
+            let probe = if digital {
+                LiveRawOutputOperator::column(&authored)
+            } else {
                 LiveRawOutputOperator::compile(&authored)
-                    .map_err(crate::netlist::expr::ExprError::InvalidArgument)?,
-            );
+                    .map_err(crate::netlist::expr::ExprError::InvalidArgument)?
+            };
+            probes.insert(key.clone(), probe);
             Ok(Some(key))
         });
         if compilation_aborted || abort.is_aborted() {
@@ -1413,6 +1420,17 @@ struct LiveCurrentOutputOperator {
 }
 
 impl LiveRawOutputOperator {
+    /// The signal `authored` names as it stands.
+    fn column(authored: &str) -> Self {
+        Self {
+            authored: authored.to_string(),
+            canonical_signal: canonical_measure_signal_name(authored),
+            voltage: None,
+            current: None,
+            internal_candidates: Vec::new(),
+        }
+    }
+
     fn compile(authored: &str) -> Result<Self, String> {
         let (name, arguments) = split_equation_output_operator(authored)
             .ok_or_else(|| format!("invalid raw equation output operator '{authored}'"))?;
@@ -1799,6 +1817,8 @@ pub fn evaluate_dc_equation_measurements(
 pub(crate) enum OutputColumnKind {
     Voltage,
     Current,
+    /// A digital node's level: 0, 1, or 0.5 where it is unknown.
+    Digital,
     Scalar,
 }
 
@@ -2104,10 +2124,13 @@ fn evaluate_tran_output_columns_with_abort(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<OutputColumn>, OutputProjectionError> {
-    let requests = matching_print_requests(netlist, OutputAnalysisKind::Tran);
-    let Some(&first_request) = requests.first() else {
+    let authored = matching_print_requests(netlist, OutputAnalysisKind::Tran);
+    let Some(&first_request) = authored.first() else {
         return Ok(Vec::new());
     };
+    let named = digital::name_wildcards(&authored, netlist, result, limits, abort)?;
+    let requests = named.iter().map(|request| &**request).collect::<Vec<_>>();
+    let levels = digital::columns(&requests, netlist, result, abort)?;
     let event_only = result.event_only_node_mask();
     let projection = preflight_real_output_requests(
         &requests,
@@ -2185,6 +2208,9 @@ fn evaluate_tran_output_columns_with_abort(
         output_request_error(first_request, OutputAnalysisKind::Tran, 0, None, detail)
     })?;
     insert_printed_measure_traces(&mut signals, &printed);
+    for (name, values) in &levels {
+        signals.insert(name.clone(), values);
+    }
     evaluate_real_output_requests(
         &requests,
         OutputAnalysisKind::Tran,
@@ -2197,14 +2223,15 @@ fn evaluate_tran_output_columns_with_abort(
 }
 
 /// One evaluated output column as a frontend receives it: the request's
-/// authored name, its physical type (`voltage`, `current` or `parameter`), and
+/// authored name, its physical type (`voltage`, `current`, `digital` or
+/// `parameter`), and
 /// the value at each point of the analysis axis.
 pub(crate) type FrontendOutputColumn = (String, &'static str, Vec<Value>);
 
 /// Evaluate ordered real `.PRINT TRAN` columns for frontend export.
 ///
 /// Each tuple is `(authored_name, physical_type, values)`, where
-/// `physical_type` is one of `voltage`, `current`, or `parameter`.
+/// `physical_type` is one of `voltage`, `current`, `digital`, or `parameter`.
 pub fn evaluate_tran_output_requests_with_abort(
     netlist: &Netlist,
     result: &TransientResult,
@@ -2359,6 +2386,9 @@ pub fn tran_print_operands_read_other_rows(netlist: &Netlist) -> bool {
 /// it calls, reads rows other than the one it is evaluated at: an `SDT`
 /// carries its integral from row to row.
 fn expression_reads_other_rows(body: &str, params: &crate::netlist::ParamContext) -> bool {
+    if digital::operand(body, params).is_some() {
+        return false;
+    }
     OutputExpression::parse(body, params, &NoAbort).map_or(true, |output| {
         output.any_node(
             |node| matches!(node, NetExpr::FnCall { name, .. } if name.eq_ignore_ascii_case("SDT")),
@@ -2450,6 +2480,7 @@ pub(crate) fn evaluate_tran_fft_output_with_abort(
     let physical_type = match column.kind {
         OutputColumnKind::Voltage => "voltage",
         OutputColumnKind::Current => "current",
+        OutputColumnKind::Digital => "digital",
         OutputColumnKind::Scalar => "parameter",
     };
     Ok((column.name, physical_type, column.values))
@@ -2807,6 +2838,7 @@ fn frontend_output_columns(columns: Vec<OutputColumn>) -> Vec<FrontendOutputColu
             let physical_type = match column.kind {
                 OutputColumnKind::Voltage => "voltage",
                 OutputColumnKind::Current => "current",
+                OutputColumnKind::Digital => "digital",
                 OutputColumnKind::Scalar => "parameter",
             };
             (column.name, physical_type, column.values)
@@ -3165,6 +3197,20 @@ pub(crate) fn evaluate_output_operand(
         OutputOperandKind::Expression { body } => {
             if abort.is_aborted() {
                 return Err(OutputOperandEvaluationError::Aborted);
+            }
+            // The name may be one no expression can spell: `D(X1.q)`, `D(q[3])`.
+            if let Some(crate::netlist::DigitalOutput::Node(node)) = digital::operand(body, params)
+            {
+                let name = crate::netlist::digital_output_name(node);
+                let values = signal_index
+                    .get(&name)
+                    .map_err(|detail| (None, detail))?
+                    .ok_or_else(|| (None, format!("signal '{name}' is unavailable")))?;
+                return Ok(OutputColumn {
+                    name: authored.to_string(),
+                    kind: OutputColumnKind::Digital,
+                    values: values.to_vec(),
+                });
             }
             // The expression and the bodies of the functions it calls, each
             // read once; Xyce reads `{X1:R1:R}` as one device-parameter name.

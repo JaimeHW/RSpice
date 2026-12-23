@@ -28,6 +28,7 @@ mod control_source;
 pub use control_source::ControlScriptSource;
 mod data_table;
 pub mod deck_index;
+mod digital_output;
 pub use deck_index::{
     DeckCard, DeckCardKind, DeckInclude, DeckIncludeKind, DeckIndex, DeckIndexSource, DeckLocation,
     DeckNameAt, DeckNode, DeckPageSpan, DeckReference, DeckScope, DeckSymbol, DeckSymbolKind,
@@ -99,6 +100,8 @@ pub use ast::*;
 pub use data_table::{
     FrequencyDataPoint, FrequencyDataTableError, data_table_parameter_name_is_valid,
 };
+#[doc(hidden)]
+pub use digital_output::{DigitalOutput, digital_output, digital_output_name};
 pub use exp_train::ExpTrain;
 pub(crate) use exp_train::ExpTrainDialect;
 pub use expr::{

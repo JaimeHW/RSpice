@@ -3962,7 +3962,7 @@ fn card_kind(head: &str, fields: &[Range<usize>], text: &str) -> DeckCardKind {
         // deck states with it the temperature its analyses run at.
         head if head != ".temp" && super::is_analysis_directive(head) => DeckCardKind::Analysis,
         ".meas" | ".measure" => DeckCardKind::Measurement,
-        ".save" | ".probe" | ".print" | ".plot" => DeckCardKind::Output,
+        ".save" | ".probe" | ".print" | ".print/dgtlchg" | ".plot" => DeckCardKind::Output,
         ".if" | ".elseif" | ".else" | ".endif" => DeckCardKind::Conditional,
         ".control" => DeckCardKind::Control,
         ".end" => DeckCardKind::End,

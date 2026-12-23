@@ -138,7 +138,7 @@ pub use {
     },
     measure_signals::{
         AcSweepSeries, DcSweepSeries, EquationMeasureTrace, NoiseSweepSeries,
-        evaluate_ac_continuous_measurements,
+        digital::tran_print_operands_read_digital_nodes, evaluate_ac_continuous_measurements,
         evaluate_ac_continuous_measurements_with_limits_and_abort,
         evaluate_ac_equation_measurements, evaluate_ac_measurements,
         evaluate_ac_measurements_with_abort, evaluate_ac_printed_measures_with_limits_and_abort,

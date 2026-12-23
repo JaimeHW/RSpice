@@ -108,8 +108,8 @@ impl EventOnlyNetKind {
 /// publishing it as a voltage publishes 0 V for a net that carries events. The
 /// carriers that do exist are named in the sentence, so a reader never has to
 /// guess which spelling replaces the one that was refused — and each is named
-/// as what it is, a column an export publishes and an accessor a binding
-/// answers, rather than as another operand to write on a card. One function
+/// as what it is, a column an export publishes, an accessor a binding answers
+/// and, for a digital net, the operand a transient's card takes. One function
 /// because the namespace build, the post-run resolvers and the bindings all
 /// have to say the same thing — `surface` picks which class's accessor is
 /// named, not which sentence is said.
@@ -120,10 +120,13 @@ pub fn event_only_voltage_refusal(
 ) -> String {
     let label = kind.column_label(name);
     let accessor = kind.python_accessor(name, surface);
+    let card = match kind {
+        EventOnlyNetKind::Digital => format!("; a transient's .PRINT card reads it as {label}"),
+        EventOnlyNetKind::Real => ", not as an output-card operand".to_string(),
+    };
     format!(
         "V({name}) names '{name}', an event-only net: it carries event values, not a voltage. \
-         Its values are published as its event trace ({label}; {accessor}), not as an \
-         output-card operand."
+         Its values are published as its event trace ({label}; {accessor}){card}."
     )
 }
 

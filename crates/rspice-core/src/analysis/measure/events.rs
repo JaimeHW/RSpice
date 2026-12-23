@@ -442,15 +442,64 @@ fn resolve(
             }
         }
     }
+    Err(unrecorded(domain, name, text, result))
+}
+
+/// The digital trace a transient output card's `D(name)` reads, or the
+/// sentence that refuses the operand. A port of a subcircuit instance is the
+/// net it is connected to.
+pub(crate) fn digital_output_trace<'r>(
+    name: &str,
+    netlist: &crate::Netlist,
+    result: &'r TransientResult,
+) -> Result<&'r crate::analysis::transient::DigitalTrace, String> {
+    for candidate in crate::engine::Engine::node_lookup_candidates(netlist, name) {
+        let nets = result
+            .digital_traces
+            .iter()
+            .map(|trace| (trace.node_name.as_str(), Ok(trace)));
+        let buses = result
+            .digital_buses
+            .iter()
+            .map(|bus| (bus.name.as_str(), Err(bus)));
+        match result.named_event(&candidate, nets.chain(buses))? {
+            Some(Ok(trace)) => return Ok(trace),
+            Some(Err(bus)) => {
+                let bits = match bus.members.as_slice() {
+                    [first, .., last] => format!("D({first}) to D({last})"),
+                    [only] => format!("D({only})"),
+                    [] => "of which it has none".to_string(),
+                };
+                return Err(format!(
+                    "'{name}' is a bus of {} bits, and an output card's D() reads one digital \
+                     node: name its bits, {bits}",
+                    bus.members.len()
+                ));
+            }
+            None => {}
+        }
+    }
+    let text = format!("D({name})");
+    Err(unrecorded(Domain::Digital, name, &text, result))
+}
+
+/// Why `result` holds no value for the event operand `text`, which names
+/// `name` in `domain`.
+fn unrecorded(domain: Domain, name: &str, text: &str, result: &TransientResult) -> String {
     if let Some(refusal) = private_endpoint_refusal(name, result) {
-        return Err(refusal);
+        return refusal;
     }
     let analog = result
         .node_index_named(name)
-        .filter(|node| *node > 0)
-        .and_then(|node| result.voltages.get(node - 1))
-        .is_some_and(|waveform| !waveform.is_empty());
-    Err(if analog {
+        .and_then(|node| node.checked_sub(1))
+        .is_some_and(|node| {
+            matches!(result.event_only_nodes.get(node), Some(None))
+                || result
+                    .voltages
+                    .get(node)
+                    .is_some_and(|waveform| !waveform.is_empty())
+        });
+    if analog {
         format!(
             "{text} names '{name}', an analog net with no event trace: its values are V({name})"
         )
@@ -461,7 +510,7 @@ fn resolve(
             }
             Domain::Real => format!("{text} names no real event net that this run recorded"),
         }
-    })
+    }
 }
 
 /// The refusal for a converter's private event endpoint (`x1.q__event_0`),

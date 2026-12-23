@@ -692,3 +692,120 @@ U4 INV $G_DPWR $G_DGND qb r3 D_INV IO_L
         17e-9 + 50.0 * 15e-12 * ln2,
     );
 }
+
+/// A clock through a buffer and an inverter in a subcircuit, one supply that
+/// is analog, and the output card `print`.
+fn printed_deck(print: &str) -> String {
+    format!(
+        "\
+* PSpice digital output variables
+X1 clk o cell
+.SUBCKT cell c y
+UB BUF $G_DPWR $G_DGND c m D_GATE IO_L
+UI INV $G_DPWR $G_DGND m y D_GATE IO_L
+.ENDS
+UC STIM(1,1) $G_DPWR $G_DGND clk IO_L
++ 0s 0
++ 10ns 1
++ 20ns X
++ 30ns 0
+VA a 0 2
+RA a 0 1k
+.model D_GATE UGATE (TPLHTY=3n TPHLTY=2n)
+.model IO_L UIO
+{print}
+.tran 1n 40n
+.end
+"
+    )
+}
+
+/// What `print` fails with, reading the deck or starting its run.
+fn printed_refusal(print: &str) -> String {
+    match Netlist::parse(&printed_deck(print)) {
+        Err(error) => error.to_string(),
+        Ok(netlist) => Engine::default()
+            .run_tran(&netlist, 40.0e-9, 1.0e-9)
+            .err()
+            .unwrap_or_else(|| panic!("{print} should be refused"))
+            .to_string(),
+    }
+}
+
+/// `D(node)` is the node's level at each row, 0, 1 or 0.5 for X, by any name
+/// the deck gives it. `D(*)` is every digital node and `D(alias(*))` those
+/// outside a subcircuit.
+#[test]
+fn an_output_card_prints_digital_nodes() {
+    let netlist = Netlist::parse(&printed_deck(
+        ".print tran D(clk) D(X1.y) D(X1:m) {2*D(clk)+V(a)} D(*) D(alias(*))\n\
+         .print/dgtlchg tran clk D(o)",
+    ))
+    .expect("the deck parses");
+    let result = Engine::default()
+        .run_tran(&netlist, 40.0e-9, 1.0e-9)
+        .expect("the transient solves");
+    let columns = rspice_core::analysis::evaluate_tran_output_requests_with_abort(
+        &netlist,
+        &result,
+        Default::default(),
+        &rspice_core::NoAbort,
+    )
+    .expect("the columns evaluate");
+
+    let level = |node: &str| {
+        let points = result.digital_trace_named(node).expect("a digital trace");
+        let at = |time: f64| {
+            let point = points.iter().rfind(|point| point.time <= time + 1.0e-18);
+            match point.and_then(|point| point.value.to_bool()) {
+                Some(level) => f64::from(u8::from(level)),
+                None => 0.5,
+            }
+        };
+        result.time.iter().map(|&time| at(time)).collect::<Vec<_>>()
+    };
+    let clock = level("clk");
+    for state in [0.0, 0.5, 1.0] {
+        assert!(
+            clock.contains(&state),
+            "the clock is at {state} for a while"
+        );
+    }
+    let traces = result.digital_traces.iter().map(|trace| &*trace.node_name);
+    let outside = traces.clone().filter(|name| !name.contains('.'));
+    let mut expected = vec![
+        ("D(clk)".to_string(), "digital", clock.clone()),
+        ("D(X1.y)".to_string(), "digital", level("o")),
+        ("D(X1:m)".to_string(), "digital", level("x1.m")),
+    ];
+    let sum = clock.iter().map(|level| 2.0 * level + 2.0).collect();
+    expected.push(("{2*D(clk)+V(a)}".to_string(), "parameter", sum));
+    for name in traces.chain(outside).chain(["clk", "o"]) {
+        expected.push((format!("D({name})"), "digital", level(name)));
+    }
+    assert_eq!(
+        columns.iter().map(|(name, ..)| name).collect::<Vec<_>>(),
+        expected.iter().map(|(name, ..)| name).collect::<Vec<_>>()
+    );
+    for (column, expected) in columns.iter().zip(&expected) {
+        assert_eq!(column, expected);
+    }
+}
+
+#[test]
+fn a_digital_output_variable_names_a_digital_node_of_a_transient() {
+    for (print, says) in [
+        (".print tran D(a)", "V(a)"),
+        (".print tran D(nowhere)", "nowhere"),
+        (".print ac D(clk)", "transient"),
+        (".print tran D(clk,o)", "one digital node"),
+        (".print tran {2*D(*)}", "stand alone"),
+        (".print/dgtlchg tran V(a)", "digital nodes only"),
+        (".print/dgtlchg dc clk", "transient"),
+        (".print tran V(clk)", "D(CLK)"),
+        (".esave o\n.print tran D(clk)", ".ESAVE"),
+    ] {
+        let refusal = printed_refusal(print);
+        assert!(refusal.contains(says), "{print}: {refusal}");
+    }
+}

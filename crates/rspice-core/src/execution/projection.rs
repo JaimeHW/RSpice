@@ -1146,6 +1146,7 @@ fn frontend_columns(
             let kind = match physical_type {
                 "voltage" => SignalKind::Voltage,
                 "current" => SignalKind::Current,
+                "digital" => SignalKind::Digital,
                 "parameter" => {
                     if device_of_parameter_probe(&name).is_some() {
                         SignalKind::DeviceObservable
@@ -1181,6 +1182,7 @@ fn projected_signal_kind(kind: OutputColumnKind, name: &str) -> SignalKind {
     match kind {
         OutputColumnKind::Voltage => SignalKind::Voltage,
         OutputColumnKind::Current => SignalKind::Current,
+        OutputColumnKind::Digital => SignalKind::Digital,
         OutputColumnKind::Scalar => {
             if device_of_parameter_probe(name).is_some() {
                 SignalKind::DeviceObservable
@@ -1295,10 +1297,7 @@ pub fn transient_projection_signals(
     }
     signals.append(&mut instance_currents);
     for trace in &result.digital_traces {
-        let sampled = sampled_digital_trace(
-            &result.time,
-            trace.points.iter().map(|point| (point.time, point.value)),
-        );
+        let sampled = sampled_digital_trace(&result.time, &trace.points);
         signals.push(ProjectionSourceSignal::new(
             format!("D({})", trace.node_name),
             &trace.node_name,
@@ -1353,27 +1352,31 @@ fn sampled_real_trace(
 ///
 /// A state holds until the next recorded event, which is what a digital
 /// waveform means; it is not interpolated and never invented.
-fn sampled_digital_trace(
+pub(crate) fn sampled_digital_trace(
     times: &[Value],
-    events: impl IntoIterator<Item = (Value, crate::xspice::DigitalValue)>,
+    events: &[crate::analysis::transient::DigitalTracePoint],
 ) -> Vec<Value> {
     // Event times and grid times are both produced by the same integrator, so
     // an event that lands exactly on a grid point must not be pushed to the
     // next sample by a last-bit rounding difference.
     const TIME_EPSILON: Value = 1.0e-18;
 
-    let mut events = events.into_iter().peekable();
+    // The rows may be a later span of the run than the events' own start.
+    let mut next = times.first().map_or(0, |start| {
+        events.partition_point(|event| event.time <= start + TIME_EPSILON)
+    });
     let mut values = Vec::with_capacity(times.len());
-    let mut current = crate::xspice::DigitalValue::default();
     for &time in times {
         while events
-            .peek()
-            .is_some_and(|(event_time, _)| *event_time <= time + TIME_EPSILON)
+            .get(next)
+            .is_some_and(|event| event.time <= time + TIME_EPSILON)
         {
-            if let Some((_, value)) = events.next() {
-                current = value;
-            }
+            next += 1;
         }
+        let current = next
+            .checked_sub(1)
+            .and_then(|last| events.get(last))
+            .map_or_else(Default::default, |event| event.value);
         values.push(match current.to_bool() {
             Some(false) => 0.0,
             Some(true) => 1.0,

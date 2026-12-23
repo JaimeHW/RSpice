@@ -425,15 +425,16 @@ pub(super) fn parse_command(
             )?;
             output_requests.push(request);
         }
-        ".PRINT" | ".PLOT" => {
+        ".PRINT" | ".PLOT" | ".PRINT/DGTLCHG" => {
             // .PRINT/.PLOT take an optional leading analysis type before the
             // probe list; the probes feed the same output-selection set.
-            let directive = if cmd == ".PRINT" {
-                OutputDirectiveKind::Print
-            } else {
+            let directive = if cmd == ".PLOT" {
                 OutputDirectiveKind::Plot
+            } else {
+                OutputDirectiveKind::Print
             };
-            let parsed = parse_save_command(
+            let first_save = saves.signals.len();
+            let mut parsed = parse_save_command(
                 stream,
                 line_num,
                 logical_line,
@@ -445,6 +446,9 @@ pub(super) fn parse_command(
                     origin: Some(origin),
                 },
             )?;
+            if cmd == ".PRINT/DGTLCHG" {
+                name_digital_operands(&mut parsed, saves, first_save, line_num)?;
+            }
             output_requests.push(
                 OutputRequest::from_ordered_operands(
                     directive,
@@ -1422,6 +1426,54 @@ fn consume_output_expression_tail(
         end = consume_output_primary(stream, line_num, &operator)?;
     }
     Ok(end)
+}
+
+/// Read the operands of a PSpice `.PRINT/DGTLCHG TRAN` card, all digital
+/// variables, whose `D( )` is optional, as the `D(name)` each stands for.
+///
+/// PSpice prints their values whenever one of them changes. A transient
+/// records a row at every digital change, so their columns hold each change
+/// at its instant.
+fn name_digital_operands(
+    parsed: &mut ParsedSaveCommand,
+    saves: &mut super::SaveSet,
+    first_save: usize,
+    line_num: usize,
+) -> Result<(), ParseError> {
+    if parsed.analysis != Some(OutputAnalysisKind::Tran) {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: ".PRINT/DGTLCHG prints digital nodes, which have values in a transient \
+                      analysis only: write .PRINT/DGTLCHG TRAN"
+                .to_string(),
+        });
+    }
+    saves.signals.truncate(first_save);
+    for operand in &mut parsed.operands {
+        let body = match &operand.kind {
+            OutputOperandKind::Probe(super::SaveSignal::Raw(name)) => {
+                super::super::digital_output_name(name)
+            }
+            OutputOperandKind::Expression { body }
+                if super::super::digital_output(body).is_some() =>
+            {
+                body.clone()
+            }
+            _ => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        ".PRINT/DGTLCHG prints digital nodes only, and '{}' is not one",
+                        operand.authored
+                    ),
+                });
+            }
+        };
+        saves.signals.push(super::SaveSignal::Raw(body.clone()));
+        operand.authored = body.clone();
+        operand.kind = OutputOperandKind::Expression { body };
+    }
+    Ok(())
 }
 
 pub(super) fn parse_save_command(

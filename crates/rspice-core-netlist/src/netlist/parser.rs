@@ -1623,7 +1623,15 @@ fn apply_root_preprocessing(
         // parsing, while OutputRequest retains exact user provenance.
         if matches!(
             head.to_ascii_uppercase().as_str(),
-            ".SAVE" | ".PROBE" | ".PRINT" | ".PLOT" | ".MEAS" | ".MEASURE" | ".FOUR" | ".FOURIER"
+            ".SAVE"
+                | ".PROBE"
+                | ".PRINT"
+                | ".PRINT/DGTLCHG"
+                | ".PLOT"
+                | ".MEAS"
+                | ".MEASURE"
+                | ".FOUR"
+                | ".FOURIER"
         ) {
             return LogicalLinePolicy::AuthoredOutput;
         }

@@ -829,6 +829,22 @@ pub fn validate_output_expressions_with_abort(
         for (expression_index, expression) in request.expressions.iter().enumerate() {
             poll_parse_abort(abort, expression_index)?;
             poll_parse_text(abort, expression)?;
+            if matches!(
+                request.directive,
+                OutputDirectiveKind::Four | OutputDirectiveKind::Fft
+            ) && !request.digital_nodes(&netlist.params, abort).is_empty()
+            {
+                return Err(output_expression_error(
+                    request,
+                    expression,
+                    OutputExpressionIssue::InvalidAccessor {
+                        operator: "D".to_string(),
+                        detail: "a digital node's value steps between levels at instants of its \
+                                 own, which a Fourier card does not read; .PRINT and .MEASURE do"
+                            .to_string(),
+                    },
+                ));
+            }
             let runtime_scalar_identifiers = output_runtime_scalar_identifiers(
                 netlist,
                 flattened_elements.as_deref(),
@@ -1771,6 +1787,27 @@ pub fn validate_output_symbols_with_abort(
                     operator: dependency.operator.clone(),
                     symbol: dependency.symbol.clone(),
                     kind: dependency.kind,
+                });
+            }
+        }
+        if !matches!(
+            request.directive,
+            OutputDirectiveKind::Print | OutputDirectiveKind::Plot
+        ) {
+            continue;
+        }
+        for (_, name) in request.digital_nodes(&netlist.params, abort) {
+            let canonical =
+                canonical_dependency_symbol(&name, OutputSymbolKind::Node, netlist.ground_policy());
+            if !namespace_matches_with_aliases(&nodes, &node_aliases, &canonical)
+                && !names_inside_module_instance(&module_instances, &canonical)
+            {
+                unresolved.push(UnresolvedOutputSymbol {
+                    directive: request.directive,
+                    origin: request.origin.clone(),
+                    operator: "D".to_string(),
+                    symbol: name,
+                    kind: OutputSymbolKind::Node,
                 });
             }
         }
@@ -2868,6 +2905,18 @@ fn protect_xyce_output_operands(
                 }
             };
             validate_xyce_output_accessor(&operator, &source[open + 1..close], analysis)?;
+            if operator == "D"
+                && source[open..close].contains('*')
+                && !(source[..start].trim().is_empty() && source[close + 1..].trim().is_empty())
+            {
+                return Err(OutputExpressionIssue::InvalidAccessor {
+                    operator,
+                    detail: "D(*) and D(alias(*)) print a column for each digital node, so they \
+                             stand alone and not inside an expression"
+                        .to_string(),
+                }
+                .into());
+            }
             protected.push_str(&source[copied_through..start]);
             protected.push('0');
             copied_through = close + 1;
@@ -2937,6 +2986,19 @@ fn validate_xyce_output_accessor(
             operator: operator.to_string(),
             detail: "noise-contribution accessors are valid only for NOISE output requests"
                 .to_string(),
+        });
+    }
+    if operator == "D" {
+        let detail = if analysis.is_some_and(|analysis| analysis != OutputAnalysisKind::Tran) {
+            "a digital node has values in a transient analysis only"
+        } else if super::digital_output(&format!("D({authored_arguments})")).is_none() {
+            "it takes the name of one digital node, * or alias(*)"
+        } else {
+            return Ok(());
+        };
+        return Err(OutputExpressionIssue::InvalidAccessor {
+            operator: operator.to_string(),
+            detail: detail.to_string(),
         });
     }
     let arguments = split_top_level_args(authored_arguments);
@@ -3250,6 +3312,7 @@ fn strict_output_validation_expression(
 
 fn xyce_output_operand_operator(operator: &str) -> bool {
     is_internal_node_accessor(operator)
+        || operator == "D"
         || matches!(
             operator,
             "V" | "VR"
