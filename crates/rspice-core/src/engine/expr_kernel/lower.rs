@@ -1778,6 +1778,40 @@ impl<'a> Lowering<'a> {
         lanes.iter().map(|lane| rule(self, *lane)).collect()
     }
 
+    /// `then` where `condition` holds, else `otherwise`, abandoned where
+    /// either is.
+    fn selected(&mut self, condition: Node, then: &Walked, otherwise: &Walked) -> Walked {
+        let abandon = self.or(otherwise.abandon, then.abandon);
+        let value = self.builder.select(condition, then.value, otherwise.value);
+        let lanes = otherwise
+            .lanes
+            .iter()
+            .zip(&then.lanes)
+            .map(|(otherwise, then)| self.dselect(condition, *then, *otherwise))
+            .collect();
+        Walked {
+            value,
+            abandon,
+            lanes,
+        }
+    }
+
+    /// The lesser of `best` and `candidate`, or the greater one, as
+    /// `comparison` says, with its slopes.
+    fn extremum(&mut self, best: Walked, candidate: Walked, comparison: Comparison) -> Walked {
+        let mut better = self.compare(comparison, candidate.value, best.value);
+        if self.family == Family::Time {
+            // Over time, a tie goes to the argument that leads.
+            let tie = self.compare(Comparison::Equal, candidate.value, best.value);
+            let leads = self.dcompare(comparison, candidate.lanes[0], best.lanes[0]);
+            let zero = self.constant(0.0);
+            let tied = self.builder.select(tie, leads, zero);
+            let one = self.constant(1.0);
+            better = self.builder.select(better, one, tied);
+        }
+        self.selected(better, &candidate, &best)
+    }
+
     /// The derivative evaluator at `expr`, for every Newton input at once:
     /// what it computes, or that it abandons whatever the inputs.
     fn walk(&mut self, expr: &Expr) -> Result<Walk, Unsupported> {
@@ -2479,24 +2513,30 @@ impl<'a> Lowering<'a> {
                     let x = arg!(0);
                     let lower = arg!(1);
                     let upper = arg!(2);
-                    let abandon = self.or(x.abandon, lower.abandon);
-                    let abandon = self.or(abandon, upper.abandon);
-                    let operands = [x.value, lower.value, upper.value];
-                    let value = self.op_of(SpiceOp::limit(dialect), &operands);
-                    let retains = if xyce {
-                        LocalFunction::LimitRetainsXyce
+                    if xyce {
+                        // Xyce drops the slope of a bound.
+                        let abandon = self.or(x.abandon, lower.abandon);
+                        let abandon = self.or(abandon, upper.abandon);
+                        let operands = [x.value, lower.value, upper.value];
+                        let value = self.op_of(SpiceOp::limit(dialect), &operands);
+                        let retains = SpiceFunction::Local(LocalFunction::XyceLimitRetains);
+                        let retains = self.call(retains, &operands)?;
+                        let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                            let zero = this.dconst(0.0);
+                            Ok(this.dselect(retains, lane, zero))
+                        })?;
+                        Walked {
+                            value,
+                            abandon,
+                            lanes,
+                        }
                     } else {
-                        LocalFunction::LimitRetains
-                    };
-                    let retains = self.call(SpiceFunction::Local(retains), &operands)?;
-                    let lanes = self.map_lanes(&x.lanes, |this, lane| {
-                        let zero = this.dconst(0.0);
-                        Ok(this.dselect(retains, lane, zero))
-                    })?;
-                    Walked {
-                        value,
-                        abandon,
-                        lanes,
+                        // The middle one of the three, with its own slope.
+                        let swapped = self.compare(Comparison::Greater, lower.value, upper.value);
+                        let least = self.selected(swapped, &upper, &lower);
+                        let most = self.selected(swapped, &lower, &upper);
+                        let below = self.extremum(x, most, Comparison::Less);
+                        self.extremum(below, least, Comparison::Greater)
                     }
                 }
                 _ => return Ok(Err(Abandoned)),
@@ -2510,29 +2550,7 @@ impl<'a> Lowering<'a> {
                 };
                 for index in 1..args.len() {
                     let candidate = arg!(index);
-                    let mut better = self.compare(comparison, candidate.value, best.value);
-                    if self.family == Family::Time {
-                        // Over time, a tie goes to the argument that leads.
-                        let tie = self.compare(Comparison::Equal, candidate.value, best.value);
-                        let leads = self.dcompare(comparison, candidate.lanes[0], best.lanes[0]);
-                        let zero = self.constant(0.0);
-                        let tied = self.builder.select(tie, leads, zero);
-                        let one = self.constant(1.0);
-                        better = self.builder.select(better, one, tied);
-                    }
-                    let abandon = self.or(best.abandon, candidate.abandon);
-                    let value = self.builder.select(better, candidate.value, best.value);
-                    let lanes = best
-                        .lanes
-                        .iter()
-                        .zip(&candidate.lanes)
-                        .map(|(kept, taken)| self.dselect(better, *taken, *kept))
-                        .collect();
-                    best = Walked {
-                        value,
-                        abandon,
-                        lanes,
-                    };
+                    best = self.extremum(best, candidate, comparison);
                 }
                 best
             }

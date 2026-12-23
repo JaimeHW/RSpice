@@ -113,9 +113,10 @@ pub fn ordered_sign(value: Value) -> Value {
     }
 }
 
-/// Non-panicking three-argument LIMIT with Xyce's specified branch order.
-/// The boolean is true exactly when the input branch is selected and its
-/// directional derivative must be retained.
+/// Three-argument LIMIT, which never panics: the middle one of its arguments,
+/// so the bounds may come in either order, as in LTspice and QSPICE. Xyce
+/// tests the first bound, then the second, whatever their order. The boolean
+/// is true exactly when the input itself is returned.
 #[inline]
 #[doc(hidden)]
 pub fn ordered_limit(
@@ -134,6 +135,11 @@ pub fn ordered_limit(
     let value = normalize_operand(value);
     let lower = normalize_operand(lower);
     let upper = normalize_operand(upper);
+    let (lower, upper) = if dialect != ExpressionDialect::Xyce && lower > upper {
+        (upper, lower)
+    } else {
+        (lower, upper)
+    };
     if value < lower {
         (lower, false)
     } else if value > upper {
@@ -425,12 +431,25 @@ mod tests {
         assert_eq!(ordered_sign(1.0e-300), 1.0);
         assert_eq!(ordered_sign(Value::NAN), 0.0);
 
+        // The bounds in either order, except in Xyce.
+        for (lower, upper) in [(0.0, 2.0), (2.0, 0.0)] {
+            for (value, expected) in [
+                (-1.0, (0.0, false)),
+                (1.0, (1.0, true)),
+                (3.0, (2.0, false)),
+            ] {
+                assert_eq!(
+                    ordered_limit(value, lower, upper, ExpressionDialect::Ngspice),
+                    expected
+                );
+            }
+        }
         assert_eq!(
-            ordered_limit(1.0, 2.0, 0.0, ExpressionDialect::Ngspice),
+            ordered_limit(1.0, 2.0, 0.0, ExpressionDialect::Xyce),
             (2.0, false)
         );
         assert_eq!(
-            ordered_limit(3.0, 2.0, 0.0, ExpressionDialect::Ngspice),
+            ordered_limit(3.0, 2.0, 0.0, ExpressionDialect::Xyce),
             (0.0, false)
         );
         assert!(

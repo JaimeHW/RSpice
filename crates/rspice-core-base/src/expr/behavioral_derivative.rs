@@ -685,7 +685,8 @@ fn eval_function_with_derivative<const FIRST_NAN: bool>(
                 let (nom, d_nom) = eval_arg(0)?;
                 derivative_pair(nom, d_nom)
             }
-            3 => {
+            // Xyce drops the slope of a bound.
+            3 if context.expression_dialect == ExpressionDialect::Xyce => {
                 let (x, dx) = eval_arg(0)?;
                 let (min, _) = eval_arg(1)?;
                 let (max, _) = eval_arg(2)?;
@@ -700,33 +701,29 @@ fn eval_function_with_derivative<const FIRST_NAN: bool>(
                     },
                 )
             }
+            // The middle one of the three, with its own slope.
+            3 => {
+                let x = eval_arg(0)?;
+                let mut lower = eval_arg(1)?;
+                let mut upper = eval_arg(2)?;
+                if lower.0 > upper.0 {
+                    std::mem::swap(&mut lower, &mut upper);
+                }
+                let over_time = matches!(context.target, DerivativeTarget::Time);
+                Some(larger(smaller(x, upper, over_time), lower, over_time))
+            }
             _ => None,
         },
-        Function::Min => {
+        Function::Min | Function::Max => {
+            let over_time = matches!(context.target, DerivativeTarget::Time);
             let mut best = eval_arg(0)?;
             for index in 1..args.len() {
                 let candidate = eval_arg(index)?;
-                if candidate.0 < best.0
-                    || (candidate.0 == best.0
-                        && matches!(context.target, DerivativeTarget::Time)
-                        && candidate.1 < best.1)
-                {
-                    best = candidate;
-                }
-            }
-            Some(best)
-        }
-        Function::Max => {
-            let mut best = eval_arg(0)?;
-            for index in 1..args.len() {
-                let candidate = eval_arg(index)?;
-                if candidate.0 > best.0
-                    || (candidate.0 == best.0
-                        && matches!(context.target, DerivativeTarget::Time)
-                        && candidate.1 > best.1)
-                {
-                    best = candidate;
-                }
+                best = if func == Function::Min {
+                    smaller(best, candidate, over_time)
+                } else {
+                    larger(best, candidate, over_time)
+                };
             }
             Some(best)
         }
@@ -877,6 +874,35 @@ fn eval_function_with_derivative<const FIRST_NAN: bool>(
                 eval_arg(2)
             }
         }
+    }
+}
+
+/// The lesser of two values, with its derivative. Over time a tie goes to the
+/// one that leads.
+fn smaller(
+    best: (Value, Derivative),
+    candidate: (Value, Derivative),
+    over_time: bool,
+) -> (Value, Derivative) {
+    let leads = over_time && candidate.0 == best.0 && candidate.1 < best.1;
+    if candidate.0 < best.0 || leads {
+        candidate
+    } else {
+        best
+    }
+}
+
+/// The greater of two values, as [`smaller`].
+fn larger(
+    best: (Value, Derivative),
+    candidate: (Value, Derivative),
+    over_time: bool,
+) -> (Value, Derivative) {
+    let leads = over_time && candidate.0 == best.0 && candidate.1 > best.1;
+    if candidate.0 > best.0 || leads {
+        candidate
+    } else {
+        best
     }
 }
 

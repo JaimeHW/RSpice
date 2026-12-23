@@ -611,10 +611,12 @@ fn builtin_direction(
             d[best]
         }
         "LIMIT" if a.len() == 3 => {
-            if a[0].re < a[1].re {
-                d[1]
-            } else if a[0].re > a[2].re {
-                d[2]
+            let swapped = dialect != ExpressionDialect::Xyce && a[1].re > a[2].re;
+            let (lower, upper) = if swapped { (2, 1) } else { (1, 2) };
+            if a[0].re < a[lower].re {
+                d[lower]
+            } else if a[0].re > a[upper].re {
+                d[upper]
             } else {
                 d[0]
             }

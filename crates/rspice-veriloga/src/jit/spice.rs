@@ -314,11 +314,9 @@ pub enum LocalFunction {
     Signum,
     /// `x.hypot(1)`: the denominator of `asinh`'s slope.
     Hypot1,
-    /// 1 where three-argument `limit(x, lower, upper)` passes `x` through, and
-    /// so keeps its derivative, else 0.
-    LimitRetains,
-    /// [`Self::LimitRetains`] in Xyce.
-    LimitRetainsXyce,
+    /// 1 where Xyce's three-argument `limit(x, lower, upper)` passes `x`
+    /// through, and so keeps its derivative, else 0.
+    XyceLimitRetains,
     /// `rand(x, seed)`'s slope in `x`, over `(x, seed)`.
     RandSlope,
     /// `random(x, seed)`'s slope in `x`, over `(x, seed)`.
@@ -329,11 +327,10 @@ pub enum LocalFunction {
 
 impl LocalFunction {
     /// Every function.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Signum,
         Self::Hypot1,
-        Self::LimitRetains,
-        Self::LimitRetainsXyce,
+        Self::XyceLimitRetains,
         Self::RandSlope,
         Self::RandomSlope,
         Self::WhiteSlope,
@@ -342,7 +339,7 @@ impl LocalFunction {
     const fn arity(self) -> usize {
         match self {
             Self::Signum | Self::Hypot1 => 1,
-            Self::LimitRetains | Self::LimitRetainsXyce => 3,
+            Self::XyceLimitRetains => 3,
             Self::RandSlope | Self::RandomSlope | Self::WhiteSlope => 2,
         }
     }
@@ -353,13 +350,9 @@ impl LocalFunction {
         match self {
             Self::Signum => operands[0].signum(),
             Self::Hypot1 => operands[0].hypot(1.0),
-            Self::LimitRetains | Self::LimitRetainsXyce => {
-                let dialect = if self == Self::LimitRetainsXyce {
-                    ExpressionDialect::Xyce
-                } else {
-                    ExpressionDialect::Ngspice
-                };
-                truth(ordered_limit(operands[0], operands[1], operands[2], dialect).1)
+            Self::XyceLimitRetains => {
+                let [x, lower, upper] = [operands[0], operands[1], operands[2]];
+                truth(ordered_limit(x, lower, upper, ExpressionDialect::Xyce).1)
             }
             Self::RandSlope => random(SeededRandom::Rand),
             Self::RandomSlope => random(SeededRandom::Random),

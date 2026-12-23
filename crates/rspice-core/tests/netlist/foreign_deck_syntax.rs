@@ -459,6 +459,56 @@ R2 up 0 1k
     }
 }
 
+/// `limit()` returns the middle one of its three arguments, whatever their
+/// order, with that argument's own slope.
+// LTspice and QSPICE agree on each value, and on gains of 1, 2 and 1 at V(x) = 2.
+#[test]
+fn limit_returns_its_middle_argument_and_that_ones_slope() {
+    let deck = |input: f64| {
+        parse(&format!(
+            "* limit
+V1 x 0 {input} AC 1
+B1 a 0 V=limit(V(x),0.4,-0.4)
+B2 b 0 V=limit(V(x),-0.4,0.4)
+B3 c 0 V=limit(0.1,V(x),-0.4)
+B4 lower 0 V=limit(1,V(x),5)
+B5 upper 0 V=limit(9,-3,2*V(x))
+B6 inside 0 V=limit(V(x),5,0)
+Ra a 0 1k
+Rb b 0 1k
+Rc c 0 1k
+Rd lower 0 1k
+Re upper 0 1k
+Rf inside 0 1k
+.end
+"
+        ))
+    };
+    for (input, clamped, middle) in [
+        (-1.0, -0.4, -0.4),
+        (-0.25, -0.25, -0.25),
+        (0.25, 0.25, 0.1),
+        (1.0, 0.4, 0.1),
+    ] {
+        let netlist = deck(input);
+        for (node, expected) in [("a", clamped), ("b", clamped), ("c", middle)] {
+            let label = format!("{node} at {input}");
+            assert_close(&label, op_voltage(&netlist, node), expected, 1e-9);
+        }
+    }
+    let ac = Engine::default()
+        .run_ac(&deck(2.0), &[1.0])
+        .expect("AC solves");
+    for (node, gain) in [("lower", 1.0), ("upper", 2.0), ("inside", 1.0)] {
+        let index = ac[0]
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(node))
+            .expect("node");
+        assert_close(node, (ac[0].voltages[index] - gain).norm(), 0.0, 1e-9);
+    }
+}
+
 /// The knee's width may be an expression, and where it is zero the limit is
 /// hard.
 // LTspice: uplim(1,0.5,V(z)) = 0.499752124782, 0.276869839852 and 0.5 at

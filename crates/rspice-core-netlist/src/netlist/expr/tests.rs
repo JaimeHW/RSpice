@@ -1649,12 +1649,15 @@ fn limit_two_arg_is_worst_case_two_point() {
 }
 
 #[test]
-fn limit_three_arg_clamp_is_unchanged() {
+fn limit_of_three_arguments_is_the_middle_one() {
     let ctx = ParamContext::new();
     assert_eq!(eval_with(&ctx, "limit(5, 0, 2)"), 2.0);
     assert_eq!(eval_with(&ctx, "limit(-5, 0, 2)"), 0.0);
     assert_eq!(eval_with(&ctx, "limit(1, 0, 2)"), 1.0);
-    assert_eq!(eval_with(&ctx, "limit(1, 2, 0)"), 2.0);
+    // The bounds in either order, as in LTspice and QSPICE.
+    assert_eq!(eval_with(&ctx, "limit(5, 2, 0)"), 2.0);
+    assert_eq!(eval_with(&ctx, "limit(-5, 2, 0)"), 0.0);
+    assert_eq!(eval_with(&ctx, "limit(1, 2, 0)"), 1.0);
 }
 
 #[test]
