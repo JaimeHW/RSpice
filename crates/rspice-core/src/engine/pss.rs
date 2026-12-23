@@ -46,7 +46,9 @@ use crate::{Netlist, Value};
 mod integral_gauge;
 #[cfg(test)]
 mod integral_replay_tests;
+mod phases;
 mod state;
+use phases::PssPhases;
 pub(in crate::engine) use state::PssCircuit;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(in crate::engine) use state::generated_integral_coordinate_name;
@@ -98,6 +100,8 @@ struct PssGridSolution {
     /// Whether the traversal the orbit closed on resolved its steps to
     /// rounding (see `PssCircuit::steps_to_rounding`).
     steps_to_rounding: bool,
+    /// The turns of each `idtmod` phase on this grid.
+    phases: PssPhases,
 }
 
 /// How a step's Newton system carries the generated Verilog-A rows.
@@ -1942,12 +1946,13 @@ impl Engine {
             // Independent piecewise source corners are integrated explicitly.
             ensure_sampling(name, cycles, None)?;
         }
-        if let Some(phase) = circuit.behavioral_sources.phases().first() {
+        if autonomous && let Some(phase) = circuit.behavioral_sources.phases().first() {
             return Err(UnsupportedCapabilityError::new(
-                "analysis.pss.behavioral_phase",
+                "analysis.pss.autonomous_phase",
                 format!(
-                    "PSS does not carry the phase of idtmod() in behavioral source '{}'; \
-                     harmonic balance does",
+                    "autonomous PSS cannot carry idtmod() in behavioral source '{}': the turns \
+                     of its phase in a period are not known before the period is. Run PSS at \
+                     the fundamental the phase turns at.",
                     phase.source
                 ),
             )
@@ -2740,6 +2745,14 @@ impl Engine {
             abort,
         )?;
 
+        self.pss_fix_phase_turns(
+            &mut circuit,
+            &mut matrix,
+            &mut current_state,
+            &config,
+            abort,
+        )?;
+
         // ==================================================================
         // Phase 2: Period Detection (for autonomous oscillators)
         // ==================================================================
@@ -2755,7 +2768,8 @@ impl Engine {
         };
 
         // Period detection may move an autonomous seed far from its authored
-        // guess. Resolve the method-of-steps grid before Newton fixes it.
+        // guess, and a phase may turn faster than any authored clock. Resolve
+        // the method-of-steps grid before Newton fixes it.
         let detected_delay_steps = circuit
             .tlines
             .iter()
@@ -2763,7 +2777,12 @@ impl Engine {
             .map(|line| (2.0 * detected_period / line.delay()).ceil() as usize)
             .max()
             .unwrap_or(0)
-            .max(self.pss_minimum_grid_steps(detected_period)?);
+            .max(self.pss_minimum_grid_steps(detected_period)?)
+            .max(
+                circuit
+                    .phases
+                    .more_grid_steps(circuit.grid_steps(&config))?,
+            );
         if detected_delay_steps > circuit.integration_steps {
             circuit.integration_steps = detected_delay_steps;
             circuit.integration_mesh =
@@ -2918,6 +2937,12 @@ impl Engine {
             let samples = retained
                 .as_deref()
                 .map_or(PssSampleMap::Doubled, PssSampleMap::Retained);
+            if let Some(refusal) = fine
+                .phases
+                .refusal(&coarse.phases, &config, fine.state.period)
+            {
+                return Err(refusal);
+            }
             let error = self.pss_grid_refinement_error(&circuit, &coarse, &fine, samples, abort)?;
             if config.verbose {
                 log::debug!(
@@ -2928,6 +2953,7 @@ impl Engine {
                 circuit.integration_steps = steps;
                 circuit.integration_mesh = coarse_mesh;
                 circuit.delay_basis = coarse_delay_basis;
+                circuit.phases = coarse.phases.clone();
                 break;
             }
             let previous = std::mem::replace(&mut coarse, fine);
@@ -3119,6 +3145,8 @@ impl Engine {
             .with_abstol(config.abstol)
             .with_damping(config.damping_factor);
 
+        circuit.phases.clear_gaps();
+        shooting_state.set_least_scales(circuit.phases.scales());
         let mut detected_period = shooting_state.period;
         let mut iteration = 0;
         // A previously materialized Jacobian remains useful as a right
@@ -3155,6 +3183,7 @@ impl Engine {
             }
             // Simulate one nominal period and freeze its integral amplitudes
             // before any finite-difference worker is cloned or perturbed.
+            circuit.phases.wrap(&mut shooting_state.x0);
             self.pss_set_reactive_state(circuit, &shooting_state.x0)?;
             circuit.begin_integral_scale_observation();
 
@@ -3266,6 +3295,7 @@ impl Engine {
                     iterations: iteration,
                     jacobian,
                     steps_to_rounding: circuit.steps_to_rounding,
+                    phases: circuit.phases.clone(),
                 });
             }
             if iteration >= config.max_iterations {
@@ -3312,6 +3342,12 @@ impl Engine {
                         )?,
                         PssChord::FixedPoint => shooting_state.residual.clone(),
                     };
+                    if solver.check_state_correction(&shooting_state, &delta)
+                        && circuit.phases.take_gaps(&shooting_state, config)
+                    {
+                        iteration += 1;
+                        continue;
+                    }
                     shooting_state.update_x0(&delta, solver.damping);
                     chord_residual = Some(residual);
                     iteration += 1;
@@ -3370,9 +3406,11 @@ impl Engine {
                 shooting_state.period = detected_period;
             } else {
                 // An affine map's Jacobian is exact at every state, so a
-                // direct step with it needs no matrix-free refinement.
+                // direct step with it needs no matrix-free refinement. That
+                // refinement cannot hold a phase that nothing answers.
                 let krylov_step = if !affine
                     && !exact
+                    && circuit.phases.is_empty()
                     && shooting_state.dimension() >= PSS_KRYLOV_STATE_THRESHOLD
                 {
                     if let Some(jacobian) = preconditioner_jacobian.as_deref() {
@@ -3432,6 +3470,12 @@ impl Engine {
                     newton_residual = Some(shooting_state.residual_norm());
                     delta
                 };
+                if solver.check_state_correction(&shooting_state, &delta)
+                    && circuit.phases.take_gaps(&shooting_state, config)
+                {
+                    iteration += 1;
+                    continue;
+                }
                 shooting_state.update_x0(&delta, solver.damping);
             }
 
@@ -3743,7 +3787,8 @@ impl Engine {
         let tstab = config.effective_tstab();
 
         if tstab > 0.0 {
-            let max_step = period / 50.0;
+            let max_step = circuit.stabilization_step(dc_solution, period)?;
+            circuit.record_phases(tstab, period, max_step);
             let waveform = self.pss_run_tran_internal(
                 circuit,
                 matrix,
@@ -3895,7 +3940,8 @@ impl Engine {
             abort,
         )?;
 
-        let final_state = self.pss_extract_reactive_state(circuit);
+        let mut final_state = self.pss_extract_reactive_state(circuit);
+        circuit.phases.close(&mut final_state);
         Ok((final_state, waveform))
     }
 
@@ -5599,7 +5645,7 @@ impl Engine {
             .behavioral_sources
             .accept_transient_step(&solution, 0.0)
             .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-        circuit.record_integral_scales();
+        circuit.observe_integrals(0.0);
 
         let fixed_steps = if fixed_grid && let Some(mesh) = &circuit.integration_mesh {
             mesh.steps()
@@ -5955,7 +6001,7 @@ impl Engine {
                 .behavioral_sources
                 .accept_transient_step(&new_solution, t)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-            circuit.record_integral_scales();
+            circuit.observe_integrals(t);
             circuit.accept_delay_history(&new_solution, t);
 
             // Evaluate the candidate against history from previously accepted

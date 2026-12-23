@@ -1,5 +1,6 @@
 //! Preserve free expression-integral constants in a consistent shooting step.
 use super::*;
+use crate::analysis::whole_turns;
 
 impl PssCircuit {
     /// Remove finite-difference noise only where circuit structure proves an
@@ -120,19 +121,39 @@ impl Engine {
         config: &PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
+        if !circuit.phases.is_empty() {
+            return self.pss_solve_with_phases(circuit, state, jacobian, rhs, config, abort);
+        }
+        let coordinates = (0..state.dimension()).collect::<Vec<_>>();
+        self.pss_solve_coordinates(circuit, state, &coordinates, jacobian, rhs, config, abort)
+    }
+
+    /// [`Self::pss_solve_with_integral_constants`] for the shooting
+    /// `coordinates` the system has, in ascending order.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pss_solve_coordinates(
+        &self,
+        circuit: &PssCircuit,
+        state: &ShootingState,
+        coordinates: &[usize],
+        jacobian: &[Vec<Value>],
+        rhs: &[Value],
+        config: &PssConfig,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, SimulationError> {
+        let physical =
+            coordinates.partition_point(|&index| index < circuit.physical_state_dimension());
         match self.pss_solve_linear_system(jacobian, rhs) {
             Err(SimulationError::Solver(SolverError::SingularMatrix))
-                if circuit.physical_state_dimension() < state.dimension() => {}
+                if physical < coordinates.len() => {}
             result => return result,
         }
-        let mut scales = state
-            .x0
+        let mut scales = coordinates
             .iter()
-            .enumerate()
-            .map(|(index, &value)| {
+            .map(|&index| {
                 circuit.perturbation_scale(
                     index,
-                    value,
+                    state.x0[index],
                     self.current_abstol() / self.voltage_abstol(),
                     self.config.convergence_config.charge_abstol / self.voltage_abstol(),
                 )
@@ -140,17 +161,86 @@ impl Engine {
             .collect::<Vec<_>>();
         // The autonomous period, when present, is a physical unknown and
         // must get a pivot. It is never eligible for an integral gauge.
-        if rhs.len() == state.dimension() + 1 {
+        if rhs.len() == coordinates.len() + 1 {
             scales.push(state.period);
         }
-        solve_preserving_integral_constants(
+        let step = solve_preserving_integral_constants(
             jacobian,
             rhs,
             &scales,
-            circuit.physical_state_dimension()..state.dimension(),
+            physical..coordinates.len(),
             circuit.grid_steps(config),
             abort,
-        )
+        );
+        match step {
+            Err(SimulationError::Solver(SolverError::SingularMatrix)) => Err(self
+                .growing_integral(circuit, state, coordinates, jacobian, config)
+                .unwrap_or(SimulationError::Solver(SolverError::SingularMatrix))),
+            result => result,
+        }
+    }
+
+    /// The refusal of the expression integral that a period leaves furthest
+    /// from where it started, once the rest of the circuit has its orbit,
+    /// among those that nothing in the circuit answers.
+    fn growing_integral(
+        &self,
+        circuit: &PssCircuit,
+        state: &ShootingState,
+        coordinates: &[usize],
+        jacobian: &[Vec<Value>],
+        config: &PssConfig,
+    ) -> Option<SimulationError> {
+        if jacobian.len() != coordinates.len() {
+            return None;
+        }
+        let left = |place: usize| state.residual[coordinates[place]];
+        let first = circuit.physical_state_dimension();
+        let sources = circuit
+            .behavioral_sources
+            .integral_sources()
+            .collect::<Vec<_>>();
+        let (free, held): (Vec<usize>, Vec<usize>) = (0..coordinates.len()).partition(|&place| {
+            (first..first + sources.len()).contains(&coordinates[place])
+                && jacobian.iter().all(|row| row[place] == 0.0)
+        });
+        let rest = held
+            .iter()
+            .map(|&row| held.iter().map(|&column| jacobian[row][column]).collect())
+            .collect::<Vec<Vec<Value>>>();
+        let wanted = held.iter().map(|&row| left(row)).collect::<Vec<_>>();
+        let step = if held.is_empty() {
+            Vec::new()
+        } else {
+            self.pss_solve_linear_system(&rest, &wanted).ok()?
+        };
+        free.into_iter()
+            .map(|place| {
+                let index = coordinates[place];
+                let growth = held
+                    .iter()
+                    .zip(&step)
+                    .fold(left(place), |growth, (&column, value)| {
+                        jacobian[place][column].mul_add(*value, growth)
+                    });
+                let size = state.x0[index].abs().max(state.x_t[index].abs());
+                let tolerance = config.tolerance.mul_add(size, config.abstol);
+                (index, growth, growth.abs() / tolerance)
+            })
+            .filter(|(_, _, excess)| *excess > 1.0)
+            .max_by(|left, right| left.2.total_cmp(&right.2))
+            .map(|(index, growth, _)| {
+                SimulationError::Circuit(format!(
+                    "an integral in behavioral source '{}' does not repeat: it changes by \
+                     {growth:.4e} in one period of the {} fundamental, on a grid of {} points, \
+                     and nothing in the circuit brings it back. Take the mean out of what sdt() \
+                     or idt() integrates, or count a phase with idtmod(), which repeats after \
+                     whole turns. If the change is only the grid's error, raise POINTS.",
+                    sources[index - first],
+                    whole_turns::hertz(state.period.recip()),
+                    circuit.grid_steps(config),
+                ))
+            })
     }
 }
 

@@ -45,6 +45,9 @@ pub struct ShootingState {
 
     /// Number of state variables
     n_states: usize,
+
+    /// The least size each coordinate's relative tolerance is taken of
+    least_scale: Vec<Value>,
 }
 
 impl ShootingState {
@@ -57,6 +60,15 @@ impl ShootingState {
             residual: vec![0.0; n],
             period,
             n_states: n,
+            least_scale: vec![0.0; n],
+        }
+    }
+
+    /// Take the relative tolerance of each named coordinate of at least the
+    /// size given with it.
+    pub(crate) fn set_least_scales(&mut self, scales: impl Iterator<Item = (usize, Value)>) {
+        for (coordinate, scale) in scales {
+            self.least_scale[coordinate] = scale;
         }
     }
 
@@ -203,10 +215,12 @@ impl ShootingNewtonSolver {
                 .x0
                 .iter()
                 .zip(&state.residual)
-                .all(|(&initial, &residual)| {
+                .zip(&state.least_scale)
+                .all(|((&initial, &residual), &least)| {
+                    let initial = initial.abs().max(least);
                     // Normalize before division, as in the diagnostic L2 ratio,
                     // preserving the single-coordinate contract at extreme scales.
-                    let scale = initial.abs().max(residual.abs());
+                    let scale = initial.max(residual.abs());
                     residual.abs() < self.abstol
                         || (residual / scale).abs() / (initial / scale).abs() < self.tolerance
                 });
@@ -227,9 +241,12 @@ impl ShootingNewtonSolver {
         correction: &[Value],
     ) -> bool {
         correction.len() == state.n_states
-            && state.x0.iter().zip(correction).all(|(&initial, &error)| {
-                error.is_finite() && error.abs() <= self.tolerance * initial.abs() + self.abstol
-            })
+            && state.x0.iter().zip(correction).zip(&state.least_scale).all(
+                |((&initial, &error), &least)| {
+                    error.is_finite()
+                        && error.abs() <= self.tolerance * initial.abs().max(least) + self.abstol
+                },
+            )
     }
 
     /// Extract a complete Floquet spectrum and retain its canonical residual

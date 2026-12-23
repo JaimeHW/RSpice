@@ -287,10 +287,10 @@ impl HbSolver {
                 });
                 if jumps {
                     return Err(HbError::InvalidCircuit(format!(
-                        "harmonic balance cannot carry idtmod() in behavioral source '{}': the \
-                         source's value jumps where its phase wraps, a sawtooth no spectrum \
-                         holds. Use the phase inside a function that is continuous across the \
-                         wrap, such as sin(2*pi*idtmod(...)).",
+                        "the value of behavioral source '{}' jumps where the phase of its \
+                         idtmod() wraps, and no spectrum holds a jump. Use the phase inside a \
+                         function that is continuous across the wrap, such as \
+                         sin(2*pi*idtmod(...)).",
                         ports.phase.source
                     )));
                 }
@@ -315,7 +315,9 @@ impl HbSolver {
     }
 
     /// Take each `idtmod` phase's whole turns per period from `state`, a
-    /// solved orbit an analysis linearizes about without solving it again.
+    /// solved orbit an analysis linearizes about without solving it again. An
+    /// orbit from the time domain may hold a sawtooth, which has no spectrum
+    /// to linearize, so the wraps are checked here too.
     pub(crate) fn adopt_wrapped_turns(&mut self, state: &HbSolverState) -> Result<(), HbError> {
         if !self.has_wrapped_phases() {
             return Ok(());
@@ -343,7 +345,7 @@ impl HbSolver {
             })?;
             ports.wrap.turn_at(mean, period);
         }
-        Ok(())
+        self.check_wrap_jumps(state)
     }
 
     /// Refuse an `idtmod` whose equations jump where its phase wraps on the

@@ -824,6 +824,8 @@ pub(in crate::engine) struct PssCircuit {
     /// workers inherit frozen scales and cannot retune them with trial states.
     integral_probe_scales: Vec<Value>,
     observing_integral_scales: bool,
+    /// The `idtmod` phases among those integrals.
+    pub(super) phases: PssPhases,
     solution_scratch: Vec<Value>,
     /// The operating point the orbit starts from. The consistency solve at
     /// `t = 0` falls back to it as its Newton guess when the guess its
@@ -975,6 +977,10 @@ impl PssCircuit {
                 + generated_integrals.dimension()
         ];
         let generated_step_rows = generated_step_rows(&circuit);
+        let phases = PssPhases::new(
+            &circuit,
+            basis.charge_branches.len() + basis.currents.representatives.len(),
+        );
         Ok(Self {
             circuit: Box::new(circuit),
             diode_history,
@@ -995,6 +1001,7 @@ impl PssCircuit {
             delay_basis: PssDelayBasis::default(),
             integral_probe_scales,
             observing_integral_scales: false,
+            phases,
             solution_scratch,
             operating_point_seed: None,
             current_balance,
@@ -1124,7 +1131,11 @@ impl PssCircuit {
         self.observing_integral_scales = !self.integral_probe_scales.is_empty();
     }
 
-    pub(super) fn record_integral_scales(&mut self) {
+    /// Look at the integrals accepted at `time`, where their amplitudes or
+    /// the turns of a phase are wanted.
+    pub(super) fn observe_integrals(&mut self, time: Value) {
+        let first = self.physical_state_dimension();
+        self.phases.observe(&self.circuit, first, time);
         if self.observing_integral_scales {
             let generated = self.generated_integrals.extract(&self.circuit);
             for (scale, value) in self.integral_probe_scales.iter_mut().zip(
@@ -1147,6 +1158,11 @@ impl PssCircuit {
             if *scale == 0.0 {
                 *scale = period;
             }
+        }
+        // A phase is as large as its turn, wherever in it the orbit starts.
+        let first = self.physical_state_dimension();
+        for (coordinate, modulus) in self.phases.moduli() {
+            self.integral_probe_scales[coordinate - first] = modulus;
         }
     }
 
@@ -1226,7 +1242,7 @@ impl PssCircuit {
             .iter_mut()
             .zip(
                 self.project_physical_coordinates(solution, None)
-                    .chain(self.behavioral_sources.accepted_integrals())
+                    .chain(self.behavioral_sources.accepted_unwrapped_integrals())
                     .chain(self.capacitors.accepted_integrals())
                     .chain(self.generated_integrals.extract(&self.circuit))
                     .chain(self.fluxes.extract(solution))
@@ -1244,6 +1260,8 @@ impl PssCircuit {
         }
     }
 
+    /// The shooting coordinates where the circuit stands. A phase's is its
+    /// integral since the last [`Self::set_state`], wraps undone.
     pub(super) fn extract_state(&self) -> Vec<Value> {
         self.basis
             .charge_branches
@@ -1279,7 +1297,7 @@ impl PssCircuit {
                     .iter()
                     .map(|&index| self.inductors.i_prev[index]),
             )
-            .chain(self.behavioral_sources.accepted_integrals())
+            .chain(self.behavioral_sources.accepted_unwrapped_integrals())
             .chain(self.capacitors.accepted_integrals())
             .chain(self.generated_integrals.extract(&self.circuit))
             .chain(self.fluxes.extract(&self.solution_scratch[1..]))

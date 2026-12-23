@@ -910,11 +910,9 @@ impl Engine {
             })?;
         // A retained orbit's `idtmod` phases keep the turns it solved with.
         if !solve_operating_point {
-            solver.adopt_wrapped_turns(&state).map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "pnoise cannot read the steady state's idtmod turns: {error}"
-                ))
-            })?;
+            solver
+                .adopt_wrapped_turns(&state)
+                .map_err(super::periodic_ac::wrapped_phase_error)?;
         }
         if solve_operating_point {
             if has_nonlinear {

@@ -54,6 +54,17 @@ pub(super) struct PreparedPeriodicAc {
     pub harmonics: usize,
 }
 
+/// Why a steady state cannot be linearized with the phases it has.
+pub(super) fn wrapped_phase_error(error: crate::analysis::HbError) -> SimulationError {
+    let reason = match error {
+        crate::analysis::HbError::InvalidCircuit(reason) => reason,
+        other => other.to_string(),
+    };
+    SimulationError::Circuit(format!(
+        "a small signal cannot be solved about this steady state: {reason}"
+    ))
+}
+
 impl Engine {
     pub(super) fn prepare_periodic_ac(
         &self,
@@ -363,12 +374,9 @@ impl Engine {
             })?;
         // A retained orbit's `idtmod` phases keep the turns it solved with.
         if !solve_operating_point {
-            solver.adopt_wrapped_turns(&state).map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "{} cannot read the steady state's idtmod turns: {error}",
-                    output.analysis()
-                ))
-            })?;
+            solver
+                .adopt_wrapped_turns(&state)
+                .map_err(wrapped_phase_error)?;
         }
         if solve_operating_point {
             if has_nonlinear {

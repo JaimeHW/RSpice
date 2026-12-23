@@ -1239,6 +1239,7 @@ mod tests {
             iterations: 0,
             jacobian: None,
             steps_to_rounding: false,
+            phases: PssPhases::default(),
             waveform: TransientResult {
                 instance_unknowns: Vec::new(),
                 potential_units: Vec::new(),

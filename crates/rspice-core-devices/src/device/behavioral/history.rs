@@ -45,6 +45,13 @@ impl BehavioralSources {
         })
     }
 
+    /// The source each integral belongs to.
+    #[doc(hidden)]
+    pub fn integral_sources(&self) -> impl Iterator<Item = &str> + '_ {
+        self.stateful_vms()
+            .flat_map(|(_, name, count, _)| std::iter::repeat_n(name, count))
+    }
+
     #[doc(hidden)]
     pub fn accepted_integrals(&self) -> impl Iterator<Item = Value> + '_ {
         self.stateful_vms()
