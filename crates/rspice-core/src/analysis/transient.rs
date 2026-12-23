@@ -867,6 +867,41 @@ pub struct DigitalTracePoint {
     pub value: DigitalValue,
 }
 
+/// Sample one event-driven digital trace onto the analysis time grid.
+///
+/// A state holds until the next recorded event, which is what a digital
+/// waveform means; it is not interpolated and never invented.
+pub(crate) fn sampled_digital_trace(times: &[Value], events: &[DigitalTracePoint]) -> Vec<Value> {
+    // Event times and grid times are both produced by the same integrator, so
+    // an event that lands exactly on a grid point must not be pushed to the
+    // next sample by a last-bit rounding difference.
+    const TIME_EPSILON: Value = 1.0e-18;
+
+    // The rows may be a later span of the run than the events' own start.
+    let mut next = times.first().map_or(0, |start| {
+        events.partition_point(|event| event.time <= start + TIME_EPSILON)
+    });
+    let mut values = Vec::with_capacity(times.len());
+    for &time in times {
+        while events
+            .get(next)
+            .is_some_and(|event| event.time <= time + TIME_EPSILON)
+        {
+            next += 1;
+        }
+        let current = next
+            .checked_sub(1)
+            .and_then(|last| events.get(last))
+            .map_or_else(Default::default, |event| event.value);
+        values.push(match current.to_bool() {
+            Some(false) => 0.0,
+            Some(true) => 1.0,
+            None => 0.5,
+        });
+    }
+    values
+}
+
 /// Accepted digital event history for one XSPICE digital node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DigitalTrace {

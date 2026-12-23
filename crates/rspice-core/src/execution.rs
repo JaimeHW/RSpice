@@ -76,7 +76,6 @@ pub use post_process::{PlannedFourierResult, evaluate_planned_fourier_with_abort
 pub use post_process_fft::{
     PlannedFftSpectrum, planned_transient_fft_spectra, transient_fft_output_unit,
 };
-pub(crate) use projection::sampled_digital_trace;
 pub use projection::{
     ModuleVariableUnits, ProjectedSignal, ProjectedSignals, ProjectionSource,
     ProjectionSourceSignal, ProjectionValues, SignalProjection, dc_sweep_observable_series,

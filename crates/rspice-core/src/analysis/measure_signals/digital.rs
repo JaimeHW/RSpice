@@ -8,9 +8,8 @@ use crate::ResourceLimits;
 use crate::Value;
 use crate::abort_signal::AbortSignal;
 use crate::analysis::measure::events::digital_output_trace;
-use crate::analysis::transient::TransientResult;
+use crate::analysis::transient::{TransientResult, sampled_digital_trace};
 use crate::engine::SimulationError;
-use crate::execution::sampled_digital_trace;
 use crate::netlist::expr::ParamContext;
 use crate::netlist::{
     DigitalOutput, Netlist, OutputAnalysisKind, OutputOperandKind, OutputRequest, canonical_symbol,
