@@ -241,12 +241,31 @@ impl Engine {
         }
     }
 
+    /// Solve the linear system of one Newton iteration of a transient step.
+    ///
+    /// A shorter step does not mend a solve that is refused for the roundings
+    /// an N-port's quiet waves hold, so a circuit `with_nports` has its
+    /// systems solved as a step that cannot be cut has.
+    pub(in crate::engine) fn solve_transient_newton_iteration(
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        with_nports: bool,
+    ) -> Result<(), SolverError> {
+        if with_nports {
+            Self::solve_uncut_newton_iteration(matrix, rhs, solution)
+        } else {
+            Self::solve_dc_newton_iteration(matrix, rhs, solution)
+        }
+    }
+
     /// Solve the linear system of one Newton iteration of a step that cannot
-    /// be cut, a fixed grid's. One that misses the certificate is solved
-    /// again in extended precision when it is small, as a DC one is, and is
-    /// otherwise left to the iteration's own tests. A path that carries
-    /// nothing, such as the reflection of a matched line, holds roundings of
-    /// the paths beside it, which the certificate reads as values of its own.
+    /// be cut, a fixed grid's, or that cutting does not help, an N-port's.
+    /// One that misses the certificate is solved again in extended precision
+    /// when it is small, as a DC one is, and is otherwise left to the
+    /// iteration's own tests. A path that carries nothing, such as the
+    /// reflection of a matched line, holds roundings of the paths beside it,
+    /// which the certificate reads as values of its own.
     pub(in crate::engine) fn solve_uncut_newton_iteration(
         matrix: &mut StaticMatrix,
         rhs: &[Value],

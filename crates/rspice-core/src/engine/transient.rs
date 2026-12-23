@@ -11068,10 +11068,11 @@ impl Engine {
                             linear_solution = solution;
                         })
                     } else {
-                        Self::solve_dc_newton_iteration(
+                        Self::solve_transient_newton_iteration(
                             &mut matrix,
                             direct_rhs,
                             &mut linear_solution,
+                            !circuit.nports.is_empty(),
                         )
                     }
                     .map(|()| {
@@ -11107,10 +11108,11 @@ impl Engine {
                             if prefer_dense_solver {
                                 linear_solution = matrix.solve_dense(&correction_rhs)?;
                             } else {
-                                Self::solve_dc_newton_iteration(
+                                Self::solve_transient_newton_iteration(
                                     &mut matrix,
                                     &correction_rhs,
                                     &mut linear_solution,
+                                    !circuit.nports.is_empty(),
                                 )?;
                             }
                             solved_weighted_correction_norm = self
@@ -11130,7 +11132,12 @@ impl Engine {
                         linear_solution = solution;
                     })
                 } else {
-                    Self::solve_dc_newton_iteration(&mut matrix, &rhs, &mut linear_solution)
+                    Self::solve_transient_newton_iteration(
+                        &mut matrix,
+                        &rhs,
+                        &mut linear_solution,
+                        !circuit.nports.is_empty(),
+                    )
                 };
                 total_solve_nanos += newton_solve_start.elapsed().as_nanos();
 

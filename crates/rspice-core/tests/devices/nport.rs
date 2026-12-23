@@ -378,6 +378,127 @@ fn a_transient_through_the_block_of_a_line_is_the_lines() {
     }
 }
 
+/// A cable of 55 Ω and 10 ns whose loss grows with the root of the frequency,
+/// as a conductor's does, and with the frequency, as an insulator's.
+fn lossy_cable(f: f64) -> [Complex64; 4] {
+    let ghz = c(0.0, f / 1e9);
+    let turn = c(0.0, std::f64::consts::TAU * f * 10e-9);
+    let line = turn + ghz.sqrt() * 0.1 + 0.03 * f / 1e9;
+    let (sh, ch) = (line.sinh(), line.cosh());
+    from_chain(ch, sh * 55.0, sh / 55.0, ch)
+}
+
+fn lossy_cable_file(name: &str) -> DataFile {
+    let frequencies: Vec<f64> = (0..=200).map(|k| f64::from(k) * 1e7).collect();
+    DataFile::new(name, &touchstone(&frequencies, lossy_cable, ""))
+}
+
+/// Between ends of the file's own 50 Ω a source of `Vs` puts `S21·Vs/2` at the
+/// far end, whatever the cable's impedance. A pulse with edges of 4 ns has
+/// little above the file's 2 GHz. Once it has passed, some of the block's
+/// unknowns hold only the roundings of the waves beside them, and the run goes
+/// on.
+#[test]
+fn a_pulse_through_the_block_of_a_lossy_cable_arrives_as_the_cable_passes_it() {
+    const EDGE: f64 = 4e-9;
+    let file = lossy_cable_file("nport-lossy-cable.s2p");
+    let netlist = Netlist::parse(&format!(
+        "cable\nV1 src 0 PULSE(0 1 1n {EDGE} {EDGE} 10n)\nR1 src p1 50\nR2 p2 0 50\n\
+         S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n.end\n",
+        file.0
+    ))
+    .expect("deck parses");
+    let (times, far) = waveform(&netlist, "p2", 100e-9, 0.1e-9);
+    // The same pulse every half microsecond, long after the last one's
+    // echoes, as a sum of harmonics up to 20 GHz.
+    const PERIOD: f64 = 0.5e-6;
+    const WIDTH: f64 = 10e-9 + EDGE;
+    let middle = 1e-9 + (EDGE + WIDTH) / 2.0;
+    // What enters the cable at each harmonic, and what leaves it.
+    let harmonics: Vec<(f64, f64, Complex64)> = (1..10_000)
+        .map(|k| {
+            let f = f64::from(k) / PERIOD;
+            let sine = |t: f64| (std::f64::consts::PI * f * t).sin();
+            let edge = sine(EDGE) / (std::f64::consts::PI * f * EDGE);
+            let entering = edge * sine(WIDTH) / (std::f64::consts::PI * f) / PERIOD;
+            (f, entering, lossy_cable(f)[2] * entering)
+        })
+        .collect();
+    // The fit follows the file within 1 %. Above the file's last frequency
+    // all that is known of it is that it passes no more than comes in.
+    let allowed: f64 = harmonics
+        .iter()
+        .map(|(f, entering, leaving)| {
+            if *f <= 2e9 {
+                0.01 * entering.abs()
+            } else {
+                entering.abs() + leaving.norm()
+            }
+        })
+        .sum();
+    let mut worst = 0.0_f64;
+    for (&time, &got) in times.iter().zip(&far) {
+        let turn = c(0.0, std::f64::consts::TAU * (time - middle) / PERIOD).exp();
+        let mut turned = c(1.0, 0.0);
+        let mut sum = 0.0;
+        for (_, _, leaving) in &harmonics {
+            turned *= turn;
+            sum += (leaving * turned).re;
+        }
+        worst = worst.max((got - 0.5 * WIDTH / PERIOD - sum).abs());
+    }
+    assert!(
+        worst < allowed,
+        "{worst} V from the cable's own answer, past {allowed}"
+    );
+}
+
+/// Edges far faster than the file reaches, into every kind of end: each run
+/// comes to its last point, at the voltage a wire would have there.
+#[test]
+fn a_fast_pulse_through_the_block_of_a_lossy_cable_settles_at_any_end() {
+    let file = lossy_cable_file("nport-lossy-cable-ends.s2p");
+    for (end, settled) in [("R2 p2 0 50\n", 0.5), ("", 1.0), ("R2 p2 0 1u\n", 0.0)] {
+        for edge in ["100p", "10p"] {
+            let netlist = Netlist::parse(&format!(
+                "cable\nV1 src 0 PULSE(0 1 1n {edge})\nR1 src p1 50\n{end}\
+                 S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n.end\n",
+                file.0
+            ))
+            .expect("deck parses");
+            let (times, far) = waveform(&netlist, "p2", 100e-9, 0.1e-9);
+            assert_eq!(times.last(), Some(&100e-9));
+            let last = far[far.len() - 1];
+            assert!(
+                (last - settled).abs() < 0.01,
+                "{end}edge {edge}: {last} V, not {settled}"
+            );
+        }
+    }
+}
+
+/// A source whose gain on itself reaches 1 leaves its node without an
+/// equation. A block in the same circuit does not hide that.
+#[test]
+fn a_singular_circuit_with_a_block_is_refused() {
+    let file = lossy_cable_file("nport-singular.s2p");
+    let block = format!("S1 p1 p2 0 cable\n.model cable S TSTONEFILE={}\n", file.0);
+    for between in [block.as_str(), "R3 p1 p2 1\n"] {
+        let netlist = Netlist::parse(&format!(
+            "singular\nV1 src 0 SIN(0 1 100meg)\nR1 src p1 50\nR2 p2 0 50\n{between}\
+             B1 x 0 V=v(x)*min(1,time/5n)\nR4 x 0 1k\n.end\n"
+        ))
+        .expect("deck parses");
+        let refused = engine()
+            .run_tran(&netlist, 20e-9, 50e-12)
+            .expect_err("from 5 ns on nothing says what v(x) is");
+        assert!(
+            refused.to_string().starts_with("Convergence failed"),
+            "{between}: {refused}"
+        );
+    }
+}
+
 /// A cable of 10 ns between two connectors, each an inductor in series and a
 /// capacitor to ground. Its waves reflect at both ends, and each port's echoes
 /// arrive 20 ns apart. What it loses is an ohm at each end of the line.
