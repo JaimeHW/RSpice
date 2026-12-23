@@ -2713,8 +2713,7 @@ impl MixedSignalHost {
         // discontinuity would restart integration at every one of them.
         // And a value the equations never read steps nothing: one only a
         // `$strobe` reads would otherwise restart integration at every write.
-        let read_moved = self
-            .discrete_inputs
+        self.discrete_inputs
             .iter()
             .zip(&trial.vectors.discrete_at_trial_start)
             .any(|(input, was)| {
@@ -2722,8 +2721,7 @@ impl MixedSignalHost {
                     && input.feeds_equations
                     && read_discrete_input(&self.state, input).map(f64::to_bits)
                         != was.map(f64::to_bits)
-            });
-        read_moved
+            })
     }
 
     /// Whether every step [`Self::candidate_discontinuity`] reports for the
@@ -5483,7 +5481,7 @@ impl MixedSignalHost {
         }
         let rendered: Vec<String> = toggling
             .iter()
-            .filter_map(|(net, signal, bit, values, moves)| {
+            .map(|(net, signal, bit, values, moves)| {
                 let moves = u32::try_from(*moves).unwrap_or(u32::MAX);
                 let port = &self.event_ports[*net];
                 let mut activity = match port.converted_bit() {
@@ -5499,7 +5497,7 @@ impl MixedSignalHost {
                     .iter()
                     .map(|code| BoundaryNetHistory::spelling(u16::from(*code)).to_owned())
                     .collect();
-                Some(activity.to_string())
+                activity.to_string()
             })
             .collect();
         Some(format!(
