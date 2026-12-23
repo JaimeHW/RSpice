@@ -619,6 +619,29 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         refusal.map_or(Ok(()), |error| Err(error.into()))
     }
 
+    /// The names of the parameters that wait for each other, if `definition`
+    /// is one of them or waits for one.
+    fn waiting_for_each_other(&self, definition: &Definition<'_>) -> Option<Vec<String>> {
+        let mut followed = Vec::new();
+        let mut name = definition.name;
+        loop {
+            let next = self
+                .definitions
+                .iter()
+                .find(|each| !each.is_replaced() && each.name.eq_ignore_ascii_case(name))?;
+            let State::NoValue(Some(ParseError::UndefinedParameter(missing))) = &next.state else {
+                return None;
+            };
+            followed.push(next.name.to_ascii_uppercase());
+            let met = |each: &String| each.eq_ignore_ascii_case(missing);
+            if let Some(first) = followed.iter().position(met) {
+                let circle = followed.split_off(first);
+                return (circle.len() > 1).then_some(circle);
+            }
+            name = missing;
+        }
+    }
+
     /// The refusal of `definition`, if it has no value.
     fn refusal(&self, definition: &Definition<'_>) -> Option<ParseError> {
         let State::NoValue(Some(cause)) = &definition.state else {
@@ -627,6 +650,12 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         let missing_dependency = match cause {
             ParseError::UndefinedParameter(name) => Some(name.to_ascii_uppercase()),
             _ => None,
+        };
+        let reason = match self.waiting_for_each_other(definition).as_deref() {
+            Some([names @ .., last]) => {
+                format!("{} and {last} depend on each other", names.join(", "))
+            }
+            _ => cause.to_string(),
         };
         let InstanceLine { name, path, .. } = self.line;
         Some(ParseError::UnresolvedSubcircuitParameter(Box::new(
@@ -640,7 +669,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
                 canonical_parameter_name: definition.name.to_ascii_uppercase(),
                 expression: definition.expression.to_owned(),
                 missing_dependency,
-                reason: cause.to_string(),
+                reason,
             },
         )))
     }

@@ -586,6 +586,35 @@ R1 p n 1k
     assert!(error.contains("SIZE"), "{error}");
 }
 
+/// ngspice-46 refuses these too, as a circular dependency.
+#[test]
+fn parameters_that_read_each_other_are_named_together() {
+    for (cards, names) in [
+        (
+            ".param LEFF={L}\n.if (MODE==1)\n.param L={LEFF*3}\n.endif\n",
+            "LEFF and L",
+        ),
+        (
+            ".param A={B} B={C}\n.if (MODE==1)\n.param C={A}\n.endif\n",
+            "A, B and C",
+        ),
+        (
+            ".param RV={A}\n.param A={B}\n.if (MODE==1)\n.param B={A}\n.endif\n",
+            "A and B",
+        ),
+    ] {
+        let error = refusal(
+            &["MODE=2", "MODE=1"],
+            &format!(".subckt rr p n MODE=1 L=2 B=1 C=1\n{cards}R1 p n {{L*1k}}\n.ends\n"),
+        );
+        assert!(
+            error.contains("instance X2: ")
+                && error.contains(&format!("{names} depend on each other")),
+            "{error}"
+        );
+    }
+}
+
 /// What a card sets for the whole deck cannot differ between instances, and
 /// is nothing in a branch that none of them takes.
 #[test]
