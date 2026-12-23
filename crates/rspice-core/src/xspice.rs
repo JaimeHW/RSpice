@@ -61,6 +61,8 @@ mod instance;
 #[cfg(feature = "veriloga")]
 pub(crate) mod logic_map;
 mod metadata;
+mod rate_limit;
+pub(crate) use rate_limit::{LentRateLimitIterates, RateLimitIterates, RateLimitLoan};
 mod registry;
 mod resource_transaction;
 // Exact counters for the settle loop's dispatch and copy-on-write structures,

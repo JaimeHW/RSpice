@@ -871,6 +871,22 @@ pub trait CodeModel: Send + Sync {
         false
     }
 
+    /// Whether this model limits how fast an analog output may change: within
+    /// a step the output reaches at most `rate * step` from its accepted
+    /// value, and beyond that it is held and does not depend on its input. The
+    /// same holds at a range the model sets for that output, since an output
+    /// resting there has a window with the range on one side and its rate on
+    /// the other.
+    ///
+    /// A smaller step narrows the window in which such an output has a slope,
+    /// so a solve that steps over the window cannot be helped by cutting the
+    /// step. A model that declares this passes each limited output through
+    /// [`CmContext::rate_limited_tangent`], and the engine keeps for it what
+    /// that rule needs to know of the previous Newton iterate.
+    fn limits_output_rate(&self) -> bool {
+        false
+    }
+
     /// The instant strictly inside the step from the last accepted point to
     /// the candidate this model was last probed at where its next accepted
     /// evaluation would first act, when that lies far enough before the

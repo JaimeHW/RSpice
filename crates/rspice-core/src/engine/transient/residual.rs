@@ -3043,6 +3043,11 @@ impl Engine {
                 direct.then_some(&mut *correction),
             )?;
         }
+        // A rate-limited output that this evaluation put on its line was not
+        // stamped with the model's own value, so the balance proves nothing.
+        if circuit.xspice_output_iterates.stands_on_a_rate_limit_line() {
+            return Ok(false);
+        }
         let converged = if direct {
             self.transient_direct_residual_converged(circuit, matrix, solution, rhs, correction)
         } else {

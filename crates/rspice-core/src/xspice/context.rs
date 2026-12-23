@@ -681,6 +681,9 @@ pub struct CmContext {
     /// Absolute transient times a code model asked the stepper to land on
     /// without restarting ([`Self::request_temporary_breakpoint`]).
     requested_landings: Vec<Value>,
+    /// What each rate-limited output left at the last Newton iterate, lent by
+    /// the circuit for one evaluation of a trial. Empty at any other time.
+    rate_limit_iterates: super::RateLimitLoan,
 
     //-------------------------------------------------------------------------
     // Matrix Stamping
@@ -883,6 +886,7 @@ impl CmContext {
             inertial_outputs: CopyOnWrite::default(),
             requested_breakpoints: Vec::new(),
             requested_landings: Vec::new(),
+            rate_limit_iterates: super::RateLimitLoan::default(),
             requested_edge_completions: Vec::new(),
             stamps: Vec::new(),
             rhs: Vec::new(),
@@ -2616,6 +2620,35 @@ impl CmContext {
         self.requested_landings.drain(..)
     }
 
+    /// Lend this evaluation what the last Newton iterate left, or take it
+    /// back with what this one adds.
+    pub(crate) fn rate_limit_iterates_mut(&mut self) -> &mut Option<super::LentRateLimitIterates> {
+        &mut self.rate_limit_iterates.0
+    }
+
+    /// The value and slope to stamp for a rate-limited output of a model that
+    /// declares [`super::CodeModel::limits_output_rate`].
+    ///
+    /// `output` is what the model computed for output `element` at `input`,
+    /// with its slope. `line` is the straight line the output follows while
+    /// nothing holds it, taken at the same input. In a Newton trial that has
+    /// just stepped over the line this is the line; everywhere else, and in
+    /// every accepted step, it is `output`. The model keeps its state from
+    /// `output`, never from what is returned here.
+    pub(crate) fn rate_limited_tangent(
+        &mut self,
+        element: usize,
+        input: Value,
+        output: (Value, Value),
+        line: (Value, Value),
+    ) -> (Value, Value) {
+        let time = self.time;
+        match &mut self.rate_limit_iterates.0 {
+            Some(iterates) => iterates.linearize(element, time, input, output, line),
+            None => output,
+        }
+    }
+
     //-------------------------------------------------------------------------
     // Parameter Access
     //-------------------------------------------------------------------------
@@ -2700,6 +2733,7 @@ impl CmContext {
             requested_breakpoints,
             requested_edge_completions,
             requested_landings,
+            rate_limit_iterates,
             stamps,
             rhs,
             static_stamps,
@@ -2761,6 +2795,7 @@ impl CmContext {
         self.requested_edge_completions
             .clone_from(requested_edge_completions);
         self.requested_landings.clone_from(requested_landings);
+        self.rate_limit_iterates.clone_from(rate_limit_iterates);
         self.stamps.clone_from(stamps);
         self.rhs.clone_from(rhs);
         self.static_stamps.clone_from(static_stamps);

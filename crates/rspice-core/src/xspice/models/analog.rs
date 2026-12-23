@@ -1762,6 +1762,10 @@ impl CodeModel for SlewRateFollower {
         "Slew-rate limited follower"
     }
 
+    fn limits_output_rate(&self) -> bool {
+        true
+    }
+
     fn ports(&self) -> &[PortSpec] {
         use std::sync::OnceLock;
         static PORTS: OnceLock<Vec<PortSpec>> = OnceLock::new();
@@ -1814,6 +1818,8 @@ impl CodeModel for SlewRateFollower {
                 fall_slope,
             )
         };
+        // The follower's line is its input.
+        let tangent = ctx.rate_limited_tangent(0, input, (output, partial), (input, 1.0));
 
         if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
             if ctx.is_dc() || ctx.time == 0.0 {
@@ -1824,7 +1830,7 @@ impl CodeModel for SlewRateFollower {
                 ctx.set_state(SLEW_OUTPUT, output);
             }
         }
-        ctx.set_output_with_partial("out", output, partial);
+        ctx.set_output_with_partial("out", tangent.0, tangent.1);
         Ok(())
     }
 

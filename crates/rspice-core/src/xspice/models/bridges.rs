@@ -514,7 +514,25 @@ struct BidiParams {
 struct BidiAnalogDrive {
     current: Value,
     partial: Value,
+    /// The current and slope of the drive's straight line at the same
+    /// voltage: `current` and `partial` themselves while nothing holds them.
+    line: (Value, Value),
     svoc: Value,
+}
+
+/// A straight part of the drive's current: no current at `zero`, and
+/// `conductance` around it.
+#[derive(Debug, Clone, Copy)]
+struct BidiLine {
+    zero: Value,
+    conductance: Value,
+}
+
+impl BidiLine {
+    /// The current into the node at `voltage`, and its slope.
+    fn at(self, voltage: Value) -> (Value, Value) {
+        ((voltage - self.zero) * self.conductance, self.conductance)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1003,17 +1021,25 @@ fn bidi_analog_segments(
     }
 }
 
+/// The drive's place between its two levels, and the voltage it stands for.
+fn bidi_open_circuit_voltage(svoc: Value, params: BidiParams) -> (Value, Value) {
+    let mut scaled_voc = svoc.clamp(0.0, 1.0);
+    if params.smooth > 0 {
+        scaled_voc = smooth_discontinuity(scaled_voc, 0.0, 0.0, 1.0, 1.0).0;
+    }
+    (
+        scaled_voc,
+        params.out_low + (params.out_high - params.out_low) * scaled_voc,
+    )
+}
+
 fn bidi_current_target(
     voltage: Value,
     drive: DigitalValue,
     svoc: Value,
     params: BidiParams,
 ) -> (Value, Value, Value) {
-    let mut scaled_voc = svoc.clamp(0.0, 1.0);
-    if params.smooth > 0 {
-        scaled_voc = smooth_discontinuity(scaled_voc, 0.0, 0.0, 1.0, 1.0).0;
-    }
-    let voc = params.out_low + (params.out_high - params.out_low) * scaled_voc;
+    let (scaled_voc, voc) = bidi_open_circuit_voltage(svoc, params);
     let mut max_high = params.drive_high * (scaled_voc - BIDI_OFF_HIGH) / (1.0 - BIDI_OFF_HIGH);
     if max_high < 0.0 {
         max_high = 0.0;
@@ -1058,24 +1084,15 @@ fn bidi_current_target(
                 } else {
                     ((voltage - voc) * g_high, g_high)
                 }
-            } else if params.out_low <= params.out_high {
-                bidi_resistive_unknown_target(
-                    voltage,
-                    voc,
-                    params.out_low,
-                    g_low,
-                    params.out_high,
-                    g_high,
-                )
             } else {
-                bidi_resistive_unknown_target(
-                    voltage,
-                    voc,
-                    params.out_high,
-                    g_high,
-                    params.out_low,
-                    g_low,
-                )
+                let (parts, [lower_rail, upper_rail]) = bidi_resistive_unknown_parts(voc, params);
+                if voltage < lower_rail {
+                    parts[0].at(voltage)
+                } else if voltage >= upper_rail {
+                    parts[2].at(voltage)
+                } else {
+                    parts[1].at(voltage)
+                }
             };
             (
                 target,
@@ -1099,28 +1116,63 @@ fn bidi_current_target(
     (target, partial, range)
 }
 
-fn bidi_resistive_unknown_target(
-    voltage: Value,
-    voc: Value,
-    lower_rail: Value,
-    lower_conductance: Value,
-    upper_rail: Value,
-    upper_conductance: Value,
-) -> (Value, Value) {
-    if voltage < lower_rail {
-        (
-            (voltage - upper_rail) * upper_conductance,
-            upper_conductance,
-        )
-    } else if voltage >= upper_rail {
-        (
-            (voltage - lower_rail) * lower_conductance,
-            lower_conductance,
-        )
+/// The three straight parts of an unknown resistive drive, the lowest first,
+/// and the two rails at which they meet.
+fn bidi_resistive_unknown_parts(voc: Value, params: BidiParams) -> ([BidiLine; 3], [Value; 2]) {
+    let low = (params.out_low, 1.0 / params.r_low);
+    let high = (params.out_high, 1.0 / params.r_high);
+    let ((lower_rail, lower_conductance), (upper_rail, upper_conductance)) =
+        if params.out_low <= params.out_high {
+            (low, high)
+        } else {
+            (high, low)
+        };
+    let part = |zero, conductance| BidiLine { zero, conductance };
+    (
+        [
+            part(upper_rail, upper_conductance),
+            part(voc, lower_conductance + upper_conductance),
+            part(lower_rail, lower_conductance),
+        ],
+        [lower_rail, upper_rail],
+    )
+}
+
+/// The straight part of `drive` that `current` lies on, which is the one the
+/// node crosses when the current moves away from `current` in either
+/// direction. A released output has none: its current only decays.
+fn bidi_line_through(
+    current: Value,
+    drive: DigitalValue,
+    svoc: Value,
+    params: BidiParams,
+) -> Option<BidiLine> {
+    let (_, voc) = bidi_open_circuit_voltage(svoc, params);
+    let (r_low, r_high) = match drive.strength {
+        DigitalStrength::Strong => (params.r_stl, params.r_sth),
+        DigitalStrength::Resistive | DigitalStrength::Undetermined => (params.r_low, params.r_high),
+        DigitalStrength::HighZ => return None,
+    };
+    let conductance = if drive.state.is_low() {
+        1.0 / r_low
+    } else if drive.state.is_high() {
+        1.0 / r_high
+    } else if drive.strength == DigitalStrength::Strong {
+        1.0 / r_low + 1.0 / r_high
     } else {
-        let partial = lower_conductance + upper_conductance;
-        ((voltage - voc) * partial, partial)
-    }
+        let (parts, [lower_rail, upper_rail]) = bidi_resistive_unknown_parts(voc, params);
+        return Some(if current < parts[0].at(lower_rail).0 {
+            parts[0]
+        } else if current >= parts[2].at(upper_rail).0 {
+            parts[2]
+        } else {
+            parts[1]
+        });
+    };
+    Some(BidiLine {
+        zero: voc,
+        conductance,
+    })
 }
 
 fn bidi_resistive_unknown_range(
@@ -1211,6 +1263,7 @@ fn bidi_drive_current(
         return BidiAnalogDrive {
             current,
             partial,
+            line: (current, partial),
             svoc,
         };
     }
@@ -1221,8 +1274,10 @@ fn bidi_drive_current(
         current = 0.0;
     }
     let mut partial = 0.0;
+    let mut line = None;
     let segments = bidi_analog_segments(ctx, index, drive, layout, event_time);
     for segment in segments.iter() {
+        let start = current;
         svoc = bidi_advance_svoc(svoc, segment.drive, segment.interval, params);
         let (target, target_partial, range) =
             bidi_current_target(voltage, segment.drive, svoc, params);
@@ -1235,11 +1290,17 @@ fn bidi_drive_current(
             range,
             params,
         );
+        // Without a slope the current is held: at the edge of what its rate
+        // allows, or at the most the drive can carry.
+        line = (partial == 0.0)
+            .then(|| bidi_line_through(start, segment.drive, svoc, params))
+            .flatten();
     }
 
     BidiAnalogDrive {
         current,
         partial,
+        line: line.map_or((current, partial), |line| line.at(voltage)),
         svoc,
     }
 }
@@ -2155,6 +2216,10 @@ impl CodeModel for BidiBridge {
         "Bidirectional digital/analog node bridge"
     }
 
+    fn limits_output_rate(&self) -> bool {
+        true
+    }
+
     fn ports(&self) -> &[PortSpec] {
         bidi_ports()
     }
@@ -2330,9 +2395,15 @@ impl CodeModel for BidiBridge {
                 ctx.request_breakpoint(completion_time);
             }
             let pair = ctx.port_vector_node_pair("a", index).unwrap_or((0, 0));
-            stamp_pair_conductance(ctx, pair, analog_drive.partial);
+            let (current, partial) = ctx.rate_limited_tangent(
+                index,
+                voltage,
+                (analog_drive.current, analog_drive.partial),
+                analog_drive.line,
+            );
+            stamp_pair_conductance(ctx, pair, partial);
             if !ctx.is_ac() {
-                let equivalent = analog_drive.current - analog_drive.partial * voltage;
+                let equivalent = current - partial * voltage;
                 stamp_pair_current_rhs(ctx, pair, equivalent);
             }
 

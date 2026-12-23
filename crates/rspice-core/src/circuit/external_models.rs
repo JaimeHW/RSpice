@@ -159,6 +159,9 @@ pub(crate) struct XspiceActiveWave {
     /// Interior observation waves execute event-only models. Physical fanout
     /// is returned to the circuit solver before any analog model evaluates.
     interpolated: bool,
+    /// The wave evaluates the point the step ends at, not an instant inside
+    /// the step: only there do two evaluations make two Newton iterates.
+    at_candidate: bool,
     analog_feedback: bool,
     /// The caller holds an image of every instance this wave evaluates and
     /// restores it if the wave fails, reading nothing from the instances in
@@ -291,15 +294,35 @@ pub(crate) struct XspiceOutputIterates {
     previous: Vec<Value>,
     have_current: bool,
     have_previous: bool,
+    /// Where the rate-limited outputs stood at the last iterate. A joint
+    /// trial with a Verilog design keeps these too, though it records no
+    /// outputs here.
+    rate_limited: crate::xspice::RateLimitIterates,
 }
 
 impl XspiceOutputIterates {
     /// Forget both iterates, because the candidate they belong to is over.
     pub(crate) fn clear(&mut self) {
+        self.forget_outputs();
+        self.rate_limited.clear();
+    }
+
+    fn forget_outputs(&mut self) {
         self.current.clear();
         self.previous.clear();
         self.have_current = false;
         self.have_previous = false;
+    }
+
+    /// A solve has moved the trial to its next Newton iterate.
+    pub(crate) fn next_iterate(&mut self) {
+        self.rate_limited.next_iterate();
+    }
+
+    /// Whether the last iterate put a rate-limited output on its line
+    /// ([`crate::xspice::RateLimitIterates::any_on_line`]).
+    pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
+        self.rate_limited.any_on_line()
     }
 
     /// Whether every recorded output moved less than `criteria` allows
@@ -1644,6 +1667,7 @@ impl CircuitData {
             defer_mixed_adc: false,
             adcs_released_in: None,
             interpolated: false,
+            at_candidate: true,
             analog_feedback: false,
             restored_by_caller: false,
             inputs_from_hdl: false,
@@ -2080,9 +2104,27 @@ impl CircuitData {
             } else {
                 crate::xspice::EvaluationRecovery::Instance
             };
-            if let Err(e) = instance.evaluate_with_resource_transaction(
+            // Both trials of a transient step pass here, the standalone probe
+            // and the joint one with a Verilog design.
+            let tracks_iterates = instance.limits_output_rate()
+                && wave.at_candidate
+                && analysis == crate::xspice::AnalysisType::Transient
+                && matches!(
+                    phase,
+                    crate::xspice::EvaluationPhase::RollbackableProbe
+                        | crate::xspice::EvaluationPhase::CircuitTrial
+                );
+            if tracks_iterates {
+                *instance.rate_limit_iterates_mut() =
+                    Some(self.xspice_output_iterates.rate_limited.lend(index));
+            }
+            let evaluated = instance.evaluate_with_resource_transaction(
                 time, timestep, analysis, phase, resources, index, recovery,
-            ) {
+            );
+            if tracks_iterates && let Some(lent) = instance.rate_limit_iterates_mut().take() {
+                self.xspice_output_iterates.rate_limited.put_back(lent);
+            }
+            if let Err(e) = evaluated {
                 let message = format!("{}: {}", instance.name, e);
                 if self.xspice_evaluation_error.is_none() {
                     self.xspice_evaluation_error = Some(message.clone());
@@ -2667,8 +2709,10 @@ impl CircuitData {
         self.scheduler.xspice_event_values = rollback.values;
         self.scheduler.xspice_event_queue = rollback.queue;
         self.xspice_evaluation_error = rollback.error;
-        // The iterates belonged to the attempt this undoes.
-        self.xspice_output_iterates.clear();
+        // The outputs belonged to the attempt this undoes. Where the
+        // rate-limited ones stood stays: a joint trial comes through here
+        // after every iterate, and the next iterate asks for it.
+        self.xspice_output_iterates.forget_outputs();
         let failures = rollback.resources.rollback();
         if failures.is_empty() {
             return Ok(());

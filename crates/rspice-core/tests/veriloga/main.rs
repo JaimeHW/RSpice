@@ -15,6 +15,9 @@ mod log_capture;
 #[path = "../common/model_outcome.rs"]
 mod model_outcome;
 #[cfg(feature = "veriloga")]
+#[path = "../common/rate_limited.rs"]
+mod rate_limited;
+#[cfg(feature = "veriloga")]
 #[path = "../common/veriloga_source_fixture.rs"]
 mod veriloga_source_fixture;
 
@@ -81,6 +84,8 @@ mod pole_zero_veriloga_rational;
 mod pspice_hdl_devices;
 #[cfg(feature = "veriloga")]
 mod published_event_nets;
+#[cfg(feature = "veriloga")]
+mod rate_limited_bridges;
 mod sensitivity_source_waveforms;
 mod small_signal_transient_state;
 mod spectre_analog_statements;

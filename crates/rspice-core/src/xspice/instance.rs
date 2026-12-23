@@ -968,6 +968,8 @@ pub struct XspiceInstance {
     /// The model's [`super::CodeModel::probe_writes_only_outputs`], read once:
     /// a transient probe of this instance may run on the live instance.
     probe_writes_only_outputs: bool,
+    /// The model's [`super::CodeModel::limits_output_rate`], read once.
+    limits_output_rate: bool,
     /// See [`Self::has_analog_stamp_surface`].
     analog_stamp_surface: bool,
     /// Has been initialized
@@ -1067,6 +1069,7 @@ impl XspiceInstance {
             port_context_solution_num_nodes,
             event_inputs_dirty,
             probe_writes_only_outputs,
+            limits_output_rate,
             analog_stamp_surface,
             initialized,
             mixed_input_thresholds_bound,
@@ -1089,6 +1092,7 @@ impl XspiceInstance {
         self.port_context_solution_num_nodes = *port_context_solution_num_nodes;
         self.event_inputs_dirty = *event_inputs_dirty;
         self.probe_writes_only_outputs = *probe_writes_only_outputs;
+        self.limits_output_rate = *limits_output_rate;
         self.analog_stamp_surface = *analog_stamp_surface;
         self.initialized = *initialized;
         self.mixed_input_thresholds_bound = *mixed_input_thresholds_bound;
@@ -1560,6 +1564,7 @@ impl XspiceInstance {
         }
 
         let probe_writes_only_outputs = model.probe_writes_only_outputs();
+        let limits_output_rate = model.limits_output_rate();
         let analog_stamp_surface = Self::compute_analog_stamp_surface(&ports, &connections);
         Ok(Self {
             name,
@@ -1578,6 +1583,7 @@ impl XspiceInstance {
             // happen. Nothing else establishes that base case.
             event_inputs_dirty: true,
             probe_writes_only_outputs,
+            limits_output_rate,
             analog_stamp_surface,
             initialized: false,
             mixed_input_thresholds_bound: false,
@@ -2889,6 +2895,18 @@ impl XspiceInstance {
                 .set_event_loads_revision(event_total_loads.revision());
         }
         Ok(())
+    }
+
+    /// Whether a trial evaluation of this instance needs its last iterate
+    /// ([`super::CodeModel::limits_output_rate`]).
+    #[inline]
+    pub(crate) fn limits_output_rate(&self) -> bool {
+        self.limits_output_rate
+    }
+
+    /// See [`CmContext::rate_limit_iterates_mut`].
+    pub(crate) fn rate_limit_iterates_mut(&mut self) -> &mut Option<super::LentRateLimitIterates> {
+        self.context.rate_limit_iterates_mut()
     }
 
     /// Attach the circuit journal only for this call, including error recovery.

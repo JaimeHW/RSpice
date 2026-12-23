@@ -60,6 +60,10 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.probe_writes_only_outputs()
     }
 
+    fn limits_output_rate(&self) -> bool {
+        self.inner.limits_output_rate()
+    }
+
     fn requires_conservative_newton_damping(&self) -> bool {
         self.inner.requires_conservative_newton_damping()
     }

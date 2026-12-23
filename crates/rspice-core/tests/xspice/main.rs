@@ -1,5 +1,8 @@
 //! XSPICE code models, the event scheduler and digital waveform files.
 
+#[path = "../common/rate_limited.rs"]
+mod rate_limited;
+
 mod event_scheduler_checkpoint;
 mod event_scheduler_kernel;
 mod sync_contract;
@@ -19,6 +22,7 @@ mod xspice_pspice_interface;
 mod xspice_pspice_memory;
 mod xspice_pspice_stim;
 mod xspice_quoted_context;
+mod xspice_rate_limited_outputs;
 mod xspice_real_boundary;
 mod xspice_reassignments;
 mod xspice_registry_audit;

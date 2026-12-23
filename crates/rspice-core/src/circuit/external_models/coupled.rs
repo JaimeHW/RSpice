@@ -696,6 +696,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
             // failed one, exactly as on the standalone path. The per-model
             // context backup would restore the same state a second time.
             wave.restored_by_caller = self.resources.is_some();
+            wave.at_candidate = physical == self.time;
             if self.interpolating && physical < self.time {
                 wave.interpolated = true;
                 wave.skip_opening_dispatch();

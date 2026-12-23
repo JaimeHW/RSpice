@@ -11166,6 +11166,7 @@ impl Engine {
                 });
                 match solve_result {
                     Ok(()) => {
+                        circuit.xspice_output_iterates.next_iterate();
                         let sol = &mut linear_solution;
                         had_solver_candidate = true;
                         // Finite candidates are qualified by device and residual checks.
