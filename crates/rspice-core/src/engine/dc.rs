@@ -371,6 +371,18 @@ impl<'a> DcSweepLifecycle<'a> {
             values.push(value);
         }
         self.next_public_point += 1;
+        // What an earlier circuit carried was used when this one started.
+        // `carry_accepted_state` captures the new state before this circuit
+        // is given up.
+        self.accepted_state = None;
+        Ok(())
+    }
+
+    /// Capture what `circuit` accepted at the latest point, for the sweep's
+    /// next circuit to start from. Call it once per circuit, after its last
+    /// public point: nothing reads the capture while the circuit is still
+    /// being swept.
+    fn carry_accepted_state(&mut self, circuit: &CircuitData) -> Result<(), SimulationError> {
         self.accepted_state = if !self.finished && self.next_public_point < self.total_public_points
         {
             Some(
@@ -975,13 +987,15 @@ impl Engine {
         )))
     }
 
+    /// Publish every quantity a DC output card can name at `solution`, and
+    /// return the devices' operating-point report they were read from.
     fn populate_dc_observables(
         netlist: &Netlist,
         circuit: &mut CircuitData,
         solution: &[Value],
         result: &mut SimulationResult,
         saved: Option<&SavedLayout<'_>>,
-    ) -> Result<(), SimulationError> {
+    ) -> Result<crate::circuit::DeviceOpReport, SimulationError> {
         let node_voltage = |node: usize| {
             if node == 0 {
                 0.0
@@ -1244,16 +1258,15 @@ impl Engine {
         // duplicate registry entry when their canonical spelling overlaps.
         // A module's quantities whose names differ only in case (`gm`, `GM`)
         // are each published.
-        for entry in circuit
+        let report = circuit
             .device_op_report_for_solution(solution)
-            .map_err(SimulationError::Circuit)?
-            .entries
-        {
-            let module_quantities: Vec<(String, Value)> = entry
+            .map_err(SimulationError::Circuit)?;
+        for entry in &report.entries {
+            let module_quantities: Vec<(&str, Value)> = entry
                 .module
-                .into_iter()
-                .flat_map(|module| module.quantities)
-                .map(|quantity| (quantity.name, quantity.value))
+                .iter()
+                .flat_map(|module| &module.quantities)
+                .map(|quantity| (quantity.name.as_str(), quantity.value))
                 .collect();
             let has_case_twin = |parameter: &str| {
                 module_quantities
@@ -1268,8 +1281,8 @@ impl Engine {
                 .collect();
             let params = entry
                 .params
-                .into_iter()
-                .map(|(parameter, value)| (parameter.to_owned(), value, false));
+                .iter()
+                .map(|&(parameter, value)| (parameter, value, false));
             let quantities = module_quantities
                 .into_iter()
                 .zip(twins)
@@ -1304,7 +1317,7 @@ impl Engine {
                 result.push_dc_observable(name, value);
             }
         }
-        Ok(())
+        Ok(report)
     }
 
     /// The `device:param` values a `.PRINT DC` card reads at a converged bias
@@ -1745,6 +1758,7 @@ impl Engine {
             }
             if let Some(state) = lifecycle.as_mut() {
                 state.accept_public_point(netlist, &mut circuit, abort)?;
+                state.carry_accepted_state(&circuit)?;
             } else {
                 circuit
                     .accept_veriloga_analysis_point()
@@ -1878,15 +1892,14 @@ impl Engine {
 
         populate_public_dc_solution(&circuit, &solution, &mut result)?;
         result.branch_currents.truncate(public_branches);
-        Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
+        let device_op_report =
+            Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
         circuit.append_passive_names(&mut result.branch_names);
         circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
-        let device_op_report = circuit
-            .device_op_report_for_solution(&solution)
-            .map_err(SimulationError::Circuit)?;
         engine.ensure_result_values(dc_result_value_count(&result, &device_op_report))?;
         if let Some(state) = lifecycle.as_mut() {
             state.accept_public_point(netlist, &mut circuit, abort)?;
+            state.carry_accepted_state(&circuit)?;
         } else {
             circuit
                 .accept_veriloga_analysis_point()
@@ -2639,6 +2652,7 @@ impl Engine {
                     break;
                 }
             }
+            lifecycle.carry_accepted_state(&circuit)?;
             return Ok(results);
         }
 
@@ -2896,7 +2910,7 @@ impl Engine {
                 result.branch_names = branch_names.clone();
                 populate_public_dc_solution(&circuit, &solution, &mut result)?;
                 result.branch_currents.truncate(branch_names.len());
-                Self::populate_dc_observables(
+                let device_op_report = Self::populate_dc_observables(
                     netlist,
                     &mut circuit,
                     &solution,
@@ -2909,9 +2923,7 @@ impl Engine {
                 let mut point = DcSweepPointResult {
                     sweep_value: coordinate,
                     result,
-                    device_op_report: circuit
-                        .device_op_report_for_solution(&solution)
-                        .map_err(SimulationError::Circuit)?,
+                    device_op_report,
                 };
                 if let Some(layout) = &mut saved {
                     layout.keep(&mut point);
@@ -2930,6 +2942,7 @@ impl Engine {
                 prev_solution = Some(solution);
                 prev_sweep_value = Some(sweep_value);
             }
+            lifecycle.carry_accepted_state(&circuit)?;
 
             Ok(results)
         })();
