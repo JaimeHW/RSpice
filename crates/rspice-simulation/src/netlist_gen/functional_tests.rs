@@ -892,6 +892,29 @@ fn a_placed_igbt_saturates_at_its_rated_current() {
 }
 
 #[test]
+fn a_placed_shunt_regulator_holds_its_cathode_at_the_divided_reference() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VIN", "5", &["in", "0"]);
+    bench.primitive(ComponentType::Resistor, "RS", "250", &["in", "k"]);
+    bench.primitive(ComponentType::Resistor, "R1", "10k", &["k", "ref"]);
+    bench.primitive(ComponentType::Resistor, "R2", "10k", &["ref", "0"]);
+    bench.part(
+        "rspice.functional.shunt_regulator",
+        "X1",
+        "DVREF=0 VMIN=1 VREF=1.24",
+        &["k", "ref", "0"],
+    );
+    assert_eq!(
+        bench.card("X1"),
+        "X1 k ref 0 RSPICE_FN_SHUNTREG VREF=1.24 DVREF=0 VMIN=1"
+    );
+    // The reference input current flows through the upper resistor.
+    let cathode = bench.operating_point("k");
+    let expected = 2.0 * 1.24 + 2e-6 * 10e3;
+    assert!((cathode - expected).abs() < 1e-3, "{cathode}");
+}
+
+#[test]
 fn a_placed_linear_regulator_holds_its_output_fixed_or_by_two_resistors() {
     let mut bench = Bench::default();
     bench.primitive(ComponentType::VoltageSource, "VIN", "9", &["in", "0"]);

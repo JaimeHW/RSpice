@@ -56,6 +56,7 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("pot", &["Potentiometer"]),
     ("voltage regulator", &["Linear Regulator"]),
     ("ldo", &["Linear Regulator"]),
+    ("adjustable zener", &["Shunt Regulator"]),
     ("vcvs", &["VCVS (E)"]),
     ("switch", &["V-Switch (S)"]),
     ("s/h", &["Sample & Hold"]),

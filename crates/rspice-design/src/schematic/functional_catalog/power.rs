@@ -1,11 +1,118 @@
-//! The linear regulator.
+//! The regulators.
 
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use super::{
     ComponentCategory, FunctionalArtwork, FunctionalBlock, FunctionalParameter,
-    FunctionalPartDescriptor, FunctionalPin, Out, SettingArtwork, Supply, choice, number, pin,
-    selector,
+    FunctionalPartDescriptor, FunctionalPin, In, InOut, Out, SettingArtwork, Supply, choice,
+    number, pin, selector,
+};
+
+const SHUNT_REGULATOR_PINS: &[FunctionalPin] = &[pin("K", InOut), pin("REF", In), pin("A", InOut)];
+
+/// A Zener diode standing cathode up, its reference lead on the left.
+const SHUNT_REGULATOR_BLOCK: FunctionalBlock = FunctionalBlock {
+    width: 40,
+    height: 40,
+    pins: &[
+        (SymbolPinSide::Top, 0, -20),
+        (SymbolPinSide::Left, -20, 0),
+        (SymbolPinSide::Bottom, 0, 20),
+    ],
+};
+
+const SHUNT_REGULATOR_PARAMETERS: &[FunctionalParameter] = &[
+    number(
+        "VREF",
+        "Reference voltage",
+        "V",
+        "2.495",
+        "Voltage from REF to A at a cathode current of 10 mA with REF tied to K.",
+    ),
+    number(
+        "IREF",
+        "Reference input current",
+        "A",
+        "2u",
+        "Current into REF.",
+    ),
+    number(
+        "IMIN",
+        "Minimum cathode current",
+        "A",
+        "0.4m",
+        "Cathode current below which it no longer regulates.",
+    ),
+    number(
+        "ZKA",
+        "Dynamic impedance",
+        "Ω",
+        "0.2",
+        "Change of the cathode voltage with the cathode current, with REF tied to K.",
+    ),
+    number(
+        "DVREF",
+        "Reference change with cathode voltage",
+        "V/V",
+        "-1.4m",
+        "Change of the reference voltage per volt of cathode voltage.",
+    ),
+    number(
+        "VMIN",
+        "Minimum cathode voltage",
+        "V",
+        "2",
+        "Lowest voltage the cathode is pulled down to.",
+    ),
+    number(
+        "IMAX",
+        "Maximum cathode current",
+        "A",
+        "100m",
+        "Largest current the cathode sinks.",
+    ),
+    number(
+        "GBW",
+        "Gain-bandwidth",
+        "Hz",
+        "3Meg",
+        "Voltage gain from REF to K times the frequency, on the falling part of the data sheet's gain curve.",
+    ),
+    number(
+        "EN",
+        "Voltage noise",
+        "V/√Hz",
+        "125n",
+        "White noise density of the reference voltage.",
+    ),
+    number(
+        "ENK",
+        "Voltage noise corner",
+        "Hz",
+        "25",
+        "1/f corner of the voltage noise; 0 leaves it white.",
+    ),
+];
+
+pub(super) const SHUNT_REGULATOR: FunctionalPartDescriptor = FunctionalPartDescriptor {
+    stable_id: "rspice.functional.shunt_regulator",
+    display_name: "Shunt Regulator",
+    subcircuit: "RSPICE_FN_SHUNTREG",
+    pins: SHUNT_REGULATOR_PINS,
+    symbol_asset: "functional_shunt_regulator.svg",
+    block: Some(SHUNT_REGULATOR_BLOCK),
+    keywords: &[
+        "shunt regulator",
+        "programmable zener",
+        "adjustable zener",
+        "voltage reference",
+        "error amplifier",
+    ],
+    category: ComponentCategory::RegulatorsDrivers,
+    parameters: SHUNT_REGULATOR_PARAMETERS,
+    preset: None,
+    inputs: None,
+    artwork: None,
 };
 
 const LINEAR_REGULATOR_PINS: &[FunctionalPin] =

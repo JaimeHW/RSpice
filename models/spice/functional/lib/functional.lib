@@ -608,6 +608,36 @@ CGC G C {CRES}
 CCE C E {COES-CRES}
 .ends RSPICE_FN_IGBT
 
+* Shunt regulator. Pins: K REF A.
+* A transconductance stage compares REF with the reference voltage and drives
+* a 10 pF node Miller-coupled to the cathode, whose voltage sets the cathode
+* current beyond IMIN: together they give the dynamic impedance ZKA at low
+* frequency and the gain-bandwidth GBW above it. VREF is the reference at
+* 10 mA with REF tied to K, and it moves by DVREF per volt of cathode. The
+* cathode saturates at VMIN and carries at most IMAX; a diode conducts from A
+* to K. EN and ENK are the noise of the reference.
+.subckt RSPICE_FN_SHUNTREG K REF A VREF=2.495 IREF=2u IMIN=0.4m ZKA=0.2 DVREF=-1.4m VMIN=2
++ IMAX=100m GBW=3Meg EN=125n ENK=25
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+.func on(v) {1/(1+exp(-(v-VMIN)/20m))}
+.func up(v) {min(uramp(v/VREF-0.4)/0.6,1)}
+A1 A A A A A A ND A OTA G=1m EN={EN} ENK={ENK}
+RND ND A 1k NOISY=0
+BG A NX I=2*pi*GBW*10p*(V(REF,A)-DVREF*V(K,A)+V(ND,A)-VREF*(1-DVREF)+(10m-IMIN)*ZKA)
+DH NX NH DCL
+VH NH A {IMAX/0.4}
+DL NL NX DCL
+VL NL A -5m
+.model DCL D RON=10 ROFF=1G VFWD=0 EPSILON=5m
+RX NX A {1/(ZKA*0.4*2*pi*GBW*10p)} NOISY=0
+CX K NX 10p
+BK K A I=on(V(K,A))*0.4*0.5m*sp(V(NX,A)/0.5m)
+BQ K A I=IMIN*up(V(K,A))*up(V(REF,A))
+BR REF A I=IREF*tanh(2*V(REF,A))
+DR A K DREV
+.model DREV D RON=1 ROFF=1G VFWD=0.7 EPSILON=0.2
+.ends RSPICE_FN_SHUNTREG
+
 * Linear regulator. Pins: IN GND OUT.
 * A follower between IN and OUT driven by an integrator of bandwidth BW that
 * holds OUT at VOUT above GND, falling by LREG from no load to IOUT; IQ flows

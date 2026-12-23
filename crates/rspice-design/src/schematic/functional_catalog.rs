@@ -1218,6 +1218,7 @@ static FUNCTIONAL_PARTS: &[FunctionalPartDescriptor] = &[
     },
     oscillator::VCO,
     power::LINEAR_REGULATOR,
+    power::SHUNT_REGULATOR,
     discrete::POTENTIOMETER,
     discrete::CRYSTAL,
     discrete::VARISTOR,
