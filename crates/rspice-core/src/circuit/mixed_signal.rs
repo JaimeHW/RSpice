@@ -30,7 +30,7 @@ mod coupled_tests;
 mod published_nets;
 pub(super) use published_nets::PublishedHdlNets;
 
-use super::converter_findings::{ConverterLabel, ThresholdFinding, ThresholdFindingKind};
+use super::converter_findings::{ThresholdFinding, ThresholdFindingKind};
 use super::external_models::{XspiceCompanionPolicy, XspiceDigitalBindings};
 use super::scheduler::{Candidate, MAX_BOUNDARY_SETTLE_PASSES, TrialKind, named, shared_error};
 use crate::circuit::CircuitData;
@@ -234,15 +234,6 @@ fn port_discipline_refusal(instance: &str, detail: impl Into<String>) -> Simulat
         .into()
 }
 
-/// The potential of one circuit node in a solution, ground at zero.
-fn node_voltage(solution: &[Value], node: usize) -> Value {
-    if node == 0 {
-        0.0
-    } else {
-        solution.get(node - 1).copied().unwrap_or(0.0)
-    }
-}
-
 /// How a finding names the analog net one converter input element senses.
 fn analog_input_net(
     connection: &crate::xspice::PortConnection,
@@ -388,11 +379,10 @@ impl CircuitData {
     /// A mixed module's processes are not in it, so a path between two of its
     /// ports is a path around the module. Its analog equations are, but the
     /// matrix reserves one conservative dense block over every terminal of a
-    /// mixed module and the nodes its D/A bridges drive, whether its
-    /// equations couple them or not; a pattern entry between two such nodes
-    /// joins them only when the last assembled Jacobian holds a value there,
-    /// so a digital module's unused terminals do not short its input to its
-    /// output.
+    /// mixed module, whether its equations couple them or not; a pattern entry
+    /// between two such nodes joins them only when the last assembled Jacobian
+    /// holds a value there, so a digital module's unused terminals do not short
+    /// its input to its output.
     fn outside_components(&self, matrix: &crate::solver::StaticMatrix) -> Vec<usize> {
         fn root(parent: &mut [usize], mut key: usize) -> usize {
             while parent[key] != key {
@@ -927,10 +917,8 @@ impl CircuitData {
         sampled
     }
 
-    /// Check the existing electrical-boundary adapter against the complete
-    /// event topology, including instances created after a mixed module.
-    /// Direct event bindings require the circuit scheduling coordinator; the
-    /// current host must not accidentally reach them through an analog bridge.
+    /// Check every discrete port against the complete event topology, including
+    /// instances created after a mixed module.
     pub(crate) fn validate_mixed_event_connections(
         &self,
         event_nodes: &std::collections::BTreeSet<usize>,
@@ -1086,7 +1074,7 @@ impl CircuitData {
         if self.mixed_signal_hosts.is_empty() {
             return Ok(());
         }
-        // Only HDL equations and their physical D/A bridges receive this
+        // Only HDL equations receive this
         // weight. Enrolled XSPICE stamps apply their own policy.
         let weight = if companion.xyce_one_step_order2 {
             0.5
@@ -1328,7 +1316,7 @@ impl CircuitData {
     }
 
     /// Converter inputs that sit at a decision boundary of the held
-    /// equilibrium at `solution` (S5(c)).
+    /// equilibrium (S5(c)).
     ///
     /// Two findings are reported, each naming the converter and its input net:
     ///
@@ -1338,11 +1326,9 @@ impl CircuitData {
     /// * an input inside an unknown or hysteresis band whose converter
     ///   published X because no earlier decision exists.
     ///
-    /// The code models are read through their committed input samples; a
-    /// module's own A/D bridges through `solution`.
+    /// The converters are read through their committed input samples.
     pub(crate) fn mixed_threshold_findings(
         &self,
-        solution: &[Value],
         reltol: Value,
         vntol: Value,
     ) -> Vec<ThresholdFinding> {
@@ -1443,47 +1429,6 @@ impl CircuitData {
                     findings.push(ThresholdFinding {
                         converter: self.converter_label_of(&instance.name, output),
                         net,
-                        kind,
-                        voltage,
-                    });
-                }
-            }
-        }
-        for host in &self.mixed_signal_hosts {
-            for bridge in host.boundary_thresholds() {
-                let voltage = node_voltage(solution, bridge.positive)
-                    - node_voltage(solution, bridge.negative);
-                let kind = if let Some(theta) = [bridge.low, bridge.high]
-                    .into_iter()
-                    .find(|theta| on_threshold(voltage, *theta))
-                {
-                    Some(ThresholdFindingKind::OnThreshold {
-                        threshold: theta,
-                        read: None,
-                    })
-                } else if bridge.low < voltage && voltage < bridge.high && bridge.undefined {
-                    Some(ThresholdFindingKind::UndefinedBand {
-                        low: bridge.low,
-                        high: bridge.high,
-                    })
-                } else {
-                    None
-                };
-                if let Some(kind) = kind {
-                    findings.push(ThresholdFinding {
-                        converter: ConverterLabel::Placed {
-                            name: host.instance_name().to_owned(),
-                            port: Some(format!("{}.{}", host.instance_name(), bridge.signal)),
-                        },
-                        net: if bridge.negative == 0 {
-                            node_name(bridge.positive)
-                        } else {
-                            format!(
-                                "{},{}",
-                                node_name(bridge.positive),
-                                node_name(bridge.negative)
-                            )
-                        },
                         kind,
                         voltage,
                     });
@@ -1848,9 +1793,9 @@ impl CircuitData {
             /// The shared runtime already resolved every contribution to this
             /// event net, so there is nothing left to choose between.
             Resolved,
-            /// A D/A bridge drives the node.
+            /// A module drives the node.
             Driven,
-            /// An A/D bridge reads it.
+            /// A module reads it.
             Sampled,
         }
 

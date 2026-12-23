@@ -425,7 +425,7 @@ impl Trial<'_> {
 
     /// What this trial's settle published, as a record two kinds can be
     /// compared by: the shared wheel's published tick, and per instance and
-    /// A/D bridge whether this trial moved it and the instant it crossed at.
+    /// converter root whether this trial moved it and the instant it crossed at.
     ///
     /// Test-only. Nothing in the engine reads a settle back — the publications
     /// are consumed inside it — so this exists for the one pin that asserts the
@@ -584,10 +584,10 @@ impl Trial<'_> {
         Ok(participant.into_wave())
     }
 
-    /// Stamp every instance's continuous half and its physical D/A bridges into
-    /// the assembly this trial was opened for.
+    /// Stamp every instance's continuous half into the assembly this trial was
+    /// opened for.
     ///
-    /// Only HDL equations and their physical D/A bridges receive `weight`.
+    /// Only HDL equations receive `weight`.
     /// Enrolled XSPICE stamps have already applied their own policy.
     pub(in crate::circuit) fn stamp(
         &mut self,
@@ -653,7 +653,7 @@ impl Trial<'_> {
     /// own interval, across every instance. The engine lands on it.
     ///
     /// Read from the trial rather than predicted before one was opened, because
-    /// whether a D/A bridge moved in this interval — the fact that decides
+    /// whether a D/A converter moved in this interval — the fact that decides
     /// whether a crossing is interior at all — is only established by running
     /// the discrete half. The trial rolls back either way, so nothing this
     /// settle published survives the refusal.
@@ -668,7 +668,7 @@ impl Trial<'_> {
         converter_stepped: bool,
     ) -> Result<Option<Value>, SimulationError> {
         // A circuit fact, for the reason `digital_feedback` is one: the drive
-        // that stepped at the accepted point and the A/D bridge whose crossing
+        // that stepped at the accepted point and the A/D converter whose crossing
         // it carried can belong to two instances on one deck node. A
         // converter the circuit saw stepped there counts the same
         // (`CircuitData::boundary_converter_stepped_at_accepted_point`).
@@ -1025,19 +1025,15 @@ fn settle_lanes(
                 .publish_converter_inputs_with(cursor, hosts, solution, &mut **participant)
                 .map_err(shared_error)?;
         }
-        // All A/D decisions are published before any dependent HDL process
-        // runs. Analog equations read the resulting bank only after quiet.
-        moved |= match &mut participant {
-            Some(participant) => coordinator.publish_adc_with(
-                abort,
-                cursor,
-                hosts,
-                solution,
-                Some(&mut **participant),
-            ),
-            None => coordinator.publish_adc(abort, cursor, hosts, solution),
-        }
-        .map_err(shared_error)?;
+        // Every converter's decision is published before the analog blocks'
+        // own events. Analog equations read what both leave only after quiet.
+        let external: Option<&mut dyn DigitalActiveParticipant> = match &mut participant {
+            Some(participant) => Some(&mut **participant),
+            None => None,
+        };
+        moved |= coordinator
+            .publish_analog_events(abort, cursor, hosts, solution, external)
+            .map_err(shared_error)?;
         moved |= coordinator.synchronize(hosts).map_err(shared_error)?;
         if !moved {
             return Ok(());

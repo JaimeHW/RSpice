@@ -1919,8 +1919,7 @@ impl Engine {
 
     /// The thermal noise of every finite-resistance converter output at the
     /// held state (design S11): `4kT·G` at the circuit temperature across each
-    /// D/A element not driving Z, for the built-in converters and for a mixed
-    /// module's own bridges. This is the physical driver the output
+    /// D/A element not driving Z. This is the physical driver the output
     /// resistance models, and it keeps a converter and a held-source twin of
     /// it (whose resistor is noisy) equivalent.
     ///
@@ -1959,24 +1958,6 @@ impl Engine {
                     NoiseSource::thermal(device.to_owned(), node_pos, node_neg, 1.0 / conductance)
                         .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
                             device, mechanism,
-                        )),
-                );
-            }
-        }
-        #[cfg(feature = "veriloga")]
-        for host in &circuit.mixed_signal_hosts {
-            let device = names.device(host.instance_name());
-            for (index, (node_pos, node_neg, conductance)) in
-                host.bridge_noise_conductances().into_iter().enumerate()
-            {
-                if !conductance.is_finite() || conductance <= 0.0 {
-                    return Err(invalid(device, conductance));
-                }
-                sources.push(
-                    NoiseSource::thermal(device.to_owned(), node_pos, node_neg, 1.0 / conductance)
-                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                            device,
-                            format!("BRIDGE{index}"),
                         )),
                 );
             }

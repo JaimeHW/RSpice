@@ -346,34 +346,27 @@ impl Engine {
         {
             circuit.accept_mixed_equilibrium(bias)?;
         }
-        Ok(self.held_findings(circuit, bias))
+        Ok(self.held_findings(circuit))
     }
 
-    /// The converter inputs the held equilibrium at `bias` holds at a
-    /// decision boundary, under this engine's Newton tolerances, and the nets
-    /// its converters drive at their level for x.
-    pub(in crate::engine) fn held_findings(
-        &self,
-        circuit: &CircuitData,
-        bias: &[Value],
-    ) -> HeldFindings {
+    /// The converter inputs the held equilibrium holds at a decision
+    /// boundary, under this engine's Newton tolerances, and the nets its
+    /// converters drive at their level for x.
+    pub(in crate::engine) fn held_findings(&self, circuit: &CircuitData) -> HeldFindings {
         #[cfg(feature = "veriloga")]
         {
             if !circuit.has_mixed_signal_hosts() && !circuit.has_xspice_devices() {
                 return HeldFindings::default();
             }
             HeldFindings {
-                thresholds: circuit.mixed_threshold_findings(
-                    bias,
-                    self.voltage_reltol(),
-                    self.voltage_abstol(),
-                ),
+                thresholds: circuit
+                    .mixed_threshold_findings(self.voltage_reltol(), self.voltage_abstol()),
                 unknown: circuit.unknown_sites(),
             }
         }
         #[cfg(not(feature = "veriloga"))]
         {
-            let _ = (circuit, bias);
+            let _ = circuit;
             HeldFindings::default()
         }
     }
@@ -426,10 +419,7 @@ mod tests {
             .iter()
             .map(|instance| instance.model_name().to_owned())
             .collect();
-        (
-            engine.held_findings(&bias.circuit, &bias.bias).thresholds,
-            models,
-        )
+        (engine.held_findings(&bias.circuit).thresholds, models)
     }
 
     fn sampler_deck(module: &SourceFile, level: f64) -> String {

@@ -124,10 +124,10 @@ impl CircuitData {
                 }
             });
         }
-        // A mixed module's own drive — a D/A bridge, or a discrete value its
-        // analog block reads — has no event net; each module keeps its last
-        // accepted edge (`xspice/verilog/mixed/drive_edges.rs`). The later
-        // edge is the one the failure followed.
+        // A discrete value a mixed module's analog block reads has no event
+        // net; each module keeps the last accepted edge of one
+        // (`xspice/verilog/mixed/drive_edges.rs`). The later edge is the one
+        // the failure followed.
         #[cfg(feature = "veriloga")]
         if let Some(internal) = self
             .mixed_signal_hosts
@@ -262,7 +262,7 @@ impl CircuitData {
 /// circuit.
 #[cfg(feature = "veriloga")]
 fn internal_edge_sentence(time: Value, edge: &crate::xspice::verilog::DriveEdgeReport) -> String {
-    let mut sentence = format!(
+    format!(
         "the failed step to t={time:e}s follows an accepted digital edge on net `{}` {} -> {} \
          at t={:e}s driven by {}, into {}",
         edge.net,
@@ -271,11 +271,7 @@ fn internal_edge_sentence(time: Value, edge: &crate::xspice::verilog::DriveEdgeR
         edge.time,
         edge.drivers.join(", "),
         edge.into,
-    );
-    if edge.ideal {
-        sentence.push_str("; the bridge's step is ideal, which no solver timestep can resolve");
-    }
-    sentence
+    )
 }
 
 /// A parameter value as an author would write it: `20`, `3.3`, `1e-12`.

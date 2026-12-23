@@ -73,7 +73,13 @@ fn step(
             changed |= host.settle_analog_bridges(&solution).unwrap();
         }
         changed |= coordinator
-            .publish_adc(&crate::abort_signal::NoAbort, &mut cursor, hosts, &solution)
+            .publish_analog_events(
+                &crate::abort_signal::NoAbort,
+                &mut cursor,
+                hosts,
+                &solution,
+                None,
+            )
             .unwrap();
         changed |= coordinator.synchronize(hosts).unwrap();
         if !changed {

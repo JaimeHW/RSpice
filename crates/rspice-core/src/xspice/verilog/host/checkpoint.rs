@@ -1310,11 +1310,11 @@ endmodule
             .unwrap();
         for tick in 2..=9 {
             for host in [&mut original, &mut resumed] {
-                host.force_many_from_analog_ordered(
+                host.force_many_from_analog_with(
                     if tick % 2 == 0 { &high } else { &low },
                     tick,
                     tick as f64 * 1e-9,
-                    tick as f64 * 1e-9,
+                    &mut NoActiveParticipant,
                 )
                 .unwrap();
                 for (name, expected) in [("n", tick), ("rising", tick / 2), ("twice", tick / 2)] {
@@ -2598,11 +2598,12 @@ endmodule"#;
         let mut original = host(source);
         original.start().unwrap();
         original
-            .force_many_from_analog_ordered(
+            .force_many_from_analog_at(
                 &[(signal(&original, "a"), FourStateValue::from_u64(1, 1))],
                 1,
                 0.4e-9,
                 0.6e-9,
+                &mut NoActiveParticipant,
             )
             .unwrap();
         assert_eq!(

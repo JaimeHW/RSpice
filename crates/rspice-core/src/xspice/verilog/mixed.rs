@@ -5,9 +5,11 @@
 //! drivers and event queues. The analog solver evaluates transactional trials;
 //! the circuit settles every participant before stamping or accepting a trial.
 //!
-//! Pure HDL port connections share resolved event bits in that runtime. Ports
-//! attached to continuous devices retain their A/D or D/A electrical bridges;
-//! a vector may have both kinds of bit connection.
+//! Pure HDL port connections share resolved event bits in that runtime. A port
+//! attached to continuous devices joins them through an A/D or D/A converter,
+//! an instance of the circuit's own on the port's event net; a vector may have
+//! both kinds of bit connection. What this module keeps of a converter is its
+//! input root: the threshold whose crossing the step controller lands on.
 //!
 //! # The three time bases
 //!
@@ -36,8 +38,8 @@
 //! transition's own interpolated crossing time, rounded to the **nearest**
 //! tick, because Verilog-AMS LRM 2.4 section 7.3.6.1 places an analog event in
 //! the digital domain at the nearest digital time tick.
-//! [`MixedSignalHost::settle_analog_bridges`] clamps the answer forward
-//! against the trial's tick, so this rounding can move a transition later but
+//! [`MixedDigitalCoordinator::publish_converter_inputs_with`] clamps the answer
+//! forward against the trial's tick, so this rounding can move a transition later but
 //! never back into a slot the digital world has left.
 //!
 //! *Which tick does a wake from the other event kernel land on?* is answered
@@ -71,7 +73,7 @@
 //! *Which instant does a crossing the digital half caused get?* **The trial's
 //! endpoint**, and its tick is that endpoint's floored tick — the first
 //! question's answer rather than the second's. A step in which the discrete
-//! half moved something the analog equations read — a D/A bridge's level, or
+//! half moved something the analog equations read — a D/A converter's level, or
 //! a discrete variable an analog block references — is a step whose continuous
 //! problem changed inside it. A threshold an A/D input crosses on the re-solve
 //! was carried across *by that movement*, at the instant the movement
@@ -106,8 +108,7 @@
 //!
 //! Either way the unquantized analog time is kept for everything that is
 //! answered in seconds: the trial's own bookkeeping, the interpolated instant
-//! an A/D bridge crossed its threshold — which is also the `$abstime` every
-//! process woken by that crossing reads — and the breakpoint
+//! a converter's input crossed its threshold, and the breakpoint
 //! [`MixedSignalHost::next_event_time`] hands back. The one quantity that
 //! stays at the trial's endpoint is the *analog candidate instant*, because
 //! the continuous half has a solution only there; `DigitalHost`'s
@@ -131,13 +132,10 @@
 //!
 //! # Which node index is which
 //!
-//! Every node this module names — a module terminal, an A/D sense pair, a D/A
-//! output pair — is a **circuit-node id**, with `0` meaning ground, exactly as
+//! Every node this module names — a module terminal, an event port's net, a
+//! probe's node — is a **circuit-node id**, with `0` meaning ground, exactly as
 //! [`VerilogADevice`] takes its terminal mapping. The matrix row for a node is
-//! `id - 1`, and ground has no row. Bridges used to be given raw matrix rows
-//! instead, which made `0` mean ground on one side of the module and the
-//! circuit's first node on the other; a bridge referred to ground then stamped
-//! its Thevenin conductance onto whichever node happened to occupy row zero.
+//! `id - 1`, and ground has no row.
 
 mod analog_drivers;
 mod analog_events;
@@ -213,8 +211,8 @@ fn hdl_tick(
 
 /// Which half of a boundary a reported bit came from.
 ///
-/// A deck node can carry both: one module drives it through a D/A bridge while
-/// another samples it through an A/D bridge. The two bits are then answers to
+/// A deck node can carry both: one module drives it through a D/A converter while
+/// another samples it through an A/D converter. The two bits are then answers to
 /// different questions — what was put on the net, and what a particular reader
 /// made of the voltage that resulted — and they disagree over the interval the
 /// analog node spends crossing that reader's threshold. Anything that has to
@@ -223,9 +221,9 @@ fn hdl_tick(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[doc(hidden)]
 pub enum BoundaryBitSource {
-    /// A D/A bridge: what the module drives onto the deck node.
+    /// An output port: what the module drives onto the deck node.
     Driven,
-    /// An A/D bridge: what the module read off the deck node.
+    /// An input port: what the module read off the deck node.
     Sampled,
 }
 
@@ -258,7 +256,7 @@ pub enum BoundaryBitSource {
 /// after a landed activation restarts at a tenth of the gap to the next one
 /// (`transient::breakpoint`), the floor clamps that back up, and the stepper
 /// then lands on every tick and on nothing else. Such a clock moved its D/A
-/// bridge at every accepted point and was refused here as a zero-delay loop —
+/// converter at every accepted point and was refused here as a zero-delay loop —
 /// a 10 fs `always #0.01` toggle under a millisecond maximum step at point 129,
 /// with the analog side entirely passive. The schedule is the fact there, and
 /// the bound that belongs to a schedule is the transient stepper's own
@@ -381,44 +379,19 @@ impl BoundaryNetHistory {
     }
 }
 
-/// One net of the joint boundary state an operating point's rejected solves
-/// are recorded by, as an index into the table it comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StateNet {
-    /// `bridges.adc`: the module's own A/D bridge.
-    Adc(usize),
-    /// `bridges.dac`: the module's own D/A bridge.
-    Dac(usize),
-    /// `event_ports`: a logic port on the shared event domain, converted by a
-    /// deck converter or driven and read there directly by code models and
-    /// other modules.
-    Port(usize),
-}
-
-/// Every net of the joint boundary state, in record order, with the signal
-/// and bit it is read from: the module's own A/D bridges that publish a bit,
-/// its D/A bridges, then every logic event port, converted or not. A real
-/// port is left out: its value is a sample of a continuous one, so it names
-/// no discrete state to come back to.
-fn operating_point_state_nets<'a>(
-    bridges: &'a Bridges,
-    ports: &'a [EventPort],
-) -> impl Iterator<Item = (StateNet, DigitalSignalId, u32)> + 'a {
-    let adc = bridges
-        .adc
+/// Every net of the joint boundary state an operating point's rejected solves
+/// are recorded by, in record order: every logic event port, by its index in
+/// `event_ports`, with the signal and bit it is read from. A deck converter
+/// stands on some of them; code models and other modules drive and read the
+/// rest directly. A real port is left out: its value is a sample of a
+/// continuous one, so it names no discrete state to come back to.
+fn operating_point_state_nets(
+    ports: &[EventPort],
+) -> impl Iterator<Item = (usize, DigitalSignalId, u32)> + '_ {
+    ports
         .iter()
         .enumerate()
-        .filter_map(|(index, bridge)| Some((StateNet::Adc(index), bridge.signal?, bridge.bit)));
-    let dac = bridges
-        .dac
-        .iter()
-        .enumerate()
-        .map(|(index, bridge)| (StateNet::Dac(index), bridge.signal, bridge.bit));
-    let ports = ports
-        .iter()
-        .enumerate()
-        .filter_map(|(index, port)| Some((StateNet::Port(index), port.signal, port.bit?)));
-    adc.chain(dac).chain(ports)
+        .filter_map(|(index, port)| Some((index, port.signal, port.bit?)))
 }
 
 /// One net's value in a recorded joint state.
@@ -447,10 +420,9 @@ fn operating_point_cycle_span(
 }
 
 /// One instance's accepted boundary histories, as an acceptance would leave
-/// them: parallel to `bridges.adc`, `bridges.dac` and `event_ports`.
+/// them: parallel to `bridges.adc` and `event_ports`.
 struct BoundaryHistories {
     adc: Vec<BoundaryNetHistory>,
-    dac: Vec<BoundaryNetHistory>,
     ports: Vec<BoundaryNetHistory>,
 }
 
@@ -527,14 +499,12 @@ pub struct CandidateLedger {
     /// write that was latched is now part of the accepted state rather than of
     /// a step.
     carried_time: Option<f64>,
-    /// The A/D bridges that had already published in the trial that armed this.
+    /// The converter roots that had already moved in the trial that armed this.
     /// Parallel to `bridges.adc`.
     innocent: Vec<bool>,
     /// The candidate the rejected-probe samples below belong to.
     probe_time: Option<f64>,
     probes: usize,
-    adc: Vec<BoundaryNetHistory>,
-    dac: Vec<BoundaryNetHistory>,
     /// Parallel to `MixedSignalHost::event_ports`. A port whose electrical
     /// conversion is a shared converter is the module's side of that boundary,
     /// so a loop closed through the converter is observed here.
@@ -604,10 +574,10 @@ impl CandidateLedger {
     }
 
     /// Latch the fact that candidate `time` was fed back into, with the
-    /// bridges that had already published recorded as innocent.
+    /// roots that had already moved recorded as innocent.
     ///
     /// Armed once per candidate — a later pass must not widen the innocent set
-    /// with bridges that published *after* the write.
+    /// with roots that moved *after* the write.
     fn arm(&mut self, time: f64, published: &[bool]) {
         if self.carried_time == Some(time) {
             return;
@@ -747,13 +717,12 @@ struct BoundaryNetActivity {
     /// input of a deck converter whose threshold this module watches: the
     /// name is the converter's own (`A1.in[0]`), and it has no node here.
     node: Option<usize>,
-    /// Whether the module reads this net across an A/D bridge, or drives it
-    /// across a D/A one.
+    /// Whether the module reads this net, or drives it.
     read_by_module: bool,
     /// The deck's name for the node, where it differs from the module's.
     deck: Option<String>,
     /// The deck converter the net crosses, `__rspice_auto_adc_0 (a2d)`;
-    /// `None` for the module's own bridges, which have no instance.
+    /// `None` for a net with none, and for a converter's own input.
     converter: Option<std::sync::Arc<str>>,
     /// For a net the module reads, every process a change of it wakes.
     wakes: Vec<String>,
@@ -938,8 +907,8 @@ impl From<DigitalRunError> for MixedSignalError {
 /// This is `SharedXspiceInstance`'s idiom, generic because the mixed host has
 /// several payloads with the same shape rather than one. A trial used to
 /// capture its rollback by deep-copying the whole module — the digital host
-/// with its store, scheduler, process slots and sensitivity index, and both
-/// bridge tables — at every attempted timepoint, whether or not the trial went
+/// with its store, scheduler, process slots and sensitivity index, and the
+/// converter roots — at every attempted timepoint, whether or not the trial went
 /// on to touch any of it. Behind an [`Arc`] that capture is a reference-count
 /// bump, and the copy is deferred to the first write through a handle the
 /// capture still shares.
@@ -1053,68 +1022,37 @@ impl<T> std::ops::Deref for MixedCell<T> {
     }
 }
 
-/// One analog-to-digital bridge, carrying one bit of one discrete signal.
-///
-/// `positive` and `negative` are circuit-node ids; `0` is ground.
-///
-/// A bridge is per *bit* rather than per signal because a deck names one node
-/// per conductor: an `input [7:0]` boundary is eight nets, so it is eight
-/// bridges over one signal. `bit` is the position [`FourStateValue::bit`]
-/// counts from the least significant end, which is where the discrete half's
-/// own bit selects are resolved to — not the index the module names the bit
-/// by, which on a `[7:4]` net is a different number and is what
-/// [`AdcBridge::signal_name`] carries.
+/// One threshold of an analog-to-digital converter's input: the root the step
+/// controller lands on. The converter is an instance of the circuit's own and
+/// publishes what it decides; nothing here drives a digital signal.
 #[derive(Clone)]
-struct AdcBridge {
-    /// None for a root detector: the converter owns its external output.
-    signal: Option<DigitalSignalId>,
-    bit: u32,
-    /// The boundary net's own spelling, carried so a boundary diagnostic can
-    /// name it: the module's name for a scalar, and `name[bit]` for one bit of
-    /// a vector, because two bits of one port are two nets and a diagnostic
-    /// that called both `count` would name neither. `DacBridge` has carried
-    /// one since it was written; this side needed one for the first time when
-    /// a boundary that would not settle had to name its participants rather
-    /// than only its instance.
+struct ConverterRoot {
+    /// The converter's input as a boundary diagnostic names it:
+    /// `instance.port[element]`, and `#n` after it for a second threshold on
+    /// the same element.
     signal_name: String,
-    positive: usize,
-    negative: usize,
     low: f64,
     high: f64,
-    /// Detect analog roots only; a shared converter owns the output driver.
-    root_only: bool,
     threshold_behavior: crate::xspice::AnalogThresholdBehavior,
-    converter_input: Option<(usize, String, usize)>,
+    /// The converter's position among the circuit's instances, and the port
+    /// and element of the input.
+    converter_input: (usize, String, usize),
     /// Which of the converter's thresholds on `converter_input`'s element
-    /// this root detects, counted in declaration order; zero for the first
-    /// and for every bridge that is not a root detector.
+    /// this root detects, counted in declaration order.
     converter_threshold: usize,
     /// Whether the converter decides by the crossing this root located,
     /// so the root may too; see [`CandidateLedger`]'s "located crossings".
     decides_by_located: bool,
-    /// How long after its crossings the converter does nothing they caused;
-    /// zero for every bridge that is not a root detector.
+    /// How long after its crossings the converter does nothing they caused.
     quiet: crate::xspice::ThresholdQuiet,
 }
 
-impl AdcBridge {
-    /// Where a boundary report places this bridge's net: its circuit node,
-    /// `None` for a converter's input root, and no entry at all for the root
-    /// on a converter elaboration inserted, whose deck net the converted
-    /// port's own entry already names under the author's spelling.
-    fn reported_node(&self) -> Option<Option<usize>> {
-        if !self.root_only {
-            Some(Some(self.positive))
-        } else if crate::xspice::is_auto_bridge_name(&self.signal_name) {
-            None
-        } else {
-            Some(None)
-        }
-    }
-
-    fn driven_signal(&self) -> DigitalSignalId {
-        self.signal
-            .expect("a root-only detector does not publish a digital drive")
+impl ConverterRoot {
+    /// Whether a boundary report names this root. The root on a converter
+    /// elaboration inserted is not named: the converted port's own entry
+    /// already names its deck net under the author's spelling.
+    fn is_reported(&self) -> bool {
+        !crate::xspice::is_auto_bridge_name(&self.signal_name)
     }
 
     /// Apply the converter's own decision law, including hysteresis versus an
@@ -1151,48 +1089,6 @@ impl AdcBridge {
     }
 }
 
-/// One digital-to-analog Thevenin bridge, carrying one bit of one discrete
-/// signal.
-///
-/// `positive` and `negative` are circuit-node ids; `0` is ground. `bit` is
-/// read exactly as [`AdcBridge::bit`] is.
-#[derive(Clone)]
-struct DacBridge {
-    signal: DigitalSignalId,
-    bit: u32,
-    signal_name: String,
-    positive: usize,
-    negative: usize,
-    low: f64,
-    high: f64,
-    resistance: f64,
-}
-
-impl DacBridge {
-    /// The analog level for a digital value that is neither 0 nor 1.
-    ///
-    /// IEEE 1364-2005 section 4.2.2 makes a `reg` without an initial
-    /// assignment `x`, so a D/A bridge sees `x` at time zero in any design that
-    /// does not initialise its output — which is most of them. Refusing there
-    /// would make the common case unrunnable, so the boundary answers the way
-    /// the `dac_bridge` code model answers it: the midpoint of the two levels,
-    /// which is `out_undef`'s value exactly when both levels are given and it
-    /// is not. See `xspice::models::bridges`'s `dac_bridge_out_undef`, and the
-    /// same delegation in `engine::builder::connect_modules`.
-    fn undefined_level(&self) -> f64 {
-        self.low + (self.high - self.low) / 2.0
-    }
-
-    fn driven_level(&self, bit: FourStateBit) -> Option<f64> {
-        match bit {
-            FourStateBit::Zero => Some(self.low),
-            FourStateBit::One => Some(self.high),
-            FourStateBit::Unknown => Some(self.undefined_level()),
-            FourStateBit::HighImpedance => None,
-        }
-    }
-}
-
 /// One continuous-net probe of Verilog-AMS LRM 2.4 section 7.3.3, wired to the
 /// circuit.
 ///
@@ -1204,7 +1100,7 @@ impl DacBridge {
 /// analog levels and the discrete plan are lowered by two passes that share no
 /// numbering. Resolving those names to circuit nodes is this table, built once
 /// when the module is wired and never touched again — which is why it lives
-/// beside the bridge declarations rather than in the rollback image.
+/// beside the port declarations rather than in the rollback image.
 #[derive(Clone)]
 enum AnalogProbeWiring {
     Solution {
@@ -1255,15 +1151,14 @@ pub struct ExternalProbeRequest {
     pub call: String,
 }
 
-/// The bridge declarations, fixed once the module is wired.
+/// The converter roots, fixed once the circuit is wired.
 ///
-/// Separate from the moving state because a bridge is added before the first
+/// Separate from the moving state because a root is added before the first
 /// trial and never during one, so a rollback image can share this table for
 /// the whole run without ever copying it.
 #[derive(Clone, Default)]
 struct Bridges {
-    adc: Vec<AdcBridge>,
-    dac: Vec<DacBridge>,
+    adc: Vec<ConverterRoot>,
 }
 
 /// A typed port that connects directly to the shared event domain. Electrical
@@ -1304,20 +1199,6 @@ pub struct HostEquilibriumImage {
     adc_decisions: Vec<Option<FourStateBit>>,
     adc_transition_times: Vec<Option<f64>>,
     probe_values: Vec<Option<f64>>,
-}
-
-/// One of a module's own A/D bridges, as a held-equilibrium threshold finding
-/// reads it.
-#[doc(hidden)]
-pub struct BoundaryThreshold<'a> {
-    /// The boundary net's spelling.
-    pub signal: &'a str,
-    pub positive: usize,
-    pub negative: usize,
-    pub low: f64,
-    pub high: f64,
-    /// Whether the bit the bridge publishes is X.
-    pub undefined: bool,
 }
 
 impl EventPort {
@@ -1414,7 +1295,7 @@ impl AnalogSolverInputs {
 /// One per host, kept across trials, because every one of these is written from
 /// scratch by the pass that reads it and none of them outlives the call that
 /// fills it. Allocating them per call made a settle cost a dozen `malloc`s to
-/// answer a question about two bridges — the boundary tables are a handful of
+/// answer a question about two ports — the boundary tables are a handful of
 /// entries wide, so the allocation dominated the arithmetic.
 ///
 /// One of them is instead deliberately *longer*-lived than a trial and says so
@@ -1427,39 +1308,13 @@ impl AnalogSolverInputs {
 /// one, and a host clone is welcome to start with empty ones.
 #[derive(Clone, Default)]
 struct TrialScratch {
-    /// Each D/A bridge's driven bit before and after one boundary settle.
-    ///
-    /// Bits rather than [`FourStateValue`]s, which are two heap planes each.
-    /// A bridge carries one bit of its signal, so its bit *is* what it drives
-    /// and comparing bits is comparing what the analog side sees.
-    dac_before: Vec<FourStateBit>,
-    dac_after: Vec<FourStateBit>,
-    /// Differential voltage each A/D bridge was sampled at.
+    /// The input each converter root was sampled at.
     sampled: Vec<f64>,
     /// The continuous-net probe bank one settle sampled.
     probes: Vec<Option<f64>>,
-    /// The bits one settle found moved, before they are composed into whole
-    /// signal values: `(A/D bridge index, new bit)`, in bridge order.
-    bit_drives: Vec<(usize, FourStateBit)>,
-    /// The A/D transitions one settle publishes — one entry per *signal*, not
-    /// per bit, because a vector boundary port publishes as one transition.
-    drives: Vec<(DigitalSignalId, FourStateValue)>,
-    /// The interpolated crossing times, paired with the bridge index.
-    crossings: Vec<(usize, f64)>,
-    /// Which of those crossings was dated at the trial's endpoint rather than
-    /// interpolated. Parallel to `bit_drives` and `crossings`, and reordered
-    /// with them by [`order_publications_by_crossing`].
-    ///
-    /// Per bridge rather than per trial because one pass can hold both kinds
-    /// at once: a bridge that published *before* the discrete half's write
-    /// keeps the instant the circuit gave it, while one found after that write
-    /// is dated where its cause is. A trial-wide flag answers for both and is
-    /// therefore wrong about one of them — see [`CandidateLedger`].
-    endpoint_dated: Vec<bool>,
     /// The boundary histories an acceptance would produce, computed before
     /// anything is committed so a chattering boundary can still be refused.
     adc_history: Vec<BoundaryNetHistory>,
-    dac_history: Vec<BoundaryNetHistory>,
     port_history: Vec<BoundaryNetHistory>,
     /// The candidate-scoped facts a rolled-back probe must not erase, held
     /// here for the life of one trial and parked on the circuit's scheduler
@@ -1471,7 +1326,7 @@ struct TrialScratch {
 
 /// The per-trial vectors, moved between [`TrialScratch`] and [`ActiveTrial`].
 ///
-/// A trial's own bookkeeping is parallel to the bridge tables and to the probe
+/// A trial's own bookkeeping is parallel to the converter roots and to the probe
 /// list, so every vector here is the same length on every trial of a run.
 /// Passing them back and forth rather than allocating a set per trial is what
 /// makes an opened trial cost no allocation at all.
@@ -1489,21 +1344,13 @@ struct TrialVectors {
     converter_samples: Vec<Option<f64>>,
     probe_values: Vec<Option<f64>>,
     adc_moved: Vec<bool>,
-    dac_moved: Vec<bool>,
-    /// Every D/A bridge's bit as the trial opened, before the discrete half
-    /// was given the chance to run. Parallel to `bridges.dac`.
-    ///
-    /// The trial's own `dac_moved` is written at the *end* of a settle pass,
-    /// which is after that pass has already had to decide how to date its A/D
-    /// crossings. This is the same question asked early enough to answer that.
-    dac_at_trial_start: Vec<FourStateBit>,
     /// Every discrete quantity an analog block reads, as the *store* held it
     /// when the trial opened. Parallel to `MixedSignalHost::discrete_inputs`.
     ///
-    /// The other half of the same early question, for the other half of the
-    /// digital-to-analog path: a variable the discrete half writes and the
-    /// analog equations read moves the continuous problem exactly as a D/A
-    /// bridge's level does, and moves it without any bridge bit changing.
+    /// A variable the discrete half writes and the analog equations read moves
+    /// the continuous problem exactly as a D/A converter's level does, and
+    /// moves it without any port bit changing. A settle pass has to know that
+    /// before it dates its A/D crossings, so it is asked against this image.
     ///
     /// Read from the store rather than from the analog device, so what it
     /// answers is "did the *digital* world move this". The device's own copy
@@ -1514,12 +1361,10 @@ struct TrialVectors {
     /// The drives that act from the first instant after the timepoint that
     /// moves them, as they stood once the activity due at the trial's own
     /// timepoint had run and before any crossing of the trial was published:
-    /// every D/A bridge's bit, every event port's bit (a converted output's is
-    /// the one compared) and every discrete read that takes its left limit.
-    /// Parallel to `bridges.dac`, `MixedSignalHost::event_ports` and
-    /// `MixedSignalHost::discrete_inputs`. See
-    /// [`MixedSignalHost::digital_feedback_into_interval`].
-    dac_after_endpoint: Vec<FourStateBit>,
+    /// every event port's bit (a converted output's is the one compared) and
+    /// every discrete read that takes its left limit. Parallel to
+    /// `MixedSignalHost::event_ports` and `MixedSignalHost::discrete_inputs`.
+    /// See [`MixedSignalHost::digital_feedback_into_interval`].
     ports_after_endpoint: Vec<Option<FourStateBit>>,
     discrete_after_endpoint: Vec<Option<f64>>,
 }
@@ -1533,14 +1378,14 @@ struct MixedState {
     digital: MixedCell<MixedDigital>,
     initial_digital: Option<MixedCell<MixedDigital>>,
     bridges: MixedCell<Bridges>,
-    /// Differential voltage each A/D bridge saw at the last accepted timepoint,
+    /// The input each converter root saw at the last accepted timepoint,
     /// which is the far end of the interval a threshold crossing is
     /// interpolated in. Parallel to `bridges.adc`.
     accepted_adc_voltages: Vec<f64>,
     /// Root detectors retain their comparator decision independently of the
     /// delayed value visible to HDL. Parallel to `bridges.adc`.
     accepted_adc_decisions: Vec<Option<FourStateBit>>,
-    /// Interpolated analog time of each A/D bridge's most recent accepted
+    /// Interpolated analog time of each converter root's most recent accepted
     /// transition, unquantized. Parallel to `bridges.adc`.
     accepted_adc_transition_times: Vec<Option<f64>>,
     /// The continuous-net potential each of the plan's probes read at the last
@@ -1548,16 +1393,13 @@ struct MixedState {
     /// Scheduled activations sample the trial's candidate solution; this bank
     /// provides accepted history and the initial values of explicit host drives.
     accepted_probe_values: Vec<Option<f64>>,
-    /// Recent accepted history of each A/D boundary net, parallel to
+    /// Recent accepted history of each converter root's decision, parallel to
     /// `bridges.adc`.
     adc_history: Vec<BoundaryNetHistory>,
-    /// Recent accepted history of each D/A boundary net, parallel to
-    /// `bridges.dac`.
-    dac_history: Vec<BoundaryNetHistory>,
     /// Recent accepted history of each event port, parallel to
     /// `MixedSignalHost::event_ports`. Only a converted port's entry is ever
     /// written: a shared converter stands between that port and the deck, so
-    /// its bit is a boundary net in exactly the sense a bridge's is, and a loop
+    /// its bit is a boundary net, and a loop
     /// closed through the converter moves it at every accepted timepoint. A
     /// pure event connection has no analog side to take part in one.
     port_history: Vec<BoundaryNetHistory>,
@@ -1582,7 +1424,7 @@ struct ActiveTrial {
     observation_refinement: Option<f64>,
     start_digital: bool,
     /// Whether the discrete half moved something the analog equations read,
-    /// anywhere in the circuit, inside this trial — a D/A bridge's bit or a
+    /// anywhere in the circuit, inside this trial — a converted output's bit or a
     /// discrete variable an analog block references, this instance's own or
     /// another enrolled instance's as the coordinator reports it.
     ///
@@ -1603,8 +1445,8 @@ struct ActiveTrial {
     /// a setup/hold-class error on a sampling edge.
     ///
     /// Nor is a movement the activity due at the trial's own timepoint makes
-    /// to a drive that acts from the first instant after it — a D/A bridge,
-    /// a converted output, a discrete read that takes its left limit. The
+    /// to a drive that acts from the first instant after it — a converted
+    /// output, a discrete read that takes its left limit. The
     /// solution at that timepoint holds the drive from before it, so nothing
     /// the movement does reaches this interval: a clock edge landing on the
     /// step's end leaves an unrelated crossing inside the step its own
@@ -1617,8 +1459,8 @@ struct ActiveTrial {
     /// can separate them, because re-solving lands on the movement again.
     digital_feedback: bool,
     /// Whether the drives the activity due at the trial's own timepoint left
-    /// have been imaged into `TrialVectors::dac_after_endpoint` and its
-    /// siblings: taken once, by the first settle pass, after that activity
+    /// have been imaged into `TrialVectors::ports_after_endpoint` and its
+    /// sibling: taken once, by the first settle pass, after that activity
     /// and before the trial publishes a crossing.
     endpoint_imaged: bool,
     /// Whether the analog solution itself stepped over this trial's interval:
@@ -1657,14 +1499,15 @@ struct ActiveTrial {
     /// a rejected trial has to put back.
     ///
     /// The rest of [`MixedState`] is not here because a trial cannot move it.
-    /// The bridge tables are declarations, and `add_adc_bridge` and
-    /// `add_dac_bridge` both `require_idle`, so no trial is open when one is
-    /// added. The accepted bank — voltages, transition times, probe values,
-    /// boundary histories, tick, time, `started` — is written at exactly one
-    /// place, [`MixedSignalHost::accept_trial`], and every refusal that
-    /// unwinds a trial there happens strictly before the first of those
-    /// writes. Copying them into an image per trial was copying values no
-    /// trial could have changed.
+    /// The converter roots are declarations, and
+    /// [`MixedSignalHost::add_converter_input_root`] requires an idle host, so
+    /// no trial is open when one is added. The accepted bank — voltages,
+    /// transition times, probe values, boundary histories, tick, time,
+    /// `started` — is written at exactly one place,
+    /// [`MixedSignalHost::accept_trial`], and every refusal that unwinds a
+    /// trial there happens strictly before the first of those writes. Copying
+    /// them into an image per trial was copying values no trial could have
+    /// changed.
     rollback: MixedCell<MixedDigital>,
     /// The analog device's solver inputs as they stood when the trial opened.
     ///
@@ -1702,7 +1545,7 @@ struct ActiveTrial {
     /// A solver assembles a residual at times that are not candidate accepted
     /// endpoints — an LTE probe, a static residual capture at a timepoint
     /// already committed — and each of those needs the module's continuous
-    /// equations and its D/A levels stamped. A probe trial delivers exactly
+    /// equations stamped. A probe trial delivers exactly
     /// that and nothing else: [`MixedSignalHost::accept_trial`] refuses it by
     /// name, so no route to committing one exists to be taken by mistake.
     probe: bool,
@@ -1718,7 +1561,7 @@ struct ActiveTrial {
     /// * `transition_times` — interpolated crossing times published during this
     ///   trial, parallel to `bridges.adc`, folded into the accepted state on
     ///   acceptance.
-    /// * `sampled_adc_voltages` — differential voltage each A/D bridge was last
+    /// * `sampled_adc_voltages` — the input each converter root was last
     ///   sampled at, parallel to `bridges.adc`. The last settle of the trial
     ///   that is accepted saw the accepted solution, so this becomes the far
     ///   end of the interval the next timepoint's crossings are interpolated
@@ -1727,15 +1570,15 @@ struct ActiveTrial {
     /// * `probe_values` — continuous-net probe values sampled during this
     ///   trial, parallel to `MixedSignalHost::analog_probes`, folded into the
     ///   accepted state on acceptance for the reason `sampled_adc_voltages` is.
-    /// * `adc_moved` / `dac_moved` — whether any settle of this trial moved
-    ///   each boundary net, parallel to `bridges.adc` and `bridges.dac`.
+    /// * `adc_moved` — whether any settle of this trial moved each converter
+    ///   root's decision, parallel to `bridges.adc`.
     vectors: TrialVectors,
 }
 
 /// Opaque, exact restart image for a settled mixed module.
 ///
 /// It retains the event queue, sequence counter, process resumptions, deferred
-/// updates, resolved drivers, bridge definitions, and accepted analog state.
+/// updates, resolved drivers, converter roots, and accepted analog state.
 #[derive(Clone)]
 pub struct MixedSignalCheckpoint {
     source_digest: String,
@@ -1980,7 +1823,7 @@ impl DiscreteAnalogInput {
     /// discrete value steps: the solution there is the left limit, and the new
     /// value acts from the first instant after it, so the step leaving the
     /// point restarts integration from it ([`MixedSignalHost::
-    /// candidate_discontinuity`]). A D/A bridge drives that way, and so does
+    /// candidate_discontinuity`]). A D/A converter drives that way, and so does
     /// every analog read of a discrete value, whatever reads it — `idt` and
     /// `laplace_*` integrate the old value up to the edge, a contribution
     /// charges a capacitor of the netlist from it — and through whatever
@@ -2052,8 +1895,7 @@ impl fmt::Debug for MixedSignalHost {
         f.debug_struct("MixedSignalHost")
             .field("instance", &self.instance)
             .field("source_digest", &self.source_digest)
-            .field("adc_bridges", &self.state.bridges.adc.len())
-            .field("dac_bridges", &self.state.bridges.dac.len())
+            .field("converter_roots", &self.state.bridges.adc.len())
             .field("accepted_time", &self.state.accepted_time)
             .field("trial_active", &self.trial.is_some())
             .finish()
@@ -2371,7 +2213,6 @@ impl MixedSignalHost {
                 accepted_adc_transition_times: Vec::new(),
                 accepted_probe_values: initial_probe_values,
                 adc_history: Vec::new(),
-                dac_history: Vec::new(),
                 port_history: Vec::new(),
                 accepted_tick: 0,
                 accepted_time: 0.0,
@@ -2482,7 +2323,6 @@ impl MixedSignalHost {
             *slot = probe.sample(&[]);
         }
         self.state.adc_history.fill(BoundaryNetHistory::default());
-        self.state.dac_history.fill(BoundaryNetHistory::default());
         self.state.port_history.fill(BoundaryNetHistory::default());
         self.state.accepted_tick = 0;
         self.state.accepted_time = 0.0;
@@ -2528,15 +2368,9 @@ impl MixedSignalHost {
     /// device, so there is one place to scale and this is it.
     ///
     /// What it does *not* scale is the boundary. The discrete half has no
-    /// multiplicity to begin with, and neither do the D/A bridges: a bridge
-    /// here is this route's stand-in for the connect module clause 7 would
-    /// insert on the net, built from the deck's supply and the XSPICE bridge
-    /// library's source resistance — the very numbers an explicit `d2a`
-    /// A-card instance beside it would use. That instance would not inherit
-    /// an X-card's `m`, and the analog route has no bridge to scale at all,
-    /// so scaling one here would be a rule the plain Verilog-A carve-out does
-    /// not have. It would also change only how stiffly the boundary is driven
-    /// rather than what it drives, which is not a module contribution.
+    /// multiplicity to begin with, and a converter on one of its ports is an
+    /// instance of its own beside this one: a `d2a` card there does not
+    /// inherit an X-card's `m`.
     #[doc(hidden)]
     pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), MixedSignalError> {
         self.require_idle("configure multiplicity")?;
@@ -2889,22 +2723,7 @@ impl MixedSignalHost {
                     && read_discrete_input(&self.state, input).map(f64::to_bits)
                         != was.map(f64::to_bits)
             });
-        read_moved || self.dac_level_moved(trial)
-    }
-
-    /// Whether some D/A bridge drives a different level than when `trial`
-    /// opened.
-    fn dac_level_moved(&self, trial: &ActiveTrial) -> bool {
-        self.state.bridges.dac.iter().any(|bridge| {
-            let level = |digital: &MixedDigital| {
-                bridge.driven_level(
-                    digital
-                        .read(bridge.signal)
-                        .map_or(FourStateBit::HighImpedance, |value| value.bit(bridge.bit)),
-                )
-            };
-            level(&trial.rollback) != level(&self.state.digital)
-        })
+        read_moved
     }
 
     /// Whether every step [`Self::candidate_discontinuity`] reports for the
@@ -2924,8 +2743,8 @@ impl MixedSignalHost {
     /// requested ([`Self::read_step_completion`]).
     ///
     /// The case is told by its origin. With nothing scheduled at this tick
-    /// when the trial opened ([`ActiveTrial::scheduled_activation`]), no A/D
-    /// or D/A bridge or converted port moved, and no `$discontinuity`, the
+    /// when the trial opened ([`ActiveTrial::scheduled_activation`]), no
+    /// converter root or converted port moved, and no `$discontinuity`, the
     /// discrete half ran only because an event input of this module moved. If
     /// every input that moved is one only the analog solution's sample moves
     /// ([`EventPort::solution_sample`]), the chain began with that sampling
@@ -2945,7 +2764,6 @@ impl MixedSignalHost {
             || self.analog.discontinuity_rising()
             || self.converted_output_changed()
             || trial.vectors.adc_moved.iter().any(|moved| *moved)
-            || self.dac_level_moved(trial)
         {
             return false;
         }
@@ -3039,8 +2857,8 @@ impl MixedSignalHost {
     }
 
     /// A converted output can jump, release its impedance, or start/retarget
-    /// a ramp. Preserve both integration restart and endpoint feedback dating
-    /// when the physical stamp moves from the host into a shared converter.
+    /// a ramp, so it restarts integration and dates the feedback at the
+    /// endpoint although the converter, not this module, stamps it.
     fn converted_output_changed(&self) -> bool {
         let Some(trial) = &self.trial else {
             return false;
@@ -3052,7 +2870,7 @@ impl MixedSignalHost {
     }
 
     /// Image the drives the activity due at this trial's own timepoint left,
-    /// once per trial: see `TrialVectors::dac_after_endpoint`. Taken after
+    /// once per trial: see `TrialVectors::ports_after_endpoint`. Taken after
     /// that activity has run and before the trial publishes a crossing: by
     /// the circuit for every enrolled instance before any of them settles,
     /// and otherwise by the first settle pass.
@@ -3064,7 +2882,6 @@ impl MixedSignalHost {
         if trial.endpoint_imaged {
             return Ok(());
         }
-        read_dac_bits(&self.state, &mut trial.vectors.dac_after_endpoint)?;
         trial.vectors.ports_after_endpoint.clear();
         trial.vectors.ports_after_endpoint.extend(
             self.event_ports
@@ -3087,11 +2904,11 @@ impl MixedSignalHost {
     ///
     /// [`Self::digital_feedback_since_trial_start`] counts every movement since
     /// the trial opened. That over-counts one kind: a drive that acts from the
-    /// first instant after the timepoint that moves it — a D/A bridge's bit, a
-    /// converted output, a discrete read or a deferred digital event — moved by
-    /// the activity due at the trial's own timepoint. The solution there holds
-    /// the drive from before it (`stamp_dac_bridges`, `left_limit_image`, the
-    /// shared converter's `dac_bridge_ramp_value`), so the step onto a clock
+    /// first instant after the timepoint that moves it — a converted output, a
+    /// discrete read or a deferred digital event — moved by the activity due at
+    /// the trial's own timepoint. The solution there holds the drive from
+    /// before it (`left_limit_image`, and the converter's own
+    /// `dac_bridge_ramp_value`), so the step onto a clock
     /// edge solves exactly what it would have solved without the edge, and a
     /// threshold an unrelated input crosses inside it keeps its own instant.
     /// Those drives count only from the image taken after that activity:
@@ -3125,9 +2942,6 @@ impl MixedSignalHost {
         }
         if !trial.endpoint_imaged {
             return Ok(false);
-        }
-        if dac_bits_differ(&self.state, &trial.vectors.dac_after_endpoint)? {
-            return Ok(true);
         }
         let converted_moved = self
             .event_ports
@@ -3219,38 +3033,13 @@ impl MixedSignalHost {
             .map(|(index, _)| self.analog.node_for_terminal(index))
     }
 
-    /// Called only at fresh circuit elaboration after all connection validation.
-    fn strip_event_boundaries(&mut self, nodes: &std::collections::BTreeSet<usize>) {
-        let bridges = self.state.bridges.make_mut();
+    /// Record the event nets this module's ports joined. Called only at fresh
+    /// circuit elaboration, after all connection validation.
+    fn enroll_event_ports(&mut self) {
         self.event_nodes
             .extend(self.event_ports.iter().map(|port| port.node));
-        self.event_nodes.extend(
-            bridges
-                .adc
-                .iter()
-                .filter(|bridge| !bridge.root_only && nodes.contains(&bridge.positive))
-                .map(|bridge| bridge.positive),
-        );
-        self.event_nodes.extend(
-            bridges
-                .dac
-                .iter()
-                .filter(|bridge| nodes.contains(&bridge.positive))
-                .map(|bridge| bridge.positive),
-        );
         self.event_nodes.sort_unstable();
         self.event_nodes.dedup();
-        bridges
-            .adc
-            .retain(|bridge| bridge.root_only || !nodes.contains(&bridge.positive));
-        bridges
-            .dac
-            .retain(|bridge| !nodes.contains(&bridge.positive));
-        self.state.accepted_adc_voltages = vec![0.0; bridges.adc.len()];
-        self.state.accepted_adc_decisions = vec![None; bridges.adc.len()];
-        self.state.accepted_adc_transition_times = vec![None; bridges.adc.len()];
-        self.state.adc_history = vec![BoundaryNetHistory::default(); bridges.adc.len()];
-        self.state.dac_history = vec![BoundaryNetHistory::default(); bridges.dac.len()];
         self.state.port_history = vec![BoundaryNetHistory::default(); self.event_ports.len()];
     }
 
@@ -3260,19 +3049,12 @@ impl MixedSignalHost {
     /// The matrix topology builder needs this before the first stamp: a
     /// conductance has nowhere to land unless its `(row, col)` already exists
     /// in the sparsity pattern. Analog terminals couple through the module's
-    /// own equations and D/A bridges couple their two nodes, so the union is
-    /// what a conservative dense block must span — the same answer, and for the
-    /// same reason, that `engine::matrix` computes for a `VerilogADevice`.
+    /// own equations, so they are what a conservative dense block must span —
+    /// the same answer, and for the same reason, that `engine::matrix` computes
+    /// for a `VerilogADevice`.
     #[doc(hidden)]
     pub fn coupled_nodes(&self) -> Vec<usize> {
         let mut nodes: Vec<usize> = analog_solver_nodes(&self.analog)
-            .chain(
-                self.state
-                    .bridges
-                    .dac
-                    .iter()
-                    .flat_map(|bridge| [bridge.positive, bridge.negative]),
-            )
             .filter(|node| *node > 0 && self.event_nodes.binary_search(node).is_err())
             .collect();
         nodes.sort_unstable();
@@ -3280,59 +3062,13 @@ impl MixedSignalHost {
         nodes
     }
 
-    /// The deck nodes this module drives through a D/A bridge, ground aside.
-    ///
-    /// Both endpoints of each bridge, because the pair is what it stamps: a
-    /// bridge referenced to a named supply moves that node as hard as it moves
-    /// its output.
-    ///
-    /// Two callers need exactly this set, for the same reason and on the same
-    /// side of it as the XSPICE `dac_bridge`. Generic transient voltage LTE
-    /// cannot judge these nodes: at a scheduled edge the bridge's source moves
-    /// discontinuously, the predictor still carries the pre-edge slope, and the
-    /// difference it reports is the edge itself rather than truncation error —
-    /// no smaller step removes it, so the controller walks the step down to the
-    /// solver floor chasing it. And a force-accepted point must not have the
-    /// global voltage-delta limiter clip the same edge back toward the level it
-    /// just left. `xspice::models::bridges` answers both questions this way for
-    /// its own `out` port, and `xspice::XspiceInstance` publishes it through
-    /// `transient_voltage_lte_excluded_nodes`; a mixed module's D/A output is
-    /// the same object with the same step semantics.
-    ///
-    /// Only bridges that survived elaboration are here: a boundary that landed
-    /// on a pure event net has no analog node to speak of and
-    /// `strip_event_boundaries` has already removed it.
-    #[doc(hidden)]
-    pub fn dac_bridge_nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.state
-            .bridges
-            .dac
-            .iter()
-            .flat_map(|bridge| [bridge.positive, bridge.negative])
-            .filter(|node| *node > 0)
-    }
-
-    /// Whether one of this module's D/A bridges drives a deck net against node
-    /// 0: its Thevenin branch has node 0 at one end. An A/D bridge only senses
-    /// its net, and stamps nothing.
-    #[doc(hidden)]
-    pub fn drives_against_ground(&self) -> bool {
-        self.state
-            .bridges
-            .dac
-            .iter()
-            .any(|bridge| bridge.positive == 0 || bridge.negative == 0)
-    }
-
     /// Whether this module meets the analog solution other than through an
     /// event net a code model shares: an electrical terminal its analog block
-    /// reads or drives, or an A/D or D/A bridge of its own, the input root of
-    /// a converter that feeds it among them ([`Self::add_converter_input_root`]).
+    /// reads or drives, or the input root of a converter that feeds it
+    /// ([`Self::add_converter_input_root`]).
     #[doc(hidden)]
     pub fn meets_analog_solution(&self) -> bool {
-        !self.state.bridges.adc.is_empty()
-            || !self.state.bridges.dac.is_empty()
-            || self.electrical_terminal_nodes().any(|node| node > 0)
+        !self.state.bridges.adc.is_empty() || self.electrical_terminal_nodes().any(|node| node > 0)
     }
 
     /// The event nets this module drives: its output and inout event ports.
@@ -3347,19 +3083,13 @@ impl MixedSignalHost {
             .map(|port| port.node)
     }
 
-    /// One endpoint per discrete port, excluding ground. Root-only detectors
-    /// are observations of a physical node, not additional event endpoints.
-    /// Count the linked port once, independently of its conversion machinery.
+    /// One endpoint per discrete port, excluding ground. A converter root is an
+    /// observation of a physical node, not another event endpoint.
     #[doc(hidden)]
     pub fn boundary_port_nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.state
-            .bridges
-            .adc
+        self.event_ports
             .iter()
-            .filter(|bridge| !bridge.root_only)
-            .map(|bridge| bridge.positive)
-            .chain(self.state.bridges.dac.iter().map(|bridge| bridge.positive))
-            .chain(self.event_ports.iter().map(|port| port.node))
+            .map(|port| port.node)
             .filter(|node| *node > 0)
     }
 
@@ -3636,49 +3366,32 @@ impl MixedSignalHost {
         self.boundary_net_names = std::sync::Arc::new(names);
     }
 
-    /// Signal names and electrical endpoints of the built-in boundaries.
-    /// Wiring is available before digital startup, so circuit elaboration can
-    /// validate it against event ports declared by later instances.
+    /// Each discrete port's signal name and the node it connects to. Wiring is
+    /// available before digital startup, so circuit elaboration can validate it
+    /// against event ports declared by later instances.
     #[doc(hidden)]
     pub fn boundary_connections(&self) -> impl Iterator<Item = (&str, usize)> + '_ {
-        self.state
-            .bridges
-            .adc
-            .iter()
-            .filter(|bridge| !bridge.root_only)
-            .flat_map(|bridge| {
-                [
-                    (bridge.signal_name.as_str(), bridge.positive),
-                    (bridge.signal_name.as_str(), bridge.negative),
-                ]
-            })
-            .chain(self.state.bridges.dac.iter().flat_map(|bridge| {
-                [
-                    (bridge.signal_name.as_str(), bridge.positive),
-                    (bridge.signal_name.as_str(), bridge.negative),
-                ]
-            }))
-            .chain(self.event_ports.iter().map(|port| {
-                (
-                    self.state
-                        .digital
-                        .plan()
-                        .signal(port.signal)
-                        .unwrap()
-                        .name
-                        .as_str(),
-                    port.node,
-                )
-            }))
+        self.event_ports.iter().map(|port| {
+            (
+                self.state
+                    .digital
+                    .plan()
+                    .signal(port.signal)
+                    .unwrap()
+                    .name
+                    .as_str(),
+                port.node,
+            )
+        })
     }
 
     /// Every boundary net's committed four-state value, paired with the circuit
     /// node the deck attached it to and with which half of the boundary it came
     /// from.
     ///
-    /// Both bridge directions are reported, and the direction is reported with
-    /// them: an A/D bridge's signal is what the module *read* off that node and
-    /// a D/A bridge's is what it *drove* onto it. Those are different claims
+    /// Both port directions are reported, and the direction is reported with
+    /// them: an input's signal is what the module *read* off that node and an
+    /// output's is what it *drove* onto it. Those are different claims
     /// about the same net and they disagree for as long as the analog node
     /// takes to cross the reader's threshold, so a caller that has to name one
     /// value for the net needs to know which is which. Speculative state is
@@ -3724,28 +3437,6 @@ impl MixedSignalHost {
                 };
                 sink(node, port.signal, bit, source);
             }
-        }
-        for bridge in self
-            .state
-            .bridges
-            .adc
-            .iter()
-            .filter(|bridge| !bridge.root_only)
-        {
-            sink(
-                bridge.positive,
-                bridge.driven_signal(),
-                bridge.bit,
-                BoundaryBitSource::Sampled,
-            );
-        }
-        for bridge in &self.state.bridges.dac {
-            sink(
-                bridge.positive,
-                bridge.signal,
-                bridge.bit,
-                BoundaryBitSource::Driven,
-            );
         }
     }
 
@@ -3813,10 +3504,7 @@ impl MixedSignalHost {
     }
 
     /// Every process of this module a change of `signal` wakes, named.
-    fn waking(&self, signal: Option<DigitalSignalId>) -> Vec<String> {
-        let Some(signal) = signal else {
-            return Vec::new();
-        };
+    fn waking(&self, signal: DigitalSignalId) -> Vec<String> {
         self.state
             .digital
             .plan()
@@ -3850,64 +3538,13 @@ impl MixedSignalHost {
 
     /// Record that one vector boundary port's bits are one word.
     ///
-    /// A declaration, like a bridge: taken while the module is being wired and
+    /// A declaration, like a port: taken while the module is being wired and
     /// never during a trial, which is why it is refused on a running host
     /// rather than merged into one.
     #[doc(hidden)]
     pub fn declare_boundary_bus(&mut self, bus: BoundaryBus) -> Result<(), MixedSignalError> {
         self.require_idle("declare a boundary bus")?;
         self.boundary_buses.push(bus);
-        Ok(())
-    }
-
-    /// Add an analog-to-digital bridge with hysteresis onto one bit of
-    /// `signal`.
-    ///
-    /// `bit` is `0` for a scalar net and the bit's own position for one
-    /// conductor of a vector. `nodes` is the `(positive, negative)` circuit-node
-    /// pair the boundary is sampled across, where `0` is ground — one argument
-    /// because it is one differential net, which is how every reader of the
-    /// bridge tables treats it.
-    pub fn add_adc_bridge(
-        &mut self,
-        signal: &str,
-        bit: u32,
-        nodes: (usize, usize),
-        low_threshold: f64,
-        high_threshold: f64,
-    ) -> Result<(), MixedSignalError> {
-        let (positive, negative) = nodes;
-        self.require_idle("add a bridge")?;
-        if !low_threshold.is_finite()
-            || !high_threshold.is_finite()
-            || low_threshold > high_threshold
-        {
-            return Err(MixedSignalError::InvalidBridge {
-                detail: "A/D thresholds must be finite and low <= high".into(),
-            });
-        }
-        let (id, width) = self.signal_bit(signal, bit)?;
-        let range = self.state.digital.declared_range(id);
-        self.max_circuit_node = self.max_circuit_node.max(positive).max(negative);
-        self.state.bridges.make_mut().adc.push(AdcBridge {
-            signal: Some(id),
-            bit,
-            signal_name: boundary_net_name(signal, bit, width, range),
-            positive,
-            negative,
-            low: low_threshold,
-            high: high_threshold,
-            root_only: false,
-            threshold_behavior: crate::xspice::AnalogThresholdBehavior::Hysteresis,
-            converter_input: None,
-            converter_threshold: 0,
-            decides_by_located: false,
-            quiet: crate::xspice::ThresholdQuiet::default(),
-        });
-        self.state.accepted_adc_voltages.push(0.0);
-        self.state.accepted_adc_decisions.push(None);
-        self.state.accepted_adc_transition_times.push(None);
-        self.state.adc_history.push(BoundaryNetHistory::default());
         Ok(())
     }
 
@@ -3936,7 +3573,7 @@ impl MixedSignalHost {
             .bridges
             .adc
             .iter()
-            .filter(|bridge| bridge.converter_input.as_ref() == Some(&input))
+            .filter(|bridge| bridge.converter_input == input)
             .count();
         // A second threshold on one element is a second net crossing, and is
         // named apart; the first keeps the name every existing image hashes.
@@ -3945,20 +3582,15 @@ impl MixedSignalHost {
         } else {
             format!("#{ordinal}")
         };
-        self.state.bridges.make_mut().adc.push(AdcBridge {
-            signal: None,
-            bit: 0,
+        self.state.bridges.make_mut().adc.push(ConverterRoot {
             signal_name: format!(
                 "{instance_name}.{}[{}]{suffix}",
                 threshold.port, threshold.element
             ),
-            positive: 0,
-            negative: 0,
             low: threshold.low,
             high: threshold.high,
-            root_only: true,
             threshold_behavior: threshold.behavior,
-            converter_input: Some(input),
+            converter_input: input,
             converter_threshold: ordinal,
             decides_by_located,
             quiet: threshold.quiet,
@@ -3986,20 +3618,19 @@ impl MixedSignalHost {
             if !bridge.decides_by_located {
                 continue;
             }
-            if let Some((instance, port, element)) = &bridge.converter_input {
-                let located = self
-                    .scratch
-                    .ledger
-                    .decided(index, trial.time_seconds)
-                    .map(HeldCrossing::located);
-                hand(
-                    *instance,
-                    port,
-                    *element,
-                    bridge.converter_threshold,
-                    located,
-                );
-            }
+            let (instance, port, element) = &bridge.converter_input;
+            let located = self
+                .scratch
+                .ledger
+                .decided(index, trial.time_seconds)
+                .map(HeldCrossing::located);
+            hand(
+                *instance,
+                port,
+                *element,
+                bridge.converter_threshold,
+                located,
+            );
         }
     }
 
@@ -4014,61 +3645,17 @@ impl MixedSignalHost {
             return Ok(());
         };
         for (index, bridge) in self.state.bridges.adc.iter().enumerate() {
-            if let Some((instance, port, element)) = &bridge.converter_input {
-                let value = sample(*instance, port, *element, bridge.converter_threshold)
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| MixedSignalError::InvalidBridge {
-                        detail: format!(
-                            "converter input '{}' has no finite analog sample",
-                            bridge.signal_name
-                        ),
-                    })?;
-                trial.vectors.converter_samples[index] = Some(value);
-            }
+            let (instance, port, element) = &bridge.converter_input;
+            let value = sample(*instance, port, *element, bridge.converter_threshold)
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| MixedSignalError::InvalidBridge {
+                    detail: format!(
+                        "converter input '{}' has no finite analog sample",
+                        bridge.signal_name
+                    ),
+                })?;
+            trial.vectors.converter_samples[index] = Some(value);
         }
-        Ok(())
-    }
-
-    /// Add a digital-to-analog Thevenin bridge driven by one bit of `signal`.
-    ///
-    /// `bit` and `nodes` are read exactly as [`Self::add_adc_bridge`] reads
-    /// them.
-    pub fn add_dac_bridge(
-        &mut self,
-        signal: &str,
-        bit: u32,
-        nodes: (usize, usize),
-        low_level: f64,
-        high_level: f64,
-        output_resistance: f64,
-    ) -> Result<(), MixedSignalError> {
-        let (positive, negative) = nodes;
-        self.require_idle("add a bridge")?;
-        if !low_level.is_finite()
-            || !high_level.is_finite()
-            || !output_resistance.is_finite()
-            || output_resistance <= 0.0
-        {
-            return Err(MixedSignalError::InvalidBridge {
-                detail:
-                    "D/A levels must be finite and output resistance must be finite and positive"
-                        .into(),
-            });
-        }
-        let (id, width) = self.signal_bit(signal, bit)?;
-        let range = self.state.digital.declared_range(id);
-        self.max_circuit_node = self.max_circuit_node.max(positive).max(negative);
-        self.state.bridges.make_mut().dac.push(DacBridge {
-            signal: id,
-            bit,
-            signal_name: boundary_net_name(signal, bit, width, range),
-            positive,
-            negative,
-            low: low_level,
-            high: high_level,
-            resistance: output_resistance,
-        });
-        self.state.dac_history.push(BoundaryNetHistory::default());
         Ok(())
     }
 
@@ -4123,14 +3710,14 @@ impl MixedSignalHost {
     /// The solver's rollbackable probe. `stamp_xspice_transient_trial` is the
     /// same shape one layer out: evaluate, stamp, restore, decide nothing. A
     /// probe is what lets a Newton iteration see this module's continuous
-    /// equations and its D/A levels without the boundary having been decided,
+    /// equations without the boundary having been decided,
     /// and what lets a residual be assembled at a timepoint that is not a
     /// candidate endpoint at all, such as an LTE probe.
     ///
     /// The static residual a Xyce OneStep step keeps is not a probe. It is
     /// read by [`Self::stamp_static_dae`] from the settled acceptance trial
-    /// before that trial prepares and commits, so its D/A levels are the
-    /// trial's left limit, the levels the step into the timepoint was solved
+    /// before that trial prepares and commits, so the discrete values it reads
+    /// are the trial's left limit, those the step into the timepoint was solved
     /// with.
     ///
     /// The one difference from [`Self::begin_trial`] is the monotonicity check.
@@ -4304,11 +3891,9 @@ impl MixedSignalHost {
         }
 
         // Taken before anything in this function can run the discrete half,
-        // so the settle pass can tell a boundary this trial moved from one
-        // that was already where it is. Both halves of the digital-to-analog
-        // path are imaged, because either one changes the continuous problem
-        // inside the step and the dating rule cannot tell them apart.
-        read_dac_bits(&self.state, &mut self.scratch.trial.dac_at_trial_start)?;
+        // so the settle pass can tell a discrete read this trial moved from one
+        // that was already where it is. A converted output is told the same way
+        // from the trial's own rollback image.
         read_discrete_inputs(
             &self.state,
             &self.discrete_inputs,
@@ -4408,10 +3993,6 @@ impl MixedSignalHost {
         vectors
             .adc_moved
             .resize(self.state.bridges.adc.len(), false);
-        vectors.dac_moved.clear();
-        vectors
-            .dac_moved
-            .resize(self.state.bridges.dac.len(), false);
         self.trial = Some(ActiveTrial {
             observation_refinement: None,
             start_digital,
@@ -4451,7 +4032,7 @@ impl MixedSignalHost {
     /// Record that some enrolled instance's discrete half moved something an
     /// analog block reads inside this trial.
     ///
-    /// One instance's D/A bridge and another's A/D bridge can sit on one deck
+    /// One instance's D/A converter and another's A/D converter can sit on one deck
     /// node, and one instance's discrete variable steers the current its own
     /// analog block pushes into a node any other instance may sense, so what
     /// moved need not belong to the instance whose crossing is being dated.
@@ -4471,7 +4052,7 @@ impl MixedSignalHost {
     /// for itself; the coordinator owns the wheel every enrolled instance
     /// schedules into and reports its answer here. The fact is the circuit's
     /// rather than this instance's on purpose: one instance's clock and
-    /// another's D/A bridge can meet on one deck node, so the question a
+    /// another's D/A converter can meet on one deck node, so the question a
     /// boundary move has to be judged against is whether *anything* was
     /// scheduled to run at this timepoint. See
     /// [`ActiveTrial::scheduled_activation`].
@@ -4493,9 +4074,9 @@ impl MixedSignalHost {
         }
     }
 
-    /// Whether the discrete half has moved anything this instance's analog
-    /// equations read since the open trial began — a D/A bridge's bit, or a
-    /// discrete variable an analog block references.
+    /// Whether the discrete half has moved anything the analog equations read
+    /// of this instance since the open trial began — a converted output's bit,
+    /// or a discrete variable an analog block references.
     ///
     /// Both halves are asked of the *store*, against the image of it taken
     /// before anything in the trial could run the discrete half, so what is
@@ -4509,9 +4090,7 @@ impl MixedSignalHost {
         let Some(trial) = self.trial.as_ref() else {
             return Ok(false);
         };
-        if self.converted_output_changed()
-            || dac_bits_differ(&self.state, &trial.vectors.dac_at_trial_start)?
-        {
+        if self.converted_output_changed() {
             return Ok(true);
         }
         Ok(discrete_reads_differ(
@@ -4656,8 +4235,8 @@ impl MixedSignalHost {
         Ok(())
     }
 
-    /// Stamp both the module's continuous equations and every active D/A
-    /// bridge at a point the solver has already settled on.
+    /// Stamp the module's continuous equations at a point the solver has
+    /// already settled on.
     ///
     /// The accepted-point evaluation, the candidate inspection and the
     /// module's own tests all take this entry: whatever the analog half
@@ -4784,7 +4363,7 @@ impl MixedSignalHost {
                 .try_stamp(circuit_voltages, &mut matrix_add, &mut rhs_add)
                 .map_err(|error| classify(&error))?;
         }
-        self.stamp_dac_bridges(&mut matrix_add, &mut rhs_add)
+        Ok(())
     }
 
     /// Observe the already settled candidate without running HDL, resampling
@@ -4836,62 +4415,7 @@ impl MixedSignalHost {
                 &mut rhs_add,
                 rspice_veriloga::vm::VerilogAEvaluationMode::StaticDaeProbe,
             )
-            .map_err(analog_error)?;
-        self.stamp_dac_bridges(&mut matrix_add, &mut rhs_add)
-    }
-
-    pub(crate) fn stamp_dac_bridges<M, R>(
-        &self,
-        matrix_add: &mut M,
-        rhs_add: &mut R,
-    ) -> Result<(), MixedSignalError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
-        // The left limit, as every digital-to-analog path drives it (see
-        // `xspice::models::bridges`'s `dac_bridge_ramp_value`): a bit this
-        // trial's own activations moved changes the drive from the first
-        // instant after the trial's timepoint, so the solution AT it is solved
-        // with the bit the trial opened with. The move is still reported, by
-        // `candidate_discontinuity`, so the step leaving this timepoint restarts
-        // integration from it. An operating point has no "before" to hold: it
-        // is solved at the settled state, which is what its zero interval says.
-        let digital = match &self.trial {
-            Some(trial) if trial.timestep_seconds > 0.0 => &trial.rollback,
-            _ => &self.state.digital,
-        };
-        for bridge in &self.state.bridges.dac {
-            let value =
-                digital
-                    .read(bridge.signal)
-                    .ok_or_else(|| MixedSignalError::InvalidBridge {
-                        detail: format!("D/A signal `{}` disappeared", bridge.signal_name),
-                    })?;
-            let Some(level) = bridge.driven_level(value.bit(bridge.bit)) else {
-                continue;
-            };
-            let conductance = 1.0 / bridge.resistance;
-            // Ground has no matrix row, so a bridge referred to it stamps only
-            // its live side. Stamping row `0` for it would land on whichever
-            // node occupies the first row — including, for a module whose own
-            // first terminal is there, its own equation.
-            let positive = matrix_row(bridge.positive);
-            let negative = matrix_row(bridge.negative);
-            if let Some(row) = positive {
-                matrix_add(row, row, conductance);
-                rhs_add(row, conductance * level);
-            }
-            if let Some(row) = negative {
-                matrix_add(row, row, conductance);
-                rhs_add(row, -conductance * level);
-            }
-            if let (Some(positive), Some(negative)) = (positive, negative) {
-                matrix_add(positive, negative, -conductance);
-                matrix_add(negative, positive, -conductance);
-            }
-        }
-        Ok(())
+            .map_err(analog_error)
     }
 
     /// Ask the transient controller to solve at the earliest A/D crossing this
@@ -4931,7 +4455,7 @@ impl MixedSignalHost {
     /// causes later is not, and the next interval interpolates it from a sample
     /// that is the right limit. Whether any drive in the circuit stepped at the
     /// accepted point is supplied by the caller, `opened_on_drive_step`: one
-    /// instance's D/A bridge and another's A/D bridge can share a deck node, so
+    /// instance's D/A converter and another's A/D converter can share a deck node, so
     /// the circuit asks for every instance at once.
     #[doc(hidden)]
     pub fn boundary_refinement_time(
@@ -4995,48 +4519,24 @@ impl MixedSignalHost {
         Ok(earliest)
     }
 
-    /// Sample all A/D bridges from one converged candidate, publish each
-    /// transition at its own instant in ascending crossing order, and settle
-    /// every same-time delta cycle. Returns true when digital activity changed
-    /// any D/A input and Newton must be repeated at the same timestamp.
+    /// Read every converter root from one converged candidate, publish what the
+    /// analog half's own events write, and settle every same-time delta cycle.
+    /// Returns true when digital activity changed something the analog
+    /// equations read and Newton must be repeated at the same timestamp.
     ///
-    /// Each transition is dated by interpolating its threshold crossing inside
-    /// the trial's step, by the same rule the Xyce DIG code models date theirs
-    /// — [`threshold_crossing_time`]. That instant is kept unquantized in the
-    /// accepted state, it is what every process the transition wakes reads as
-    /// `$abstime`, and the digital slot it is published into is the tick
-    /// *nearest* it, because Verilog-AMS LRM 2.4 section 7.3.6.1 places an
-    /// analog event in the digital domain at the nearest digital time tick.
+    /// A root's transition is dated by interpolating its threshold crossing
+    /// inside the trial's step, by the same rule the Xyce DIG code models date
+    /// theirs — [`threshold_crossing_time`]. The converter publishes what it
+    /// decided; the circuit's coordinator puts that on the tick nearest the
+    /// event, because Verilog-AMS LRM 2.4 section 7.3.6.1 places an analog
+    /// event in the digital domain at the nearest digital time tick
+    /// ([`MixedDigitalCoordinator::publish_converter_inputs_with`]).
     ///
-    /// Two bridges that crossed at two instants are two events. They are
-    /// published one after the other, earliest first, each at its own tick —
-    /// not as one bank at the latest of their ticks, which would delay the
-    /// earlier one by a whole tick and report its `$abstime` as the later
-    /// one's.
-    ///
-    /// Nearest here and floored in [`Self::begin_trial`] are not a
+    /// Nearest there and floored in [`Self::begin_trial`] are not a
     /// contradiction, because they quantize two different quantities — see
-    /// this module's "three time bases". That one floors *the trial's*
-    /// timestamp to bound how far the digital world may be advanced. This one
-    /// rounds *the transition's* timestamp to name the tick its event belongs
-    /// to, and the standard fixes that at the nearest tick.
-    ///
-    /// The `max` is what keeps the rounding one-directional. A crossing in the
-    /// lower half of the trial's tick rounds to the tick before it, which is a
-    /// slot the digital world has already left, so the clamp publishes it here
-    /// instead; a crossing in the upper half rounds to the tick after, which is
-    /// still ahead and is left alone. The mark it is clamped against belongs to
-    /// the *trial*, not to this pass (`ActiveTrial::published_tick`), because a
-    /// later Newton iteration of the same trial can interpolate a root behind
-    /// one already published. Nothing is queued between the crossing and here
-    /// to reorder against, because [`Self::begin_trial`] has already refused a
-    /// step that passed a scheduled event.
-    ///
-    /// Only the crossing's zero-delay consequences execute at this physical
-    /// time. Its reporting tick — nearest to the crossing, then clamped
-    /// forward, which is this lane's quantization and not the ceiling the
-    /// other event kernel's wakes take — does not authorize draining unrelated
-    /// timers; those remain pending until analog time reaches their timestamp.
+    /// this module's "three time bases". Flooring *the trial's* timestamp
+    /// bounds how far the digital world may be advanced; rounding *the
+    /// transition's* names the tick its event belongs to.
     pub fn settle_analog_bridges(
         &mut self,
         circuit_voltages: &[f64],
@@ -5098,7 +4598,7 @@ impl MixedSignalHost {
             });
         }
         self.validate_solution(circuit_voltages, pass)?;
-        // Borrowed for the whole pass, so the bridge tables and the store can
+        // Borrowed for the whole pass, so the converter roots and the store can
         // be read while the working vectors are written. Handed back at every
         // exit — the `?`s below give up their allocations rather than their
         // correctness, and each of those refusals ends the run.
@@ -5124,7 +4624,6 @@ impl MixedSignalHost {
         timestep_seconds: f64,
         circuit_voltages: &[f64],
     ) -> Result<bool, MixedSignalError> {
-        read_dac_bits(&self.state, &mut scratch.dac_before)?;
         fill_analog_probes(&self.analog_probes, circuit_voltages, &mut scratch.probes);
         let start = self.trial.as_ref().is_some_and(|trial| trial.start_digital);
         if start
@@ -5143,9 +4642,8 @@ impl MixedSignalHost {
         // Established after the discrete half has run and before the first
         // crossing of this pass is dated: whether the digital world moved
         // something the analog equations read over this interval is what
-        // decides how to date one, and the trial's own `dac_moved` and the
-        // device's own copy of the discrete reads are not written until the
-        // end of the pass.
+        // decides how to date one, and the device's own copy of the discrete
+        // reads is not written until the end of the pass.
         if self.digital_feedback_into_interval()?
             && let Some(trial) = self.trial.as_mut()
         {
@@ -5164,37 +4662,23 @@ impl MixedSignalHost {
         if digital_feedback && let Some(trial) = self.trial.as_ref() {
             scratch.ledger.arm(time_seconds, &trial.vectors.adc_moved);
         }
-        scratch.bit_drives.clear();
-        scratch.drives.clear();
-        scratch.crossings.clear();
-        scratch.endpoint_dated.clear();
         scratch.sampled.clear();
         for (index, bridge) in self.state.bridges.adc.iter().enumerate() {
-            let voltage = if bridge.converter_input.is_some() {
-                self.trial
-                    .as_ref()
-                    .and_then(|trial| trial.vectors.converter_samples[index])
-                    .ok_or_else(|| MixedSignalError::InvalidBridge {
-                        detail: format!(
-                            "converter input '{}' was not sampled in this trial",
-                            bridge.signal_name
-                        ),
-                    })?
-            } else {
-                node_voltage(circuit_voltages, bridge.positive)
-                    - node_voltage(circuit_voltages, bridge.negative)
-            };
+            let voltage = self
+                .trial
+                .as_ref()
+                .and_then(|trial| trial.vectors.converter_samples[index])
+                .ok_or_else(|| MixedSignalError::InvalidBridge {
+                    detail: format!(
+                        "converter input '{}' was not sampled in this trial",
+                        bridge.signal_name
+                    ),
+                })?;
             scratch.sampled.push(voltage);
-            let held = if bridge.root_only {
-                self.trial
-                    .as_ref()
-                    .and_then(|trial| trial.vectors.adc_decisions[index])
-            } else {
-                self.state
-                    .digital
-                    .read(bridge.driven_signal())
-                    .map(|value| value.bit(bridge.bit))
-            };
+            let held = self
+                .trial
+                .as_ref()
+                .and_then(|trial| trial.vectors.adc_decisions[index]);
             let previous = self
                 .state
                 .started
@@ -5232,10 +4716,6 @@ impl MixedSignalHost {
             let Some((bit, threshold)) = bridge.decision(voltage, previous, held) else {
                 continue;
             };
-            // Compared as a bit rather than by building the value the bridge
-            // would publish: a bridge carries one bit, and a `FourStateValue`
-            // is two heap planes, so building one to discover the boundary has
-            // not moved was an allocation for the common answer.
             if held == Some(bit) {
                 continue;
             }
@@ -5244,10 +4724,10 @@ impl MixedSignalHost {
             // there is no interior root to interpolate towards: the transition
             // is this endpoint's own.
             //
-            // Asked of this bridge rather than of the trial, because the
+            // Asked of this root rather than of the trial, because the
             // movement may have happened in a Newton probe the solver has
-            // already rolled back, and because a bridge that published before
-            // it crossed on the circuit's own account and keeps its instant.
+            // already rolled back, and because a root that moved before it
+            // crossed on the circuit's own account and keeps its instant.
             //
             // The endpoint is also the only instant for a crossing that
             // leaves a threshold the accepted sample sat on exactly by no more
@@ -5276,204 +4756,72 @@ impl MixedSignalHost {
                     threshold,
                 )
             };
-            if bridge.root_only {
-                // Kept across the rollback that lands the root, for the
-                // landing to decide by; see `CandidateLedger`. Only a
-                // crossing the root will land on is kept: one inside the
-                // interval by more than the root's window. What it decides is
-                // the state just past the threshold crossed, which is not
-                // `bit` where one step crossed both edges of a band.
-                let start = self.state.accepted_time;
-                let rising = voltage > self.state.accepted_adc_voltages[index];
-                let past = if rising {
-                    threshold.next_up()
-                } else {
-                    threshold.next_down()
-                };
-                let first_landing = first_landing_after(start, self.analog_step_floor);
-                if bridge.decides_by_located
-                    && !carried
-                    && time_seconds - crossing
-                        > endpoint_root_window(time_seconds, start, self.analog_step_floor)
-                    && let Some((past, _)) = bridge.decision(past, previous, held)
-                    && held != Some(past)
-                {
-                    // A crossing before the first instant the root may land
-                    // on, at the accepted point itself or within a solver
-                    // floor of it, has no interior to land in: the root would
-                    // take a floor step only to date it where it is dated
-                    // now. It decides this candidate instead, when nothing
-                    // it causes the converter to do comes before the
-                    // candidate: its edge's delay, or for an entry into the
-                    // band the timeout before the X. A ramp whose accepted
-                    // point fell exactly on a band edge took a floor step at
-                    // each entry.
-                    let quiet = if past == FourStateBit::Unknown {
-                        bridge.quiet.band
-                    } else {
-                        bridge.quiet.edge
-                    };
-                    let decided_here = crossing < first_landing && time_seconds - start <= quiet;
-                    scratch.ledger.locate(
-                        index,
-                        HeldCrossing {
-                            time: crossing,
-                            bit: past,
-                            threshold,
-                            direction: if rising { 1.0 } else { -1.0 },
-                            landing: if decided_here {
-                                time_seconds
-                            } else {
-                                root_landing(crossing, start, first_landing)
-                            },
-                            decided_at: decided_here.then_some(time_seconds),
-                        },
-                    );
-                }
-                if let Some(trial) = self.trial.as_mut() {
-                    trial.vectors.adc_decisions[index] = Some(bit);
-                    trial.vectors.transition_times[index] = Some(crossing);
-                    trial.vectors.adc_moved[index] = true;
-                }
-                continue;
-            }
-            scratch.bit_drives.push((index, bit));
-            scratch.crossings.push((index, crossing));
-            scratch.endpoint_dated.push(carried);
-        }
-        // Each transition carries its own instant, so the pass publishes in
-        // ascending crossing order rather than as one bank: two bridges that
-        // crossed at different times are two events, and collapsing them onto
-        // the later one's tick delays the earlier one by a whole tick.
-        order_publications_by_crossing(
-            &mut scratch.bit_drives,
-            &mut scratch.crossings,
-            &mut scratch.endpoint_dated,
-        );
-        // Sampled from the same converged candidate the bridges were, and
-        // published into the store *before* the transitions that wake the
-        // processes reading it. That ordering is what makes the standard's own
-        // sampler exact: `always @(posedge clk) x = V(in);` wakes in the delta
-        // cycle this publish opens, and reads the analog solution the edge it
-        // woke on was itself detected in — Verilog-AMS LRM 2.4 section
-        // 7.3.6.3's "analog value calculated for the time corresponding to a
-        // real promotion of the digital time", with the two domains at one
-        // timepoint and nothing to interpolate between.
-        fill_analog_probes(&self.analog_probes, circuit_voltages, &mut scratch.probes);
-        // Carried by the trial rather than seeded here, so the running maximum
-        // spans every Newton iteration of it — see `ActiveTrial::published_tick`.
-        let mut published_tick = self
-            .trial
-            .as_ref()
-            .map_or(tick, |trial| trial.published_tick);
-        let mut group = 0;
-        while group < scratch.crossings.len() {
-            let crossing = scratch.crossings[group].1;
-            let end = scratch.crossings[group..]
-                .iter()
-                .position(|(_, other)| *other != crossing)
-                .map_or(scratch.crossings.len(), |offset| group + offset);
-            // One drive per signal, not per bridge. A vector boundary port is
-            // N bridges over one discrete signal, and the store publishes a
-            // whole signal at a time (`store.rs`'s `force` refuses a value
-            // that is not the declared width), so the bits that moved at this
-            // instant are composed onto the value the signal holds now and the
-            // port publishes as one transition — which is what the discrete
-            // half's own vector assignment is. Bits whose bridge is inside its
-            // threshold window, or crossed at another instant, keep what they
-            // hold until their own publication.
-            compose_bit_drives(
-                &self.state,
-                &scratch.bit_drives[group..end],
-                &mut scratch.drives,
-            )?;
-            // Verilog-AMS LRM 2.4 section 7.3.6.1: an analog event crossing
-            // into the digital domain lands on the *nearest* digital time
-            // tick. This is the transition's own timestamp being quantized,
-            // which is not the mapping `begin_trial` applies to the trial's
-            // timestamp — see this module's "three time bases".
-            //
-            // An endpoint-dated transition is exempt, and must be: rounding
-            // the trial's own timestamp would publish into the tick *after*
-            // the one the trial is running, which is the digital world being
-            // run past an instant the integrator has accepted. The trial's
-            // floored tick is where this transition belongs, because the
-            // event that caused it happened on that tick.
-            //
-            // The exemption is read from the bridges of this group rather than
-            // from the trial: one pass can hold an endpoint-dated crossing and
-            // an interpolated one at once, and only the former names no tick of
-            // its own. A group is one instant, so all it takes is that the
-            // instant be the endpoint's — which is what an endpoint-dated
-            // bridge in it says.
-            //
-            // `published_tick` carries the running maximum rather than the
-            // group's own answer, which is what keeps the sequence monotone: a
-            // crossing in the lower half of a tick rounds to a slot the
-            // digital world has already left, and an earlier group — of this
-            // pass or of an earlier Newton iteration of this same trial — may
-            // have left a later one still.
-            let crossing_tick = if scratch.endpoint_dated[group..end]
-                .iter()
-                .any(|dated| *dated)
-            {
-                tick
+            // Kept across the rollback that lands the root, for the
+            // landing to decide by; see `CandidateLedger`. Only a
+            // crossing the root will land on is kept: one inside the
+            // interval by more than the root's window. What it decides is
+            // the state just past the threshold crossed, which is not
+            // `bit` where one step crossed both edges of a band.
+            let start = self.state.accepted_time;
+            let rising = voltage > self.state.accepted_adc_voltages[index];
+            let past = if rising {
+                threshold.next_up()
             } else {
-                hdl_tick(crossing, |at| at.nearest_tick(self.resolution))?
+                threshold.next_down()
             };
-            published_tick = published_tick.max(crossing_tick);
-            if let Some(trial) = self.trial.as_mut() {
-                trial.published_tick = published_tick;
-            }
-            if !scratch.drives.is_empty() {
-                if self.state.digital.is_view() {
-                    self.state.digital.make_mut().force_many_from_analog_at(
-                        &scratch.drives,
-                        published_tick,
-                        crossing,
-                        time_seconds,
-                    )?;
+            let first_landing = first_landing_after(start, self.analog_step_floor);
+            if bridge.decides_by_located
+                && !carried
+                && time_seconds - crossing
+                    > endpoint_root_window(time_seconds, start, self.analog_step_floor)
+                && let Some((past, _)) = bridge.decision(past, previous, held)
+                && held != Some(past)
+            {
+                // A crossing before the first instant the root may land
+                // on, at the accepted point itself or within a solver
+                // floor of it, has no interior to land in: the root would
+                // take a floor step only to date it where it is dated
+                // now. It decides this candidate instead, when nothing
+                // it causes the converter to do comes before the
+                // candidate: its edge's delay, or for an entry into the
+                // band the timeout before the X. A ramp whose accepted
+                // point fell exactly on a band edge took a floor step at
+                // each entry.
+                let quiet = if past == FourStateBit::Unknown {
+                    bridge.quiet.band
                 } else {
-                    self.with_analog_participant(circuit_voltages, |digital, producer| {
-                        digital.sample_analog_probes(&scratch.probes);
-                        digital.force_many_from_analog_at(
-                            &scratch.drives,
-                            published_tick,
-                            crossing,
-                            time_seconds,
-                            producer,
-                        )
-                    })?;
-                }
-                if let Some(trial) = self.trial.as_mut() {
-                    for &(index, _) in &scratch.bit_drives[group..end] {
-                        trial.vectors.transition_times[index] = Some(crossing);
-                        trial.vectors.adc_moved[index] = true;
-                    }
-                }
+                    bridge.quiet.edge
+                };
+                let decided_here = crossing < first_landing && time_seconds - start <= quiet;
+                scratch.ledger.locate(
+                    index,
+                    HeldCrossing {
+                        time: crossing,
+                        bit: past,
+                        threshold,
+                        direction: if rising { 1.0 } else { -1.0 },
+                        landing: if decided_here {
+                            time_seconds
+                        } else {
+                            root_landing(crossing, start, first_landing)
+                        },
+                        decided_at: decided_here.then_some(time_seconds),
+                    },
+                );
             }
-            group = end;
+            if let Some(trial) = self.trial.as_mut() {
+                trial.vectors.adc_decisions[index] = Some(bit);
+                trial.vectors.transition_times[index] = Some(crossing);
+                trial.vectors.adc_moved[index] = true;
+            }
         }
         let events_published = self.publish_local_analog_events(circuit_voltages)?;
-        read_dac_bits(&self.state, &mut scratch.dac_after)?;
-        // Circuit-owned processes see the complete A/D bank before any analog
-        // equation reads their outputs. The group samples these inputs at stamp.
+        // Circuit-owned processes see every converter's decision before any
+        // analog equation reads their outputs. The group samples these inputs
+        // at stamp.
         let inputs_changed = !self.state.digital.is_view() && self.sample_discrete_inputs()?;
-        let changed = events_published || inputs_changed || scratch.dac_before != scratch.dac_after;
+        let changed = events_published || inputs_changed;
         if let Some(trial) = self.trial.as_mut() {
-            // Which D/A nets moved, not merely that one did. The boundary
-            // diagnostic names participants, and a `!=` on the whole vector
-            // knows only that the set moved.
-            for (index, (was, now)) in scratch
-                .dac_before
-                .iter()
-                .zip(&scratch.dac_after)
-                .enumerate()
-            {
-                if was != now {
-                    trial.vectors.dac_moved[index] = true;
-                }
-            }
             trial.bridges_quiet = !changed;
             std::mem::swap(
                 &mut trial.vectors.sampled_adc_voltages,
@@ -5487,9 +4835,9 @@ impl MixedSignalHost {
     /// Commit both domains atomically after bridges and Newton are quiet.
     ///
     /// The quiet is a precondition, and it is enforced: a trial whose last
-    /// [`Self::settle_analog_bridges`] reported that a D/A input moved still
-    /// owes the solver a Newton pass at this timestamp, and one that never
-    /// sampled its bridges has an unexamined boundary. Committing either would
+    /// [`Self::settle_analog_bridges`] reported that a value the analog
+    /// equations read moved still owes the solver a Newton pass at this
+    /// timestamp, and one that never settled has an unexamined boundary. Committing either would
     /// advance the analog integrator over a boundary state the analog solution
     /// was never solved against.
     pub fn accept_trial(&mut self) -> Result<(), MixedSignalError> {
@@ -5579,13 +4927,11 @@ impl MixedSignalHost {
         // one, so the refusal that never fires costs no allocation.
         let mut histories = BoundaryHistories {
             adc: std::mem::take(&mut self.scratch.adc_history),
-            dac: std::mem::take(&mut self.scratch.dac_history),
             ports: std::mem::take(&mut self.scratch.port_history),
         };
         self.fold_boundary_histories(&trial, &mut histories);
         let oscillation = self.boundary_flip_run(&histories, trial.tick);
         self.scratch.adc_history = histories.adc;
-        self.scratch.dac_history = histories.dac;
         self.scratch.port_history = histories.ports;
         if let Some(oscillation) = oscillation {
             self.unwind(trial);
@@ -5607,7 +4953,6 @@ impl MixedSignalHost {
         }
         self.prepared_analog.invalidate();
         std::mem::swap(&mut self.state.adc_history, &mut self.scratch.adc_history);
-        std::mem::swap(&mut self.state.dac_history, &mut self.scratch.dac_history);
         std::mem::swap(&mut self.state.port_history, &mut self.scratch.port_history);
         self.analog.make_mut().apply_validated_advance_state();
         self.state.accepted_tick = trial.tick;
@@ -5782,76 +5127,6 @@ impl MixedSignalHost {
         Ok(true)
     }
 
-    /// This module's own A/D bridges as a threshold finding reads them: the
-    /// sensed pair, both thresholds, and whether the bit they publish is X.
-    #[doc(hidden)]
-    pub fn boundary_thresholds(&self) -> impl Iterator<Item = BoundaryThreshold<'_>> + '_ {
-        self.state
-            .bridges
-            .adc
-            .iter()
-            .filter(|bridge| !bridge.root_only)
-            .map(|bridge| BoundaryThreshold {
-                signal: &bridge.signal_name,
-                positive: bridge.positive,
-                negative: bridge.negative,
-                low: bridge.low,
-                high: bridge.high,
-                undefined: self
-                    .state
-                    .digital
-                    .read(bridge.driven_signal())
-                    .is_some_and(|value| value.bit(bridge.bit) == FourStateBit::Unknown),
-            })
-    }
-
-    /// Stamp the small-signal conductance of this module's own D/A bridges at
-    /// the held state (S3): a bridge driving 0, 1 or X is its level behind
-    /// `1 / R`, which linearizes to that conductance; one driving Z is open.
-    #[doc(hidden)]
-    pub fn stamp_small_signal_bridges(&self, mut matrix_add: impl FnMut(usize, usize, f64)) {
-        for bridge in &self.state.bridges.dac {
-            let Some(value) = self.state.digital.read(bridge.signal) else {
-                continue;
-            };
-            if bridge.driven_level(value.bit(bridge.bit)).is_none() {
-                continue;
-            }
-            let conductance = 1.0 / bridge.resistance;
-            let positive = matrix_row(bridge.positive);
-            let negative = matrix_row(bridge.negative);
-            if let Some(row) = positive {
-                matrix_add(row, row, conductance);
-            }
-            if let Some(row) = negative {
-                matrix_add(row, row, conductance);
-            }
-            if let (Some(positive), Some(negative)) = (positive, negative) {
-                matrix_add(positive, negative, -conductance);
-                matrix_add(negative, positive, -conductance);
-            }
-        }
-    }
-
-    /// The thermal-noise conductances of this module's own D/A bridges at the
-    /// held state, as `(positive, negative, conductance)` (S11): every bridge
-    /// not driving Z is a physical driver behind its output resistance.
-    #[doc(hidden)]
-    pub fn bridge_noise_conductances(&self) -> Vec<(usize, usize, f64)> {
-        self.state
-            .bridges
-            .dac
-            .iter()
-            .filter(|bridge| {
-                self.state
-                    .digital
-                    .read(bridge.signal)
-                    .is_some_and(|value| bridge.driven_level(value.bit(bridge.bit)).is_some())
-            })
-            .map(|bridge| (bridge.positive, bridge.negative, 1.0 / bridge.resistance))
-            .collect()
-    }
-
     /// Put a trial back the way it found things, and take its vectors back.
     ///
     /// The three refusals that unwind a trial — a failed advance validation, a
@@ -5886,7 +5161,7 @@ impl MixedSignalHost {
     /// [`begin_trial`](Self::begin_trial).
     ///
     /// Also restore scalar solver inputs, externally supplied discrete state
-    /// and the ordinary evaluation-variable image. The bridge tables cannot
+    /// and the ordinary evaluation-variable image. The converter roots cannot
     /// have moved, because adding one requires an idle host. The accepted bank
     /// cannot have moved, because [`Self::accept_trial`] is its only writer.
     /// The analog device's accepted operator history remains unchanged: a trial
@@ -5974,20 +5249,6 @@ impl MixedSignalHost {
         self.solved_step_kept = false;
         self.max_circuit_node = (0..self.analog.num_terminals())
             .map(|terminal| self.analog.node_for_terminal(terminal))
-            .chain(
-                self.state
-                    .bridges
-                    .adc
-                    .iter()
-                    .flat_map(|bridge| [bridge.positive, bridge.negative]),
-            )
-            .chain(
-                self.state
-                    .bridges
-                    .dac
-                    .iter()
-                    .flat_map(|bridge| [bridge.positive, bridge.negative]),
-            )
             .max()
             .unwrap_or(0);
         Ok(())
@@ -6006,25 +5267,12 @@ impl MixedSignalHost {
 
     fn record_boundary_probe(&mut self, time: f64) {
         let history = &mut self.scratch.ledger;
-        let bridges = &self.state.bridges;
-        if history.probe_time != Some(time)
-            || history.adc.len() != bridges.adc.len()
-            || history.dac.len() != bridges.dac.len()
-            || history.ports.len() != self.event_ports.len()
-        {
+        if history.probe_time != Some(time) || history.ports.len() != self.event_ports.len() {
             history.probe_time = Some(time);
             history.probes = 0;
             history
-                .adc
-                .resize(bridges.adc.len(), BoundaryNetHistory::default());
-            history
-                .dac
-                .resize(bridges.dac.len(), BoundaryNetHistory::default());
-            history
                 .ports
                 .resize(self.event_ports.len(), BoundaryNetHistory::default());
-            history.adc.fill(BoundaryNetHistory::default());
-            history.dac.fill(BoundaryNetHistory::default());
             history.ports.fill(BoundaryNetHistory::default());
             history.states.clear();
         }
@@ -6034,7 +5282,7 @@ impl MixedSignalHost {
             let digital = &self.state.digital;
             let scratch = &mut history.state_scratch;
             scratch.clear();
-            scratch.extend(operating_point_state_nets(bridges, &self.event_ports).map(
+            scratch.extend(operating_point_state_nets(&self.event_ports).map(
                 |(_, signal, bit)| {
                     state_code(
                         digital
@@ -6074,14 +5322,6 @@ impl MixedSignalHost {
                 );
             }
         };
-        for (bridge, entry) in bridges.adc.iter().zip(&mut history.adc) {
-            if let Some(signal) = bridge.signal {
-                record(signal, bridge.bit, entry);
-            }
-        }
-        for (bridge, entry) in bridges.dac.iter().zip(&mut history.dac) {
-            record(bridge.signal, bridge.bit, entry);
-        }
         for (port, entry) in self.event_ports.iter().zip(&mut history.ports) {
             if let Some((bit, _)) = port.converted_bit() {
                 record(port.signal, bit, entry);
@@ -6090,9 +5330,7 @@ impl MixedSignalHost {
         history.probes = history.probes.saturating_add(1);
     }
 
-    /// One converted port bit, spelled as [`boundary_net_name`] spells a
-    /// bridge's net, so a diagnostic names it the same way whichever side
-    /// stamps the electrical conversion.
+    /// One port bit, as [`boundary_net_name`] spells it.
     fn event_port_net_name(&self, port: &EventPort, bit: u32) -> String {
         let width = self
             .state
@@ -6182,8 +5420,7 @@ impl MixedSignalHost {
         }
         let (start, returns) = operating_point_cycle_span(&ledger.states)?;
         let turn: Vec<&[u8]> = ledger.states.range(start..).map(|state| &**state).collect();
-        let nets: Vec<_> =
-            operating_point_state_nets(&self.state.bridges, &self.event_ports).collect();
+        let nets: Vec<_> = operating_point_state_nets(&self.event_ports).collect();
         // States recorded under another wiring say nothing about this one.
         if turn.iter().any(|state| state.len() != nets.len()) {
             return None;
@@ -6197,16 +5434,12 @@ impl MixedSignalHost {
                 (moves > 0).then_some((net, signal, bit, values, moves))
             })
             .collect();
-        let direction = |net: StateNet| match net {
-            StateNet::Adc(_) => (true, false),
-            StateNet::Dac(_) => (false, true),
-            StateNet::Port(index) => {
-                use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection as D;
-                match self.event_ports[index].direction {
-                    D::Input => (true, false),
-                    D::Output => (false, true),
-                    D::Inout => (true, true),
-                }
+        let direction = |port: usize| {
+            use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection as D;
+            match self.event_ports[port].direction {
+                D::Input => (true, false),
+                D::Output => (false, true),
+                D::Inout => (true, true),
             }
         };
         let reads: std::collections::BTreeSet<DigitalSignalId> = toggling
@@ -6232,19 +5465,6 @@ impl MixedSignalHost {
         // The loop closes when some toggling read reaches, through the
         // module's processes, a toggling drive on another net that reaches it
         // back through the circuit.
-        let nodes = |net: StateNet| -> [usize; 2] {
-            match net {
-                StateNet::Adc(index) => {
-                    let bridge = &self.state.bridges.adc[index];
-                    [bridge.positive, bridge.negative]
-                }
-                StateNet::Dac(index) => {
-                    let bridge = &self.state.bridges.dac[index];
-                    [bridge.positive, bridge.negative]
-                }
-                StateNet::Port(index) => [self.event_ports[index].node, 0],
-            }
-        };
         let closes = toggling.iter().filter(|(net, ..)| direction(*net).0).any(
             |&(read, read_signal, ..)| {
                 let woken = self.woken_from(&std::iter::once(read_signal).collect());
@@ -6254,9 +5474,7 @@ impl MixedSignalHost {
                         && processes.iter().zip(&woken).any(|(process, on_loop)| {
                             *on_loop && super::host::process_writes(process).contains(&drive_signal)
                         })
-                        && nodes(drive)
-                            .iter()
-                            .any(|&from| nodes(read).iter().any(|&to| joined(from, to)))
+                        && joined(self.event_ports[drive].node, self.event_ports[read].node)
                 })
             },
         );
@@ -6267,21 +5485,10 @@ impl MixedSignalHost {
             .iter()
             .filter_map(|(net, signal, bit, values, moves)| {
                 let moves = u32::try_from(*moves).unwrap_or(u32::MAX);
-                let mut activity = match *net {
-                    StateNet::Adc(index) => {
-                        let bridge = &self.state.bridges.adc[index];
-                        self.adc_activity(bridge, bridge.reported_node()?, moves)
-                    }
-                    StateNet::Dac(index) => {
-                        self.dac_activity(&self.state.bridges.dac[index], moves)
-                    }
-                    StateNet::Port(index) => {
-                        let port = &self.event_ports[index];
-                        match port.converted_bit() {
-                            Some((bit, node)) => self.port_activity(port, bit, node, moves),
-                            None => self.direct_port_activity(port, *bit, moves, event_drivers),
-                        }
-                    }
+                let port = &self.event_ports[*net];
+                let mut activity = match port.converted_bit() {
+                    Some((bit, node)) => self.port_activity(port, bit, node, moves),
+                    None => self.direct_port_activity(port, *bit, moves, event_drivers),
                 };
                 if !activity.read_by_module {
                     activity.drivers = loop_writers(*signal);
@@ -6352,7 +5559,7 @@ impl MixedSignalHost {
             read_by_module,
             converter: None,
             wakes: if read_by_module {
-                self.waking(Some(port.signal))
+                self.waking(port.signal)
             } else {
                 Vec::new()
             },
@@ -6394,14 +5601,6 @@ impl MixedSignalHost {
             net.recent = entry.values();
             nets.push(net);
         };
-        for (bridge, entry) in self.state.bridges.adc.iter().zip(&history.adc) {
-            if let Some(node) = bridge.reported_node() {
-                note(entry, &|moves| self.adc_activity(bridge, node, moves));
-            }
-        }
-        for (bridge, entry) in self.state.bridges.dac.iter().zip(&history.dac) {
-            note(entry, &|moves| self.dac_activity(bridge, moves));
-        }
         for (port, entry) in self.event_ports.iter().zip(&history.ports) {
             if let Some((bit, node)) = port.converted_bit() {
                 note(entry, &|moves| self.port_activity(port, bit, node, moves));
@@ -6410,34 +5609,14 @@ impl MixedSignalHost {
         (!nets.is_empty()).then_some((nets, elided))
     }
 
-    /// One of the module's own A/D bridges as a boundary diagnostic names
-    /// it, with the processes its decision wakes; `recent` is the caller's.
-    fn adc_activity(
-        &self,
-        bridge: &AdcBridge,
-        node: Option<usize>,
-        moves: u32,
-    ) -> BoundaryNetActivity {
+    /// A converter's input root as a boundary diagnostic names it; `recent` is
+    /// the caller's.
+    fn root_activity(&self, bridge: &ConverterRoot, moves: u32) -> BoundaryNetActivity {
         BoundaryNetActivity {
-            deck: node.and_then(|node| self.deck_net_name(node, &bridge.signal_name)),
+            deck: None,
             signal: bridge.signal_name.clone(),
-            node,
+            node: None,
             read_by_module: true,
-            converter: None,
-            wakes: self.waking(bridge.signal),
-            drivers: Vec::new(),
-            moves,
-            recent: Vec::new(),
-        }
-    }
-
-    /// One of the module's own D/A bridges as a boundary diagnostic names it.
-    fn dac_activity(&self, bridge: &DacBridge, moves: u32) -> BoundaryNetActivity {
-        BoundaryNetActivity {
-            deck: self.deck_net_name(bridge.positive, &bridge.signal_name),
-            signal: bridge.signal_name.clone(),
-            node: Some(bridge.positive),
-            read_by_module: false,
             converter: None,
             wakes: Vec::new(),
             drivers: Vec::new(),
@@ -6473,7 +5652,7 @@ impl MixedSignalHost {
             read_by_module,
             converter: port.converter.clone(),
             wakes: if read_by_module {
-                self.waking(Some(port.signal))
+                self.waking(port.signal)
             } else {
                 Vec::new()
             },
@@ -6498,12 +5677,10 @@ impl MixedSignalHost {
         &self.scratch.ledger
     }
 
-    /// What the open trial has published on each A/D bridge so far: whether
+    /// What the open trial has decided at each converter root so far: whether
     /// this trial moved it, and the instant it crossed at.
     ///
-    /// Test-only, and in bridge order, which is enough to compare two settles:
-    /// the publication order is `(crossing, host, bridge)` by law, so two
-    /// records that agree bridge by bridge agree on the order as well.
+    /// Test-only, and in root order, which is enough to compare two settles.
     #[cfg(test)]
     #[doc(hidden)]
     pub fn trial_boundary_record(&self) -> Vec<(bool, Option<f64>)> {
@@ -6533,11 +5710,11 @@ impl MixedSignalHost {
     /// The boundary histories this trial's acceptance would produce.
     ///
     /// Computed rather than applied, so the caller can refuse before anything
-    /// is committed. A net whose signal has disappeared from the store — which
-    /// `stamp` and `dac_values` both refuse on — is recorded as high impedance
-    /// rather than skipped, so the parallel indexing holds.
+    /// is committed. A net whose signal has disappeared from the store is
+    /// recorded as high impedance rather than skipped, so the parallel indexing
+    /// holds.
     fn fold_boundary_histories(&self, trial: &ActiveTrial, histories: &mut BoundaryHistories) {
-        let BoundaryHistories { adc, dac, ports } = histories;
+        let BoundaryHistories { adc, ports } = histories;
         let read_bit = |signal, bit| {
             self.state
                 .digital
@@ -6546,14 +5723,14 @@ impl MixedSignalHost {
         };
         // One reading of this timepoint, shared by every net on it: whether a
         // process was due to run here is a fact about the timepoint, not about
-        // a bridge.
+        // a net.
         let classify = |moved: bool| match (moved, trial.scheduled_activation) {
             (false, _) => BoundaryMove::Still,
             (true, true) => BoundaryMove::Scheduled,
             (true, false) => BoundaryMove::Unexplained,
         };
         adc.clear();
-        for (index, bridge) in self.state.bridges.adc.iter().enumerate() {
+        for index in 0..self.state.bridges.adc.len() {
             let mut entry = self
                 .state
                 .adc_history
@@ -6561,28 +5738,10 @@ impl MixedSignalHost {
                 .copied()
                 .unwrap_or_default();
             entry.push(
-                if bridge.root_only {
-                    trial.vectors.adc_decisions[index].unwrap_or(FourStateBit::Unknown)
-                } else {
-                    read_bit(bridge.driven_signal(), bridge.bit)
-                },
+                trial.vectors.adc_decisions[index].unwrap_or(FourStateBit::Unknown),
                 classify(trial.vectors.adc_moved.get(index).copied().unwrap_or(false)),
             );
             adc.push(entry);
-        }
-        dac.clear();
-        for (index, bridge) in self.state.bridges.dac.iter().enumerate() {
-            let mut entry = self
-                .state
-                .dac_history
-                .get(index)
-                .copied()
-                .unwrap_or_default();
-            entry.push(
-                read_bit(bridge.signal, bridge.bit),
-                classify(trial.vectors.dac_moved.get(index).copied().unwrap_or(false)),
-            );
-            dac.push(entry);
         }
         // A converted port moved in this trial exactly when its bit differs
         // from the image the trial opened with: the converter, not the host,
@@ -6613,14 +5772,14 @@ impl MixedSignalHost {
         self.state.started.then_some(self.state.accepted_time)
     }
 
-    /// Whether the accepted point stepped a digital-to-analog drive: a D/A
-    /// bridge or a converted output port whose bit moved there, or a discrete
-    /// value the analog equations read at its left limit
+    /// Whether the accepted point stepped a digital-to-analog drive: a
+    /// converted output port whose bit moved there, or a discrete value the
+    /// analog equations read at its left limit
     /// ([`Self::accepted_point_stepped_a_read`]).
     ///
     /// A drive moved at a timepoint changes the analog problem from the first
-    /// instant after it (`stamp_dac_bridges`, the shared converter's own ramp,
-    /// and [`DiscreteAnalogInput::reads_left_limit`]), so the solution accepted
+    /// instant after it (the converter's own ramp, and
+    /// [`DiscreteAnalogInput::reads_left_limit`]), so the solution accepted
     /// there is the left limit and the interval leaving it starts from a right
     /// limit no accepted sample holds. An A/D crossing found on that interval
     /// cannot be interpolated from the accepted sample: the step the drive took
@@ -6636,17 +5795,15 @@ impl MixedSignalHost {
         let stepped = |entry: &BoundaryNetHistory| {
             entry.filled >= 2 && (entry.recent ^ (entry.recent >> 2)) & 0b11 != 0
         };
-        self.state.dac_history.iter().any(stepped)
-            || self
-                .event_ports
-                .iter()
-                .zip(&self.state.port_history)
-                .any(|(port, entry)| {
-                    port.direction
-                        == rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection::Output
-                        && port.converted_bit().is_some()
-                        && stepped(entry)
-                })
+        self.event_ports
+            .iter()
+            .zip(&self.state.port_history)
+            .any(|(port, entry)| {
+                port.direction
+                    == rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection::Output
+                    && port.converted_bit().is_some()
+                    && stepped(entry)
+            })
             || self.accepted_point_stepped_a_read()
     }
 
@@ -6728,7 +5885,6 @@ impl MixedSignalHost {
         let tripped = histories
             .adc
             .iter()
-            .chain(&histories.dac)
             .chain(&histories.ports)
             .any(|entry| entry.run > MAX_CONSECUTIVE_BOUNDARY_FLIPS);
         if !tripped {
@@ -6758,13 +5914,11 @@ impl MixedSignalHost {
     pub fn accepted_boundary_loop(&self, minimum_run: u32) -> Option<MixedSignalError> {
         let histories = BoundaryHistories {
             adc: self.state.adc_history.clone(),
-            dac: self.state.dac_history.clone(),
             ports: self.state.port_history.clone(),
         };
         let longest = histories
             .adc
             .iter()
-            .chain(&histories.dac)
             .chain(&histories.ports)
             .map(|entry| entry.run)
             .max()
@@ -6791,24 +5945,12 @@ impl MixedSignalHost {
             .adc
             .iter()
             .zip(&histories.adc)
-            .filter(|(_, entry)| entry.run >= minimum)
-            .filter_map(|(bridge, entry)| {
-                let mut net = self.adc_activity(bridge, bridge.reported_node()?, entry.run);
+            .filter(|(bridge, entry)| entry.run >= minimum && bridge.is_reported())
+            .map(|(bridge, entry)| {
+                let mut net = self.root_activity(bridge, entry.run);
                 net.recent = entry.values();
-                Some(net)
+                net
             })
-            .chain(
-                bridges
-                    .dac
-                    .iter()
-                    .zip(&histories.dac)
-                    .filter(|(_, entry)| entry.run >= minimum)
-                    .map(|(bridge, entry)| {
-                        let mut net = self.dac_activity(bridge, entry.run);
-                        net.recent = entry.values();
-                        net
-                    }),
-            )
             .chain(
                 self.event_ports
                     .iter()
@@ -6856,29 +5998,12 @@ impl MixedSignalHost {
             .iter()
             .zip(&trial.vectors.adc_moved)
             .zip(&trial.vectors.adc_decisions)
-            .filter(|((_, moved), _)| **moved)
-            .filter_map(|((bridge, moved), decision)| {
-                let mut net = self.adc_activity(bridge, bridge.reported_node()?, u32::from(*moved));
-                net.recent =
-                    vec![spelling(bridge.signal.map_or(
-                        decision.unwrap_or(FourStateBit::Unknown),
-                        |signal| read(signal, bridge.bit),
-                    ))];
-                Some(net)
+            .filter(|((bridge, moved), _)| **moved && bridge.is_reported())
+            .map(|((bridge, _), decision)| {
+                let mut net = self.root_activity(bridge, 1);
+                net.recent = vec![spelling(decision.unwrap_or(FourStateBit::Unknown))];
+                net
             })
-            .chain(
-                self.state
-                    .bridges
-                    .dac
-                    .iter()
-                    .zip(&trial.vectors.dac_moved)
-                    .filter(|(_, moved)| **moved)
-                    .map(|(bridge, moved)| {
-                        let mut net = self.dac_activity(bridge, u32::from(*moved));
-                        net.recent = vec![spelling(read(bridge.signal, bridge.bit))];
-                        net
-                    }),
-            )
             .chain(self.event_ports.iter().filter_map(|port| {
                 let (bit, node) = port.converted_bit()?;
                 let now = read(port.signal, bit);
@@ -6921,17 +6046,15 @@ impl MixedSignalHost {
         Ok(())
     }
 
-    /// Resolve a bridge's signal and check the bit it claims exists.
+    /// Resolve a port's signal and check the bit it claims exists.
     ///
     /// Returns the signal and its declared width, because the caller needs the
     /// width to spell the net: one conductor of a vector is `name[bit]` and a
     /// scalar is just `name`, and only the width separates them.
     ///
-    /// A width of zero is a real net. It has no bits to bridge, so it is
-    /// refused here as well as at the builder, which is the same rule
-    /// `add_adc_bridge` and `add_dac_bridge` have always resolved a name
-    /// against — the plan is the authority, so the classification and the
-    /// lookup cannot disagree.
+    /// A width of zero is a real net. It has no bits to connect, so it is
+    /// refused here as well as at the builder: the plan is the authority, so
+    /// the classification and the lookup cannot disagree.
     fn signal_bit(
         &self,
         signal: &str,
@@ -6963,7 +6086,7 @@ impl MixedSignalHost {
 
     /// Whether this instance adds nothing to a Newton assembly, a residual
     /// evaluation or a static history stamp: its continuous half executes
-    /// nothing, it has no A/D or D/A bridge, no analog probe and no discrete
+    /// nothing, it has no converter root, no analog probe and no discrete
     /// value the continuous half reads, and its discrete half runs in the
     /// shared coordinator. Every port of such an instance is an event net.
     /// The stamps still make their protocol checks for it, and nothing more,
@@ -6974,7 +6097,6 @@ impl MixedSignalHost {
             && self.analog_probes.is_empty()
             && self.discrete_inputs.is_empty()
             && self.state.bridges.adc.is_empty()
-            && self.state.bridges.dac.is_empty()
     }
 
     /// Whether this instance is no more than its view of the circuit's store
@@ -7056,80 +6178,7 @@ pub struct SolutionPass {
     scanned: bool,
 }
 
-/// Put the bits one settle moved, their crossing times, and how each of those
-/// was dated into ascending crossing order — the order the analog world
-/// produced them in.
-///
-/// The three vectors are filled in lockstep by `settle_into`, one entry per
-/// moved bridge, and they stay aligned through this: a caller that reads
-/// `bit_drives[i]`, `crossings[i]` and `endpoint_dated[i]` is reading one
-/// transition either side of the reordering. A pass moves a handful of bridges
-/// at most — an insertion sort over all three at once is what keeps them
-/// aligned without a permutation buffer, and it is stable, so bridges that
-/// crossed at the same instant keep bridge order and publish as one bank.
-fn order_publications_by_crossing(
-    bit_drives: &mut [(usize, FourStateBit)],
-    crossings: &mut [(usize, f64)],
-    endpoint_dated: &mut [bool],
-) {
-    debug_assert_eq!(bit_drives.len(), crossings.len());
-    debug_assert_eq!(bit_drives.len(), endpoint_dated.len());
-    for index in 1..crossings.len() {
-        let mut slot = index;
-        while slot > 0 && crossings[slot - 1].1 > crossings[slot].1 {
-            crossings.swap(slot - 1, slot);
-            bit_drives.swap(slot - 1, slot);
-            endpoint_dated.swap(slot - 1, slot);
-            slot -= 1;
-        }
-    }
-}
-
-/// Fold one settle's moved bits into one whole-signal drive per signal.
-///
-/// `out` is cleared first and left holding the values [`DigitalHost::force_many`]
-/// will publish, in the order the first moved bit of each signal was found —
-/// which for a scalar-only boundary is bridge order, exactly what it was when
-/// every bridge published its own one-bit value.
-///
-/// Each signal starts from what it holds now rather than from `x`, because the
-/// bits this settle did not move have not changed and a whole-signal write
-/// would otherwise erase them. A signal the store cannot read is refused here
-/// rather than published as a guess: it is the same disappearance `stamp` and
-/// [`read_dac_bits`] refuse on.
-///
-/// [`DigitalHost::force_many`]: super::host::DigitalHost::force_many
-fn compose_bit_drives(
-    state: &MixedState,
-    bit_drives: &[(usize, FourStateBit)],
-    out: &mut Vec<(DigitalSignalId, FourStateValue)>,
-) -> Result<(), MixedSignalError> {
-    out.clear();
-    for &(index, value) in bit_drives {
-        let bridge = state
-            .bridges
-            .adc
-            .get(index)
-            .expect("a moved bit names the bridge it was sampled from");
-        let signal = bridge.driven_signal();
-        let slot = match out.iter_mut().find(|(held, _)| *held == signal) {
-            Some(slot) => slot,
-            None => {
-                let current = state.digital.read(signal).cloned().ok_or_else(|| {
-                    MixedSignalError::InvalidBridge {
-                        detail: format!("A/D signal `{}` disappeared", bridge.signal_name),
-                    }
-                })?;
-                out.push((signal, current));
-                out.last_mut().expect("just pushed")
-            }
-        };
-        slot.1.set_bit(bridge.bit, value);
-    }
-    Ok(())
-}
-
-/// The boundary net one bridge carries, as a diagnostic should spell it.
+/// The boundary net one port bit is, as a diagnostic should spell it.
 ///
 /// A scalar boundary is the signal, because the net and the signal are the
 /// same conductor. One bit of a vector is `name[bit]`, in the position
@@ -7139,43 +6188,11 @@ fn boundary_net_name(signal: &str, bit: u32, width: u32, range: VectorBounds) ->
     if width <= 1 {
         signal.to_string()
     } else {
-        // `bit` is the position the bridge reads; the module's name for that
+        // `bit` is the position the port connects; the module's name for that
         // bit is the range's, and on a `[7:4]` net the two are not the same
         // number.
         format!("{signal}[{}]", range.index_at(i64::from(bit)))
     }
-}
-
-/// Read every D/A bridge's driven bit into `out`.
-///
-/// A free function, and taking the state rather than the host, so a caller can
-/// hold the scratch vectors apart from the host while it fills one of them.
-/// `out` is cleared first, so its allocation survives from call to call.
-/// Whether any D/A bridge holds a bit other than the one `reference` records.
-///
-/// The comparison a [`read_dac_bits`] pair would make, without the second
-/// vector: this answers a yes/no question on the settle path, where allocating
-/// or refilling a bank per pass would be paying a vector to learn a bool.
-fn dac_bits_differ(
-    state: &MixedState,
-    reference: &[FourStateBit],
-) -> Result<bool, MixedSignalError> {
-    if reference.len() != state.bridges.dac.len() {
-        return Ok(true);
-    }
-    for (bridge, was) in state.bridges.dac.iter().zip(reference) {
-        let bit = state
-            .digital
-            .read(bridge.signal)
-            .map(|value| value.bit(bridge.bit))
-            .ok_or_else(|| MixedSignalError::InvalidBridge {
-                detail: format!("D/A signal `{}` disappeared", bridge.signal_name),
-            })?;
-        if bit != *was {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// The value the store holds for one discrete quantity an analog block reads,
@@ -7192,8 +6209,8 @@ fn read_discrete_input(state: &MixedState, input: &DiscreteAnalogInput) -> Optio
 
 /// The discrete half as it stood when an open transient trial began: the left
 /// limit at the trial's timepoint, which every analog read but an event body's
-/// takes — one rule for every digital-to-analog path, as `stamp_dac_bridges`
-/// states it (see [`DiscreteAnalogInput::reads_left_limit`]). An operating
+/// takes — one rule for every digital-to-analog path (see
+/// [`DiscreteAnalogInput::reads_left_limit`]). An operating
 /// point has no "before" and reads the settled state.
 fn left_limit_image(trial: Option<&ActiveTrial>) -> Option<&MixedDigital> {
     trial
@@ -7245,28 +6262,12 @@ fn discrete_reads_differ(
     })
 }
 
-fn read_dac_bits(state: &MixedState, out: &mut Vec<FourStateBit>) -> Result<(), MixedSignalError> {
-    out.clear();
-    for bridge in &state.bridges.dac {
-        let bit = state
-            .digital
-            .read(bridge.signal)
-            .map(|value| value.bit(bridge.bit))
-            .ok_or_else(|| MixedSignalError::InvalidBridge {
-                detail: format!("D/A signal `{}` disappeared", bridge.signal_name),
-            })?;
-        out.push(bit);
-    }
-    Ok(())
-}
-
 /// Every continuous-net probe's differential potential, out of one circuit
 /// solution.
 ///
-/// The same arithmetic an A/D bridge samples with, through the same
-/// `node_voltage` — a probe and a bridge that name one node must agree about
-/// its voltage, and the way to guarantee that is for there to be one function
-/// that answers.
+/// Through [`node_voltage`], as every other reader of the solution here: two
+/// that name one node must agree about its voltage, and the way to guarantee
+/// that is for there to be one function that answers.
 fn fill_analog_probes(
     probes: &[AnalogProbeWiring],
     circuit_voltages: &[f64],
@@ -9436,7 +8437,7 @@ endmodule
         //
         // Everything after the first write in a trial (every A/D publication,
         // every Newton stamp) goes through a cell no image shares and costs
-        // nothing, and the bridge tables are never written during a trial at
+        // nothing, and the converter roots are never written during a trial at
         // all.
         //
         // The digital figure is the one to watch: it is small because

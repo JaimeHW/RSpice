@@ -1014,13 +1014,14 @@ impl CircuitData {
     /// Whether the analog solution can be stepped by a digital edge rather
     /// than by an independent source.
     ///
-    /// An XSPICE event-driven code model does that through its D/A bridges,
-    /// and a mixed Verilog-AMS host does the same thing through its own
-    /// Thevenin D/A bridges: at a scheduled edge the bridge's source moves
-    /// discontinuously, and `max_expected_source_delta` — which sees only the
-    /// analog independent sources — predicts none of it. Any recovery guard
-    /// that reasons "the sources are quiet, so a large solution move is
-    /// nonphysical" must therefore be disarmed for both, not just for XSPICE.
+    /// An event-driven code model does that through its D/A outputs, a
+    /// Verilog-AMS port's converter among them, and a mixed Verilog-AMS host
+    /// does it through a discrete value its analog block reads: at a scheduled
+    /// edge the drive moves discontinuously, and `max_expected_source_delta` —
+    /// which sees only the analog independent sources — predicts none of it.
+    /// Any recovery guard that reasons "the sources are quiet, so a large
+    /// solution move is nonphysical" must therefore be disarmed for both, not
+    /// just for XSPICE.
     #[inline]
     pub(crate) fn has_event_driven_boundaries(&self) -> bool {
         if self.has_xspice_event_driven_devices() {
@@ -5658,24 +5659,15 @@ impl CircuitData {
     /// Zero-based node-voltage entries excluded from generic transient LTE
     /// because an external model owns explicit step-history semantics there.
     ///
-    /// Two kinds of model do. An XSPICE code model says so per output port —
-    /// the `dac_bridge`'s `out` is the one this matters most for. A mixed
-    /// Verilog-AMS module says so through its own D/A bridges, which drive a
-    /// deck node from the discrete half on exactly the same terms; leaving them
-    /// in the norm made every edge a retry ladder down to the solver floor,
-    /// because the predictor extrapolating across the edge reports the step as
-    /// truncation error at every candidate width.
+    /// A model says so per output port, and a D/A converter's `out` is the one
+    /// this matters most for: at an edge its source moves discontinuously, the
+    /// predictor still carries the slope from before it, and the difference
+    /// reads as truncation error at every candidate width, a retry ladder down
+    /// to the solver floor.
     pub(crate) fn transient_voltage_lte_excluded_nodes(&self) -> Vec<usize> {
         let mut nodes = Vec::new();
         for instance in &self.xspice_instances {
             nodes.extend(instance.transient_voltage_lte_excluded_nodes());
-        }
-        #[cfg(feature = "veriloga")]
-        for host in &self.mixed_signal_hosts {
-            nodes.extend(
-                host.dac_bridge_nodes()
-                    .filter_map(|node| node.checked_sub(1)),
-            );
         }
         nodes.sort_unstable();
         nodes.dedup();

@@ -2133,8 +2133,7 @@ impl Engine {
         {
             // Pole-zero (the fill without reduced dynamic stamps) takes every
             // runtime device and host analog half through its exact
-            // descriptor instead, so none of them is stamped here; a host's
-            // D/A bridges still are.
+            // descriptor instead, so none of them is stamped here.
             let complex_stamps = include_reduced_dynamic_stamps;
             let analysis = physical_analysis.runtime_code();
             let mut add = |row, col, real, imag| matrix.add(row, col, Complex64::new(real, imag));
@@ -2157,10 +2156,9 @@ impl Engine {
                 }
             }
             // A mixed module's analog half linearizes the same way (S2,
-            // S5(a)); its own D/A bridges add the conductance of their held
-            // level (S3).
-            for host in &circuit.mixed_signal_hosts {
-                if complex_stamps {
+            // S5(a)).
+            if complex_stamps {
+                for host in &circuit.mixed_signal_hosts {
                     let models = host
                         .small_signal_model(analysis, circuit.veriloga_point_time, op_voltages)
                         .map_err(SimulationError::Circuit)?;
@@ -2173,9 +2171,6 @@ impl Engine {
                         })?;
                     }
                 }
-                host.stamp_small_signal_bridges(|row, col, conductance| {
-                    add(row, col, conductance, 0.0);
-                });
             }
         }
         #[cfg(feature = "veriloga-builtins-base")]

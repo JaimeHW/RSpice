@@ -34,10 +34,6 @@ impl Forcing {
     ) -> Result<(), SimulationError> {
         let mut g = Vec::new();
         let mut rhs = Vec::new();
-        host.stamp_dac_bridges(&mut |i, j, value| g.push((i, j, value)), &mut |i, value| {
-            rhs.push((i, value, 0.0))
-        })
-        .map_err(|error| refuse(host, &error.to_string()))?;
         // Auto-inserted converters belong to the circuit. Sample them
         // once, with the first participant. A private DC probe on their
         // settled inputs yields the right limit even at a digital edge.

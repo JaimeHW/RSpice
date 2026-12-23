@@ -1,6 +1,6 @@
 //! Circuit ownership of digital execution and per-model observation banks.
 use super::super::host::{DeferredHost, DigitalActiveExchange, DigitalActiveParticipant};
-use super::super::store::{ExternalBitDriverId, StoreError};
+use super::super::store::ExternalBitDriverId;
 use super::*;
 #[doc(hidden)]
 pub mod checkpoint;
@@ -55,47 +55,6 @@ impl SignalView {
             bits,
             edges: Vec::new(),
         }
-    }
-
-    fn check(
-        &self,
-        signal: DigitalSignalId,
-        value: &FourStateValue,
-    ) -> Result<(), DigitalRunError> {
-        let declared = self
-            .plan
-            .signal(signal)
-            .ok_or(StoreError::UndeclaredSignal(signal))?;
-        if declared.kind.is_real() {
-            return Err(StoreError::RealPortDrivenWithBits {
-                signal,
-                name: declared.name.to_string(),
-            }
-            .into());
-        }
-        if declared.width != value.width() {
-            return Err(StoreError::WidthMismatch {
-                signal,
-                name: declared.name.to_string(),
-                declared: declared.width,
-                offered: value.width(),
-            }
-            .into());
-        }
-        Ok(())
-    }
-
-    fn force_many(
-        &mut self,
-        drives: &[(DigitalSignalId, FourStateValue)],
-    ) -> Result<(), DigitalRunError> {
-        for (signal, value) in drives {
-            self.check(*signal, value)?;
-        }
-        for (signal, value) in drives {
-            self.bits[usize::from(*signal)].clone_from(value);
-        }
-        Ok(())
     }
 }
 
@@ -219,23 +178,7 @@ impl MixedDigital {
     ) -> Result<(), DigitalRunError> {
         match self {
             Self::Owned(host) => host.force_many(drives, tick),
-            Self::View(view) => view.force_many(drives),
-        }
-    }
-    /// `clock_seconds` dates the event, `candidate_seconds` names the analog
-    /// timepoint. See `DigitalHost::force_many_from_analog_at`.
-    pub(super) fn force_many_from_analog_at(
-        &mut self,
-        drives: &[(DigitalSignalId, FourStateValue)],
-        tick: u64,
-        clock_seconds: f64,
-        candidate_seconds: f64,
-    ) -> Result<(), DigitalRunError> {
-        match self {
-            Self::Owned(host) => {
-                host.force_many_from_analog_ordered(drives, tick, clock_seconds, candidate_seconds)
-            }
-            Self::View(view) => view.force_many(drives),
+            Self::View(_) => unreachable!("a view is driven through its coordinator"),
         }
     }
 }
@@ -295,10 +238,6 @@ pub struct MixedDigitalCoordinator {
     /// see [`Self::set_foreign_event_tick`].
     foreign_event_tick: ForeignEventTick,
     probes: Vec<Option<f64>>,
-    drives: Vec<(DigitalSignalId, FourStateValue)>,
-    /// Every A/D bit one settle pass moved, across every enrolled instance,
-    /// ordered by the instant it crossed. Scratch, refilled per pass.
-    publications: Vec<AdcPublication>,
     /// Receives the HDL output each committed trial produced. Output of a
     /// trial the solver rejects never reaches it.
     hdl_output: Option<Arc<dyn crate::config::HdlOutputSink>>,
@@ -395,21 +334,6 @@ impl fmt::Debug for CoordinatorEquilibriumImage {
     }
 }
 
-/// One enrolled instance's A/D bit, dated by the instant it crossed.
-#[derive(Clone, Copy)]
-struct AdcPublication {
-    /// The interpolated threshold crossing, or the trial's endpoint for a
-    /// transition a D/A move inside this interval caused.
-    crossing: f64,
-    /// The tick that instant's event lands on.
-    tick: u64,
-    /// Position in the circuit's host order.
-    host: usize,
-    /// Index into that host's A/D bridge table.
-    bridge: usize,
-    bit: FourStateBit,
-}
-
 impl fmt::Debug for MixedDigitalCoordinator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MixedDigitalCoordinator")
@@ -481,51 +405,19 @@ impl MixedDigitalCoordinator {
         for host in hosts.iter() {
             host.validate_direct_event_ports(event_nodes)?;
             let mut directions = std::collections::BTreeMap::new();
-            for (signal, positive, negative, direction) in host
-                .state
-                .bridges
-                .adc
-                .iter()
-                .filter(|bridge| !bridge.root_only)
-                .map(|bridge| {
-                    (
-                        bridge.driven_signal(),
-                        bridge.positive,
-                        bridge.negative,
-                        DigitalLinkDirection::Input,
-                    )
-                })
-                .chain(host.state.bridges.dac.iter().map(|bridge| {
-                    (
-                        bridge.signal,
-                        bridge.positive,
-                        bridge.negative,
-                        DigitalLinkDirection::Output,
-                    )
-                }))
-                .chain(
-                    host.event_ports
-                        .iter()
-                        .map(|port| (port.signal, port.node, 0, port.direction)),
-                )
-            {
-                if !event_nodes.contains(&positive) {
+            for port in &host.event_ports {
+                let (signal, node, direction) = (port.signal, port.node, port.direction);
+                if !event_nodes.contains(&node) {
                     continue;
-                }
-                if negative != 0 {
-                    return Err(MixedSignalError::InvalidBridge {
-                        detail: "a differential electrical bridge cannot become an event net"
-                            .into(),
-                    });
                 }
                 let real = host.state.digital.is_real(signal);
                 if node_domains
-                    .insert(positive, real)
+                    .insert(node, real)
                     .is_some_and(|previous| previous != real)
                 {
                     return Err(MixedSignalError::InvalidBridge {
                         detail: format!(
-                            "event node {positive} connects real-valued and four-state ports without a conversion"
+                            "event node {node} connects real-valued and four-state ports without a conversion"
                         ),
                     });
                 }
@@ -659,24 +551,9 @@ impl MixedDigitalCoordinator {
                 }
             }
             for (signal, bit, node) in host
-                .state
-                .bridges
-                .adc
+                .event_ports
                 .iter()
-                .filter(|bridge| !bridge.root_only)
-                .map(|bridge| (bridge.driven_signal(), bridge.bit, bridge.positive))
-                .chain(
-                    host.state
-                        .bridges
-                        .dac
-                        .iter()
-                        .map(|bridge| (bridge.signal, bridge.bit, bridge.positive)),
-                )
-                .chain(
-                    host.event_ports
-                        .iter()
-                        .filter_map(|port| port.bit.map(|bit| (port.signal, bit, port.node))),
-                )
+                .filter_map(|port| port.bit.map(|bit| (port.signal, bit, port.node)))
             {
                 if event_nodes.contains(&node) {
                     bit_nets.entry(node).or_default().push(
@@ -774,7 +651,7 @@ impl MixedDigitalCoordinator {
         digital.linked_changes_mut().watch(view_readers.watched());
         for (host, view) in hosts.iter_mut().zip(views) {
             if !event_nodes.is_empty() {
-                host.strip_event_boundaries(event_nodes);
+                host.enroll_event_ports();
             }
             host.state.digital = view;
             host.resolution = resolution;
@@ -803,8 +680,6 @@ impl MixedDigitalCoordinator {
             absdelta_expression_tolerance: 0.0,
             foreign_event_tick: ForeignEventTick::default(),
             probes,
-            drives: Vec::new(),
-            publications: Vec::new(),
             hdl_output: None,
             hdl_cards: Default::default(),
             lookahead: Default::default(),
@@ -917,8 +792,6 @@ impl MixedDigitalCoordinator {
             absdelta_expression_tolerance: self.absdelta_expression_tolerance,
             foreign_event_tick: self.foreign_event_tick,
             probes: vec![None; self.probes.len()],
-            drives: Vec::new(),
-            publications: Vec::new(),
             hdl_output: self.hdl_output.clone(),
             hdl_cards: self.hdl_cards.clone(),
             lookahead: Default::default(),
@@ -1955,8 +1828,9 @@ impl MixedDigitalCoordinator {
     }
 
     /// Publish newly detected converter inputs through the analog causal lane.
-    /// Immediate threshold consequences use nearest-tick reporting, as the
-    /// direct A/D path does. Delayed converter outputs remain queued events.
+    /// Immediate threshold consequences are reported on the tick nearest the
+    /// candidate (Verilog-AMS LRM 2.4 section 7.3.6.1), never before one the
+    /// trial has already run. Delayed converter outputs remain queued events.
     #[doc(hidden)]
     pub fn publish_converter_inputs_with(
         &mut self,
@@ -1993,191 +1867,23 @@ impl MixedDigitalCoordinator {
         result.map_err(|error| self.execution_error(error))
     }
 
-    /// Apply all A/D decisions together, preserving analog activation provenance.
+    /// Publish what this settle pass found in the modules' analog blocks: the
+    /// observations inside the interval when the design has any, and every
+    /// analog event's writes at the candidate.
     #[doc(hidden)]
-    pub fn publish_adc(
+    pub fn publish_analog_events(
         &mut self,
         abort: &dyn crate::abort_signal::AbortSignal,
         cursor: &mut SharedTrialCursor,
         hosts: &mut [MixedSignalHost],
         solution: &[f64],
+        participant: Option<&mut dyn DigitalActiveParticipant>,
     ) -> Result<bool, MixedSignalError> {
-        self.publish_adc_with(abort, cursor, hosts, solution, None)
-    }
-
-    /// Every circuit A/D transition of this settle pass, in ascending crossing
-    /// order across all enrolled instances.
-    ///
-    /// Collected rather than published directly because the order is a
-    /// property of the *circuit*, not of any one instance: two instances whose
-    /// sense nodes crossed at different instants inside one analog step are
-    /// two events at two ticks, and the shared wheel has to see them in the
-    /// order the analog world produced them.
-    fn collect_adc_publications(
-        &mut self,
-        cursor: &SharedTrialCursor,
-        hosts: &[MixedSignalHost],
-    ) -> Result<(), MixedSignalError> {
-        let trial_tick = cursor.tick;
-        let coordinator = self;
-        coordinator.publications.clear();
-        for &index in coordinator.trial_hosts.taking() {
-            let index = index as usize;
-            let Some(host) = hosts.get(index) else {
-                continue;
-            };
-            // An endpoint-dated transition names no tick of its own — see
-            // `settle_into`. Rounding this trial's own timestamp here would
-            // publish the shared bank one tick past the instant the
-            // integrator accepted, which is the same error in the shared path.
-            //
-            // Read per bridge, from the mark the pass left beside each
-            // crossing, because one pass holds both kinds: a bridge that
-            // published before the discrete half's write keeps the instant the
-            // circuit gave it and the tick nearest that instant. With no trial
-            // open there is no interval for anything to have been interpolated
-            // across, and every transition of the pass is the timepoint's own.
-            let no_trial = host.trial.is_none();
-            for (position, (&(bridge, bit), &(_, crossing))) in host
-                .scratch
-                .bit_drives
-                .iter()
-                .zip(&host.scratch.crossings)
-                .enumerate()
-            {
-                let endpoint_dated = no_trial
-                    || host
-                        .scratch
-                        .endpoint_dated
-                        .get(position)
-                        .copied()
-                        .unwrap_or(false);
-                let tick = if endpoint_dated {
-                    trial_tick
-                } else {
-                    hdl_tick(crossing, |at| at.nearest_tick(coordinator.resolution))?
-                };
-                coordinator.publications.push(AdcPublication {
-                    crossing,
-                    tick,
-                    host: index,
-                    bridge,
-                    bit,
-                });
-            }
+        if self.accepted_observers.is_empty() {
+            self.publish_counter_events_with(cursor, hosts, solution, participant)
+        } else {
+            self.publish_observed_interval(abort, cursor, hosts, solution, participant)
         }
-        coordinator.publications.sort_by(|left, right| {
-            left.crossing
-                .total_cmp(&right.crossing)
-                .then(left.host.cmp(&right.host))
-                .then(left.bridge.cmp(&right.bridge))
-        });
-        Ok(())
-    }
-
-    #[doc(hidden)]
-    pub fn publish_adc_with(
-        &mut self,
-        abort: &dyn crate::abort_signal::AbortSignal,
-        cursor: &mut SharedTrialCursor,
-        hosts: &mut [MixedSignalHost],
-        solution: &[f64],
-        mut participant: Option<&mut dyn DigitalActiveParticipant>,
-    ) -> Result<bool, MixedSignalError> {
-        if !self.accepted_observers.is_empty() {
-            return self.publish_observed_interval(abort, cursor, hosts, solution, participant);
-        }
-        self.collect_adc_publications(cursor, hosts)?;
-        // The analog candidate instant, which every group publishes against:
-        // the continuous half has a solution at the trial's endpoint and
-        // nowhere else inside the step, however finely the discrete half dates
-        // the transitions it found there.
-        let candidate_seconds = cursor.time;
-        let mut published_any = false;
-        let mut group = 0;
-        while group < self.publications.len() {
-            let crossing = self.publications[group].crossing;
-            let end = self.publications[group..]
-                .iter()
-                .position(|entry| entry.crossing != crossing)
-                .map_or(self.publications.len(), |offset| group + offset);
-            // Monotone across the trial, not merely across this pass: a
-            // crossing in the lower half of a tick rounds to a slot the
-            // digital world has already left, and an earlier group — of this
-            // pass or of an earlier Newton iteration of this same trial — may
-            // have left a later one still.
-            cursor.published_tick = self.publications[group..end]
-                .iter()
-                .map(|entry| entry.tick)
-                .fold(cursor.published_tick, u64::max);
-            let published_tick = cursor.published_tick;
-            let coordinator = &mut *self;
-            coordinator.drives.clear();
-            for entry in &coordinator.publications[group..end] {
-                let host = &hosts[entry.host];
-                let bridge = &host.state.bridges.adc[entry.bridge];
-                let global =
-                    coordinator.port_signals[entry.host][usize::from(bridge.driven_signal())];
-                // Preserve event-connected bits of a partly electrical vector,
-                // and bits of it that crossed at another instant. Only
-                // physical A/D decisions at *this* instant are external forces.
-                match coordinator
-                    .drives
-                    .iter()
-                    .position(|(held, _)| *held == global)
-                {
-                    Some(slot) => coordinator.drives[slot].1.set_bit(bridge.bit, entry.bit),
-                    None => {
-                        let mut value = coordinator
-                            .digital
-                            .read(global)
-                            .expect("mapped A/D port")
-                            .clone();
-                        value.set_bit(bridge.bit, entry.bit);
-                        coordinator.drives.push((global, value));
-                    }
-                }
-            }
-            let (held, drives) = (&coordinator.digital, &mut coordinator.drives);
-            drives.retain(|(global, value)| held.read(*global) != Some(value));
-            group = end;
-            if coordinator.drives.is_empty() {
-                continue;
-            }
-            let digital = coordinator
-                .digital
-                .make_mut_recycling(&mut coordinator.spare);
-            digital.sample_analog_probes(&coordinator.probes);
-            // Reborrowed through a `match` rather than `Option::map`, which
-            // would hand the closure's return the outer lifetime and so lend
-            // the participant to every later group at once.
-            let external: Option<&mut dyn DigitalActiveParticipant> = match &mut participant {
-                Some(external) => Some(&mut **external),
-                None => None,
-            };
-            let mut active = CircuitAnalogParticipant {
-                hosts: &mut *hosts,
-                maps: &coordinator.maps,
-                takers: coordinator.trial_hosts.taking(),
-                solution,
-                external,
-            };
-            // The crossing dates the event — it is what every process this
-            // publication wakes reads as `$abstime`. The trial's own timestamp
-            // stays the analog candidate instant, because that is the only
-            // time the continuous half has a solution at.
-            let result = digital.force_many_from_analog_at(
-                &coordinator.drives,
-                published_tick,
-                crossing,
-                candidate_seconds,
-                &mut active,
-            );
-            result.map_err(|error| coordinator.execution_error(error))?;
-            published_any = true;
-        }
-        let counters = self.publish_counter_events_with(cursor, hosts, solution, participant)?;
-        Ok(published_any || counters)
     }
 
     fn publish_counter_events_with(

@@ -12651,8 +12651,7 @@ impl Engine {
             // boundary port, or a code model's digital or real port. Drivers
             // and readers with no continuous law between them have no
             // electrical question to answer, so the shared event store owns the
-            // net outright: `strip_event_boundaries` takes the bridges away and
-            // `coupled_nodes` stops claiming a matrix row for it.
+            // net outright and `coupled_nodes` claims no matrix row for it.
             //
             // A net with exactly ONE discrete endpoint and nothing else is not
             // that net. It is an analog node whose only driver happens to be a
@@ -12660,13 +12659,11 @@ impl Engine {
             // output wired to open air, and what an author reads off that node
             // is the connect module's analog level — the supply level for a
             // driven output — which is what Spectre and AMS Designer show. It
-            // keeps its Thevenin bridge and it keeps its row. Classifying it as
-            // event-only deleted the bridge but not the row `mixed_modules`
-            // had already created, so the node sat in the analog system with no
-            // driver and `V(q)` read 0 V while its digital trace said One; a
-            // 1 GΩ resistor "fixed" it only by making the net physical. Counting
-            // endpoints is what stops a deck's load from deciding whether the
-            // boundary exists at all.
+            // keeps its converter and it keeps its row. Classifying it as
+            // event-only would leave the node in the analog system with no
+            // driver, and `V(q)` would read 0 V while its digital trace said
+            // One. Counting endpoints is what stops a deck's load from deciding
+            // whether the boundary exists at all.
             let mut discrete_endpoints: BTreeMap<usize, usize> = BTreeMap::new();
             let mut boundary_nodes = BTreeSet::new();
             let primitives = pspice_primitive_instances(&flat_elements);
@@ -16419,25 +16416,13 @@ apull [mix] pull
                 .is_some_and(|digital| digital.event_nodes().any(|event| event == node));
             assert_eq!(classified, event_only, "{label}: event-only classification");
 
-            let remaining = circuit
-                .mixed_signal_hosts
-                .iter()
-                .flat_map(|host| host.boundary_port_nodes())
-                // Direct event ports remain declared after classification;
-                // only electrical endpoints here still represent host bridges.
-                .filter(|candidate| !classified && *candidate == node)
-                .count();
             let converted = circuit.xspice_instances.iter().filter(|instance| {
                 matches!(instance.model_name(), "__rspice_connect_dac" | "__rspice_connect_adc")
                     && instance.connections().iter().any(|connection| {
                         matches!(connection, crate::xspice::PortConnection::AnalogVector(nodes) if nodes.contains(&node))
                     })
             }).count();
-            assert_eq!(
-                remaining + converted,
-                bridges,
-                "{label}: converters on the net"
-            );
+            assert_eq!(converted, bridges, "{label}: converters on the net");
 
             let claims_row = circuit
                 .mixed_signal_hosts

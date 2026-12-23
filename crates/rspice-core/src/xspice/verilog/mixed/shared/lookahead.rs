@@ -12,7 +12,7 @@
 //!    the A/D decisions stay as the accepted point left them, and the probe
 //!    bank a process reads `V()` or `I()` through is emptied.
 //! 2. The first tick whose settle changes something the analog side reads is
-//!    the next landing: a D/A bridge's bit, a port bit or real a converter or
+//!    the next landing: a port bit or real a converter or
 //!    code model reads, a discrete value an analog block reads, a digital
 //!    edge an analog event control waits on, a `$finish`. So is a tick whose
 //!    settle reads the analog solution at all — a probe read refuses on the
@@ -81,8 +81,8 @@ use std::collections::BTreeSet;
 /// One thing the analog side reads of the shared store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AnalogRead {
-    /// One bit of a four-state signal: a D/A bridge's, or a port bit a
-    /// converter or a code model reads.
+    /// One bit of a four-state signal: a port bit a converter or a code model
+    /// reads.
     Bit(DigitalSignalId, u32),
     /// A whole signal: a discrete value an analog block reads, or a real port.
     Whole(DigitalSignalId),
@@ -275,11 +275,6 @@ fn analog_reads(
     let mut reads = Vec::new();
     for (host, map) in hosts.iter().zip(maps) {
         let global = |local: DigitalSignalId| map.signals.get(usize::from(local)).copied();
-        for bridge in &host.state.bridges.dac {
-            if let Some(signal) = global(bridge.signal) {
-                reads.push(AnalogRead::Bit(signal, bridge.bit));
-            }
-        }
         for input in &host.discrete_inputs {
             if let Some(signal) = global(input.signal) {
                 reads.push(AnalogRead::Whole(signal));

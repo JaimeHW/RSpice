@@ -1716,8 +1716,7 @@ impl CircuitData {
         // A mixed Verilog-AMS module is one authored X-card, exactly as an
         // analog Verilog-A instance is, and it is in no other collection: the
         // route that builds one is the branch the device route does not take.
-        // Its A/D and D/A bridges are part of the host rather than instances of
-        // their own, so counting the hosts counts the cards.
+        // Counting the hosts counts the cards.
         #[cfg(feature = "veriloga")]
         let mixed_signal_modules = self.mixed_signal_hosts.len();
         #[cfg(not(feature = "veriloga"))]

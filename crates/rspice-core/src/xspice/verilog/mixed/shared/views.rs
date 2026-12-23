@@ -122,7 +122,7 @@ impl TrialHosts {
     }
 
     /// The instances the coordinator's own passes visit: no instance outside
-    /// this list holds an analog probe, an A/D bridge or an analog event.
+    /// this list holds an analog probe, a converter root or an analog event.
     pub(super) fn taking(&self) -> &[u32] {
         &self.taking
     }
@@ -399,20 +399,6 @@ fn write_view(
     map: &DigitalLinkedInstance,
     edges_differ: bool,
 ) -> Result<(), MixedSignalError> {
-    let mut dac_moved = Vec::new();
-    for (index, bridge) in host.state.bridges.dac.iter().enumerate() {
-        if host
-            .state
-            .digital
-            .read(bridge.signal)
-            .map(|value| value.bit(bridge.bit))
-            != digital
-                .read(map.signals[usize::from(bridge.signal)])
-                .map(|value| value.bit(bridge.bit))
-        {
-            dac_moved.push(index);
-        }
-    }
     let MixedDigital::View(view) = host.state.digital.make_mut() else {
         return Err(MixedSignalError::TrialProtocol {
             detail: "a coordinated mixed instance lost its signal view".into(),
@@ -435,9 +421,6 @@ fn write_view(
         );
     }
     if let Some(trial) = &mut host.trial {
-        for index in dac_moved {
-            trial.vectors.dac_moved[index] = true;
-        }
         trial.bridges_quiet = false;
     }
     Ok(())

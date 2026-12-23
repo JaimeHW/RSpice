@@ -1468,8 +1468,8 @@ impl DigitalHost {
     /// Publish a set of co-timed external drives as one event boundary.
     ///
     /// All values enter the store before sensitivity is dispatched. This is
-    /// essential for a bank of A/D bridges sampled from one converged Newton
-    /// solution: no process may observe a half-updated bridge bank.
+    /// essential for a bank of inputs sampled from one converged Newton
+    /// solution: no process may observe a half-updated bank.
     ///
     /// Every drive is checked before any is published, so a bank containing
     /// one unacceptable drive publishes none of it. This used to be done by
@@ -1514,25 +1514,6 @@ impl DigitalHost {
         }
         self.dispatch(tick)?;
         Ok(())
-    }
-
-    /// [`Self::force_many_from_analog_at`] for a host that owns its own
-    /// execution, so there is no participant to hand the candidate to.
-    pub(crate) fn force_many_from_analog_ordered(
-        &mut self,
-        drives: &[(DigitalSignalId, FourStateValue)],
-        tick: u64,
-        clock_seconds: f64,
-        candidate_seconds: f64,
-    ) -> Result<(), DigitalRunError> {
-        self.require_standalone_execution()?;
-        self.force_many_from_analog_at(
-            drives,
-            tick,
-            clock_seconds,
-            candidate_seconds,
-            &mut NoActiveParticipant,
-        )
     }
 
     /// Publish an analog-caused bank whose event instant *is* the analog

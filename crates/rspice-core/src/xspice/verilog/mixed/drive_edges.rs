@@ -1,14 +1,14 @@
-//! The last digital edge a mixed module's own D/A took, for a terminal
+//! The last digital edge a mixed module's analog block read, for a terminal
 //! transient failure to name.
 //!
-//! A module drives the analog circuit without a converter in two ways: a D/A
-//! bridge, and a discrete value its analog block reads at its left limit
-//! ([`DiscreteAnalogInput::reads_left_limit`]). Either steps the analog
-//! problem from the first instant after an accepted point where the discrete
-//! half moved it, so the step leaving that point is where an ideal step fails
+//! A module drives the analog circuit without a converter in one way: a
+//! discrete value its analog block reads at its left limit
+//! ([`DiscreteAnalogInput::reads_left_limit`]). It steps the analog problem
+//! from the first instant after an accepted point where the discrete half
+//! moved it, so the step leaving that point is where an ideal step fails
 //! Newton. The circuit names an inserted converter's edge from the event
-//! state (`circuit/boundary_edges.rs`); a module's own drive has no event net,
-//! so each acceptance keeps the last edge one of them took here.
+//! state (`circuit/boundary_edges.rs`); such a read has no event net, so each
+//! acceptance keeps the last edge one of them took here.
 //!
 //! The record is accepted state. Only [`MixedSignalHost::accept_trial`]'s
 //! commit writes it, so a rejected trial leaves it as it was, and a checkpoint
@@ -16,20 +16,12 @@
 
 use super::*;
 
-/// Which of a module's own drives an edge moved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Drive {
-    /// `bridges.dac[index]`.
-    Bridge(usize),
-    /// `discrete_inputs[index]`.
-    Read(usize),
-}
-
 /// One accepted step of a module's own drive: at `time`, from `before` to
 /// `after`, spelled as the drive carries them.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct DriveEdge {
-    pub(super) drive: Drive,
+    /// The value read, by its index in `MixedSignalHost::discrete_inputs`.
+    pub(super) read: usize,
     pub(super) time: f64,
     pub(super) before: String,
     pub(super) after: String,
@@ -47,9 +39,6 @@ pub struct DriveEdgeReport {
     pub time: f64,
     pub drivers: Vec<String>,
     pub into: String,
-    /// Whether the drive steps between its values at once: a D/A bridge
-    /// does. A read may pass through `transition()`, so it is not said to.
-    pub ideal: bool,
 }
 
 impl MixedSignalHost {
@@ -61,27 +50,6 @@ impl MixedSignalHost {
         if trial.timestep_seconds <= 0.0 {
             return None;
         }
-        let edge = |drive, before: String, after: String| DriveEdge {
-            drive,
-            time: trial.time_seconds,
-            before,
-            after,
-        };
-        for (index, bridge) in self.state.bridges.dac.iter().enumerate() {
-            let bit = |digital: &MixedDigital| {
-                digital
-                    .read(bridge.signal)
-                    .map_or(FourStateBit::HighImpedance, |value| value.bit(bridge.bit))
-            };
-            let (before, after) = (bit(&trial.rollback), bit(&self.state.digital));
-            if before != after {
-                return Some(edge(
-                    Drive::Bridge(index),
-                    BoundaryNetHistory::spelling(BoundaryNetHistory::code(before)).into(),
-                    BoundaryNetHistory::spelling(BoundaryNetHistory::code(after)).into(),
-                ));
-            }
-        }
         for (index, input) in self.discrete_inputs.iter().enumerate() {
             if !input.reads_left_limit() || !input.feeds_equations {
                 continue;
@@ -89,7 +57,12 @@ impl MixedSignalHost {
             let before = read_discrete_value(&trial.rollback, input);
             let after = read_discrete_value(&self.state.digital, input);
             if before.map(f64::to_bits) != after.map(f64::to_bits) {
-                return Some(edge(Drive::Read(index), number(before), number(after)));
+                return Some(DriveEdge {
+                    read: index,
+                    time: trial.time_seconds,
+                    before: number(before),
+                    after: number(after),
+                });
             }
         }
         None
@@ -105,53 +78,26 @@ impl MixedSignalHost {
         if edge.time <= 0.0 || edge.time >= time || time - edge.time > 2.0 * step {
             return None;
         }
-        let (net, signal, into, ideal) = match edge.drive {
-            Drive::Bridge(index) => {
-                let bridge = self.state.bridges.dac.get(index)?;
-                let net = self
-                    .deck_net_name(bridge.positive, &bridge.signal_name)
-                    .unwrap_or_else(|| format!("{}.{}", self.instance, bridge.signal_name));
-                let into = format!(
-                    "the D/A bridge of {} on `{}` (low={}, high={}, r={})",
-                    self.instance,
-                    bridge.signal_name,
-                    number(Some(bridge.low)),
-                    number(Some(bridge.high)),
-                    number(Some(bridge.resistance)),
-                );
-                (net, bridge.signal, into, true)
-            }
-            Drive::Read(index) => {
-                let input = self.discrete_inputs.get(index)?;
-                let into = format!("the analog block of {}, which reads it", self.instance);
-                (
-                    format!("{}.{}", self.instance, input.name),
-                    input.signal,
-                    into,
-                    false,
-                )
-            }
-        };
+        let input = self.discrete_inputs.get(edge.read)?;
         let mut drivers: Vec<String> = self
             .state
             .digital
             .plan()
             .processes
             .iter()
-            .filter(|process| super::super::host::process_writes(process).contains(&signal))
+            .filter(|process| super::super::host::process_writes(process).contains(&input.signal))
             .map(|process| self.process_name(process))
             .collect();
         if drivers.is_empty() {
             drivers.push(self.instance.clone());
         }
         Some(DriveEdgeReport {
-            net,
+            net: format!("{}.{}", self.instance, input.name),
             before: edge.before.clone(),
             after: edge.after.clone(),
             time: edge.time,
             drivers,
-            into,
-            ideal,
+            into: format!("the analog block of {}, which reads it", self.instance),
         })
     }
 }

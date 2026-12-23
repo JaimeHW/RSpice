@@ -107,7 +107,13 @@ fn step(
             .unwrap();
         changed |= hosts[0].settle_analog_bridges(solution).unwrap();
         changed |= coordinator
-            .publish_adc(&crate::abort_signal::NoAbort, &mut cursor, hosts, solution)
+            .publish_analog_events(
+                &crate::abort_signal::NoAbort,
+                &mut cursor,
+                hosts,
+                solution,
+                None,
+            )
             .unwrap();
         changed |= coordinator.synchronize(hosts).unwrap();
         if !changed {
@@ -435,7 +441,7 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
         .position(|input| input.name == "dac" && input.reads_left_limit())
         .expect("the equations read `dac`");
     let edge = super::super::drive_edges::DriveEdge {
-        drive: super::super::drive_edges::Drive::Read(read),
+        read,
         time: 1e-9,
         before: "0".into(),
         after: "1".into(),
@@ -470,7 +476,6 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
     );
     assert_eq!(report.time, 1e-9);
     assert_eq!(report.into, "the analog block of dut, which reads it");
-    assert!(!report.ideal, "a read may pass through `transition()`");
     // The `initial` and the `always` both write `dac`.
     assert!(
         report.drivers.len() == 2
@@ -501,7 +506,7 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
     );
 
     // An image without the section, as an earlier build wrote it, resumes
-    // with no edge; one naming a drive the module lacks is refused.
+    // with no edge; one naming a read the module lacks is refused.
     let mut without = transported.clone();
     without.drive_edge = None;
     let resumed = receiving
@@ -510,7 +515,7 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
     assert_eq!(resumed.state.accepted_drive_edge, None);
     let mut foreign = transported;
     if let Some(section) = foreign.drive_edge.as_mut() {
-        section.drive = (1, 99);
+        section.read = 99;
     }
     assert!(
         receiving

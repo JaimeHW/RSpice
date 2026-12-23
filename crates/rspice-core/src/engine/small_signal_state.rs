@@ -326,7 +326,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        self.held_findings(&adopted, &bias)
+        self.held_findings(&adopted)
             .report(&adopted, analysis, Some(state_time));
         // `$abstime` reads the state's time: the analysis linearizes the
         // circuit as it is at that time, not as it was at the operating point.

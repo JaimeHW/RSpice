@@ -163,14 +163,6 @@ fn referent(circuit: &CircuitData) -> Option<String> {
     if let Some(owner) = circuit.translated_ground_referents.first() {
         return Some(format!("'{owner}'"));
     }
-    #[cfg(feature = "veriloga")]
-    if let Some(host) = circuit
-        .mixed_signal_hosts
-        .iter()
-        .find(|host| host.drives_against_ground())
-    {
-        return Some(format!("a converter of '{}'", host.instance_name()));
-    }
     let grounded = |pos: crate::NodeId, neg: crate::NodeId| pos == 0 || neg == 0;
     // A translated code model's elements answered above, through its A-card.
     let authored = |name: Option<&String>| {

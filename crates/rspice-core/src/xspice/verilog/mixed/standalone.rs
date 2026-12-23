@@ -154,7 +154,7 @@ impl StandaloneExecution {
         let cursor = self.cursor.as_mut().expect("advance validated trial");
         let external = (!self.inputs.banks.is_empty())
             .then_some(&mut self.inputs as &mut dyn DigitalActiveParticipant);
-        changed |= self.coordinator.publish_adc_with(
+        changed |= self.coordinator.publish_analog_events(
             abort,
             cursor,
             std::slice::from_mut(host),

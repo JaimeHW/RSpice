@@ -1,4 +1,4 @@
-//! Portable accepted state of an enrolled analog/bridge participant. The
+//! Portable accepted state of an enrolled mixed module. The
 //! coordinator owns the HDL values; views are rebuilt from it during restore.
 use super::*;
 use crate::xspice::verilog::store::checkpoint::fingerprint;
@@ -36,7 +36,6 @@ pub struct ParticipantCheckpoint {
     adc_transitions: Vec<Option<u64>>,
     probes: Vec<Option<u64>>,
     adc_history: Vec<HistoryImage>,
-    dac_history: Vec<HistoryImage>,
     /// One entry per converted event port, in port order.
     port_history: Vec<HistoryImage>,
     /// The last accepted edge of one of the module's own drives, which a
@@ -45,30 +44,26 @@ pub struct ParticipantCheckpoint {
     drive_edge: Option<DriveEdgeSection>,
 }
 
-/// The drive edge section, tagged with its own version: the drive (0 for a
-/// D/A bridge, 1 for a discrete read) and its index, the edge time's bits,
-/// and the values before and after as the diagnostic spells them.
+/// The drive edge section, tagged with its own version: the index of the
+/// discrete read that took the edge, the edge time's bits, and the values
+/// before and after as the diagnostic spells them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DriveEdgeSection {
     version: u32,
-    drive: (u8, u64),
+    read: u64,
     time: u64,
     before: String,
     after: String,
 }
 
-const DRIVE_EDGE_SECTION_VERSION: u32 = 1;
+const DRIVE_EDGE_SECTION_VERSION: u32 = 2;
 
 impl DriveEdgeSection {
     fn capture(edge: &super::drive_edges::DriveEdge) -> Self {
-        let drive = match edge.drive {
-            super::drive_edges::Drive::Bridge(index) => (0, index as u64),
-            super::drive_edges::Drive::Read(index) => (1, index as u64),
-        };
         Self {
             version: DRIVE_EDGE_SECTION_VERSION,
-            drive,
+            read: edge.read as u64,
             time: edge.time.to_bits(),
             before: edge.before.clone(),
             after: edge.after.clone(),
@@ -76,10 +71,10 @@ impl DriveEdgeSection {
     }
 
     /// The edge, refused when this build cannot read the section, it names a
-    /// drive the module does not have, or it lies after the accepted time.
+    /// read the module does not have, or it lies after the accepted time.
     fn restore(
         &self,
-        (bridges, reads): (usize, usize),
+        reads: usize,
         accepted: f64,
     ) -> Result<super::drive_edges::DriveEdge, String> {
         let refused = || "participant checkpoint drive edge section is not readable".to_string();
@@ -87,18 +82,16 @@ impl DriveEdgeSection {
         {
             return Err(refused());
         }
-        let index = usize::try_from(self.drive.1).map_err(|_| refused())?;
-        let drive = match self.drive.0 {
-            0 if index < bridges => super::drive_edges::Drive::Bridge(index),
-            1 if index < reads => super::drive_edges::Drive::Read(index),
-            _ => return Err(refused()),
-        };
+        let read = usize::try_from(self.read)
+            .ok()
+            .filter(|read| *read < reads)
+            .ok_or_else(refused)?;
         let time = f64::from_bits(self.time);
         if !time.is_finite() || time <= 0.0 || time > accepted {
             return Err(refused());
         }
         Ok(super::drive_edges::DriveEdge {
-            drive,
+            read,
             time,
             before: self.before.clone(),
             after: self.after.clone(),
@@ -108,8 +101,10 @@ impl DriveEdgeSection {
 
 /// Version 2 added `port_history`: a loop closed through a shared converter is
 /// counted, and an interval leaving a stepped converted output is recognized,
-/// from those entries, so a resume without them would forget both.
-const PARTICIPANT_CHECKPOINT_VERSION: u32 = 2;
+/// from those entries, so a resume without them would forget both. Version 3
+/// dropped the histories of converters a module owned itself; every converter
+/// is an instance of the circuit's own.
+const PARTICIPANT_CHECKPOINT_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,32 +254,13 @@ impl MixedSignalHost {
             .iter()
             .map(|b| {
                 (
-                    b.signal,
-                    b.bit,
                     &b.signal_name,
-                    (b.positive, b.negative),
                     (b.low.to_bits(), b.high.to_bits()),
-                    b.root_only,
                     match b.threshold_behavior {
                         crate::xspice::AnalogThresholdBehavior::Hysteresis => 0u8,
                         crate::xspice::AnalogThresholdBehavior::UnknownBand => 1,
                     },
                     &b.converter_input,
-                )
-            })
-            .collect();
-        let dac: Vec<_> = self
-            .state
-            .bridges
-            .dac
-            .iter()
-            .map(|b| {
-                (
-                    b.signal,
-                    b.bit,
-                    &b.signal_name,
-                    (b.positive, b.negative),
-                    [b.low.to_bits(), b.high.to_bits(), b.resistance.to_bits()],
                 )
             })
             .collect();
@@ -349,7 +325,7 @@ impl MixedSignalHost {
             self.state.digital.plan().content_identity,
             self.resolution.seconds_per_tick().to_bits(),
             self.analog_step_floor.to_bits(),
-            (adc, dac, probes, inputs),
+            (adc, probes, inputs),
             (buses, ports, &self.event_nodes, terminals),
         ))
     }
@@ -375,7 +351,6 @@ impl MixedSignalHost {
             image.adc_transitions.len(),
             image.probes.len(),
             image.adc_history.len(),
-            image.dac_history.len(),
             image.port_history.len(),
         ];
         let adc = self.state.bridges.adc.len();
@@ -386,7 +361,6 @@ impl MixedSignalHost {
                 adc,
                 self.analog_probes.len(),
                 adc,
-                self.state.bridges.dac.len(),
                 self.converted_port_count(),
             ]
         {
@@ -456,12 +430,6 @@ impl MixedSignalHost {
             adc_history: self
                 .state
                 .adc_history
-                .iter()
-                .map(HistoryImage::capture)
-                .collect(),
-            dac_history: self
-                .state
-                .dac_history
                 .iter()
                 .map(HistoryImage::capture)
                 .collect(),
@@ -610,50 +578,15 @@ impl MixedSignalHost {
             .iter()
             .map(|v| v.restore())
             .collect::<Result<_, _>>()?;
-        restored.state.dac_history = image
-            .dac_history
-            .iter()
-            .map(|v| v.restore())
-            .collect::<Result<_, _>>()?;
-        for (index, (bridge, history)) in restored
+        for (decision, history) in restored
             .state
-            .bridges
-            .adc
+            .accepted_adc_decisions
             .iter()
             .zip(&restored.state.adc_history)
-            .enumerate()
         {
-            let bit = if bridge.root_only {
-                restored.state.accepted_adc_decisions[index].unwrap_or(FourStateBit::Unknown)
-            } else {
-                restored
-                    .state
-                    .digital
-                    .read(bridge.driven_signal())
-                    .ok_or("missing ADC signal")?
-                    .bit(bridge.bit)
-            };
+            let bit = decision.unwrap_or(FourStateBit::Unknown);
             if history.recent & 3 != BoundaryNetHistory::code(bit) {
-                return Err(
-                    "ADC checkpoint history differs from restored decision or signal".into(),
-                );
-            }
-        }
-        for (bridge, history) in restored
-            .state
-            .bridges
-            .dac
-            .iter()
-            .zip(&restored.state.dac_history)
-        {
-            let bit = restored
-                .state
-                .digital
-                .read(bridge.signal)
-                .ok_or("missing DAC signal")?
-                .bit(bridge.bit);
-            if history.recent & 3 != BoundaryNetHistory::code(bit) {
-                return Err("DAC checkpoint history differs from restored signal".into());
+                return Err("ADC checkpoint history differs from restored decision".into());
             }
         }
         let mut port_images = image.port_history.iter();
@@ -698,15 +631,7 @@ impl MixedSignalHost {
         restored.state.accepted_drive_edge = image
             .drive_edge
             .as_ref()
-            .map(|section| {
-                section.restore(
-                    (
-                        restored.state.bridges.dac.len(),
-                        restored.discrete_inputs.len(),
-                    ),
-                    time,
-                )
-            })
+            .map(|section| section.restore(restored.discrete_inputs.len(), time))
             .transpose()?;
         restored.state.initial_digital = None;
         restored.digital_started = true;
@@ -783,38 +708,22 @@ impl MixedSignalHost {
         })
     }
 
-    /// Whether `bit` of `signal` is a D/A, A/D or converted-port bit whose two
-    /// newest accepted values, before and after the accepted point, agree.
+    /// Whether `bit` of `signal` is a converted-port bit whose two newest
+    /// accepted values, before and after the accepted point, agree.
     fn boundary_bit_held_still(&self, signal: DigitalSignalId, bit: u32) -> bool {
         let still = |history: &BoundaryNetHistory| {
             history.filled >= 2 && (history.recent ^ (history.recent >> 2)) & 0b11 == 0
         };
-        let state = &self.state;
-        state
-            .bridges
-            .dac
+        self.event_ports
             .iter()
-            .zip(&state.dac_history)
-            .any(|(bridge, history)| bridge.signal == signal && bridge.bit == bit && still(history))
-            || state
-                .bridges
-                .adc
-                .iter()
-                .zip(&state.adc_history)
-                .any(|(bridge, history)| {
-                    bridge.signal == Some(signal) && bridge.bit == bit && still(history)
-                })
-            || self
-                .event_ports
-                .iter()
-                .zip(&state.port_history)
-                .any(|(port, history)| {
-                    port.signal == signal
-                        && port
-                            .converted_bit()
-                            .is_some_and(|(converted, _)| converted == bit)
-                        && still(history)
-                })
+            .zip(&self.state.port_history)
+            .any(|(port, history)| {
+                port.signal == signal
+                    && port
+                        .converted_bit()
+                        .is_some_and(|(converted, _)| converted == bit)
+                    && still(history)
+            })
     }
 }
 

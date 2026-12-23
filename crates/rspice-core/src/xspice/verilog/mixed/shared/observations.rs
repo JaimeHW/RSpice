@@ -211,8 +211,6 @@ impl MixedDigitalCoordinator {
                 next,
             });
         }
-        self.collect_adc_publications(cursor, hosts)?;
-        let mut adc = 0;
         let mut published = false;
         let mut external_endpoint =
             participant.is_some() && cursor.observation_time != Some(cursor.time);
@@ -224,7 +222,6 @@ impl MixedDigitalCoordinator {
                 .iter()
                 .filter_map(|entry| entry.next.map(|event| event.sample.time))
                 .min_by(f64::total_cmp);
-            let adc_time = self.publications.get(adc).map(|entry| entry.crossing);
             let scheduled_tick = self.digital.next_tick();
             let scheduled = scheduled_tick
                 .map(|tick| self.resolution.ticks_to_seconds(tick))
@@ -236,7 +233,6 @@ impl MixedDigitalCoordinator {
                 .filter(|time| *time <= cursor.time);
             let next = [
                 observation_time,
-                adc_time,
                 scheduled.filter(|time| *time <= cursor.time),
                 external_time,
                 external_endpoint.then_some(cursor.time),
@@ -247,19 +243,13 @@ impl MixedDigitalCoordinator {
             let Some(time) = next else {
                 break;
             };
-            // Count independent observer/ADC publications even when they share
-            // an instant. A scheduled or external-only slot also consumes work.
-            // This counter belongs to the trial, not one settlement call.
+            // Count independent observations even when they share an instant. A
+            // scheduled or external-only slot also consumes work. This counter
+            // belongs to the trial, not one settlement call.
             let activations = observers
                 .iter()
                 .filter(|observer| observer.next.is_some_and(|event| event.sample.time == time))
                 .count()
-                .saturating_add(
-                    self.publications[adc..]
-                        .iter()
-                        .take_while(|entry| entry.crossing == time)
-                        .count(),
-                )
                 .saturating_add(usize::from(scheduled == Some(time)))
                 .saturating_add(usize::from(external_time == Some(time)))
                 .max(1);
@@ -293,27 +283,6 @@ impl MixedDigitalCoordinator {
                     cursor.observers[index] = event.state;
                     observer.next = observer.interval.next_event().map_err(observation_error)?;
                 }
-            }
-            while let Some(entry) = self.publications.get(adc).copied()
-                && entry.crossing == time
-            {
-                publication_tick = publication_tick.max(entry.tick);
-                let host = &hosts[entry.host];
-                let bridge = &host.state.bridges.adc[entry.bridge];
-                let global = self.port_signals[entry.host][usize::from(bridge.driven_signal())];
-                let current = drives.iter().position(|(signal, _)| *signal == global);
-                if let Some(index) = current {
-                    drives[index].1.set_bit(bridge.bit, entry.bit);
-                } else {
-                    let mut value = self
-                        .digital
-                        .read(global)
-                        .expect("linked ADC signal")
-                        .clone();
-                    value.set_bit(bridge.bit, entry.bit);
-                    drives.push((global, value));
-                }
-                adc += 1;
             }
             let external_due =
                 external_time == Some(time) || (external_endpoint && time == cursor.time);
