@@ -103,6 +103,11 @@ pub struct Engine {
     /// step — or once-per-solve. None is in the Newton inner loop, so the lock
     /// is uncontended in the hot path.
     convergence: std::sync::Arc<std::sync::Mutex<ConvergenceQuality>>,
+    /// The Verilog-A instances the run's log already says left the
+    /// trapezoidal rule with a nested `ddt`. Shared with every engine derived
+    /// from this one, so an analysis made of many transients says it once.
+    #[cfg(feature = "veriloga")]
+    nested_ddt_told: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// The units each Verilog-A instance's module states for its variables,
     /// in the circuit this engine built last, so an output can give a column
     /// that reads one its quantity. Behind a lock, and shared with an engine
@@ -315,6 +320,8 @@ impl Engine {
             parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
+            #[cfg(feature = "veriloga")]
+            nested_ddt_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -349,6 +356,8 @@ impl Engine {
             parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
+            #[cfg(feature = "veriloga")]
+            nested_ddt_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -383,6 +392,8 @@ impl Engine {
             parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
+            #[cfg(feature = "veriloga")]
+            nested_ddt_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -419,6 +430,8 @@ impl Engine {
             parallel_pool: std::sync::OnceLock::new(),
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
+            #[cfg(feature = "veriloga")]
+            nested_ddt_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -494,6 +507,23 @@ impl Engine {
     {
         if let Ok(mut quality) = self.convergence.lock() {
             record(&mut quality);
+        }
+    }
+
+    /// Say in the run's log, once for each instance, that a nested `ddt` of
+    /// `name` left the trapezoidal rule at `time`.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn tell_nested_ddt_on_gear(&self, name: String, time: Value) {
+        let first = self
+            .nested_ddt_told
+            .lock()
+            .is_ok_and(|mut told| told.insert(name.clone()));
+        if first {
+            log::info!(
+                "Verilog-A instance '{name}': the rate inside a nested ddt() alternated from \
+                 step to step at t = {time:.6e} s under the trapezoidal rule. The nested ddt() \
+                 goes on by Gear's rule, under which a resonance inside the model loses amplitude"
+            );
         }
     }
 
@@ -744,6 +774,10 @@ impl Engine {
         // would be dropped with the temporary and `convergence_quality` would
         // report a clean run no matter what the solver actually did.
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
+        #[cfg(feature = "veriloga")]
+        {
+            resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
+        }
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]
@@ -825,6 +859,10 @@ impl Engine {
     ) -> Result<Self, SimulationConfigError> {
         let mut resolved_engine = Self::try_new_with_resolved_config(config)?;
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
+        #[cfg(feature = "veriloga")]
+        {
+            resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
+        }
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]

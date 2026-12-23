@@ -732,6 +732,30 @@ fn a_rate_the_trapezoid_alternates_is_declined_by_name() {
     }
 }
 
+/// Where a nested `ddt` goes on by Gear's rule inside the period, its instance
+/// takes the step by two rules. The recurrence names the instance and the
+/// time, and the period map comes from differences.
+#[test]
+fn a_nested_ddt_off_the_trapezoid_is_declined_by_name() {
+    let model = module(
+        "va_nested_map",
+        "module va_nested(a, b);\n\
+         inout a, b;\n\
+         electrical a, b;\n\
+         analog I(a, b) <+ 1e-20 * ddt(ddt(V(a, b) * (1.0 + V(a, b) * V(a, b))));\n\
+         endmodule\n",
+    );
+    let deck = format!(
+        "nested\nv1 in 0 sin(0 1 1meg)\nx1 in 0 va_nested\nr1 in b 1k\nc1 b 0 100p\n\
+         .va \"{model}\" va_nested\n.options trtol=2 reltol=1e-3\n.end\n"
+    );
+    let config = PssConfig::new(1.0e6).with_tstab(2.0e-6);
+    let reason = why_declined(&deck, &config);
+    for word in ["'x1'", "nested ddt()", "to t = ", "Gear"] {
+        assert!(reason.contains(word), "{word:?} is in {reason:?}");
+    }
+}
+
 /// A gain an `@(initial_step)` sets stays as it is over every period, so it
 /// is a coordinate the period keeps, and the orbit's start moves with it.
 #[test]

@@ -319,6 +319,17 @@ impl Instance {
                 ),
             ));
         }
+        if step.is_some() && live.has_ddt_on_gear() {
+            return Err(declined(
+                &self.name,
+                format!(
+                    "has a nested ddt() that takes the step to t = {} by Gear's rule while the \
+                     circuit takes it by the trapezoidal one. Under the Gear method every ddt() \
+                     takes the same rule",
+                    instant(time)
+                ),
+            ));
+        }
         if step.is_some()
             && let Some(slot) = live
                 .ringing_ddt_slots()

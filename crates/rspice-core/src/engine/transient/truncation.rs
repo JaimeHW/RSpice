@@ -5,6 +5,8 @@ use super::state::MosfetCompanionBiasSource;
 use super::*;
 #[cfg(feature = "veriloga")]
 use crate::device::veriloga::RuntimeDynamicCharge;
+#[cfg(feature = "veriloga")]
+use crate::engine::transient::carried_error::CarriedErrors;
 use crate::numerics::integration::{LtePrefixWindow, integrated_charge_current};
 
 #[cfg(feature = "veriloga")]
@@ -133,6 +135,16 @@ pub(super) struct ChargeInterpolation<'a> {
     pub voltage_abstol: Value,
     pub accepted: &'a [Value],
     pub candidate: &'a [Value],
+}
+
+/// What only the walk over the runtime modules' charges takes.
+#[cfg(feature = "veriloga")]
+#[derive(Default)]
+pub(super) struct RuntimeChargeWalk<'a> {
+    pub interpolation: Option<ChargeInterpolation<'a>>,
+    /// Notes the errors the trapezoid carries, where the step's rule is the
+    /// one the run goes on with.
+    pub carried: Option<&'a mut CarriedErrors>,
 }
 
 #[cfg(feature = "veriloga")]
@@ -277,6 +289,15 @@ impl NgspiceChargeTruncationContext {
         })
     }
 
+    /// The tolerance of a charge of the size `charge` and the rate `rate`, as an
+    /// error of its rate.
+    #[inline]
+    fn tolerance(&self, charge: Value, rate: Value) -> Value {
+        let volttol = self.current_abstol + self.reltol * rate;
+        let chargetol = self.reltol * charge.max(self.charge_abstol) / self.dt;
+        volttol.max(chargetol)
+    }
+
     #[inline]
     fn limit(&self, samples: ChargeSamples) -> Option<Value> {
         let ChargeSamples {
@@ -287,10 +308,10 @@ impl NgspiceChargeTruncationContext {
             cq_curr,
             cq_prev,
         } = samples;
-        let volttol = self.current_abstol + self.reltol * cq_curr.abs().max(cq_prev.abs());
-        let chargetol =
-            self.reltol * q_curr.abs().max(q_prev.abs()).max(self.charge_abstol) / self.dt;
-        let tol = volttol.max(chargetol);
+        let tol = self.tolerance(
+            q_curr.abs().max(q_prev.abs()),
+            cq_curr.abs().max(cq_prev.abs()),
+        );
         if !tol.is_finite() || tol <= 0.0 {
             return None;
         }
@@ -2601,7 +2622,7 @@ impl Engine {
     pub(super) fn veriloga_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
-        #[cfg(feature = "veriloga")] interpolation: Option<ChargeInterpolation<'_>>,
+        #[cfg(feature = "veriloga")] runtime: RuntimeChargeWalk<'_>,
         step: TruncationStep,
         accepted_dt_prev: Value,
         accepted_dt_prev_prev: Value,
@@ -2640,7 +2661,7 @@ impl Engine {
             } else {
                 match Self::runtime_veriloga_ngspice_truncation_limit(
                     circuit,
-                    interpolation,
+                    runtime,
                     step,
                     accepted_dt_prev,
                     accepted_dt_prev_prev,
@@ -2693,7 +2714,10 @@ impl Engine {
     #[cfg(feature = "veriloga")]
     pub(super) fn runtime_veriloga_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
-        interpolation: Option<ChargeInterpolation<'_>>,
+        RuntimeChargeWalk {
+            interpolation,
+            mut carried,
+        }: RuntimeChargeWalk<'_>,
         step: TruncationStep,
         accepted_dt_prev: Value,
         accepted_dt_prev_prev: Value,
@@ -2723,6 +2747,19 @@ impl Engine {
             trap_order,
             tolerances,
         )?;
+        // The estimate of a charge that integrates by Gear's rule while the
+        // circuit takes the trapezoid.
+        let on_gear = NgspiceChargeTruncationContext::new(
+            dt,
+            accepted_dt_prev,
+            accepted_dt_prev_prev,
+            IntegrationMethod::Gear2,
+            trap_order,
+            tolerances,
+        )?;
+        if let Some(carried) = carried.as_deref_mut() {
+            carried.begin(&step, [accepted_dt_prev, accepted_dt_prev_prev]);
+        }
         // Start unconstraining and tighten. A module that declares no `ddt`
         // operand — a filter, a detector, a pure conductance — has no charge
         // for a step to be held to, and must report that as an unconstraining
@@ -2734,6 +2771,7 @@ impl Engine {
         // transient decks their convergence.
         let mut limit = 2.0 * dt;
 
+        let mut first_charge = 0;
         let mut walk = |device: &VerilogADevice, solved: Option<&SolvedStep>| {
             // Most conductances have no charge. Compute the port swing once,
             // on the first actual charge, then share it across the rows.
@@ -2750,17 +2788,23 @@ impl Engine {
                 // The accepted companion current belongs to the step it was
                 // accepted on. This candidate step may be a different length,
                 // so its own current is rebuilt from the candidate's
-                // coefficients exactly as the native families do.
-                let cq_curr = Self::jfet_companion_ccap(
-                    &coeff,
-                    dt,
-                    q_curr,
-                    BranchChargeHistory {
-                        q_prev,
-                        q_prev_prev,
-                        cq_prev,
-                    },
-                );
+                // coefficients exactly as the native families do. A charge
+                // with a rule of its own took its current by that rule.
+                let (cq_curr, truncation) = if charge.on_gear {
+                    (charge.companion, &on_gear)
+                } else {
+                    let cq_curr = Self::jfet_companion_ccap(
+                        &coeff,
+                        dt,
+                        q_curr,
+                        BranchChargeHistory {
+                            q_prev,
+                            q_prev_prev,
+                            cq_prev,
+                        },
+                    );
+                    (cq_curr, &truncation)
+                };
                 // With no resolved port swing, use the same absolute charge
                 // floor as the endpoint LTE estimate.
                 let budget = interpolation.map(|budget| {
@@ -2785,8 +2829,22 @@ impl Engine {
                 ) else {
                     return;
                 };
+                let branch_limit = match carried.as_deref_mut() {
+                    Some(carried) => {
+                        let size = q_curr.abs().max(q_prev.abs());
+                        carried.note(
+                            first_charge + charge.index,
+                            &charge,
+                            branch_limit,
+                            |rate| truncation.trtol * truncation.tolerance(size, rate),
+                            || device.charge_rounding(charge.index),
+                        )
+                    }
+                    None => branch_limit,
+                };
                 limit = limit.min(branch_limit);
             });
+            first_charge += device.dynamic_charge_count();
         };
 
         for device in circuit.veriloga_devices().iter() {
@@ -2799,7 +2857,10 @@ impl Engine {
             walk(host.analog_device(), Some(host.solved_step()?));
         }
 
-        Some(limit)
+        Some(match carried {
+            Some(carried) => limit.min(carried.nested_limit()),
+            None => limit,
+        })
     }
 
     /// Prepare the unique, non-excluded solution indices used by the
@@ -3144,7 +3205,7 @@ impl Engine {
                 circuit,
                 candidate_solution,
                 #[cfg(feature = "veriloga")]
-                None,
+                RuntimeChargeWalk::default(),
                 step,
                 mosfet_history.accepted_dt_prev,
                 mosfet_history.accepted_dt_prev_prev,
@@ -4900,7 +4961,7 @@ R2 b 0 1k
         let dt = 1.0e-9;
         let limit = Engine::runtime_veriloga_ngspice_truncation_limit(
             &circuit,
-            None,
+            RuntimeChargeWalk::default(),
             TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
             dt,
             dt,
@@ -4945,7 +5006,7 @@ R2 b 0 1k
             );
             let limit = Engine::runtime_veriloga_ngspice_truncation_limit(
                 &circuit,
-                None,
+                RuntimeChargeWalk::default(),
                 TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
                 dt,
                 dt,

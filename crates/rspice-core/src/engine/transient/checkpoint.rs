@@ -110,6 +110,7 @@ use rspice_veriloga_runtime::{
 use solver_state::{read_solver_state, write_solver_state};
 use std::io::Read;
 
+use super::carried_error::CarriedErrors;
 use super::damped_status::XyceDampedAcceptedBoundaryCheckpoint;
 use super::history::{MosfetTransientHistory, RestoredJunctionTransientHistories};
 use super::trapezoid_step::TrapezoidStep;
@@ -376,7 +377,7 @@ pub(super) struct ProposedIntegrationContinuation {
     pub xyce_breakpoint_restart_pending: bool,
 }
 
-const ACCEPTED_INTEGRATION_RUNTIME_VERSION: u32 = 2;
+const ACCEPTED_INTEGRATION_RUNTIME_VERSION: u32 = 3;
 const MAX_LTE_WARMUP_SKIPS: u8 = 2;
 const MAX_FORCE_ACCEPT_COOLDOWN: usize = 2;
 const LIVELOCK_STREAK_RESTART: usize = 32;
@@ -402,6 +403,9 @@ pub(super) struct AcceptedIntegrationRuntimeCheckpoint {
     pub next_trap_order: u8,
     /// The rule of the next step that the trapezoid is to take.
     pub next_trapezoid_step: TrapezoidStep,
+    /// What the charges of the runtime Verilog-A instances showed of errors
+    /// that the trapezoid carries on.
+    pub carried_errors: CarriedErrors,
     pub trapgear: Option<TrapGearControllerSnapshot>,
     pub xyce_static_residual: Option<Vec<Value>>,
     pub direct_dae_accepted_q: Option<Vec<Value>>,
@@ -452,6 +456,7 @@ pub(super) struct AcceptedIntegrationRuntimeCapture<'a> {
     pub lte_estimator: &'a LteEstimator,
     pub next_trap_order: u8,
     pub next_trapezoid_step: TrapezoidStep,
+    pub carried_errors: &'a CarriedErrors,
     pub trapgear: Option<TrapGearControllerSnapshot>,
     pub xyce_static_residual: Option<&'a [Value]>,
     pub direct_dae_accepted_q: Option<&'a [Value]>,
@@ -4143,6 +4148,7 @@ impl AcceptedIntegrationRuntimeCheckpoint {
                 .capture_accepted_boundary_checkpoint(accepted_solution)?,
             next_trap_order: input.next_trap_order,
             next_trapezoid_step: input.next_trapezoid_step,
+            carried_errors: input.carried_errors.clone(),
             trapgear: input.trapgear,
             xyce_static_residual: input.xyce_static_residual.map(<[Value]>::to_vec),
             direct_dae_accepted_q: input.direct_dae_accepted_q.map(<[Value]>::to_vec),
@@ -4511,6 +4517,12 @@ fn write_accepted_integration_runtime(
                 "accepted_integration_trapezoid_step {}\n",
                 runtime.next_trapezoid_step.name()
             ));
+            let carried = runtime.carried_errors.save();
+            out.push_str(&format!(
+                "accepted_integration_carried_error_values {}\n",
+                carried.len()
+            ));
+            write_value_vector(out, "accepted_integration_carried_errors", &carried, abort)?;
             for (index, (name, values)) in [
                 (
                     "accepted_integration_xyce_static",
@@ -5127,6 +5139,17 @@ fn read_accepted_integration_runtime(
         .strip_prefix("accepted_integration_trapezoid_step ")
         .and_then(TrapezoidStep::from_name)
         .ok_or_else(|| format!("malformed accepted integration trapezoid step: '{step_line}'"))?;
+    let carried_line = lines
+        .next()
+        .ok_or_else(|| "missing accepted integration carried errors".to_string())?;
+    let carried_count =
+        parse_count_header(carried_line, "accepted_integration_carried_error_values")?;
+    let carried_errors = CarriedErrors::from_saved(&read_fixed_runtime_values(
+        lines,
+        "accepted_integration_carried_errors",
+        &[carried_count],
+        budget,
+    )?)?;
     let xyce_static_residual = read_optional_runtime_values(
         lines,
         "accepted_integration_xyce_static",
@@ -5151,6 +5174,7 @@ fn read_accepted_integration_runtime(
         lte,
         next_trap_order,
         next_trapezoid_step,
+        carried_errors,
         trapgear,
         xyce_static_residual,
         direct_dae_accepted_q,
@@ -5187,6 +5211,8 @@ fn accepted_integration_runtime_retained_value_count(
         AcceptedIntegrationRuntime::Exact(runtime) => {
             let lte = &runtime.lte;
             let mut count = 1_usize
+                .saturating_add(1)
+                .saturating_add(runtime.carried_errors.save().len())
                 .saturating_add(policy_count(
                     runtime.resume_blockers.len(),
                     runtime.livelock_last_restart_time.is_some(),
@@ -10927,6 +10953,11 @@ mod tests {
                     },
                     next_trap_order: 2,
                     next_trapezoid_step: TrapezoidStep::Mean,
+                    carried_errors: CarriedErrors::from_saved(&[
+                        2.0e-10, 3.0, 1.5e-10, 1.5e-10, 1.5e-10, 2.0e-10, 1.0e-10, 1.0, 1.0, 1.0,
+                        0.0, -0.5, 0.25, -0.5, 2.0, 0.125, -0.25, 0.125, 2.0, 1.5e-10, 0.0,
+                    ])
+                    .unwrap(),
                     trapgear: Some(TrapGearControllerSnapshot {
                         current_method: IntegrationMethod::Trapezoidal,
                         prev_values: vec![0.5, -3.25, 1.0e-15, f64::MIN_POSITIVE, -0.0],
@@ -11563,7 +11594,7 @@ mod tests {
         ));
         let exact_text = exact.to_text();
         assert!(
-            exact_text.contains("accepted_integration_runtime exact 2\n")
+            exact_text.contains("accepted_integration_runtime exact 3\n")
                 && exact_text.contains("accepted_integration_lte_prev 5\n")
                 && exact_text.contains("accepted_integration_trapgear trapezoidal 5 2 0\n")
         );
@@ -11612,14 +11643,14 @@ mod tests {
         let text = checkpoint.to_text();
 
         let wrong_runtime_version = text.replacen(
-            "accepted_integration_runtime exact 2\n",
             "accepted_integration_runtime exact 3\n",
+            "accepted_integration_runtime exact 4\n",
             1,
         );
         let error = TransientCheckpoint::from_text(&wrong_runtime_version)
             .expect_err("unsupported runtime versions must fail before nested allocations");
         assert!(
-            error.contains("unsupported accepted integration runtime version 3"),
+            error.contains("unsupported accepted integration runtime version 4"),
             "unexpected error: {error}"
         );
 
@@ -11761,7 +11792,7 @@ mod tests {
             accepted_integration_runtime_retained_value_count(
                 &without_direct_q.accepted_integration_runtime
             ),
-            90,
+            112,
             "exact runtime accounting includes every version, discriminant, presence/count control, policy scalar, and payload lane"
         );
         assert_eq!(

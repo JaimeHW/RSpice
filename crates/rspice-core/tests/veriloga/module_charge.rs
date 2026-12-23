@@ -12,7 +12,7 @@ use crate::transient_checkpoint::assert_scheduled_deck_resumes_exactly;
 use crate::veriloga_source_fixture::Fixture;
 
 /// `deck` from 0 to `stop`, on `grid` where there is one.
-fn run(deck: &str, stop: f64, step: f64, grid: Option<&[f64]>) -> TransientResult {
+pub(crate) fn run(deck: &str, stop: f64, step: f64, grid: Option<&[f64]>) -> TransientResult {
     let netlist = Netlist::parse(deck).expect("the deck parses");
     Engine::new(SimulationConfig {
         locked_time_grid: grid.map(|grid| Arc::new(grid.to_vec())),
@@ -22,7 +22,7 @@ fn run(deck: &str, stop: f64, step: f64, grid: Option<&[f64]>) -> TransientResul
     .expect("the deck runs")
 }
 
-fn node<'a>(result: &'a TransientResult, name: &str) -> &'a [f64] {
+pub(crate) fn node<'a>(result: &'a TransientResult, name: &str) -> &'a [f64] {
     let index = result
         .node_names
         .iter()
@@ -31,7 +31,7 @@ fn node<'a>(result: &'a TransientResult, name: &str) -> &'a [f64] {
     &result.voltages[index]
 }
 
-fn peak(values: impl IntoIterator<Item = f64>) -> f64 {
+pub(crate) fn peak(values: impl IntoIterator<Item = f64>) -> f64 {
     values
         .into_iter()
         .fold(0.0, |most, value| f64::max(most, value.abs()))
@@ -39,7 +39,7 @@ fn peak(values: impl IntoIterator<Item = f64>) -> f64 {
 
 /// A module that stores `charge` from `p` to `n` and runs `digital`, with the
 /// line a deck names it by.
-fn module(name: &str, ports: &str, charge: &str, digital: &str) -> (Fixture, String) {
+pub(crate) fn module(name: &str, ports: &str, charge: &str, digital: &str) -> (Fixture, String) {
     let folder = Fixture::new(name);
     let path = folder.write(
         &format!("{name}.va"),
@@ -236,7 +236,7 @@ fn rules(result: &TransientResult, charge: fn(f64) -> f64) -> Vec<Rule> {
 }
 
 /// The current that `vin` gives the module, the only thing on it.
-fn module_current(result: &TransientResult) -> Vec<f64> {
+pub(crate) fn module_current(result: &TransientResult) -> Vec<f64> {
     result
         .try_branch_current_waveform_named("vin")
         .expect("the source's current is there")

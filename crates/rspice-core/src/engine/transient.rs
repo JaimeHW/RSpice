@@ -1176,6 +1176,7 @@ mod xyce_dae;
 use state::{
     AcceptedJunctionHistoryRestart, MosfetCompanionBranchTerms, MosfetGateCompanionCharges,
 };
+mod carried_error;
 mod energy_ledger;
 mod interpolant;
 mod state_advanced_mos;
@@ -1189,6 +1190,7 @@ mod step_proposal;
 pub(in crate::engine) mod switch_crossing;
 mod trapezoid_step;
 mod wave_out;
+use carried_error::CarriedErrors;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
     canonical_transient_step_time_with_device_event, fit_physical_event_approach,
@@ -8286,6 +8288,16 @@ impl Engine {
         let mut trap_order = order_after_restart;
         // The rule of the next step that the trapezoid is to take.
         let mut next_trapezoid_step = TrapezoidStep::Plain;
+        // The errors of nested `ddt`s that the trapezoid carries on and on.
+        #[cfg(not(feature = "veriloga"))]
+        let carried_errors = CarriedErrors::default();
+        #[cfg(feature = "veriloga")]
+        let mut carried_errors = {
+            if resume_is_restart_normalized {
+                carried_error::release(&mut circuit);
+            }
+            CarriedErrors::new(&circuit)
+        };
         // Whether the next step leaves a restart of the integration, which
         // backward Euler's order does not show ([`AcceptedStep::restart`]).
         let mut restart_pending = true;
@@ -8450,6 +8462,10 @@ impl Engine {
                         .map_err(SimulationError::Circuit)?;
                     trap_order = runtime.next_trap_order;
                     next_trapezoid_step = runtime.next_trapezoid_step;
+                    #[cfg(feature = "veriloga")]
+                    carried_errors
+                        .resume(&runtime.carried_errors, &circuit)
+                        .map_err(SimulationError::Circuit)?;
                     if let Some(snapshot) = runtime.trapgear.as_ref() {
                         trapgear
                             .restore_snapshot(snapshot, &solution)
@@ -8595,6 +8611,7 @@ impl Engine {
                     lte_estimator: &lte_estimator,
                     next_trap_order: trap_order,
                     next_trapezoid_step,
+                    carried_errors: &carried_errors,
                     trapgear: fixed_method.is_none().then(|| trapgear.capture_snapshot()),
                     xyce_static_residual: xyce_static_history.as_deref(),
                     direct_dae_accepted_q: xyce_direct_accepted_q.as_deref(),
@@ -10074,6 +10091,14 @@ impl Engine {
                     bjt_history.accepted_dt_prev,
                 )
             };
+            #[cfg(feature = "veriloga")]
+            carried_errors.install_rule(
+                &mut circuit,
+                (run_method == IntegrationMethod::Trapezoidal && step_trap_order == 2).then(|| {
+                    CompanionCoefficients::gear2_variable_step(dt, bjt_history.accepted_dt_prev)
+                }),
+                dt,
+            )?;
             let truncation_step = TruncationStep {
                 method: current_method,
                 trap_order: step_trap_order,
@@ -12441,12 +12466,22 @@ impl Engine {
                     &circuit,
                     &new_solution,
                     #[cfg(feature = "veriloga")]
-                    interpolation_relative.map(|relative| truncation::ChargeInterpolation {
-                        relative,
-                        voltage_abstol: transient_lte_abstol,
-                        accepted: &solution,
-                        candidate: &new_solution,
-                    }),
+                    truncation::RuntimeChargeWalk {
+                        interpolation: interpolation_relative.map(|relative| {
+                            truncation::ChargeInterpolation {
+                                relative,
+                                voltage_abstol: transient_lte_abstol,
+                                accepted: &solution,
+                                candidate: &new_solution,
+                            }
+                        }),
+                        // Xyce's one-step form weighs the trapezoid outside
+                        // the modules, where no `ddt` can leave it by itself.
+                        // A probe on a step the run does not take shows
+                        // nothing of the one it does.
+                        carried: (!xyce_one_step_order2 && !locked_replay_hidden_attempt)
+                            .then_some(&mut carried_errors),
+                    },
                     truncation_step,
                     mosfet_history.accepted_dt_prev,
                     mosfet_history.accepted_dt_prev_prev,
@@ -12635,6 +12670,24 @@ impl Engine {
                 trap_order = Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
                 timestep.force_step(retry_dt);
                 restore_rejected_transient_nonlinear_state!();
+                total_middle_nanos += middle_phase_start.elapsed().as_nanos();
+                continue;
+            }
+
+            #[cfg(feature = "veriloga")]
+            if !locked_replay_hidden_attempt
+                && let Some(found) = carried_errors.find(&circuit, step_time)
+            {
+                trap_order = Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
+                timestep.force_step(dt);
+                restore_rejected_transient_nonlinear_state!();
+                // The circuit takes the step again by the rule that leaves no
+                // rate of the step before in it, and then the mean, as after
+                // any alternation.
+                next_trapezoid_step = TrapezoidStep::Gear;
+                for name in carried_errors.switch(found, &mut circuit) {
+                    self.tell_nested_ddt_on_gear(name, step_time);
+                }
                 total_middle_nanos += middle_phase_start.elapsed().as_nanos();
                 continue;
             }
@@ -13316,7 +13369,7 @@ impl Engine {
                                 &circuit,
                                 &new_solution,
                                 #[cfg(feature = "veriloga")]
-                                None,
+                                truncation::RuntimeChargeWalk::default(),
                                 truncation_step,
                                 mosfet_history.accepted_dt_prev,
                                 mosfet_history.accepted_dt_prev_prev,
@@ -13547,6 +13600,8 @@ impl Engine {
                         }),
                     )?;
                     next_trapezoid_step = trapezoid_step.after(circuit.module_charge_rings());
+                    #[cfg(feature = "veriloga")]
+                    carried_errors.accept(&mut circuit, step_time, dt);
                     if let Some(observation) = impulse_observation {
                         retained_result_values =
                             retained_result_values.saturating_add(observation.commit());
@@ -14018,6 +14073,7 @@ impl Engine {
                                     lte_estimator: &lte_estimator,
                                     next_trap_order: trap_order,
                                     next_trapezoid_step,
+                                    carried_errors: &carried_errors,
                                     trapgear: fixed_method
                                         .is_none()
                                         .then(|| trapgear.capture_snapshot()),
@@ -14452,6 +14508,8 @@ impl Engine {
                 }),
             )?;
             next_trapezoid_step = trapezoid_step.after(circuit.module_charge_rings());
+            #[cfg(feature = "veriloga")]
+            carried_errors.accept(&mut circuit, step_time, dt);
             if let Some(observation) = impulse_observation {
                 retained_result_values =
                     retained_result_values.saturating_add(observation.commit());
@@ -15183,6 +15241,7 @@ impl Engine {
                         lte_estimator: &lte_estimator,
                         next_trap_order: trap_order,
                         next_trapezoid_step,
+                        carried_errors: &carried_errors,
                         trapgear: fixed_method.is_none().then(|| trapgear.capture_snapshot()),
                         xyce_static_residual: xyce_static_history.as_deref(),
                         direct_dae_accepted_q: xyce_direct_accepted_q.as_deref(),

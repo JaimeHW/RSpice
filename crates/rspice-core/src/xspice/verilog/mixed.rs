@@ -2575,6 +2575,11 @@ impl MixedSignalHost {
         (self.solved_step_kept || !self.analog.has_step_estimate()).then_some(&self.solved_step)
     }
 
+    pub(crate) fn analog_device_mut(&mut self) -> &mut VerilogADevice {
+        self.prepared_analog.invalidate();
+        self.analog.make_mut()
+    }
+
     pub(crate) fn plan_delay_inputs<'a>(
         &mut self,
         stop: f64,

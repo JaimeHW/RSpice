@@ -5344,7 +5344,7 @@ impl CircuitData {
     }
 
     #[cfg(feature = "veriloga")]
-    fn veriloga_analog_devices(
+    pub(crate) fn veriloga_analog_devices(
         &self,
     ) -> impl Iterator<Item = &rspice_veriloga::device::VerilogADevice> {
         self.veriloga_devices.iter().chain(
@@ -5352,6 +5352,21 @@ impl CircuitData {
                 .iter()
                 .map(|host| host.analog_device()),
         )
+    }
+
+    /// The device `index` of [`Self::veriloga_analog_devices`].
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn veriloga_analog_device_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut rspice_veriloga::device::VerilogADevice> {
+        match index.checked_sub(self.veriloga_devices.len()) {
+            None => self.veriloga_devices.iter_mut().nth(index),
+            Some(host) => self
+                .mixed_signal_hosts
+                .get_mut(host)
+                .map(|host| host.analog_device_mut()),
+        }
     }
 
     /// Earliest interior root or transition corner requested by the final
