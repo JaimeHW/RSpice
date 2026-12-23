@@ -15063,10 +15063,14 @@ impl Engine {
                 current_method,
                 IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear
             ) {
+                // The trial weighs an order by the step it would let the run
+                // take next. A segment's steps are given, so there it could
+                // only make the map jump where a moved start changes the
+                // choice.
                 let should_promote = if lte_estimator.uses_accepted_solution_reference() {
                     xyce_promotes_order_two
                 } else {
-                    trapezoidal_order_trial.is_some_and(|trial| trial.promote)
+                    segment_from_image || trapezoidal_order_trial.is_some_and(|trial| trial.promote)
                 };
                 trap_order = Self::next_trapezoidal_order_after_accepted_step(
                     step_trap_order,

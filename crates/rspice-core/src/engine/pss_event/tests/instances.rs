@@ -191,10 +191,7 @@ fn assert_meets_along(
                     .map(|(z, d)| z + sign * step * d)
                     .collect();
                 let traversal = orbit.traverse(image, &start, mesh).expect("one period");
-                assert_eq!(
-                    super::super::newton::signature(&traversal.events),
-                    super::super::newton::signature(&base.events)
-                );
+                assert_keeps_the_steps(&traversal, &base);
                 traversal.z_end
             };
             let (after, before) = (end(1.0), end(-1.0));
@@ -617,6 +614,56 @@ fn the_recurrence_meets_the_differenced_period_map_of_an_idt_that_moves_a_switch
     }
 }
 
+/// A period's trapezoid runs at order one only over the steps that restart
+/// it: the period's first, and those that leave a landing until a millionth
+/// of the period past it. The transient's truncation test weighs the two
+/// orders by the step each would allow, and under tolerances of a hundredth
+/// of the default ones it would keep most of the period at order one, to
+/// where a moved start changes.
+#[test]
+fn tight_tolerances_do_not_change_a_periods_formula() {
+    let model = module(
+        "va_coil_map",
+        "module va_coil(p, n);\n\
+         inout p, n;\n\
+         electrical p, n;\n\
+         analog I(p, n) <+ idt(V(p, n), 0.0) / 1m;\n\
+         endmodule\n",
+    );
+    let models = format!(".options reltol=1e-8 abstol=1e-14 vntol=1e-8\n.va \"{model}\" va_coil");
+    let config = sampler_config(Some(IntegrationMethod::Trapezoidal));
+    let resolved = 1.0e-6 / config.fundamental_freq;
+    for (name, coil) in [("module", "xl x 0 va_coil"), ("circuit's own", "l2 x 0 1m")] {
+        let deck = sampler(&format!("c2 x 0 180p\n{coil}"), &models);
+        on_orbit(&deck, &config, |orbit, image, z, mesh| {
+            let base = orbit.traverse(image, z, mesh).expect("one period");
+            let linearized = orbit
+                .linearize(image, z, mesh)
+                .expect("the recurrence runs")
+                .expect("the deck is carried");
+            let landings: Vec<Value> = base.events.iter().map(|event| event.before).collect();
+            let starts: Vec<Value> = (0..linearized.recurrence.len())
+                .filter(|&index| linearized.recurrence.first_order(index))
+                .map(|index| linearized.times[index])
+                .collect();
+            eprintln!("{name}: order one from {starts:?}, landings at {landings:?}");
+            assert_eq!(landings.len(), 2);
+            assert_eq!(starts[0], image.time);
+            for landing in &landings {
+                assert!(starts.contains(landing), "{name}: {landing:e} s restarts");
+            }
+            for start in &starts[1..] {
+                assert!(
+                    landings
+                        .iter()
+                        .any(|landing| (0.0..resolved).contains(&(start - landing))),
+                    "{name}: order one from {start:e} s"
+                );
+            }
+        });
+    }
+}
+
 /// A current quadratic in a charge's rate is no charge's rate itself, so the
 /// rate is an unknown of the recurrence.
 #[test]
@@ -656,12 +703,9 @@ fn the_recurrence_meets_the_differenced_period_map_of_parallel_modules() {
          end\n\
          endmodule\n",
     );
-    // On the mesh a `TRTOL` of 2 lays, a period moved by the differences'
-    // step takes other solves than the one from `z`: its slope is 3.5e-6 of
-    // the largest entry away, and at a tenth of the step 2.6e-10.
     let deck = sampler(
         "xc x 0 va_parallel m=3",
-        &format!(".va \"{model}\" va_parallel\n.options trtol=7"),
+        &format!(".va \"{model}\" va_parallel"),
     );
     assert_dependent_charges_meet_the_map(
         "three in parallel",
