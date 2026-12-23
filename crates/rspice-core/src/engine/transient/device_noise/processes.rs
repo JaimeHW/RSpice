@@ -283,6 +283,7 @@ pub(in crate::engine) struct NoiseOrbitSample<'a> {
 /// `process_id`. Inactive processes, and processes whose power is zero at
 /// this bias, are absent; a consumer that tracks a process over time treats
 /// an absent process as one that injects nothing.
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 pub(in crate::engine) fn collect_noise_processes(
     circuit: &CircuitData,
     solution: &[Value],
