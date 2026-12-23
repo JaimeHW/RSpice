@@ -941,13 +941,48 @@ fn digest_text(text: &str) -> SmolStr {
 const NUMERIC_PROFILE: &str = "fpmath-0.2.0-v1";
 
 fn phase_digests(hir: &HirModel, mir: &MirModel) -> (SmolStr, SmolStr) {
+    // Lowering hands the MIR a copy of the HIR's expression arena, which is
+    // most of either text, so it is written once for both.
+    let hir_expressions = expressions_text(&hir.expressions);
+    let own;
+    let mir_expressions = if same_text(&mir.expressions, &hir.expressions) {
+        &hir_expressions
+    } else {
+        own = expressions_text(&mir.expressions);
+        &own
+    };
     (
-        digest_text(&hir_summary(hir)),
-        digest_text(&mir_summary(mir)),
+        digest_text(&hir_summary(hir, &hir_expressions)),
+        digest_text(&mir_summary(mir, mir_expressions)),
     )
 }
 
-fn hir_summary(hir: &HirModel) -> String {
+/// Whether two arenas are written as one text. Equality alone would take a
+/// zero for a negative zero.
+fn same_text(left: &[HirExpression], right: &[HirExpression]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left == right
+                && match (&left.kind, &right.kind) {
+                    (
+                        HirExprKind::Number { value: left, .. },
+                        HirExprKind::Number { value: right, .. },
+                    ) => left.to_bits() == right.to_bits(),
+                    _ => true,
+                }
+        })
+}
+
+fn expressions_text(expressions: &[HirExpression]) -> String {
+    let mut out = String::new();
+    for expression in expressions {
+        write_hir_expression(&mut out, expression);
+    }
+    out
+}
+
+/// `expressions` is the text of the HIR's own expression arena.
+fn hir_summary(hir: &HirModel, expressions: &str) -> String {
     let mut out = String::new();
     writeln!(out, "hir").expect("write to string");
     writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
@@ -1024,9 +1059,7 @@ fn hir_summary(hir: &HirModel) -> String {
         )
         .expect("write to string");
     }
-    for expression in &hir.expressions {
-        write_hir_expression(&mut out, expression);
-    }
+    out.push_str(expressions);
     for contribution in &hir.contributions {
         write_hir_contribution(&mut out, contribution);
     }
@@ -1034,7 +1067,8 @@ fn hir_summary(hir: &HirModel) -> String {
     out
 }
 
-fn mir_summary(mir: &MirModel) -> String {
+/// `expressions` is the text of the MIR's own expression arena.
+fn mir_summary(mir: &MirModel, expressions: &str) -> String {
     let mut out = String::new();
     writeln!(out, "mir").expect("write to string");
     writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
@@ -1065,9 +1099,7 @@ fn mir_summary(mir: &MirModel) -> String {
     }
     writeln!(out, "value_symbols={}", join_smol(&mir.value_symbols)).expect("write to string");
     writeln!(out, "ground_nodes={}", join_smol(&mir.ground_nodes)).expect("write to string");
-    for expression in &mir.expressions {
-        write_hir_expression(&mut out, expression);
-    }
+    out.push_str(expressions);
     for equation in &mir.equations {
         write_mir_equation(&mut out, equation);
     }
@@ -1279,15 +1311,16 @@ fn write_hir_contribution(out: &mut String, contribution: &HirContribution) {
     .expect("write to string");
 }
 
+/// A large model has hundreds of thousands of these, so each part is appended
+/// in place rather than formatted into a string of its own first.
 fn write_hir_expression(out: &mut String, expression: &HirExpression) {
-    writeln!(
-        out,
-        "expression id={} kind={} span={}",
-        expression.id.index(),
-        hir_expr_kind_label(&expression.kind),
-        span_label(expression.span)
-    )
-    .expect("write to string");
+    out.push_str("expression id=");
+    push_id(out, expression.id);
+    out.push_str(" kind=");
+    write_hir_expr_kind(out, &expression.kind);
+    out.push_str(" span=");
+    push_span(out, expression.span);
+    out.push('\n');
 }
 
 fn write_hir_statements(out: &mut String, prefix: &str, statements: &[HirStatement]) {
@@ -1479,52 +1512,69 @@ fn expr_ref_label(expr: Option<&HirExprRef>) -> String {
     .unwrap_or_else(|| "-".to_string())
 }
 
-fn hir_expr_kind_label(kind: &HirExprKind) -> String {
+fn write_hir_expr_kind(out: &mut String, kind: &HirExprKind) {
     match kind {
-        HirExprKind::NullArgument => "null_argument".to_string(),
+        HirExprKind::NullArgument => out.push_str("null_argument"),
         HirExprKind::Number { value, raw } => {
-            format!("number value:{} raw:{}", f64_label(*value), enc_str(raw))
+            out.push_str("number value:");
+            push_f64(out, *value);
+            out.push_str(" raw:");
+            push_encoded(out, raw);
         }
-        HirExprKind::StringLiteral { value } => format!("string value:{}", enc_str(value)),
-        HirExprKind::Identifier { name } => format!("identifier name:{}", enc_str(name)),
+        HirExprKind::StringLiteral { value } => {
+            out.push_str("string value:");
+            push_encoded(out, value);
+        }
+        HirExprKind::Identifier { name } => {
+            out.push_str("identifier name:");
+            push_encoded(out, name);
+        }
         HirExprKind::SystemFunction { name, args } => {
-            format!(
-                "system_function name:{} args:{}",
-                enc_str(name),
-                join_expr_ids(args)
-            )
+            out.push_str("system_function name:");
+            push_encoded(out, name);
+            out.push_str(" args:");
+            push_expr_ids(out, args);
         }
         HirExprKind::Binary { op, left, right } => {
-            format!(
-                "binary op:{} left:{} right:{}",
-                enc_str(op),
-                left.index(),
-                right.index()
-            )
+            out.push_str("binary op:");
+            push_encoded(out, op);
+            out.push_str(" left:");
+            push_id(out, *left);
+            out.push_str(" right:");
+            push_id(out, *right);
         }
         HirExprKind::ArrayIndex {
             operand,
             lower,
             len,
-        } => format!(
-            "array-index operand:{} lower:{lower} len:{len}",
-            operand.index()
-        ),
+        } => {
+            out.push_str("array-index operand:");
+            push_id(out, *operand);
+            write!(out, " lower:{lower} len:{len}").expect("write to string");
+        }
         HirExprKind::Unary { op, operand } => {
-            format!("unary op:{} operand:{}", enc_str(op), operand.index())
+            out.push_str("unary op:");
+            push_encoded(out, op);
+            out.push_str(" operand:");
+            push_id(out, *operand);
         }
         HirExprKind::Conditional {
             condition,
             then_expr,
             else_expr,
-        } => format!(
-            "conditional condition:{} then:{} else:{}",
-            condition.index(),
-            then_expr.index(),
-            else_expr.index()
-        ),
+        } => {
+            out.push_str("conditional condition:");
+            push_id(out, *condition);
+            out.push_str(" then:");
+            push_id(out, *then_expr);
+            out.push_str(" else:");
+            push_id(out, *else_expr);
+        }
         HirExprKind::Call { name, args } => {
-            format!("call name:{} args:{}", enc_str(name), join_expr_ids(args))
+            out.push_str("call name:");
+            push_encoded(out, name);
+            out.push_str(" args:");
+            push_expr_ids(out, args);
         }
         HirExprKind::BranchAccess {
             access,
@@ -1532,19 +1582,18 @@ fn hir_expr_kind_label(kind: &HirExprKind) -> String {
             pos,
             neg,
         } => {
-            format!(
-                "branch_access kind:{kind:?} access:{} pos:{} neg:{}",
-                enc_str(access),
-                enc_str(pos),
-                option_smol(neg.as_ref())
-            )
+            write!(out, "branch_access kind:{kind:?} access:").expect("write to string");
+            push_encoded(out, access);
+            out.push_str(" pos:");
+            push_encoded(out, pos);
+            out.push_str(" neg:");
+            push_encoded_or_dash(out, neg.as_ref());
         }
         HirExprKind::NamedBranchAccess { access, kind, name } => {
-            format!(
-                "named_branch_access kind:{kind:?} access:{} name:{}",
-                enc_str(access),
-                enc_str(name)
-            )
+            write!(out, "named_branch_access kind:{kind:?} access:").expect("write to string");
+            push_encoded(out, access);
+            out.push_str(" name:");
+            push_encoded(out, name);
         }
         HirExprKind::ArrayAccess {
             array,
@@ -1552,58 +1601,130 @@ fn hir_expr_kind_label(kind: &HirExprKind) -> String {
             discrete_validity,
             packed,
         } => {
-            format!(
-                "array_access array:{} index:{}{} packed:{packed:?}",
-                enc_str(array),
-                index.index(),
-                discrete_validity
-                    .as_ref()
-                    .map_or_else(String::new, |name| format!(" validity:{}", enc_str(name)))
-            )
+            out.push_str("array_access array:");
+            push_encoded(out, array);
+            out.push_str(" index:");
+            push_id(out, *index);
+            if let Some(name) = discrete_validity {
+                out.push_str(" validity:");
+                push_encoded(out, name);
+            }
+            write!(out, " packed:{packed:?}").expect("write to string");
         }
         HirExprKind::ArrayLiteral {
             elements,
             assignment_pattern,
         } => {
-            format!(
-                "array_literal assignment_pattern:{} elements:{}",
-                assignment_pattern,
-                join_expr_ids(elements)
+            write!(
+                out,
+                "array_literal assignment_pattern:{assignment_pattern} elements:"
             )
+            .expect("write to string");
+            push_expr_ids(out, elements);
         }
-        HirExprKind::AnalogOperator { op } => analog_operator_label(op),
+        HirExprKind::AnalogOperator { op } => write_analog_operator(out, op),
         HirExprKind::NoiseSource {
             process_id,
             source,
             operands,
             name,
-        } => format!(
-            "noise_source process:{} source:{} operands:{} name:{}",
-            process_id,
-            enc_str(source),
-            join_expr_ids(operands),
-            option_smol(name.as_ref())
-        ),
+        } => {
+            write!(out, "noise_source process:{process_id} source:").expect("write to string");
+            push_encoded(out, source);
+            out.push_str(" operands:");
+            push_expr_ids(out, operands);
+            out.push_str(" name:");
+            push_encoded_or_dash(out, name.as_ref());
+        }
     }
 }
 
-fn analog_operator_label(op: &HirAnalogOperator) -> String {
+fn write_analog_operator(out: &mut String, op: &HirAnalogOperator) {
     match op {
         HirAnalogOperator::Limit {
             proposed,
             candidate,
             type_metadata,
             selector,
-        } => format!(
-            "analog_operator limit selector:{} proposed:{} candidate:{} type_metadata:{}",
-            enc_str(selector),
-            proposed.index(),
-            candidate.index(),
-            option_expr_id(*type_metadata)
-        ),
-        HirAnalogOperator::LimiterArgument { argument } => {
-            format!("analog_operator limiter_argument {argument:?}")
+        } => {
+            out.push_str("analog_operator limit selector:");
+            push_encoded(out, selector);
+            out.push_str(" proposed:");
+            push_id(out, *proposed);
+            out.push_str(" candidate:");
+            push_id(out, *candidate);
+            out.push_str(" type_metadata:");
+            out.push_str(&option_expr_id(*type_metadata));
         }
+        HirAnalogOperator::LimiterArgument { argument } => {
+            write!(out, "analog_operator limiter_argument {argument:?}").expect("write to string");
+        }
+    }
+}
+
+fn push_number(out: &mut String, mut value: usize) {
+    let mut digits = [0_u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend(digits[start..].iter().map(|&digit| char::from(digit)));
+}
+
+fn push_id(out: &mut String, id: super::ExprId) {
+    push_number(out, id.index() as usize);
+}
+
+/// [`enc_str`], appended.
+fn push_encoded(out: &mut String, value: &str) {
+    out.push_str("s:");
+    push_number(out, value.len());
+    out.push(':');
+    out.push_str(value);
+}
+
+/// [`option_smol`], appended.
+fn push_encoded_or_dash(out: &mut String, value: Option<&SmolStr>) {
+    match value {
+        Some(value) => push_encoded(out, value),
+        None => out.push('-'),
+    }
+}
+
+/// The ids as [`enc_list`] writes them, appended.
+fn push_expr_ids(out: &mut String, values: &[super::ExprId]) {
+    out.push_str("list:");
+    push_number(out, values.len());
+    out.push_str(":[");
+    for value in values {
+        let digits = value.index().checked_ilog10().map_or(1, |tens| tens + 1);
+        out.push_str("s:");
+        push_number(out, digits as usize);
+        out.push(':');
+        push_id(out, *value);
+    }
+    out.push(']');
+}
+
+fn push_span(out: &mut String, span: SourceSpanRef) {
+    push_number(out, span.source_file_id as usize);
+    out.push(':');
+    push_number(out, span.start as usize);
+    out.push('-');
+    push_number(out, span.end as usize);
+}
+
+/// [`f64_label`], appended.
+fn push_f64(out: &mut String, value: f64) {
+    if value.is_finite() {
+        write!(out, "{value}").expect("write to string");
+    } else {
+        out.push_str(&f64_label(value));
     }
 }
 
@@ -1668,7 +1789,9 @@ fn range_label(range: Option<&HirParamRange>) -> String {
 }
 
 fn span_label(span: SourceSpanRef) -> String {
-    format!("{}:{}-{}", span.source_file_id, span.start, span.end)
+    let mut label = String::new();
+    push_span(&mut label, span);
+    label
 }
 
 fn parameter_dimensions_label(dimensions: &[HirParameterDimension]) -> String {
@@ -1702,15 +1825,6 @@ fn enc_list(values: Vec<String>) -> String {
 
 fn join_smol(values: &[SmolStr]) -> String {
     enc_list(values.iter().map(|value| value.to_string()).collect())
-}
-
-fn join_expr_ids(values: &[super::ExprId]) -> String {
-    enc_list(
-        values
-            .iter()
-            .map(|value| value.index().to_string())
-            .collect(),
-    )
 }
 
 fn join_domains(values: &[MirAnalysisDomain]) -> String {
@@ -1797,7 +1911,7 @@ fn equation_kind_label(kind: MirEquationKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{NUMERIC_PROFILE, digest_text, hir_summary, mir_summary};
+    use super::{NUMERIC_PROFILE, digest_text, expressions_text, hir_summary, mir_summary};
 
     #[test]
     fn phase_digests_reject_artifacts_folded_before_portable_math() {
@@ -1807,10 +1921,14 @@ mod tests {
         artifact.validate().unwrap();
         let profile = format!("numeric_profile={NUMERIC_PROFILE}\n");
         let mut old = artifact.clone();
-        old.hir_digest = digest_text(&hir_summary(&old.hir).replace(&profile, ""));
+        old.hir_digest = digest_text(
+            &hir_summary(&old.hir, &expressions_text(&old.hir.expressions)).replace(&profile, ""),
+        );
         assert!(old.validate().is_err());
         let mut old = artifact;
-        old.mir_digest = digest_text(&mir_summary(&old.mir).replace(&profile, ""));
+        old.mir_digest = digest_text(
+            &mir_summary(&old.mir, &expressions_text(&old.mir.expressions)).replace(&profile, ""),
+        );
         assert!(old.validate().is_err());
     }
 }
