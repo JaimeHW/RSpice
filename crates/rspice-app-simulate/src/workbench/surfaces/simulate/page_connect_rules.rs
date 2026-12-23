@@ -15,7 +15,7 @@
 //!
 //! Two tables, each under its band, rather than one: a statement and an
 //! inserted converter share no column, and one table holding both would
-//! either carry sixteen heads or heads that mean two things. Each band states
+//! either carry nineteen heads or heads that mean two things. Each band states
 //! what its table holds, and why it holds nothing when it does: the page
 //! carries no prose, and what a control or a column means is its hover.
 
@@ -549,6 +549,15 @@ fn grid_hovers() -> Vec<&'static str> {
             "The output resistance driving the level, in ohms."
         }
         ConnectRuleColumn::Rise | ConnectRuleColumn::Fall => "The output's transition time.",
+        ConnectRuleColumn::DriveDelay => {
+            "How long after the logic changes the output starts to move."
+        }
+        ConnectRuleColumn::ReadRiseDelay => {
+            "How long after the net passes Vth high the logic reads 1."
+        }
+        ConnectRuleColumn::ReadFallDelay => {
+            "How long after the net passes Vth low the logic reads 0."
+        }
     }));
     hovers
 }

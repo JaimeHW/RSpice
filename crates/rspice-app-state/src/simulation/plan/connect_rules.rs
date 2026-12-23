@@ -36,10 +36,16 @@ pub enum ConnectRuleColumn {
     Rise,
     /// `tfall`.
     Fall,
+    /// `tdelay`: from a logic driver's event to the start of its edge.
+    DriveDelay,
+    /// `tdrise`: from the net passing the high threshold to the 1 it reads as.
+    ReadRiseDelay,
+    /// `tdfall`: from the net passing the low threshold to the 0 it reads as.
+    ReadFallDelay,
 }
 
 impl ConnectRuleColumn {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Supply,
         Self::ThresholdHigh,
         Self::ThresholdLow,
@@ -47,6 +53,9 @@ impl ConnectRuleColumn {
         Self::DriveLow,
         Self::Rise,
         Self::Fall,
+        Self::DriveDelay,
+        Self::ReadRiseDelay,
+        Self::ReadFallDelay,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -58,6 +67,9 @@ impl ConnectRuleColumn {
             Self::DriveLow => "R low",
             Self::Rise => "Rise",
             Self::Fall => "Fall",
+            Self::DriveDelay => "D\u{2192}A delay",
+            Self::ReadRiseDelay => "A\u{2192}D rise delay",
+            Self::ReadFallDelay => "A\u{2192}D fall delay",
         }
     }
 
@@ -76,6 +88,9 @@ impl ConnectRuleColumn {
             Self::DriveLow if logic_driver => &["rlo"],
             Self::Rise if logic_driver || real_driver => &["trise"],
             Self::Fall if logic_driver || real_driver => &["tfall"],
+            Self::DriveDelay if logic_driver => &["tdelay"],
+            Self::ReadRiseDelay if logic_receiver => &["tdrise"],
+            Self::ReadFallDelay if logic_receiver => &["tdfall"],
             _ => &[],
         }
     }
@@ -410,7 +425,11 @@ pub fn set_cell(
     };
     let in_range = match column {
         ConnectRuleColumn::DriveHigh | ConnectRuleColumn::DriveLow => value > 0.0,
-        ConnectRuleColumn::Rise | ConnectRuleColumn::Fall => value >= 0.0,
+        ConnectRuleColumn::Rise
+        | ConnectRuleColumn::Fall
+        | ConnectRuleColumn::DriveDelay
+        | ConnectRuleColumn::ReadRiseDelay
+        | ConnectRuleColumn::ReadFallDelay => value >= 0.0,
         _ => true,
     };
     if !value.is_finite() || !in_range {
@@ -704,6 +723,30 @@ mod tests {
             assert!(set_cell(&mut block, "d2a", column, text).is_err(), "{text}");
         }
         assert!(set_cell(&mut block, "a2d", ConnectRuleColumn::Rise, "1n").is_err());
+    }
+
+    /// A two-way converter takes the delay of each way; a one-way one takes
+    /// only its own way's.
+    #[test]
+    fn each_way_of_a_converter_takes_its_own_delays() {
+        let mut block = started_from("rspice_builtin");
+        for (column, text) in [
+            (ConnectRuleColumn::DriveDelay, "2n"),
+            (ConnectRuleColumn::ReadRiseDelay, "1 ns"),
+            (ConnectRuleColumn::ReadFallDelay, "0"),
+        ] {
+            set_cell(&mut block, "bidir", column, text).expect("a time");
+            assert!(set_cell(&mut block, "bidir", column, "-1n").is_err());
+            let one_way = ["a2d", "d2a"].map(|module| column.applies(module));
+            let drives = column == ConnectRuleColumn::DriveDelay;
+            assert_eq!(one_way, [!drives, drives], "{column:?}");
+        }
+        let card = block.card();
+        let bidir = card.lines().last().expect("the bidir statement");
+        assert!(
+            bidir.ends_with(".tdelay(2e-9), .tdrise(1e-9), .tdfall(0.0));"),
+            "{bidir}"
+        );
     }
 
     #[test]

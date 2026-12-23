@@ -456,11 +456,14 @@ fn the_grid_is_walked_and_edited_from_the_keyboard() {
         "a2d Supply",
         "a2d Vth high",
         "a2d Vth low",
+        "a2d A\u{2192}D rise delay",
+        "a2d A\u{2192}D fall delay",
         "d2a Supply",
         "d2a R high",
         "d2a R low",
         "d2a Rise",
         "d2a Fall",
+        "d2a D\u{2192}A delay",
         "bidir Supply",
         "bidir Vth high",
         "bidir Vth low",
@@ -468,6 +471,9 @@ fn the_grid_is_walked_and_edited_from_the_keyboard() {
         "bidir R low",
         "bidir Rise",
         "bidir Fall",
+        "bidir D\u{2192}A delay",
+        "bidir A\u{2192}D rise delay",
+        "bidir A\u{2192}D fall delay",
     ];
     page.click_at(page.grid_cell("a2d", "Supply"));
     let mut walked = vec![page.focused.clone().unwrap_or_default()];
