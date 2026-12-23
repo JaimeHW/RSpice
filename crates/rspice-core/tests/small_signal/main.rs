@@ -4,6 +4,7 @@
 #[path = "../common/stop_at_completion.rs"]
 mod stop_at_completion;
 
+mod ac_quiet_rows;
 mod analysis_numeric_fields;
 mod bjt_excess_phase_transient;
 mod control_complex_scalars;

@@ -5501,6 +5501,121 @@ struct ComplexLuWorkspace {
     row_nnz: Vec<usize>,
 }
 
+impl ComplexLuWorkspace {
+    /// The backward error of `solution`, in the scaled coordinates of the
+    /// system last set up. Leaves the residual for a correction to solve for.
+    fn backward_error(
+        &mut self,
+        csc: &SymbolicSparseColMat<usize>,
+        solution: &[Complex64],
+        floored: bool,
+        operation: ComplexSolveOp,
+    ) -> Result<BackwardError, SolverError> {
+        complex_componentwise_backward_error(
+            csc,
+            &self.scaled_values,
+            solution,
+            &self.scaled_rhs,
+            floored.then_some(self.scaled_denominator_floor.as_slice()),
+            &mut self.residual,
+            &mut self.denominator,
+            &mut self.compensation,
+            &mut self.row_nnz,
+            operation,
+        )
+    }
+
+    /// Take a certified solution from the scaled coordinates to the caller's.
+    fn unscale(
+        &self,
+        solution: &mut [Complex64],
+        operation: ComplexSolveOp,
+    ) -> Result<(), SolverError> {
+        let scales = match operation {
+            ComplexSolveOp::Normal => &self.col_scale,
+            ComplexSolveOp::Transpose => &self.row_scale,
+        };
+        for (value, &scale) in solution.iter_mut().zip(scales) {
+            *value *= scale;
+            if !complex_is_finite(*value) {
+                return Err(SolverError::Overflow);
+            }
+        }
+        Ok(())
+    }
+
+    /// Solve for the correction that the residual at hand asks for, into the
+    /// first column of `rhs`.
+    fn solve_for_residual(&mut self, operation: ComplexSolveOp) -> Result<(), SolverError> {
+        self.rhs.col_as_slice_mut(0).copy_from_slice(&self.residual);
+        self.factors.solve_in_place(&mut self.rhs, operation)
+    }
+
+    /// Whether the system is singular to working precision: the rounding of
+    /// its own coefficients could move `solution`, the last one measured, by
+    /// more than its size. A net that nothing holds gives such a system, and
+    /// the certificate alone would accept a voltage of 1e15 V for it.
+    fn is_singular_to_rounding(
+        &mut self,
+        solution: &[Complex64],
+        operation: ComplexSolveOp,
+    ) -> Result<bool, SolverError> {
+        for ((rounding, &weight), &row_nnz) in self
+            .rhs
+            .col_as_slice_mut(0)
+            .iter_mut()
+            .zip(&self.denominator)
+            .zip(&self.row_nnz)
+        {
+            let terms = row_nnz.saturating_add(1) as Value;
+            *rounding = Complex64::new(terms * Value::EPSILON * weight, 0.0);
+        }
+        self.factors.solve_in_place(&mut self.rhs, operation)?;
+        let largest = |values: &[Complex64]| {
+            values.iter().fold(0.0, |largest: Value, &value| {
+                largest.max(complex_abs1(value))
+            })
+        };
+        let shift = self.rhs.col_as_slice(0);
+        Ok(!shift.iter().copied().all(complex_is_finite) || largest(shift) > largest(solution))
+    }
+
+    /// Set the residual to `b - A*(solution + rest)`, for a solution held in
+    /// two doubles.
+    fn residual_of_two_doubles(
+        &mut self,
+        csc: &SymbolicSparseColMat<usize>,
+        solution: &[Complex64],
+        rest: &[Complex64],
+        operation: ComplexSolveOp,
+    ) {
+        self.residual.clone_from(&self.scaled_rhs);
+        self.compensation.clear();
+        self.compensation
+            .resize(csc.nrows(), Complex64::new(0.0, 0.0));
+        for col in 0..csc.ncols() {
+            for idx in csc.col_ptr()[col]..csc.col_ptr()[col + 1] {
+                let row = csc.row_idx()[idx];
+                let (equation, unknown) = match operation {
+                    ComplexSolveOp::Normal => (row, col),
+                    ComplexSolveOp::Transpose => (col, row),
+                };
+                for x in [solution[unknown], rest[unknown]] {
+                    complex_dd_subtract(
+                        &mut self.residual[equation],
+                        &mut self.compensation[equation],
+                        self.scaled_values[idx],
+                        x,
+                    );
+                }
+            }
+        }
+        for (residual, &compensation) in self.residual.iter_mut().zip(&self.compensation) {
+            *residual += compensation;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComplexSolveOp {
     Normal,
@@ -6045,6 +6160,44 @@ fn complex_componentwise_backward_error(
         row_nnz,
         operation,
     )
+}
+
+/// Certify the refused, scaled `solution` with the unknowns that homogeneous
+/// equations prove zero set to exact zero, and then with its LU remnants zeroed
+/// too. `system` is the pattern, its row traversal and the unscaled values.
+///
+/// Returns the backward error of the solution it certified, which it leaves in
+/// `solution`, or of the last one refused; a refused remnant projection is
+/// dropped.
+fn certify_with_exact_zeros(
+    ws: &mut ComplexLuWorkspace,
+    system: (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
+    rhs: &[Complex64],
+    solution: &mut Vec<Complex64>,
+    refused: BackwardError,
+    floored: bool,
+    operation: ComplexSolveOp,
+) -> Result<BackwardError, SolverError> {
+    let (csc, layout, values) = system;
+    let mut error = refused;
+    if canonicalize_complex_homogeneous_zero_constraints(
+        csc, layout, values, rhs, solution, operation,
+    ) {
+        error = ws.backward_error(csc, solution, floored, operation)?;
+        if error.accepted() {
+            return Ok(error);
+        }
+    }
+    if let Some(projected) =
+        zero_complex_lu_remnants(csc, &ws.scaled_values, &ws.scaled_rhs, solution, operation)
+    {
+        let projected_error = ws.backward_error(csc, &projected, floored, operation)?;
+        if projected_error.accepted() {
+            *solution = projected;
+            return Ok(projected_error);
+        }
+    }
+    Ok(error)
 }
 
 /// [`zero_lu_remnants`] for a complex solve.
@@ -7199,24 +7352,110 @@ impl ComplexMatrix {
         } else {
             first
         };
-        if !matches!(circuit_lu, Err(SolverError::InaccurateSolution(_)))
-            || self.uses_faer_factors()
-        {
+        if !matches!(circuit_lu, Err(SolverError::InaccurateSolution(_))) {
             return circuit_lu;
         }
+        // Only an answer that certifies replaces the candidate a caller may
+        // still refine.
+        let candidate = solution.clone();
         // The real equivalent picks a pivot from one real number where the
         // complex factors weigh both parts, so a badly scaled system can
-        // certify on one and not the other. Only an answer that certifies
-        // replaces the candidate a caller may still refine.
-        let candidate = solution.clone();
+        // certify on one and not the other.
+        if !self.uses_faer_factors()
+            && self
+                .solve_once_through_faer(rhs, solution, operation, denominator_floor)
+                .is_ok()
+        {
+            return Ok(());
+        }
+        solution.clone_from(&candidate);
         if self
-            .solve_once_through_faer(rhs, solution, operation, denominator_floor)
-            .is_ok()
+            .refine_in_two_doubles(rhs, solution, operation, denominator_floor.is_some())
+            .is_ok_and(|certified| certified)
         {
             return Ok(());
         }
         *solution = candidate;
         circuit_lu
+    }
+
+    /// Refine the refused candidate `solution` with every unknown held in two
+    /// doubles, on the factors at hand. Returns whether its rounding to one
+    /// double certifies.
+    ///
+    /// A row can lie far below the roundings of the equations beside it: the
+    /// current of a switch that is off, 4e-28 A, beside a node whose currents
+    /// add up from 5e-18 A. With one double per unknown those equations keep
+    /// a residual of their own rounding, however good the solution is, and
+    /// every correction carries a trace of it into the small row, which stalls
+    /// short of its certificate with the answer right to the last bit. The
+    /// second double lets every residual keep falling, and the corrections'
+    /// errors fall with them.
+    ///
+    /// The rounded solution is held to the certificate every other solve
+    /// meets, so factors that do not converge on this matrix are refused, and
+    /// so is a system that is singular to working precision.
+    fn refine_in_two_doubles(
+        &mut self,
+        rhs: &[Complex64],
+        solution: &mut Vec<Complex64>,
+        operation: ComplexSolveOp,
+        floored: bool,
+    ) -> Result<bool, SolverError> {
+        let Self {
+            csc,
+            residual_layout,
+            values,
+            lu,
+            ..
+        } = self;
+        let Some(ws) = lu.as_mut() else {
+            return Err(SolverError::SingularMatrix);
+        };
+        let mut refined = solution.clone();
+        let mut rest = vec![Complex64::new(0.0, 0.0); refined.len()];
+        let mut previous = Value::INFINITY;
+        loop {
+            ws.residual_of_two_doubles(csc, &refined, &rest, operation);
+            ws.solve_for_residual(operation)?;
+            let mut largest: Value = 0.0;
+            for ((value, rest), &correction) in refined
+                .iter_mut()
+                .zip(&mut rest)
+                .zip(ws.rhs.col_as_slice(0))
+            {
+                dd_add(&mut value.re, &mut rest.re, correction.re, 0.0);
+                dd_add(&mut value.im, &mut rest.im, correction.im, 0.0);
+                if !complex_is_finite(*value) || !complex_is_finite(*rest) {
+                    return Err(SolverError::Overflow);
+                }
+                largest = largest.max(complex_abs1(correction));
+            }
+            solution.clone_from(&refined);
+            let error = ws.backward_error(csc, solution, floored, operation)?;
+            if error.accepted()
+                || certify_with_exact_zeros(
+                    ws,
+                    (csc, residual_layout, values),
+                    rhs,
+                    solution,
+                    error,
+                    floored,
+                    operation,
+                )?
+                .accepted()
+            {
+                if ws.is_singular_to_rounding(solution, operation)? {
+                    return Ok(false);
+                }
+                ws.unscale(solution, operation)?;
+                return Ok(true);
+            }
+            if largest == 0.0 || largest > 0.5 * previous {
+                return Ok(false);
+            }
+            previous = largest;
+        }
     }
 
     /// One certified solve on faer's complex factors.
@@ -7318,8 +7557,7 @@ impl ComplexMatrix {
                 &mut ws.scaled_denominator_floor,
             )?;
         }
-        let scaled_denominator_floor =
-            denominator_floor.map(|_| ws.scaled_denominator_floor.as_slice());
+        let floored = denominator_floor.is_some();
 
         ws.rhs.resize_with(n, 1, |_, _| Complex64::new(0.0, 0.0));
         ws.rhs.col_as_slice_mut(0).copy_from_slice(&ws.scaled_rhs);
@@ -7335,38 +7573,16 @@ impl ComplexMatrix {
             return Err(SolverError::SingularMatrix);
         }
 
-        let mut backward_error = complex_componentwise_backward_error(
-            csc,
-            &ws.scaled_values,
-            solution,
-            &ws.scaled_rhs,
-            scaled_denominator_floor,
-            &mut ws.residual,
-            &mut ws.denominator,
-            &mut ws.compensation,
-            &mut ws.row_nnz,
-            operation,
-        )?;
+        let mut backward_error = ws.backward_error(csc, solution, floored, operation)?;
 
         const MAX_COMPLEX_REFINEMENTS: usize = 5;
         const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
         for _ in 0..MAX_COMPLEX_REFINEMENTS {
             if backward_error.accepted() {
-                let solution_scale = match operation {
-                    ComplexSolveOp::Normal => &ws.col_scale,
-                    ComplexSolveOp::Transpose => &ws.row_scale,
-                };
-                for (value, &scale) in solution.iter_mut().zip(solution_scale) {
-                    *value *= scale;
-                    if !complex_is_finite(*value) {
-                        return Err(SolverError::Overflow);
-                    }
-                }
-                return Ok(());
+                return ws.unscale(solution, operation);
             }
 
-            ws.rhs.col_as_slice_mut(0).copy_from_slice(&ws.residual);
-            ws.factors.solve_in_place(&mut ws.rhs, operation)?;
+            ws.solve_for_residual(operation)?;
             for (value, &correction) in solution.iter_mut().zip(ws.rhs.col_as_slice(0)) {
                 let refined = *value + correction;
                 if !complex_is_finite(correction) || !complex_is_finite(refined) {
@@ -7374,30 +7590,9 @@ impl ComplexMatrix {
                 }
                 *value = refined;
             }
-            let refined_error = complex_componentwise_backward_error(
-                csc,
-                &ws.scaled_values,
-                solution,
-                &ws.scaled_rhs,
-                scaled_denominator_floor,
-                &mut ws.residual,
-                &mut ws.denominator,
-                &mut ws.compensation,
-                &mut ws.row_nnz,
-                operation,
-            )?;
+            let refined_error = ws.backward_error(csc, solution, floored, operation)?;
             if refined_error.accepted() {
-                let solution_scale = match operation {
-                    ComplexSolveOp::Normal => &ws.col_scale,
-                    ComplexSolveOp::Transpose => &ws.row_scale,
-                };
-                for (value, &scale) in solution.iter_mut().zip(solution_scale) {
-                    *value *= scale;
-                    if !complex_is_finite(*value) {
-                        return Err(SolverError::Overflow);
-                    }
-                }
-                return Ok(());
+                return ws.unscale(solution, operation);
             }
             if refined_error.acceptance_ratio
                 >= backward_error.acceptance_ratio * MIN_IMPROVEMENT_FACTOR
@@ -7408,72 +7603,17 @@ impl ComplexMatrix {
             backward_error = refined_error;
         }
 
-        if canonicalize_complex_homogeneous_zero_constraints(
-            csc,
-            residual_layout,
-            values,
+        let backward_error = certify_with_exact_zeros(
+            ws,
+            (csc, residual_layout, values),
             rhs,
             solution,
+            backward_error,
+            floored,
             operation,
-        ) {
-            let canonical_error = complex_componentwise_backward_error(
-                csc,
-                &ws.scaled_values,
-                solution,
-                &ws.scaled_rhs,
-                scaled_denominator_floor,
-                &mut ws.residual,
-                &mut ws.denominator,
-                &mut ws.compensation,
-                &mut ws.row_nnz,
-                operation,
-            )?;
-            if canonical_error.accepted() {
-                let solution_scale = match operation {
-                    ComplexSolveOp::Normal => &ws.col_scale,
-                    ComplexSolveOp::Transpose => &ws.row_scale,
-                };
-                for (value, &scale) in solution.iter_mut().zip(solution_scale) {
-                    *value *= scale;
-                    if !complex_is_finite(*value) {
-                        return Err(SolverError::Overflow);
-                    }
-                }
-                return Ok(());
-            }
-            backward_error = canonical_error;
-        }
-
-        if let Some(projected) =
-            zero_complex_lu_remnants(csc, &ws.scaled_values, &ws.scaled_rhs, solution, operation)
-        {
-            let projected_error = complex_componentwise_backward_error(
-                csc,
-                &ws.scaled_values,
-                &projected,
-                &ws.scaled_rhs,
-                scaled_denominator_floor,
-                &mut ws.residual,
-                &mut ws.denominator,
-                &mut ws.compensation,
-                &mut ws.row_nnz,
-                operation,
-            )?;
-            if projected_error.accepted() {
-                let solution_scale = match operation {
-                    ComplexSolveOp::Normal => &ws.col_scale,
-                    ComplexSolveOp::Transpose => &ws.row_scale,
-                };
-                solution.clear();
-                for (&value, &scale) in projected.iter().zip(solution_scale) {
-                    let value = value * scale;
-                    if !complex_is_finite(value) {
-                        return Err(SolverError::Overflow);
-                    }
-                    solution.push(value);
-                }
-                return Ok(());
-            }
+        )?;
+        if backward_error.accepted() {
+            return ws.unscale(solution, operation);
         }
 
         Err(SolverError::InaccurateSolution(
@@ -10590,6 +10730,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_complex_unknown_far_below_its_neighbours_is_refined_to_its_certificate() {
+        // x0 = 2e-12*x2 and x1 = 2e-8*x0, so the first equation balances
+        // terms near 1e-24 in a system driven by 1. With one double per
+        // unknown its residual stalls at 7e-11 of them.
+        let entries = [
+            (0, 0, Complex64::new(2e-11, 0.0)),
+            (0, 1, Complex64::new(-1e-3, 0.0)),
+            (1, 1, Complex64::new(1e-2, 0.0)),
+            (1, 2, Complex64::new(-10.0, -4.0)),
+            (2, 0, Complex64::new(-1.0, 0.0)),
+            (2, 2, Complex64::new(2e-12, 0.0)),
+        ];
+        let rhs = [0.0, 1.0, 0.0].map(|value| Complex64::new(value, 0.0));
+        let last = Complex64::new(-10.0, -4.0).inv();
+        let expected = [last * 2e-12, last * 4e-20, last];
+        for transposed in [false, true] {
+            let stored = |row, col| if transposed { (col, row) } else { (row, col) };
+            let pattern = entries.map(|(row, col, _)| {
+                let (row, col) = stored(row, col);
+                (row, col, 0.0)
+            });
+            let real = StaticMatrix::from_triplets(3, 3, &pattern).unwrap();
+            let mut matrix = ComplexMatrix::from_real_structure(&real);
+            for (row, col, value) in entries {
+                let (row, col) = stored(row, col);
+                matrix.add(row, col, value);
+            }
+            let mut one = Vec::new();
+            let mut many = Vec::new();
+            let pair = [rhs, rhs].concat();
+            if transposed {
+                matrix.solve_transpose_into(&rhs, &mut one).unwrap();
+                matrix
+                    .solve_many_transpose_into(&pair, 2, &mut many)
+                    .unwrap();
+            } else {
+                matrix.solve_into(&rhs, &mut one).unwrap();
+                matrix.certify_solution(&one, &rhs).unwrap();
+                matrix.solve_many_into(&pair, 2, &mut many).unwrap();
+            }
+            for (solved, expected) in one.iter().chain(&many).zip(expected.iter().cycle()) {
+                assert!(
+                    (solved - expected).norm() <= 1e-15 * expected.norm(),
+                    "{solved} is not {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_double_refinement_refuses_what_its_factors_do_not_solve() {
+        let pattern = [(0, 0, 0.0), (0, 1, 0.0), (1, 0, 0.0), (1, 1, 0.0)];
+        let real = StaticMatrix::from_triplets(2, 2, &pattern).unwrap();
+        let rhs = [Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)];
+
+        // Two equal equations with different right-hand sides.
+        let mut singular = ComplexMatrix::from_real_structure(&real);
+        for (row, col, _) in pattern {
+            singular.add(row, col, Complex64::new(1.0, 1.0));
+        }
+        assert!(matches!(
+            singular.solve(&rhs),
+            Err(SolverError::SingularMatrix)
+        ));
+
+        // Beside a small unknown that needs the second double, three nets tied
+        // to each other and to nothing else. Their equations add up to zero
+        // but for rounding, which leaves the certificate a voltage of 1e16 for
+        // the current into one of them.
+        let mut entries = vec![
+            (0, 0, Complex64::new(2e-11, 0.0)),
+            (0, 1, Complex64::new(-1e-3, 0.0)),
+            (1, 1, Complex64::new(1e-2, 0.0)),
+            (1, 2, Complex64::new(-10.0, -4.0)),
+            (2, 0, Complex64::new(-1.0, 0.0)),
+            (2, 2, Complex64::new(2e-12, 0.0)),
+        ];
+        for (a, b, conductance) in [(3, 4, 0.1), (4, 5, 0.7), (5, 3, 0.3)] {
+            let conductance = Complex64::new(conductance, 0.0);
+            entries.extend([
+                (a, a, conductance),
+                (b, b, conductance),
+                (a, b, -conductance),
+                (b, a, -conductance),
+            ]);
+        }
+        let pattern: Vec<_> = entries
+            .iter()
+            .map(|&(row, col, _)| (row, col, 0.0))
+            .collect();
+        let nets = StaticMatrix::from_triplets(6, 6, &pattern).unwrap();
+        let mut floating = ComplexMatrix::from_real_structure(&nets);
+        for (row, col, value) in entries {
+            floating.add(row, col, value);
+        }
+        let currents = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0].map(|value| Complex64::new(value, 0.0));
+        assert!(matches!(
+            floating.solve(&currents),
+            Err(SolverError::InaccurateSolution(_))
+        ));
+
+        // The factors of A cannot correct a solution of -A*x = b: every
+        // correction is larger than the one before.
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        for (row, col, value) in [(0, 0, 2.0), (0, 1, 1.0), (1, 0, -1.0), (1, 1, 3.0)] {
+            matrix.add(row, col, Complex64::new(value, 0.5));
+        }
+        let mut solution = matrix.solve(&rhs).unwrap();
+        for value in &mut matrix.lu.as_mut().unwrap().scaled_values {
+            *value = -*value;
+        }
+        assert!(
+            !matrix
+                .refine_in_two_doubles(&rhs, &mut solution, ComplexSolveOp::Normal, false)
+                .unwrap()
+        );
     }
 
     #[test]
