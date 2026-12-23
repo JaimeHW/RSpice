@@ -129,3 +129,22 @@ fn a_square_law_sources_threshold_and_direction_are_the_instances() {
         ".subckt cell p q VT=0 DR=1\nG1 0 q p 0 1m vto={VT} dir={DR}\n.ends\n",
     );
 }
+
+/// 1 mA (or 1 V) times `1 + TC1*dT + TC2*dT^2` with `dT` = 100 degrees.
+#[test]
+fn a_behavioral_sources_temperature_coefficients_are_the_instances() {
+    for source in ["B1 0 q I=1m", "B1 q 0 V=1"] {
+        assert_voltages(
+            &[
+                ("TA=0.01", 2.0),
+                ("TA=0.01 TB=1e-4", 3.0),
+                ("TB=2e-4", 3.0),
+                ("", 1.0),
+            ],
+            &format!(
+                ".subckt cell p q TA=0 TB=0\n{source} tc1={{TA}} tc2={{TB}}\n.ends\n\
+                 .options temp=127\n"
+            ),
+        );
+    }
+}

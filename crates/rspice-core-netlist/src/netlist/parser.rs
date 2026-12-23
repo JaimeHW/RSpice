@@ -4036,7 +4036,7 @@ fn resolve_top_level_deferred_transfers_with_abort(
             resolved.push(element);
             continue;
         };
-        let form = transfer.form().label();
+        let form = transfer.label();
         let refusal = |message: String| ParseError::Syntax {
             line: *source_line,
             message,

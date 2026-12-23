@@ -10783,8 +10783,8 @@ pub(super) fn parse_behavioral(
         elements,
     )?;
 
-    let mut tc1 = 0.0;
-    let mut tc2 = 0.0;
+    let mut tc1 = ParametricValue::Resolved(0.0);
+    let mut tc2 = ParametricValue::Resolved(0.0);
     let mut multiplicity = SourceMultiplicity::default();
     let mut parallel = Vec::new();
     let mut jacobian = true;
@@ -10873,7 +10873,7 @@ pub(super) fn parse_behavioral(
             continue;
         }
 
-        let param_value = expect_value(stream, line_num, params)?;
+        let param_value = take_instance_value(stream, line_num, params, defer_simple_param_refs)?;
         if param_name.eq_ignore_ascii_case("TC1") {
             tc1 = param_value;
         } else if param_name.eq_ignore_ascii_case("TC2") {
@@ -10895,7 +10895,9 @@ pub(super) fn parse_behavioral(
         });
     }
     if spec_designator == "P" || spec_designator == "R" {
-        if tc1 != 0.0 || tc2 != 0.0 || multiplicity.given {
+        let absent =
+            |tc: &ParametricValue| matches!(tc, ParametricValue::Resolved(tc) if *tc == 0.0);
+        if !absent(&tc1) || !absent(&tc2) || multiplicity.given {
             return Err(ParseError::Syntax {
                 line: line_num,
                 message: format!(
@@ -10987,20 +10989,31 @@ pub(super) fn parse_behavioral(
         );
     }
 
-    let kind = match spec_designator.as_str() {
-        "V" => ElementKind::BehavioralVoltage {
-            expression,
-            tc1,
-            tc2,
+    let kind = match (spec_designator.as_str(), tc1, tc2) {
+        ("V", ParametricValue::Resolved(tc1), ParametricValue::Resolved(tc2)) => {
+            ElementKind::BehavioralVoltage {
+                expression,
+                tc1,
+                tc2,
+                multiplicity,
+                jacobian,
+            }
+        }
+        ("I", ParametricValue::Resolved(tc1), ParametricValue::Resolved(tc2)) => {
+            ElementKind::BehavioralCurrent {
+                expression,
+                tc1,
+                tc2,
+                multiplicity,
+                jacobian,
+            }
+        }
+        (designator @ ("V" | "I"), tc1, tc2) => ElementKind::DeferredTransfer {
+            source_line: line_num,
+            input_expression: expression,
+            transfer: TransferSpec::Expression { tc1, tc2, jacobian },
+            voltage_output: designator == "V",
             multiplicity,
-            jacobian,
-        },
-        "I" => ElementKind::BehavioralCurrent {
-            expression,
-            tc1,
-            tc2,
-            multiplicity,
-            jacobian,
         },
         _ => {
             return Err(ParseError::Syntax {

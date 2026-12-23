@@ -503,8 +503,8 @@ pub enum PspiceChebyshevKind {
     BandReject,
 }
 
-/// The transfer of an `E`/`G` source, in terms of parameters that had no
-/// value yet where its card was read.
+/// The transfer of an `E`, `G` or `B` source, in terms of parameters that had
+/// no value yet where its card was read.
 #[derive(Debug, Clone)]
 pub enum TransferSpec {
     /// `LAPLACE {input} = {H(s)}`: the transfer as written.
@@ -523,15 +523,23 @@ pub enum TransferSpec {
         units: FreqTableUnits,
         delay: ParametricValue,
     },
+    /// A `B` source's expression, scaled by temperature coefficients that
+    /// each instance sets.
+    Expression {
+        tc1: ParametricValue,
+        tc2: ParametricValue,
+        jacobian: bool,
+    },
 }
 
 impl TransferSpec {
-    /// How the source is written.
-    pub(crate) const fn form(&self) -> SynthesizedTransferForm {
+    /// What messages call a source written this way.
+    pub(crate) const fn label(&self) -> &'static str {
         match self {
-            Self::Laplace { .. } => SynthesizedTransferForm::Laplace,
-            Self::Chebyshev { .. } => SynthesizedTransferForm::Chebyshev,
-            Self::Frequency { .. } => SynthesizedTransferForm::Frequency,
+            Self::Laplace { .. } => SynthesizedTransferForm::Laplace.label(),
+            Self::Chebyshev { .. } => SynthesizedTransferForm::Chebyshev.label(),
+            Self::Frequency { .. } => SynthesizedTransferForm::Frequency.label(),
+            Self::Expression { .. } => "Behavioral",
         }
     }
 }
@@ -783,8 +791,8 @@ pub enum ElementKind {
         control_nodes: (String, String),
     },
 
-    /// An `E`/`G` source given by a transfer, retained until hierarchy
-    /// flattening.
+    /// An `E`/`G` source given by a transfer, or a `B` source with
+    /// temperature coefficients, retained until hierarchy flattening.
     ///
     /// Subcircuit instance parameters are not known while the definition is
     /// parsed. Keeping the transfer as it was written lets each concrete

@@ -319,6 +319,27 @@ impl<'a> ElementDetails<'a> {
                     multiplicity
                 )
             }
+            DeferredTransfer {
+                source_line: _,
+                input_expression: expression,
+                transfer:
+                    TransferSpec::Expression {
+                        tc1,
+                        tc2,
+                        jacobian: _,
+                    },
+                voltage_output,
+                multiplicity,
+            } => {
+                let kind = if *voltage_output {
+                    "behavioral_voltage"
+                } else {
+                    "behavioral_current"
+                };
+                let (tc1, tc2) = (parametric_value(tc1), parametric_value(tc2));
+                let multiplicity = describe_multiplicity(multiplicity);
+                json!({"kind":kind, "expression":expression, "tc1":tc1, "tc2":tc2, "multiplicity":multiplicity})
+            }
             BehavioralVoltage {
                 expression,
                 tc1,

@@ -1,6 +1,6 @@
-//! `E`/`G` sources given by a transfer that reads parameters with no value
-//! where the card is read: a subcircuit's own, which every instance sets for
-//! itself, or one the deck declares later. The card is kept as it was
+//! `E`, `G` and `B` sources given by a transfer that reads parameters with no
+//! value where the card is read: a subcircuit's own, which every instance sets
+//! for itself, or one the deck declares later. The card is kept as it was
 //! written and realized once the scope it belongs to is known.
 
 use std::cell::Cell;
@@ -32,12 +32,37 @@ pub(in crate::netlist) fn realize_deferred_transfer(
             line: *source_line,
             message: format!(
                 "{} source '{name}' requires exactly two output nodes",
-                transfer.form().label()
+                transfer.label()
             ),
         }
         .into());
     };
     let mut realized = match transfer {
+        TransferSpec::Expression { tc1, tc2, jacobian } => {
+            let (expression, tc1, tc2) = (input.to_owned(), value(tc1)?, value(tc2)?);
+            let (multiplicity, jacobian) = (multiplicity.clone(), *jacobian);
+            let kind = if *voltage_output {
+                ElementKind::BehavioralVoltage {
+                    expression,
+                    tc1,
+                    tc2,
+                    multiplicity,
+                    jacobian,
+                }
+            } else {
+                ElementKind::BehavioralCurrent {
+                    expression,
+                    tc1,
+                    tc2,
+                    multiplicity,
+                    jacobian,
+                }
+            };
+            return Ok(vec![Element {
+                kind,
+                ..element.clone()
+            }]);
+        }
         TransferSpec::Laplace { expression } => {
             let aborted = Cell::new(false);
             let parameter = |text: &str| match value(&ParametricValue::Expression(text.to_string()))
