@@ -1,6 +1,7 @@
 use super::*;
 use crate::circuit::XspiceCompanionPolicy;
 use crate::xspice::{PortConnection, XspiceInstance};
+use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection;
 use std::sync::Arc;
 
 fn fixture(started: bool) -> (CircuitData, Vec<f64>) {
@@ -46,9 +47,11 @@ fn fixture(started: bool) -> (CircuitData, Vec<f64>) {
         )
         .unwrap();
         if name == "ticker" {
-            host.add_dac_bridge("q", 0, (q, 0), 0.0, 3.3, 20.0).unwrap();
+            host.declare_event_port("q", Some(0), q, DigitalLinkDirection::Output)
+                .unwrap();
         }
-        host.add_adc_bridge("back", 0, (back, 0), 0.4, 0.6).unwrap();
+        host.declare_event_port("back", Some(0), back, DigitalLinkDirection::Input)
+            .unwrap();
         circuit.add_mixed_signal_host(host).unwrap();
     }
     let mut instance = XspiceInstance::new(

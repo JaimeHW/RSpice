@@ -104,6 +104,8 @@ pub(crate) mod mixed_checkpoint;
 mod mixed_signal;
 #[cfg(feature = "veriloga")]
 pub(crate) use mixed_signal::MixedInspectionRecord;
+#[cfg(all(test, feature = "veriloga"))]
+pub(crate) use mixed_signal::converter_tests::{elaborated, output_converter};
 
 /// A build without mixed modules has no inspection to record.
 #[cfg(not(feature = "veriloga"))]

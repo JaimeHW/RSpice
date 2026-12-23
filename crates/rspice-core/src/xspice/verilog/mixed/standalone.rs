@@ -14,9 +14,20 @@ pub(super) struct StandaloneExecution {
 }
 
 #[derive(Clone, Default)]
-struct StandaloneInputs {
+pub(super) struct StandaloneInputs {
     time: f64,
     banks: VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+}
+
+#[cfg(test)]
+impl StandaloneInputs {
+    /// `bank` driven at `time`, as a converter of the circuit drives it.
+    pub(super) fn at(time: f64, bank: Vec<(DigitalSignalId, FourStateValue)>) -> Self {
+        Self {
+            time,
+            banks: VecDeque::from([bank]),
+        }
+    }
 }
 
 impl DigitalActiveParticipant for StandaloneInputs {

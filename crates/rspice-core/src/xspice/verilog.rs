@@ -101,6 +101,8 @@ pub(crate) use mixed::CodeModelReach;
 pub(crate) use mixed::EventPort;
 pub(crate) use mixed::GeneratedHdlInstance;
 #[cfg(test)]
+pub(crate) use mixed::MAX_CONSECUTIVE_BOUNDARY_FLIPS;
+#[cfg(test)]
 pub(crate) use mixed::RESTART_AHEAD_EVERY_POINT;
 #[doc(hidden)]
 pub use mixed::checkpoint as participant_checkpoint;

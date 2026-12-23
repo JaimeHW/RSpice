@@ -309,12 +309,14 @@ impl Engine {
 #[cfg(all(test, feature = "veriloga"))]
 mod tests {
     use super::*;
+    use crate::circuit::{elaborated, output_converter};
     use crate::xspice::event_scheduler::SchedulerLimits;
     use crate::xspice::verilog::MixedSignalHost;
     use crate::xspice::{
         CmContext, CmError, CmResult, CodeModel, ParamSpec, PortConnection, PortSpec, PortType,
         XspiceInstance,
     };
+    use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection;
     use rspice_veriloga::{VerilogACompiler, device::VerilogADevice};
     use std::sync::Arc;
 
@@ -360,21 +362,27 @@ mod tests {
 
     fn fixture(
         fail_xspice: bool,
+        input: &str,
     ) -> (
         Engine,
         crate::CircuitData,
         crate::solver::StaticMatrix,
         Vec<Value>,
     ) {
-        fixture_with_deck(fail_xspice, "")
+        fixture_with_deck(fail_xspice, input, "")
     }
 
     /// An input a rounding past the fixture's 0.6 V upper A/D threshold. A
     /// sample exactly on a threshold has not crossed it; this one has.
     const PAST_HIGH: f64 = 0.6f64.next_up();
 
+    /// Two modules that toggle `q` on the rising edge of the net `input`, an
+    /// analog observer and two code models, all loading `p`. On the electrical
+    /// net `adc` the edge comes through the A/D converter elaboration puts
+    /// there; a net nothing else touches gives them no edge.
     fn fixture_with_deck(
         fail_xspice: bool,
+        input: &str,
         extra_deck: &str,
     ) -> (
         Engine,
@@ -382,38 +390,25 @@ mod tests {
         crate::solver::StaticMatrix,
         Vec<Value>,
     ) {
-        let engine = Engine::new(crate::SimulationConfig::default());
-        let deck = Netlist::parse(&format!(
-            "barrier\nRload p 0 1k\nRadc adc 0 1k\nRbad bad 0 1k\n{extra_deck}\n.end\n"
-        ))
-        .unwrap();
-        let mut circuit = engine.build_circuit(&deck).unwrap();
-        let p = circuit.get_node_by_name("p").unwrap();
-        let adc = circuit.get_node_by_name("adc").unwrap();
-        let bad = circuit.get_node_by_name("bad").unwrap();
         let worker =
             "module worker(p,adc); inout p; electrical p; input adc; wire adc; reg q,later;
             initial begin q=0; later=0; later<=#2 1; end
             always @(posedge adc) q=~q;
             analog I(p)<+q*1e-3;
             endmodule";
-        for (name, source, nodes) in [
-            ("first", worker.to_string(), vec![p]),
-            (
-                "second",
-                worker
-                    .replace("worker(p,adc)", "worker(p,bad,adc)")
-                    .replace("inout p; electrical p;", "inout p,bad; electrical p,bad;")
-                    .replace("q*1e-3", "q*1e-3 + sqrt(1-V(bad))*1e-6"),
-                vec![p, bad],
+        let second = worker
+            .replace("worker(p,adc)", "guarded(p,bad,adc)")
+            .replace("inout p; electrical p;", "inout p,bad; electrical p,bad;")
+            .replace("q*1e-3", "q*1e-3 + sqrt(1-V(bad))*1e-6");
+        let (engine, mut circuit) = elaborated(
+            &format!("{worker}\n{second}"),
+            &format!(
+                "Xfirst p {input} worker\nXsecond p bad {input} guarded\n\
+                 Rload p 0 1k\nRadc adc 0 1k\nRbad bad 0 1k\n{extra_deck}"
             ),
-        ] {
-            let mut host =
-                MixedSignalHost::compile(&source, None, name, &nodes, SchedulerLimits::default())
-                    .unwrap();
-            host.add_adc_bridge("adc", 0, (adc, 0), 0.4, 0.6).unwrap();
-            circuit.add_mixed_signal_host(host).unwrap();
-        }
+        );
+        let p = circuit.get_node_by_name("p").unwrap();
+        let bad = circuit.get_node_by_name("bad").unwrap();
         let compiled=VerilogACompiler::default().compile_runtime(
             "module observer(p); inout p; electrical p; analog begin I(p)<+V(p)*1e-3; if(V(p)>0.5) $finish(0); end endmodule",None).unwrap();
         circuit.add_veriloga_device(
@@ -466,11 +461,12 @@ mod tests {
         (engine, circuit, matrix, vec![0.0; n])
     }
 
-    /// The accepted steps each code model has counted.
+    /// The accepted steps each of the fixture's code models has counted.
     fn accepted_steps(circuit: &crate::CircuitData) -> Vec<Value> {
         circuit
             .xspice_instances
             .iter()
+            .filter(|instance| ["A0", "A1"].contains(&instance.name.as_str()))
             .map(|instance| instance.checkpoint_state().context.state_prev[0])
             .collect()
     }
@@ -524,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_static_history_includes_settled_mixed_runtime_and_dac_terms() {
+    fn accepted_static_history_includes_settled_mixed_and_runtime_terms_and_no_converter() {
         let engine = Engine::new(crate::SimulationConfig::default());
         let deck = Netlist::parse("static history\nRnative native 0 2\nRva va 0 2\nRmix mixed 0 2\nRdac bridge 0 2\n.end\n").unwrap();
         let mut circuit = engine.build_circuit(&deck).unwrap();
@@ -548,19 +544,37 @@ mod tests {
             )
             .unwrap(),
         );
-        let mut host = MixedSignalHost::compile(
+        let compiled = VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+            enable_ams: true,
+            ..Default::default()
+        })
+        .compile_runtime(
             "module mixed_history(p,q); inout p; electrical p; output q; reg q;
              initial begin q=0; #1 q=1; #1 q=0; end
              analog I(p)<+2*(q+1)*V(p)+ddt(3e-9*V(p))+idt(1e9*V(p),4); endmodule",
             None,
-            "mixed_history",
-            &[mixed],
-            SchedulerLimits::default(),
         )
         .unwrap();
-        host.add_dac_bridge("q", 0, (bridge, 0), 0.0, 1.0, 2.0)
+        let mut host = MixedSignalHost::from_compiled(
+            "mixed_history",
+            std::sync::Arc::new(compiled.model),
+            &compiled.canonical_ir,
+            &[mixed],
+            SchedulerLimits::default(),
+            &rspice_veriloga::NoPipelineControl,
+        )
+        .unwrap();
+        let q = circuit.get_or_create_node("q");
+        host.declare_event_port("q", Some(0), q, DigitalLinkDirection::Output)
             .unwrap();
         circuit.add_mixed_signal_host(host).unwrap();
+        circuit.add_xspice_instance(output_converter("Adac", q, bridge, 1.0, 2.0));
+        circuit
+            .finalize_mixed_digital(
+                &std::iter::once(q).collect(),
+                &rspice_veriloga::NoPipelineControl,
+            )
+            .unwrap();
         assert!(circuit.veriloga_one_step_dae_split_safe());
         circuit.begin_veriloga_analysis(2).unwrap();
         circuit.start_mixed_digital_execution().unwrap();
@@ -576,7 +590,9 @@ mod tests {
         let initial = initial.unwrap();
         assert_eq!(initial[va - 1], 4.0);
         assert_eq!(initial[mixed - 1], 4.0);
-        assert_eq!(initial[bridge - 1], 0.25);
+        // The converter's branch is stamped whole at every timepoint, so only
+        // the resistor on its node leaves a share for the next step.
+        assert_eq!(initial[bridge - 1], 0.125);
         assert_eq!(initial[native - 1], 0.25);
         let checkpoint = circuit.clone();
         for weighted in [false, true] {
@@ -636,8 +652,8 @@ mod tests {
                             < 1e-12
                     );
                     let bridge_slot = matrix.get_index(bridge - 1, bridge - 1).unwrap();
-                    assert_eq!(matrix.values_mut()[bridge_slot.offset()], weight * 0.5);
-                    assert_eq!(probe_rhs[bridge - 1], weight * 0.5 * drive);
+                    assert_eq!(matrix.values_mut()[bridge_slot.offset()], 0.5);
+                    assert_eq!(probe_rhs[bridge - 1], 0.5 * drive);
                     assert_eq!(
                         circuit.mixed_signal_hosts[0].read_digital("q").unwrap(),
                         digital_before
@@ -663,7 +679,7 @@ mod tests {
                             < 1e-12,
                         "mixed history={history:?}"
                     );
-                    assert_eq!(history[bridge - 1], 0.25 - 0.5 * drive);
+                    assert_eq!(history[bridge - 1], 0.125);
                     assert_eq!(history[native - 1], 0.25);
                     assert_eq!(
                         circuit.mixed_signal_hosts[0].read_digital("q").unwrap(),
@@ -677,7 +693,7 @@ mod tests {
 
     #[test]
     fn acceptance_barrier_restores_earlier_models_when_a_later_mixed_candidate_fails() {
-        let (engine, mut circuit, mut matrix, mut solution) = fixture(false);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(false, "adc");
         step(&engine, &mut circuit, &mut matrix, &mut solution, 0.0, 0.0).unwrap();
         let checkpoint = circuit.clone();
         let before: Vec<_> = circuit
@@ -763,7 +779,11 @@ mod tests {
 
     #[test]
     fn acceptance_barrier_restores_xspice_state_and_events_before_reporting_failure() {
-        let (engine, mut circuit, mut matrix, mut solution) = fixture(true);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(true, "idle");
+        assert!(
+            !circuit.has_coupled_event_nets(),
+            "the code models are evaluated ahead of the modules' trial"
+        );
         step(&engine, &mut circuit, &mut matrix, &mut solution, 0.0, 0.0).unwrap();
         let before: Vec<_> = circuit
             .xspice_instances
@@ -837,7 +857,7 @@ mod tests {
 
     #[test]
     fn thermal_acceptance_prepares_every_resistor_before_mixed_promotion() {
-        let (engine, mut circuit, mut matrix, mut solution) = fixture(false);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(false, "adc");
         let thermal_deck = Netlist::parse("thermal setup\nRhot a 0 hot L=1 A=1\n.model hot R(LEVEL=2 RESISTIVITY=1000 HEATCAPACITY=1e-12)\n.end\n").unwrap();
         let thermal_circuit = engine.build_circuit(&thermal_deck).unwrap();
         let thermal = thermal_circuit.resistors.thermal[0].as_ref().unwrap();
@@ -1041,6 +1061,7 @@ mod tests {
         for fail_xspice in [false, true] {
             let (engine, mut circuit, mut matrix, mut solution) = fixture_with_deck(
                 fail_xspice,
+                "adc",
                 "Cmemory p 0 1n\nLmemory p 0 1u\nQmemory p qb 0 qm\nRbase qb 0 1k\n.model qm NPN(IS=1e-14 CJE=1p CJC=2p TF=1n)\nBmemory integral 0 V=sdt(V(p))\nRintegral integral 0 1k\nBcheck checked 0 I={exp(1000*V(failnative))}\nRchecked checked 0 1k\nRfailnative failnative 0 1k",
             );
             let coeff = CompanionCoefficients::backward_euler();

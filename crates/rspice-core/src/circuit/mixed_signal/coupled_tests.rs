@@ -16,12 +16,14 @@ fn event_checkpoint_topology_authenticates_elaborated_circuit_producers() {
     );
 }
 
+use super::converter_tests::{Bench, output_converter};
 use crate::xspice::event_scheduler::SchedulerLimits;
 use crate::xspice::verilog::MixedSignalError;
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, ParamSpec, PortConnection, PortSpec, PortType,
     XspiceInstance,
 };
+use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -92,6 +94,18 @@ fn compile_unstarted(
     )
 }
 
+/// Connect the module's one-bit `signal` to the event node `node`, as
+/// elaboration connects a digital port to a net nothing electrical touches.
+fn event_port(
+    host: &mut MixedSignalHost,
+    signal: &str,
+    node: usize,
+    direction: DigitalLinkDirection,
+) {
+    host.declare_event_port(signal, Some(0), node, direction)
+        .expect("the port is declared");
+}
+
 fn fixture(
     phase: crate::xspice::EvaluationPhase,
 ) -> (
@@ -160,15 +174,14 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
-    first
-        .add_adc_bridge("trigger", 0, (trigger, 0), 0.4, 0.6)
-        .unwrap();
-    first
-        .add_adc_bridge("response", 0, (response, 0), 0.4, 0.6)
-        .unwrap();
-    first
-        .add_dac_bridge("command", 0, (command, 0), 0.0, 1.0, 20.0)
-        .unwrap();
+    event_port(&mut first, "trigger", trigger, DigitalLinkDirection::Input);
+    event_port(
+        &mut first,
+        "response",
+        response,
+        DigitalLinkDirection::Input,
+    );
+    event_port(&mut first, "command", command, DigitalLinkDirection::Output);
     circuit.add_mixed_signal_host(first).unwrap();
     let mut second = compile_unstarted(
         r#"
@@ -185,15 +198,13 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
-    second
-        .add_adc_bridge("input_bit", 0, (bus, 0), 0.4, 0.6)
-        .unwrap();
-    second
-        .add_dac_bridge("output_bit", 0, (response, 0), 0.0, 1.0, 20.0)
-        .unwrap();
-    second
-        .add_dac_bridge("output_bit", 0, (loaded, 0), 0.0, 1.0, 20.0)
-        .unwrap();
+    event_port(&mut second, "input_bit", bus, DigitalLinkDirection::Input);
+    event_port(
+        &mut second,
+        "output_bit",
+        response,
+        DigitalLinkDirection::Output,
+    );
     circuit.add_mixed_signal_host(second).unwrap();
     let evaluations = Arc::new(AtomicU64::new(0));
     let instances: Vec<(&str, Arc<dyn CodeModel>, Vec<PortConnection>)> = vec![
@@ -242,6 +253,7 @@ endmodule
         }
         circuit.add_xspice_instance(instance);
     }
+    circuit.add_xspice_instance(output_converter("Adac", response, loaded, 1.0, 20.0));
     circuit
         .finalize_mixed_digital(
             &[trigger, command, bus, response].into_iter().collect(),
@@ -1003,14 +1015,14 @@ fn a_module_event_restarts_the_step_only_where_it_reaches_an_analog_output() {
 #[test]
 fn a_mixed_host_is_an_event_driven_boundary() {
     let engine = crate::Engine::new(crate::SimulationConfig::default());
-    let deck = crate::Netlist::parse("mixed boundary\nRp p 0 1k\nRq q 0 1k\n.end\n").unwrap();
+    let deck = crate::Netlist::parse("mixed boundary\nRp p 0 1k\n.end\n").unwrap();
     let mut circuit = engine.build_circuit(&deck).unwrap();
     assert!(
         !circuit.has_event_driven_boundaries(),
         "a resistor network is stepped only by its independent sources"
     );
     let p = circuit.get_node_by_name("p").unwrap();
-    let q = circuit.get_node_by_name("q").unwrap();
+    let q = circuit.get_or_create_node("q");
     let mut host = compile_unstarted(
         r#"
 module toggler(p,y);
@@ -1026,7 +1038,7 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
-    host.add_dac_bridge("y", 0, (q, 0), 0.0, 3.3, 20.0).unwrap();
+    event_port(&mut host, "y", q, DigitalLinkDirection::Output);
     circuit.add_mixed_signal_host(host).unwrap();
     assert!(
         !circuit.has_xspice_event_driven_devices(),
@@ -1034,7 +1046,7 @@ endmodule
     );
     assert!(
         circuit.has_event_driven_boundaries(),
-        "a D/A bridge steps the analog solution at a digital edge"
+        "a module with a digital half steps the analog solution at its edges"
     );
 }
 
@@ -1050,17 +1062,19 @@ endmodule
 #[test]
 fn a_mixed_hosts_dac_output_leaves_voltage_lte_and_joins_force_accept_protection() {
     let engine = crate::Engine::new(crate::SimulationConfig::default());
-    let deck = crate::Netlist::parse("mixed boundary\nRp p 0 1k\nRq q 0 1k\n.end\n").unwrap();
+    let deck =
+        crate::Netlist::parse("mixed boundary\nRp p 0 1k\nRq q 0 1k\nRr r 0 1k\n.end\n").unwrap();
     let mut circuit = engine.build_circuit(&deck).unwrap();
     let p = circuit.get_node_by_name("p").unwrap();
     let q = circuit.get_node_by_name("q").unwrap();
+    let r = circuit.get_node_by_name("r").unwrap();
     assert!(
         circuit.transient_voltage_lte_excluded_nodes().is_empty(),
         "a resistor network owns no step-history semantics anywhere"
     );
     assert!(
-        !circuit.force_accept_protected_nodes()[q - 1],
-        "nothing imposes a level on q before the module is instantiated"
+        !circuit.force_accept_protected_nodes()[r - 1],
+        "nothing imposes a level on r before the module is instantiated"
     );
 
     let mut host = compile_unstarted(
@@ -1078,18 +1092,37 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
-    host.add_dac_bridge("y", 0, (q, 0), 0.0, 3.3, 20.0).unwrap();
+    let event = circuit.get_or_create_node("y");
+    event_port(&mut host, "y", event, DigitalLinkDirection::Output);
     circuit.add_mixed_signal_host(host).unwrap();
+    // The two converters a deck puts after a module: a connect rule's, and the
+    // `dac_bridge` card's, whose output is a voltage it imposes.
+    circuit.add_xspice_instance(output_converter("Adac", event, q, 3.3, 20.0));
+    let mut bridge = crate::xspice::XspiceInstance::new(
+        "Abridge",
+        Arc::new(crate::xspice::models::DacBridge),
+        vec![
+            crate::xspice::PortConnection::DigitalVector(vec![event]),
+            crate::xspice::PortConnection::AnalogVector(vec![r]),
+        ],
+        &[("out_low".into(), 0.0), ("out_high".into(), 3.3)],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    bridge.init().unwrap();
+    circuit.add_xspice_instance(bridge);
 
     assert_eq!(
         circuit.transient_voltage_lte_excluded_nodes(),
-        vec![q - 1],
-        "the D/A output, and only it, leaves the voltage-LTE norm"
+        vec![q - 1, r - 1],
+        "the D/A outputs, and only they, leave the voltage-LTE norm"
     );
     let protected = circuit.force_accept_protected_nodes();
     assert!(
-        protected[q - 1],
-        "a force-accepted point must keep the level the D/A bridge imposes"
+        protected[r - 1],
+        "a force-accepted point must keep the level the D/A converter imposes"
     );
     assert!(
         !protected[p - 1],
@@ -1127,9 +1160,8 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
-    host.add_dac_bridge("q", 0, (q, 0), 0.0, 3.3, 20.0).unwrap();
-    host.add_adc_bridge("back", 0, (inverted, 0), 0.4, 0.6)
-        .unwrap();
+    event_port(&mut host, "q", q, DigitalLinkDirection::Output);
+    event_port(&mut host, "back", inverted, DigitalLinkDirection::Input);
     circuit.add_mixed_signal_host(host).unwrap();
     let mut instance = XspiceInstance::new(
         "ainv",
@@ -1492,20 +1524,16 @@ fn the_analog_step_floor_is_one_stored_value_every_lane_reads() {
     }
 }
 
-/// One mixed instance with a plain electrical A/D bridge and nothing the
-/// discrete half feeds back into.
+/// One module whose digital input reads its own electrical node, through the
+/// A/D converter elaboration puts there, and nothing the discrete half feeds
+/// back into.
 ///
-/// Deliberately *not* the coupled fixture above: every bridge there sits on an
-/// event net, so the electrical bridge tables are empty after enrollment and
-/// there is no threshold crossing for a settle to date. This one has exactly
-/// one crossing to date, no D/A output and no discrete read, so the causal
-/// latch never arms and two settles of the same candidate are comparable.
-fn sampler_fixture() -> (crate::CircuitData, Vec<f64>) {
-    let engine = crate::Engine::new(crate::SimulationConfig::default());
-    let deck = crate::Netlist::parse("one sampler\nRa a 0 1k\n.end\n").unwrap();
-    let mut circuit = engine.build_circuit(&deck).unwrap();
-    let a = circuit.get_node_by_name("a").unwrap();
-    let mut host = compile_unstarted(
+/// Deliberately *not* the coupled fixture above, whose one crossing starts a
+/// chain of events. This one has exactly one crossing to date, no output and
+/// no discrete read, so the causal latch never arms and two settles of the
+/// same candidate are comparable.
+fn sampler() -> Bench {
+    Bench::new(
         r#"
 module sampler(a,sense);
  inout a; electrical a;
@@ -1515,28 +1543,8 @@ module sampler(a,sense);
  analog I(a) <+ V(a)*1e-6;
 endmodule
 "#,
-        None,
-        "xsample",
-        &[a],
-        SchedulerLimits::default(),
+        "Ra a 0 1k\nxsample a a sampler",
     )
-    .unwrap();
-    host.add_adc_bridge("sense", 0, (a, 0), 0.4, 0.6).unwrap();
-    circuit.add_mixed_signal_host(host).unwrap();
-    circuit
-        .finalize_mixed_digital(
-            &std::collections::BTreeSet::new(),
-            &rspice_veriloga::NoPipelineControl,
-        )
-        .unwrap();
-    circuit.begin_veriloga_analysis(2).unwrap();
-    circuit.start_mixed_digital_execution().unwrap();
-    let size = circuit.matrix_size();
-    let entries: Vec<_> = (0..size).map(|i| (i, i, 1.0)).collect();
-    let matrix = crate::solver::StaticMatrix::from_triplets(size, size, &entries).unwrap();
-    circuit.link_indices(&matrix);
-    let solution = vec![0.0; size];
-    (circuit, solution)
 }
 
 fn backward_euler() -> crate::numerics::integration::CompanionCoefficients {
@@ -1561,71 +1569,30 @@ fn backward_euler() -> crate::numerics::integration::CompanionCoefficients {
 /// pins.
 #[test]
 fn a_probe_an_inspection_and_an_acceptance_publish_one_settle() {
-    let (mut circuit, mut solution) = sampler_fixture();
-    let node = circuit.get_node_by_name("a").unwrap() - 1;
+    let mut bench = sampler();
+    // Accept t = 0 at 0 V so the converter has a far end to interpolate from.
+    bench.step_to(0.0);
+    bench.set("a", 1.0);
+    // Dropped rather than committed, on every kind including the acceptance:
+    // what is compared is the settle, not the promotion.
+    let mut settle = |kind| bench.at(kind, 1.0e-9, |trial, _| trial.settle_record());
 
-    // Accept t = 0 at 0 V so the bridge has a far end to interpolate from.
-    let mut projected = Vec::new();
-    circuit
-        .accept_mixed_transient_with(
-            &crate::abort_signal::NoAbort,
-            0.0,
-            0.0,
-            &mut solution,
-            XspiceCompanionPolicy {
-                coefficients: &backward_euler(),
-                xyce_one_step_order2: false,
-            },
-            true,
-            false,
-            false,
-            &mut projected,
-            |_, _, _, _| Ok::<(), SimulationError>(()),
-        )
-        .expect("the origin is accepted");
-
-    solution[node] = 1.0;
-    let settle = |circuit: &mut crate::CircuitData, kind| {
-        let mut trial = circuit
-            .open_trial(
-                Candidate {
-                    time: 1.0e-9,
-                    dt: 1.0e-9,
-                    analysis_step: Some((false, false)),
-                },
-                kind,
-                XspiceCompanionPolicy {
-                    coefficients: &backward_euler(),
-                    xyce_one_step_order2: false,
-                },
-            )
-            .expect("the candidate opens on every kind");
-        trial
-            .settle(&crate::abort_signal::NoAbort, &solution)
-            .expect("the boundary settles");
-        let record = trial.settle_record();
-        // Dropped rather than committed, on every kind including the
-        // acceptance: what is compared is the settle, not the promotion.
-        drop(trial);
-        record
-    };
-
-    let probe = settle(&mut circuit, TrialKind::Probe);
+    let probe = settle(TrialKind::Probe);
     let [(moved, crossing)] = probe.1[0][..] else {
-        panic!("the instance has exactly one A/D bridge: {:?}", probe.1)
+        panic!("the instance has exactly one converter root: {:?}", probe.1)
     };
-    let crossing = crossing.expect("the bridge crossed inside this step");
+    let crossing = crossing.expect("the input crossed inside this step");
     assert!(
         moved && crossing > 0.0 && crossing < 1.0e-9,
         "the rise crosses the 0.6 V threshold strictly inside the step: {crossing:e}"
     );
     assert_eq!(
-        settle(&mut circuit, TrialKind::Inspection),
+        settle(TrialKind::Inspection),
         probe,
         "the inspection of the converged candidate publishes the probe's crossings"
     );
     assert_eq!(
-        settle(&mut circuit, TrialKind::Acceptance),
+        settle(TrialKind::Acceptance),
         probe,
         "the accepted timepoint publishes the probe's crossings"
     );
@@ -1642,34 +1609,19 @@ fn a_probe_an_inspection_and_an_acceptance_publish_one_settle() {
 /// than quietly promoting a speculative candidate.
 #[test]
 fn only_an_acceptance_trial_may_be_prepared_for_commit() {
-    let (mut circuit, solution) = sampler_fixture();
+    let mut bench = sampler();
     for (kind, expected) in [
         (TrialKind::Probe, "numerical probe"),
         (TrialKind::Inspection, "candidate inspection"),
         (TrialKind::OperatingPoint, "operating-point"),
     ] {
-        let mut trial = circuit
-            .open_trial(
-                Candidate {
-                    time: 0.0,
-                    dt: 0.0,
-                    analysis_step: Some((true, false)),
-                },
-                kind,
-                XspiceCompanionPolicy {
-                    coefficients: &backward_euler(),
-                    xyce_one_step_order2: false,
-                },
-            )
-            .expect("the candidate opens");
-        trial
-            .settle(&crate::abort_signal::NoAbort, &solution)
-            .expect("the boundary settles");
-        let refusal = trial
-            .prepare()
-            .err()
-            .expect("a trial that cannot commit is refused a reservation")
-            .to_string();
+        let refusal = bench.at(kind, 0.0, |trial, _| {
+            trial
+                .prepare()
+                .err()
+                .expect("a trial that cannot commit is refused a reservation")
+                .to_string()
+        });
         assert!(
             refusal.contains(expected) && refusal.contains("cannot be prepared for acceptance"),
             "{kind:?} is refused by naming what it is for: {refusal}"

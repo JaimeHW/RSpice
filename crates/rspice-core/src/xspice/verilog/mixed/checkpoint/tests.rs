@@ -10,11 +10,19 @@ const SOURCE: &str = "module bridge(p,n,adc,dac); inout p,n; electrical p,n;
     end endmodule";
 
 fn fixture() -> (MixedDigitalCoordinator, MixedSignalHost) {
+    started(SOURCE)
+}
+
+/// `source`'s module with `dac` on an event net of its own, where the
+/// converter to the electrical node 3 reads it, and a root on node 2 for the
+/// converter that drives `adc`.
+fn started(source: &str) -> (MixedDigitalCoordinator, MixedSignalHost) {
+    use rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection;
     let compiled = VerilogACompiler::new(CompilerOptions {
         enable_ams: true,
         ..Default::default()
     })
-    .compile_runtime(SOURCE, None)
+    .compile_runtime(source, None)
     .unwrap();
     let mut host = MixedSignalHost::from_compiled(
         "dut",
@@ -25,12 +33,13 @@ fn fixture() -> (MixedDigitalCoordinator, MixedSignalHost) {
         &rspice_veriloga::NoPipelineControl,
     )
     .unwrap();
-    host.add_adc_bridge("adc", 0, (2, 0), 0.4, 0.6).unwrap();
-    host.add_dac_bridge("dac", 0, (3, 0), 0.0, 5.0, 100.0)
+    host.declare_event_port("dac", Some(0), 3, DigitalLinkDirection::Output)
         .unwrap();
+    host.rebind_event_port(0, 5).unwrap();
+    super::super::tests::add_root(&mut host, 0.4, 0.6);
     let mut coordinator = MixedDigitalCoordinator::enroll(
         std::slice::from_mut(&mut host),
-        &Default::default(),
+        &[5].into(),
         &rspice_veriloga::NoPipelineControl,
     )
     .unwrap();
@@ -43,6 +52,7 @@ fn fixture() -> (MixedDigitalCoordinator, MixedSignalHost) {
 /// Matrix `(row, column, bits)` and right-hand-side `(row, bits)` stamps.
 type StampBits = (Vec<(usize, usize, u64)>, Vec<(usize, u64)>);
 
+/// Accept `solution` at `time`. The converter on `adc` drives it from node 2.
 fn step(
     coordinator: &mut MixedDigitalCoordinator,
     host: &mut MixedSignalHost,
@@ -62,11 +72,26 @@ fn step(
     if cursor.opened_on_scheduled_activation() {
         host.note_scheduled_activation();
     }
+    let converted = if solution[1] > 0.6 { "1" } else { "0" };
+    let bank = (host.read_digital("adc").unwrap() != converted).then(|| {
+        let level = super::super::super::parse_four_state(converted).unwrap();
+        coordinator
+            .standalone_input_bank(&[(host.state.digital.signal("adc").unwrap(), level)])
+            .unwrap()
+    });
+    let mut converter = bank.map(|bank| super::super::standalone::StandaloneInputs::at(time, bank));
     let hosts = std::slice::from_mut(host);
     let mut quiet = false;
     let mut stamp = (Vec::new(), Vec::new());
     for _ in 0..8 {
-        coordinator.advance(&mut cursor, hosts, solution).unwrap();
+        coordinator
+            .advance_with(
+                &mut cursor,
+                hosts,
+                solution,
+                converter.as_mut().map(|converter| converter as _),
+            )
+            .unwrap();
         let mut changed = coordinator.synchronize(hosts).unwrap();
         stamp.0.clear();
         stamp.1.clear();
@@ -76,6 +101,9 @@ fn step(
                 |r, c, v| stamp.0.push((r, c, v.to_bits())),
                 |r, v| stamp.1.push((r, v.to_bits())),
             )
+            .unwrap();
+        hosts[0]
+            .sample_converter_inputs(|_, _, _, _| Some(solution[1]))
             .unwrap();
         changed |= hosts[0].settle_analog_bridges(solution).unwrap();
         changed |= coordinator
@@ -181,7 +209,7 @@ fn participant_checkpoint_rejects_corrupt_boundaries_and_incompatible_configurat
     bad.adc_transitions[0] = Some(2e-9f64.to_bits());
     corrupt.push(bad);
     let mut bad = good.clone();
-    bad.dac_history[0].recent ^= 1;
+    bad.port_history[0].recent ^= 1;
     corrupt.push(bad);
     let mut bad = good.clone();
     bad.adc_history[0].filled = 0;
@@ -221,7 +249,7 @@ fn participant_checkpoint_rejects_corrupt_boundaries_and_incompatible_configurat
         );
     }
     let mut other = host.clone();
-    other.state.bridges.make_mut().dac[0].resistance *= 2.0;
+    other.state.bridges.make_mut().adc[0].high *= 2.0;
     assert!(
         other
             .restored_participant_checkpoint(&good, &coordinator, Default::default())
@@ -255,9 +283,9 @@ fn participant_checkpoint_rejects_corrupt_boundaries_and_incompatible_configurat
 
 /// An analog block reading the digital half four ways: `adc`'s rising edge
 /// as an event control, `code` inside that event body, and `dac` and `held`
-/// in its contribution, at their left limits. `dac` drives node 3 through a
-/// D/A bridge, so its history shows whether it moved at an accepted point;
-/// `held` has no history.
+/// in its contribution, at their left limits. `dac` drives a D/A converter, so
+/// its history shows whether it moved at an accepted point; `held` has no
+/// history.
 const READER: &str = "module reader(p,n,adc,dac); inout p,n; electrical p,n;
     input adc; wire adc; output dac; reg dac;
     integer code, held; real g;
@@ -269,34 +297,7 @@ const READER: &str = "module reader(p,n,adc,dac); inout p,n; electrical p,n;
     end endmodule";
 
 fn reader_fixture() -> (MixedDigitalCoordinator, MixedSignalHost) {
-    let compiled = VerilogACompiler::new(CompilerOptions {
-        enable_ams: true,
-        ..Default::default()
-    })
-    .compile_runtime(READER, None)
-    .unwrap();
-    let mut host = MixedSignalHost::from_compiled(
-        "dut",
-        Arc::new(compiled.model),
-        &compiled.canonical_ir,
-        &[1, 0],
-        SchedulerLimits::default(),
-        &rspice_veriloga::NoPipelineControl,
-    )
-    .unwrap();
-    host.add_adc_bridge("adc", 0, (2, 0), 0.4, 0.6).unwrap();
-    host.add_dac_bridge("dac", 0, (3, 0), 0.0, 5.0, 100.0)
-        .unwrap();
-    let mut coordinator = MixedDigitalCoordinator::enroll(
-        std::slice::from_mut(&mut host),
-        &Default::default(),
-        &rspice_veriloga::NoPipelineControl,
-    )
-    .unwrap();
-    host.begin_analog_analysis(2).unwrap();
-    host.start_digital_execution().unwrap();
-    coordinator.start().unwrap();
-    (coordinator, host)
+    started(READER)
 }
 
 /// `host`'s accepted state written to a checkpoint and restored into a
@@ -399,7 +400,7 @@ fn restored_discrete_inputs_are_checked_where_the_restored_view_determines_them(
             .is_none()
     );
 
-    // At 2 ns `dac` holds still, and its D/A history says so: its left limit
+    // At 2 ns `dac` holds still, and its port's history says so: its left limit
     // there is the view's value, and a corrupted one is refused.
     step(&mut coordinator, &mut host, 2e-9, &[1.0, 1.0, 5.0]);
     let still = restored_reader(&coordinator, &host);
@@ -419,17 +420,22 @@ fn restored_discrete_inputs_are_checked_where_the_restored_view_determines_them(
 }
 
 /// The last edge of a module's own drive is accepted state. The acceptance
-/// whose settle stepped the D/A bridge records it, at that timepoint; a
+/// whose settle stepped a value the equations read records it, at that timepoint; a
 /// rejected trial and an acceptance that moves no drive leave it; a failure
 /// no more than two steps after it names it; and a checkpoint carries it.
 #[test]
 fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
-    let (mut coordinator, mut host) = fixture();
+    let (mut coordinator, mut host) = reader_fixture();
     step(&mut coordinator, &mut host, 0.0, &[0.0; 3]);
     assert_eq!(host.state.accepted_drive_edge, None, "time zero is no edge");
     step(&mut coordinator, &mut host, 1e-9, &[1.0, 1.0, 0.0]);
+    let read = host
+        .discrete_inputs
+        .iter()
+        .position(|input| input.name == "dac" && input.reads_left_limit())
+        .expect("the equations read `dac`");
     let edge = super::super::drive_edges::DriveEdge {
-        drive: super::super::drive_edges::Drive::Bridge(0),
+        drive: super::super::drive_edges::Drive::Read(read),
         time: 1e-9,
         before: "0".into(),
         after: "1".into(),
@@ -463,12 +469,9 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
         ("dut.dac", "0", "1")
     );
     assert_eq!(report.time, 1e-9);
-    assert_eq!(
-        report.into,
-        "the D/A bridge of dut on `dac` (low=0, high=5, r=100)"
-    );
-    assert!(report.ideal);
-    // `initial dac=0` and the `always` both write the bridge's signal.
+    assert_eq!(report.into, "the analog block of dut, which reads it");
+    assert!(!report.ideal, "a read may pass through `transition()`");
+    // The `initial` and the `always` both write `dac`.
     assert!(
         report.drivers.len() == 2
             && report.drivers[0].starts_with("dut.initial#")
@@ -483,7 +486,7 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
     let digital = coordinator.checkpoint(Default::default()).unwrap();
     let transported: ParticipantCheckpoint =
         serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
-    let (template, receiving) = fixture();
+    let (template, receiving) = reader_fixture();
     let resumed_coordinator = template
         .restored_checkpoint(&digital, Default::default())
         .unwrap();
@@ -507,7 +510,7 @@ fn a_drive_edge_is_accepted_state_that_crosses_a_checkpoint() {
     assert_eq!(resumed.state.accepted_drive_edge, None);
     let mut foreign = transported;
     if let Some(section) = foreign.drive_edge.as_mut() {
-        section.drive = (0, 1);
+        section.drive = (1, 99);
     }
     assert!(
         receiving

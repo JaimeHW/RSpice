@@ -17,6 +17,8 @@
 #[cfg(feature = "veriloga")]
 #[path = "scheduler/trial.rs"]
 mod trial;
+#[cfg(all(test, feature = "veriloga"))]
+pub(in crate::circuit) use trial::Trial;
 #[cfg(feature = "veriloga")]
 pub(in crate::circuit) use trial::{Candidate, MAX_BOUNDARY_SETTLE_PASSES, TrialKind, named};
 

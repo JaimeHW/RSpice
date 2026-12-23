@@ -2417,11 +2417,10 @@ mod tests {
         use std::sync::Arc;
 
         let engine = crate::engine::Engine::default();
-        let netlist =
-            crate::Netlist::parse("mixed capability gap\nRp p 0 1k\nRq q 0 1k\n.end\n").unwrap();
+        let netlist = crate::Netlist::parse("mixed capability gap\nRp p 0 1k\n.end\n").unwrap();
         let mut circuit = engine.build_circuit(&netlist).unwrap();
         let p = circuit.get_node_by_name("p").unwrap();
-        let q = circuit.get_node_by_name("q").unwrap();
+        let q = circuit.get_or_create_node("q");
         let compiled = rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
             enable_ams: true,
             ..Default::default()
@@ -2448,8 +2447,13 @@ endmodule
             &rspice_veriloga::NoPipelineControl,
         )
         .unwrap();
-        host.add_dac_bridge("qout", 0, (q, 0), 0.0, 1.0, 20.0)
-            .unwrap();
+        host.declare_event_port(
+            "qout",
+            Some(0),
+            q,
+            rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection::Output,
+        )
+        .unwrap();
         circuit.add_mixed_signal_host(host).unwrap();
         assert_eq!(
             PeriodicDeviceFamily::MixedSignalHost.instance_count(&circuit),

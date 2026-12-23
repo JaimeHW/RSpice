@@ -677,6 +677,26 @@ fn each_state_drives_through_its_own_resistance() {
     );
 }
 
+/// A design that never initialises its boundary output drives it with X. With
+/// no `vx` given that is the level midway between `vlo` and `vhi`: here 3 V
+/// behind the 20 Ω default, a stamp rather than a refusal.
+#[test]
+fn an_unknown_drives_midway_between_the_levels_by_default() {
+    let model = ConnectDac { tracking: false };
+    let mut ctx = context(&model, 1, &[("vlo", 1.0), ("vhi", 5.0)]);
+    ctx.analysis = AnalysisType::DcOp;
+    let (value, g) = dac_step(
+        &model,
+        &mut ctx,
+        0.0,
+        &[DigitalValue::unknown()],
+        None,
+        None,
+    )[0];
+    assert!((g - 1.0 / 20.0).abs() <= 1.0e-15, "conductance {g}");
+    assert!((-value / g - 3.0).abs() <= 1.0e-12, "level {}", -value / g);
+}
+
 /// `transition()` shaping: with 10 ns edges, a fall 5 ns into a rise starts
 /// from half the swing and still takes the full 10 ns, ending at 25 ns, not
 /// at 20 ns as a constant slope would.

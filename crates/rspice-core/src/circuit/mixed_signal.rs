@@ -23,6 +23,8 @@
 //! history observes the settled candidate without replaying digital events.
 
 #[cfg(test)]
+pub(super) mod converter_tests;
+#[cfg(test)]
 #[path = "mixed_signal/coupled_tests.rs"]
 mod coupled_tests;
 mod published_nets;

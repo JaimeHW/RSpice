@@ -273,7 +273,7 @@ pub enum BoundaryBitSource {
 /// 128 rather than a smaller number because the cost of being wrong is
 /// asymmetric: a false positive refuses a deck that would have run, and a false
 /// negative costs the extra timepoints it takes to reach the ceiling.
-const MAX_CONSECUTIVE_BOUNDARY_FLIPS: u32 = 128;
+pub(crate) const MAX_CONSECUTIVE_BOUNDARY_FLIPS: u32 = 128;
 
 /// How many of the boundary states a failed operating point's rejected solves
 /// settled to are kept, most recent last, each one differing from the one
@@ -5913,31 +5913,6 @@ impl MixedSignalHost {
         self.undo_analog_inputs(inputs)
     }
 
-    /// Interpolated analog time of the most recent accepted transition on an
-    /// A/D bridge signal, in seconds and unquantized.
-    ///
-    /// `None` when that bridge has not transitioned since the module started.
-    ///
-    /// Restricted to the tests that pin the interpolation because there is no
-    /// production reader yet: the engine route that would carry this into a
-    /// digital trace does not exist, and a getter published ahead of its
-    /// caller is a public commitment made on a guess about what the caller
-    /// will want. The interpolation itself is not test-only — it decides the
-    /// tick a transition is published into on every run.
-    #[cfg(test)]
-    fn last_transition_time(&self, signal: &str) -> Result<Option<f64>, MixedSignalError> {
-        let id = self.state.digital.signal(signal)?;
-        self.state
-            .bridges
-            .adc
-            .iter()
-            .position(|bridge| bridge.signal == Some(id))
-            .map(|index| self.state.accepted_adc_transition_times[index])
-            .ok_or_else(|| MixedSignalError::InvalidBridge {
-                detail: format!("`{signal}` is not an A/D bridge on this module"),
-            })
-    }
-
     /// Capture a restart image. Speculative state is never checkpointable.
     pub fn checkpoint(&self) -> Result<MixedSignalCheckpoint, MixedSignalError> {
         if self.state.digital.is_view() && self.standalone.is_none() {
@@ -7665,25 +7640,111 @@ endmodule
         assert_eq!(operating_point_cycle_span(&states(&[])), None);
     }
 
-    /// Circuit nodes: `1` is the module's `p` terminal, `3` the A/D sense node,
-    /// `4` the D/A output node. Both bridges are referred to ground, which is
-    /// node `0` and has no matrix row.
-    fn host() -> MixedSignalHost {
-        let mut host =
-            MixedSignalHost::compile(MIXED, None, "xmixed", &[1, 0], SchedulerLimits::default())
-                .expect("mixed source compiles and starts");
-        host.add_adc_bridge("adc", 0, (3, 0), 0.4, 0.6)
-            .expect("A/D bridge");
-        host.add_dac_bridge("dac", 0, (4, 0), 0.0, 5.0, 100.0)
-            .expect("D/A bridge");
+    /// Hand the module to a wheel of its own, the coordinator a circuit runs
+    /// its modules on. What [`MixedSignalHost::force_digital`] drives then
+    /// reaches the processes as a converter's event does: at the trial's
+    /// instant, on the tick nearest it, and undone with the trial.
+    fn on_a_wheel(host: MixedSignalHost) -> MixedSignalHost {
+        on_a_wheel_with(host, &Default::default())
+    }
+
+    /// [`on_a_wheel`] for a module whose ports are on the event nets
+    /// `event_nodes`.
+    fn on_a_wheel_with(
+        mut host: MixedSignalHost,
+        event_nodes: &std::collections::BTreeSet<usize>,
+    ) -> MixedSignalHost {
+        host.begin_analog_analysis(2)
+            .expect("the module starts over");
+        let coordinator = shared::MixedDigitalCoordinator::enroll(
+            std::slice::from_mut(&mut host),
+            event_nodes,
+            &rspice_veriloga::NoPipelineControl,
+        )
+        .expect("one module enrolls");
+        host.standalone = Some(Box::new(StandaloneExecution::new(coordinator)));
+        host.start_digital_execution()
+            .expect("the digital half starts");
         host
     }
 
-    /// An input a rounding past the 0.6 V upper threshold the tests' A/D
-    /// bridges share. A sample exactly on a threshold has not crossed it; this
-    /// one has, as a landing a root put just past its crossing has, and its
-    /// crossing interpolates to within a rounding of the step's end.
-    const PAST_HIGH: f64 = 0.6f64.next_up();
+    /// `source` on a wheel of its own, its `p` at circuit node 1.
+    fn driven(source: &str, limits: SchedulerLimits) -> MixedSignalHost {
+        let host = MixedSignalHost::compile(source, None, "xdriven", &[1], limits)
+            .expect("the module compiles and starts");
+        on_a_wheel(host)
+    }
+
+    /// [`MIXED`] on a wheel of its own.
+    fn mixed() -> MixedSignalHost {
+        on_a_wheel(
+            MixedSignalHost::compile(MIXED, None, "xmixed", &[1, 0], SchedulerLimits::default())
+                .expect("mixed source compiles and starts"),
+        )
+    }
+
+    /// Drive the module's digital inputs in the open trial and settle it.
+    fn drive(host: &mut MixedSignalHost, inputs: &[(&str, &str)]) {
+        host.force_digital(inputs).expect("the inputs are driven");
+        while host
+            .settle_analog_bridges(&[0.0])
+            .expect("the drive settles")
+        {}
+    }
+
+    /// Accept time zero with `inputs` low, as converters below their
+    /// thresholds leave them.
+    fn start_low(host: &mut MixedSignalHost, inputs: &[&str]) {
+        begin(host, 0);
+        let low: Vec<_> = inputs.iter().map(|input| (*input, "0")).collect();
+        drive(host, &low);
+        host.accept_trial().expect("accept a quiet trial");
+    }
+
+    /// What the module adds to the row of its `p` at the settled trial.
+    fn current(host: &mut MixedSignalHost) -> f64 {
+        while host.settle_analog_bridges(&[0.0]).expect("bridges settle") {}
+        let mut rhs = 0.0;
+        host.stamp(
+            &[0.0],
+            |_, _, _| {},
+            |row, value| {
+                if row == 0 {
+                    rhs += value;
+                }
+            },
+        )
+        .expect("the module stamps");
+        rhs
+    }
+
+    /// The root a deck's converter `xa` leaves on the module that reads it,
+    /// deciding at its input `in` between `low` and `high`. Returns its place
+    /// among the module's roots.
+    pub(super) fn add_root(host: &mut MixedSignalHost, low: f64, high: f64) -> usize {
+        host.add_converter_input_root(
+            0,
+            "xa",
+            &crate::xspice::AnalogInputThreshold {
+                port: "in".into(),
+                element: 0,
+                low,
+                high,
+                behavior: crate::xspice::AnalogThresholdBehavior::Hysteresis,
+                quiet: crate::xspice::threshold::ThresholdQuiet::default(),
+            },
+            true,
+        )
+        .expect("the converter root");
+        host.state.bridges.adc.len() - 1
+    }
+
+    /// Settle the open trial with the converter's input at `input`.
+    fn sample_root(host: &mut MixedSignalHost, input: f64) {
+        host.sample_converter_inputs(|_, _, _, _| Some(input))
+            .expect("the input is sampled");
+        while host.settle_analog_bridges(&[0.0]).expect("bridges settle") {}
+    }
 
     fn begin(host: &mut MixedSignalHost, tick: u64) {
         host.begin_trial(
@@ -7714,15 +7775,15 @@ endmodule
     /// published into and the interval to it from the accepted point is a
     /// whole number of nanoseconds.
     fn a_pending_activation() -> (MixedSignalHost, f64, f64) {
-        let mut host = host();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
+        let mut host = mixed();
+        start_low(&mut host, &["adc"]);
         begin(&mut host, 1);
-        settle_and_accept(&mut host, &[0.0, 0.0, 1.0, 0.0]);
+        drive(&mut host, &[("adc", "1")]);
+        host.accept_trial().expect("accept a quiet trial");
         let due = host
             .next_event_time()
             .expect("the wheel is readable")
-            .expect("the A/D edge leaves its `#2` resume behind");
+            .expect("the edge leaves its `#2` resume behind");
         (host, 1.0e-9, due)
     }
 
@@ -7865,27 +7926,8 @@ endmodule
             end
             analog I(p)<+(absolute*1e9+reported+ok)/1000.0;
             endmodule";
-        let mut host =
-            MixedSignalHost::compile(source, None, "clock", &[1], SchedulerLimits::default())
-                .unwrap();
-        host.add_adc_bridge("adc", 0, (2, 0), 0.4, 0.6).unwrap();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0, 0.0]);
-        let stamp = |host: &mut MixedSignalHost| {
-            while host.settle_analog_bridges(&[0.0, PAST_HIGH]).unwrap() {}
-            let mut rhs = 0.0;
-            host.stamp(
-                &[0.0, PAST_HIGH],
-                |_, _, _| {},
-                |row, value| {
-                    if row == 0 {
-                        rhs += value;
-                    }
-                },
-            )
-            .unwrap();
-            rhs
-        };
+        let mut host = driven(source, SchedulerLimits::default());
+        start_low(&mut host, &["adc"]);
         // This crossing reports tick 1 while its physical time is 0.65 ns.
         // X delay becomes inactive-region zero; the following real delay rounds
         // 0.5 module units to one tick. The independent tick-1 timer stays queued.
@@ -7900,7 +7942,8 @@ endmodule
                 false,
             )
             .unwrap();
-            assert!(stamp(&mut host).abs() < 1e-12);
+            drive(&mut host, &[("adc", "1")]);
+            assert!(current(&mut host).abs() < 1e-12);
             assert_eq!(host.read_digital("unrelated").unwrap(), "0");
             assert!((host.next_event_time().unwrap().unwrap() - 1e-9).abs() < 1e-20);
             if reject {
@@ -7916,7 +7959,7 @@ endmodule
         // is the one a rejection must restore them from.
         for reject in [true, false] {
             begin(&mut host, 1);
-            assert!((stamp(&mut host) + 3.65e-3).abs() < 1e-12);
+            assert!((current(&mut host) + 3.65e-3).abs() < 1e-12);
             assert_eq!(host.read_digital("unrelated").unwrap(), "1");
             if reject {
                 host.reject_trial().unwrap();
@@ -7931,19 +7974,19 @@ endmodule
         // The `#($realtime/2.0)` resume writes `absolute` at tick 2, and the
         // analog equations read it from the timepoint after.
         begin(&mut host, 2);
-        assert!((stamp(&mut host) + 3.65e-3).abs() < 1e-12);
+        assert!((current(&mut host) + 3.65e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
         begin(&mut host, 3);
-        assert!((stamp(&mut host) + 5e-3).abs() < 1e-12);
+        assert!((current(&mut host) + 5e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
         // Restoring accepted state must also discard the later activation clock.
         host.restore(&checkpoint).unwrap();
         for tick in 1..=2 {
             begin(&mut host, tick);
-            settle_and_accept(&mut host, &[0.0, PAST_HIGH]);
+            settle_and_accept(&mut host, &[0.0]);
         }
         begin(&mut host, 3);
-        assert!((stamp(&mut host) + 5e-3).abs() < 1e-12);
+        assert!((current(&mut host) + 5e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
     }
 
@@ -7958,27 +8001,8 @@ endmodule
             end
             analog I(p)<+held*1e6+issued*1e-3;
             endmodule";
-        let mut host =
-            MixedSignalHost::compile(source, None, "nba", &[1], SchedulerLimits::default())
-                .unwrap();
-        host.add_adc_bridge("adc", 0, (2, 0), 0.4, 0.6).unwrap();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0, 0.0]);
-        let stamp = |host: &mut MixedSignalHost| {
-            while host.settle_analog_bridges(&[0.0, PAST_HIGH]).unwrap() {}
-            let mut rhs = 0.0;
-            host.stamp(
-                &[0.0, PAST_HIGH],
-                |_, _, _| {},
-                |row, value| {
-                    if row == 0 {
-                        rhs += value;
-                    }
-                },
-            )
-            .unwrap();
-            rhs
-        };
+        let mut host = driven(source, SchedulerLimits::default());
+        start_low(&mut host, &["adc"]);
         for reject in [true, false] {
             host.begin_trial(
                 0.65e-9,
@@ -7988,10 +8012,11 @@ endmodule
                 false,
             )
             .unwrap();
+            drive(&mut host, &[("adc", "1")]);
             // The crossing's own timepoint solves the left limit: what its
             // process writes acts from the first instant after it.
             assert!(
-                stamp(&mut host).abs() < 1e-12,
+                current(&mut host).abs() < 1e-12,
                 "the crossing's own timepoint reads what stood before it"
             );
             assert_eq!(host.read_digital("issued").unwrap(), "1");
@@ -8018,7 +8043,7 @@ endmodule
             for reject in [true, false] {
                 begin(&mut host, 1);
                 assert!(
-                    (stamp(&mut host) + 1e-3).abs() < 1e-12,
+                    (current(&mut host) + 1e-3).abs() < 1e-12,
                     "continuation ran at the crossing, held value waits"
                 );
                 assert_eq!(host.read_digital("independent").unwrap(), "1");
@@ -8038,7 +8063,7 @@ endmodule
             // 3 ns must take it out of the analog lanes again.
             for reject in [true, false] {
                 begin(&mut host, 2);
-                assert!((stamp(&mut host) + 1e-3).abs() < 1e-12);
+                assert!((current(&mut host) + 1e-3).abs() < 1e-12);
                 if reject {
                     host.reject_trial().unwrap();
                 } else {
@@ -8050,7 +8075,7 @@ endmodule
             for reject in [true, false] {
                 begin(&mut host, 3);
                 assert!(
-                    (stamp(&mut host) + 1.65e-3).abs() < 1e-12,
+                    (current(&mut host) + 1.65e-3).abs() < 1e-12,
                     "delivered RHS keeps the captured 0.65 ns physical time"
                 );
                 if reject {
@@ -8086,29 +8111,8 @@ endmodule
             } else {
                 source.to_string()
             };
-            let mut host =
-                MixedSignalHost::compile(&source, None, "events", &[1], SchedulerLimits::default())
-                    .unwrap();
-            host.add_adc_bridge("arm", 0, (2, 0), 0.4, 0.6).unwrap();
-            host.add_adc_bridge("adc", 0, (3, 0), 0.4, 0.6).unwrap();
-            begin(&mut host, 0);
-            settle_and_accept(&mut host, &[0.0, 0.0, 0.0]);
-            let stamp = |host: &mut MixedSignalHost, adc: f64| {
-                let voltages = [0.0, PAST_HIGH, adc];
-                while host.settle_analog_bridges(&voltages).unwrap() {}
-                let mut rhs = 0.0;
-                host.stamp(
-                    &voltages,
-                    |_, _, _| {},
-                    |row, value| {
-                        if row == 0 {
-                            rhs += value;
-                        }
-                    },
-                )
-                .unwrap();
-                rhs
-            };
+            let mut host = driven(&source, SchedulerLimits::default());
+            start_low(&mut host, &["arm", "adc"]);
             for reject in [true, false] {
                 host.begin_trial(
                     0.65e-9,
@@ -8118,9 +8122,10 @@ endmodule
                     false,
                 )
                 .unwrap();
+                drive(&mut host, &[("arm", "1")]);
                 // `requested` acts from the first instant after the edge that
                 // wrote it, so the edge's own timepoint solves the left limit.
-                assert!(stamp(&mut host, 0.0).abs() < 1e-12);
+                assert!(current(&mut host).abs() < 1e-12);
                 assert_eq!(
                     host.read_digital("requested").unwrap(),
                     "1",
@@ -8149,7 +8154,8 @@ endmodule
                         false,
                     )
                     .unwrap();
-                    assert!((stamp(&mut host, PAST_HIGH) + 1e-3).abs() < 1e-12);
+                    drive(&mut host, &[("adc", "1")]);
+                    assert!((current(&mut host) + 1e-3).abs() < 1e-12);
                     assert_eq!(
                         host.read_digital("independent").unwrap(),
                         "0",
@@ -8177,7 +8183,7 @@ endmodule
                     )
                     .unwrap();
                     assert!(
-                        (stamp(&mut host, PAST_HIGH) + 1.9e-3).abs() < 1e-12,
+                        (current(&mut host) + 1.9e-3).abs() < 1e-12,
                         "both captures retain their original real RHS"
                     );
                     assert_eq!(host.read_digital("independent").unwrap(), "1");
@@ -8217,34 +8223,8 @@ endmodule
             } else {
                 source.to_string()
             };
-            let mut host = MixedSignalHost::compile(
-                &source,
-                None,
-                "repeated",
-                &[1],
-                SchedulerLimits::default(),
-            )
-            .unwrap();
-            host.add_adc_bridge("arm", 0, (2, 0), 0.4, 0.6).unwrap();
-            host.add_adc_bridge("adc", 0, (3, 0), 0.4, 0.6).unwrap();
-            begin(&mut host, 0);
-            settle_and_accept(&mut host, &[0.0, 0.0, 0.0]);
-            let stamp = |host: &mut MixedSignalHost, adc: f64| {
-                let voltages = [0.0, PAST_HIGH, adc];
-                while host.settle_analog_bridges(&voltages).unwrap() {}
-                let mut rhs = 0.0;
-                host.stamp(
-                    &voltages,
-                    |_, _, _| {},
-                    |row, value| {
-                        if row == 0 {
-                            rhs += value;
-                        }
-                    },
-                )
-                .unwrap();
-                rhs
-            };
+            let mut host = driven(&source, SchedulerLimits::default());
+            start_low(&mut host, &["arm", "adc"]);
             host.begin_trial(
                 0.65e-9,
                 0.65e-9,
@@ -8253,9 +8233,10 @@ endmodule
                 false,
             )
             .unwrap();
+            drive(&mut host, &[("arm", "1")]);
             // `requested` acts from the first instant after the edge that
             // wrote it, so the edge's own timepoint solves the left limit.
-            assert!(stamp(&mut host, 0.0).abs() < 1e-12);
+            assert!(current(&mut host).abs() < 1e-12);
             host.accept_trial().unwrap();
             // The first occurrence changes only the pending count, and this is
             // the trial whose analog lanes take `requested`. Rejection must
@@ -8270,7 +8251,8 @@ endmodule
                     false,
                 )
                 .unwrap();
-                assert!((stamp(&mut host, PAST_HIGH) + 1e-3).abs() < 1e-12);
+                drive(&mut host, &[("adc", "1")]);
+                assert!((current(&mut host) + 1e-3).abs() < 1e-12);
                 assert_eq!(host.read_digital("done").unwrap(), "0");
                 if reject {
                     host.reject_trial().unwrap();
@@ -8295,7 +8277,8 @@ endmodule
                     false,
                 )
                 .unwrap();
-                assert!((stamp(&mut host, 0.0) + 1e-3).abs() < 1e-12);
+                drive(&mut host, &[("adc", "0")]);
+                assert!((current(&mut host) + 1e-3).abs() < 1e-12);
                 host.accept_trial().unwrap();
                 // The second occurrence completes all three captures, which
                 // act from the timepoint after it.
@@ -8308,7 +8291,8 @@ endmodule
                         false,
                     )
                     .unwrap();
-                    assert!((stamp(&mut host, PAST_HIGH) + 1e-3).abs() < 1e-12);
+                    drive(&mut host, &[("adc", "1")]);
+                    assert!((current(&mut host) + 1e-3).abs() < 1e-12);
                     assert_eq!(host.read_digital("done").unwrap(), "1");
                     assert_eq!(host.read_digital("independent").unwrap(), "0");
                     if reject {
@@ -8328,7 +8312,7 @@ endmodule
                         false,
                     )
                     .unwrap();
-                    assert!((stamp(&mut host, PAST_HIGH) + 2.55e-3).abs() < 1e-12);
+                    assert!((current(&mut host) + 2.55e-3).abs() < 1e-12);
                     assert_eq!(host.read_digital("independent").unwrap(), "1");
                     if reject {
                         host.reject_trial().unwrap();
@@ -8725,7 +8709,30 @@ endmodule
 
     #[test]
     fn rejected_probe_diagnostics_do_not_enter_accepted_state_or_checkpoints() {
-        let mut host = host();
+        // `dac` is on an event net of its own, where the converter to node 3
+        // reads it, and follows the edges of `adc`.
+        let mut host =
+            MixedSignalHost::compile(MIXED, None, "xmixed", &[1, 0], SchedulerLimits::default())
+                .unwrap();
+        host.begin_analog_analysis(2).unwrap();
+        host.declare_event_port(
+            "dac",
+            Some(0),
+            3,
+            rspice_veriloga::canonical_ir::digital_link::DigitalLinkDirection::Output,
+        )
+        .unwrap();
+        host.rebind_event_port(0, 5).unwrap();
+        add_root(&mut host, 0.4, 0.6);
+        let mut host = on_a_wheel_with(host, &[5].into());
+        begin(&mut host, 0);
+        sample_root(&mut host, 0.0);
+        drive(&mut host, &[("adc", "0")]);
+        host.accept_trial().unwrap();
+        let histories = (
+            host.state.adc_history.clone(),
+            host.state.port_history.clone(),
+        );
         let checkpoint = host.checkpoint().unwrap();
         let valid_rule = IntegrationCoefficients::backward_euler(1e-9).unwrap();
         let invalid_state = IntegrationCoefficients {
@@ -8761,78 +8768,94 @@ endmodule
         let sample = |host: &mut MixedSignalHost, time, voltage| {
             host.begin_probe_trial(time, 0.0, IntegrationCoefficients::inactive(), true, false)
                 .unwrap();
-            while host
-                .settle_analog_bridges(&[0.0, 0.0, voltage, 0.0])
-                .unwrap()
-            {}
+            sample_root(host, voltage);
+            drive(host, &[("adc", if voltage > 0.6 { "1" } else { "0" })]);
             host.reject_trial().unwrap();
         };
         for _ in 0..4 {
-            sample(&mut host, 0.0, 0.0);
-            sample(&mut host, 0.0, 1.0);
+            sample(&mut host, 1e-9, 0.0);
+            sample(&mut host, 1e-9, 1.0);
         }
         // A later unsuccessful damping plateau must not erase observed flips.
         for _ in 0..20 {
-            sample(&mut host, 0.0, 0.0);
+            sample(&mut host, 1e-9, 0.0);
         }
         let detail = host
-            .rejected_probe_activity(host.candidate_ledger(), 0.0, 3)
+            .rejected_probe_activity(host.candidate_ledger(), 1e-9, 3)
             .unwrap();
         assert!(detail.contains("0 1 0 1"), "{detail}");
         assert!(detail.contains("28 rejected solver probes"), "{detail}");
         assert_eq!(host.read_digital("adc"), adc);
         assert_eq!(host.read_digital("q"), q);
         assert_eq!(host.state.accepted_time, 0.0);
-        assert!(!host.state.started);
-        assert!(host.state.adc_history.iter().all(|entry| entry.filled == 0));
-        assert!(host.state.dac_history.iter().all(|entry| entry.filled == 0));
-        assert!(host.state.digital.next_tick().is_none());
+        assert_eq!(
+            histories,
+            (
+                host.state.adc_history.clone(),
+                host.state.port_history.clone(),
+            )
+        );
+        assert_eq!(host.next_event_time().unwrap(), None);
         let after_probes = host.checkpoint().unwrap();
         host.restore(&after_probes).unwrap();
-        assert!(
-            host.rejected_probe_activity(host.candidate_ledger(), 0.0, 3)
-                .is_none()
-        );
-
-        for _ in 0..4 {
-            sample(&mut host, 0.0, 0.0);
-            sample(&mut host, 0.0, 1.0);
-        }
-        sample(&mut host, 1e-9, 0.0);
-        assert!(
-            host.rejected_probe_activity(host.candidate_ledger(), 0.0, 3)
-                .is_none()
-        );
         assert!(
             host.rejected_probe_activity(host.candidate_ledger(), 1e-9, 3)
                 .is_none()
         );
+
+        for _ in 0..4 {
+            sample(&mut host, 1e-9, 0.0);
+            sample(&mut host, 1e-9, 1.0);
+        }
+        sample(&mut host, 2e-9, 0.0);
+        assert!(
+            host.rejected_probe_activity(host.candidate_ledger(), 1e-9, 3)
+                .is_none()
+        );
+        assert!(
+            host.rejected_probe_activity(host.candidate_ledger(), 2e-9, 3)
+                .is_none()
+        );
         host.restore(&checkpoint).unwrap();
         for _ in 0..4 {
-            sample(&mut host, 0.0, 0.0);
-            sample(&mut host, 0.0, 1.0);
+            sample(&mut host, 1e-9, 0.0);
+            sample(&mut host, 1e-9, 1.0);
         }
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
+        begin(&mut host, 1);
+        sample_root(&mut host, 0.0);
+        drive(&mut host, &[("adc", "0")]);
+        host.accept_trial().unwrap();
+        assert_eq!(
+            host.next_event_time().unwrap(),
+            None,
+            "the `#2` a rejected probe's edge started is not pending"
+        );
         assert!(
-            host.rejected_probe_activity(host.candidate_ledger(), 0.0, 3)
+            host.rejected_probe_activity(host.candidate_ledger(), 1e-9, 3)
                 .is_none()
         );
     }
 
     #[test]
     fn reinitialization_resets_both_domains_and_retains_boundary_wiring() {
-        let mut reused = host();
+        let mut reused = mixed();
+        let root = add_root(&mut reused, 0.4, 0.6);
         begin(&mut reused, 0);
-        settle_and_accept(&mut reused, &[0.0, 0.0, 1.0, 0.0]);
+        sample_root(&mut reused, 1.0);
+        drive(&mut reused, &[("adc", "1")]);
+        reused.accept_trial().unwrap();
         assert_eq!(reused.read_digital("q").unwrap(), "1");
-        assert!(reused.state.digital.next_tick().is_some());
+        assert!(reused.next_event_time().unwrap().is_some());
+        assert_eq!(
+            reused.state.accepted_adc_decisions[root],
+            Some(FourStateBit::One)
+        );
 
         reused.begin_analog_analysis(2).unwrap();
         assert!(!reused.digital_started);
         assert!(!reused.state.started);
         assert_eq!(reused.state.accepted_time, 0.0);
-        assert!(reused.state.digital.next_tick().is_none());
+        assert_eq!(reused.next_event_time().unwrap(), None);
         assert!(reused.checkpoint().is_err());
         assert!(
             reused
@@ -8840,16 +8863,27 @@ endmodule
                 .is_err()
         );
         reused.start_digital_execution().unwrap();
-        assert_eq!(reused.read_digital("q").unwrap(), "0");
         assert_eq!(reused.state.bridges.adc.len(), 1);
-        assert_eq!(reused.state.bridges.dac.len(), 1);
-        let mut fresh = host();
+        assert_eq!(reused.state.accepted_adc_decisions[root], None);
+        let mut fresh = mixed();
+        add_root(&mut fresh, 0.4, 0.6);
+        assert_eq!(
+            reused.read_digital("q").unwrap(),
+            fresh.read_digital("q").unwrap()
+        );
         for tick in [0, 2, 3] {
-            let voltages = [0.0, 0.0, if tick == 0 { 1.0 } else { 0.0 }, 0.0];
+            let (input, level) = if tick == 0 { (1.0, "1") } else { (0.0, "0") };
             for host in [&mut reused, &mut fresh] {
                 begin(host, tick);
-                settle_and_accept(host, &voltages);
+                sample_root(host, input);
+                drive(host, &[("adc", level)]);
+                host.accept_trial().unwrap();
             }
+            assert_eq!(
+                reused.read_digital("q").unwrap(),
+                if tick == 0 { "1" } else { "0" },
+                "the edge at zero toggles `q` from its initial 0, and the `#2` clears it"
+            );
             for signal in ["q", "dac"] {
                 assert_eq!(
                     reused.read_digital(signal).unwrap(),
@@ -8857,8 +8891,8 @@ endmodule
                 );
             }
             assert_eq!(
-                reused.state.digital.next_tick(),
-                fresh.state.digital.next_tick()
+                reused.next_event_time().unwrap(),
+                fresh.next_event_time().unwrap()
             );
             assert_eq!(
                 reused.analog.checkpoint_state().unwrap(),
@@ -8868,127 +8902,14 @@ endmodule
     }
 
     #[test]
-    fn continuous_stamp_and_bridge_delta_cycles_interleave_at_one_timepoint() {
-        let mut host = host();
-        begin(&mut host, 0);
-        assert!(!host.settle_analog_bridges(&[0.0, 1.0, 0.0, 0.0]).unwrap());
-        let mut matrix = Vec::new();
-        let mut rhs = Vec::new();
-        host.stamp(
-            &[0.0, 1.0, 0.0, 0.0],
-            |row, col, value| matrix.push((row, col, value)),
-            |row, value| rhs.push((row, value)),
-        )
-        .unwrap();
-        assert!(
-            matrix
-                .iter()
-                .any(|&(_, _, g)| (g.abs() - 0.001).abs() < 1e-15),
-            "analog equation must stamp every evaluation: {matrix:?}"
-        );
-        host.accept_trial().unwrap();
-
-        fn bridge_rhs(host: &mut MixedSignalHost, voltages: &[f64]) -> f64 {
-            let mut rhs = 0.0;
-            host.stamp(
-                voltages,
-                |_, _, _| {},
-                |row, value| {
-                    if row == 3 {
-                        rhs += value;
-                    }
-                },
-            )
-            .unwrap();
-            rhs
-        }
-
-        let high = [0.0, 1.0, 1.0, 0.0];
-        begin(&mut host, 1);
-        assert!(host.settle_analog_bridges(&high).unwrap());
-        assert_eq!(host.read_digital("q").unwrap(), "1");
-        assert_eq!(host.read_digital("dac").unwrap(), "1");
-        // The bridge the crossing moved drives the analog solution from the
-        // first instant after this timepoint: the timepoint itself is solved
-        // with the level the trial opened with.
-        assert_eq!(bridge_rhs(&mut host, &high), 0.0);
-        while host.settle_analog_bridges(&high).unwrap() {}
-        host.accept_trial().unwrap();
-
-        begin(&mut host, 2);
-        assert!(!host.settle_analog_bridges(&high).unwrap());
-        assert!((bridge_rhs(&mut host, &high) - 0.05).abs() < 1e-15);
-    }
-
-    #[test]
-    fn a_ground_referred_dac_bridge_leaves_the_modules_own_terminal_row_alone() {
-        // The module's `p` terminal is circuit node 1, which is matrix row 0.
-        // The D/A bridge is referred to ground. Ground has no row, so the
-        // bridge's Thevenin conductance and its source term belong only to row
-        // 3 — the bridge's own node 4. A bridge given raw matrix rows instead
-        // reads its ground reference as row 0 and adds 1/100 S plus a 50 mA
-        // source to the module's own equation, which is a short from the
-        // module's terminal to the digital output level.
-        let mut host = host();
-        begin(&mut host, 0);
-        host.settle_analog_bridges(&[0.0, 1.0, 1.0, 0.0]).unwrap();
-        assert_eq!(
-            host.read_digital("dac").unwrap(),
-            "1",
-            "the A/D crossing must have driven the D/A input high"
-        );
-
-        let mut matrix = Vec::new();
-        let mut rhs = Vec::new();
-        host.stamp(
-            &[0.0, 1.0, 1.0, 0.0],
-            |row, col, value| matrix.push((row, col, value)),
-            |row, value| rhs.push((row, value)),
-        )
-        .unwrap();
-
-        let bridge_conductance = 1.0 / 100.0;
-        assert!(
-            !matrix
-                .iter()
-                .any(|&(row, col, value)| (row == 0 || col == 0)
-                    && (value.abs() - bridge_conductance).abs() < 1e-15),
-            "the bridge's conductance must not reach the module's terminal row: {matrix:?}"
-        );
-        let row_zero_rhs: f64 = rhs
-            .iter()
-            .filter(|&&(row, _)| row == 0)
-            .map(|&(_, value)| value)
-            .sum();
-        assert!(
-            row_zero_rhs.abs() < 1e-15,
-            "a ground-referred bridge must contribute nothing to row 0, got {row_zero_rhs}"
-        );
-
-        // And the live side is stamped exactly once, undiminished.
-        let row_three_rhs: f64 = rhs
-            .iter()
-            .filter(|&&(row, _)| row == 3)
-            .map(|&(_, value)| value)
-            .sum();
-        assert!((row_three_rhs - 0.05).abs() < 1e-15);
-        let row_three_diagonal: f64 = matrix
-            .iter()
-            .filter(|&&(row, col, _)| row == 3 && col == 3)
-            .map(|&(_, _, value)| value)
-            .sum();
-        assert!((row_three_diagonal - bridge_conductance).abs() < 1e-15);
-    }
-
-    #[test]
     fn an_off_grid_trial_time_lands_in_the_tick_it_is_inside() {
         // What an LTE-controlled transient actually offers: timepoints that
         // are nowhere near an integer nanosecond. The host used to refuse
         // every one of them.
-        let mut host = host();
+        let mut host = mixed();
         host.begin_trial(0.0, 0.0, IntegrationCoefficients::inactive(), true, false)
             .expect("t = 0");
-        settle_and_accept(&mut host, &[0.0; 4]);
+        settle_and_accept(&mut host, &[0.0]);
 
         for time in [3.7e-10, 8.1e-10, 1.4e-9, 1.93e-9, 2.0e-9] {
             host.begin_trial(
@@ -8999,15 +8920,15 @@ endmodule
                 false,
             )
             .unwrap_or_else(|error| panic!("{time:e} s must be accepted: {error}"));
-            settle_and_accept(&mut host, &[0.0; 4]);
+            settle_and_accept(&mut host, &[0.0]);
         }
     }
 
     #[test]
     fn a_repeated_or_receding_timepoint_is_refused() {
-        let mut host = host();
+        let mut host = mixed();
         begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
+        settle_and_accept(&mut host, &[0.0]);
         host.begin_trial(
             1.0e-9,
             1.0e-9,
@@ -9016,7 +8937,7 @@ endmodule
             false,
         )
         .unwrap();
-        settle_and_accept(&mut host, &[0.0; 4]);
+        settle_and_accept(&mut host, &[0.0]);
 
         // The same instant again would apply the integrator's advance twice.
         let error = host
@@ -9054,78 +8975,36 @@ endmodule
 
     #[test]
     fn an_unsettled_boundary_is_not_accepted() {
-        let mut host = host();
+        // The analog block takes `gain` in an event body, which sees a write
+        // at the timepoint it is made.
+        let source = "module unsettled(p); inout p; electrical p;
+            integer gain; initial begin gain=1; #1 gain=2; end
+            real held;
+            analog begin
+                @(initial_step) held=gain;
+                I(p)<+held*V(p)/1000.0;
+            end
+            endmodule";
+        let mut host =
+            MixedSignalHost::compile(source, None, "xsettle", &[1], SchedulerLimits::default())
+                .unwrap();
         begin(&mut host, 0);
         let error = host
             .accept_trial()
-            .expect_err("a trial whose bridges were never sampled is refused");
+            .expect_err("a trial whose boundary was never sampled is refused");
         assert!(matches!(error, MixedSignalError::TrialProtocol { .. }));
-        host.settle_analog_bridges(&[0.0; 4]).unwrap();
-        host.accept_trial().expect("a quiet boundary commits");
+        settle_and_accept(&mut host, &[0.0]);
 
-        // A settle that moved a D/A input still owes Newton a pass.
+        // A settle that moved what the analog half reads still owes Newton a
+        // pass.
         begin(&mut host, 1);
-        assert!(host.settle_analog_bridges(&[0.0, 0.0, 1.0, 0.0]).unwrap());
+        assert!(host.settle_analog_bridges(&[0.0]).unwrap());
         let error = host
             .accept_trial()
             .expect_err("a moving boundary is refused");
         assert!(matches!(error, MixedSignalError::TrialProtocol { .. }));
-        assert!(!host.settle_analog_bridges(&[0.0, 0.0, 1.0, 0.0]).unwrap());
+        assert!(!host.settle_analog_bridges(&[0.0]).unwrap());
         host.accept_trial().expect("the second pass is quiet");
-    }
-
-    #[test]
-    fn an_ad_transition_is_dated_by_its_interpolated_crossing() {
-        let mut host = host();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        // The first sample resolves the bridge net from `z` to `0`, which is a
-        // transition. There is no step to interpolate inside at time zero, so
-        // it is dated there.
-        assert_eq!(host.last_transition_time("adc").unwrap(), Some(0.0));
-
-        // The sense node ramps 0 V to 1 V across the nanosecond ending at
-        // 1 ns, and the A/D bridge's high threshold is 0.6 V. The crossing is
-        // six tenths of the way through the step, not at its end.
-        host.begin_trial(
-            1.0e-9,
-            1.0e-9,
-            IntegrationCoefficients::inactive(),
-            false,
-            false,
-        )
-        .unwrap();
-        while host
-            .settle_analog_bridges(&[0.0, 0.0, 1.0, 0.0])
-            .expect("settles")
-        {}
-        host.accept_trial().unwrap();
-
-        let crossing = host
-            .last_transition_time("adc")
-            .unwrap()
-            .expect("the bridge transitioned");
-        assert!(
-            (crossing - 0.6e-9).abs() < 1.0e-21,
-            "expected the interpolated crossing at 0.6 ns, got {crossing:e}"
-        );
-        assert!(
-            crossing < 1.0e-9,
-            "an uninterpolated sampler would have dated this at the step's end"
-        );
-    }
-
-    /// Settle a trial without committing it, and report the root it asks for.
-    fn boundary_root_of_trial(host: &mut MixedSignalHost, voltages: &[f64]) -> Option<f64> {
-        while host
-            .settle_analog_bridges(voltages)
-            .expect("bridges settle")
-        {}
-        let target = host
-            .boundary_refinement_time(1.0e-20, host.accepted_point_stepped_a_drive())
-            .expect("the inspection succeeds");
-        host.reject_trial().expect("a settled trial rolls back");
-        target
     }
 
     /// A converter root's crossing is the candidate's fact: the ledger holds
@@ -9248,23 +9127,9 @@ endmodule
     #[test]
     fn a_landing_short_of_its_threshold_holds_and_the_floor_step_past_it_rises_once() {
         let floor = 1.0e-18;
-        let mut host = host();
-        host.add_converter_input_root(
-            0,
-            "xa",
-            &crate::xspice::AnalogInputThreshold {
-                port: "in".into(),
-                element: 0,
-                low: 0.5,
-                high: 0.5,
-                behavior: crate::xspice::AnalogThresholdBehavior::Hysteresis,
-                quiet: crate::xspice::threshold::ThresholdQuiet::default(),
-            },
-            true,
-        )
-        .expect("the converter root");
+        let mut host = mixed();
+        let root = add_root(&mut host, 0.5, 0.5);
         host.set_analog_step_floor(floor);
-        let root = host.state.bridges.adc.len() - 1;
         // Open a trial at `time` with the converter's input at `input`, and
         // settle it.
         let open = |host: &mut MixedSignalHost, time: f64, input: f64| {
@@ -9277,12 +9142,7 @@ endmodule
                 false,
             )
             .expect("begin trial");
-            host.sample_converter_inputs(|_, _, _, _| Some(input))
-                .expect("the input is sampled");
-            while host
-                .settle_analog_bridges(&[0.0; 4])
-                .expect("bridges settle")
-            {}
+            sample_root(host, input);
         };
         let mut rises = Vec::new();
         let mut accept = |host: &mut MixedSignalHost| {
@@ -9358,772 +9218,13 @@ endmodule
         );
     }
 
-    /// A step a D/A bridge moved in carries no interior A/D root.
-    ///
-    /// The voltage moved because the bridge moved it, at the tick it moved on,
-    /// so there is nothing for the analog solver to go back and find: the
-    /// interval's own solution never passed through the threshold. Asking for
-    /// one is the refinement storm — the solver rejects the step, halves it,
-    /// lands on the same event again, and repeats until it reaches its floor.
     #[test]
-    fn a_step_a_boundary_moved_in_has_no_interior_root() {
-        let mut host = host();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        begin(&mut host, 1);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        assert_eq!(
-            host.next_event_time().expect("the wheel is readable"),
-            None,
-            "this interval has to start with an empty wheel to be a control"
-        );
-
-        // A rising crossing inside (1 ns, 2 ns] with no boundary moving: an
-        // interior root, and the solver is asked to land on it.
-        let rising = [0.0, 0.0, 1.0, 0.0];
-        begin(&mut host, 2);
-        let target = boundary_root_of_trial(&mut host, &rising)
-            .expect("a crossing with no D/A movement is an interior root");
-        assert!(
-            target > 1.0e-9 && target < 2.0e-9,
-            "the root must be inside the step, got {target:e}"
-        );
-
-        // The same crossing in a trial the circuit reports a D/A movement for
-        // — another enrolled instance's bridge on this node — is that
-        // movement's own transition, not a root inside the interval.
-        begin(&mut host, 2);
-        host.note_shared_digital_feedback();
-        assert_eq!(
-            boundary_root_of_trial(&mut host, &rising),
-            None,
-            "a boundary that moved inside the step leaves no interior root"
-        );
-
-        // Publish the crossing for real. `MIXED`'s edge process drives `dac`
-        // from `q`, so this trial moves a D/A bridge of its own and the wheel
-        // is left due at tick 4 by the `#2`.
-        begin(&mut host, 2);
-        settle_and_accept(&mut host, &rising);
-        let resume = host
-            .next_event_time()
-            .expect("the wheel is readable")
-            .expect("the crossing woke the edge process onto its `#2`");
-        assert_eq!(
-            (resume / 1.0e-9).round() as u64,
-            2 + EDGE_PROCESS_DELAY_TICKS,
-            "the resume must be the `#2` after the publication tick, got {resume:e}"
-        );
-    }
-
-    /// The other half of the same rule: a step the discrete half moved an
-    /// *analog-read variable* in carries no interior root towards the crossing
-    /// that movement caused either.
-    ///
-    /// The feedback path here is a variable rather than a D/A bridge — this
-    /// module declares no D/A bridge at all — which is exactly what a rule
-    /// watching only bridge bits misses. `ca`'s own crossing is interior and
-    /// stays interior: nothing digital had moved when the first iterate found
-    /// it. `cb`'s is found on the re-solve `gain` caused, and interpolating it
-    /// over the whole step would ask the controller to land at 1.2 ns —
-    /// *before* the 1.6 ns edge that caused it, on a solution that never
-    /// existed. The root the controller is given is `ca`'s, and only `ca`'s.
-    #[test]
-    fn a_step_a_discrete_read_moved_in_has_no_interior_root() {
-        // `gain` is the analog-read discrete quantity; `ca` and `cb` are A/D
-        // inputs on nodes 3 and 4. `spun` would be the control's shape — a
-        // variable no analog equation reads — and is deliberately absent, so
-        // every digital write here reaches the continuous problem.
-        let source = r#"
-module discrete_feedback(p, n, ca, cb);
-  inout p, n;
-  electrical p, n;
-  input ca, cb;
-  wire ca, cb;
-  integer gain;
-  initial gain = 1;
-  always @(posedge ca) gain = 2;
-  analog I(p, n) <+ gain * V(p, n) / 1000.0;
-endmodule
-"#;
-        let mut host = MixedSignalHost::compile(
-            source,
-            None,
-            "xfeedback",
-            &[1, 0],
-            SchedulerLimits::default(),
-        )
-        .expect("the feedback module compiles and starts");
-        host.add_adc_bridge("ca", 0, (3, 0), 0.4, 0.6)
-            .expect("the first A/D bridge");
-        host.add_adc_bridge("cb", 0, (4, 0), 0.4, 0.6)
-            .expect("the second A/D bridge");
-
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        begin(&mut host, 1);
-        settle_and_accept(&mut host, &[0.0; 4]);
-
-        // The control: the same `cb` ramp with nothing digital moving ahead of
-        // it. 0 V to 3 V across (1 ns, 2 ns] puts the 0.6 V threshold a fifth
-        // of the way in, and the controller is asked to land there.
-        begin(&mut host, 2);
-        let control = boundary_root_of_trial(&mut host, &[0.0, 0.0, 0.0, 3.0])
-            .expect("a crossing with no feedback before it is an interior root");
-        assert!(
-            (control - 1.2e-9).abs() < 1.0e-12,
-            "the control must be the interpolated crossing at 1.2 ns, got {control:e}"
-        );
-
-        begin(&mut host, 2);
-        // The first iterate: `ca` crosses six tenths of the way through the
-        // step, and the process it wakes writes `gain`.
-        while host
-            .settle_analog_bridges(&[0.0, 0.0, 1.0, 0.0])
-            .expect("bridges settle")
-        {}
-        // The re-solve that feedback caused, over the same interval: `cb`
-        // crosses on it, and a plain interpolation would date that at 1.2 ns.
-        while host
-            .settle_analog_bridges(&[0.0, 0.0, 1.0, 3.0])
-            .expect("bridges settle")
-        {}
-        let target = host
-            .boundary_refinement_time(1.0e-20, host.accepted_point_stepped_a_drive())
-            .expect("the inspection succeeds");
-        host.reject_trial().expect("a settled trial rolls back");
-        let target = target.expect("`ca`'s own crossing is still an interior root");
-        assert!(
-            (target - 1.6e-9).abs() < 1.0e-12,
-            "the only interior root is `ca`'s own crossing at 1.6 ns, got {target:e}"
-        );
-        assert!(
-            target > control,
-            "the controller must not be sent back to the {control:e} s artefact the \
-             re-solve produced, and was sent to {target:e} s"
-        );
-    }
-
-    /// The same module twice: once with the analog block reading what the
-    /// discrete half writes, once without.
-    ///
-    /// `gain` is written on `posedge ca` either way, so the discrete halves are
-    /// identical and only the feedback path differs. Node 3 carries `ca`, node
-    /// 4 carries `cb`.
-    ///
-    /// The analog block takes `gain` in an event body on the same edge: a
-    /// continuous read of it would see its left limit at the edge's own
-    /// timepoint and move nothing there, and an event body is the path that
-    /// feeds a write back into the timepoint it was made at.
-    const LANDING_FEEDBACK: &str = r#"
-module landing_feedback(p, n, ca, cb);
-  inout p, n;
-  electrical p, n;
-  input ca, cb;
-  wire ca, cb;
-  integer gain;
-  real g;
-  initial gain = 1;
-  always @(posedge ca) gain = 2;
-  analog begin
-    @(initial_step) g = gain;
-    @(posedge ca) g = gain;
-    I(p, n) <+ g * V(p, n) / 1000.0;
-  end
-endmodule
-"#;
-
-    /// [`LANDING_FEEDBACK`] with the analog block's read of `gain` deleted and
-    /// nothing else changed.
-    const LANDING_NO_FEEDBACK: &str = r#"
-module landing_no_feedback(p, n, ca, cb);
-  inout p, n;
-  electrical p, n;
-  input ca, cb;
-  wire ca, cb;
-  integer gain;
-  initial gain = 1;
-  always @(posedge ca) gain = 2;
-  analog I(p, n) <+ V(p, n) / 1000.0;
-endmodule
-"#;
-
-    fn landing_host(source: &str) -> MixedSignalHost {
-        let mut host = MixedSignalHost::compile(
-            source,
-            None,
-            "xlanding",
-            &[1, 0],
-            SchedulerLimits::default(),
-        )
-        .expect("the landing module compiles and starts");
-        host.add_adc_bridge("ca", 0, (3, 0), 0.4, 0.6)
-            .expect("the first A/D bridge");
-        host.add_adc_bridge("cb", 0, (4, 0), 0.4, 0.6)
-            .expect("the second A/D bridge");
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        begin(&mut host, 1);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        host
-    }
-
-    /// Open a trial the way every Newton evaluation does — as a probe, which
-    /// [`MixedSignalHost::accept_trial`] refuses by name.
-    fn begin_probe(host: &mut MixedSignalHost, tick: u64) {
-        host.begin_probe_trial(
-            tick as f64 * 1.0e-9,
-            if tick == 0 { 0.0 } else { 1.0e-9 },
-            IntegrationCoefficients::inactive(),
-            tick == 0,
-            false,
-        )
-        .expect("begin a probe trial");
-    }
-
-    /// Settle to quiet and roll the whole thing back, as a probe does.
-    fn settle_and_reject(host: &mut MixedSignalHost, voltages: &[f64]) {
-        while host
-            .settle_analog_bridges(voltages)
-            .expect("bridges settle")
-        {}
-        host.reject_trial().expect("a settled probe rolls back");
-    }
-
-    /// The rule of `a_step_a_discrete_read_moved_in_has_no_interior_root` seen
-    /// across the boundary the engine actually re-solves over: the write is in
-    /// a Newton probe the solver has already rolled back.
-    ///
-    /// The two standalone cases above hand one trial two iterates, so the store
-    /// still shows `gain` moved when the second crossing is dated. The engine
-    /// never does that. `stamp_mixed_transient_trial` opens, settles, stamps
-    /// and rolls back a probe trial per Newton evaluation, and the inspection
-    /// that decides the candidate opens a fresh trial from the accepted store.
-    /// The write lands in one probe; the solution it moved is what the *next*
-    /// evaluation solves; and the trial that dates the resulting crossing was
-    /// opened after the write was undone. No reading of the store can see it.
-    ///
-    /// So the fact is latched per candidate instead. What that has to get right
-    /// is both halves: the bridge that crossed *before* the write keeps the
-    /// instant the circuit gave it and is still offered to the controller as a
-    /// root, and the bridge that only appears *after* it is dated where its
-    /// cause is. The third trial here asks for both at once — `ca` interior at
-    /// 1.6 ns, `cb` at the endpoint — and it is the one that fails if the latch
-    /// dates by position rather than by cause.
-    #[test]
-    fn a_crossing_a_rolled_back_probe_fed_back_into_is_dated_where_its_cause_is() {
-        let mut host = landing_host(LANDING_FEEDBACK);
-
-        // Newton probe *k* at 2 ns. `ca` reaches a rounding past its threshold
-        // at the endpoint — where the refinement puts a step it is resolving a
-        // root on — and the process it wakes writes `gain`. `cb` is still low: the
-        // solver has not yet re-solved with what that write moved. The probe
-        // then rolls back, taking the write with it.
-        begin_probe(&mut host, 2);
-        settle_and_reject(&mut host, &[0.0, 0.0, PAST_HIGH, 0.0]);
-
-        // Probe *k+1* and the inspection, over the same interval: the candidate
-        // carries what the write moved, so `cb` crosses on it, while the store
-        // this trial opened from shows `gain = 1`. Interpolated over the whole
-        // step, `cb` would date a fifth of the way in and the refinement would
-        // send the controller to a root *behind* the landing it just reached —
-        // the bisection ladder.
-        let landed = [0.0, 0.0, PAST_HIGH, 3.0];
-        begin(&mut host, 2);
-        assert_eq!(
-            boundary_root_of_trial(&mut host, &landed),
-            None,
-            "`cb` moved on what the rolled-back probe wrote, so there is no root \
-             behind this landing for the controller to be sent back to"
-        );
-
-        // The other half, on the same latch: `ca` crosses a fifth short of the
-        // endpoint this time, which is the circuit's own root and was published
-        // before the write. It keeps its interpolated instant and is still the
-        // root the controller is given — 1.6 ns, never `cb`'s 1.2 ns artefact,
-        // and never the endpoint.
-        begin(&mut host, 2);
-        let root = boundary_root_of_trial(&mut host, &[0.0, 0.0, 1.0, 3.0])
-            .expect("the crossing that happened before the write is still a root");
-        assert!(
-            (root - 1.6e-9).abs() < 1.0e-12,
-            "the root must be `ca`'s own crossing at 1.6 ns — not the 1.2 ns \
-             instant interpolating `cb` would invent, and not the endpoint a \
-             positional rule would raise `ca` onto: got {root:e}"
-        );
-
-        // And the instants say the same thing: the carried crossing is dated
-        // where its cause is rather than a fifth of a step ahead of it.
-        begin(&mut host, 2);
-        settle_and_accept(&mut host, &landed);
-        let cause = host
-            .last_transition_time("ca")
-            .expect("`ca` is an A/D bridge")
-            .expect("`ca` transitioned");
-        let carried = host
-            .last_transition_time("cb")
-            .expect("`cb` is an A/D bridge")
-            .expect("`cb` transitioned");
-        assert!(
-            (carried - 2.0e-9).abs() < 1.0e-21,
-            "the carried crossing belongs at the endpoint its cause is on, 2 ns: \
-             it was dated {carried:e} s, and interpolating it over the step would \
-             have said 1.2e-9 s"
-        );
-        assert!(
-            (cause - 2.0e-9).abs() < 1.0e-21,
-            "the trial ended on `ca`'s own crossing at 2 ns, got {cause:e}"
-        );
-    }
-
-    /// The control the pin above is worth nothing without: the same two trials
-    /// on a module whose analog block does not read what the discrete half
-    /// writes.
-    ///
-    /// `posedge ca` still fires and still writes `gain`, and the trial still
-    /// ends on `ca`'s crossing. Nothing continuous moved, so `cb`'s crossing is
-    /// the circuit's own — an interior root at 1.2 ns that the controller is
-    /// sent to land on. A rule that dated `cb` at the endpoint here would be
-    /// dating it by where it fell relative to the landing, and this deck has no
-    /// feedback path at all for it to have fallen behind.
-    #[test]
-    fn a_probe_that_moved_nothing_the_analog_block_reads_leaves_the_interior_root() {
-        let mut host = landing_host(LANDING_NO_FEEDBACK);
-
-        begin_probe(&mut host, 2);
-        settle_and_reject(&mut host, &[0.0, 0.0, 0.6, 0.0]);
-
-        begin(&mut host, 2);
-        let root = boundary_root_of_trial(&mut host, &[0.0, 0.0, 0.6, 3.0])
-            .expect("a crossing nothing carried is an interior root");
-        assert!(
-            (root - 1.2e-9).abs() < 1.0e-12,
-            "`cb`'s own crossing at 1.2 ns is the root, even though the trial ends \
-             on `ca`'s: got {root:e}"
-        );
-    }
-
-    /// The control the whole distinction rests on: the discrete half runs
-    /// inside the interval and moves no boundary, while the circuit carries an
-    /// analog input across a threshold.
-    ///
-    /// A divider, a counter or a state machine ticking is not a reason to stop
-    /// interpolating. That crossing is the circuit's own, it keeps its
-    /// interpolated instant and its interior root, and dating it at the
-    /// endpoint instead would be a setup/hold-class error on a sampling edge —
-    /// which is what gating on "the discrete half ran" rather than on "a
-    /// boundary moved" would have done to it.
-    #[test]
-    fn a_wheel_that_moves_no_boundary_leaves_the_circuits_own_crossing_interior() {
-        // `spin` schedules an activation at tick 3 that assigns a variable no
-        // bridge reads. `dac` is written once, in `initial`, so the D/A
-        // boundary is fixed for the whole run.
-        let source = r#"
-module spin(p, n, adc, dac);
-  inout p, n;
-  electrical p, n;
-  input adc; wire adc;
-  output dac; reg dac;
-  reg spun;
-  initial begin dac = 1'b0; spun = 1'b0; #3 spun = 1'b1; end
-  analog I(p, n) <+ V(p, n) / 1000.0;
-endmodule
-"#;
-        let mut host =
-            MixedSignalHost::compile(source, None, "xspin", &[1, 0], SchedulerLimits::default())
-                .expect("the control module compiles and starts");
-        host.add_adc_bridge("adc", 0, (3, 0), 0.4, 0.6)
-            .expect("A/D bridge");
-        host.add_dac_bridge("dac", 0, (4, 0), 0.0, 5.0, 100.0)
-            .expect("D/A bridge");
-
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        let due = host
-            .next_event_time()
-            .expect("the wheel is readable")
-            .expect("the module scheduled its tick-3 activation");
-        assert_eq!(
-            (due / 1.0e-9).round() as u64,
-            3,
-            "the control needs an activation inside the step, got {due:e}"
-        );
-
-        // One step from zero that ends ON the activation, which is where the
-        // step controller has to put it: a trial ending past a scheduled
-        // activation is the missed breakpoint `begin_trial` refuses. The
-        // endpoint is the wheel's own instant rather than the `3.0e-9` that
-        // spells it, because `3.0e-9` parses a hair below three ticks and
-        // would floor into tick 2 — the activation would then not run inside
-        // the step at all and this would stop being a control.
-        host.begin_trial(due, due, IntegrationCoefficients::inactive(), false, false)
-            .expect("the crossing step begins");
-        while host
-            .settle_analog_bridges(&[0.0, 0.0, 1.0, 0.0])
-            .expect("bridges settle")
-        {}
-        // Vacuity: the discrete half has to have run inside this interval, or
-        // the case says nothing about a wheel that ticks quietly.
-        assert_eq!(
-            host.next_event_time().expect("the wheel is readable"),
-            None,
-            "the tick-3 activation must run inside this trial for it to be a control"
-        );
-        let target = host
-            .boundary_refinement_time(1.0e-20, host.accepted_point_stepped_a_drive())
-            .expect("the inspection succeeds");
-        host.reject_trial().expect("a settled trial rolls back");
-        let target = target.expect(
-            "a wheel that ticks without moving a boundary must leave the circuit's own \
-             crossing an interior root",
-        );
-        assert!(
-            target > 0.0 && target < due,
-            "the root must be inside the step, got {target:e}"
-        );
-        // And it is the interpolated crossing, not the endpoint: 0 V to 1 V
-        // across the step puts the 0.6 V threshold at 1.8 ns.
-        assert!(
-            (target - 1.8e-9).abs() < 1.0e-12,
-            "the root must be the interpolated crossing at 1.8 ns, got {target:e}"
-        );
-    }
-
-    /// A module with no schedule of its own: its D/A output moves only because
-    /// the analog side moved its A/D input, which is the loop
-    /// [`MAX_CONSECUTIVE_BOUNDARY_FLIPS`] exists for.
-    const UNSCHEDULED_FLIP: &str = r#"
-module unscheduled_flip(p, n, adc, dac);
-  inout p, n;
-  electrical p, n;
-  input adc; wire adc;
-  output dac; reg dac;
-  initial dac = 1'b0;
-  always @(adc) dac = ~dac;
-  analog I(p, n) <+ V(p, n) / 1000.0;
-endmodule
-"#;
-
-    /// The same boundary, moved by the module's own femtosecond-scale clock
-    /// instead: one activation per tick, and the analog side takes no part.
-    const SCHEDULED_FLIP: &str = r#"
-module scheduled_flip(p, n, dac);
-  inout p, n;
-  electrical p, n;
-  output dac; reg dac;
-  initial dac = 1'b0;
-  always #1 dac = ~dac;
-  analog I(p, n) <+ V(p, n) / 1000.0;
-endmodule
-"#;
-
-    fn flip_host(source: &str, instance: &str, adc: bool) -> MixedSignalHost {
-        let mut host =
-            MixedSignalHost::compile(source, None, instance, &[1, 0], SchedulerLimits::default())
-                .expect("the flip module compiles and starts");
-        if adc {
-            host.add_adc_bridge("adc", 0, (3, 0), 0.4, 0.6)
-                .expect("A/D bridge");
-        }
-        host.add_dac_bridge("dac", 0, (4, 0), 0.0, 5.0, 100.0)
-            .expect("D/A bridge");
-        host
-    }
-
-    /// **The accepted-flip ceiling, kept.** A boundary that moves at every
-    /// accepted timepoint with nothing scheduled to explain it is still
-    /// refused at the ceiling, with the count in the message.
-    ///
-    /// The deck-level fixtures for cross-domain feedback all refuse at
-    /// *startup*, from the rejected-probe diagnostic, so none of them reaches
-    /// this path at all: an accepted-history refusal needs a loop that settles
-    /// inside each timepoint and moves again at the next one. It is driven
-    /// here from the module's own interface, which is the only place that
-    /// shape can be produced deterministically — and it is the case the
-    /// schedule exclusion had to leave alone.
-    #[test]
-    fn a_boundary_flip_run_refuses_a_move_no_schedule_explains() {
-        let mut host = flip_host(UNSCHEDULED_FLIP, "xunscheduled", true);
-        let mut refusal = None;
-        for tick in 0..(u64::from(MAX_CONSECUTIVE_BOUNDARY_FLIPS) + 16) {
-            begin(&mut host, tick);
-            let sense = if tick % 2 == 1 { 1.0 } else { 0.0 };
-            while host
-                .settle_analog_bridges(&[0.0, 0.0, sense, 0.0])
-                .expect("bridges settle")
-            {}
-            if let Err(error) = host.accept_trial() {
-                refusal = Some((tick, error));
-                break;
-            }
-        }
-        let (tick, error) = refusal
-            .expect("a boundary the analog side moves at every accepted timepoint must be refused");
-        assert_eq!(
-            host.next_event_time().expect("the wheel is readable"),
-            None,
-            "the module must have nothing scheduled, or the refusal proves nothing about \
-             an unexplained move"
-        );
-        let MixedSignalError::BoundaryOscillation {
-            limit,
-            within_one_timepoint,
-            nets,
-            ..
-        } = &error
-        else {
-            panic!("the wrong refusal at tick {tick}: {error}");
-        };
-        assert_eq!(*limit, MAX_CONSECUTIVE_BOUNDARY_FLIPS);
-        assert!(
-            !*within_one_timepoint,
-            "this is the accepted-history ceiling, not the settle one: {error}"
-        );
-        let moves = u64::from(MAX_CONSECUTIVE_BOUNDARY_FLIPS) + 1;
-        assert!(
-            nets.iter()
-                .any(|net| net.contains(&format!("moved {moves} times"))
-                    && net.contains("driven by the module")),
-            "the refusal must report the run that tripped the ceiling: {error}"
-        );
-    }
-
-    /// **The schedule's own tick, not counted.** A clock that moves its D/A
-    /// bridge at every accepted timepoint runs past the ceiling.
-    ///
-    /// One activation per tick and one accepted timepoint per activation is
-    /// what a stepper does with a clock whose period is a few minimum steps,
-    /// and it used to be refused here as a zero-delay loop at the 129th point
-    /// — the analog side having taken no part in any of them. The vacuity
-    /// guard is the move count: the boundary has to actually move at more
-    /// accepted points than the ceiling for the run to say anything.
-    #[test]
-    fn a_boundary_flip_run_does_not_count_a_scheduled_clocks_own_tick() {
-        let mut host = flip_host(SCHEDULED_FLIP, "xscheduled", false);
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        let mut previous = host.read_digital("dac").expect("dac is readable");
-        let mut moves = 0_u32;
-        for tick in 1..(u64::from(MAX_CONSECUTIVE_BOUNDARY_FLIPS) + 40) {
-            begin(&mut host, tick);
-            settle_and_accept(&mut host, &[0.0; 4]);
-            let now = host.read_digital("dac").expect("dac is readable");
-            if now != previous {
-                moves += 1;
-            }
-            previous = now;
-        }
-        assert!(
-            moves > MAX_CONSECUTIVE_BOUNDARY_FLIPS,
-            "the clock has to move the boundary at more accepted timepoints than the \
-             ceiling for this to be the case it is about, saw {moves}"
-        );
-    }
-
-    /// Ticks of `MIXED`'s `#2`, which is what makes the published slot
-    /// observable from outside the host.
-    const EDGE_PROCESS_DELAY_TICKS: u64 = 2;
-
-    /// Drive one A/D crossing inside a chosen step and report the tick its
-    /// transition was published into.
-    ///
-    /// The tick is read back through the design rather than from a private
-    /// field. `MIXED`'s `always @(posedge adc or posedge clk)` block suspends
-    /// on `#2` immediately after the edge, so the resume event left behind by
-    /// the settle sits exactly two ticks after the slot the transition was
-    /// published into, and [`MixedSignalHost::next_event_time`] reports it in
-    /// seconds. A publication that moved by a tick moves this by a tick.
-    ///
-    /// `previous_time` and `previous_voltage` are the accepted timepoint the
-    /// crossing is interpolated back towards; `time` and `timestep` are the
-    /// step it is interpolated inside. The sense node reaches 1 V, which is
-    /// over the bridge's 0.6 V high threshold, so the crossing is at
-    /// `time - timestep * (1.0 - 0.6) / (1.0 - previous_voltage)`.
-    fn published_tick_of_one_crossing(
-        previous_time: f64,
-        previous_voltage: f64,
-        time: f64,
-        timestep: f64,
-    ) -> u64 {
-        let mut host = host();
-
-        // Time zero resolves the bridge net from `z` to `0`. That is not a
-        // posedge, so it wakes nothing and leaves the wheel empty — which is
-        // what lets a later resume event be attributed to this crossing alone.
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
-        assert_eq!(
-            host.next_event_time().expect("the wheel is readable"),
-            None,
-            "resolving the bridge to `0` must not have woken the edge process"
-        );
-
-        // The far end of the interval: an accepted timepoint whose sense
-        // voltage is still under the high threshold, so the bridge has not
-        // moved and this becomes `accepted_adc_voltages`.
-        host.begin_trial(
-            previous_time,
-            previous_time,
-            IntegrationCoefficients::inactive(),
-            false,
-            false,
-        )
-        .expect("begin the interval's far end");
-        settle_and_accept(&mut host, &[0.0, 0.0, previous_voltage, 0.0]);
-        assert_eq!(
-            host.read_digital("adc").expect("the bridge net exists"),
-            "0",
-            "the far end of the interval must still be below the threshold"
-        );
-
-        // The step the crossing happens inside.
-        host.begin_trial(
-            time,
-            timestep,
-            IntegrationCoefficients::inactive(),
-            false,
-            false,
-        )
-        .expect("begin the crossing step");
-        settle_and_accept(&mut host, &[0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(
-            host.read_digital("adc").expect("the bridge net exists"),
-            "1",
-            "the sense node crossed the high threshold, so the bridge must read `1`"
-        );
-
-        let resume = host
-            .next_event_time()
-            .expect("the wheel is readable")
-            .expect("the edge process suspended on its `#2`");
-        let resume_tick = (resume / 1.0e-9).round() as u64;
-        assert!(
-            resume_tick >= EDGE_PROCESS_DELAY_TICKS,
-            "a `#2` resume cannot be dated before tick {EDGE_PROCESS_DELAY_TICKS}, saw {resume:e} s"
-        );
-        resume_tick - EDGE_PROCESS_DELAY_TICKS
-    }
-
-    /// **Verilog-AMS LRM 2.4 section 7.3.6.1**, upper half: an A/D transition
-    /// whose interpolated crossing is past the middle of its tick belongs to
-    /// the *next* tick, because that is the nearest one.
-    ///
-    /// The trial is at 2.9 ns, so the trial's own tick — the floored one, which
-    /// bounds how far the digital world may advance — is 2. The crossing is at
-    /// 2.86 ns. Flooring the crossing would publish into tick 2 and is the
-    /// behaviour this replaces; the nearest tick is 3.
-    #[test]
-    fn a_crossing_past_the_middle_of_its_tick_publishes_into_the_next_one() {
-        assert_eq!(
-            published_tick_of_one_crossing(2.8e-9, 0.0, 2.9e-9, 0.1e-9),
-            3,
-            "a crossing at 2.86 ns is nearest tick 3, not tick 2"
-        );
-    }
-
-    /// **Section 7.3.6.1**, lower half, and the forward clamp that bounds it.
-    ///
-    /// The trial is at 3.4 ns, so its own tick is 3. The step reaches back to
-    /// 0.9 ns, which puts the crossing at 2.4 ns, whose nearest tick is 2 — a
-    /// slot the digital world has already left. Rounding alone would publish
-    /// into the past; the clamp against the trial's own tick publishes it here
-    /// instead. This is the direction in which nearest and floor must agree,
-    /// and the assertion is that they do.
-    ///
-    /// The trial time is 3.4 ns rather than a round 3.0 ns because a decimal
-    /// literal need not sit on the tick grid: the grid is defined by
-    /// [`TimeResolution::ticks_to_seconds`], and `3.0e-9` parses a hair *below*
-    /// `3.0 * 1e-9`, so it floors to tick 2 and would have made this a test of
-    /// the wrong pair of ticks.
-    #[test]
-    fn a_crossing_before_the_middle_of_its_tick_is_clamped_forward_to_the_trial() {
-        assert_eq!(
-            published_tick_of_one_crossing(0.9e-9, 0.0, 3.4e-9, 2.5e-9),
-            3,
-            "a crossing rounding back to tick 2 must be clamped forward to the trial's tick 3"
-        );
-    }
-
-    /// **Section 7.3.6.1**, the tie. A crossing landing exactly on a half tick
-    /// is equidistant from two ticks, and `f64::round` is half-away-from-zero,
-    /// so it goes to the later one.
-    ///
-    /// The step runs from 2.1 ns at 0.2 V to 2.9 ns at 1.0 V, so the 0.6 V
-    /// threshold is crossed exactly half way, at 2.5 ns. The direction of the
-    /// tie is pinned rather than left to be discovered, because it decides
-    /// which slot a dead-centre transition is published into.
-    #[test]
-    fn a_crossing_exactly_on_the_half_tick_publishes_into_the_later_one() {
-        assert_eq!(
-            published_tick_of_one_crossing(2.1e-9, 0.2, 2.9e-9, 0.8e-9),
-            3,
-            "a crossing at exactly 2.5 ns ties, and the tie goes to tick 3"
-        );
-    }
-
-    #[test]
-    fn an_undefined_digital_level_stamps_the_midpoint_rather_than_refusing() {
-        // `dac` is a `reg` no process has assigned yet: the one process that
-        // would assign it waits on `trig`, which nothing drives, so it has not
-        // run at the instant the bridge is first read. That is the ordinary
-        // shape of a design that does not initialise its boundary output.
-        //
-        // The sensitivity is a discrete net rather than the module's own
-        // `electrical p`, because `@(p)` on an analog net is not a digital
-        // event control at all — Verilog-AMS LRM 2.4 reaches an analog
-        // quantity from the discrete domain through an A/D connect, and
-        // reaches an analog *event* through `cross`/`above` inside an analog
-        // block. The front end refuses it, and what this test is about is the
-        // undefined level, not the sensitivity that leaves it undefined.
-        let source = r#"
-module undriven(p, n, trig, dac);
-  inout p, n; electrical p, n;
-  input trig; wire trig;
-  output dac; reg dac;
-  always @(trig) dac <= 1'b0;
-  analog I(p, n) <+ V(p, n);
-endmodule
-"#;
-        let mut host = MixedSignalHost::compile(
-            source,
-            None,
-            "xundriven",
-            &[1, 0],
-            SchedulerLimits::default(),
-        )
-        .expect("compiles");
-        host.add_dac_bridge("dac", 0, (2, 0), 1.0, 5.0, 100.0)
-            .unwrap();
-        assert_eq!(host.read_digital("dac").unwrap(), "x");
-
-        begin(&mut host, 0);
-        let mut rhs = Vec::new();
-        host.stamp(
-            &[0.0, 0.0],
-            |_, _, _| {},
-            |row, value| rhs.push((row, value)),
-        )
-        .expect("an x on a D/A bridge stamps rather than refusing");
-        let row_one: f64 = rhs
-            .iter()
-            .filter(|&&(row, _)| row == 1)
-            .map(|&(_, value)| value)
-            .sum();
-        // out_undef is the midpoint of 1 V and 5 V, over 100 ohms.
-        assert!(
-            (row_one - 0.03).abs() < 1e-15,
-            "expected the 3 V midpoint through 100 ohms, got {row_one}"
-        );
-    }
-
-    #[test]
-    fn rejected_trial_rolls_back_process_resume_event_driver_and_bridge_state() {
-        let mut host = host();
-        begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
+    fn rejected_trial_rolls_back_process_resume_and_event_driver_state() {
+        let mut host = mixed();
+        start_low(&mut host, &["adc"]);
 
         begin(&mut host, 1);
-        host.force_digital(&[("clk", "1")]).unwrap();
+        drive(&mut host, &[("clk", "1")]);
         assert_eq!(host.read_digital("q").unwrap(), "1");
         assert!((host.next_event_time().unwrap().unwrap() - 3.0e-9).abs() < 1.0e-20);
         host.reject_trial().unwrap();
@@ -10132,21 +9233,99 @@ endmodule
         assert_eq!(host.next_event_time().unwrap(), None);
     }
 
+    /// A clone of a running host shares no state it can write through, and
+    /// neither copy can commit the other's trial.
+    ///
+    /// The engine takes no clone mid-trial: the trial is opened and closed
+    /// inside one call. But `MixedSignalHost` derives `Clone` because
+    /// `CircuitData` does, and every payload sits behind a copy-on-write cell.
+    /// So the property that makes the derive safe is pinned directly: a clone
+    /// taken while a trial is open is a complete, independent image of that
+    /// trial, and committing on one moves nothing in the other.
+    #[test]
+    fn a_clone_of_a_running_host_is_an_independent_image_of_it() {
+        let mut host = mixed();
+        start_low(&mut host, &["adc", "clk"]);
+        begin(&mut host, 1);
+        drive(&mut host, &[("adc", "1")]);
+
+        let mut clone = host.clone();
+        assert!(
+            clone.checkpoint().is_err(),
+            "a clone taken mid-trial must carry the open trial, so it is not checkpointable"
+        );
+        clone
+            .accept_trial()
+            .expect("the clone commits its own trial");
+        assert_eq!(clone.read_digital("adc").unwrap(), "1");
+        assert!(clone.next_event_time().unwrap().is_some());
+
+        host.reject_trial()
+            .expect("the original's trial is still open and still rejectable");
+        assert_eq!(
+            host.read_digital("adc").unwrap(),
+            "0",
+            "the clone's commit must not have reached the original"
+        );
+        assert_eq!(
+            host.next_event_time().unwrap(),
+            None,
+            "and neither must the resume the clone's commit scheduled"
+        );
+        host.checkpoint()
+            .expect("the original is idle again, and checkpointable");
+    }
+
+    /// A stamp that fails leaves a trial that rolls back to exactly what it
+    /// found.
+    ///
+    /// The engine rejects the trial and only then propagates the stamp's
+    /// error; this is the property that makes that correct. A stamp handed a
+    /// non-finite solution refuses; the trial is still open, and rejecting it
+    /// restores the digital half and the event schedule to their pre-trial
+    /// state.
+    #[test]
+    fn a_failed_stamp_leaves_a_trial_that_rolls_back_exactly() {
+        let mut host = mixed();
+        start_low(&mut host, &["adc", "clk"]);
+        begin(&mut host, 1);
+        drive(&mut host, &[("adc", "1")]);
+        assert_eq!(host.read_digital("q").unwrap(), "1");
+
+        let error = host
+            .stamp(&[f64::NAN], |_, _, _| {}, |_, _| {})
+            .expect_err("a non-finite candidate must be refused rather than stamped");
+        assert!(
+            matches!(error, MixedSignalError::Analog { .. }),
+            "the refusal must be the analog one: {error}"
+        );
+        host.reject_trial()
+            .expect("a trial whose stamp failed is still open, and still rejectable");
+        assert_eq!(host.read_digital("adc").unwrap(), "0");
+        assert_eq!(host.read_digital("q").unwrap(), "0");
+        assert_eq!(
+            host.next_event_time().unwrap(),
+            None,
+            "the rollback must restore the event schedule"
+        );
+        host.checkpoint()
+            .expect("no trial is open, so the module is checkpointable again");
+    }
+
     #[test]
     fn checkpoint_resume_preserves_deltas_delays_and_resolved_drivers() {
-        let mut direct = host();
-        begin(&mut direct, 0);
-        settle_and_accept(&mut direct, &[0.0; 4]);
+        let mut direct = mixed();
+        start_low(&mut direct, &["adc"]);
         begin(&mut direct, 1);
-        direct.force_digital(&[("clk", "1")]).unwrap();
-        settle_and_accept(&mut direct, &[0.0; 4]);
+        drive(&mut direct, &[("clk", "1")]);
+        direct.accept_trial().unwrap();
         let checkpoint = direct.checkpoint().unwrap();
 
-        let mut resumed = host();
+        let mut resumed = mixed();
         resumed.restore(&checkpoint).unwrap();
         for candidate in [&mut direct, &mut resumed] {
             begin(candidate, 3);
-            settle_and_accept(candidate, &[0.0; 4]);
+            settle_and_accept(candidate, &[0.0]);
         }
         assert_eq!(
             direct.read_digital("q").unwrap(),
@@ -10222,11 +9401,12 @@ endmodule
             max_events_per_tick: 128,
             ..SchedulerLimits::default()
         };
-        let mut host = MixedSignalHost::compile(source, None, "xosc", &[1, 0], limits).unwrap();
-        host.add_adc_bridge("seed", 0, (3, 0), 0.4, 0.6).unwrap();
+        let mut host =
+            on_a_wheel(MixedSignalHost::compile(source, None, "xosc", &[1, 0], limits).unwrap());
         begin(&mut host, 0);
+        host.force_digital(&[("seed", "1")]).unwrap();
         let error = host
-            .settle_analog_bridges(&[0.0, 0.0, 1.0])
+            .settle_analog_bridges(&[0.0])
             .expect_err("loop must hit a scheduler ceiling");
         assert!(matches!(
             error,
@@ -10267,11 +9447,9 @@ endmodule
         const TIMEPOINTS: u64 = 40;
         const MAX_COPIES: u64 = 8;
 
-        let mut host = host();
+        let mut host = mixed();
         settle_cost::reset();
-        host.begin_trial(0.0, 0.0, IntegrationCoefficients::inactive(), true, false)
-            .unwrap();
-        settle_and_accept(&mut host, &[0.0; 4]);
+        start_low(&mut host, &["adc"]);
         for step in 1..TIMEPOINTS {
             // Deliberately off-grid and sub-tick, which is the shape a step
             // controller produces and the shape that used to be refused.
@@ -10284,7 +9462,7 @@ endmodule
                 false,
             )
             .unwrap();
-            settle_and_accept(&mut host, &[0.0; 4]);
+            settle_and_accept(&mut host, &[0.0]);
         }
         let copies = settle_cost::counts().mixed_trial_deep_copies;
 
@@ -10352,11 +9530,14 @@ endmodule
     /// with it fails here rather than in a benchmark's waveform.
     #[test]
     fn a_rejected_trial_leaves_the_analog_device_accepted_state_untouched() {
-        let mut host = host();
+        let mut host = mixed();
+        add_root(&mut host, 0.4, 0.6);
         // One accepted timepoint first, so the accepted record under test is a
         // record the device actually wrote rather than its construction state.
         begin(&mut host, 0);
-        settle_and_accept(&mut host, &[0.0; 4]);
+        sample_root(&mut host, 0.0);
+        drive(&mut host, &[("adc", "0")]);
+        host.accept_trial().unwrap();
 
         let before_analog = host.analog.checkpoint_state().expect("accepted state");
         let before_digital = host.read_digital("q").expect("q reads");
@@ -10366,14 +9547,14 @@ endmodule
         let before_probes = host.state.accepted_probe_values.clone();
         let before_transitions = host.state.accepted_adc_transition_times.clone();
         let before_adc_history = host.state.adc_history.clone();
-        let before_dac_history = host.state.dac_history.clone();
 
-        // A trial that moves as much as a trial can. Node 3 — the third matrix
-        // row, so the third entry — is over the A/D bridge's high threshold,
-        // so the settle publishes a transition and runs the digital slot the
-        // rising edge wakes.
-        const DURING: [f64; 4] = [0.5, 0.0, 1.0, 0.0];
+        // A trial that moves as much as a trial can. The converter's input is
+        // over its high threshold, so its root decides again, and the edge it
+        // publishes wakes the digital slot.
+        const DURING: [f64; 1] = [0.5];
         begin(&mut host, 4);
+        sample_root(&mut host, 1.0);
+        host.force_digital(&[("adc", "1")]).unwrap();
         assert!(host.settle_analog_bridges(&DURING).is_ok());
         host.stamp(&DURING, |_, _, _| {}, |_, _| {})
             .expect("stamp during the trial");
@@ -10398,6 +9579,5 @@ endmodule
         assert_eq!(host.state.accepted_probe_values, before_probes);
         assert_eq!(host.state.accepted_adc_transition_times, before_transitions);
         assert_eq!(host.state.adc_history, before_adc_history);
-        assert_eq!(host.state.dac_history, before_dac_history);
     }
 }
