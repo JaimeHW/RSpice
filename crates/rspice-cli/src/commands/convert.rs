@@ -16,6 +16,7 @@ use crate::commands::waveform_io::{
     ImportedResult, detect_format, load_runs_selected, raw_for_export,
 };
 use crate::commands::{store_input, vcd_io};
+use rspice_vocabulary::signal_name::signal_identity;
 
 /// Execute the convert command
 pub fn execute(args: ConvertArgs, config: &Config, quiet: bool) -> Result<(), CliError> {
@@ -217,7 +218,7 @@ pub(super) fn refuse_what_readers_refuse(
         let identity = if crate::commands::export_table::event_operand(name).is_some() {
             crate::commands::export_table::quantity_identity(name)
         } else {
-            name.to_lowercase()
+            signal_identity(name)
         };
         if !names.insert(identity) {
             return Err(CliError::ConversionError {

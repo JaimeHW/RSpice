@@ -720,6 +720,58 @@ fn a_spelling_between_two_variables_is_refused_before_the_solve() {
     }
 }
 
+/// A result file with both converts, one is chosen by its exact name, and a
+/// comparison holds each against the column of its own name.
+#[test]
+fn variables_alike_but_for_case_are_two_columns_of_a_file() {
+    let dir = test_dir("va_names_two_cases_files");
+    let table = |name: &str, falling: &str| {
+        let path = dir.join(name);
+        let text =
+            format!("time,V(A),X1:gm,X1:GM\n0,0,0,5e-3\n1e-6,1,1e-3,{falling}\n2e-6,2,2e-3,1e-3\n");
+        std::fs::write(&path, text).expect("write table");
+        path
+    };
+    let result = table("result.csv", "3e-3");
+    let raw = dir.join("result.raw");
+    common::passed(&common::convert_with_flags(&result, &raw, "raw", &[]));
+    assert_eq!(values_in(&raw, "raw", "X1:gm"), [0.0, 1e-3, 2e-3]);
+    assert_eq!(values_in(&raw, "raw", "X1:GM"), [5e-3, 3e-3, 1e-3]);
+    for (name, values) in [("X1:gm", [0.0, 1e-3, 2e-3]), ("x1:GM", [5e-3, 3e-3, 1e-3])] {
+        let one = dir.join(if name == "X1:gm" {
+            "rising.csv"
+        } else {
+            "falling.csv"
+        });
+        let flags = ["--variables", name];
+        common::passed(&common::convert_with_flags(&raw, &one, "csv", &flags));
+        let (header, _) = common::read_numeric_csv(&one);
+        assert_eq!(header.len(), 2, "{name}: {header:?}");
+        assert_eq!(values_in(&one, "csv", &header[1]), values, "{name}");
+        assert_eq!(header[1], name.replace("x1", "X1"));
+    }
+
+    let compare = |golden: &std::path::Path, flags: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .arg("compare")
+            .args([&result, golden])
+            .args(flags)
+            .output()
+            .expect("run rspice");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        (output.status.code(), text)
+    };
+    let (code, text) = compare(&table("same.csv", "3e-3"), &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let other = table("other.csv", "4e-3");
+    let (code, text) = compare(&other, &[]);
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("X1:GM") && !text.contains("X1:gm"), "{text}");
+    assert_eq!(compare(&other, &["--variables", "X1:gm"]).0, Some(0));
+    assert_eq!(compare(&other, &["--variables", "X1:GM"]).0, Some(3));
+}
+
 /// Every point of a `.step` keeps both, each with its own values.
 #[test]
 fn variables_alike_but_for_case_are_two_columns_of_every_step() {

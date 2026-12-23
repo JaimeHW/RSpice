@@ -22,6 +22,7 @@ use crate::commands::run_signals::{ComplexSignal, ScalarSignal};
 use rspice_core::io::raw_export;
 use rspice_formats::delimited::layout::{ColumnKind, RECORD_MARKER, infer_layout};
 use rspice_formats::delimited::metadata::{ColumnMetadata, TableMetadata};
+use rspice_vocabulary::signal_name::{device_value, signal_identity};
 use std::io::Write;
 use std::path::Path;
 
@@ -265,13 +266,15 @@ pub(super) fn event_operand(name: &str) -> Option<&str> {
     }
 }
 
-/// SPICE folds case, but HDL operands retain their declared spelling.
+/// SPICE folds case, but HDL operands retain their declared spelling, and a
+/// device value the case of its parameter: a Verilog-A module tells `gm` from
+/// `GM`.
 pub(super) fn quantity_identity(name: &str) -> String {
     let mut key = name.trim().to_owned();
     if event_operand(&key).is_some() {
         key[..1].make_ascii_lowercase();
     } else {
-        key.make_ascii_lowercase();
+        key = signal_identity(&key);
     }
     key
 }
@@ -326,6 +329,18 @@ impl<'a> QuantityIndex<'a> {
         {
             let operand = event_operand(want).unwrap_or_else(|| want.trim());
             let exact = |&i: &usize| event_operand(self.names[i]) == Some(operand);
+            if matches.iter().any(exact) {
+                matches.retain(exact);
+            }
+        }
+        // So does the exact spelling of a module variable.
+        if matches.len() > 1
+            && matches
+                .iter()
+                .all(|&i| device_value(self.names[i]).is_some())
+        {
+            let identity = quantity_identity(want);
+            let exact = |&i: &usize| quantity_identity(self.names[i]) == identity;
             if matches.iter().any(exact) {
                 matches.retain(exact);
             }

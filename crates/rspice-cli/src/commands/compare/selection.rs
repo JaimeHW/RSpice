@@ -1,28 +1,46 @@
 //! Signal identity and indexed probe selection for waveform comparison.
 use super::{CompareArgs, CompareResult, WaveformData, strip_outer_call};
-use crate::commands::export_table::{QuantityIndex, quantity_identity};
+use crate::commands::export_table::{QuantityIndex, event_operand, quantity_identity};
 use std::collections::{HashMap, HashSet};
 
 struct VariableIndex<'a> {
     names: &'a [ParsedVariableName],
-    exact: HashMap<&'a VariableKey, usize>,
+    /// The columns of each name: more than one where a Verilog-A module
+    /// declares variables that differ only in case, `X1:gm` and `X1:GM`.
+    columns: HashMap<&'a VariableKey, Vec<usize>>,
     aliases: Option<QuantityIndex<'a>>,
     requested: Vec<bool>,
 }
 
 impl<'a> VariableIndex<'a> {
     fn new(names: &'a [ParsedVariableName], include_aliases: bool) -> Self {
-        let mut exact = HashMap::with_capacity(names.len());
+        let mut columns = HashMap::<_, Vec<usize>>::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
-            exact.insert(&name.key, index);
+            columns.entry(&name.key).or_default().push(index);
         }
         let aliases =
-            include_aliases.then(|| QuantityIndex::new(names.iter().map(|n| n.key.base.as_str())));
+            include_aliases.then(|| QuantityIndex::new(names.iter().map(|n| n.identity.as_str())));
         Self {
             names,
-            exact,
+            columns,
             aliases,
             requested: vec![false; names.len()],
+        }
+    }
+
+    /// The column that holds what column `index` of `other` holds: the one
+    /// spelled so first, else the one that matches in any case, where each
+    /// file has only one.
+    fn counterpart(&self, other: &VariableIndex<'_>, index: usize) -> Option<usize> {
+        let name = &other.names[index];
+        let columns = self.columns.get(&name.key)?;
+        let spelled = |&column: &usize| self.names[column].identity == name.identity;
+        if let Some(column) = columns.iter().copied().find(spelled) {
+            return Some(column);
+        }
+        match columns.as_slice() {
+            [only] if other.columns[&name.key].len() == 1 => Some(*only),
+            _ => None,
         }
     }
 
@@ -47,15 +65,28 @@ impl<'a> VariableIndex<'a> {
 /// the scale and columns reachable by the selectors.
 pub(super) fn retained(names: &[String], requests: &[String]) -> Option<Vec<bool>> {
     let parsed: Vec<_> = names.iter().map(|name| parse_variable_name(name)).collect();
-    let mut index = VariableIndex::new(&parsed, true);
-    if index.exact.len() != names.len() {
+    if parsed.iter().collect::<HashSet<_>>().len() != names.len() {
         return None;
     }
+    let mut index = VariableIndex::new(&parsed, true);
     for name in requests {
         index.selected(name);
     }
     index.requested[0] = true;
     Some(index.requested)
+}
+
+/// The first of `reference`'s signals that `candidate` does not have.
+pub(super) fn first_missing<'n>(candidate: &[String], reference: &'n [String]) -> Option<&'n str> {
+    let parse = |names: &[String]| -> Vec<_> {
+        names.iter().map(|name| parse_variable_name(name)).collect()
+    };
+    let (candidate, names) = (parse(candidate), parse(reference));
+    let candidate = VariableIndex::new(&candidate, false);
+    let names = VariableIndex::new(&names, false);
+    (0..reference.len())
+        .find(|&index| candidate.counterpart(&names, index).is_none())
+        .map(|index| reference[index].as_str())
 }
 
 pub(super) fn pairs(
@@ -89,21 +120,14 @@ pub(super) fn pairs(
             &mut golden_index,
         )
     } else {
-        for (name, parsed) in golden.variables.iter().zip(&golden_names).skip(1) {
-            if !result_index.exact.contains_key(&parsed.key) {
+        for (index, name) in golden.variables.iter().enumerate().skip(1) {
+            if result_index.counterpart(&golden_index, index).is_none() {
                 comparison.missing(name, true, args, section);
             }
         }
         // Preserve result order for deterministic mismatch previews.
-        result_names
-            .iter()
-            .enumerate()
-            .filter_map(|(index, name)| {
-                golden_index
-                    .exact
-                    .get(&name.key)
-                    .map(|&golden| (index, golden))
-            })
+        (0..result_names.len())
+            .filter_map(|index| Some((index, golden_index.counterpart(&result_index, index)?)))
             .collect()
     };
 
@@ -124,7 +148,7 @@ pub(super) fn pairs(
     }
     for (index, name) in result.variables.iter().enumerate().skip(1) {
         if (selected && !result_index.requested[index])
-            || (!selected && !golden_index.exact.contains_key(&result_names[index].key))
+            || (!selected && golden_index.counterpart(&result_index, index).is_none())
         {
             comparison.coverage.excluded.add(name);
         }
@@ -134,7 +158,7 @@ pub(super) fn pairs(
         // shared excluded probe twice.
         for (index, name) in golden.variables.iter().enumerate().skip(1) {
             if !golden_index.requested[index]
-                && !result_index.exact.contains_key(&golden_names[index].key)
+                && result_index.counterpart(&golden_index, index).is_none()
             {
                 comparison.coverage.excluded.add(name);
             }
@@ -155,26 +179,28 @@ pub(super) struct VariableKey {
     base: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ParsedVariableName {
+    /// The name in any case.
     pub(super) key: VariableKey,
-}
-
-fn parsed_variable_names_match(left: &ParsedVariableName, right: &ParsedVariableName) -> bool {
-    left.key == right.key
+    /// What tells it from another column of that name.
+    identity: String,
 }
 
 pub(super) fn variable_name_matches(left: &str, right: &str) -> bool {
-    parsed_variable_names_match(&parse_variable_name(left), &parse_variable_name(right))
+    parse_variable_name(left).key == parse_variable_name(right).key
 }
 
 pub(super) fn parse_variable_name(name: &str) -> ParsedVariableName {
     let (part, base) = split_variable_name(name);
+    let identity = quantity_identity(base);
+    let base = match event_operand(base) {
+        Some(_) => identity.clone(),
+        None => identity.to_ascii_lowercase(),
+    };
     ParsedVariableName {
-        key: VariableKey {
-            part,
-            base: quantity_identity(base),
-        },
+        key: VariableKey { part, base },
+        identity,
     }
 }
 
@@ -198,9 +224,6 @@ fn explicit_variable_pairs(
     result_index: &mut VariableIndex<'_>,
     golden_index: &mut VariableIndex<'_>,
 ) -> Vec<(usize, usize)> {
-    let result_names = result_index.names;
-    let golden_names = golden_index.names;
-
     let mut pairs = Vec::new();
     let mut seen = HashSet::new();
 
@@ -211,11 +234,11 @@ fn explicit_variable_pairs(
         {
             let meanings: HashSet<_> = result_indices
                 .iter()
-                .map(|&index| &result_names[index].key.base)
+                .map(|&index| &result_index.names[index].key.base)
                 .chain(
                     golden_indices
                         .iter()
-                        .map(|&index| &golden_names[index].key.base),
+                        .map(|&index| &golden_index.names[index].key.base),
                 )
                 .collect();
             if meanings.len() > 1 {
@@ -238,28 +261,23 @@ fn explicit_variable_pairs(
 
         let mut matched_golden = HashSet::new();
 
-        for result_index in result_indices {
-            let mut matched = false;
-            for &golden_index in &golden_indices {
-                if parsed_variable_names_match(
-                    &result_names[result_index],
-                    &golden_names[golden_index],
-                ) {
-                    matched = true;
-                    matched_golden.insert(golden_index);
-                    if seen.insert((result_index, golden_index)) {
-                        pairs.push((result_index, golden_index));
-                    }
-                }
-            }
-            if !matched {
-                cmp_result.missing(&result.variables[result_index], false, args, section);
+        for column in result_indices {
+            let counterpart = golden_index
+                .counterpart(result_index, column)
+                .filter(|golden| golden_indices.contains(golden));
+            let Some(golden) = counterpart else {
+                cmp_result.missing(&result.variables[column], false, args, section);
+                continue;
+            };
+            matched_golden.insert(golden);
+            if seen.insert((column, golden)) {
+                pairs.push((column, golden));
             }
         }
 
-        for golden_index in golden_indices {
-            if !matched_golden.contains(&golden_index) {
-                cmp_result.missing(&golden.variables[golden_index], true, args, section);
+        for column in golden_indices {
+            if !matched_golden.contains(&column) {
+                cmp_result.missing(&golden.variables[column], true, args, section);
             }
         }
     }

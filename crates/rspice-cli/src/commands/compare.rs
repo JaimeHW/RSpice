@@ -639,16 +639,11 @@ fn validate_promotion_coverage(
     let refuse = |reason: String| CliError::VerificationFailed {
         message: format!("cannot bless a result with {reason}"),
     };
-    let names: HashSet<_> = candidate.variables[1..]
-        .iter()
-        .map(|name| parse_variable_name(name).key)
-        .collect();
-    if names.is_empty() {
+    if candidate.variables.len() < 2 {
         return Err(refuse("no dependent signals".into()));
     }
-    if let Some(missing) = reference.variables[1..]
-        .iter()
-        .find(|name| !names.contains(&parse_variable_name(name).key))
+    if let Some(missing) =
+        selection::first_missing(&candidate.variables[1..], &reference.variables[1..])
     {
         return Err(refuse(format!("missing reference signal '{missing}'")));
     }
@@ -872,7 +867,7 @@ fn section_data(
     }
     let mut seen = HashSet::new();
     for variable in &variables {
-        if !seen.insert(parse_variable_name(variable).key) {
+        if !seen.insert(parse_variable_name(variable)) {
             return Err(CliError::VerificationFailed {
                 message: format!(
                     "{} contains duplicate variable '{variable}'",
