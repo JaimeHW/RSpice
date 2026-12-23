@@ -1,9 +1,14 @@
 //! A placed part's artwork prints as the canvas draws it, in micrometres: a
-//! source's circle round, and a turned part's level strokes level.
+//! source's circle round, a turned part's level strokes level, and its
+//! letters level where the canvas sets them.
 
 use super::schematic_labels::{compile, sheet};
 use super::*;
-use rspice_design::schematic::{component_type::ComponentType, rotation::Rotation};
+use rspice_design::schematic::{
+    component_type::ComponentType,
+    functional_catalog::{functional_library_binding, functional_part},
+    rotation::Rotation,
+};
 
 /// The polylines the page draws within `reach` micrometres of `at`.
 fn polylines_near(
@@ -75,5 +80,50 @@ fn a_sources_circle_prints_round_and_a_turned_grounds_bars_print_level() {
                 pair[1]
             );
         }
+    }
+}
+
+/// A functional part prints its own symbol, not a plain block, and its pins'
+/// names print where the canvas letters them, level on a turned part.
+#[test]
+fn a_functional_part_prints_its_symbol_with_its_names_level() {
+    let timer = functional_part("rspice.functional.timer555").expect("the 555 ships");
+    let library = SymbolLibrary::load_embedded().expect("the artwork loads");
+    let artwork = library
+        .get_asset("functional_555.svg")
+        .expect("the 555's artwork");
+    for (rotation, mirrored) in [
+        (Rotation::R0, false),
+        (Rotation::R90, false),
+        (Rotation::R270, true),
+    ] {
+        let mut page = sheet(vec![
+            Component::new(1, ComponentType::CellInstance, SchematicPoint::new(0, 0))
+                .with_library_cell(functional_library_binding(timer))
+                .with_rotation(rotation)
+                .with_mirror_h(mirrored),
+        ]);
+        page.components[0].resolved_symbol = None;
+        page.components[0].symbol_source = None;
+        let compiled = compile(&page);
+
+        let letters = artwork.placed_letters(80.0, 100.0, rotation.degrees(), mirrored, false);
+        assert_eq!(letters.len(), 8, "every pin is named");
+        let printed = compiled.texts();
+        for run in letters {
+            let found = printed
+                .iter()
+                .find(|(text, ..)| *text == run.text)
+                .unwrap_or_else(|| panic!("{} prints", run.text));
+            let baseline = run.placed.anchor.y + 0.375 * run.size;
+            let at = compiled.at(f64::from(run.placed.anchor.x), f64::from(baseline));
+            assert!(
+                (found.1 - at.0).abs() <= 2 && (found.2 - at.1).abs() <= 2,
+                "{} {rotation:?}: prints at {found:?}, the canvas letters it at {at:?}",
+                run.text
+            );
+        }
+        let strokes = polylines_near(&compiled.primitives, compiled.at(0.0, 0.0), 50_000);
+        assert_eq!(strokes.len(), artwork.paths.len(), "and its symbol's lines");
     }
 }

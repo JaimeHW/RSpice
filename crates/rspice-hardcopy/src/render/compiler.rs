@@ -872,30 +872,15 @@ impl<'a> SemanticSceneCompiler<'a> {
         stroke: StrokeStyle,
         mapped_fill: Option<SceneFill>,
     ) -> Result<(), HardcopyRenderError> {
-        let builtin_asset = component
-            .library_cell
-            .as_ref()
-            .and_then(|binding| {
-                component
-                    .device_glyph()
-                    .map(|glyph| glyph.asset(binding, &component.params))
-            })
-            .and_then(|asset| {
-                let (width, height) = component.artwork_dimensions();
-                library
-                    .artwork_fits(component, asset, width as f32, height as f32)
-                    .then(|| {
-                        library.get_asset(asset).map(|symbol| {
-                            (
-                                symbol,
-                                component.rotation.degrees(),
-                                width as f32,
-                                height as f32,
-                            )
-                        })
-                    })
-                    .flatten()
-            });
+        let builtin_asset = component.builtin_artwork().and_then(|asset| {
+            let (width, height) = component.artwork_dimensions();
+            let (width, height) = (width as f32, height as f32);
+            library
+                .artwork_fits(component, asset, width, height)
+                .then(|| library.get_asset(asset))
+                .flatten()
+                .map(|symbol| (symbol, component.rotation.degrees(), width, height))
+        });
         let drew_builtin_asset = builtin_asset.is_some();
         let (symbol, rotation, target_width, target_height) = if let Some(asset) = builtin_asset {
             asset
