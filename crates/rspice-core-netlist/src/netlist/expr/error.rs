@@ -7,6 +7,9 @@
 // Errors
 //=============================================================================
 
+/// What the text of an [`ExprError::InstanceFunction`] is told by.
+const PER_INSTANCE: &str = "depends on the subcircuit instance";
+
 /// Errors that can occur during expression parsing/evaluation
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprError {
@@ -17,6 +20,9 @@ pub enum ExprError {
     TrailingInput(String),
     UndefinedParam(String),
     UnknownFunction(String),
+    /// A function that `.if` branches of the subcircuit being read define, so
+    /// that each instance calls its own.
+    InstanceFunction(String),
     WrongArgCount(String),
     InvalidArgument(String),
     DivisionByZero,
@@ -39,6 +45,10 @@ impl std::fmt::Display for ExprError {
             ExprError::TrailingInput(s) => write!(f, "Trailing input: {}", s),
             ExprError::UndefinedParam(s) => write!(f, "Undefined parameter: {}", s),
             ExprError::UnknownFunction(s) => write!(f, "Unknown function: {}", s),
+            ExprError::InstanceFunction(s) => write!(
+                f,
+                "The function {s} {PER_INSTANCE}, because an .if branch defines it"
+            ),
             ExprError::WrongArgCount(s) => write!(f, "Wrong argument count for function: {}", s),
             ExprError::InvalidArgument(s) => write!(f, "Invalid argument: {}", s),
             ExprError::DivisionByZero => write!(f, "Division by zero"),
@@ -47,3 +57,16 @@ impl std::fmt::Display for ExprError {
 }
 
 impl std::error::Error for ExprError {}
+
+impl ExprError {
+    /// Whether the expression reads something that can be known later, in the
+    /// deck or in an instance, so that it is kept rather than refused.
+    pub(crate) fn can_be_known_later(&self) -> bool {
+        matches!(self, Self::UndefinedParam(_) | Self::InstanceFunction(_))
+    }
+
+    /// [`Self::can_be_known_later`] of the error that `text` tells of.
+    pub(crate) fn text_can_be_known_later(text: &str) -> bool {
+        text.contains("Undefined parameter") || text.contains(PER_INSTANCE)
+    }
+}

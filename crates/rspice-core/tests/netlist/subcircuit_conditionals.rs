@@ -170,6 +170,64 @@ R1 p n {f(1k)}
     );
 }
 
+/// By hand: f(1) is 1 or 2, and each card reads it in its own way. ngspice-46
+/// takes the last definition of f whatever the condition says, QSPICE the
+/// first.
+#[test]
+fn cards_after_the_block_call_the_function_of_the_instances_own_branch() {
+    for cards in [
+        ".param RV={f(SIZE)*1k}\nR1 p n {RV}\n",
+        ".func g(x) {f(x)*1k}\n.param RV={g(SIZE)}\nR1 p n {RV}\n",
+        ".if (SIZE==1)\n.param RV={f(1)*1k}\n.else\n.param RV=7k\n.endif\nR1 p n {RV}\n",
+        ".subckt part a b RV={f(1)*1k}\nR1 a b {RV}\n.ends\nX1 p n part\n",
+    ] {
+        let block = "\
+.subckt rr p n MODE=1 SIZE=1
+.func f(x) {x}
+.if (MODE==2)
+.func f(x) {2*x}
+.endif
+";
+        assert_resistances(
+            &["MODE=1", "MODE=2"],
+            &format!("{block}{cards}.ends\n"),
+            &[1.0, 2.0],
+        );
+    }
+    assert_starting_voltages(
+        "\
+.if (MODE==2)
+.func f(x) {2*x}
+.else
+.func f(x) {x}
+.endif
+.ic v(m)={f(1)}
+",
+        [1.0, 2.0],
+    );
+}
+
+/// The instance whose branch leaves a function undefined is told so.
+#[test]
+fn a_function_the_taken_branch_does_not_define_is_named() {
+    let error = refusal(
+        &["MODE=2", "MODE=1"],
+        "\
+.subckt rr p n MODE=1
+.if (MODE==2)
+.func f(x) {2*x}
+.endif
+.param RV={f(1k)}
+R1 p n {RV}
+.ends
+",
+    );
+    assert!(
+        error.contains("instance X2: ") && error.contains("Unknown function: F"),
+        "{error}"
+    );
+}
+
 /// By hand, and as ngspice-46 gives: one square of 1k or 2k sheet.
 #[test]
 fn a_model_name_two_branches_define_is_the_taken_branchs_card() {

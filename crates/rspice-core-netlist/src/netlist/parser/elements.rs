@@ -2,6 +2,7 @@
 
 use super::pspice_hdl;
 use super::*;
+use crate::netlist::expr::ExprError;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
     ElectronicLoadMode, ElementProvenance, FreqTableUnits, GeneratedPassiveHelperRole,
@@ -12069,7 +12070,7 @@ fn authoritative_subckt_default_assignments(
 }
 
 pub(super) fn parameter_error_can_defer(err: &ParseError) -> bool {
-    matches!(err, ParseError::InvalidValue(message) if message.contains("Undefined parameter"))
+    matches!(err, ParseError::InvalidValue(message) if ExprError::text_can_be_known_later(message))
 }
 
 fn source_spec_error_can_defer(
@@ -12082,7 +12083,7 @@ fn source_spec_error_can_defer(
         // A name in a numeric position can also be a source keyword, e.g.
         // `DC=DC`. The grammar, not a keyword scan, identifies that binding.
         || matches!(err, ParseError::Syntax { message, .. }
-            if message.contains("Undefined parameter")
+            if ExprError::text_can_be_known_later(message)
                 || message.contains("Expected value, found identifier '"))
         || raw_source_spec_has_unresolved_parameter(raw_spec, params, stream)
 }
@@ -12099,7 +12100,7 @@ fn raw_source_spec_has_unresolved_parameter(
     tokens.into_iter().any(|token| match token.kind {
         TokenKind::Expression(expr) => stream
             .evaluate_expression(&expr, &params.isolated_random_clone())
-            .is_err_and(|err| err.to_string().contains("Undefined parameter")),
+            .is_err_and(|err| err.can_be_known_later()),
         TokenKind::Ident(name) => source_ident_could_be_later_parameter(&name, params),
         _ => false,
     })

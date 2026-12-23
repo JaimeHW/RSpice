@@ -1062,6 +1062,8 @@ impl<'a> PreparedExpressionBuilder<'a> {
                     let upper = name.to_ascii_uppercase();
                     let user_program = if self.calls_user_function(&upper) {
                         Some(self.ensure_function_program(&upper)?)
+                    } else if self.ctx.leaves_function_to_instances(&upper) {
+                        return Err(ExprError::InstanceFunction(upper));
                     } else {
                         None
                     };
@@ -1473,6 +1475,8 @@ impl<'a> ExpressionEvaluator<'a> {
         let upper = name.to_ascii_uppercase();
         if self.ctx.has_function(&upper) {
             self.push_user_function_eval(frames, &upper, args, scope)?;
+        } else if self.ctx.leaves_function_to_instances(&upper) {
+            return Err(ExprError::InstanceFunction(upper));
         } else if upper == "IF" {
             if args.len() != 3 {
                 return Err(ExprError::WrongArgCount(upper));

@@ -6616,7 +6616,7 @@ fn defer_param_expression_or_error(
 ) -> Result<Option<crate::netlist::expr::ExprError>, crate::netlist::expr::ExprError> {
     use crate::netlist::expr::ExprError;
     let provisional_error = match err {
-        ExprError::UndefinedParam(_) => None,
+        _ if err.can_be_known_later() => None,
         // These evaluations can be invalid only at the provisional TEMP/TNOM.
         // Retain the expression without a numeric placeholder, and retain the
         // failure even if a later assignment replaces the expression.

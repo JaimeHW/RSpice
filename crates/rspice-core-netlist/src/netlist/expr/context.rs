@@ -406,6 +406,9 @@ pub struct ParamContext {
     global_expressions: ScopeMap<String, String>,
     /// User-defined functions (.FUNC)
     functions: ScopeMap<String, FunctionDef>,
+    /// Functions, in upper case, that `.if` branches of the subcircuit being
+    /// read define. Which definition a call means depends on the instance.
+    instance_functions: BTreeSet<String>,
     /// Stream for the statistical functions; deterministic by default.
     random: RandomState,
     /// Where the stream stood after the last top-level `.param` that drew. A
@@ -533,12 +536,18 @@ impl ParamContext {
         self.scope_parameter_definitions.remove(&key);
     }
 
-    /// Leave the function `name` undefined here, as [`Self::forget_parameter`]
-    /// leaves a parameter.
-    pub(crate) fn forget_function(&mut self, name: &str) {
+    /// Leave the function `name` to each instance of the subcircuit being
+    /// read, as [`Self::forget_parameter`] leaves a parameter.
+    pub(crate) fn leave_function_to_instances(&mut self, name: &str) {
         let key = name.to_uppercase();
         self.functions.remove(&key);
         self.scope_function_definitions.remove(&key);
+        self.instance_functions.insert(key);
+    }
+
+    /// Whether a call of `name`, in upper case, is left to each instance.
+    pub(crate) fn leaves_function_to_instances(&self, name: &str) -> bool {
+        self.instance_functions.contains(name)
     }
 
     /// Set a string parameter value.
@@ -1044,8 +1053,8 @@ impl ParamContext {
                 .iter()
                 .map(|(key, origin)| (key.clone(), origin.clone())),
         );
-        for (k, v) in other.functions.iter() {
-            self.functions.insert(k.clone(), v.clone());
+        for function in other.functions.values() {
+            self.import_function(function.clone());
         }
         if let Some(incoming) = &other.parameter_directions {
             let directions = self
@@ -1541,12 +1550,12 @@ impl ParamContext {
 
     /// Define a user function
     pub fn define_function(&mut self, name: &str, args: Vec<String>, body: &str) {
-        let func = FunctionDef::new(name, args, body);
-        self.functions.insert(func.name.clone(), func);
+        self.import_function(FunctionDef::new(name, args, body));
     }
 
     /// Import an already parsed user-defined function.
     pub fn import_function(&mut self, func: FunctionDef) {
+        self.instance_functions.remove(&func.name);
         self.functions.insert(func.name.clone(), func);
     }
 

@@ -343,7 +343,9 @@ impl ParseState {
                 around.varying.parameters.insert(name.to_ascii_uppercase());
             }
             for function in &cards.functions {
-                around.local_params.forget_function(&function.name);
+                around
+                    .local_params
+                    .leave_function_to_instances(&function.name);
                 around
                     .varying
                     .functions
