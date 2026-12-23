@@ -785,6 +785,25 @@ fn a_section_sign_belongs_to_element_and_node_names() {
     assert_close("V(n§x)", op_voltage(&netlist, "n§x"), 3.0, 1e-9);
 }
 
+/// An expression inside a part LTspice's netlister named with a section sign
+/// reads that part's own nodes.
+// LTspice: V(b)=4.
+#[test]
+fn an_expression_reads_a_name_that_carries_a_section_sign() {
+    let netlist = parse(
+        "section sign in an expression\n\
+         V1 a 0 2\n\
+         X§U1 a b twice\n\
+         R1 b 0 1k\n\
+         .subckt twice in out\n\
+         E1 m 0 in 0 1\n\
+         B1 out 0 V=2*V(m)\n\
+         .ends\n\
+         .end\n",
+    );
+    assert_close("V(b)", op_voltage(&netlist, "b"), 4.0, 1e-9);
+}
+
 // LTspice 26.1.1 batch: V(o)=1 and V(p)=1 at the operating point; on the
 // ramp V(o)=V(a)/2 and, inside the subcircuit, V(s)=V(a)/4, and the machine
 // leaves LO when I(R2) passes 0.5 mA at 0.5 ms.

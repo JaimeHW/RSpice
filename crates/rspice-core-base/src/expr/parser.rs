@@ -216,6 +216,9 @@ impl<'a> Lexer<'a> {
                 || c == '#'
                 || c == ':'
                 || c == '$'
+                // LTspice's netlister joins a card's letter to a schematic
+                // name with it: `X§U1`.
+                || c == '§'
                 || is_bang_name_char
             {
                 if let Some(character) = self.next_char() {
