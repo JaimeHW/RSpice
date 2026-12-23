@@ -198,6 +198,35 @@ struct Instances {
     /// The analysis point every instance was last set to, until the next
     /// edit.
     point: Option<AnalysisPoint>,
+    /// Where every instance was last evaluated, until the next edit.
+    evaluated: LastEvaluation,
+}
+
+/// What an instance refused, with the instance's name.
+type InstanceError = (String, rspice_veriloga::vm::VmError);
+
+/// The solution every instance was last evaluated at.
+///
+/// A time step evaluates each instance at its solution to prove the residual,
+/// again to look for events and finish requests, and again before it accepts
+/// the state. Nothing is set in between, so the later two find what the first
+/// left.
+#[derive(Debug, Default)]
+struct LastEvaluation {
+    at: Vec<Value>,
+    /// Whether every instance still is as that evaluation left it.
+    stands: bool,
+    /// The instances a further evaluation there would change
+    /// ([`VerilogADevice::evaluation_repeats`]), which are evaluated again.
+    unrepeatable: Vec<usize>,
+}
+
+impl LastEvaluation {
+    fn stands_at(&self, solution: &[Value]) -> bool {
+        self.stands
+            && self.at.len() == solution.len()
+            && std::iter::zip(&self.at, solution).all(|(at, value)| at.to_bits() == value.to_bits())
+    }
 }
 
 /// What [`VerilogADevices::set_analysis_point`] sets on every instance.
@@ -226,6 +255,8 @@ impl Clone for Instances {
             noise,
             stimulus,
             point,
+            // A copy is evaluated on its own.
+            evaluated: _,
         } = self;
         Self {
             devices: devices.clone(),
@@ -233,6 +264,7 @@ impl Clone for Instances {
             noise: noise.clone(),
             stimulus: stimulus.clone(),
             point: *point,
+            evaluated: LastEvaluation::default(),
         }
     }
 
@@ -243,12 +275,14 @@ impl Clone for Instances {
             noise,
             stimulus,
             point,
+            evaluated: _,
         } = source;
         self.devices.clone_from(devices);
         self.small_signal.clone_from(small_signal);
         self.noise.clone_from(noise);
         self.stimulus.clone_from(stimulus);
         self.point = *point;
+        self.evaluated.stands = false;
     }
 }
 
@@ -258,7 +292,56 @@ impl Instances {
         self.noise.forget();
         self.stimulus.forget();
         self.point = None;
+        self.evaluated.stands = false;
         &mut self.devices
+    }
+
+    /// Every instance has just been evaluated at `solution`.
+    fn note_evaluation(&mut self, solution: &[Value]) {
+        let LastEvaluation {
+            at,
+            stands,
+            unrepeatable,
+        } = &mut self.evaluated;
+        at.clear();
+        at.extend_from_slice(solution);
+        unrepeatable.clear();
+        unrepeatable.extend(
+            self.devices
+                .iter()
+                .enumerate()
+                .filter(|(_, device)| !device.evaluation_repeats())
+                .map(|(index, _)| index),
+        );
+        *stands = true;
+    }
+
+    /// Evaluate at `solution` every instance that is not already as an
+    /// evaluation there leaves it.
+    fn evaluate(&mut self, solution: &[Value]) -> Result<(), InstanceError> {
+        let evaluate = |device: &mut VerilogADevice| {
+            device
+                .try_stamp(solution, |_, _, _| {}, |_, _| {})
+                .map_err(|error| (device.name.to_string(), error))
+        };
+        if !self.evaluated.stands_at(solution) {
+            self.edit().iter_mut().try_for_each(evaluate)?;
+            self.note_evaluation(solution);
+            return Ok(());
+        }
+        #[cfg(debug_assertions)]
+        for (index, device) in self.devices.iter().enumerate() {
+            assert!(
+                self.evaluated.unrepeatable.contains(&index) || device.evaluation_stands(solution),
+                "a second evaluation of '{}' at one point differs from the first",
+                device.name
+            );
+        }
+        // The rest are as they were, so the evaluation goes on standing.
+        for &index in &self.evaluated.unrepeatable {
+            evaluate(&mut self.devices[index])?;
+        }
+        Ok(())
     }
 }
 
@@ -604,8 +687,32 @@ impl VerilogADevices {
         }
     }
 
+    /// Evaluate every instance at `solution` without stamping it.
+    pub(crate) fn evaluate_at(&mut self, solution: &[Value]) -> Result<(), InstanceError> {
+        self.devices.evaluate(solution)
+    }
+
+    /// Publish the module variables of instance `index` at its last
+    /// evaluation. The pass computes what the evaluation left out and
+    /// changes nothing the evaluation found, so that one goes on standing.
+    pub(crate) fn observe_variables(
+        &mut self,
+        index: usize,
+        artifact: &rspice_veriloga::canonical_ir::CanonicalIrArtifact,
+    ) -> Result<&VerilogADevice, InstanceError> {
+        let device = &mut self.devices.devices[index];
+        match device.observe_variables(artifact) {
+            Ok(()) => Ok(device),
+            Err(error) => Err((device.name.to_string(), error)),
+        }
+    }
+
     /// Update voltages for all devices
     pub fn update_all_voltages(&mut self, circuit_voltages: &[Value]) {
+        // Evaluated there, every instance holds these voltages already.
+        if self.devices.evaluated.stands_at(circuit_voltages) {
+            return;
+        }
         for device in self.devices.edit() {
             device.update_all_voltages(circuit_voltages);
         }
@@ -630,6 +737,10 @@ impl VerilogADevices {
                 device
                     .try_stamp_with_mode(circuit_voltages, &mut matrix_add, &mut rhs_add, mode)
                     .map_err(|error| stamp_failure(device, circuit_voltages, &error))?;
+            }
+            // The static probe evaluates copies.
+            if mode != VerilogAEvaluationMode::StaticDaeProbe {
+                self.devices.note_evaluation(circuit_voltages);
             }
             return Ok(());
         }
@@ -1059,5 +1170,53 @@ endmodule
         assert!(std::sync::Arc::ptr_eq(&first, &again));
         let last = set(&mut devices, true);
         assert!(!std::sync::Arc::ptr_eq(&first, &last));
+    }
+}
+
+#[cfg(all(test, feature = "veriloga"))]
+mod repeated_evaluation_tests {
+    use super::{Compiler, VerilogADevice, VerilogADevices};
+
+    fn instance(name: &str, body: &str) -> VerilogADevice {
+        let source = format!(
+            "module m(p, n); inout p, n; electrical p, n; analog I(p, n) <+ {body}; endmodule"
+        );
+        let compiler = Compiler::default();
+        let model = compiler.compile(&source).expect("compile the fixture");
+        let artifact = compiler
+            .compile_canonical_ir(&source)
+            .expect("canonical IR of the fixture");
+        let mut device =
+            VerilogADevice::try_new_with_canonical_ir(name, model, &artifact, &[1, 0]).unwrap();
+        device.try_set_analysis_type(2).unwrap();
+        device.try_set_time(1.0e-9).unwrap();
+        device.try_set_timestep(1.0e-9).unwrap();
+        device
+    }
+
+    /// A time step evaluates its solution three times. The later two run only
+    /// the instances they would change, until something edits an instance or
+    /// the point is another.
+    #[test]
+    fn an_evaluation_stands_until_the_point_or_an_instance_changes() {
+        let mut devices = VerilogADevices::new();
+        devices.add(instance("x1", "ddt(1.0e-12 * V(p, n))"));
+        devices.add(instance(
+            "x2",
+            "1.0e-14 * (exp($limit(V(p, n), \"pnjlim\", 0.025, 0.6) / 0.025) - 1.0)",
+        ));
+        let at = [0.5];
+        devices.evaluate_at(&at).unwrap();
+        assert!(devices.devices.evaluated.stands_at(&at));
+        assert!(!devices.devices.evaluated.stands_at(&[0.4]));
+        assert_eq!(devices.devices.evaluated.unrepeatable, [1]);
+        devices.evaluate_at(&at).unwrap();
+        devices.update_all_voltages(&at);
+        assert!(devices.devices.evaluated.stands_at(&at));
+
+        let copy = devices.clone();
+        assert!(!copy.devices.evaluated.stands_at(&at));
+        let _ = devices.iter_mut();
+        assert!(!devices.devices.evaluated.stands_at(&at));
     }
 }

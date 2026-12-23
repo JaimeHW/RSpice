@@ -2655,6 +2655,56 @@ impl VmContext {
         self.event_lane_after.get(position).copied()
     }
 
+    /// Whether an evaluation records anything a host acts on or reads once
+    /// per evaluation: a task, a file operation, a random draw or an
+    /// assignment.
+    pub(crate) fn records_tasks(&self) -> bool {
+        self.analog_effects.is_some()
+            || self.analog_occurrences.is_some()
+            || self.analog_files.is_some()
+            || self.analog_system.is_some()
+    }
+
+    /// Whether both contexts hold one evaluation's results, to the bit.
+    #[cfg(debug_assertions)]
+    pub(crate) fn holds_the_candidate_of(&self, other: &Self) -> bool {
+        let values = |context: &Self| {
+            [
+                &context.voltages,
+                &context.internal_voltages,
+                &context.branch_current_values,
+                &context.currents,
+                &context.terminal_pair_currents,
+                &context.variables,
+                &context.state_values,
+                &context.state_derivatives,
+                &context.state_older_candidate,
+            ]
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let operators = |context: &Self| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                context.state_candidate_valid,
+                context.idtmod_origins,
+                context.delay_buffers,
+                context.transition_filters,
+                context.slew_filters,
+                context.cross_detectors,
+                context.laplace_filters,
+                context.zi_filters,
+                context.timer_event_bound,
+                context.event_lane_after,
+            )
+        };
+        values(self) == values(other) && operators(self) == operators(other)
+    }
+
     /// Whether the latest evaluation deferred an analog event.
     pub(crate) fn deferred_an_event(&self) -> bool {
         self.event_deferral & EVENT_DEFERRED != 0

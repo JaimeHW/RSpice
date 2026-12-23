@@ -9922,6 +9922,33 @@ impl VerilogADevice {
         result
     }
 
+    /// Whether a second evaluation at the point of the last one, with nothing
+    /// set in between, finds what that one found and leaves the instance as
+    /// it is, in any mode that evaluates the dynamic operators.
+    ///
+    /// An evaluation starts from the accepted state and replaces the last
+    /// one's candidate, so it does, unless the module has a named limiter,
+    /// which starts from what the last evaluation left and which only some
+    /// modes apply, or performs a task, whose record is kept per evaluation.
+    pub fn evaluation_repeats(&self) -> bool {
+        self.facts.named_limiter_slots(&self.model).is_empty()
+            && !self.limits_newton_steps()
+            && !self.context.records_tasks()
+            && self.context.periodic_frame.is_none()
+            && self.context.small_signal_tape.is_none()
+    }
+
+    /// Whether evaluating a copy at `circuit_voltages` leaves it as this
+    /// instance is: what [`Self::evaluation_repeats`] says of its last
+    /// evaluation there.
+    #[cfg(debug_assertions)]
+    pub fn evaluation_stands(&self, circuit_voltages: &[f64]) -> bool {
+        let mut copy = self.clone();
+        copy.try_stamp(circuit_voltages, |_, _, _| {}, |_, _| {})
+            .is_ok()
+            && copy.context.holds_the_candidate_of(&self.context)
+    }
+
     /// Record what the evaluation about to run finds of each `ddt`, where a
     /// transient step integrates one.
     fn begin_charge_load(&mut self, mode: crate::vm::VerilogAEvaluationMode) {

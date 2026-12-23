@@ -5058,35 +5058,37 @@ impl CircuitData {
     /// history as the step integrated it, before acceptance moves it on.
     #[cfg(feature = "veriloga")]
     pub(crate) fn evaluate_veriloga_timepoint(&mut self, solution: &[Value]) -> Result<(), String> {
-        for device in self.veriloga_devices.iter_mut() {
-            device
-                .try_stamp(solution, |_, _, _| {}, |_, _| {})
-                .map_err(|error| {
-                    format!(
-                        "Verilog-A device '{}' final timepoint evaluation failed: {error}",
-                        device.name
-                    )
-                })?;
-            let Some(reads) = self
-                .veriloga_variable_reads
-                .iter_mut()
-                .find(|reads| reads.instance.eq_ignore_ascii_case(&device.name))
-                .filter(|reads| !reads.variables.is_empty())
+        self.veriloga_devices
+            .evaluate_at(solution)
+            .map_err(|(name, error)| {
+                format!("Verilog-A device '{name}' final timepoint evaluation failed: {error}")
+            })?;
+        for reads in &mut self.veriloga_variable_reads {
+            if reads.variables.is_empty() {
+                continue;
+            }
+            let Some(index) = self
+                .veriloga_devices
+                .iter()
+                .position(|device| reads.instance.eq_ignore_ascii_case(&device.name))
             else {
                 continue;
             };
             let Some(artifact) = self
                 .veriloga_instance_modules
-                .get(&device.name.to_ascii_lowercase())
+                .get(&reads.instance.to_ascii_lowercase())
             else {
                 continue;
             };
-            device.observe_variables(artifact).map_err(|error| {
-                format!(
-                    "the variables of the Verilog-A instance '{}' could not be read: {error}",
-                    device.name
-                )
-            })?;
+            let device = self
+                .veriloga_devices
+                .observe_variables(index, artifact)
+                .map_err(|(name, error)| {
+                    format!(
+                        "the variables of the Verilog-A instance '{name}' could not be read: \
+                         {error}"
+                    )
+                })?;
             let multiplicity = device.multiplicity();
             reads.values.clear();
             for name in &reads.variables {

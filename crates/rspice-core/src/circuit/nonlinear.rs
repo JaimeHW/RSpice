@@ -1889,10 +1889,8 @@ impl CircuitData {
         }
         #[cfg(feature = "veriloga")]
         {
+            // Each instance takes its unknowns from `voltages` as it stamps.
             let veriloga_devices = self.veriloga_devices_mut();
-            if stamp_mode != NonlinearStampMode::StaticDaeProbe {
-                veriloga_devices.update_all_voltages(voltages);
-            }
             let evaluation_mode = match stamp_mode {
                 NonlinearStampMode::LimitedNewton => {
                     crate::device::veriloga::VerilogAEvaluationMode::NewtonLimited
