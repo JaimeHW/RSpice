@@ -752,7 +752,7 @@ fn enforce(
     // fitted again around it.
     if let Some(constant) = bounded_constant(model, problem.margin) {
         *model = problem
-            .identify_with_constant(&model.poles, &constant, abort)?
+            .identify_around(&model.poles, Some(&constant), abort)?
             .0;
     }
     if model.order() == 0 {

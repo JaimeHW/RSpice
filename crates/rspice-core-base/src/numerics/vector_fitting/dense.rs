@@ -40,8 +40,47 @@ impl Matrix {
     }
 
     #[inline]
-    fn column_mut(&mut self, col: usize) -> &mut [f64] {
+    pub fn column_mut(&mut self, col: usize) -> &mut [f64] {
         &mut self.data[col * self.rows..(col + 1) * self.rows]
+    }
+
+    /// The rows from `row` down.
+    pub fn rows_from(&self, row: usize) -> Self {
+        let row = row.min(self.rows);
+        let mut data = Vec::with_capacity((self.rows - row) * self.cols);
+        for col in 0..self.cols {
+            data.extend_from_slice(&self.column(col)[row..]);
+        }
+        Self {
+            rows: self.rows - row,
+            cols: self.cols,
+            data,
+        }
+    }
+
+    /// Put the rows in the order of the column each starts in, and those of
+    /// `beside` with them. A reflector then ends where the rows with nothing
+    /// in its column begin, which is early in a matrix of a few triangles.
+    pub fn stagger(&mut self, beside: &mut Self) {
+        let starts: Vec<usize> = (0..self.rows)
+            .map(|row| {
+                (0..self.cols)
+                    .find(|&col| self.at(row, col) != 0.0)
+                    .unwrap_or(self.cols)
+            })
+            .collect();
+        if starts.is_sorted() {
+            return;
+        }
+        let mut order: Vec<usize> = (0..self.rows).collect();
+        order.sort_by_key(|&row| starts[row]);
+        for matrix in [self, beside] {
+            for col in 0..matrix.cols {
+                let column = matrix.column(col);
+                let moved: Vec<f64> = order.iter().map(|&row| column[row]).collect();
+                matrix.column_mut(col).copy_from_slice(&moved);
+            }
+        }
     }
 }
 
@@ -140,12 +179,60 @@ pub(super) fn damped_least_squares(
             rhs.set(row, col, b.at(row, col));
         }
     }
+    stacked.stagger(&mut rhs);
     let mut x = least_squares(stacked, rhs, abort)?;
     for (i, scale) in scales.iter().enumerate() {
         for col in 0..b.cols {
             x.set(i, col, x.at(i, col) / scale);
         }
     }
+    Ok(x)
+}
+
+/// The least-squares solution of `a·x = b` for the matrix `qr` is the
+/// factorization of, damped as in [`damped_least_squares`]. An `equality`,
+/// `g` and `value`, asks for `gᵀ·x = value` exactly, which the first unknown
+/// meets whatever the others are; `g` is not zero there.
+///
+/// `Q` changes no length, so the triangle and the rows of `Qᵀ·b` beside it
+/// stand for all of `a` and `b`: what is left to solve is as large as `x`,
+/// however many rows `a` has.
+pub(super) fn damped_solution(
+    qr: &HouseholderQr,
+    mut b: Matrix,
+    equality: Option<(&[f64], f64)>,
+    damping: f64,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<f64>, FitError> {
+    turn(qr, &mut b, abort)?;
+    let (rows, n) = (qr.rows().min(qr.cols()), qr.cols());
+    let first = usize::from(equality.is_some());
+    let mut a = Matrix::zeros(rows, n - first);
+    let mut left = Matrix::zeros(rows, 1);
+    for row in 0..rows {
+        left.set(row, 0, b.at(row, 0));
+    }
+    for col in first..n {
+        for row in 0..rows.min(col + 1) {
+            a.set(row, col - first, qr.r(row, col));
+        }
+    }
+    // `x₀ = (value − Σ g_n·x_n)/g₀`. The first column has its one number in
+    // the first row.
+    if let Some((g, value)) = equality {
+        let lead = qr.r(0, 0) / g[0];
+        left.set(0, 0, left.at(0, 0) - lead * value);
+        for (col, g) in g[1..].iter().enumerate() {
+            a.set(0, col, a.at(0, col) - lead * g);
+        }
+    }
+    let rest = damped_least_squares(a, left, damping, abort)?;
+    let mut x = Vec::with_capacity(n);
+    if let Some((g, value)) = equality {
+        let others: f64 = g[1..].iter().zip(rest.column(0)).map(|(g, x)| g * x).sum();
+        x.push((value - others) / g[0]);
+    }
+    x.extend_from_slice(rest.column(0));
     Ok(x)
 }
 

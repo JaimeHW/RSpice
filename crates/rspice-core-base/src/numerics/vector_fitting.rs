@@ -331,6 +331,12 @@ pub fn clip_singular_values(matrix: &[Complex64], n: usize, limit: f64) -> Vec<C
 /// outside it, too little to move a fit the data does determine.
 const RESIDUE_DAMPING: f64 = 1e-8;
 
+/// The most numbers of factored numerators kept from the residues of a set of
+/// poles to the poles' next move, a quarter of a gigabyte: room for every one
+/// but of a network of many ports with many samples, whose others are factored
+/// again.
+const NUMERATORS_KEPT: usize = 1 << 25;
+
 /// The most poles tried, with the data's delays and without, before a search
 /// for more. A line takes four or five for each turn its phase makes across
 /// the band, so this many follow some fifteen turns; a search for more can
@@ -915,6 +921,33 @@ impl Extraction<'_> {
     }
 }
 
+/// One of the numbers a fit solves for in an entry.
+#[derive(Clone, Copy)]
+struct Unknown {
+    /// Its arrival, in the entry's order.
+    arrival: usize,
+    /// 0 for the arrival's constant term, and `n + 1` for its coefficient of
+    /// the basis function `n`.
+    term: usize,
+}
+
+/// What the residues for a set of poles were found from. The poles' next move
+/// needs the same factors: its unknowns are a numerator like the model's and a
+/// scaling function.
+struct Numerators {
+    /// The poles' basis functions at every sample.
+    basis_rows: Vec<Vec<Complex64>>,
+    /// What holds each arrival above the band ([`Problem::held`]).
+    held: Option<HouseholderQr>,
+    /// Whether the constant terms were given and so are not unknowns.
+    constants_given: bool,
+    /// The term of the first arrival that follows from the DC value.
+    eliminated: Option<usize>,
+    /// Each entry's factored numerator; none for one solved as another or
+    /// past [`NUMERATORS_KEPT`].
+    factors: Vec<Option<HouseholderQr>>,
+}
+
 impl Problem {
     fn new(
         samples: &Samples<'_>,
@@ -1173,8 +1206,8 @@ impl Problem {
 
     /// What asks an arrival to be small above the band, a unit response there
     /// counting as one tolerance at a sample: the triangle `R`, one column
-    /// for each coefficient and one for the constant term, for which
-    /// `|R·(c, d)|²` is the sum of its squares over [`Self::beyond`]. `None`
+    /// for the constant term and one for each coefficient, for which
+    /// `|R·(d, c)|²` is the sum of its squares over [`Self::beyond`]. `None`
     /// where every entry is one arrival, whose poles the band alone decides.
     ///
     /// The band says little of what a long line does above it, and a model
@@ -1191,11 +1224,11 @@ impl Problem {
         let order = basis::order(poles);
         let mut rows = Matrix::zeros((2 * beyond.len()).max(order + 1), order + 1);
         for (i, (_, row)) in beyond.iter().enumerate() {
+            rows.set(2 * i, 0, 1.0);
             for (n, phi) in row.iter().enumerate() {
-                rows.set(2 * i, n, phi.re);
-                rows.set(2 * i + 1, n, phi.im);
+                rows.set(2 * i, n + 1, phi.re);
+                rows.set(2 * i + 1, n + 1, phi.im);
             }
-            rows.set(2 * i, order, 1.0);
         }
         dense::factor(rows, abort).map(Some)
     }
@@ -1316,13 +1349,14 @@ impl Problem {
         if let Some(order) = options.order {
             let order = order.min(supported);
             if order == 0 {
-                return self.identify(&[], abort);
+                let (model, report, _) = self.identify(&[], abort)?;
+                return Ok((model, report));
             }
             let mut poles = self.starting_poles(order);
             return self.settle_poles(&mut poles, 10, abort);
         }
         // A constant first: an attenuator or a thru needs no poles.
-        let (mut best_model, mut best_report) = self.identify(&[], abort)?;
+        let (mut best_model, mut best_report, _) = self.identify(&[], abort)?;
         if best_report.worst_error <= 1.0 {
             return Ok((best_model, best_report));
         }
@@ -1484,14 +1518,16 @@ impl Problem {
         iterations: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
-        let mut best = self.identify(poles, abort)?;
+        let (model, report, mut numerators) = self.identify(poles, abort)?;
+        let mut best = (model, report);
         for _ in 0..iterations {
-            let moved = self.relocate(poles, abort)?;
+            let moved = self.relocate(poles, numerators, abort)?;
             let change = pole_change(poles, &moved);
             *poles = moved;
-            let candidate = self.identify(poles, abort)?;
-            if candidate.1.worst_error < best.1.worst_error {
-                best = candidate;
+            let (model, report, next) = self.identify(poles, abort)?;
+            numerators = next;
+            if report.worst_error < best.1.worst_error {
+                best = (model, report);
             }
             if change < 1e-6 || best.1.worst_error <= 1.0 {
                 break;
@@ -1587,31 +1623,31 @@ impl Problem {
     /// with every entry, in the fast form, and return its zeros as the new
     /// poles. A fixed constant term is taken out of each entry first and the
     /// rest fitted without one, so the model tends to it far above the band.
-    fn relocate(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Vec<Pole>, FitError> {
+    /// `numerators` are those the residues for `poles` were found from.
+    fn relocate(
+        &self,
+        poles: &[Pole],
+        numerators: Numerators,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Pole>, FitError> {
         let order = basis::order(poles);
+        if order == 0 {
+            return Ok(Vec::new());
+        }
         let samples = self.sample_count();
         let width = order + 1;
-        // Each arrival's columns in the numerator: the basis, and its
-        // constant when free.
-        let columns = order + usize::from(self.fixed_constant.is_none());
         let rows = self.responses.len() * width + 1;
-        let basis_rows = self.basis_rows(poles);
-        let held = self.held(poles, abort)?;
+        let basis_rows = &numerators.basis_rows;
         let mut stacked = Matrix::zeros(rows, width);
         let mut energy = 0.0;
-        for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
+        for (entry, weights) in self.weights.iter().enumerate() {
             poll(abort)?;
-            // What the numerator's constant leaves of each sample.
-            let targets: Vec<Complex64> = (0..samples)
-                .map(|i| match &self.fixed_constant {
-                    Some(constant) => response[i] - self.constant_at(entry, i, &constant[entry]),
-                    None => response[i],
-                })
-                .collect();
+            let given = self.fixed_constant.as_deref();
+            let targets = self.targets(entry, given);
             for (f, w) in targets.iter().zip(weights) {
                 energy += (f * w).norm_sqr();
             }
-            if let Some(other) = self.solved_as(entry, self.fixed_constant.as_deref()) {
+            if let Some(other) = self.solved_as(entry, given) {
                 for r in 0..width {
                     for c in r..width {
                         let value = stacked.at(other * width + r, c);
@@ -1620,58 +1656,35 @@ impl Problem {
                 }
                 continue;
             }
-            let later = &self.later[entry];
-            let numerator = (later.len() + 1) * columns;
-            let above = if held.is_some() {
-                numerator / columns * width
-            } else {
-                0
+            let made;
+            let numerator = match &numerators.factors[entry] {
+                Some(numerator) => numerator,
+                None => {
+                    made = self.numerator(entry, &numerators, abort)?;
+                    &made
+                }
             };
-            let mut a = Matrix::zeros(2 * samples + above, numerator + width);
-            if let Some(held) = &held {
-                for m in 0..=later.len() {
-                    for r in 0..width {
-                        for n in r..columns {
-                            a.set(2 * samples + m * width + r, m * columns + n, held.r(r, n));
-                        }
-                    }
+            // The scaling function's columns, brought to where the
+            // numerator's leave them: what is under the numerator's rows is
+            // the scaling function's alone.
+            let mut scaling = Matrix::zeros(numerator.rows(), width);
+            for (i, (f, w)) in targets.iter().zip(weights).enumerate() {
+                for n in 0..width {
+                    let g = match basis_rows[i].get(n) {
+                        Some(phi) => -(f * (phi * w)),
+                        None => -(f * w),
+                    };
+                    scaling.set(i, n, g.re);
+                    scaling.set(samples + i, n, g.im);
                 }
             }
-            for i in 0..samples {
-                let w = weights[i];
-                let f = targets[i];
-                for (n, phi) in basis_rows[i].iter().enumerate() {
-                    let phi = phi * w;
-                    a.set(i, n, phi.re);
-                    a.set(samples + i, n, phi.im);
-                    let g = -(f * phi);
-                    a.set(i, numerator + n, g.re);
-                    a.set(samples + i, numerator + n, g.im);
-                }
-                if columns > order {
-                    a.set(i, order, w);
-                }
-                for (m, turn) in later.iter().enumerate() {
-                    let first = (m + 1) * columns;
-                    let turn = turn[i] * w;
-                    for (n, phi) in basis_rows[i].iter().enumerate() {
-                        let phi = phi * turn;
-                        a.set(i, first + n, phi.re);
-                        a.set(samples + i, first + n, phi.im);
-                    }
-                    if columns > order {
-                        a.set(i, first + order, turn.re);
-                        a.set(samples + i, first + order, turn.im);
-                    }
-                }
-                let g = -(f * w);
-                a.set(i, numerator + order, g.re);
-                a.set(samples + i, numerator + order, g.im);
-            }
-            let qr = dense::factor(a, abort)?;
-            for r in 0..width {
+            dense::turn(numerator, &mut scaling, abort)?;
+            let left = scaling.rows_from(numerator.cols());
+            let height = left.rows.min(width);
+            let qr = dense::factor(left, abort)?;
+            for r in 0..height {
                 for c in r..width {
-                    stacked.set(entry * width + r, c, qr.r(numerator + r, numerator + c));
+                    stacked.set(entry * width + r, c, qr.r(r, c));
                 }
             }
         }
@@ -1686,7 +1699,9 @@ impl Problem {
         stacked.set(last, order, scale * samples as f64);
         let mut rhs = Matrix::zeros(rows, 1);
         rhs.set(last, 0, scale * samples as f64);
-        let solution = dense::least_squares(stacked.clone(), rhs, abort)?;
+        let mut staggered = stacked.clone();
+        staggered.stagger(&mut rhs);
+        let solution = dense::least_squares(staggered, rhs, abort)?;
         let mut d = solution.at(order, 0);
         let mut c: Vec<f64> = (0..order).map(|n| solution.at(n, 0)).collect();
         // A vanishing or enormous d̃ is fixed at the bound and c̃ refitted
@@ -1744,251 +1759,199 @@ impl Problem {
             .collect()
     }
 
+    /// Entry `entry`'s samples, less what the constant terms `given` add up to
+    /// there.
+    fn targets(&self, entry: usize, given: Option<&[Vec<f64>]>) -> Vec<Complex64> {
+        let response = &self.responses[entry];
+        match given {
+            Some(given) => (0..response.len())
+                .map(|i| response[i] - self.constant_at(entry, i, &given[entry]))
+                .collect(),
+            None => response.clone(),
+        }
+    }
+
+    /// The unknowns of entry `entry`'s numerator with `order` poles, each a
+    /// column of its matrix. The one `eliminated`, of the first arrival, comes
+    /// first.
+    fn unknowns(
+        &self,
+        entry: usize,
+        order: usize,
+        constants_given: bool,
+        eliminated: Option<usize>,
+    ) -> Vec<Unknown> {
+        let least = usize::from(constants_given);
+        let mut unknowns: Vec<Unknown> = (0..=self.later[entry].len())
+            .flat_map(|arrival| (least..=order).map(move |term| Unknown { arrival, term }))
+            .collect();
+        if let Some(term) = eliminated {
+            unknowns[..=term - least].rotate_right(1);
+        }
+        unknowns
+    }
+
+    /// Entry `entry`'s numerator factored: every unknown's basis function,
+    /// turned as its arrival is, at every sample over the sample's tolerance,
+    /// real parts over imaginary ones, and under them what holds each arrival
+    /// above the band.
+    fn numerator(
+        &self,
+        entry: usize,
+        numerators: &Numerators,
+        abort: &dyn AbortSignal,
+    ) -> Result<HouseholderQr, FitError> {
+        let Numerators {
+            basis_rows, held, ..
+        } = numerators;
+        let samples = self.sample_count();
+        let order = basis_rows.first().map_or(0, Vec::len);
+        let unknowns = self.unknowns(
+            entry,
+            order,
+            numerators.constants_given,
+            numerators.eliminated,
+        );
+        let (later, weights) = (&self.later[entry], &self.weights[entry]);
+        let above = match held {
+            Some(_) => (later.len() + 1) * (order + 1),
+            None => 0,
+        };
+        let mut a = Matrix::zeros(2 * samples + above, unknowns.len());
+        for (column, unknown) in unknowns.iter().enumerate() {
+            let values = a.column_mut(column);
+            for (i, w) in weights.iter().enumerate() {
+                let value = match unknown.term.checked_sub(1) {
+                    Some(n) => basis_rows[i][n] * w,
+                    None => Complex64::from(*w),
+                };
+                let value = match unknown.arrival.checked_sub(1) {
+                    Some(m) => value * later[m][i],
+                    None => value,
+                };
+                values[i] = value.re;
+                values[samples + i] = value.im;
+            }
+            if let Some(held) = held {
+                let first = 2 * samples + unknown.arrival * (order + 1);
+                for r in 0..=unknown.term {
+                    values[first + r] = held.r(r, unknown.term);
+                }
+            }
+        }
+        dense::factor(a, abort)
+    }
+
     /// The residues and constants for fixed `poles`, by weighted least
     /// squares per entry, with the DC value held exactly when it is given;
-    /// and how close the model comes.
+    /// how close the model comes; and what they were found from, which
+    /// [`Self::relocate`] goes on from.
     fn identify(
         &self,
         poles: &[Pole],
         abort: &dyn AbortSignal,
-    ) -> Result<(RationalModel, FitReport), FitError> {
-        match &self.fixed_constant {
-            Some(constants) => self.identify_with_constant(poles, constants, abort),
-            None => self.identify_damped(poles, RESIDUE_DAMPING, abort),
-        }
+    ) -> Result<(RationalModel, FitReport, Numerators), FitError> {
+        self.identify_around(poles, self.fixed_constant.as_deref(), abort)
     }
 
-    /// [`Self::identify`] with the residues asked to be small with weight
-    /// `damping` against columns of unit length.
-    fn identify_damped(
+    /// [`Self::identify`] with the constant terms `given`, or fitted with the
+    /// residues.
+    fn identify_around(
         &self,
         poles: &[Pole],
-        damping: f64,
+        given: Option<&[Vec<f64>]>,
         abort: &dyn AbortSignal,
-    ) -> Result<(RationalModel, FitReport), FitError> {
+    ) -> Result<(RationalModel, FitReport, Numerators), FitError> {
         let order = basis::order(poles);
         let samples = self.sample_count();
-        let basis_rows = self.basis_rows(poles);
+        // The constant's basis function is 1, and the poles' are real at DC.
         let mut at_dc = Vec::new();
         basis::evaluate(poles, Complex64::new(0.0, 0.0), &mut at_dc);
-        let free_constant = self.dc.is_none();
-        let held = self.held(poles, abort)?;
-        let mut coefficients = Vec::with_capacity(self.responses.len());
-        let mut constants = Vec::with_capacity(self.responses.len());
-        for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
+        let at_dc: Vec<f64> = std::iter::once(1.0)
+            .chain(at_dc.iter().map(|value| value.re))
+            .collect();
+        // With a DC value one unknown of the first arrival is what the others
+        // leave of it: the constant, or where that is given the residue whose
+        // basis function weighs most at DC.
+        let eliminated = match (&self.dc, given) {
+            (None, _) => None,
+            (Some(_), None) => Some(0),
+            (Some(_), Some(_)) => (1..=order)
+                .max_by(|&a, &b| at_dc[a].abs().total_cmp(&at_dc[b].abs()))
+                .filter(|&term| at_dc[term] != 0.0),
+        };
+        let mut numerators = Numerators {
+            basis_rows: self.basis_rows(poles),
+            held: self.held(poles, abort)?,
+            constants_given: given.is_some(),
+            eliminated,
+            factors: Vec::with_capacity(self.responses.len()),
+        };
+        let mut room = NUMERATORS_KEPT;
+        let mut coefficients: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
+        let mut constants: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
+        for (entry, weights) in self.weights.iter().enumerate() {
             poll(abort)?;
-            if let Some(other) = self.solved_as(entry, None) {
-                coefficients.push(Vec::clone(&coefficients[other]));
-                constants.push(Vec::clone(&constants[other]));
+            if let Some(other) = self.solved_as(entry, given) {
+                coefficients.push(coefficients[other].clone());
+                constants.push(constants[other].clone());
+                numerators.factors.push(None);
                 continue;
             }
-            let target_dc = self.dc.as_ref().map(|dc| dc[entry]);
-            // The first arrival's coefficients and, when free, its constant;
-            // then each later one's coefficients and constant.
-            let later = &self.later[entry];
-            let first = order + usize::from(free_constant);
-            let width = first + later.len() * (order + 1);
-            if width == 0 {
-                coefficients.push(Vec::new());
-                constants.push(vec![target_dc.unwrap_or(0.0)]);
-                continue;
-            }
-            let above = if held.is_some() {
-                (later.len() + 1) * (order + 1)
+            let arrivals = self.later[entry].len() + 1;
+            let unknowns = self.unknowns(entry, order, given.is_some(), eliminated);
+            let gradient: Vec<f64> = unknowns.iter().map(|unknown| at_dc[unknown.term]).collect();
+            // What the terms given leave of the DC value for the unknowns.
+            let left = self.dc.as_ref().map(|dc| {
+                let given = given.map_or(0.0, |given| given[entry].iter().sum::<f64>());
+                dc[entry] - given
+            });
+            let equality = left
+                .filter(|_| eliminated.is_some())
+                .map(|left| (&gradient[..], left));
+            let mut kept = None;
+            let solution = if unknowns.len() == usize::from(equality.is_some()) {
+                equality
+                    .iter()
+                    .map(|(gradient, left)| left / gradient[0])
+                    .collect()
             } else {
-                0
+                let numerator = self.numerator(entry, &numerators, abort)?;
+                let mut target = Matrix::zeros(numerator.rows(), 1);
+                for (i, (f, w)) in self.targets(entry, given).iter().zip(weights).enumerate() {
+                    let f = f * w;
+                    target.set(i, 0, f.re);
+                    target.set(samples + i, 0, f.im);
+                }
+                if let (Some(held), Some(given)) = (&numerators.held, given) {
+                    for (arrival, d) in given[entry].iter().enumerate() {
+                        let row = 2 * samples + arrival * (order + 1);
+                        target.set(row, 0, -d * held.r(0, 0));
+                    }
+                }
+                let solution =
+                    dense::damped_solution(&numerator, target, equality, RESIDUE_DAMPING, abort)?;
+                if let Some(rest) = room.checked_sub(numerator.rows() * numerator.cols()) {
+                    room = rest;
+                    kept = Some(numerator);
+                }
+                solution
             };
-            let mut a = Matrix::zeros(2 * samples + above, width);
-            let mut b = Matrix::zeros(2 * samples + above, 1);
-            if let Some(held) = &held {
-                for r in 0..=order {
-                    // The first arrival's constant, when it is not free, is
-                    // what the rest leaves of the DC value.
-                    let left = if free_constant { 0.0 } else { held.r(r, order) };
-                    for (n, phi) in at_dc.iter().enumerate() {
-                        a.set(2 * samples + r, n, held.r(r, n) - left * phi.re);
-                    }
-                    if free_constant {
-                        a.set(2 * samples + r, order, held.r(r, order));
-                    }
-                    b.set(2 * samples + r, 0, -left * target_dc.unwrap_or(0.0));
-                    for m in 0..later.len() {
-                        let column = first + m * (order + 1);
-                        for n in 0..=order {
-                            let at_dc = at_dc.get(n).map_or(1.0, |phi| phi.re);
-                            a.set(2 * samples + r, column + n, -left * at_dc);
-                            let row = 2 * samples + (m + 1) * (order + 1) + r;
-                            a.set(row, column + n, held.r(r, n));
-                        }
-                    }
+            let mut row = vec![0.0; arrivals * order];
+            let mut terms = given.map_or_else(|| vec![0.0; arrivals], |given| given[entry].clone());
+            for (unknown, value) in unknowns.iter().zip(solution) {
+                match unknown.term.checked_sub(1) {
+                    Some(n) => row[unknown.arrival * order + n] = value,
+                    None => terms[unknown.arrival] = value,
                 }
             }
-            for i in 0..samples {
-                let w = weights[i];
-                for n in 0..order {
-                    let phi = match target_dc {
-                        Some(_) => basis_rows[i][n] - at_dc[n],
-                        None => basis_rows[i][n],
-                    } * w;
-                    a.set(i, n, phi.re);
-                    a.set(samples + i, n, phi.im);
-                }
-                if free_constant {
-                    a.set(i, order, w);
-                }
-                // The first constant makes up the DC value, so whatever a
-                // later arrival adds there it takes away.
-                for (m, turn) in later.iter().enumerate() {
-                    let column = first + m * (order + 1);
-                    for n in 0..=order {
-                        let phi = basis_rows[i].get(n).copied().unwrap_or(Complex64::ONE);
-                        let phi = match target_dc {
-                            Some(_) => {
-                                turn[i] * phi - at_dc.get(n).copied().unwrap_or(Complex64::ONE)
-                            }
-                            None => turn[i] * phi,
-                        } * w;
-                        a.set(i, column + n, phi.re);
-                        a.set(samples + i, column + n, phi.im);
-                    }
-                }
-                let f = (response[i] - target_dc.unwrap_or(0.0)) * w;
-                b.set(i, 0, f.re);
-                b.set(samples + i, 0, f.im);
-            }
-            let x = dense::damped_least_squares(a, b, damping, abort)?;
-            let mut row: Vec<f64> = (0..order).map(|n| x.at(n, 0)).collect();
-            let mut after = Vec::with_capacity(later.len());
-            for m in 0..later.len() {
-                let column = first + m * (order + 1);
-                row.extend((0..order).map(|n| x.at(column + n, 0)));
-                after.push(x.at(column + order, 0));
-            }
-            let d = match target_dc {
-                Some(dc) => {
-                    dc - row
-                        .iter()
-                        .zip(at_dc.iter().cycle())
-                        .map(|(c, phi)| c * phi.re)
-                        .sum::<f64>()
-                        - after.iter().sum::<f64>()
-                }
-                None => x.at(order, 0),
-            };
             coefficients.push(row);
-            constants.push(std::iter::once(d).chain(after).collect());
+            constants.push(terms);
+            numerators.factors.push(kept);
         }
         let model = self.model(poles.to_vec(), coefficients, constants);
-        let report = self.assess(&model, &basis_rows);
-        Ok((model, report))
-    }
-
-    /// The residues for fixed `poles` and fixed constant terms `constants`,
-    /// by weighted least squares per entry, with the DC value held exactly
-    /// when it is given; and how close the model comes.
-    fn identify_with_constant(
-        &self,
-        poles: &[Pole],
-        constants: &[Vec<f64>],
-        abort: &dyn AbortSignal,
-    ) -> Result<(RationalModel, FitReport), FitError> {
-        let order = basis::order(poles);
-        let samples = self.sample_count();
-        let basis_rows = self.basis_rows(poles);
-        let mut at_dc = Vec::new();
-        basis::evaluate(poles, Complex64::new(0.0, 0.0), &mut at_dc);
-        let h: Vec<f64> = at_dc.iter().map(|value| value.re).collect();
-        // With a DC value, the residue whose basis weighs most at DC is
-        // eliminated by `Σ c·φ(0) = dc - d`.
-        let pivot = (0..order).max_by(|&a, &b| h[a].abs().total_cmp(&h[b].abs()));
-        let above_band = self.held(poles, abort)?;
-        let mut coefficients = Vec::with_capacity(self.responses.len());
-        for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
-            poll(abort)?;
-            if let Some(other) = self.solved_as(entry, Some(constants)) {
-                coefficients.push(Vec::clone(&coefficients[other]));
-                continue;
-            }
-            let constants = &constants[entry];
-            let width = constants.len() * order;
-            let held = self
-                .dc
-                .as_ref()
-                .map(|dc| dc[entry] - constants.iter().sum::<f64>());
-            let eliminated = match (held, pivot) {
-                (Some(_), Some(p)) if h[p] != 0.0 => Some(p),
-                _ => None,
-            };
-            let free: Vec<usize> = (0..width).filter(|&n| Some(n) != eliminated).collect();
-            if free.is_empty() {
-                let mut row = vec![0.0; width];
-                if let (Some(p), Some(r)) = (eliminated, held) {
-                    row[p] = r / h[p];
-                }
-                coefficients.push(row);
-                continue;
-            }
-            let above = if above_band.is_some() {
-                constants.len() * (order + 1)
-            } else {
-                0
-            };
-            let mut a = Matrix::zeros(2 * samples + above, free.len());
-            let mut b = Matrix::zeros(2 * samples + above, 1);
-            if let Some(above_band) = &above_band {
-                for (m, d) in constants.iter().enumerate() {
-                    for r in 0..=order {
-                        let row = 2 * samples + m * (order + 1) + r;
-                        let at = |n: usize| above_band.r(r, n);
-                        let mut f = -d * at(order);
-                        if let (Some(p), Some(r), 0) = (eliminated, held, m) {
-                            f -= at(p) * (r / h[p]);
-                        }
-                        for (column, &n) in free.iter().enumerate() {
-                            let mut value = if n / order == m { at(n % order) } else { 0.0 };
-                            if let (Some(p), 0) = (eliminated, m) {
-                                value -= at(p) * (h[n % order] / h[p]);
-                            }
-                            a.set(row, column, value);
-                        }
-                        b.set(row, 0, f);
-                    }
-                }
-            }
-            for i in 0..samples {
-                let w = weights[i];
-                let basis_row = self.entry_row(entry, i, &basis_rows[i]);
-                let mut f = response[i] - self.constant_at(entry, i, constants);
-                if let (Some(p), Some(r)) = (eliminated, held) {
-                    f -= basis_row[p] * (r / h[p]);
-                }
-                for (column, &n) in free.iter().enumerate() {
-                    let mut phi = basis_row[n];
-                    if let Some(p) = eliminated {
-                        phi -= basis_row[p] * (h[n % order] / h[p]);
-                    }
-                    let phi = phi * w;
-                    a.set(i, column, phi.re);
-                    a.set(samples + i, column, phi.im);
-                }
-                let f = f * w;
-                b.set(i, 0, f.re);
-                b.set(samples + i, 0, f.im);
-            }
-            let x = dense::damped_least_squares(a, b, RESIDUE_DAMPING, abort)?;
-            let mut row = vec![0.0; width];
-            for (column, &n) in free.iter().enumerate() {
-                row[n] = x.at(column, 0);
-            }
-            if let (Some(p), Some(r)) = (eliminated, held) {
-                let rest: f64 = free.iter().map(|&n| h[n % order] * row[n]).sum();
-                row[p] = (r - rest) / h[p];
-            }
-            coefficients.push(row);
-        }
-        let model = self.model(poles.to_vec(), coefficients, constants.to_vec());
-        let report = self.assess(&model, &basis_rows);
-        Ok((model, report))
+        let report = self.assess(&model, &numerators.basis_rows);
+        Ok((model, report, numerators))
     }
 
     /// How far `model` is from the data, as a share of each sample's
