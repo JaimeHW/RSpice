@@ -10,8 +10,9 @@
 //! that would stand on anything the sheet draws there takes another side
 //! instead: the clear one that reads most nearly away from what its label
 //! connects to, or where none is clear the one it covers least on
-//! ([`placed_label_sides`]). The side is stored on the label, so the
-//! Inspector can still stand the name elsewhere.
+//! ([`placed_label_sides`]). Of the clear ones, a side where it would read as
+//! the name of another pin comes last. The side is stored on the label, so
+//! the Inspector can still stand the name elsewhere.
 //!
 //! An edit that turns a pin under a label, or carries a label onto a pin or
 //! a wire end, settles the side again ([`followed_label_sides`]). A label
@@ -302,9 +303,13 @@ pub fn pasted_label_sides<'s>(
             let rule = side_among(pins_now.at(now.pos), landed, now.pos, &symbol);
             let read = |rule: Option<Reading>| rule.map(|rule| rule.side);
             let turned = rule.filter(|_| read(then) != read(rule));
-            let first = turned.map_or(was.side, |rule| rule.side);
-            name.side
-                .set(sheet.clear_side(now, first, rule.map(|rule| rule.away)));
+            let side = if turned.is_none() && sheet.is_clear(now, was.side) {
+                was.side
+            } else {
+                let first = turned.map_or(was.side, |rule| rule.side);
+                sheet.clear_side(now, first, rule.map(|rule| rule.away))
+            };
+            name.side.set(side);
             (name.side.get() != now.side).then_some((now.id, name.side.get()))
         })
         .collect()
@@ -500,22 +505,30 @@ fn unit_step(reach: Point) -> Option<Point> {
 
 /// The way `component`'s lead runs from a pin whose end is at `at` into its
 /// body, as a unit step; `None` when no pin of it ends there.
-///
-/// A pin drawn by a symbol, authored or generated, runs in from the edge it
-/// is drawn against, turned with the instance. A part drawn from its kind
-/// has its leads run from each pin toward the middle of its body.
 fn pin_lead_at(
     component: &Component,
     symbol: Option<&ResolvedCellSymbol>,
     at: Point,
 ) -> Option<Point> {
-    if !component
+    component
         .terminal_positions_resolved(symbol)
         .iter()
         .any(|(_, tip)| *tip == at)
-    {
-        return None;
-    }
+        .then(|| lead_from(component, symbol, at))
+        .flatten()
+}
+
+/// The way the lead of `component`'s pin that ends at `at` runs into its
+/// body, as a unit step.
+///
+/// A pin drawn by a symbol, authored or generated, runs in from the edge it
+/// is drawn against, turned with the instance. A part drawn from its kind
+/// has its leads run from each pin toward the middle of its body.
+pub(super) fn lead_from(
+    component: &Component,
+    symbol: Option<&ResolvedCellSymbol>,
+    at: Point,
+) -> Option<Point> {
     let world = |offset: Point| component.pos + component.transform_point(offset);
     let drawn =
         component
@@ -870,6 +883,46 @@ mod tests {
                 line(5, (-20, -40), (-20, 40)),
             ]),
             NetLabelSide::Left
+        );
+    }
+
+    /// The bias and supply pins of a transconductance amplifier end side by
+    /// side. The supply's name stands by its own pin rather than level with
+    /// the bias pin, unless that is the only clear side or the one a copied
+    /// label has.
+    #[test]
+    fn a_name_stands_by_its_own_pin_and_not_in_line_with_the_next_one() {
+        let descriptor = functional_part("rspice.functional.ota").expect("the shipped amplifier");
+        let mut part = Component::new(1, ComponentType::CellInstance, Point::new(300, 300));
+        part.library_cell = Some(functional_library_binding(descriptor));
+        let placed = |part: &Component, at: Point, wires: Vec<Wire>| {
+            let ends = part.terminal_positions();
+            assert!(ends.iter().any(|(_, end)| *end == at), "{ends:?}");
+            let document = sheet(vec![part.clone()], wires);
+            let label = NetLabel::new(9, at, "vss".to_owned());
+            placed_label_side(&document, &label, |_| false, |_| None)
+        };
+        assert_eq!(
+            placed(&part, Point::new(300, 320), vec![]),
+            NetLabelSide::Below
+        );
+        part.rotation = Rotation::R90;
+        let supply = Point::new(280, 300);
+        assert_eq!(placed(&part, supply, vec![]), NetLabelSide::BelowLeft);
+        let below = line(2, (200, 312), (288, 312));
+        assert_eq!(placed(&part, supply, vec![below]), NetLabelSide::Left);
+
+        let copied = ClipboardData {
+            components: vec![part.clone()],
+            net_labels: vec![label(3, supply, NetLabelSide::Left)],
+            ..ClipboardData::default()
+        };
+        let mut landed = sheet(vec![part], vec![]);
+        landed.net_labels = vec![label(7, supply, NetLabelSide::Left)];
+        let ground = LabelGround::of(&landed, &|_| false);
+        assert_eq!(
+            pasted_label_sides(&copied, ground, &[(3, 7)], |_| None),
+            vec![]
         );
     }
 

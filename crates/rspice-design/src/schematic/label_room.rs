@@ -3,7 +3,8 @@
 //! A name is judged by its box, its connector's tab included, against all
 //! the sheet inks ([`super::ink`]). It may stand beside its own pin's lead
 //! and its own wire, which every side it is offered clears, and never across
-//! them.
+//! them. Of the sides it covers nothing on, it takes one where it does not
+//! read as the name of another pin.
 
 use std::cell::{Cell, OnceCell};
 
@@ -20,13 +21,14 @@ use super::{
         net_label_display_name, net_label_layout,
     },
     label_position::LabelPosition,
-    label_side::LabelGround,
+    label_side::{LabelGround, lead_from},
     net_label::{NetLabel, NetLabelDrawing, NetLabelSide},
     probe::SchematicProbe,
     value_label::component_value_label,
 };
 use crate::fast_hash::FastMap;
 use crate::resolved_symbol::ResolvedCellSymbol;
+use crate::symbol::SYMBOL_TERMINAL_GRID;
 use rspice_design_model::Point;
 
 /// The air a name keeps before and after it from what is drawn on its line,
@@ -35,6 +37,9 @@ const AIR_ACROSS: f32 = 2.0;
 /// The air it keeps so from other lettering, less of which would run the two
 /// together as one word: a letter's width.
 const LETTER_AIR: f32 = NET_LABEL_GLYPH_WIDTH_WORLD;
+/// How near a pin's end a name is next to it: a step of the grid pins stand
+/// on. The pin's own name stands a little nearer.
+const NEXT_TO_A_PIN: f32 = SYMBOL_TERMINAL_GRID as f32;
 /// The side of a square of the sheet its ink is found by.
 const SQUARE: f32 = 120.0;
 /// The most squares one object is filed under; one that spans more is looked
@@ -156,7 +161,8 @@ fn boxes_on(label: &NetLabel, side: NetLabelSide) -> Vec<LayoutRect> {
     })
 }
 
-/// A box that holds `label`'s name on any side it is offered.
+/// A box that holds `label`'s name on any side it is offered, and the end of
+/// every pin it is next to there.
 pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
     if !is_offered_sides(label) {
         return ink::net_label_boxes(label)
@@ -168,8 +174,8 @@ pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
     let tab = CONNECTOR_TAB_GAP_WORLD + CONNECTOR_TAB_WIDTH_WORLD;
     point_box(
         label.pos,
-        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + LETTER_AIR,
-        -NET_LABEL_OFFSET.y + NET_LABEL_FONT_WORLD * LINE_BOX_EM + 1.0,
+        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + NEXT_TO_A_PIN,
+        -NET_LABEL_OFFSET.y + NET_LABEL_FONT_WORLD * LINE_BOX_EM + NEXT_TO_A_PIN,
     )
 }
 
@@ -316,9 +322,46 @@ where
         covered
     }
 
+    /// Whether `label`'s name covers nothing on `side`, with a letter's width
+    /// to any other lettering on its line.
+    pub(super) fn is_clear(&self, label: &NetLabel, side: NetLabelSide) -> bool {
+        self.covered(label, side, AIR_ACROSS, LETTER_AIR) <= 0.0
+    }
+
+    /// Whether `label`'s name, on `side`, reads as the name of a pin its
+    /// label is not on ([`reads_as_the_name_of`]). Centred on its label's
+    /// point, it reads as that point's.
+    fn reads_as_another_pins(&self, label: &NetLabel, side: NetLabelSide) -> bool {
+        if matches!(side, NetLabelSide::Above | NetLabelSide::Below) {
+            return false;
+        }
+        let Some(name) = boxes_on(label, side).into_iter().reduce(ink::joined) else {
+            return false;
+        };
+        let beside = grown(name, NEXT_TO_A_PIN);
+        let is_another_beside =
+            |end: Point| end != label.pos && ink::overlaps(point_box(end, 0.0, 0.0), beside);
+        self.near(beside).into_iter().any(|index| {
+            let Some(Object {
+                drawn: Drawn::Part(part),
+                ..
+            }) = self.objects.get(index as usize)
+            else {
+                return false;
+            };
+            let symbol = (self.symbol)(part);
+            (part.terminal_positions_resolved(symbol).into_iter())
+                .filter(|(_, end)| is_another_beside(*end))
+                .filter_map(|(_, end)| Some((end, lead_from(part, symbol, end)?)))
+                .any(|(end, inward)| reads_as_the_name_of(name, end, inward))
+        })
+    }
+
     /// The side `label`'s name stands on: `first` while it is clear there,
     /// else the first clear side after it, those that read most nearly
-    /// `away` first, else the one it covers least of what is drawn on.
+    /// `away` first, else the one it covers least of what is drawn on. A
+    /// clear side it would read as another pin's name on is taken only where
+    /// no other is clear.
     pub(super) fn clear_side(
         &self,
         label: &NetLabel,
@@ -328,12 +371,19 @@ where
         if !is_offered_sides(label) {
             return first;
         }
+        let mut astray = None;
         for letter_air in [LETTER_AIR, AIR_ACROSS] {
             let clear =
                 |side: &NetLabelSide| self.covered(label, *side, AIR_ACROSS, letter_air) <= 0.0;
-            if let Some(side) = sides_from(first, away).find(clear) {
-                return side;
+            for side in sides_from(first, away).filter(clear) {
+                if !self.reads_as_another_pins(label, side) {
+                    return side;
+                }
+                astray.get_or_insert(side);
             }
+        }
+        if let Some(side) = astray {
+            return side;
         }
         let mut least = (f32::INFINITY, first);
         for side in sides_from(first, away) {
@@ -385,6 +435,28 @@ where
             Drawn::Probe(probe) => ink::probe_ink(probe),
         }
     }
+}
+
+/// Whether what stands in `name` reads as the name of the pin that ends at
+/// `end`, whose lead runs `inward` from there: it stands past that end and
+/// next to it, with the lead's line running through it or no further off
+/// than from the pin's own name, which stands over a lead that runs across
+/// and right of a wire that runs up or down.
+fn reads_as_the_name_of(name: LayoutRect, end: Point, inward: Point) -> bool {
+    let (x, y) = (end.x as f32, end.y as f32);
+    // How far past the end it reaches, and how far past it starts.
+    let (reaches, starts) = match (inward.x, inward.y) {
+        (1.., _) => (x - name.min.x, x - name.max.x),
+        (..=-1, _) => (name.max.x - x, name.min.x - x),
+        (_, 1..) => (y - name.min.y, y - name.max.y),
+        _ => (name.max.y - y, name.min.y - y),
+    };
+    let on_its_line = if inward.x == 0 {
+        (name.min.x - NET_LABEL_OFFSET.x..=name.max.x).contains(&x)
+    } else {
+        (name.min.y..=name.max.y - NET_LABEL_OFFSET.y).contains(&y)
+    };
+    reaches > 0.0 && starts <= NEXT_TO_A_PIN && on_its_line
 }
 
 /// How far a part's own artwork may ink outside the box its size gives it.
