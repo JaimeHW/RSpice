@@ -34,7 +34,7 @@ use std::hash::{Hash, Hasher};
 
 mod register_scan;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native", target_arch = "x86_64"))]
 pub(crate) use register_scan::tangled_program_for_test;
 use register_scan::{
     RegisterPlan, Timeline, marshals_its_operands, plan_registers, publishes_its_operand,
