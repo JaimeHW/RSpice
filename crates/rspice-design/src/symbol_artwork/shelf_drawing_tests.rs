@@ -26,8 +26,9 @@ type Xy = (f32, f32);
 /// Parts whose leads keep the lengths their customary drawing gives them
 /// rather than one pin length: discrete devices drawn to their usual
 /// proportions on terminals placed designs already wire to, the curved back
-/// of the OR family, an OTA's bias pin on the triangle's slant, and the
-/// ideal op-amp, whose box leaves its triangle too short for longer leads.
+/// of the OR family, an OTA's bias pin on the triangle's slant, the ideal
+/// op-amp, whose box leaves its triangle too short for longer leads, and a
+/// relay, whose leads run on inside its case to the coil and the contacts.
 /// Whether these change awaits a ruling.
 const CUSTOMARY_LEADS: &[&str] = &[
     "Port",
@@ -40,6 +41,7 @@ const CUSTOMARY_LEADS: &[&str] = &[
     "Inductor",
     "Memristor",
     "Potentiometer",
+    "Relay",
     "Crystal",
     "Thermistor",
     "Battery",
