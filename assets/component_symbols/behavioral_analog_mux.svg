@@ -3,22 +3,24 @@
      qualifying symbol, every pin named.
      Box 100x120, pins s0(0,20), s1(0,40), s2(0,60), s3(0,80), a0(30,120), a1(50,120), en(70,120), d(100,50). -->
 <svg viewBox="0 0 100 120" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,20 L 10,20" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 0,40 L 10,40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 0,60 L 10,60" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 0,80 L 10,80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 90,50 L 100,50" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 30,120 L 30,110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 50,120 L 50,110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 70,120 L 70,110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 10,4 L 90,4 L 90,110 L 10,110 L 10,4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 16.5,18 L 15.5,17 L 13.5,17 L 12.5,18 L 12.5,19 L 13.5,20 L 15.5,20 L 16.5,21 L 16.5,22 L 15.5,23 L 13.5,23 L 12.5,22 M 18.7,17 L 20.7,17 L 21.7,18 L 21.7,22 L 20.7,23 L 18.7,23 L 17.7,22 L 17.7,18 L 18.7,17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 16.5,38 L 15.5,37 L 13.5,37 L 12.5,38 L 12.5,39 L 13.5,40 L 15.5,40 L 16.5,41 L 16.5,42 L 15.5,43 L 13.5,43 L 12.5,42 M 18.4,38.2 L 19.7,37 L 19.7,43 M 18.4,43 L 21,43" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 16.5,58 L 15.5,57 L 13.5,57 L 12.5,58 L 12.5,59 L 13.5,60 L 15.5,60 L 16.5,61 L 16.5,62 L 15.5,63 L 13.5,63 L 12.5,62 M 17.7,58 L 18.7,57 L 20.7,57 L 21.7,58 L 21.7,59 L 17.7,63 L 21.7,63" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 16.5,78 L 15.5,77 L 13.5,77 L 12.5,78 L 12.5,79 L 13.5,80 L 15.5,80 L 16.5,81 L 16.5,82 L 15.5,83 L 13.5,83 L 12.5,82 M 17.7,78 L 18.7,77 L 20.7,77 L 21.7,78 L 21.7,79 L 20.7,80 L 21.7,81 L 21.7,82 L 20.7,83 L 18.7,83 L 17.7,82 M 19.2,80 L 20.7,80" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 83.5,47 L 83.5,53 L 86,53 L 87.5,51.5 L 87.5,48.5 L 86,47 L 83.5,47" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 25.4,107.5 L 27.4,101.5 L 29.4,107.5 M 26.1,105.5 L 28.7,105.5 M 31.6,101.5 L 33.6,101.5 L 34.6,102.5 L 34.6,106.5 L 33.6,107.5 L 31.6,107.5 L 30.6,106.5 L 30.6,102.5 L 31.6,101.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 45.4,107.5 L 47.4,101.5 L 49.4,107.5 M 46.1,105.5 L 48.7,105.5 M 51.3,102.7 L 52.6,101.5 L 52.6,107.5 M 51.3,107.5 L 53.9,107.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 69.4,101.5 L 65.4,101.5 L 65.4,107.5 L 69.4,107.5 M 65.4,104.5 L 68.4,104.5 M 70.6,107.5 L 70.6,101.5 L 74.6,107.5 L 74.6,101.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 42.8,53 L 42.8,47 L 44.8,49.6 L 46.8,47 L 46.8,53 M 48,47 L 48,52 L 49,53 L 51,53 L 52,52 L 52,47 M 53.2,47 L 57.2,53 M 57.2,47 L 53.2,53" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,20 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,40 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,60 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 0,80 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 90,50 H 100" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 30,120 V 110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 50,120 V 110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 70,120 V 110" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 10,4 H 90 V 110 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#000000" font-family="monospace" font-size="9" font-weight="500">
+    <text x="12" y="20" dominant-baseline="central">S0</text>
+    <text x="12" y="40" dominant-baseline="central">S1</text>
+    <text x="12" y="60" dominant-baseline="central">S2</text>
+    <text x="12" y="80" dominant-baseline="central">S3</text>
+    <text x="30" y="107.6" text-anchor="middle">A0</text>
+    <text x="50" y="107.6" text-anchor="middle">A1</text>
+    <text x="70" y="107.6" text-anchor="middle">EN</text>
+    <text x="88" y="50" text-anchor="end" dominant-baseline="central">D</text>
+    <text x="50" y="50" text-anchor="middle" dominant-baseline="central">MUX</text>
+  </g>
 </svg>
