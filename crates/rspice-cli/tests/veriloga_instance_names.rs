@@ -655,6 +655,71 @@ fn variables_alike_but_for_case_are_saved_by_their_exact_names() {
     }
 }
 
+/// A `.meas` reads each of the two by its own name, however the deck writes
+/// the instance and the variable.
+#[test]
+fn variables_alike_but_for_case_are_measured_by_their_exact_names() {
+    for (kind, analysis) in [("tran", ".tran 100n 1u"), ("dc", ".dc V1 0 1 0.25")] {
+        let measured = measures(
+            &format!("va_names_two_cases_{kind}_measured"),
+            TWOCASE,
+            &format!(
+                "* one measure of each\n.hdl \"module.va\"\n\
+                 V1 a 0 pwl(0 0 1u 1)\nX1 a 0 twocase\n{analysis}\n\
+                 .meas {kind} rising max X1:gm\n\
+                 .meas {kind} falling max X1:GM\n\
+                 .meas {kind} rising_at max @x1[gm]\n\
+                 .meas {kind} falling_at max @X1[GM]\n\
+                 .meas {kind} rising_n max N(x1:gm)\n\
+                 .meas {kind} falling_n max N(X1:GM)\n.end\n"
+            ),
+        );
+        for form in ["", "_AT", "_N"] {
+            let (rising, falling) = (
+                measured[&format!("RISING{form}")],
+                measured[&format!("FALLING{form}")],
+            );
+            assert!(close(rising, 1e-3), "{kind}{form}: {measured:?}");
+            assert!(close(falling, 5e-3), "{kind}{form}: {measured:?}");
+        }
+    }
+}
+
+/// A spelling that is neither of the two names both, and is refused before
+/// the solve wherever a deck writes it.
+#[test]
+fn a_spelling_between_two_variables_is_refused_before_the_solve() {
+    for (kind, analysis) in [
+        ("tran", ".tran 100n 1u"),
+        ("dc", ".dc V1 0 1 0.25"),
+        ("ac", ".ac dec 2 1 100"),
+    ] {
+        for request in [
+            ".save X1:Gm",
+            ".print KIND @X1[Gm]",
+            ".meas KIND m max X1:Gm",
+            ".meas KIND m max N(X1:Gm)",
+        ] {
+            let request = request.replace("KIND", kind);
+            let run = run(
+                "va_names_two_cases_neither",
+                TWOCASE,
+                &format!(
+                    "* neither of the two\n.hdl \"module.va\"\nV1 a 0 dc 1 ac 1\n\
+                     X1 a 0 twocase\n{analysis}\n{request}\n.end\n"
+                ),
+            );
+            let refusal = run.refused();
+            assert!(
+                refusal.contains("names both 'gm' and 'GM' inside the Verilog-A instance 'X1'")
+                    && refusal.contains("spell the one meant exactly")
+                    && refusal.contains("Gm"),
+                "{request}: {refusal}"
+            );
+        }
+    }
+}
+
 /// Every point of a `.step` keeps both, each with its own values.
 #[test]
 fn variables_alike_but_for_case_are_two_columns_of_every_step() {

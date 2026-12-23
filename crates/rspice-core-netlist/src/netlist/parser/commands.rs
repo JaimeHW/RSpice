@@ -3140,9 +3140,9 @@ fn parse_fft_command(
             stream.advance();
             FftOutput::Expression(expression)
         }
-        TokenKind::AtSign => FftOutput::Probe(parse_meas_signal(stream, line_num, params)?),
+        TokenKind::AtSign => FftOutput::Probe(parse_output_signal(stream, line_num, params)?),
         TokenKind::Ident(_) => {
-            let probe = parse_meas_signal(stream, line_num, params)?;
+            let probe = parse_output_signal(stream, line_num, params)?;
             validate_fft_probe(&probe, line_num)?;
             FftOutput::Probe(probe)
         }
@@ -3452,7 +3452,49 @@ fn project_complex_measure_functions(stream: &mut TokenStream) {
     }
 }
 
-pub(super) fn parse_meas_signal(
+/// The operand of a `.MEASURE`: [`parse_output_signal`], with the parameter
+/// of a device value as the deck spells it. A Verilog-A module tells the
+/// variable `gm` from `GM`.
+fn parse_meas_signal(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+) -> Result<String, ParseError> {
+    let start = stream.checkpoint();
+    let signal = parse_output_signal(stream, line_num, params)?;
+    let (separator, close) = if signal.starts_with('@') {
+        ('[', "]")
+    } else if signal.starts_with("N(") {
+        (':', ")")
+    } else if signal.contains(['(', '{']) {
+        return Ok(signal);
+    } else {
+        (':', "")
+    };
+    let end = stream.checkpoint();
+    stream.restore_checkpoint(start);
+    let mut authored = String::new();
+    while stream.checkpoint() < end {
+        authored.push_str(&stream.advance().lexeme);
+    }
+    let parts = |text: &'_ str| {
+        text.strip_suffix(close)
+            .and_then(|text| text.rsplit_once(separator))
+            .map(|(device, parameter)| (device.to_owned(), parameter.to_owned()))
+    };
+    Ok(match (parts(&signal), parts(&authored)) {
+        (Some((device, folded)), Some((_, parameter)))
+            if parameter.eq_ignore_ascii_case(&folded) =>
+        {
+            format!("{device}{separator}{parameter}{close}")
+        }
+        _ => signal,
+    })
+}
+
+/// An output operand of a `.MEASURE`, `.FFT` or `.FOUR` card, its names in
+/// upper case.
+pub(super) fn parse_output_signal(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,

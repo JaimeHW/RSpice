@@ -482,7 +482,7 @@ pub(super) fn parse_four_command(
         ) {
             // Probe specs like V(out) span several tokens; reuse the .MEAS
             // signal parser for probes and authored expressions alike.
-            outputs.push(super::commands::parse_meas_signal(
+            outputs.push(super::commands::parse_output_signal(
                 stream, line_num, params,
             )?);
         } else {

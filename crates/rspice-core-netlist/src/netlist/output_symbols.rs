@@ -3575,13 +3575,13 @@ enum MeasureDependencySource<'a> {
 /// `X1:gm`, `I(X1:ip)`), each as a `.SAVE` of it reads it. A probe inside an
 /// expression is not one.
 #[doc(hidden)]
-pub fn measure_probe_signals(statement: &MeasureStatement) -> Vec<super::SaveSignal> {
+pub fn measure_probe_signals(statement: &MeasureStatement) -> Vec<(&str, super::SaveSignal)> {
     let mut sources = Vec::new();
     collect_measure_sources(statement, &mut sources);
     sources
         .into_iter()
         .filter_map(|source| match source {
-            MeasureDependencySource::Direct(text) => super::parse_save_probe(text),
+            MeasureDependencySource::Direct(text) => Some((text, super::parse_save_probe(text)?)),
             MeasureDependencySource::Expression(_) => None,
         })
         .collect()

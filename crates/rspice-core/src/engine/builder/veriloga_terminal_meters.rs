@@ -282,6 +282,16 @@ pub(super) struct InstancePort {
     pub(super) discrete: bool,
 }
 
+/// A parameter a deck asks of an instance by name: `gm` of `X1:gm`.
+struct AskedParameter {
+    /// As authored.
+    name: String,
+    /// Whether a measurement reads it by a name the deck's parser folds to
+    /// upper case. The run publishes the variable under that name too, and a
+    /// refusal quotes it.
+    folded: bool,
+}
+
 /// What a deck asks of device currents, by spelling.
 ///
 /// Each question below is asked of every element of the flattened deck, and
@@ -298,7 +308,7 @@ pub(super) struct CurrentRequests {
     /// `I(name)` probes naming one device, in canonical spelling.
     exact_currents: HashSet<String>,
     /// `@device[param]` probes: parameters as authored, by canonical device.
-    parameters: HashMap<String, Vec<String>>,
+    parameters: HashMap<String, Vec<AskedParameter>>,
     /// `@device[param]` probes whose device is a pattern (`@*[gm]`): the
     /// canonical device pattern and the parameter as authored.
     parameter_patterns: Vec<(String, String)>,
@@ -306,7 +316,7 @@ pub(super) struct CurrentRequests {
     /// form. A bare name may also be a node: one inside a runtime Verilog-A
     /// instance is resolved against the module, any other is not refused
     /// here.
-    bare_parameters: HashMap<String, Vec<String>>,
+    bare_parameters: HashMap<String, Vec<AskedParameter>>,
     /// Names inside an instance a deck reads through `V()`, `I()` or a bare
     /// dotted name (`V(X1.di)`, `I(X1:d)`, `X1.di`), by canonical instance:
     /// the name as authored, how it was asked for, and the whole request as
@@ -334,12 +344,16 @@ impl CurrentRequests {
             pattern_accessors: Vec::new(),
         };
         // A measure reads `@X1[ip]` and a bare `X1:ip` as a save does. Its
-        // `I()` and `V()` are read from its dependencies below.
-        let measured: Vec<SaveSignal> = netlist
+        // `I()` and `V()` are read from its dependencies below. Xyce's
+        // expressions keep the case of an `N()`.
+        let keeps_case =
+            netlist.params.expression_dialect() == crate::config::ExpressionDialect::Xyce;
+        let measured: Vec<(SaveSignal, bool)> = netlist
             .measurements
             .iter()
             .flat_map(measure_probe_signals)
-            .filter(|signal| match signal {
+            .map(|(text, signal)| (signal, !(keeps_case && text.contains('('))))
+            .filter(|(signal, _)| match signal {
                 SaveSignal::DeviceParam { .. } => true,
                 SaveSignal::Raw(name) => {
                     name.contains(':')
@@ -365,8 +379,9 @@ impl CurrentRequests {
                         crate::netlist::OutputOperandKind::Expression { .. } => None,
                     }),
             )
-            .chain(&measured);
-        for signal in probes {
+            .map(|signal| (signal, false))
+            .chain(measured.iter().map(|(signal, folded)| (signal, *folded)));
+        for (signal, folded) in probes {
             match signal {
                 SaveSignal::Current(name) => {
                     requests.has_currents = true;
@@ -393,7 +408,10 @@ impl CurrentRequests {
                             .parameters
                             .entry(canonical_symbol(device))
                             .or_default()
-                            .push(param.trim().to_owned());
+                            .push(AskedParameter {
+                                name: param.trim().to_owned(),
+                                folded,
+                            });
                     }
                 }
                 SaveSignal::Raw(name) => {
@@ -405,7 +423,10 @@ impl CurrentRequests {
                             .bare_parameters
                             .entry(canonical_symbol(device))
                             .or_default()
-                            .push(param.trim().to_owned());
+                            .push(AskedParameter {
+                                name: param.trim().to_owned(),
+                                folded,
+                            });
                     } else if !is_pattern(name) {
                         requests.note_inner(name, Asked::Node, name.trim());
                     }
@@ -463,7 +484,10 @@ impl CurrentRequests {
                             .bare_parameters
                             .entry(canonical_symbol(device))
                             .or_default()
-                            .push(name.trim().to_owned());
+                            .push(AskedParameter {
+                                name: name.trim().to_owned(),
+                                folded: false,
+                            });
                         continue;
                     }
                 }
@@ -574,7 +598,7 @@ impl CurrentRequests {
             .into_iter()
             .filter_map(|parameters| parameters.get(&canonical))
             .flatten()
-            .map(String::as_str)
+            .map(|param| param.name.as_str())
             .chain(self.patterned_parameters_of(&canonical))
             .any(|param| {
                 param.eq_ignore_ascii_case(label)
@@ -589,26 +613,17 @@ impl CurrentRequests {
             })
     }
 
-    /// Parameters asked of `instance` by name, as authored: `@X1[gm]`,
-    /// `X1:gm` and `N(X1:gm)`, each with the spelling a refusal quotes.
+    /// Parameters asked of `instance` by name: `@X1[gm]`, `X1:gm` and
+    /// `N(X1:gm)`, each with whether it stands in brackets.
     fn named_quantities_of<'a>(
         &'a self,
-        instance: &'a str,
-    ) -> impl Iterator<Item = (&'a str, String)> + 'a {
+        instance: &str,
+    ) -> impl Iterator<Item = (&'a AskedParameter, bool)> + 'a {
         let canonical = canonical_symbol(instance);
-        let at = self
-            .parameters
-            .get(&canonical)
-            .into_iter()
-            .flatten()
-            .map(move |param| (param.as_str(), format!("@{instance}[{param}]")));
-        let bare = self
-            .bare_parameters
-            .get(&canonical)
-            .into_iter()
-            .flatten()
-            .map(move |param| (param.as_str(), format!("{instance}:{param}")));
-        at.chain(bare)
+        let at = self.parameters.get(&canonical).into_iter().flatten();
+        let bare = self.bare_parameters.get(&canonical).into_iter().flatten();
+        at.map(|param| (param, true))
+            .chain(bare.map(|param| (param, false)))
     }
 
     /// Names inside `instance` read through `V()`, `I()` or a dotted name.
@@ -628,7 +643,7 @@ impl CurrentRequests {
             .get(&canonical)
             .into_iter()
             .flatten()
-            .map(String::as_str)
+            .map(|param| param.name.as_str())
             .filter(|param| is_pattern(param))
             .chain(
                 self.parameter_patterns
@@ -1118,7 +1133,8 @@ pub(super) fn materialize(
         }
         if ports.runtime {
             let variables = || ports.outputs.iter().chain(&ports.inside.variables);
-            for (param, written) in requests.named_quantities_of(instance) {
+            for (asked_parameter, bracketed) in requests.named_quantities_of(instance) {
+                let param = asked_parameter.name.as_str();
                 if is_pattern(param) {
                     let pattern = param.to_ascii_lowercase();
                     for variable in variables() {
@@ -1130,19 +1146,42 @@ pub(super) fn materialize(
                 }
                 let asked = Asked::Quantity;
                 let found = resolve_inside(&ports, param, asked);
+                let published = if asked_parameter.folded {
+                    param.to_ascii_uppercase()
+                } else {
+                    param.to_owned()
+                };
                 match &found {
                     Ok(Some(Inside::Variable(variable))) => {
                         read(&mut reads, variable);
-                        if param != *variable
-                            && !aliases.iter().any(|(written, _)| written == param)
+                        // The folded name may be another variable's own.
+                        let same = published == param
+                            || matches!(
+                                resolve_inside(&ports, &published, asked),
+                                Ok(Some(Inside::Variable(own))) if own == *variable
+                            );
+                        if published != *variable
+                            && same
+                            && !aliases.iter().any(|(written, _)| *written == published)
                         {
-                            aliases.push((param.to_owned(), (*variable).to_owned()));
+                            aliases.push((published.clone(), (*variable).to_owned()));
                         }
                     }
                     Ok(Some(Inside::Port(port))) => metered[*port] = true,
                     Ok(Some(Inside::Branch(branch, true))) => read(&mut branch_reads, branch),
                     _ => {}
                 }
+                // One that names two variables is quoted as authored.
+                let quoted = if found.is_err() {
+                    param
+                } else {
+                    published.as_str()
+                };
+                let written = if bracketed {
+                    format!("@{instance}[{quoted}]")
+                } else {
+                    format!("{instance}:{quoted}")
+                };
                 if let Some(error) =
                     refuse_inside(instance, element, &ports, &written, asked, found)
                 {

@@ -715,9 +715,20 @@ fn lookup_signal<'a>(signals: &HashMap<String, &'a [Value]>, name: &str) -> Opti
     if let Some(signal) = signals.get(name) {
         return Some(*signal);
     }
-    signals
-        .get(&canonical_measure_signal_index_key(name))
-        .copied()
+    if let Some(signal) = signals.get(&canonical_measure_signal_index_key(name)) {
+        return Some(*signal);
+    }
+    // Several signals share that name once its separators are read alike: the
+    // node `X1.gm` and the variable `X1:gm`. The one with this separator, in
+    // any case, answers if there is one.
+    let mut spelled = signals
+        .iter()
+        .filter(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, waveform)| *waveform);
+    let first = spelled.next()?;
+    spelled
+        .all(|other| std::ptr::eq(first, other))
+        .then_some(first)
 }
 
 const CANONICAL_MEASURE_SIGNAL_INDEX_PREFIX: &str = "\0RSPICE_MEASURE_CANONICAL\0";
