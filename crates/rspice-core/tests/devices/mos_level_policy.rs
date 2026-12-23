@@ -319,14 +319,9 @@ fn legacy_bsim_transient_currents_integrate_terminal_charge() {
                             .try_device_op_waveform_named("M1", parameter)
                             .unwrap();
                         for (index, &time) in result.time.iter().enumerate().skip(1) {
-                            // Native fixed-order Gear2 uses repeated initial
-                            // charge for its first, synthetic history interval.
-                            let startup_gain = if method == IntegrationMethod::Gear2 && index == 1 {
-                                1.5
-                            } else {
-                                1.0
-                            };
-                            let current = -p * expected[row][1] * 0.4 / 1e-6 * startup_gain;
+                            // The gate's ramp gives a constant current, which
+                            // every method follows exactly from its first step.
+                            let current = -p * expected[row][1] * 0.4 / 1e-6;
                             assert!(
                                 (waveform[index] - current).abs() < 1e-12,
                                 "L{level} {kind} XPART={xpart} {method:?} {source} t={time}: {:e} vs {current:e}",
@@ -1821,6 +1816,8 @@ fn legacy_bsim_junction_transient_integrates_charge_and_reports_terminal_current
                             IntegrationMethod::Trapezoidal => {
                                 2.0 * (q - previous_charge) / dt - previous_current
                             }
+                            // The first interval has no older charge.
+                            IntegrationMethod::Gear2 if index == 1 => (q - previous_charge) / dt,
                             IntegrationMethod::Gear2 => {
                                 (1.5 * q - 2.0 * previous_charge + 0.5 * older_charge) / dt
                             }
