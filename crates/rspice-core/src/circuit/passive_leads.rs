@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Lead {
-    series: Option<usize>,
     resistance: Option<usize>,
     resistor_branch: Option<usize>,
     capacitance: Option<usize>,
@@ -28,15 +27,9 @@ impl CircuitData {
         let mut helpers = HashMap::new();
         for element in elements {
             if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance {
-                let lead = owners.entry(owner).or_default();
-                match role {
-                    Role::SeriesInductance => {
-                        lead.series = self.get_branch_by_name(&element.name).map(|n| n - 1);
-                    }
-                    Role::SeriesResistance => {}
-                    Role::ParallelResistance | Role::ParallelCapacitance => {
-                        helpers.insert(element.name.as_str(), owner.as_str());
-                    }
+                owners.entry(owner).or_default();
+                if matches!(role, Role::ParallelResistance | Role::ParallelCapacitance) {
+                    helpers.insert(element.name.as_str(), owner.as_str());
                 }
             }
         }
@@ -119,10 +112,6 @@ impl CircuitData {
     /// direct -G term as well as stamping the RHS. Capacitors are open at DC.
     pub(crate) fn drive_dc_lead_probe(&self, name: &str, rhs: &mut [Complex64]) -> Option<Value> {
         let lead = self.projected_lead(name)?;
-        if let Some(series) = lead.series {
-            rhs[self.num_nodes() + series].re = 1.;
-            return Some(0.);
-        }
         if let Some(branch) = self.get_branch_by_name(name)
             && !self.capacitors.ic_branch_indices.contains(&Some(branch))
         {
@@ -209,9 +198,6 @@ impl CircuitData {
         };
         let cap = |i| self.capacitors.ac_lead_current(i, solution, omega);
         let terminal = |lead: Lead, mut current: Complex64| {
-            if let Some(index) = lead.series {
-                return solution[self.num_nodes() + index];
-            }
             if let Some(i) = lead.resistance {
                 let stamp = self.resistors.stamps[i];
                 current += self.resistors.small_signal_conductance(i)
@@ -243,9 +229,6 @@ impl CircuitData {
         mut base: Value,
         capacitor_currents: Option<&[Value]>,
     ) -> Value {
-        if let Some(index) = lead.series {
-            return solution[self.num_nodes() + index];
-        }
         let voltage = |node: usize| node.checked_sub(1).map_or(0., |i| solution[i]);
         if let Some(index) = lead.resistance {
             let stamp = self.resistors.stamps[index];

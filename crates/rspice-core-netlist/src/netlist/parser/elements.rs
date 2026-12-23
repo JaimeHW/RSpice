@@ -891,9 +891,14 @@ fn expand_passive_parasitics(
     let rser_params = helper_params();
     let rpar_params = helper_params();
 
-    // Keep the capacitor's IC on the plate, inside both series elements.
-    // Rpar stays across the plate as in QSPICE. The topology probe with
-    // Rser=Rpar=10 and a 10 ohm feed gives 2/3 V (LTspice gives 1/2 V).
+    // The parallel parts of a capacitor or an inductor sit across the whole
+    // part, outside its series ones, as in LTspice: `C 1u Rser=10 Rpar=10`
+    // fed through 10 ohm holds 1/2 V. QSPICE puts a capacitor's across the
+    // plate alone (2/3 V), but the models that carry both were written in
+    // LTspice.
+    let terminal = tag.starts_with(['C', 'L']).then(|| nodes[0].clone());
+
+    // The capacitor's IC stays on the plate, inside both series elements.
     if tag.starts_with('C')
         && let Some((value, value_expr)) = take_parasitic(&mut params, "LSER")
     {
@@ -917,15 +922,9 @@ fn expand_passive_parasitics(
         });
     }
 
-    // An inductor's winding resistance is inside both the parallel loss
-    // and the terminal capacitance. Capture the outside before splitting.
-    let mut shunt_terminal = None;
     if let Some((rser, rser_expr)) = take_parasitic(&mut params, "RSER") {
         let internal = format!("{tag}#SER");
         let outer_pos = std::mem::replace(&mut nodes[0], internal.clone());
-        if tag.starts_with('L') {
-            shunt_terminal = Some(outer_pos.clone());
-        }
         elements.push(Element {
             name: format!("R{tag}#SER"),
             kind: ElementKind::Resistor {
@@ -943,7 +942,7 @@ fn expand_passive_parasitics(
         });
     }
 
-    let shunt_pos = shunt_terminal.as_ref().unwrap_or(&nodes[0]);
+    let shunt_pos = terminal.as_ref().unwrap_or(&nodes[0]);
     if let Some((rpar, rpar_expr)) = take_parasitic(&mut params, "RPAR") {
         elements.push(Element {
             name: format!("R{tag}#PAR"),

@@ -5,6 +5,7 @@
 //! chip makers' models, which are written for LTspice; where QSPICE cannot read a
 //! construct, LTspice does.
 
+use rspice_core::Complex64;
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::evaluate_op_measurements_with_abort;
 use rspice_core::analysis::measure::MeasureResult;
@@ -487,6 +488,57 @@ R3 k 0 1k
         for (node, expected) in [("u", past), ("d", 1.0 - past), ("k", inside)] {
             let label = format!("V({node}) at a width of {width}");
             assert_close(&label, op_voltage(&netlist, node), expected, 1e-9);
+        }
+    }
+}
+
+/// `Rpar` and `Cpar` sit across the whole capacitor, outside `Rser` and
+/// `Lser`, and `I(C)` is what enters the part.
+// LTspice, each part fed from 1 V through 10 ohm, at 10 kHz: V(a) =
+// 0.4215978089-0.0831873084j, V(b) = 0.4970114676-0.1781094314j and V(c) =
+// 0.4960455309-0.1778698306j, the circuits' own answers to 1e-9. QSPICE puts
+// both inside: it holds V(a) at 2/3 V at DC where LTspice holds 1/2. LTspice
+// decides: the models that give a capacitor both are written for it.
+#[test]
+fn a_capacitors_parallel_parts_sit_outside_its_series_ones() {
+    let parts = [
+        ("a", "C1", 10.0, 10.0, 0.0, 0.0),
+        ("b", "C2", 10.0, 20.0, 0.3e-6, 0.0),
+        ("c", "C3", 10.0, 20.0, 0.3e-6, 2e-6),
+        ("d", "C4", 0.0, 20.0, 0.0, 2e-6),
+    ];
+    let cards = parts
+        .iter()
+        .map(|(node, part, rser, rpar, cpar, lser)| {
+            format!(
+                "R{node} in {node} 10\n\
+                 {part} {node} 0 1u Rser={rser} Rpar={rpar} Cpar={cpar} Lser={lser}\n"
+            )
+        })
+        .collect::<String>();
+    let netlist = parse(&format!(
+        "capacitor parasitics\nV1 in 0 1 AC 1\n{cards}.end\n"
+    ));
+    let ac = Engine::default()
+        .run_ac(&netlist, &[1.0, 1e4, 2e5, 1e6])
+        .expect("AC solves");
+    for point in &ac {
+        let s = Complex64::new(0.0, 2.0 * std::f64::consts::PI * point.frequency);
+        for (node, part, rser, rpar, cpar, lser) in parts {
+            let series = rser + s * lser + 1.0 / (s * 1e-6);
+            let whole = 1.0 / (1.0 / rpar + s * cpar + 1.0 / series);
+            let voltage = whole / (10.0 + whole);
+            let read = |names: &[String], values: &[Complex64], name: &str| {
+                values[names
+                    .iter()
+                    .position(|other| other.eq_ignore_ascii_case(name))
+                    .unwrap_or_else(|| panic!("no column for {name}"))]
+            };
+            let label = format!("{part} at {} Hz", point.frequency);
+            let v = read(&point.node_names, &point.voltages, node);
+            assert_close(&label, (v - voltage).norm(), 0.0, 1e-12);
+            let i = read(&point.branch_names, &point.currents, part);
+            assert_close(&label, (i - (1.0 - voltage) / 10.0).norm(), 0.0, 1e-12);
         }
     }
 }
