@@ -1017,6 +1017,63 @@ Va a 0 1.25
     }
 }
 
+/// A deck that places the shipped modules carries no source and no runtime
+/// for them: the worker finds and installs their browser models from the
+/// deck's own text, and the solver runs them.
+#[wasm_bindgen_test]
+fn the_librarys_modules_run_in_the_worker_by_name() {
+    let request = worker_request_json(
+        42,
+        serde_json::json!({"Transient": {
+            "stop_time": 1.05e-5, "step_time": 1e-7, "start_time": 0.0,
+            "max_timestep": null, "uic": false
+        }}),
+        "Library modules
+V1 in 0 5
+X1 in 0 0 0 0 0 in d RSPICE_FN_ANALOG_MUX ron=300
+R1 d 0 100
+X2 in phase RSPICE_FN_PHASE_VCO kvco=1k
+X3 in held RSPICE_FN_ZFILTER b0=0.2
+R2 phase held 1k
+.end
+",
+    );
+    let (token, calls) = install_counted_wasm_jit_models(&request);
+    let response =
+        structured_clone(&rspice_worker::run_prepared_rspice_ui_wasm_jit_request(token).unwrap());
+    assert!(calls.get() > 0, "the solver never dispatched a module");
+    let buffers = property(&response, "buffers")
+        .dyn_into::<js_sys::Array>()
+        .unwrap();
+    let metadata: serde_json::Value =
+        serde_wasm_bindgen::from_value(property(&response, "response")).unwrap();
+    let traces = metadata["outcome"]["Success"]["Transient"]["waveforms"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{metadata}"));
+    for (node, expected) in [
+        ("d", 5.0 / 300.0 / (1.0 / 300.0 + 0.01 + 3e-9)),
+        ("phase", std::f64::consts::TAU * 1e3 * 5.0 * 1.05e-5),
+        // Eleven samples from 0 to 10 us.
+        ("held", 10.0 * (1.0 - 0.9_f64.powi(11))),
+    ] {
+        let trace = traces
+            .iter()
+            .find(|trace| {
+                trace["y_unit"] == "V"
+                    && trace["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(node))
+            })
+            .unwrap_or_else(|| panic!("missing voltage {node}: {metadata}"));
+        let values = transferred_series(&buffers, &trace["y_values"]).to_vec();
+        let got = *values.last().expect("a sample");
+        assert!(
+            (got - expected).abs() <= 1e-6 * expected,
+            "V({node}) is {got}, not {expected}"
+        );
+    }
+}
+
 /// A module whose parameter default is an expression of another parameter
 /// evaluates that default on its browser JIT model, which the worker installs
 /// only after the preparation. The build the preparation makes to find the

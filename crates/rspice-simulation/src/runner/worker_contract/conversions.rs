@@ -646,7 +646,10 @@ pub fn prepare_wasm_jit_request_value(
         .collect();
     // A run refused for an unqualified runtime builds nothing.
     let mut collection_refusal = None;
-    if sources.is_some() && unqualified.is_empty() && !request.project_veriloga_runtimes.is_empty()
+    if sources.is_some()
+        && unqualified.is_empty()
+        && (!request.project_veriloga_runtimes.is_empty()
+            || rspice_core::builtin_lib::names_library_module(&request.netlist))
     {
         match discover_wasm_jit_models(&request) {
             Ok(models) => {
@@ -737,9 +740,10 @@ pub fn run_prepared_wasm_jit_request_value(
 
 /// Every browser JIT model the run's circuit build asks for, found by making
 /// that build once now, before the worker installs them: each sealed
-/// runtime's, each instance's whose parameters compile its module anew, and
-/// each inserted connect module's. The run builds its circuit through the
-/// same code, so the two cannot disagree about which models a deck needs. A
+/// runtime's, each library module's, each instance's whose parameters compile
+/// its module anew, and each inserted connect module's. The run builds its
+/// circuit through the same code, so the two cannot disagree about which
+/// models a deck needs. A
 /// later build of the run that asks for a model this one did not (a
 /// structural parameter a sweep changes, say) is refused when it builds that
 /// device ([`rspice_veriloga::wasm_jit::with_browser_run_models`]). The
