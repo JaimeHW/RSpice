@@ -1604,6 +1604,7 @@ mod tests {
                 param("IS", "1e-14 A"),
                 param("ISR", "0 A"),
                 param("IBV", "A"),
+                param("IBVL", "0 A"),
                 param("IKF", "A"),
                 param("IKP", "A"),
                 param("IKR", "A")
@@ -1624,7 +1625,7 @@ mod tests {
         );
         assert_eq!(
             inserted(&format!("{HEAD}.model d1 d(n"), "n"),
-            ["n=", "nr=", "nbv=", "noiseless=", "ns=", "ntun="],
+            ["n=", "nr=", "nbv=", "nbvl=", "noiseless=", "ns=", "ntun="],
             "the name is written as the writer types, with its ="
         );
     }
