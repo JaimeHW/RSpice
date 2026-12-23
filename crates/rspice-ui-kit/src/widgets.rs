@@ -60,7 +60,6 @@ mod chip;
 mod combo;
 mod command_form;
 mod dialog;
-mod dialog_tabs;
 mod docbar;
 mod dock_strip;
 mod filter_clear;
@@ -110,7 +109,6 @@ pub use dialog::{
     DialogInitialFocus, DialogResponse, DialogSize, DialogTransactionTone, band_header,
     dialog_band, focus_is_within_modal,
 };
-pub use dialog_tabs::dialog_tabs;
 pub use docbar::docbar_at_height;
 pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, TAB_STRIP_H};
 pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
