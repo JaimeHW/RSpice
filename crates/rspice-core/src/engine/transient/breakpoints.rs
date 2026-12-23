@@ -1683,10 +1683,10 @@ impl Engine {
             }
         }
 
-        // The default dialect solves a landing on a behavioral expression's
-        // own clock at order one (`BreakpointLanding::ExpressionClock`), so
-        // those times are gathered apart and recorded as such; the reference
-        // dialects merge them as they always have.
+        // The default dialect solves a landing on a corner of a behavioral
+        // expression's own clock at order one
+        // (`BreakpointLanding::ExpressionClock`), so those times are gathered
+        // apart and recorded as such; the reference dialects merge them.
         let mut expression_clocks = (rules.dialect == crate::engine::SpiceDialect::BestAvailable)
             .then(|| breakpoints.empty_like());
         let clocks = expression_clocks.as_mut().unwrap_or(&mut *breakpoints);
@@ -1704,7 +1704,9 @@ impl Engine {
             .capacitors
             .collect_transient_breakpoints(tstop, clocks, abort, max_points, false)?;
         if let Some(mut expression_clocks) = expression_clocks {
-            breakpoints.extend_expression_clocks(expression_clocks.times());
+            breakpoints.extend_expression_clocks(&mut expression_clocks);
+        } else if rules.dialect == crate::engine::SpiceDialect::Xyce {
+            breakpoints.restart_at_samples();
         }
 
         for instance in &circuit.xspice_instances {

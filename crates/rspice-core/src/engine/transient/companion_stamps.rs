@@ -28,13 +28,15 @@ pub(super) enum BreakpointLanding {
     /// shares this channel with corners that may affect the landing solve,
     /// so the stepper conservatively uses order one for the whole channel.
     AnalogModelEvent,
-    /// A behavioral expression's own clock owns the landing point: a B-source
-    /// or capacitor expression of `time`, or a switch's control expression.
+    /// A corner of a behavioral expression's own clock owns the landing point:
+    /// a B-source or capacitor expression of `time`, or a switch's control
+    /// expression.
     /// The expression is evaluated at the solve's own clock, where `pwl()` at
     /// a last knot that repeats its time, a `pulse()` edge with no transition
     /// time and a control compared with `>=` already read their value after
-    /// the breakpoint. The clock does not say which of its times step and
-    /// which only turn a corner, so every one of them is solved at order one.
+    /// the breakpoint. The clock does not say which of its corners step and
+    /// which only turn, so every one of them is solved at order one. A time
+    /// that only samples a smooth expression is `Smooth`.
     ExpressionClock,
 }
 

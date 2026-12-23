@@ -231,6 +231,17 @@ fn resume_after_landing(timestep: &mut TimestepController, resume: Option<Value>
     }
 }
 
+/// Leave a formula's sample with `step`, unless the controller's proposal, or
+/// the `approach` a root chase interrupted, is shorter.
+fn leave_sample(timestep: &mut TimestepController, step: Option<Value>, approach: Option<Value>) {
+    let proposal = approach.map_or(timestep.dt(), |approach| approach.max(timestep.dt()));
+    if let Some(step) = step.map(|step| step.min(proposal))
+        && step != timestep.dt()
+    {
+        timestep.force_step(step);
+    }
+}
+
 /// 1 where the step accepted at `t` ends where the longest step cut a
 /// locked step short, a fixed interval after its start; 0 elsewhere.
 fn cut_short(cut_end: Option<Value>, t: Value) -> Value {
@@ -9952,7 +9963,9 @@ impl Engine {
                 MAX_FORCE_ACCEPT_DELTA_V,
             );
             let run_method = current_integration_method(&trapgear);
-            let locked_edge_order_reset = locked_edge_order && breakpoints.at_breakpoint(t);
+            let locked_edge_order_reset = locked_edge_order
+                && breakpoints.at_breakpoint(t)
+                && !breakpoints.lands_without_restart(t);
             let xyce_one_step_stateful_topology =
                 Self::xyce_one_step_requires_order_one_for_ic_branch(&circuit)
                     || Self::xyce_one_step_requires_order_one_for_stateful_topology(&circuit)
@@ -13037,21 +13050,36 @@ impl Engine {
                         at_breakpoint,
                         scheduled_breakpoint,
                     );
-                    if hit_breakpoint {
-                        // A step cut to an exact discrete landing keeps its
-                        // own time; see the accepted step's snap below.
-                        if scheduled_breakpoint
-                            && !landed_device_event
-                            && !landing_only
-                            && !has_exact_transient_history
-                            && !analysis_final_step
-                        {
-                            let snapped = breakpoints.snap_to_breakpoint(t);
-                            // The endpoint needs its own final-step solve.
-                            if snapped != tstop {
-                                t = snapped;
-                            }
+                    // A step cut to an exact discrete landing keeps its own
+                    // time; see the accepted step's snap below.
+                    if hit_breakpoint
+                        && scheduled_breakpoint
+                        && !landed_device_event
+                        && !landing_only
+                        && !has_exact_transient_history
+                        && !analysis_final_step
+                    {
+                        let snapped = breakpoints.snap_to_breakpoint(t);
+                        // The endpoint needs its own final-step solve.
+                        if snapped != tstop {
+                            t = snapped;
                         }
+                    }
+                    if hit_breakpoint
+                        && !landed_device_event
+                        && breakpoints.lands_without_restart(t)
+                    {
+                        // Nothing restarts at a landing only, as at the
+                        // accepted step's below. The step it cut failed its
+                        // error test, so it is not the one to resume.
+                        hit_breakpoint = false;
+                        if let Some(step) = veriloga_refinement_approach_step {
+                            breakpoints.restore_approach_step(step);
+                        }
+                        let leaving = breakpoints.mark_landing_solved(t);
+                        leave_sample(&mut timestep, leaving, veriloga_refinement_approach_step);
+                    }
+                    if hit_breakpoint {
                         let edge_completion_resume = breakpoints.edge_completion_resume(t);
                         let approach = veriloga_refinement_approach_step;
                         if let Some(step) = approach {
@@ -14128,15 +14156,21 @@ impl Engine {
                     t = snapped;
                 }
             }
-            // A landing only (`BreakpointManager::replace_landings`) is no
-            // discontinuity of the analog solution, so it restarts nothing,
-            // and the step leaving it resumes the proposal it cut (see
-            // `landing_resume` below).
+            // A landing only (`BreakpointManager::lands_without_restart`) is
+            // no discontinuity of the analog solution, so it restarts nothing.
+            // The step leaving a model's landing resumes the proposal it cut
+            // (see `landing_resume` below), and the one leaving a sample of a
+            // formula is as short as a restart's.
             let mut landing_resume = None;
+            let mut sample_restart = None;
             if hit_breakpoint && !landed_device_event && breakpoints.lands_without_restart(t) {
                 hit_breakpoint = false;
-                breakpoints.mark_landing_solved(t);
-                landing_resume = (!physical_event).then_some(proposal_before_event_cut);
+                if let Some(step) = veriloga_refinement_approach_step {
+                    breakpoints.restore_approach_step(step);
+                }
+                sample_restart = breakpoints.mark_landing_solved(t);
+                landing_resume = (sample_restart.is_none() && !physical_event)
+                    .then_some(proposal_before_event_cut);
             }
             raise_floor_to_accepted_clock!();
             bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
@@ -14783,6 +14817,11 @@ impl Engine {
                 landing_resume = None;
             }
             resume_after_landing(&mut timestep, landing_resume);
+            leave_sample(
+                &mut timestep,
+                sample_restart,
+                veriloga_refinement_approach_step,
+            );
             // The completion of a zero-duration edge: its width is the edge's
             // realization, and the step after it resumes the restart the
             // edge's landing proposed (`BreakpointManager::replace_edge_completions`).

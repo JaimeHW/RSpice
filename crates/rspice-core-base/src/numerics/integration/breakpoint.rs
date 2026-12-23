@@ -236,9 +236,28 @@ pub struct BreakpointManager {
     /// The permanent breakpoints a behavioral expression's own clock produced
     /// ([`Self::extend_expression_clocks`]).
     expression_clocks: BTreeSet<BreakpointTimeKey>,
+    /// The permanent breakpoints that only sample a smooth formula
+    /// ([`FormulaInstant::Sample`]).
+    samples: BTreeSet<BreakpointTimeKey>,
     /// The runtime breakpoints that are landings only: instants the stepper
     /// lands on without restarting ([`Self::replace_landings`]).
     landings: BTreeSet<BreakpointTimeKey>,
+}
+
+/// What a formula does at an instant its own structure names.
+///
+/// The kind is known only where the instant is derived, from the operation
+/// that names it. An instant several parts of a formula name is the greatest
+/// of their kinds, so a corner of one part is a corner of the whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
+pub enum FormulaInstant {
+    /// A turning point or a zero of a smooth formula. The stepper lands on it
+    /// so that no step passes over a cycle, and nothing restarts there: the
+    /// formula and all its derivatives run on through it.
+    Sample,
+    /// An instant the formula, or a derivative of it, may step at.
+    Corner,
 }
 
 /// An edge between its landing and its completion.
@@ -308,6 +327,7 @@ impl BreakpointManager {
             model_landings: Vec::new(),
             edge_crossing: None,
             expression_clocks: BTreeSet::new(),
+            samples: BTreeSet::new(),
         }
     }
 
@@ -403,6 +423,7 @@ impl BreakpointManager {
             model_landings: Vec::new(),
             edge_crossing: None,
             expression_clocks: BTreeSet::new(),
+            samples: BTreeSet::new(),
         }
     }
 
@@ -417,6 +438,7 @@ impl BreakpointManager {
 
     /// Add a breakpoint time (deduplicates automatically)
     pub fn add(&mut self, time: Value) -> bool {
+        self.restart_at_samples_near(time);
         // A time near one already passed is that breakpoint, as an insert
         // into the whole table found it.
         if !time.is_finite() || self.neighbour_within_tolerance(time, 0).is_some() {
@@ -540,6 +562,16 @@ impl BreakpointManager {
     where
         I: IntoIterator<Item = Value>,
     {
+        let times = times.into_iter().collect::<Vec<_>>();
+        for &time in &times {
+            self.restart_at_samples_near(time);
+        }
+        self.merge(times);
+    }
+
+    /// Merge `times` into the permanent schedule ([`Self::extend`]), leaving
+    /// what each breakpoint of it is alone.
+    fn merge(&mut self, times: Vec<Value>) {
         self.settle();
         let processed_through = self
             .current_index
@@ -627,16 +659,25 @@ impl BreakpointManager {
             if !time.is_finite() || time < 0.0 {
                 continue;
             }
-            if self.permanent_neighbour_within_tolerance(time).is_some() {
-                continue;
-            }
-            Self::insert_runtime_unique(
-                &mut self.runtime_breakpoints,
-                time,
-                self.tolerance,
-                self.inclusive_tolerance,
-            );
+            self.add_runtime_restart(time);
         }
+    }
+
+    /// Schedule the restart a model asks for at `time`, unless a permanent
+    /// breakpoint within the merge tolerance already restarts there. A sample
+    /// of a formula does not: the request takes that instant as its own.
+    fn add_runtime_restart(&mut self, time: Value) {
+        let time = match self.permanent_neighbour_within_tolerance(time) {
+            Some(permanent) if self.is_sample(permanent) => permanent,
+            Some(_) => return,
+            None => time,
+        };
+        Self::insert_runtime_unique(
+            &mut self.runtime_breakpoints,
+            time,
+            self.tolerance,
+            self.inclusive_tolerance,
+        );
     }
 
     /// Add the instants the stepper lands on without restarting, after the
@@ -683,33 +724,44 @@ impl BreakpointManager {
         }
     }
 
-    /// Whether `time` is a landing only ([`Self::replace_landings`]).
+    /// Whether `time` is a landing only: a model's
+    /// ([`Self::replace_landings`]), or a sample of a formula
+    /// ([`FormulaInstant::Sample`]) no model asked a restart at.
     pub fn lands_without_restart(&self, time: Value) -> bool {
-        if !time.is_finite() || self.permanent_breakpoint_within_tolerance(time).is_some() {
+        if !time.is_finite() {
             return false;
         }
-        let key = BreakpointTimeKey(time);
-        let near = |breakpoint: &BreakpointTimeKey| {
-            Self::difference_within_tolerance(
-                (time - breakpoint.0).abs(),
-                self.tolerance,
-                self.inclusive_tolerance,
-            )
-        };
-        self.landings.range(..=key).next_back().is_some_and(near)
-            || self
-                .landings
-                .range((Excluded(key), Unbounded))
-                .next()
-                .is_some_and(near)
+        match self.permanent_breakpoint_within_tolerance(time) {
+            Some(permanent) => {
+                self.is_sample(permanent)
+                    && self
+                        .runtime_breakpoint_within_tolerance(permanent)
+                        .is_none()
+            }
+            None => self.holds(&self.landings, time),
+        }
     }
 
     /// Leave the landing at `time` behind without restarting: it is solved,
     /// and the step cut to reach it is not remembered as one a breakpoint
     /// interrupted.
-    pub fn mark_landing_solved(&mut self, time: Value) {
+    ///
+    /// Returns the step to leave a formula's sample with, as short as a
+    /// restart's ([`Self::mark_breakpoint_solved`]). A narrow feature may
+    /// start at a sample, the far side of a pulse's peak, and no error term
+    /// has seen it yet. A model's landing gives none: nothing analog happens
+    /// there, and the stepper goes on with the step the landing cut.
+    pub fn mark_landing_solved(&mut self, time: Value) -> Option<Value> {
         self.remove_runtime_through(time);
-        self.saved_delta_before_breakpoint = None;
+        let approach = self.saved_delta_before_breakpoint.take();
+        self.permanent_breakpoint_within_tolerance(time)?;
+        self.pass_through(time);
+        let gap = self.next_after(time).map(|next| next - time);
+        approach
+            .into_iter()
+            .chain(gap)
+            .reduce(Value::min)
+            .map(|interval| self.restart_step_scale * interval)
     }
 
     /// Replace the set of runtime breakpoints that complete a zero-duration
@@ -762,12 +814,18 @@ impl BreakpointManager {
     /// Whether `set` holds the instant `time` names, to the breakpoint
     /// tolerance.
     fn holds(&self, set: &BTreeSet<BreakpointTimeKey>, time: Value) -> bool {
+        self.held(set, time).is_some()
+    }
+
+    /// The instant of `set` that `time` names, to the breakpoint tolerance.
+    fn held(&self, set: &BTreeSet<BreakpointTimeKey>, time: Value) -> Option<Value> {
         let key = BreakpointTimeKey(time);
         set.range(..=key)
             .next_back()
             .into_iter()
             .chain(set.range((Excluded(key), Unbounded)).next())
-            .any(|held| self.coincides(time, held.0))
+            .map(|held| held.0)
+            .find(|held| self.coincides(time, *held))
     }
 
     fn is_edge_completion(&self, time: Value) -> bool {
@@ -782,18 +840,83 @@ impl BreakpointManager {
     /// `pwl()` at a last knot that repeats its time, a `pulse()` edge with no
     /// transition time, a switch control compared with `>=`. The point a step
     /// lands on then already holds the change, so the transient stepper
-    /// solves the step that lands on any of them at order one; the clock does
-    /// not say which of its times step and which only turn a corner.
+    /// solves the step that lands on any corner of the clock at order one; the
+    /// clock does not say which of them step and which only turn. Its samples
+    /// ([`FormulaInstant::Sample`]) are samples here too.
     #[doc(hidden)]
-    pub fn extend_expression_clocks(&mut self, times: &[Value]) {
+    pub fn extend_expression_clocks(&mut self, clocks: &mut Self) {
+        let instants = clocks
+            .times()
+            .to_vec()
+            .into_iter()
+            .map(|time| (time, clocks.formula_instant(time)))
+            .collect::<Vec<_>>();
         self.expression_clocks.extend(
-            times
+            instants
                 .iter()
-                .copied()
-                .filter(|time| time.is_finite())
-                .map(BreakpointTimeKey),
+                .filter(|(_, instant)| *instant == FormulaInstant::Corner)
+                .map(|(time, _)| BreakpointTimeKey(*time)),
         );
-        self.extend(times.iter().copied());
+        self.extend_formula_instants(instants);
+    }
+
+    /// Merge the instants a formula names into the permanent schedule, each
+    /// as what the formula does there.
+    ///
+    /// A sample within the merge tolerance of any other breakpoint is that
+    /// breakpoint, whichever comes first ([`Self::restart_at_samples_near`]).
+    #[doc(hidden)]
+    pub fn extend_formula_instants<I>(&mut self, instants: I)
+    where
+        I: IntoIterator<Item = (Value, FormulaInstant)>,
+    {
+        let mut samples = Vec::new();
+        let mut corners = Vec::new();
+        for (time, instant) in instants {
+            match instant {
+                FormulaInstant::Sample => samples.push(time),
+                FormulaInstant::Corner => corners.push(time),
+            }
+        }
+        self.extend(corners);
+        samples
+            .retain(|&time| time.is_finite() && self.neighbour_within_tolerance(time, 0).is_none());
+        samples.sort_by(Value::total_cmp);
+        samples.dedup_by(|later, earlier| self.coincides(*later, *earlier));
+        self.samples
+            .extend(samples.iter().copied().map(BreakpointTimeKey));
+        self.merge(samples);
+    }
+
+    /// What the permanent breakpoint at exactly `time` is.
+    #[doc(hidden)]
+    pub fn formula_instant(&self, time: Value) -> FormulaInstant {
+        if self.is_sample(time) {
+            FormulaInstant::Sample
+        } else {
+            FormulaInstant::Corner
+        }
+    }
+
+    /// Whether the permanent breakpoint at exactly `time` only samples a
+    /// formula.
+    fn is_sample(&self, time: Value) -> bool {
+        self.samples.contains(&BreakpointTimeKey(time))
+    }
+
+    /// Take every sample within the merge tolerance of `time`, a breakpoint
+    /// that restarts, as that breakpoint.
+    fn restart_at_samples_near(&mut self, time: Value) {
+        while let Some(sample) = self.held(&self.samples, time) {
+            self.samples.remove(&BreakpointTimeKey(sample));
+        }
+    }
+
+    /// Restart at every sample of a formula as at its corners, as Xyce does
+    /// at each breakpoint.
+    #[doc(hidden)]
+    pub fn restart_at_samples(&mut self) {
+        self.samples.clear();
     }
 
     /// Whether `time` is a behavioral expression's own clock
@@ -884,20 +1007,8 @@ impl BreakpointManager {
             if !completion.is_finite() || completion < 0.0 {
                 continue;
             }
-            if completion <= stop
-                && !Self::contains_sorted_within_tolerance(
-                    &self.breakpoints[self.current_index..],
-                    completion,
-                    self.tolerance,
-                    self.inclusive_tolerance,
-                )
-            {
-                Self::insert_runtime_unique(
-                    &mut self.runtime_breakpoints,
-                    completion,
-                    self.tolerance,
-                    self.inclusive_tolerance,
-                );
+            if completion <= stop {
+                self.add_runtime_restart(completion);
             }
             self.edge_completions.insert(BreakpointTimeKey(completion));
         }
@@ -953,20 +1064,8 @@ impl BreakpointManager {
             if !time.is_finite() || time < 0.0 {
                 continue;
             }
-            if time <= stop
-                && !Self::contains_sorted_within_tolerance(
-                    &self.breakpoints[self.current_index..],
-                    time,
-                    self.tolerance,
-                    self.inclusive_tolerance,
-                )
-            {
-                Self::insert_runtime_unique(
-                    &mut self.runtime_breakpoints,
-                    time,
-                    self.tolerance,
-                    self.inclusive_tolerance,
-                );
+            if time <= stop {
+                self.add_runtime_restart(time);
             }
             self.model_requests.push(time);
         }
@@ -1098,19 +1197,6 @@ impl BreakpointManager {
         true
     }
 
-    fn contains_sorted_within_tolerance(
-        values: &[Value],
-        time: Value,
-        tolerance: Value,
-        inclusive: bool,
-    ) -> bool {
-        if values.is_empty() {
-            return false;
-        }
-        let pos = Self::sorted_insert_position(values, time);
-        Self::neighbors_within_tolerance(values, pos, time, tolerance, inclusive)
-    }
-
     fn insert_runtime_unique(
         values: &mut BTreeSet<BreakpointTimeKey>,
         time: Value,
@@ -1148,6 +1234,7 @@ impl BreakpointManager {
         }
     }
 
+    #[cfg(test)]
     fn neighbors_within_tolerance(
         values: &[Value],
         pos: usize,
@@ -1649,7 +1736,7 @@ mod breakpoint_manager_tests {
         let mut clocks = breakpoints.empty_like();
         clocks.add(2.0e-6);
         clocks.add(1.0e-6);
-        breakpoints.extend_expression_clocks(clocks.times());
+        breakpoints.extend_expression_clocks(&mut clocks);
 
         assert_eq!(breakpoints.times(), &[1.0e-6, 2.0e-6]);
         assert!(breakpoints.is_expression_clock(2.0e-6));
@@ -1666,6 +1753,80 @@ mod breakpoint_manager_tests {
             breakpoints.is_expression_clock(2.0e-6),
             "the permanent schedule survives a reset"
         );
+    }
+
+    #[test]
+    fn a_formula_sample_lands_without_a_restart_unless_something_else_restarts_there() {
+        use FormulaInstant::{Corner, Sample};
+        let mut breakpoints = BreakpointManager::new_with_tolerance(1.0e-3);
+        breakpoints.add(1.0);
+        breakpoints.extend_formula_instants([
+            (1.0 + 5.0e-4, Sample),
+            (2.0, Sample),
+            (2.0 + 5.0e-4, Corner),
+            (3.0, Sample),
+            (3.0 + 5.0e-4, Sample),
+            (4.0, Sample),
+            (5.0, Corner),
+            (6.0, Sample),
+        ]);
+        // Corners keep their own instants; the first of two samples is kept.
+        assert_eq!(
+            breakpoints.times(),
+            &[1.0, 2.0 + 5.0e-4, 3.0, 4.0, 5.0, 6.0]
+        );
+        let lands = |breakpoints: &BreakpointManager| {
+            [1.0, 2.0 + 5.0e-4, 3.0, 4.0, 5.0, 6.0]
+                .map(|time| breakpoints.lands_without_restart(time))
+        };
+        assert_eq!(lands(&breakpoints), [false, false, true, true, false, true]);
+
+        // A restart a model asks for within the tolerance of a sample is at
+        // the sample, for as long as the model asks.
+        breakpoints.replace_runtime_breakpoints([4.0 - 5.0e-4]);
+        assert_eq!(breakpoints.next_after(3.5), Some(4.0));
+        assert_eq!(
+            lands(&breakpoints),
+            [false, false, true, false, false, true]
+        );
+        breakpoints.replace_runtime_breakpoints([]);
+        assert_eq!(lands(&breakpoints), [false, false, true, true, false, true]);
+
+        // Another breakpoint added there restarts for good.
+        assert!(!breakpoints.add(3.0 + 5.0e-4));
+        breakpoints.extend([6.0]);
+        assert_eq!(
+            lands(&breakpoints),
+            [false, false, false, true, false, false]
+        );
+        breakpoints.restart_at_samples();
+        assert_eq!(lands(&breakpoints), [false; 6]);
+    }
+
+    /// The step that leaves a sample is the one that leaves a breakpoint, and
+    /// a model's landing, where nothing analog happens, gives none.
+    #[test]
+    fn the_step_leaving_a_formula_sample_is_as_short_as_a_restart() {
+        let schedule = |instant| {
+            let mut breakpoints = BreakpointManager::new_with_tolerance(1.0e-3);
+            breakpoints.extend_formula_instants([(10.0, instant), (12.0, FormulaInstant::Corner)]);
+            breakpoints
+        };
+        for (approach, step) in [(6.0, 0.2), (1.0, 0.1)] {
+            let mut sample = schedule(FormulaInstant::Sample);
+            let mut corner = schedule(FormulaInstant::Corner);
+            for breakpoints in [&mut sample, &mut corner] {
+                assert_eq!(breakpoints.limit_step(9.5, approach), (0.5, true));
+            }
+            let leaving = sample.mark_landing_solved(10.0);
+            assert_eq!(leaving, Some(corner.mark_breakpoint_solved(10.0)));
+            assert!((leaving.unwrap() - step).abs() <= 8.0 * Value::EPSILON);
+            assert_eq!(sample.next_after(10.0), Some(12.0));
+        }
+        let mut landing = BreakpointManager::new_with_tolerance(1.0e-3);
+        landing.replace_landings([10.0]);
+        assert_eq!(landing.limit_step(9.5, 6.0), (0.5, true));
+        assert_eq!(landing.mark_landing_solved(10.0), None);
     }
 
     /// `limit_step(now, proposed)` toward a lone breakpoint at 10.0: the step,
