@@ -322,10 +322,11 @@ where
         covered
     }
 
-    /// Whether `label`'s name covers nothing on `side`, with a letter's width
-    /// to any other lettering on its line.
+    /// Whether `label`'s name covers nothing on `side`. A letter's width to
+    /// other lettering is looked for on a side not chosen yet and is not
+    /// asked of one that was.
     pub(super) fn is_clear(&self, label: &NetLabel, side: NetLabelSide) -> bool {
-        self.covered(label, side, AIR_ACROSS, LETTER_AIR) <= 0.0
+        self.covered(label, side, AIR_ACROSS, AIR_ACROSS) <= 0.0
     }
 
     /// Whether `label`'s name, on `side`, reads as the name of a pin its
