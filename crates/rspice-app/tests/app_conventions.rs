@@ -2426,8 +2426,9 @@ fn the_models_workspace_writes_no_model_keeping_word() {
 /// The words of [`the_models_workspace_writes_no_model_keeping_word`] in
 /// `words`, each as written there, lowercased.
 ///
-/// "IEEE 1735 protected envelope" is the standard's own name for a block it
-/// encrypts, and is the one phrase passed over. A device parameter is one
+/// Two phrases are passed over: "IEEE 1735 protected envelope", the standard's
+/// own name for a block it encrypts, and "threshold drift", what temperature
+/// does to a transistor rather than to a model file. A device parameter is one
 /// word of its own (DRIFTPARAMA), so it is none of these. PDK is a word the
 /// palette is searched by, and no page shows it.
 fn model_keeping_words(words: &str) -> Vec<String> {
@@ -2472,7 +2473,8 @@ fn model_keeping_words(words: &str) -> Vec<String> {
     ];
     let lower = words
         .to_lowercase()
-        .replace("ieee 1735 protected envelope", "");
+        .replace("ieee 1735 protected envelope", "")
+        .replace("threshold drift", "");
     let tokens = lower
         .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
         .filter(|token| !token.is_empty())
