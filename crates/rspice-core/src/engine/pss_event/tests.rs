@@ -3559,8 +3559,9 @@ fn central_monodromy(
 /// map's recurrence carries it, linearized at each point's own bias.
 ///
 /// Central differences of relative step `h` err by their truncation `c·h²`
-/// and their rounding `ρ/h`. Between steps of 1e-3 and 2e-4 they change by
-/// 8.8e-7 of the largest entry, all truncation: `c` = 0.92. Between 5e-5
+/// and their rounding `ρ/h`, both of the mesh a `TRTOL` of 7 lays. Between
+/// steps of 1e-3 and 2e-4 they change by 8.8e-7 of the largest entry, which
+/// taken as all truncation gives `c` = 0.92. Between 5e-5
 /// and 1e-5 they change by 9.8e-8, all rounding: `ρ` = 8e-13. At 2e-4 they
 /// err by at most 3.7e-8 + 4e-9 = 4.1e-8, and the recurrence meets them to
 /// 4.3e-9. Linearized at the boundary's bias instead, as the OTA was before
@@ -3569,7 +3570,8 @@ fn central_monodromy(
 fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_an_ota_error_amplifier() {
     let deck = CLOSED_LOOP_BUCK.replace(
         "G1 0 comp ref fb 0.1m",
-        "A1 fb ref 0 0 0 0 comp 0 OTA G=0.1m IOUT=200u VHIGH=1e9 VLOW=-1e9",
+        "A1 fb ref 0 0 0 0 comp 0 OTA G=0.1m IOUT=200u VHIGH=1e9 VLOW=-1e9\n\
+         .options trtol=7",
     );
     assert!(
         deck.contains(" OTA "),
@@ -3760,11 +3762,12 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_current_mode_buck_whose_
 
 /// A buck under peak current control whose sensed current is filtered by
 /// 1 Ohm and 1 nF: a clock sets an SR flip-flop that drives the switch, and
-/// a comparator on the filtered current resets it.
+/// a comparator on the filtered current resets it. Its tests' difference
+/// steps are measured on the mesh a `TRTOL` of 7 lays.
 const FILTERED_CURRENT_MODE_BUCK: &str = "filtered current-mode buck\nVIN in 0 12\nVCC vcc 0 5\n\
      VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
      .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS csr 0 s1 sw 50\n\
-     RF csr cs 1\nCF cs 0 1n\nD1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\n\
+     .options trtol=7\nRF csr cs 1\nCF cs 0 1n\nD1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\n\
      L1 sw out 47u\nC1 out 0 22u\nRL out 0 2\nX1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR\n\
      A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n";
 
@@ -4673,15 +4676,17 @@ C2 os 0 470p
 }
 
 /// Central differences of relative step `h` err by their truncation `c·h²`
-/// and their rounding `ρ/h`. Between steps of 1e-3 and 3e-4 they change by
-/// 8.7e-7 of the largest entry, at most `c` = 0.96; from 3e-4 to 1e-4 the
+/// and their rounding `ρ/h`, both of the mesh a `TRTOL` of 7 lays. Between
+/// steps of 1e-3 and 3e-4 they change by 8.7e-7 of the largest entry, at most
+/// `c` = 0.96; from 3e-4 to 1e-4 the
 /// change, 7.6e-8, gives the same `c`. Between 1e-5 and 3e-6 they change by
 /// 5.5e-10, which taken as all rounding gives `ρ` = 2.4e-15. At 1e-5 they
 /// err by at most 9.6e-11 + 2.4e-10 = 3.4e-10, and the recurrence meets them
 /// to 1.4e-10.
 #[test]
 fn the_recurrence_meets_the_differenced_period_map_of_a_swept_quadrature_modulator() {
-    let (miss, at) = recurrence_miss(swept_quadrature_modulator(), 100.0e3, 30.0e-6, 1.0e-5);
+    let deck = swept_quadrature_modulator().replace(".end", ".options trtol=7\n.end");
+    let (miss, at) = recurrence_miss(&deck, 100.0e3, 30.0e-6, 1.0e-5);
     eprintln!("swept modulator: |exact - central| = {miss:e} of the largest entry at {at:?}");
     assert!(
         miss <= 3.4e-10,

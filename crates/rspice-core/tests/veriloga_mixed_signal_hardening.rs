@@ -391,9 +391,15 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // contain them, and the landing and restart each cost go with them.
         // All 100 QDIV edges stay accepted points with their own bits, and no
         // falling edge before the stop is one.
+        //
+        // Re-measured, 1511 -> 1512, when the default TRTOL went from 7 to 2,
+        // LTspice's. All 101 QDIV transitions are bit-identical. OUT's error
+        // against the exact response of 1020 ohm and 10 pF to QDIV's edges is
+        // 6.62e-4 V at worst, where it was 6.21e-4 V, and 2.88e-4 V in the
+        // mean, where it was 2.87e-4 V.
         Pinned::Grid {
-            points: 1511,
-            grid_hash: 0x8902_a196_be68_328d,
+            points: 1512,
+            grid_hash: 0x4df5_f5ce_38b6_af5b,
         },
     ),
     (
@@ -535,10 +541,16 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // at or after it to the nearest one: each QDIV edge, a `#1` from a
         // wake 0.4 ps past its tick, now falls 1 ps earlier, 0.6 ps after the
         // FROMX edge. CLK and FROMX are bit-identical.
+        //
+        // Re-measured, 194 -> 196, when the default TRTOL went from 7 to 2,
+        // LTspice's. Every CLK/FROMX/QDIV event is bit-identical, and OUT's
+        // error against the exact response of 1020 ohm and 10 pF to QDIV's
+        // edges fell 5.69e-4 -> 5.61e-4 V at worst and 2.68e-4 -> 2.65e-4 V
+        // in the mean.
         Pinned::Whole(Fingerprint {
-            points: 194,
-            grid_hash: 0xb464_fedf_940d_bb0e,
-            volt_hash: 0x468c_241b_592a_accc,
+            points: 196,
+            grid_hash: 0xdbd2_68e5_5182_cee4,
+            volt_hash: 0x0f06_8bd0_0658_7adf,
         }),
     ),
     // Both rings were re-measured, 14 -> 25 and 14 -> 24, when a maximum

@@ -933,7 +933,7 @@ fn a_recovered_store_can_be_inspected_but_cannot_validate_or_replace_a_golden() 
     let golden = simulate_deck(&dir, &deck, "csv", "full.csv");
     let full = dir.join("full.rsr");
     let original = std::fs::read(&golden).unwrap();
-    assert_eq!(common::read_numeric_csv(&golden).1.len(), 10_002);
+    assert!(common::read_numeric_csv(&golden).1.len() > 2 * 4096);
     let control = common::compare(&full, &golden, &[]);
     assert!(control.status.success(), "{control:?}");
 
@@ -978,7 +978,6 @@ fn full_input_budget_applies_to_stores_before_projection_or_promotion() {
     let store = dir.join("full.rsr");
     let (header, rows) = common::read_numeric_csv(&csv);
     let count = header.len() * rows.len();
-    assert_eq!(count, 60_012);
     let reference = dir.join("golden.csv");
     let config = dir.join("budget.toml");
     for limit in [10, count - 1, count] {

@@ -209,7 +209,8 @@ fn each_fourier_card_is_named_and_parented_by_the_canonical_plan() {
 /// 33.1254 %). Each rule applied to its oracle's own waveform reproduces that
 /// oracle. The default dialect steps at QSPICE's TSTOP/1024 (514 steps a
 /// period, as QSPICE takes) and reads 33.2148 %; held to 1 ns by an explicit
-/// TMAX it reads the coarse window by the same rule (69 steps a period).
+/// TMAX it reads the coarse window by the same rule (71 steps a period; the
+/// integral worked out from its own waveform table gives the same 33.0732 %).
 #[test]
 fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
     let directory = test_dir("four_dialects");
@@ -233,7 +234,7 @@ fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
     .expect("write the coarse inverter deck");
     for (dialect, deck, expected) in [
         ("best", &deck, 33.2148),
-        ("best", &coarse, 33.0416),
+        ("best", &coarse, 33.0732),
         ("ngspice", &deck, 32.8118),
         ("xyce", &deck, 33.2192),
     ] {

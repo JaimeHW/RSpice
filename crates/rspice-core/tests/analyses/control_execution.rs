@@ -1679,11 +1679,20 @@ fn a_run_reads_the_trtol_the_script_has_set_for_a_devices() {
     };
     let bridge = "abr [out] [d] adc\n.model adc adc_bridge(in_low=2 in_high=3)\n";
     let [tight, loose] = [1, 7].map(|trtol| points(bridge, &format!("option trtol={trtol}\n")));
-    assert!(tight > loose, "{tight} {loose}");
+    let default = points(bridge, "");
+    assert!(
+        tight > default && default > loose,
+        "{tight} {default} {loose}"
+    );
     for (device, script, expected) in [
         (bridge, "set xtrtol=1.9\n", tight),
         (bridge, "pre_set xtrtol=1\n", tight),
-        (bridge, "pre_set xtrtol=1\nunset xtrtol\n", loose),
+        (bridge, "pre_set xtrtol=1\nunset xtrtol\n", default),
+        (
+            bridge,
+            "option trtol=7\npre_set xtrtol=1\nunset xtrtol\n",
+            loose,
+        ),
         (bridge, "option trtol=5\nset xtrtol=1\n", tight),
         (bridge, "option trtol=1\nset xtrtol=7\n", tight),
         ("", "set xtrtol=1\n", points("", "")),

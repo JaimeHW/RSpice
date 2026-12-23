@@ -196,8 +196,9 @@ endmodule
     }
 }
 
-/// A 1 us low-pass driven by a unit step. Leave room for epsilon to
-/// refine both the voltage LTE grid and the implicit ddt charge grid.
+/// A 1 us low-pass driven by a unit step. A TRTOL of 7 leaves room for
+/// epsilon to refine both the voltage LTE grid and the implicit ddt charge
+/// grid.
 #[test]
 fn laplace_tolerance_controls_transient_accuracy_and_preserves_ac_gain() {
     use rspice_core::engine::SimulationConfig;
@@ -214,7 +215,8 @@ endmodule"#
         let deck = netlist(
             &model,
             &format!(
-                "V1 a 0 dc 0 ac 1 pulse(0 1 100n 1p 1p 10u 20u)\nX1 a y lp {settings}\nRy y 0 1k\n"
+                "V1 a 0 dc 0 ac 1 pulse(0 1 100n 1p 1p 10u 20u)\nX1 a y lp {settings}\nRy y 0 1k\n\
+                 .options trtol=7\n"
             ),
         );
         let frequencies = [1e3, 1e6 / (2.0 * PI), 1e7];

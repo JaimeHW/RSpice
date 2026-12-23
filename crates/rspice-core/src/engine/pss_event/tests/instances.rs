@@ -656,9 +656,12 @@ fn the_recurrence_meets_the_differenced_period_map_of_parallel_modules() {
          end\n\
          endmodule\n",
     );
+    // On the mesh a `TRTOL` of 2 lays, a period moved by the differences'
+    // step takes other solves than the one from `z`: its slope is 3.5e-6 of
+    // the largest entry away, and at a tenth of the step 2.6e-10.
     let deck = sampler(
         "xc x 0 va_parallel m=3",
-        &format!(".va \"{model}\" va_parallel"),
+        &format!(".va \"{model}\" va_parallel\n.options trtol=7"),
     );
     assert_dependent_charges_meet_the_map(
         "three in parallel",
