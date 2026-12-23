@@ -268,20 +268,13 @@ fn hammerstad(u: f64, g: f64, er: f64) -> [Medium; 2] {
     let er_even = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * fe;
     let er_odd = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * fo;
 
-    let er_eff = hammerstad_er(u, er, a_u, b_u);
-    let zl1 = hammerstad_zl(u) / er_eff.sqrt();
-    let ze = zl1 / (1.0 - zl1 * pe / Z0);
-    let zo = zl1 / (1.0 - zl1 * po / Z0);
-    [
-        Medium {
-            impedance: ze,
-            permittivity: er_even,
-        },
-        Medium {
-            impedance: zo,
-            permittivity: er_odd,
-        },
-    ]
+    // The strips act on each other in air, and each mode's permittivity then
+    // makes its impedance on the substrate.
+    let in_air = hammerstad_zl(u);
+    [(pe, er_even), (po, er_odd)].map(|(phi, permittivity)| Medium {
+        impedance: in_air / (1.0 - in_air * phi / Z0) / permittivity.sqrt(),
+        permittivity,
+    })
 }
 
 fn kirschning(w: f64, h: f64, s: f64, t: f64, er: f64) -> [Medium; 2] {
@@ -352,11 +345,20 @@ mod tests {
 
     /// Strips without thickness, `width` and `gap` heights of 1 mm.
     fn pair(permittivity: f64, width: f64, gap: f64) -> CoupledMicrostrip {
+        pair_by(StaticFormulas::KirschningJansen, permittivity, width, gap)
+    }
+
+    fn pair_by(
+        formulas: StaticFormulas,
+        permittivity: f64,
+        width: f64,
+        gap: f64,
+    ) -> CoupledMicrostrip {
         CoupledMicrostrip::new(
             substrate(permittivity),
             1e-3 * width,
             1e-3 * gap,
-            StaticFormulas::KirschningJansen,
+            formulas,
             Dispersion::KirschningJansen,
         )
     }
@@ -375,6 +377,68 @@ mod tests {
     /// The effective permittivity of a wave at `frequency`.
     fn permittivity(wave: Wave, frequency: f64) -> f64 {
         sqr(wave.phase * C0 / (2.0 * PI * frequency))
+    }
+
+    /// The even mode's impedance and effective permittivity at low frequency,
+    /// and the odd mode's, against the field between the strips: the charge on
+    /// them by the method of moments, with the images of a line charge on a
+    /// grounded substrate, on 320 segments a strip, whose values are within
+    /// 1e-4 of those on 160.
+    #[test]
+    fn a_pair_at_low_frequency_is_what_its_field_makes_it() {
+        let expected = [
+            ([9.8, 1.0, 0.2], [63.525, 7.0930, 30.868, 5.6067]),
+            ([9.8, 1.0, 1.0], [55.603, 7.1442, 42.506, 5.8673]),
+            ([9.8, 3.0, 0.3], [29.535, 7.9988, 20.010, 6.2892]),
+            ([4.5, 1.9, 0.3], [59.698, 3.6445, 36.033, 2.9695]),
+            ([3.66, 1.77, 0.49], [67.037, 3.0007, 44.166, 2.5115]),
+            ([2.2, 0.5, 0.5], [160.976, 1.7977, 90.129, 1.6208]),
+        ];
+        for ([er, width, gap], wanted) in expected {
+            for formulas in [
+                StaticFormulas::HammerstadJensen,
+                StaticFormulas::KirschningJansen,
+            ] {
+                let low = pair_by(formulas, er, width, gap).low;
+                let got = low.map(|medium| [medium.impedance, medium.permittivity]);
+                for (got, wanted) in got.into_iter().flatten().zip(wanted) {
+                    // The formulas are good to about a hundredth.
+                    assert!(
+                        (got / wanted - 1.0).abs() < 0.01,
+                        "{formulas:?} {er} {width} {gap}: {got} is not {wanted}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A mode's impedance is `1/(c·√(C·C₀))` and its permittivity `C/C₀`, `C`
+    /// its capacitance on the substrate and `C₀` in air, so the impedance
+    /// times the root of the permittivity is the impedance in air, whatever
+    /// the substrate.
+    #[test]
+    fn a_pair_without_its_substrate_is_the_same_on_every_one() {
+        for formulas in [
+            StaticFormulas::HammerstadJensen,
+            StaticFormulas::KirschningJansen,
+        ] {
+            for (width, gap) in [(0.3, 0.1), (1.0, 0.2), (1.9, 1.0), (6.0, 3.0)] {
+                let in_air = |er: f64| {
+                    let low = pair_by(formulas, er, width, gap).low;
+                    low.map(|medium| medium.impedance * medium.permittivity.sqrt())
+                };
+                let air = in_air(1.0);
+                for er in [2.2, 4.5, 9.8] {
+                    for (got, wanted) in in_air(er).into_iter().zip(air) {
+                        // Rounding of a few dozen operations.
+                        assert!(
+                            (got / wanted - 1.0).abs() < 1e-13,
+                            "{formulas:?} {er} {width} {gap}: {got} is not {wanted}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Kirschning and Jansen's equations worked out by a program of its own,
