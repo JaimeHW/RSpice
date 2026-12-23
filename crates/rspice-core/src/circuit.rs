@@ -930,10 +930,6 @@ pub struct CircuitData {
     /// at every DC solve, so the suppression cannot outlive the point it was
     /// measured at.
     pub(crate) xspice_evaluation_warning: Option<String>,
-    /// A provider that cannot roll back invalidates this circuit and its
-    /// in-memory clones. Unlike an evaluation error, this failure is not cleared
-    /// by observation or candidate restoration. Allocated only for XSPICE circuits.
-    pub(crate) xspice_resource_failure: Option<Arc<std::sync::OnceLock<String>>>,
     /// Time-domain device-noise injection for a `.TRAN … NOISEFMAX=` run.
     ///
     /// Present only while such a transient is running: the engine installs it

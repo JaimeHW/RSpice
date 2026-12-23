@@ -156,12 +156,7 @@ impl CircuitData {
     }
 
     fn validate_mixed_checkpoint_idle(&self) -> Result<(), String> {
-        if self.xspice_evaluation_error.is_some()
-            || self
-                .xspice_resource_failure
-                .as_ref()
-                .is_some_and(|failure| failure.get().is_some())
-        {
+        if self.xspice_evaluation_error.is_some() {
             return Err("failed XSPICE execution cannot be checkpointed or resumed".into());
         }
         #[cfg(feature = "veriloga")]

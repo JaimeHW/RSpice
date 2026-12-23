@@ -100,7 +100,6 @@ fn step(circuit: &mut CircuitData, solution: &mut [f64], time: f64, dt: f64) {
             },
             time == 0.0,
             false,
-            Some(rollback.resources()),
             false,
             &mut Vec::new(),
             |circuit, _, _, _| {

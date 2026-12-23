@@ -20,30 +20,17 @@ use crate::xspice::event_scheduler::SchedulerLimits;
 use crate::xspice::verilog::MixedSignalError;
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, ParamSpec, PortConnection, PortSpec, PortType,
-    TransactionalContextResource, XspiceInstance,
+    XspiceInstance,
 };
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
 
-#[derive(Default)]
-struct ProbeResource {
-    value: Mutex<u64>,
-    captures: AtomicUsize,
-}
-impl TransactionalContextResource for ProbeResource {
-    fn capture_transaction_state(&self) -> CmResult<Vec<u8>> {
-        self.captures.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap().to_le_bytes().to_vec())
-    }
-    fn restore_transaction_state(&self, bytes: &[u8]) -> CmResult<()> {
-        *self.value.lock().unwrap() = u64::from_le_bytes(bytes.try_into().unwrap());
-        Ok(())
-    }
-}
-struct ResourceProbe {
-    resource: Arc<ProbeResource>,
+/// Counts the times it is evaluated, outside the circuit, so the count keeps
+/// what a rolled-back trial ran.
+struct CountingProbe {
+    evaluations: Arc<AtomicU64>,
     ports: Vec<PortSpec>,
     phase: crate::xspice::EvaluationPhase,
     /// Whether an accepted step is evaluated too, for a fixture whose trials
@@ -54,9 +41,9 @@ struct ResourceProbe {
     /// solution and settle the boundary again.
     output: f64,
 }
-impl CodeModel for ResourceProbe {
+impl CodeModel for CountingProbe {
     fn name(&self) -> &str {
-        "candidate_resource"
+        "candidate_probe"
     }
     fn ports(&self) -> &[PortSpec] {
         &self.ports
@@ -64,8 +51,7 @@ impl CodeModel for ResourceProbe {
     fn parameters(&self) -> &[ParamSpec] {
         &[]
     }
-    fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
-        ctx.set_transactional_resource("counter", self.resource.clone());
+    fn init(&self, _ctx: &mut CmContext) -> CmResult<()> {
         Ok(())
     }
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -77,10 +63,7 @@ impl CodeModel for ResourceProbe {
                 "unexpected circuit evaluation phase".into(),
             ));
         }
-        let resource = ctx
-            .transactional_resource::<ProbeResource>("counter")?
-            .unwrap();
-        *resource.value.lock().unwrap() += 1;
+        self.evaluations.fetch_add(1, Ordering::Relaxed);
         ctx.set_output("out", self.output);
         Ok(())
     }
@@ -115,12 +98,12 @@ fn fixture(
     crate::CircuitData,
     crate::solver::StaticMatrix,
     Vec<f64>,
-    Arc<ProbeResource>,
+    Arc<AtomicU64>,
 ) {
     fixture_with(phase, false)
 }
 
-/// `voltage_output` gives the resource probe a branch-backed voltage output
+/// `voltage_output` gives the counting probe a branch-backed voltage output
 /// instead of a current one, which is what makes an accepted step's
 /// `project_xspice_voltage_outputs` move the solution and re-settle.
 fn fixture_with(
@@ -130,7 +113,7 @@ fn fixture_with(
     crate::CircuitData,
     crate::solver::StaticMatrix,
     Vec<f64>,
-    Arc<ProbeResource>,
+    Arc<AtomicU64>,
 ) {
     fixture_accepting(phase, voltage_output, false)
 }
@@ -145,7 +128,7 @@ fn fixture_accepting(
     crate::CircuitData,
     crate::solver::StaticMatrix,
     Vec<f64>,
-    Arc<ProbeResource>,
+    Arc<AtomicU64>,
 ) {
     let engine = crate::Engine::new(crate::SimulationConfig::default());
     let deck = crate::Netlist::parse("joint probe\nRp p 0 1k\nRtap tap 0 1k\nRin stimulus 0 1k\nRload loaded 0 1k\nRbad bad 0 1k\n.end\n").unwrap();
@@ -212,7 +195,7 @@ endmodule
         .add_dac_bridge("output_bit", 0, (loaded, 0), 0.0, 1.0, 20.0)
         .unwrap();
     circuit.add_mixed_signal_host(second).unwrap();
-    let resource = Arc::new(ProbeResource::default());
+    let evaluations = Arc::new(AtomicU64::new(0));
     let instances: Vec<(&str, Arc<dyn CodeModel>, Vec<PortConnection>)> = vec![
         (
             "Aadc",
@@ -231,9 +214,9 @@ endmodule
             ],
         ),
         (
-            "Aresource",
-            Arc::new(ResourceProbe {
-                resource: resource.clone(),
+            "Aprobe",
+            Arc::new(CountingProbe {
+                evaluations: evaluations.clone(),
                 phase,
                 accepts_steps,
                 output: if voltage_output { 0.75 } else { 0.0 },
@@ -253,8 +236,8 @@ endmodule
         let mut instance =
             XspiceInstance::new(name, model, connections, &[], &[], &[], &[]).unwrap();
         instance.init().unwrap();
-        if voltage_output && name == "Aresource" {
-            let branch = circuit.allocate_branch_named("Aresource#out");
+        if voltage_output && name == "Aprobe" {
+            let branch = circuit.allocate_branch_named("Aprobe#out");
             instance.set_output_branch(0, branch).unwrap();
         }
         circuit.add_xspice_instance(instance);
@@ -272,7 +255,7 @@ endmodule
     let entries: Vec<_> = (0..size).map(|i| (i, i, 1.0)).collect();
     let matrix = crate::solver::StaticMatrix::from_triplets(size, size, &entries).unwrap();
     circuit.link_indices(&matrix);
-    (circuit, matrix, vec![0.0; size], resource)
+    (circuit, matrix, vec![0.0; size], evaluations)
 }
 
 fn stamp(
@@ -319,7 +302,7 @@ fn stamp(
 fn a_coupled_code_model_event_is_a_scheduled_activation_named_as_a_code_model() {
     const ACCEPTED: f64 = 1.0e-9;
 
-    let (mut circuit, _matrix, _solution, _resource) =
+    let (mut circuit, _matrix, _solution, _) =
         fixture(crate::xspice::EvaluationPhase::CircuitTrial);
     assert!(
         circuit.has_coupled_event_nets(),
@@ -383,8 +366,8 @@ fn a_coupled_code_model_event_is_a_scheduled_activation_named_as_a_code_model() 
 }
 
 #[test]
-fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners_and_resources() {
-    let (mut circuit, mut matrix, mut solution, resource) =
+fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners() {
+    let (mut circuit, mut matrix, mut solution, _) =
         fixture(crate::xspice::EvaluationPhase::CircuitTrial);
     let p = circuit.get_node_by_name("p").unwrap() - 1;
     let stimulus = circuit.get_node_by_name("stimulus").unwrap() - 1;
@@ -395,7 +378,6 @@ fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners_and_
         .unwrap();
     for (input, expected_current) in [(0.0, -1e-3), (1.0, 0.0), (0.0, -1e-3), (1.0, 0.0)] {
         solution[stimulus] = input;
-        let captures = resource.captures.load(Ordering::Relaxed);
         let rhs = stamp(&mut circuit, &mut matrix, &solution).unwrap();
         assert!(
             (rhs[p] - expected_current).abs() < 1e-15,
@@ -409,12 +391,6 @@ fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners_and_
             "native 1k load and 20 ohm D/A remain physical"
         );
         assert!((rhs[loaded] / conductance - 1000.0 / 1020.0).abs() < 1e-14);
-        assert_eq!(*resource.value.lock().unwrap(), 0);
-        assert_eq!(
-            resource.captures.load(Ordering::Relaxed),
-            captures + 1,
-            "one undo image covers all XSPICE Active waves"
-        );
         assert_eq!(
             circuit.mixed_signal_hosts[0]
                 .read_digital("sampled")
@@ -442,7 +418,6 @@ fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners_and_
         stamp(&mut circuit, &mut matrix, &solution).is_err(),
         "late analog stamping refuses the candidate"
     );
-    assert_eq!(*resource.value.lock().unwrap(), 0);
     assert_eq!(circuit.mixed_signal_hosts.len(), 2);
     assert_eq!(
         circuit.mixed_signal_hosts[0]
@@ -463,8 +438,8 @@ fn coupled_circuit_probe_retains_adc_gate_feedback_then_restores_all_owners_and_
 }
 
 #[test]
-fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_before_retry() {
-    let (mut circuit, _, mut solution, resource) =
+fn coupled_acceptance_refusal_restores_shared_drivers_and_models_before_retry() {
+    let (mut circuit, _, mut solution, evaluations) =
         fixture(crate::xspice::EvaluationPhase::AcceptedStep);
     let stimulus = circuit.get_node_by_name("stimulus").unwrap() - 1;
     solution[stimulus] = 1.0;
@@ -476,7 +451,7 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
     let coeff = crate::numerics::integration::CompanionCoefficients::backward_euler();
     for refuse in [true, true, false] {
         let rollback = circuit.capture_xspice_acceptance();
-        let captures = resource.captures.load(Ordering::Relaxed);
+        let evaluated = evaluations.load(Ordering::Relaxed);
         let mut projected = Vec::new();
         let result = circuit.accept_mixed_transient_with(
             &crate::abort_signal::NoAbort,
@@ -489,14 +464,13 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
             },
             true,
             false,
-            Some(rollback.resources()),
             true,
             &mut projected,
             |_, _, _, history| {
                 assert!(history.unwrap().iter().all(|value| value.is_finite()));
                 assert!(
-                    *resource.value.lock().unwrap() > 0,
-                    "external candidate must have advanced before native preparation"
+                    evaluations.load(Ordering::Relaxed) > evaluated,
+                    "the code models must have run before native preparation"
                 );
                 if refuse {
                     Err(SimulationError::Circuit(
@@ -507,7 +481,6 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
                 }
             },
         );
-        assert_eq!(resource.captures.load(Ordering::Relaxed), captures + 1);
         assert_eq!(circuit.mixed_signal_hosts.len(), 2);
         assert!(circuit.scheduler.mixed_digital_coordinator.is_some());
         if refuse {
@@ -520,13 +493,12 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
             for (index, value) in projected.into_iter().rev() {
                 solution[index] = value;
             }
-            circuit.restore_xspice_acceptance(rollback).unwrap();
+            circuit.restore_xspice_acceptance(rollback);
             circuit.drain_event_changes(&mut trace_points);
             assert!(
                 trace_points.is_empty(),
                 "rejected events escaped: {trace_points:?}"
             );
-            assert_eq!(*resource.value.lock().unwrap(), 0);
             assert_eq!(
                 circuit.mixed_signal_hosts[0]
                     .read_digital("sampled")
@@ -571,7 +543,6 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
                 bus_changes[0].value,
                 crate::xspice::EventValue::Digital(crate::xspice::DigitalValue::one())
             );
-            assert!(*resource.value.lock().unwrap() > 0);
             assert_eq!(
                 circuit.mixed_signal_hosts[0]
                     .read_digital("sampled")
@@ -606,14 +577,13 @@ fn coupled_acceptance_refusal_restores_shared_drivers_models_and_resources_befor
 /// — which is right, because an A/D bridge or a model input reading the moved
 /// row now holds a stale value. What is not right is re-running every *other*
 /// instance's `AcceptedStep` body at the same timepoint: an accepted-phase
-/// evaluation is where a code model requests its breakpoints, writes a
-/// transactional resource and advances whatever external state it owns, and
-/// none of that undoes itself on a second call. The resource counter here is
-/// the smallest witness of that class, and the deck is arranged so the second
-/// settle pass has nothing new to tell the probe.
+/// evaluation is where a code model requests its breakpoints and advances its
+/// state, and none of that undoes itself on a second call. The probe counts
+/// its evaluations, and the deck is arranged so the second settle pass has
+/// nothing new to tell it.
 #[test]
 fn coupled_acceptance_evaluates_each_model_once_across_a_voltage_projection() {
-    let (mut circuit, _, mut solution, resource) =
+    let (mut circuit, _, mut solution, evaluations) =
         fixture_with(crate::xspice::EvaluationPhase::AcceptedStep, true);
     let p = circuit.get_node_by_name("p").unwrap() - 1;
     let stimulus = circuit.get_node_by_name("stimulus").unwrap() - 1;
@@ -638,7 +608,6 @@ fn coupled_acceptance_evaluates_each_model_once_across_a_voltage_projection() {
                 },
                 time == 0.0,
                 false,
-                Some(rollback.resources()),
                 false,
                 &mut projected,
                 |_, _, _, _| Ok(()),
@@ -657,7 +626,7 @@ fn coupled_acceptance_evaluates_each_model_once_across_a_voltage_projection() {
             solution[p]
         );
         assert_eq!(
-            *resource.value.lock().unwrap(),
+            evaluations.load(Ordering::Relaxed),
             accepted,
             "each accepted step must evaluate the probe exactly once; a second \
              evaluation is a projection pass re-running an accepted-phase body \
@@ -744,7 +713,6 @@ fn a_quiet_endpoint_settle_answers_as_the_copying_one() {
                 companion(),
                 true,
                 false,
-                Some(rollback.resources()),
                 false,
                 &mut Vec::new(),
                 |_, _, _, _| Ok(()),
@@ -1211,7 +1179,6 @@ endmodule
             },
             true,
             false,
-            Some(rollback.resources()),
             false,
             &mut projected,
             |_, _, _, _| Ok(()),
@@ -1495,7 +1462,7 @@ fn an_uncoupled_code_model_queue_is_a_breakpoint_lane_and_not_an_activation() {
 /// `XspiceDigitalParticipant::event_was_reachable` evaluates.
 #[test]
 fn the_analog_step_floor_is_one_stored_value_every_lane_reads() {
-    let (mut circuit, _matrix, _solution, _resource) =
+    let (mut circuit, _matrix, _solution, _) =
         fixture(crate::xspice::EvaluationPhase::CircuitTrial);
     assert_eq!(circuit.mixed_signal_hosts.len(), 2);
 
@@ -1617,7 +1584,6 @@ fn a_probe_an_inspection_and_an_acceptance_publish_one_settle() {
             },
             true,
             false,
-            None,
             false,
             &mut projected,
             |_, _, _, _| Ok::<(), SimulationError>(()),
@@ -1638,7 +1604,6 @@ fn a_probe_an_inspection_and_an_acceptance_publish_one_settle() {
                     coefficients: &backward_euler(),
                     xyce_one_step_order2: false,
                 },
-                None,
             )
             .expect("the candidate opens on every kind");
         trial
@@ -1701,7 +1666,6 @@ fn only_an_acceptance_trial_may_be_prepared_for_commit() {
                     coefficients: &backward_euler(),
                     xyce_one_step_order2: false,
                 },
-                None,
             )
             .expect("the candidate opens");
         trial
@@ -1740,7 +1704,7 @@ fn only_an_acceptance_trial_may_be_prepared_for_commit() {
 /// clears it — a new accepted point is a new interval.
 #[test]
 fn the_candidate_ledger_survives_a_rolled_back_probe() {
-    let (mut circuit, mut matrix, mut solution, _resource) =
+    let (mut circuit, mut matrix, mut solution, _) =
         fixture(crate::xspice::EvaluationPhase::CircuitTrial);
     let stimulus = circuit.get_node_by_name("stimulus").unwrap() - 1;
 
@@ -1805,7 +1769,6 @@ fn the_candidate_ledger_survives_a_rolled_back_probe() {
             },
             true,
             false,
-            Some(rollback.resources()),
             false,
             &mut projected,
             |_, _, _, _| {
@@ -1821,7 +1784,7 @@ fn the_candidate_ledger_survives_a_rolled_back_probe() {
             for (index, value) in projected.into_iter().rev() {
                 solution[index] = value;
             }
-            accepting.restore_xspice_acceptance(rollback).unwrap();
+            accepting.restore_xspice_acceptance(rollback);
             assert!(
                 accepting
                     .scheduler
@@ -1864,7 +1827,7 @@ fn the_candidate_ledger_survives_a_rolled_back_probe() {
 /// name, so no restore can install a ledger from another run either.
 #[test]
 fn a_parked_ledger_is_forgotten_at_analysis_restart_and_checkpoint_restore() {
-    let (mut circuit, mut matrix, mut solution, _resource) =
+    let (mut circuit, mut matrix, mut solution, _) =
         fixture(crate::xspice::EvaluationPhase::CircuitTrial);
     let stimulus = circuit.get_node_by_name("stimulus").unwrap() - 1;
     solution[stimulus] = 1.0;
@@ -1974,7 +1937,6 @@ endmodule
             },
             true,
             false,
-            None,
             false,
             &mut Vec::new(),
             |_, _, _, _| Ok(()),
@@ -2012,7 +1974,6 @@ endmodule
                         coefficients: &backward_euler(),
                         xyce_one_step_order2: false,
                     },
-                    None,
                 )
                 .unwrap();
             let error = trial
@@ -2056,7 +2017,6 @@ endmodule
                     coefficients: &backward_euler(),
                     xyce_one_step_order2: false,
                 },
-                None,
             )
             .unwrap();
         retry.settle(&NoAbort, &solution).unwrap();

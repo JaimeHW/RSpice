@@ -334,12 +334,11 @@ macro_rules! port_size {
 
 impl CmContext {
     pub(crate) fn has_checkpoint_host_resources(&self) -> bool {
-        !self.resources.transactional.is_empty()
-            || match self.resources.values.len() {
-                0 => false,
-                1 => !crate::xspice::models::DigitalOscillator::has_parameter_table(self),
-                _ => true,
-            }
+        match self.resources.values.len() {
+            0 => false,
+            1 => !crate::xspice::models::DigitalOscillator::has_parameter_table(self),
+            _ => true,
+        }
     }
 
     pub(crate) fn has_owned_runtime_checkpoint_state(&self) -> bool {
@@ -349,8 +348,8 @@ impl CmContext {
     }
 
     fn portable_boundary(&self) -> Result<(), String> {
-        if self.resource_transaction.is_some() || self.has_checkpoint_host_resources() {
-            return Err("XSPICE context has live host resources or an open transaction".into());
+        if self.has_checkpoint_host_resources() {
+            return Err("XSPICE context has live host resources".into());
         }
         if self.has_pending_events() || self.has_requested_breakpoints() {
             return Err("XSPICE context events and breakpoint requests must be drained".into());

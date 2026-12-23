@@ -111,7 +111,7 @@ impl DigitalActiveParticipant for Inverter {
         }
         let more = self
             .circuit
-            .step_xspice_active_wave(wave, &[], None)
+            .step_xspice_active_wave(wave, &[])
             .map_err(|error| DigitalRunError::ExternalExecution {
                 detail: error.to_string(),
             })?;
@@ -612,7 +612,6 @@ fn routed_participant<'a>(
             coefficients: &crate::numerics::integration::CompanionCoefficients::backward_euler(),
             xyce_one_step_order2: false,
         },
-        None,
     )
 }
 

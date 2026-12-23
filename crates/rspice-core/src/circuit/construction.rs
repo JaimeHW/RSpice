@@ -154,7 +154,6 @@ impl CircuitData {
             xspice_registry: Arc::clone(&BUILTIN_MODELS),
             xspice_evaluation_error: None,
             xspice_evaluation_warning: None,
-            xspice_resource_failure: None,
             transient_device_noise: None,
             steady_injection: None,
             // Verilog-A devices

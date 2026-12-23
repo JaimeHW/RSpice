@@ -996,8 +996,7 @@ struct DigitalDriverTaps {
 
 /// Who puts a failed evaluation's context back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum EvaluationRecovery {
+pub(crate) enum EvaluationRecovery {
     /// The evaluation backs up the context before the model call and restores
     /// it if the model fails, so the instance is left as the failure found it.
     Instance,
@@ -2947,36 +2946,6 @@ impl XspiceInstance {
         self.context.rate_limit_iterates_mut()
     }
 
-    /// Attach the circuit journal only for this call, including error recovery.
-    #[allow(clippy::too_many_arguments)]
-    #[doc(hidden)]
-    pub fn evaluate_with_resource_transaction(
-        &mut self,
-        time: Value,
-        timestep: Value,
-        analysis: AnalysisType,
-        phase: EvaluationPhase,
-        transaction: Option<&super::ResourceTransaction>,
-        owner: usize,
-        recovery: EvaluationRecovery,
-    ) -> CmResult<()> {
-        if phase == EvaluationPhase::CircuitTrial && transaction.is_none() {
-            return Err(CmError::EvaluationError(
-                "a circuit trial requires its owning rollback/resource transaction".into(),
-            ));
-        }
-        self.context
-            .set_resource_transaction(transaction.map(|transaction| {
-                super::ResourceTransactionScope {
-                    transaction: transaction.clone(),
-                    owner,
-                }
-            }));
-        let result = self.evaluate_with_recovery(time, timestep, analysis, phase, recovery);
-        self.context.set_resource_transaction(None);
-        result
-    }
-
     /// Evaluate the code model
     ///
     /// # Arguments
@@ -3000,7 +2969,9 @@ impl XspiceInstance {
         )
     }
 
-    fn evaluate_with_recovery(
+    /// [`Self::evaluate`], with `recovery` naming who puts the context back
+    /// when the model fails.
+    pub(crate) fn evaluate_with_recovery(
         &mut self,
         time: Value,
         timestep: Value,
@@ -3008,9 +2979,9 @@ impl XspiceInstance {
         phase: EvaluationPhase,
         recovery: EvaluationRecovery,
     ) -> CmResult<()> {
-        if phase == EvaluationPhase::CircuitTrial && !self.context.has_resource_transaction() {
+        if phase == EvaluationPhase::CircuitTrial && recovery == EvaluationRecovery::Instance {
             return Err(CmError::EvaluationError(
-                "a circuit trial must be evaluated through its owning transaction".into(),
+                "a circuit trial must be evaluated by the circuit that restores it".into(),
             ));
         }
         self.context.clear_stamps();

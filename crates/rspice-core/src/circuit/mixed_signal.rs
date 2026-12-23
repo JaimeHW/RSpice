@@ -1099,7 +1099,7 @@ impl CircuitData {
                 InspectionKey::of(candidate, companion, minimum_timestep, converter_stepped)
             });
         let solved = std::mem::take(&mut self.scheduler.mixed_trial_is_solved);
-        let mut trial = self.open_trial(candidate, kind, companion, None)?;
+        let mut trial = self.open_trial(candidate, kind, companion)?;
         let mut record = None;
         let stamped = (|| {
             trial.settle(abort, voltages)?;
@@ -1142,11 +1142,11 @@ impl CircuitData {
             }
             Ok(())
         })();
-        let finished = trial.finish(stamped);
-        if finished.is_ok() && record.is_some() {
+        drop(trial);
+        if stamped.is_ok() && record.is_some() {
             self.scheduler.inspection_record = record;
         }
-        finished
+        stamped
     }
 
     /// Say whether the next probe trial evaluates the solved candidate, so
@@ -1249,7 +1249,6 @@ impl CircuitData {
                 ),
                 xyce_one_step_order2: false,
             },
-            None,
         )?;
         trial.settle(&crate::abort_signal::NoAbort, solution)?;
         trial.evaluate(solution)?;
@@ -1528,7 +1527,7 @@ impl CircuitData {
     }
 
     /// Settle and validate every mixed host before native acceptance work.
-    /// The caller owns the XSPICE/resource and projected-solution rollback.
+    /// The caller owns the code models' and the projected solution's rollback.
     /// Its finish callback must complete all remaining fallible preparation
     /// before promotion; after it succeeds, these HDL commits are infallible.
     #[allow(clippy::too_many_arguments)]
@@ -1541,7 +1540,6 @@ impl CircuitData {
         companion: XspiceCompanionPolicy<'_>,
         initial_step: bool,
         final_step: bool,
-        resources: Option<&crate::xspice::ResourceTransaction>,
         capture_static_history: bool,
         projected: &mut Vec<(usize, Value)>,
         finish: impl FnOnce(
@@ -1551,11 +1549,6 @@ impl CircuitData {
             Option<&[Value]>,
         ) -> Result<T, SimulationError>,
     ) -> Result<(super::ModelDiscontinuity, T), SimulationError> {
-        if self.scheduler.mixed_xspice_bindings.is_some() && resources.is_none() {
-            return Err(SimulationError::Circuit(
-                "shared acceptance requires its resource transaction".into(),
-            ));
-        }
         let mut trial = self.open_trial(
             Candidate {
                 time,
@@ -1564,7 +1557,6 @@ impl CircuitData {
             },
             TrialKind::Acceptance,
             companion,
-            resources,
         )?;
         if trial.has_code_models() {
             let mut projected_quiet = false;
@@ -1658,7 +1650,6 @@ impl CircuitData {
                     coefficients,
                     xyce_one_step_order2: false,
                 },
-                None,
             )?;
             trial.settle(&crate::abort_signal::NoAbort, voltages)?;
             discontinuity |= trial.evaluate(voltages)?.restarts_integration();
@@ -1735,8 +1726,8 @@ impl CircuitData {
             }
             return Ok(record.inspection);
         }
-        let mut trial = self.open_trial(candidate, TrialKind::Inspection, companion, None)?;
-        let inspected = (|| {
+        let mut trial = self.open_trial(candidate, TrialKind::Inspection, companion)?;
+        (|| {
             let mut discontinuity = false;
             trial.settle(abort, voltages)?;
             // An A/D crossing this settled trial placed strictly inside its
@@ -1802,8 +1793,7 @@ impl CircuitData {
                 analog_event_root: refinement.crossing,
                 discontinuity,
             })
-        })();
-        trial.finish(inspected)
+        })()
     }
 
     /// Append every mixed module's committed boundary values to a digital

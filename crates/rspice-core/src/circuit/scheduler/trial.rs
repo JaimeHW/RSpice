@@ -35,10 +35,7 @@
 //! Every exit is [`Drop`]. It rejects any instance trial still open, hands the
 //! wheel's pre-trial image back to the coordinator, restores the code-model
 //! image a speculative kind captured, and returns the wheel and the instances
-//! to the circuit. [`Trial::finish`] is the same sequence with the restore's
-//! own refusal *reported* rather than logged, which is what the speculative
-//! entry points want: a probe whose code-model resources cannot be put back has
-//! left the circuit latched, and that is not something to discover later.
+//! to the circuit.
 
 use rspice_veriloga::vm::IntegrationRules;
 use std::sync::Arc;
@@ -49,7 +46,6 @@ use crate::circuit::external_models::{
     XspiceDigitalParticipant,
 };
 use crate::numerics::integration::CompanionCoefficients;
-use crate::xspice::ResourceTransaction;
 use crate::xspice::verilog::host::DigitalActiveParticipant;
 use crate::xspice::verilog::{
     MixedDigitalCoordinator, MixedSignalError, MixedSignalHost, PreparedMixedAcceptance,
@@ -176,8 +172,8 @@ impl TrialKind {
     /// Whether the trial captures and restores the code-model image itself.
     ///
     /// Every kind but the acceptance does: an accepted candidate rides the
-    /// engine's own outer XSPICE/resource journal, which is the one that has to
-    /// survive the `finish` callback.
+    /// engine's own outer rollback image, which is the one that has to survive
+    /// the `finish` callback.
     const fn captures_xspice(self) -> bool {
         !matches!(self, Self::Acceptance)
     }
@@ -233,8 +229,6 @@ pub(in crate::circuit) struct Trial<'a> {
     cursor: Option<SharedTrialCursor>,
     /// The code-model image a speculative kind restores itself.
     xspice: Option<XspiceAcceptanceRollback>,
-    /// The engine's own resource transaction, on the acceptance path.
-    outer_resources: Option<&'a ResourceTransaction>,
     /// Present exactly when a code model shares an event net with a mixed
     /// module, which is what makes the code-model lane part of this settle.
     bindings: Option<Arc<XspiceDigitalBindings>>,
@@ -289,7 +283,6 @@ impl CircuitData {
         candidate: Candidate,
         kind: TrialKind,
         companion: XspiceCompanionPolicy<'_>,
-        outer_resources: Option<&'a ResourceTransaction>,
     ) -> Result<Trial<'a>, SimulationError> {
         let integration = mixed_integration_coefficients(candidate.time, candidate.dt, companion)?;
         let bindings = self.scheduler.mixed_xspice_bindings.clone();
@@ -325,7 +318,6 @@ impl CircuitData {
             participants,
             cursor: None,
             xspice,
-            outer_resources,
             bindings,
             coefficients: *companion.coefficients,
             xyce_one_step_order2: companion.xyce_one_step_order2,
@@ -487,18 +479,12 @@ impl Trial<'_> {
             cursor,
             hosts,
             participants,
-            xspice,
-            outer_resources,
             coefficients,
             xyce_one_step_order2,
             kind,
             candidate,
             ..
         } = self;
-        let resources = match xspice.as_ref() {
-            Some(snapshot) => Some(snapshot.resources()),
-            None => *outer_resources,
-        };
         let mut participant = XspiceDigitalParticipant::new(
             circuit,
             &bindings,
@@ -511,7 +497,6 @@ impl Trial<'_> {
                 coefficients: &*coefficients,
                 xyce_one_step_order2: *xyce_one_step_order2,
             },
-            resources,
         );
         settle_lanes(
             abort,
@@ -533,8 +518,7 @@ impl Trial<'_> {
     /// the projection invalidated instead of every instance in the circuit.
     /// Re-running the rest would not ask the same question twice — it would run
     /// their `AcceptedStep` effects twice, and a model that requests a
-    /// breakpoint, writes a transactional resource or advances external state
-    /// does not undo the first one.
+    /// breakpoint does not undo the first one.
     pub(in crate::circuit) fn settle_projection_pass(
         &mut self,
         abort: &dyn crate::abort_signal::AbortSignal,
@@ -553,7 +537,6 @@ impl Trial<'_> {
             cursor,
             hosts,
             participants,
-            outer_resources,
             coefficients,
             xyce_one_step_order2,
             kind,
@@ -574,7 +557,6 @@ impl Trial<'_> {
                 kind.analysis(),
                 kind.phase(),
                 companion,
-                *outer_resources,
             )
         } else {
             XspiceDigitalParticipant::resume(
@@ -586,7 +568,6 @@ impl Trial<'_> {
                 kind.analysis(),
                 kind.phase(),
                 companion,
-                *outer_resources,
                 wave,
                 moved,
             )
@@ -818,33 +799,12 @@ impl Trial<'_> {
         })
     }
 
-    /// Close a speculative trial, reporting a code-model image that could not
-    /// be put back.
-    ///
-    /// The refusal is reported rather than logged because a circuit whose
-    /// transactional resources did not restore is latched: the next candidate
-    /// would be solved against state a rolled-back probe left behind.
-    pub(in crate::circuit) fn finish<T>(
-        mut self,
-        result: Result<T, SimulationError>,
-    ) -> Result<T, SimulationError> {
-        self.unwind();
-        match (result, self.restore_xspice()) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-            (Err(error), Err(restore)) => {
-                Err(SimulationError::Circuit(format!("{error}; {restore}")))
-            }
-        }
-    }
-
     /// Keep this settled time-zero trial as the held equilibrium.
     ///
     /// Validate every instance, then promote all of them: the instances keep
     /// their settled views, A/D decisions and probe samples and their analog
     /// halves take their validated acceptance; the wheel keeps its settled
-    /// store; the code models keep their settled contexts and event values,
-    /// and their resource journal is committed rather than rolled back. No
+    /// store; the code models keep their settled contexts and event values. No
     /// time is accepted anywhere, so the next trial at time zero is still the
     /// operating point — it starts from this state instead of from the
     /// `initial` blocks.
@@ -876,7 +836,6 @@ impl Trial<'_> {
     }
 
     /// Reject every instance trial still open and hand the wheel's image back.
-    /// Idempotent, so [`Self::finish`] and [`Drop`] can both call it.
     fn unwind(&mut self) {
         if self.hosts_active {
             for index in self.participants.iter() {
@@ -892,24 +851,13 @@ impl Trial<'_> {
             coordinator.rollback_trial(cursor);
         }
     }
-
-    fn restore_xspice(&mut self) -> Result<(), SimulationError> {
-        if let Some(snapshot) = self.xspice.take() {
-            self.circuit
-                .restore_xspice_acceptance(snapshot)
-                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Trial<'_> {
     fn drop(&mut self) {
         self.unwind();
-        // An explicit finish reports restoration errors. Unwinding still
-        // restores every context/queue; a resource failure latches the circuit.
-        if let Err(error) = self.restore_xspice() {
-            log::error!("{error}");
+        if let Some(snapshot) = self.xspice.take() {
+            self.circuit.restore_xspice_acceptance(snapshot);
         }
         let mut ledgers = std::mem::take(&mut self.circuit.scheduler.ledgers);
         swap_candidate_ledgers_of(&mut self.hosts, &mut ledgers, &self.participants.order);

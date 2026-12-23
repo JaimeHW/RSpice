@@ -35,8 +35,8 @@ use super::scheduler;
 use super::*;
 use crate::event_net::EventOnlyNetKind;
 use crate::xspice::{
-    EventInputKind, ResourceTransaction, SharedXspiceEventQueue, SharedXspiceEventValues,
-    XspiceEventInputs, XspiceInstanceCheckpoint,
+    EventInputKind, SharedXspiceEventQueue, SharedXspiceEventValues, XspiceEventInputs,
+    XspiceInstanceCheckpoint,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use std::collections::BTreeMap;
@@ -225,13 +225,6 @@ pub(crate) struct XspiceAcceptanceRollback {
     values: SharedXspiceEventValues,
     queue: SharedXspiceEventQueue,
     error: Option<String>,
-    resources: ResourceTransaction,
-}
-
-impl XspiceAcceptanceRollback {
-    pub(crate) fn resources(&self) -> &ResourceTransaction {
-        &self.resources
-    }
 }
 
 /// Everything one XSPICE trial evaluation can write, and nothing else.
@@ -982,8 +975,6 @@ impl CircuitData {
 
     /// Add an XSPICE code model instance and update derived circuit metadata.
     pub(crate) fn add_xspice_instance(&mut self, instance: XspiceInstance) {
-        self.xspice_resource_failure
-            .get_or_insert_with(|| Arc::new(std::sync::OnceLock::new()));
         self.xspice_has_event_driven_devices |= instance
             .ports()
             .iter()
@@ -1546,13 +1537,13 @@ impl CircuitData {
         phase: crate::xspice::EvaluationPhase,
         companion: XspiceCompanionPolicy<'_>,
     ) -> crate::xspice::CmResult<()> {
-        self.try_evaluate_xspice_with_resources(
-            time, timestep, solution, analysis, phase, companion, None, false,
+        self.try_evaluate_xspice_restored_by(
+            time, timestep, solution, analysis, phase, companion, false,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn try_evaluate_xspice_with_resources(
+    fn try_evaluate_xspice_restored_by(
         &mut self,
         time: Value,
         timestep: Value,
@@ -1560,7 +1551,6 @@ impl CircuitData {
         analysis: crate::xspice::AnalysisType,
         phase: crate::xspice::EvaluationPhase,
         companion: XspiceCompanionPolicy<'_>,
-        resources: Option<&ResourceTransaction>,
         restored_by_caller: bool,
     ) -> crate::xspice::CmResult<()> {
         if self.has_coupled_event_nets() {
@@ -1570,7 +1560,7 @@ impl CircuitData {
         }
         let mut wave = self.begin_xspice_active_wave(time, timestep, analysis, phase, companion)?;
         wave.restored_by_caller = restored_by_caller;
-        while self.step_xspice_active_wave(&mut wave, solution, resources)? {}
+        while self.step_xspice_active_wave(&mut wave, solution)? {}
         self.record_xspice_output_iterate(time, phase);
         Ok(())
     }
@@ -1635,13 +1625,6 @@ impl CircuitData {
         phase: crate::xspice::EvaluationPhase,
         companion: XspiceCompanionPolicy<'_>,
     ) -> crate::xspice::CmResult<XspiceActiveWave> {
-        if let Some(error) = self
-            .xspice_resource_failure
-            .as_ref()
-            .and_then(|failure| failure.get())
-        {
-            return Err(crate::xspice::CmError::EvaluationError(error.clone()));
-        }
         self.ensure_xspice_event_dispatch();
         let count = self.xspice_instances.len();
         self.xspice_dispatch_pending.reset(count);
@@ -1826,21 +1809,14 @@ impl CircuitData {
         &mut self,
         wave: &mut XspiceActiveWave,
         solution: &[Value],
-        resources: Option<&ResourceTransaction>,
     ) -> crate::xspice::CmResult<bool> {
-        self.step_xspice_active_wave_with_resolver(
-            wave,
-            solution,
-            resources,
-            &mut LocalDigitalResolver,
-        )
+        self.step_xspice_active_wave_with_resolver(wave, solution, &mut LocalDigitalResolver)
     }
 
     fn step_xspice_active_wave_with_resolver(
         &mut self,
         wave: &mut XspiceActiveWave,
         solution: &[Value],
-        resources: Option<&ResourceTransaction>,
         resolver: &mut impl XspiceDigitalResolver,
     ) -> crate::xspice::CmResult<bool> {
         let time = wave.time;
@@ -2118,9 +2094,8 @@ impl CircuitData {
                 *instance.rate_limit_iterates_mut() =
                     Some(self.xspice_output_iterates.rate_limited.lend(index));
             }
-            let evaluated = instance.evaluate_with_resource_transaction(
-                time, timestep, analysis, phase, resources, index, recovery,
-            );
+            let evaluated =
+                instance.evaluate_with_recovery(time, timestep, analysis, phase, recovery);
             if tracks_iterates && let Some(lent) = instance.rate_limit_iterates_mut().take() {
                 self.xspice_output_iterates.rate_limited.put_back(lent);
             }
@@ -2285,14 +2260,9 @@ impl CircuitData {
         Ok(true)
     }
 
-    /// Return a permanent resource failure, or consume the first recoverable
-    /// XSPICE evaluation error recorded during this analysis.
+    /// Consume the first XSPICE evaluation error recorded during this analysis.
     pub(crate) fn take_xspice_evaluation_error(&mut self) -> Option<String> {
-        self.xspice_resource_failure
-            .as_ref()
-            .and_then(|failure| failure.get())
-            .cloned()
-            .or_else(|| self.xspice_evaluation_error.take())
+        self.xspice_evaluation_error.take()
     }
 
     /// Enable only the selected waveform nodes after transient initialization.
@@ -2652,20 +2622,18 @@ impl CircuitData {
         timestep: Value,
         voltages: &[Value],
         companion: XspiceCompanionPolicy<'_>,
-        resources: Option<&ResourceTransaction>,
     ) -> crate::xspice::CmResult<()> {
-        // `resources` is the journal of the caller's acceptance rollback
-        // (`capture_xspice_acceptance`), which puts every instance back if
-        // this fails; an instance need not also back itself up.
-        self.try_evaluate_xspice_with_resources(
+        // The caller's acceptance rollback (`capture_xspice_acceptance`) puts
+        // every instance back if this fails; an instance need not also back
+        // itself up.
+        self.try_evaluate_xspice_restored_by(
             time,
             timestep,
             voltages,
             crate::xspice::AnalysisType::Transient,
             crate::xspice::EvaluationPhase::AcceptedStep,
             companion,
-            resources,
-            resources.is_some(),
+            true,
         )
     }
 
@@ -2691,20 +2659,15 @@ impl CircuitData {
             values: self.scheduler.xspice_event_values.clone(),
             queue: self.scheduler.xspice_event_queue.clone(),
             error: self.xspice_evaluation_error.clone(),
-            resources: ResourceTransaction::default(),
         }
     }
 
     /// Keep what was staged since `rollback` was captured.
     pub(crate) fn commit_xspice_acceptance(&mut self, rollback: XspiceAcceptanceRollback) {
         self.xspice_instances.commit_rollback(rollback.instances);
-        rollback.resources.commit();
     }
 
-    pub(crate) fn restore_xspice_acceptance(
-        &mut self,
-        rollback: XspiceAcceptanceRollback,
-    ) -> crate::xspice::CmResult<()> {
+    pub(crate) fn restore_xspice_acceptance(&mut self, rollback: XspiceAcceptanceRollback) {
         self.xspice_instances.restore_rollback(rollback.instances);
         self.scheduler.xspice_event_values = rollback.values;
         self.scheduler.xspice_event_queue = rollback.queue;
@@ -2713,27 +2676,6 @@ impl CircuitData {
         // rate-limited ones stood stays: a joint trial comes through here
         // after every iterate, and the next iterate asks for it.
         self.xspice_output_iterates.forget_outputs();
-        let failures = rollback.resources.rollback();
-        if failures.is_empty() {
-            return Ok(());
-        }
-        let details: Vec<_> = failures
-            .into_iter()
-            .map(|failure| {
-                let owner = self
-                    .xspice_instances
-                    .get(failure.owner)
-                    .map(|instance| instance.name.as_str())
-                    .unwrap_or("unknown instance");
-                format!("{owner} resource '{}': {}", failure.key, failure.detail)
-            })
-            .collect();
-        let error = format!("XSPICE resource rollback failed: {}", details.join("; "));
-        let failure = self
-            .xspice_resource_failure
-            .get_or_insert_with(|| Arc::new(std::sync::OnceLock::new()));
-        let _ = failure.set(error.clone());
-        Err(crate::xspice::CmError::EvaluationError(error))
     }
 
     /// Standalone XSPICE acceptance has the same failure contract as the joint
@@ -2748,17 +2690,9 @@ impl CircuitData {
     ) -> crate::xspice::CmResult<()> {
         let rollback = self.capture_xspice_acceptance();
         if let Err(error) = self.evaluate_xspice_transient_timestep_with_coefficients(
-            time,
-            timestep,
-            voltages,
-            companion,
-            Some(rollback.resources()),
+            time, timestep, voltages, companion,
         ) {
-            if let Err(restore) = self.restore_xspice_acceptance(rollback) {
-                return Err(crate::xspice::CmError::EvaluationError(format!(
-                    "{error}; {restore}"
-                )));
-            }
+            self.restore_xspice_acceptance(rollback);
             return Err(error);
         }
         self.accept_xspice_timestep();

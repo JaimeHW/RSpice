@@ -373,7 +373,6 @@ pub(crate) struct XspiceDigitalParticipant<'a> {
     circuit: &'a mut CircuitData,
     bindings: &'a XspiceDigitalBindings,
     solution: &'a [Value],
-    resources: Option<&'a ResourceTransaction>,
     time: Value,
     timestep: Value,
     analysis: crate::xspice::AnalysisType,
@@ -404,13 +403,11 @@ impl<'a> XspiceDigitalParticipant<'a> {
         analysis: crate::xspice::AnalysisType,
         phase: crate::xspice::EvaluationPhase,
         companion: XspiceCompanionPolicy<'_>,
-        resources: Option<&'a ResourceTransaction>,
     ) -> Self {
         Self {
             circuit,
             bindings,
             solution,
-            resources,
             time,
             timestep,
             analysis,
@@ -446,12 +443,11 @@ impl<'a> XspiceDigitalParticipant<'a> {
         analysis: crate::xspice::AnalysisType,
         phase: crate::xspice::EvaluationPhase,
         companion: XspiceCompanionPolicy<'_>,
-        resources: Option<&'a ResourceTransaction>,
         wave: Option<XspiceActiveWave>,
         projected: &'a [NodeId],
     ) -> Self {
         let mut resumed = Self::new(
-            circuit, bindings, solution, time, timestep, analysis, phase, companion, resources,
+            circuit, bindings, solution, time, timestep, analysis, phase, companion,
         );
         // Owed before the settle begins, because a resumed wave never reopens
         // and `begin_xspice_active_wave` — the other place these marks are
@@ -690,12 +686,12 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
                     },
                 )
                 .map_err(|error| external_error(error.to_string()))?;
-            // A journal means a caller holds the rollback image of every
-            // instance -- the trial's own capture, or the acceptance barrier
-            // around it -- and restores all of them before anything reads a
-            // failed one, exactly as on the standalone path. The per-model
-            // context backup would restore the same state a second time.
-            wave.restored_by_caller = self.resources.is_some();
+            // A caller holds the rollback image of every instance -- the
+            // trial's own capture, or the acceptance barrier around it -- and
+            // restores all of them before anything reads a failed one, exactly
+            // as on the standalone path. The per-model context backup would
+            // restore the same state a second time.
+            wave.restored_by_caller = true;
             wave.at_candidate = physical == self.time;
             if self.interpolating && physical < self.time {
                 wave.interpolated = true;
@@ -894,12 +890,7 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
         };
         let more = self
             .circuit
-            .step_xspice_active_wave_with_resolver(
-                wave,
-                self.solution,
-                self.resources,
-                &mut resolver,
-            )
+            .step_xspice_active_wave_with_resolver(wave, self.solution, &mut resolver)
             .map_err(|error| external_error(error.to_string()))?;
         Ok(more || !self.pending.is_empty())
     }

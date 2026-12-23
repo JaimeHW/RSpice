@@ -1,6 +1,6 @@
 //! The model acceptance barrier for native SPICE, XSPICE and HDL participants.
 //! Solver-controller acceptance, observation and task publication remain in the
-//! parent stepper. Reversible external resources join through registered undo images.
+//! parent stepper.
 
 use super::*;
 use crate::circuit::ModelDiscontinuity;
@@ -243,7 +243,6 @@ impl Engine {
                             coefficients,
                             xyce_one_step_order2,
                         },
-                        rollback.as_ref().map(|snapshot| snapshot.resources()),
                     )
                     .map_err(|error| {
                         SimulationError::Circuit(format!(
@@ -274,7 +273,6 @@ impl Engine {
                         },
                         initial_step,
                         final_step,
-                        rollback.as_ref().map(|snapshot| snapshot.resources()),
                         capture_static_history,
                         &mut projected,
                         finish,
@@ -299,10 +297,8 @@ impl Engine {
                 for (index, value) in projected.into_iter().rev() {
                     solution[index] = value;
                 }
-                if let Some(rollback) = rollback
-                    && let Err(restore) = circuit.restore_xspice_acceptance(rollback)
-                {
-                    return Err(SimulationError::Circuit(format!("{error}; {restore}")));
+                if let Some(rollback) = rollback {
+                    circuit.restore_xspice_acceptance(rollback);
                 }
                 Err(error)
             }
@@ -317,37 +313,13 @@ mod tests {
     use crate::xspice::verilog::MixedSignalHost;
     use crate::xspice::{
         CmContext, CmError, CmResult, CodeModel, ParamSpec, PortConnection, PortSpec, PortType,
-        TransactionalContextResource, XspiceInstance,
+        XspiceInstance,
     };
     use rspice_veriloga::{VerilogACompiler, device::VerilogADevice};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    #[derive(Default)]
-    struct ProbeResource {
-        value: Mutex<u64>,
-        captures: AtomicUsize,
-        fail_restore: AtomicBool,
-    }
-
-    impl TransactionalContextResource for ProbeResource {
-        fn capture_transaction_state(&self) -> CmResult<Vec<u8>> {
-            self.captures.fetch_add(1, Ordering::Relaxed);
-            Ok(self.value.lock().unwrap().to_le_bytes().to_vec())
-        }
-        fn restore_transaction_state(&self, state: &[u8]) -> CmResult<()> {
-            if self.fail_restore.load(Ordering::Relaxed) {
-                return Err(CmError::EvaluationError(
-                    "injected external restore failure".into(),
-                ));
-            }
-            *self.value.lock().unwrap() = u64::from_le_bytes(state.try_into().unwrap());
-            Ok(())
-        }
-    }
-
+    /// Counts its accepted steps in its own state.
     struct StatefulProbe {
-        resource: Arc<ProbeResource>,
         fail: bool,
         voltage: bool,
         ports: Vec<PortSpec>,
@@ -367,22 +339,6 @@ mod tests {
             Ok(())
         }
         fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-            if ctx.evaluation_phase() == crate::xspice::EvaluationPhase::AcceptedStep {
-                if ctx
-                    .transactional_resource::<ProbeResource>("external")?
-                    .is_none()
-                {
-                    // Exercise registration during a candidate, after the
-                    // owned context rollback snapshot has already been taken.
-                    ctx.set_transactional_resource("external", self.resource.clone());
-                }
-                let resource = ctx
-                    .transactional_resource::<ProbeResource>("external")?
-                    .unwrap();
-                *resource.value.lock().unwrap() += 1;
-                // Multiple accesses must retain the original undo image.
-                ctx.transactional_resource::<ProbeResource>("external")?;
-            }
             ctx.set_state(0, ctx.state_prev(0) + 1.0);
             ctx.set_output(
                 "out",
@@ -409,7 +365,6 @@ mod tests {
         crate::CircuitData,
         crate::solver::StaticMatrix,
         Vec<Value>,
-        Vec<Arc<ProbeResource>>,
     ) {
         fixture_with_deck(fail_xspice, "")
     }
@@ -426,7 +381,6 @@ mod tests {
         crate::CircuitData,
         crate::solver::StaticMatrix,
         Vec<Value>,
-        Vec<Arc<ProbeResource>>,
     ) {
         let engine = Engine::new(crate::SimulationConfig::default());
         let deck = Netlist::parse(&format!(
@@ -473,12 +427,8 @@ mod tests {
         );
         circuit.begin_veriloga_analysis(2).unwrap();
         circuit.start_mixed_digital_execution().unwrap();
-        let mut resources = Vec::new();
         for index in 0..2 {
-            let resource = Arc::new(ProbeResource::default());
-            resources.push(resource.clone());
             let model = StatefulProbe {
-                resource,
                 fail: fail_xspice && index == 1,
                 voltage: index == 0,
                 ports: vec![
@@ -507,12 +457,22 @@ mod tests {
                 let branch = circuit.allocate_branch_named("A0#out");
                 instance.set_output_branch(1, branch).unwrap();
             }
+            instance.init().unwrap();
             circuit.add_xspice_instance(instance);
         }
         let n = circuit.matrix_size();
         let entries: Vec<_> = (0..n).map(|i| (i, i, 1e-3)).collect();
         let matrix = crate::solver::StaticMatrix::from_triplets(n, n, &entries).unwrap();
-        (engine, circuit, matrix, vec![0.0; n], resources)
+        (engine, circuit, matrix, vec![0.0; n])
+    }
+
+    /// The accepted steps each code model has counted.
+    fn accepted_steps(circuit: &crate::CircuitData) -> Vec<Value> {
+        circuit
+            .xspice_instances
+            .iter()
+            .map(|instance| instance.checkpoint_state().context.state_prev[0])
+            .collect()
     }
 
     fn step(
@@ -717,7 +677,7 @@ mod tests {
 
     #[test]
     fn acceptance_barrier_restores_earlier_models_when_a_later_mixed_candidate_fails() {
-        let (engine, mut circuit, mut matrix, mut solution, resources) = fixture(false);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(false);
         step(&engine, &mut circuit, &mut matrix, &mut solution, 0.0, 0.0).unwrap();
         let checkpoint = circuit.clone();
         let before: Vec<_> = circuit
@@ -727,10 +687,6 @@ mod tests {
             .collect();
         let p = circuit.get_node_by_name("p").unwrap() - 1;
         let adc = circuit.get_node_by_name("adc").unwrap() - 1;
-        let resource_before: Vec<_> = resources
-            .iter()
-            .map(|resource| *resource.value.lock().unwrap())
-            .collect();
         let bad = circuit.get_node_by_name("bad").unwrap() - 1;
         solution[p] = 1.0;
         solution[adc] = PAST_HIGH;
@@ -774,21 +730,7 @@ mod tests {
             calls, 0,
             "a failed barrier must not publish the observer's pending finish"
         );
-        assert_eq!(
-            resource_before,
-            resources
-                .iter()
-                .map(|resource| *resource.value.lock().unwrap())
-                .collect::<Vec<_>>(),
-            "external resources must restore with the owned context"
-        );
-        for resource in &resources {
-            assert_eq!(
-                resource.captures.load(Ordering::Relaxed),
-                2,
-                "each barrier captures once even with multiple accesses"
-            );
-        }
+        assert_eq!(accepted_steps(&circuit), [1.0, 1.0]);
         solution[bad] = 0.0;
         for replay in 0..2 {
             if replay == 1 {
@@ -821,90 +763,12 @@ mod tests {
 
     #[test]
     fn acceptance_barrier_restores_xspice_state_and_events_before_reporting_failure() {
-        let (
-            initial_engine,
-            mut initial_circuit,
-            mut initial_matrix,
-            mut initial_solution,
-            initial_resources,
-        ) = fixture(true);
-        let bad = initial_circuit.get_node_by_name("bad").unwrap() - 1;
-        initial_solution[bad] = 2.0;
-        step(
-            &initial_engine,
-            &mut initial_circuit,
-            &mut initial_matrix,
-            &mut initial_solution,
-            0.0,
-            0.0,
-        )
-        .unwrap_err();
-        assert!(
-            initial_resources
-                .iter()
-                .all(|resource| *resource.value.lock().unwrap() == 0),
-            "new resources enlisted after the initial snapshot must also roll back"
-        );
-        // A failed restore of a newly registered resource must remain fatal
-        // even after the registration itself disappears in owned-state undo.
-        initial_resources[0]
-            .fail_restore
-            .store(true, Ordering::Relaxed);
-        let mut earlier_clone = initial_circuit.clone();
-        let error = step(
-            &initial_engine,
-            &mut initial_circuit,
-            &mut initial_matrix,
-            &mut initial_solution,
-            0.0,
-            0.0,
-        )
-        .unwrap_err();
-        let message = error.to_string();
-        assert!(
-            message.contains("A1")
-                && message.contains("A0 resource 'external'")
-                && message.contains("injected external restore failure"),
-            "{message}"
-        );
-        assert_eq!(
-            *initial_resources[1].value.lock().unwrap(),
-            0,
-            "a failed provider restore cannot prevent another resource's restoration"
-        );
-        for circuit in [&mut initial_circuit, &mut earlier_clone] {
-            for _ in 0..2 {
-                assert!(
-                    circuit
-                        .take_xspice_evaluation_error()
-                        .unwrap()
-                        .contains("A0 resource 'external'")
-                );
-            }
-            assert!(
-                step(
-                    &initial_engine,
-                    circuit,
-                    &mut initial_matrix,
-                    &mut initial_solution,
-                    0.0,
-                    0.0
-                )
-                .unwrap_err()
-                .to_string()
-                .contains("resource rollback failed")
-            );
-        }
-        let (engine, mut circuit, mut matrix, mut solution, resources) = fixture(true);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(true);
         step(&engine, &mut circuit, &mut matrix, &mut solution, 0.0, 0.0).unwrap();
         let before: Vec<_> = circuit
             .xspice_instances
             .iter()
             .map(|instance| instance.checkpoint_state())
-            .collect();
-        let resource_before: Vec<_> = resources
-            .iter()
-            .map(|resource| *resource.value.lock().unwrap())
             .collect();
         let bad = circuit.get_node_by_name("bad").unwrap() - 1;
         solution[bad] = 2.0;
@@ -933,21 +797,7 @@ mod tests {
             assert_eq!(host.read_digital("q").unwrap(), "0");
             assert!(!host.trial_active());
         }
-        assert_eq!(
-            resource_before,
-            resources
-                .iter()
-                .map(|resource| *resource.value.lock().unwrap())
-                .collect::<Vec<_>>(),
-            "external resources must restore with the owned context"
-        );
-        for resource in &resources {
-            assert_eq!(
-                resource.captures.load(Ordering::Relaxed),
-                2,
-                "each barrier captures once even with multiple accesses"
-            );
-        }
+        assert_eq!(accepted_steps(&circuit), [1.0, 1.0]);
         solution[bad] = 0.0;
         step(
             &engine,
@@ -959,9 +809,7 @@ mod tests {
         )
         .unwrap();
         assert!(circuit.take_xspice_evaluation_error().is_none());
-        for (resource, before) in resources.iter().zip(resource_before) {
-            assert_eq!(*resource.value.lock().unwrap(), before + 1);
-        }
+        assert_eq!(accepted_steps(&circuit), [2.0, 2.0]);
     }
     fn thermal_values(circuit: &crate::CircuitData) -> (Vec<Value>, Vec<Option<[Value; 7]>>) {
         (
@@ -989,7 +837,7 @@ mod tests {
 
     #[test]
     fn thermal_acceptance_prepares_every_resistor_before_mixed_promotion() {
-        let (engine, mut circuit, mut matrix, mut solution, resources) = fixture(false);
+        let (engine, mut circuit, mut matrix, mut solution) = fixture(false);
         let thermal_deck = Netlist::parse("thermal setup\nRhot a 0 hot L=1 A=1\n.model hot R(LEVEL=2 RESISTIVITY=1000 HEATCAPACITY=1e-12)\n.end\n").unwrap();
         let thermal_circuit = engine.build_circuit(&thermal_deck).unwrap();
         let thermal = thermal_circuit.resistors.thermal[0].as_ref().unwrap();
@@ -1051,11 +899,7 @@ mod tests {
             solution[p], 1.0,
             "the XSPICE projection must undo with refused material values"
         );
-        assert!(
-            resources
-                .iter()
-                .all(|resource| *resource.value.lock().unwrap() == 1)
-        );
+        assert_eq!(accepted_steps(&circuit), [1.0, 1.0]);
         for host in &circuit.mixed_signal_hosts {
             assert_eq!(host.read_digital("q").unwrap(), "0");
         }
@@ -1084,11 +928,7 @@ mod tests {
         );
         assert_eq!(state.output_resistance, 1000.0);
         assert_eq!(state.output_conductance, 1e-3);
-        assert!(
-            resources
-                .iter()
-                .all(|resource| *resource.value.lock().unwrap() == 2)
-        );
+        assert_eq!(accepted_steps(&circuit), [2.0, 2.0]);
         for host in &circuit.mixed_signal_hosts {
             assert_eq!(host.read_digital("q").unwrap(), "1");
         }
@@ -1199,7 +1039,7 @@ mod tests {
     #[test]
     fn joint_native_acceptance_preserves_histories_across_external_and_native_refusals() {
         for fail_xspice in [false, true] {
-            let (engine, mut circuit, mut matrix, mut solution, resources) = fixture_with_deck(
+            let (engine, mut circuit, mut matrix, mut solution) = fixture_with_deck(
                 fail_xspice,
                 "Cmemory p 0 1n\nLmemory p 0 1u\nQmemory p qb 0 qm\nRbase qb 0 1k\n.model qm NPN(IS=1e-14 CJE=1p CJC=2p TF=1n)\nBmemory integral 0 V=sdt(V(p))\nRintegral integral 0 1k\nBcheck checked 0 I={exp(1000*V(failnative))}\nRchecked checked 0 1k\nRfailnative failnative 0 1k",
             );
@@ -1278,11 +1118,7 @@ mod tests {
                 assert_eq!(format!("{:?}", circuit.capacitors), capacitors);
                 assert_eq!(format!("{:?}", circuit.inductors), inductors);
                 assert_eq!(solution[p], 1.0);
-                assert!(
-                    resources
-                        .iter()
-                        .all(|resource| *resource.value.lock().unwrap() == 1)
-                );
+                assert_eq!(accepted_steps(&circuit), [1.0, 1.0]);
                 assert!(
                     circuit
                         .mixed_signal_hosts
@@ -1318,11 +1154,7 @@ mod tests {
                 .evaluate(&solution, time)
                 .unwrap();
             assert!((integral - 0.5 * 0.75 * time).abs() < 1e-24);
-            assert!(
-                resources
-                    .iter()
-                    .all(|resource| *resource.value.lock().unwrap() == 2)
-            );
+            assert_eq!(accepted_steps(&circuit), [2.0, 2.0]);
             assert!(
                 circuit
                     .mixed_signal_hosts

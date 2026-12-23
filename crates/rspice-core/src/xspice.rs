@@ -68,7 +68,6 @@ mod metadata;
 mod rate_limit;
 pub(crate) use rate_limit::{LentRateLimitIterates, RateLimitIterates, RateLimitLoan};
 mod registry;
-mod resource_transaction;
 // Exact counters for the settle loop's dispatch and copy-on-write structures,
 // read by the `engine::xspice_settle_ratchet` CI ratchet. Rank 9 because its
 // writers are this module's `instance` and `event` (rank 9) and
@@ -142,19 +141,16 @@ pub use event::{
     EventLoads, SharedXspiceEventQueue, SharedXspiceEventValues, XspiceEventScheduler,
     XspiceEventValues,
 };
-pub(crate) use instance::EventSourceNodes;
 #[doc(hidden)]
 pub use instance::checkpoint as instance_checkpoint;
 pub use instance::{AnalogInputConnection, DigitalPortConnection, PortConnection, XspiceInstance};
 #[doc(hidden)]
 pub use instance::{
-    AnalogTransitionMap, CodeModelVectorParams, EvaluationRecovery, EventInputKind,
-    SharedXspiceInstance, XspiceEventInputs, XspiceInstanceCheckpoint,
+    AnalogTransitionMap, CodeModelVectorParams, EventInputKind, SharedXspiceInstance,
+    XspiceEventInputs, XspiceInstanceCheckpoint,
 };
+pub(crate) use instance::{EvaluationRecovery, EventSourceNodes};
 pub use registry::CodeModelRegistry;
-pub(crate) use resource_transaction::{ResourceEntry, ResourceTransactionScope};
-#[doc(hidden)]
-pub use resource_transaction::{ResourceTransaction, TransactionalContextResource};
 mod threshold;
 pub(crate) use threshold::AnalogBandLaw;
 #[cfg(feature = "veriloga")]
