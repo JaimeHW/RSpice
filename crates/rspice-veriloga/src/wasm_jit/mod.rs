@@ -2196,7 +2196,7 @@ endmodule
             );
             context.laplace_filters = report.model.laplace_filters.clone();
             context.zi_filters = report.model.zi_filters.clone();
-            context.lookup_tables = report.model.lookup_tables.clone();
+            context.lookup_tables = report.model.lookup_tables.clone().into();
             context.transition_filters.resize_with(
                 state_layout
                     .family_len(crate::canonical_ir::state::CanonicalStateFamily::TransitionFilter),

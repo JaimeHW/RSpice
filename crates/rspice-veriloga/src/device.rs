@@ -55,7 +55,7 @@ use crate::codegen::BytecodeProgram;
 use crate::codegen::{AssignmentStep, CompiledModel, Instruction, StampIndex};
 #[cfg(feature = "native")]
 use crate::native::cache::{NativeCompileCache, NativeCompileCacheKey, NativeCompileRole};
-use crate::vm::{CURRENT_PAIR_GROUND, Vm, VmAcceptedCheckpoint, VmContext, VmError};
+use crate::vm::{CURRENT_PAIR_GROUND, Shared, Vm, VmAcceptedCheckpoint, VmContext, VmError, share};
 #[cfg(feature = "native")]
 use crate::vm::{terminal_pair_current_endpoints, terminal_pair_current_len};
 use smol_str::SmolStr;
@@ -1031,10 +1031,10 @@ pub struct VerilogADevice {
     branch_current_indices: std::sync::Arc<Vec<usize>>,
     /// Per stamp program: instance-static activation (parameter-only
     /// guards evaluated after parameter resolution)
-    program_active: Vec<bool>,
+    program_active: Shared<Vec<bool>>,
     /// Per branch unknown: whether any potential contribution drives it
     /// (an undriven branch is forced to zero current)
-    branch_active: Vec<bool>,
+    branch_active: Shared<Vec<bool>>,
     /// Parameter-resolved tolerances; zero slots for direct branch equations.
     branch_equation_abstols: std::sync::Arc<Vec<f64>>,
     /// Pre-computed matrix indices for O(1) stamping
@@ -1048,7 +1048,7 @@ pub struct VerilogADevice {
     /// which read activation out of a raw array rather than a packed
     /// `Vec<bool>`.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fused_program_active: Vec<u8>,
+    fused_program_active: Shared<Vec<u8>>,
     /// Flat, model-order Jacobian output storage for the fused stamp driver.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fused_stamp_jacobians: Vec<f64>,
@@ -1200,8 +1200,9 @@ impl Clone for VerilogADevice {
             branch_active,
             branch_equation_abstols,
             matrix_indices,
-            stamp_matrix_buffer,
-            stamp_rhs_buffer,
+            // Every stamp clears these before it fills them.
+            stamp_matrix_buffer: _,
+            stamp_rhs_buffer: _,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
@@ -1227,37 +1228,40 @@ impl Clone for VerilogADevice {
             .clone_from(one_step_dae_split_safe);
         self.has_assigned_ddt = *has_assigned_ddt;
         self.name.clone_from(name);
-        self.model.clone_from(model);
+        share(&mut self.model, model);
         self.context.clone_from(context);
-        self.node_mapping.clone_from(node_mapping);
-        self.internal_node_indices.clone_from(internal_node_indices);
-        self.internal_node_names.clone_from(internal_node_names);
+        share(&mut self.node_mapping, node_mapping);
+        share(&mut self.internal_node_indices, internal_node_indices);
+        share(&mut self.internal_node_names, internal_node_names);
         self.num_internal_nodes.clone_from(num_internal_nodes);
-        self.branch_current_indices
-            .clone_from(branch_current_indices);
+        share(&mut self.branch_current_indices, branch_current_indices);
         self.program_active.clone_from(program_active);
         self.branch_active.clone_from(branch_active);
-        self.branch_equation_abstols
-            .clone_from(branch_equation_abstols);
-        self.matrix_indices.clone_from(matrix_indices);
-        self.stamp_matrix_buffer.clone_from(stamp_matrix_buffer);
-        self.stamp_rhs_buffer.clone_from(stamp_rhs_buffer);
+        share(&mut self.branch_equation_abstols, branch_equation_abstols);
+        share(&mut self.matrix_indices, matrix_indices);
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.fused_program_active.clone_from(fused_program_active);
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        self.fused_stamp_jacobians.clone_from(fused_stamp_jacobians);
+        {
+            // Every stamp clears it before it fills it; only its length is
+            // the model's.
+            self.fused_stamp_jacobians
+                .resize(fused_stamp_jacobians.len(), 0.0);
+        }
         self.canonical_noise_plan.clone_from(canonical_noise_plan);
         self.noise_mode = *noise_mode;
-        self.negative_noise_reports
-            .clone_from(negative_noise_reports);
-        self.facts.clone_from(facts);
+        share(
+            &mut self.negative_noise_reports.0,
+            &negative_noise_reports.0,
+        );
+        share(&mut self.facts, facts);
         self.delay_inputs.clone_from(delay_inputs);
         #[cfg(feature = "native")]
-        self.native_model.clone_from(native_model);
+        share(&mut self.native_model, native_model);
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
-        self.wasm_jit_model.clone_from(wasm_jit_model);
+        share(&mut self.wasm_jit_model, wasm_jit_model);
         self.prev_discontinuity.clone_from(prev_discontinuity);
-        self.dynamic_charge_slots.clone_from(dynamic_charge_slots);
+        share(&mut self.dynamic_charge_slots, dynamic_charge_slots);
         self.dynamic_charge_third_back
             .clone_from(dynamic_charge_third_back);
         self.dynamic_charge_rotation_scratch
@@ -2944,7 +2948,7 @@ impl CanonicalNoiseRuntimePlan {
                 .collect();
         let inputs = crate::canonical_ir::CfgEvalInputs {
             integral_derivatives: Default::default(),
-            parameters: context.parameters.clone(),
+            parameters: context.parameters.to_vec(),
             parameter_given: context
                 .param_given
                 .iter()
@@ -3582,7 +3586,7 @@ impl VerilogADevice {
         }
         // Stateful runtime data referenced by the bytecode lives in the
         // per-instance context (the model stays immutable and shared)
-        context.lookup_tables = model.lookup_tables.clone();
+        context.lookup_tables = model.lookup_tables.clone().into();
         context.laplace_filters = model.laplace_filters.clone();
         context.zi_filters = model.zi_filters.clone();
         Self::preallocate_vm_runtime_state(&mut context, &model)?;
@@ -3641,14 +3645,14 @@ impl VerilogADevice {
             internal_node_names: std::sync::Arc::from([]),
             num_internal_nodes,
             branch_current_indices: std::sync::Arc::new(vec![0; num_branch_unknowns]),
-            program_active: vec![true; num_stamp_programs],
-            branch_active: vec![true; num_branch_unknowns],
+            program_active: vec![true; num_stamp_programs].into(),
+            branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
             matrix_indices: std::sync::Arc::default(),
             stamp_matrix_buffer: Vec::new(),
             stamp_rhs_buffer: Vec::new(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_program_active: vec![1; num_stamp_programs],
+            fused_program_active: vec![1; num_stamp_programs].into(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_stamp_jacobians: vec![0.0; fused_jacobian_count],
             canonical_noise_plan,
@@ -6930,7 +6934,7 @@ impl VerilogADevice {
         ] {
             hasher.update(&(value as u64).to_le_bytes());
         }
-        for value in &self.context.parameters {
+        for value in self.context.parameters.iter() {
             hasher.update(&value.to_bits().to_le_bytes());
         }
         hasher.update(&self.context.param_given);
@@ -7201,9 +7205,9 @@ impl VerilogADevice {
             }
         }
 
-        self.program_active = program_active;
+        self.program_active = program_active.into();
         self.sync_fused_program_active();
-        self.branch_active = branch_active;
+        self.branch_active = branch_active.into();
         Ok(())
     }
 
@@ -7214,9 +7218,11 @@ impl VerilogADevice {
     /// dispatch.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fn sync_fused_program_active(&mut self) {
-        self.fused_program_active.clear();
-        self.fused_program_active
-            .extend(self.program_active.iter().map(|active| u8::from(*active)));
+        self.fused_program_active = self
+            .program_active
+            .iter()
+            .map(|active| u8::from(*active))
+            .collect();
     }
 
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -7273,9 +7279,9 @@ impl VerilogADevice {
                 }
             }
         }
-        self.program_active = program_active;
+        self.program_active = program_active.into();
         self.sync_fused_program_active();
-        self.branch_active = branch_active;
+        self.branch_active = branch_active.into();
         Ok(())
     }
 
@@ -7468,8 +7474,8 @@ impl VerilogADevice {
             }
         }
 
-        self.program_active = program_active;
-        self.branch_active = branch_active;
+        self.program_active = program_active.into();
+        self.branch_active = branch_active.into();
         Ok(())
     }
 
@@ -14183,7 +14189,7 @@ endmodule
         let native_jacobian_count = jacobian_entry_points.iter().sum();
 
         let mut context = VmContext::with_internal_nodes(num_terminals, num_internal_nodes);
-        context.port_connected = vec![1; num_terminals];
+        context.port_connected = vec![1; num_terminals].into();
         for (i, param) in model.parameters.iter().enumerate() {
             context.set_param(i, param.default);
         }
@@ -14203,7 +14209,7 @@ endmodule
                 &model.event_state_derivatives,
             )
             .expect("native test model evaluation-input layout configures");
-        context.lookup_tables = model.lookup_tables.clone();
+        context.lookup_tables = model.lookup_tables.clone().into();
         context.laplace_filters = model.laplace_filters.clone();
         context.zi_filters = model.zi_filters.clone();
         VerilogADevice::preallocate_vm_runtime_state(&mut context, &model)
@@ -14231,8 +14237,8 @@ endmodule
             internal_node_names: std::sync::Arc::from([]),
             num_internal_nodes,
             branch_current_indices: std::sync::Arc::new(vec![0; num_branch_unknowns]),
-            program_active: vec![true; num_stamp_programs],
-            branch_active: vec![true; num_branch_unknowns],
+            program_active: vec![true; num_stamp_programs].into(),
+            branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
             matrix_indices: std::sync::Arc::default(),
             stamp_matrix_buffer: Vec::new(),
@@ -14247,7 +14253,7 @@ endmodule
                 jacobian_entry_points,
                 reactive_jacobian_entry_points,
             )),
-            fused_program_active: vec![1; num_stamp_programs],
+            fused_program_active: vec![1; num_stamp_programs].into(),
             fused_stamp_jacobians: vec![0.0; native_jacobian_count],
             canonical_noise_plan,
             noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
@@ -15161,7 +15167,7 @@ endmodule
     #[test]
     fn native_param_given_storage_preflights_before_dispatch() {
         let mut context = VmContext::with_internal_nodes(2, 0);
-        context.parameters = vec![1.0];
+        context.parameters = vec![1.0].into();
         let err = VerilogADevice::validate_native_parameter_storage(&context, 1)
             .expect_err("missing parameter-given storage must hard-fail in native mode");
 

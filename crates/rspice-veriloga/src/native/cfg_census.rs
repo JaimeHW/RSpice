@@ -138,7 +138,7 @@ pub(super) const BIASES: [(u64, u8); 3] = [(0x0005_EED1, 0), (0x00C0_FFEE, 2), (
 fn resolved_defaults(model: &CompiledModel, mir: &MirModel) -> Vec<Option<f64>> {
     let mut context = VmContext::with_internal_nodes(model.num_terminals, model.internal_nodes);
     context.parameters = model.parameters.iter().map(|p| p.default).collect();
-    context.param_given = vec![0; model.parameters.len()];
+    context.param_given = vec![0; model.parameters.len()].into();
     context.variables = vec![0.0; model.num_variables];
     assert_eq!(model.parameters.len(), mir.parameters.len());
     for (index, (parameter, slot)) in model.parameters.iter().zip(&mir.parameters).enumerate() {
@@ -156,7 +156,7 @@ fn resolved_defaults(model: &CompiledModel, mir: &MirModel) -> Vec<Option<f64>> 
             context.set_param(index, value);
         }
     }
-    context.parameters.into_iter().map(Some).collect()
+    context.parameters.iter().copied().map(Some).collect()
 }
 
 /// Preserve every voltage and flow draw. RSPICE_CFG_CENSUS_STRESS=1 replays

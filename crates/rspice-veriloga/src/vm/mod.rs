@@ -11,6 +11,7 @@ mod error;
 mod executor;
 mod filters;
 mod periodic;
+mod shared;
 
 pub(crate) use crate::small_signal::{ABSDELAY, IDTMOD, ZI};
 pub use crate::small_signal::{
@@ -64,3 +65,5 @@ pub use periodic::{
     PeriodicOperatorAxis, PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite,
 };
 pub use rspice_veriloga_runtime::AnalogAnalysisPhase;
+pub use shared::Shared;
+pub(crate) use shared::share;

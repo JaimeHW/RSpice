@@ -17,12 +17,36 @@ use super::filters::{
     CrossCheckpoint, CrossDetector, DelayBuffer, DelayCheckpoint, SlewCheckpoint, SlewFilter,
     TransitionCheckpoint, TransitionFilter,
 };
+use super::shared::Shared;
 use crate::codegen::LookupTable;
 use crate::laplace::{LaplaceCheckpoint, StateSpaceFilter};
 use crate::zfilter::ZiCheckpoint;
 use rspice_veriloga_runtime::AnalogAnalysisPhase;
 use rspice_veriloga_runtime::arithmetic::{IdtModOrigin, IdtModOriginCheckpoint};
 use std::collections::BTreeMap;
+
+/// Where the variables that hold accepted state lie, fixed when the instance
+/// is built.
+#[derive(Debug, Clone, Default)]
+struct EventSlots {
+    /// Sorted variable slots whose values persist only after an accepted
+    /// point because they are written by analog event-control bodies.
+    ///
+    /// These slots use [`VmContext::accepted_event_variables`] as their committed
+    /// lane, including ordinary variables whose entry reads retain a value.
+    /// Locals defined before every read do not need this per-trial copy.
+    state: Vec<usize>,
+    /// Compact state positions of mixed-host digital event flags. The host
+    /// owns the settled samples. Only a deferred event pass sees a raised
+    /// flag on a nonzero transient step.
+    digital: Vec<usize>,
+    /// Compact accepted-state slots owned by ordinary procedural entry inputs.
+    inputs: Vec<usize>,
+    /// Compiler-owned AD descendants of immutable procedural entry inputs.
+    input_derivatives: Vec<usize>,
+    /// Event-owned AD descendants reset only when a new numerical pass begins.
+    state_derivatives: Vec<usize>,
+}
 
 /// Sparse circular-integrator history shared with native evaluation helpers.
 #[doc(hidden)]
@@ -330,38 +354,23 @@ pub struct VmContext {
     /// Terminal-pair branch current lookup table (flattened NxN matrix).
     terminal_pair_currents: Vec<f64>,
     /// Per-terminal instance connection mask used by `$port_connected`.
-    pub port_connected: Vec<u8>,
+    pub port_connected: Shared<Vec<u8>>,
     /// Parameter values (indexed by parameter)
-    pub parameters: Vec<f64>,
+    pub parameters: Shared<Vec<f64>>,
     /// Whether each parameter was explicitly set on the instance
     /// One byte per parameter, rather than `Vec<bool>`'s packed bit storage.
     /// Native and secondary-WASM JIT ABIs both address this as a `u8` array.
-    pub param_given: Vec<u8>,
+    pub param_given: Shared<Vec<u8>>,
     /// Variable values (indexed by variable)
     pub variables: Vec<f64>,
     /// Pre-simulation assignments have completed for this analysis/configuration.
     pub(crate) analysis_initialized: bool,
     /// Variable storage comes from a successful evaluation at the current inputs.
     pub(crate) numerical_evaluation_valid: bool,
-    /// Sorted variable slots whose values persist only after an accepted
-    /// point because they are written by analog event-control bodies.
-    ///
-    /// These slots use [`Self::accepted_event_variables`] as their committed
-    /// lane, including ordinary variables whose entry reads retain a value.
-    /// Locals defined before every read do not need this per-trial copy.
-    event_state_indices: Vec<usize>,
-    /// Compact state positions of mixed-host digital event flags. The host
-    /// owns the settled samples. Only a deferred event pass sees a raised
-    /// flag on a nonzero transient step.
-    digital_event_slots: Vec<usize>,
-    /// Compact accepted-state slots owned by ordinary procedural entry inputs.
-    evaluation_input_slots: Vec<usize>,
-    /// Compiler-owned AD descendants of immutable procedural entry inputs.
-    evaluation_input_derivatives: Vec<usize>,
-    /// Event-owned AD descendants reset only when a new numerical pass begins.
-    event_state_derivatives: Vec<usize>,
+    /// Where the variables with accepted state of their own lie.
+    event_slots: Shared<EventSlots>,
     /// Accepted values corresponding one-for-one with
-    /// [`Self::event_state_indices`]. Runtime-only: checkpoints retain the
+    /// [`EventSlots::state`]. Runtime-only: checkpoints retain the
     /// canonical full variable vector after overlaying this committed lane.
     accepted_event_variables: Vec<f64>,
     /// Entry values for the current numerical evaluation. Acceptance may update
@@ -447,7 +456,7 @@ pub struct VmContext {
     /// stamps participate in an externally weighted F/Q equation.
     state_integration: Option<IntegrationCoefficients>,
     /// Lookup tables for $table_model interpolation
-    pub lookup_tables: Vec<LookupTable>,
+    pub lookup_tables: Shared<Vec<LookupTable>>,
     /// Delay buffers for absdelay function
     /// Each buffer stores (time, value) pairs for interpolation
     pub delay_buffers: Vec<DelayBuffer>,
@@ -537,11 +546,7 @@ impl Clone for VmContext {
             variables,
             analysis_initialized,
             numerical_evaluation_valid,
-            event_state_indices,
-            digital_event_slots,
-            evaluation_input_slots,
-            evaluation_input_derivatives,
-            event_state_derivatives,
+            event_slots,
             accepted_event_variables,
             evaluation_state_inputs,
             analog_effects,
@@ -604,11 +609,7 @@ impl Clone for VmContext {
             variables: variables.clone(),
             analysis_initialized: analysis_initialized.clone(),
             numerical_evaluation_valid: numerical_evaluation_valid.clone(),
-            event_state_indices: event_state_indices.clone(),
-            digital_event_slots: digital_event_slots.clone(),
-            evaluation_input_slots: evaluation_input_slots.clone(),
-            evaluation_input_derivatives: evaluation_input_derivatives.clone(),
-            event_state_derivatives: event_state_derivatives.clone(),
+            event_slots: event_slots.clone(),
             accepted_event_variables: accepted_event_variables.clone(),
             evaluation_state_inputs: evaluation_state_inputs.clone(),
             analog_effects: analog_effects.clone(),
@@ -674,11 +675,7 @@ impl Clone for VmContext {
             variables,
             analysis_initialized,
             numerical_evaluation_valid,
-            event_state_indices,
-            digital_event_slots,
-            evaluation_input_slots,
-            evaluation_input_derivatives,
-            event_state_derivatives,
+            event_slots,
             accepted_event_variables,
             evaluation_state_inputs,
             analog_effects,
@@ -742,14 +739,7 @@ impl Clone for VmContext {
         self.analysis_initialized.clone_from(analysis_initialized);
         self.numerical_evaluation_valid
             .clone_from(numerical_evaluation_valid);
-        self.event_state_indices.clone_from(event_state_indices);
-        self.digital_event_slots.clone_from(digital_event_slots);
-        self.evaluation_input_slots
-            .clone_from(evaluation_input_slots);
-        self.evaluation_input_derivatives
-            .clone_from(evaluation_input_derivatives);
-        self.event_state_derivatives
-            .clone_from(event_state_derivatives);
+        self.event_slots.clone_from(event_slots);
         self.accepted_event_variables
             .clone_from(accepted_event_variables);
         self.evaluation_state_inputs
@@ -862,17 +852,13 @@ impl Default for VmContext {
             currents: Vec::new(),
             branch_current_values: Vec::new(),
             terminal_pair_currents: Vec::new(),
-            port_connected: Vec::new(),
-            parameters: Vec::new(),
-            param_given: Vec::new(),
+            port_connected: Shared::default(),
+            parameters: Shared::default(),
+            param_given: Shared::default(),
             variables: Vec::new(),
             analysis_initialized: false,
             numerical_evaluation_valid: false,
-            event_state_indices: Vec::new(),
-            digital_event_slots: Vec::new(),
-            evaluation_input_slots: Vec::new(),
-            evaluation_input_derivatives: Vec::new(),
-            event_state_derivatives: Vec::new(),
+            event_slots: Shared::default(),
             accepted_event_variables: Vec::new(),
             evaluation_state_inputs: Vec::new(),
             analog_effects: None,
@@ -897,7 +883,7 @@ impl Default for VmContext {
             timestep: 0.0,
             integration: IntegrationCoefficients::inactive(),
             state_integration: None,
-            lookup_tables: Vec::new(),
+            lookup_tables: Shared::default(),
             delay_buffers: Vec::new(),
             transition_filters: Vec::new(),
             slew_filters: Vec::new(),
@@ -1178,17 +1164,13 @@ impl VmContext {
                 f64::NAN;
                 terminal_pair_current_storage_len(num_terminals)
             ],
-            port_connected: vec![1; num_terminals],
-            parameters: Vec::new(),
-            param_given: Vec::new(),
+            port_connected: vec![1; num_terminals].into(),
+            parameters: Shared::default(),
+            param_given: Shared::default(),
             variables: Vec::new(),
             analysis_initialized: false,
             numerical_evaluation_valid: false,
-            event_state_indices: Vec::new(),
-            digital_event_slots: Vec::new(),
-            evaluation_input_slots: Vec::new(),
-            evaluation_input_derivatives: Vec::new(),
-            event_state_derivatives: Vec::new(),
+            event_slots: Shared::default(),
             accepted_event_variables: Vec::new(),
             evaluation_state_inputs: Vec::new(),
             analog_effects: None,
@@ -1213,7 +1195,7 @@ impl VmContext {
             timestep: 0.0,
             integration: IntegrationCoefficients::inactive(),
             state_integration: None,
-            lookup_tables: Vec::new(),
+            lookup_tables: Shared::default(),
             delay_buffers: Vec::new(),
             transition_filters: Vec::new(),
             slew_filters: Vec::new(),
@@ -1287,12 +1269,11 @@ impl VmContext {
             previous = Some(index);
         }
 
-        self.event_state_indices.clear();
-        self.event_state_indices.extend_from_slice(indices);
-        self.digital_event_slots.clear();
-        self.evaluation_input_slots.clear();
-        self.evaluation_input_derivatives.clear();
-        self.event_state_derivatives.clear();
+        self.event_slots = EventSlots {
+            state: indices.to_vec(),
+            ..EventSlots::default()
+        }
+        .into();
         self.accepted_event_variables.clear();
         self.accepted_event_variables
             .extend(indices.iter().map(|&index| self.variables[index]));
@@ -1306,15 +1287,12 @@ impl VmContext {
         indices: impl Iterator<Item = usize>,
     ) -> Result<(), VmError> {
         for index in indices {
-            let slot = self
-                .event_state_indices
-                .binary_search(&index)
-                .map_err(|_| {
-                    VmError::InvalidRuntimeConfiguration(format!(
-                        "digital event flag {index} has no accepted state slot"
-                    ))
-                })?;
-            self.digital_event_slots.push(slot);
+            let slot = self.event_slots.state.binary_search(&index).map_err(|_| {
+                VmError::InvalidRuntimeConfiguration(format!(
+                    "digital event flag {index} has no accepted state slot"
+                ))
+            })?;
+            self.event_slots.digital.push(slot);
         }
         Ok(())
     }
@@ -1333,7 +1311,7 @@ impl VmContext {
         let slots = variables
             .iter()
             .map(|index| {
-                self.event_state_indices.binary_search(index).map_err(|_| {
+                self.event_slots.state.binary_search(index).map_err(|_| {
                     VmError::InvalidRuntimeConfiguration(format!(
                         "evaluation-input variable {index} has no accepted state slot"
                     ))
@@ -1347,19 +1325,16 @@ impl VmContext {
                 .any(|index| indices.binary_search(index).is_ok())
             || indices.iter().chain(event_derivatives).any(|&index| {
                 index >= self.variables.len()
-                    || self.event_state_indices.binary_search(&index).is_ok()
+                    || self.event_slots.state.binary_search(&index).is_ok()
             })
         {
             return Err(VmError::InvalidRuntimeConfiguration(
                 "evaluation-input derivative slots must be sorted, unique, in bounds and separate from retained values".into(),
             ));
         }
-        self.evaluation_input_slots = slots;
-        self.evaluation_input_derivatives.clear();
-        self.evaluation_input_derivatives.extend_from_slice(indices);
-        self.event_state_derivatives.clear();
-        self.event_state_derivatives
-            .extend_from_slice(event_derivatives);
+        self.event_slots.inputs = slots;
+        self.event_slots.input_derivatives = indices.to_vec();
+        self.event_slots.state_derivatives = event_derivatives.to_vec();
         Ok(())
     }
 
@@ -1393,7 +1368,8 @@ impl VmContext {
             system.accept();
         }
         for (&index, accepted) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&mut self.accepted_event_variables)
         {
@@ -1412,29 +1388,31 @@ impl VmContext {
         // accepted, so there is no iterate left to reject and a retry would
         // spend the whole convergence ladder to report the same message.
         let invalid = |message: String| VmError::InvalidRuntimeOperation(message);
-        if self.event_state_indices.len() != self.accepted_event_variables.len()
-            || self.event_state_indices.len() != self.evaluation_state_inputs.len()
+        if self.event_slots.state.len() != self.accepted_event_variables.len()
+            || self.event_slots.state.len() != self.evaluation_state_inputs.len()
         {
             return Err(invalid(
                 "accepted event-variable storage shape is inconsistent".into(),
             ));
         }
         if self
-            .evaluation_input_slots
+            .event_slots
+            .inputs
             .iter()
-            .any(|&slot| slot >= self.event_state_indices.len())
+            .any(|&slot| slot >= self.event_slots.state.len())
         {
             return Err(invalid(
                 "evaluation-input source storage is inconsistent".into(),
             ));
         }
         if self
-            .evaluation_input_derivatives
+            .event_slots
+            .input_derivatives
             .iter()
-            .chain(&self.event_state_derivatives)
+            .chain(&self.event_slots.state_derivatives)
             .any(|&index| {
                 index >= self.variables.len()
-                    || self.event_state_indices.binary_search(&index).is_ok()
+                    || self.event_slots.state.binary_search(&index).is_ok()
             })
         {
             return Err(invalid(
@@ -1442,7 +1420,7 @@ impl VmContext {
             ));
         }
         let mut previous = None;
-        for (position, &index) in self.event_state_indices.iter().enumerate() {
+        for (position, &index) in self.event_slots.state.iter().enumerate() {
             if index >= self.variables.len() {
                 return Err(invalid(format!(
                     "event-state variable index {index} at position {position} exceeds variable storage length {}",
@@ -1466,7 +1444,8 @@ impl VmContext {
 
         self.validate_event_state_layout()?;
         for (&index, &accepted) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&self.accepted_event_variables)
         {
@@ -1498,12 +1477,12 @@ impl VmContext {
                 .map_err(|error| VmError::AnalogTask(error.to_string()))?;
         }
         if !self.event_lane_after.is_empty()
-            && self.event_lane_after.len() != self.event_state_indices.len()
+            && self.event_lane_after.len() != self.event_slots.state.len()
         {
             return Err(VmError::InvalidRuntimeOperation(format!(
                 "the deferred events left {} event-state values for {} slots",
                 self.event_lane_after.len(),
-                self.event_state_indices.len()
+                self.event_slots.state.len()
             )));
         }
         // Validate every sampled-filter commit before mutating any accepted
@@ -1659,7 +1638,8 @@ impl VmContext {
         let events_ran = !self.event_lane_after.is_empty();
         let mut lane_stepped = false;
         for (position, (&index, accepted)) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&mut self.accepted_event_variables)
             .enumerate()
@@ -1833,7 +1813,8 @@ impl VmContext {
         }
         let mut variables = self.variables.clone();
         for (&index, &accepted) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&self.accepted_event_variables)
         {
@@ -2121,7 +2102,8 @@ impl VmContext {
         self.time = checkpoint.time;
         self.variables.clone_from(&checkpoint.variables);
         for (&index, accepted) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&mut self.accepted_event_variables)
         {
@@ -2311,16 +2293,17 @@ impl VmContext {
     /// a candidate must not use the assignments' already-published final values.
     /// Event-owned variables and analog operator candidates remain untouched.
     pub(crate) fn prepare_procedural_replay(&mut self) {
-        for &slot in &self.evaluation_input_slots {
+        for &slot in &self.event_slots.inputs {
             if let Some(variable) = self
-                .event_state_indices
+                .event_slots
+                .state
                 .get(slot)
                 .and_then(|&index| self.variables.get_mut(index))
             {
                 *variable = self.evaluation_state_inputs[slot];
             }
         }
-        for &index in &self.evaluation_input_derivatives {
+        for &index in &self.event_slots.input_derivatives {
             if let Some(variable) = self.variables.get_mut(index) {
                 *variable = 0.0;
             }
@@ -2348,8 +2331,8 @@ impl VmContext {
     /// bytecode route reads from the variable itself. Procedural inputs keep
     /// their pinned value; [`Self::prepare_procedural_replay`] replays from it.
     fn present_event_candidates_as_inputs(&mut self) {
-        for (slot, &index) in self.event_state_indices.iter().enumerate() {
-            if self.evaluation_input_slots.binary_search(&slot).is_ok() {
+        for (slot, &index) in self.event_slots.state.iter().enumerate() {
+            if self.event_slots.inputs.binary_search(&slot).is_ok() {
                 continue;
             }
             if let (Some(input), Some(&candidate)) = (
@@ -2385,14 +2368,14 @@ impl VmContext {
         // vector seeded from them below. Keep the settled samples intact
         // for the event pass, including a coincident timer or crossing.
         if self.event_deferral == EVENT_DEFER {
-            for &slot in &self.digital_event_slots {
+            for &slot in &self.event_slots.digital {
                 let flag = &mut self.evaluation_state_inputs[slot];
                 *flag = gate_analog_event(&mut self.event_deferral, *flag);
             }
         }
         self.apply_transition_input_step_origin();
         self.prepare_procedural_replay();
-        for &index in &self.event_state_derivatives {
+        for &index in &self.event_slots.state_derivatives {
             if let Some(value) = self.variables.get_mut(index) {
                 *value = 0.0;
             }
@@ -2421,7 +2404,8 @@ impl VmContext {
             }
         }
         for (&index, &accepted) in self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .zip(&self.evaluation_state_inputs)
         {
@@ -2649,7 +2633,8 @@ impl VmContext {
             return None;
         }
         let position = self
-            .event_state_indices
+            .event_slots
+            .state
             .iter()
             .position(|&slot| slot == index)?;
         self.event_lane_after.get(position).copied()
@@ -2719,10 +2704,10 @@ impl VmContext {
         let mut stepped = false;
         // Edge flags are trial inputs. A task-only wake must neither
         // request an outgoing step nor leave a flag in committed history.
-        for &slot in &self.digital_event_slots {
-            pass.variables[self.event_state_indices[slot]] = 0.0;
+        for &slot in &self.event_slots.digital {
+            pass.variables[self.event_slots.state[slot]] = 0.0;
         }
-        for &index in &self.event_state_indices {
+        for &index in &self.event_slots.state {
             let after = pass.variables[index];
             // A digital wakeup's counter steps nothing the equations read.
             let counter = self
@@ -3197,14 +3182,11 @@ impl VmContext {
         index: usize,
         value: f64,
     ) -> Result<(), VmError> {
-        let position = self
-            .event_state_indices
-            .binary_search(&index)
-            .map_err(|_| {
-                VmError::InvalidRuntimeConfiguration(format!(
-                    "variable slot {index} is not transactional state"
-                ))
-            })?;
+        let position = self.event_slots.state.binary_search(&index).map_err(|_| {
+            VmError::InvalidRuntimeConfiguration(format!(
+                "variable slot {index} is not transactional state"
+            ))
+        })?;
         if !value.is_finite() {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
                 "discrete state slot {index} is not finite"
@@ -3731,9 +3713,9 @@ mod tests {
         let mut context = VmContext::with_states(2, 2);
         context.voltages = vec![1.0, -2.0];
         context.internal_voltages = vec![3.0];
-        context.parameters = vec![4.0];
-        context.param_given = vec![1];
-        context.port_connected = vec![1, 0];
+        context.parameters = vec![4.0].into();
+        context.param_given = vec![1].into();
+        context.port_connected = vec![1, 0].into();
         context.temperature = 325.0;
         context.multiplicity = 7.0;
         context.branch_current_values = vec![8.0];
@@ -3800,9 +3782,9 @@ mod tests {
 
         assert_eq!(context.voltages, vec![1.0, -2.0]);
         assert_eq!(context.internal_voltages, vec![3.0]);
-        assert_eq!(context.parameters, vec![4.0]);
-        assert_eq!(context.param_given, vec![1]);
-        assert_eq!(context.port_connected, vec![1, 0]);
+        assert_eq!(*context.parameters, vec![4.0]);
+        assert_eq!(*context.param_given, vec![1]);
+        assert_eq!(*context.port_connected, vec![1, 0]);
         assert_eq!(context.temperature, 325.0);
         assert_eq!(context.multiplicity, 7.0);
         assert_eq!(context.branch_current_values, vec![8.0]);

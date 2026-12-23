@@ -2646,7 +2646,7 @@ mod tests {
         let runtime=crate::VerilogACompiler::default().compile_runtime(
             r#"module m(x,y);inout x,y;electrical x,y;analog I(x)<+$table_model(V(x),V(y),"0 0 0;0 2 0;2 0 0;2 2 4"); endmodule"#,None).unwrap();
         let mut context = VmContext::default();
-        context.lookup_tables = runtime.model.lookup_tables;
+        context.lookup_tables = runtime.model.lookup_tables.into();
         let mut session = WasmJitRuntimeSession::new(context);
         let inputs = &[1.25, 1.5];
         for (order, value) in [(0, 1.875), (1, 1.5), (4, 1.25), (5, 1.0)] {
