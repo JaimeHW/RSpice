@@ -1734,6 +1734,8 @@ fn xyce_level2_native_diode_param(name: &str) -> bool {
             | "MJSW"
             | "FCS"
             | "NBV"
+            | "IBVL"
+            | "NBVL"
             | "XTI"
             | "EG"
             | "TNOM"

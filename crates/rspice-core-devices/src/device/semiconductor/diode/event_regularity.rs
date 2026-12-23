@@ -172,8 +172,14 @@ impl Diode {
             // LTspice's sum has no region joins: only the exponent caps.
             let breakdown_smooth = !breakdown
                 || self.active_breakdown_voltage().is_none_or(|voltage| {
-                    let thermal = self.breakdown_emission_coefficient.max(EPSMIN) * self.vt;
-                    positive_normal(thermal) && -(voltage + vd) / thermal != BREAKDOWN_EXP_ARG_MAX
+                    let smooth = |emission: Value| {
+                        let thermal = emission.max(EPSMIN) * self.vt;
+                        positive_normal(thermal)
+                            && -(voltage + vd) / thermal != QSPICE_BREAKDOWN_EXP_ARG_MAX
+                    };
+                    smooth(self.breakdown_emission_coefficient)
+                        && (self.low_level_breakdown_current == 0.0
+                            || smooth(self.low_level_breakdown_emission_coefficient))
                 });
             return positive_normal(thermal) && vd / thermal != MAX_EXP_ARG && breakdown_smooth;
         }

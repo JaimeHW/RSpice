@@ -1,8 +1,9 @@
-//! The default dialect's diode follows LTspice's junction law; the ngspice
-//! dialect keeps ngspice's. Every LTspice value below is LTspice 17.2.4
-//! (`LTspice -b`, `.dc` sweep) and every ngspice value ngspice-46 (`.op`),
-//! on a bare diode at the bias given. The two tools' thermal voltages differ
-//! by 1.4e-6, which bounds the agreement.
+//! The default dialect's diode follows LTspice's junction law, and QSPICE's
+//! where the two differ; the ngspice dialect keeps ngspice's. Every LTspice
+//! value below is LTspice 17.2.4 (`LTspice -b`, `.dc` sweep), every QSPICE
+//! value QSPICE 80 (`.op`) and every ngspice value ngspice-46 (`.op`), on a
+//! bare diode at the bias given. LTspice's and RSpice's thermal voltages
+//! differ by 1.4e-6, which bounds the agreement.
 
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
@@ -44,15 +45,12 @@ fn assert_rel_close(label: &str, got: f64, expected: f64, rel_tol: f64) {
 /// LTspice sums `IS*(exp(V/(N*Vt))-1)` and `-IBV*exp(-(V+BV)/(NBV*Vt))`
 /// at every bias. It does not match BV to IBV, has no cubic reverse
 /// continuation, defaults NBV to 1 and IBV to 1e-10, and scales IBV with
-/// AREA and M. At zero bias the breakdown term alone flows,
-/// -IBV*exp(-BV/Vt); that point carries 193 thermal voltages, so the
-/// thermal-voltage difference is 2.7e-4 there.
+/// AREA and M.
 #[test]
 fn the_default_diode_sums_ltspice_breakdown_at_every_bias() {
     let rb = "is=1e-14 bv=5 ibv=1e-10";
     // (instance, model, bias, LTspice current, tolerance)
     let cases = [
-        ("", rb, 0.0, -1.1111229988e-94, 5e-4),
         ("", rb, 0.6, 1.1871580608e-04, 1e-4),
         ("", rb, -4.8, -4.8538359563e-12, 1e-4),
         ("", rb, -5.165, -5.8955994866e-08, 1e-4),
@@ -97,6 +95,133 @@ fn the_default_diode_sums_ltspice_breakdown_at_every_bias() {
             current,
             expected,
             tolerance,
+        );
+    }
+}
+
+/// Reverse biases and the current at each.
+type Points<'a> = &'a [(f64, f64)];
+
+/// An IBVL adds a second breakdown current, `IBVL*exp(-(V+BV)/(NBVL*Vt))`,
+/// at every bias. It scales with AREA and M, NBVL defaults to 1, BV carries
+/// its temperature law to it, and without a BV, or with a negative IBVL,
+/// there is none. QSPICE takes both breakdown terms less their value at zero
+/// bias, so a diode without a voltage carries no current however soft its
+/// breakdown; LTspice's IBV term alone still drives 2.1e-8 A in the `soft`
+/// card. The values are QSPICE's at `gmin=1e-20`.
+#[test]
+fn the_default_diode_adds_the_low_level_breakdown_as_qspice_does() {
+    let low = "is=1e-14 bv=5 ibv=1m nbv=2 ibvl=1u nbvl=50";
+    let low_tbv = "is=1e-14 bv=5 ibv=1m nbv=2 ibvl=1u nbvl=50 tbv1=1e-3 tnom=27";
+    let default_nbvl = "is=1e-14 bv=5 ibvl=1u";
+    let no_bv = "is=1e-14 ibv=1m nbv=2 ibvl=1u nbvl=50";
+    let negative = "is=1e-14 bv=5 ibvl=-1u nbvl=50";
+    let soft = "is=1e-14 bv=5 ibv=1u nbv=50";
+    // (instance, model, temperature, [(bias, QSPICE current)])
+    let cases: [(&str, &str, f64, Points<'_>); 11] = [
+        (
+            "",
+            low,
+            27.0,
+            &[
+                (-0.1, -1.558403455e-09),
+                (0.001, 1.619609552e-11),
+                (0.5, 9.882311633e-09),
+                (2.0, 7.736182804e-08),
+                (4.5, 7.218379584e-07),
+                (5.0, 1.000979063e-03),
+                (5.1, 6.912097111e-03),
+            ],
+        ),
+        (
+            "",
+            low,
+            125.0,
+            &[(0.5, 1.925165159e-08), (4.5, 1.378552794e-06)],
+        ),
+        (
+            "3",
+            low,
+            27.0,
+            &[(0.5, 2.964693490e-08), (5.1, 2.073629133e-02)],
+        ),
+        (
+            "m=2",
+            low,
+            27.0,
+            &[(0.5, 1.976462327e-08), (5.1, 1.382419422e-02)],
+        ),
+        (
+            "",
+            low_tbv,
+            125.0,
+            &[(0.5, 1.469269715e-08), (5.1, 4.158470967e-06)],
+        ),
+        (
+            "",
+            default_nbvl,
+            27.0,
+            &[(4.5, 1.402360827e-14), (5.1, 4.776721773e-05)],
+        ),
+        (
+            "",
+            no_bv,
+            27.0,
+            &[(0.5, 1.000000496e-14), (5.1, 1.000005100e-14)],
+        ),
+        (
+            "",
+            negative,
+            27.0,
+            &[(0.5, 1.000000496e-14), (5.0, 1.000100000e-10)],
+        ),
+        (
+            "",
+            soft,
+            27.0,
+            &[
+                (-0.1, -1.558403455e-09),
+                (0.001, 1.619609552e-11),
+                (0.5, 9.882311633e-09),
+                (5.1, 1.059455979e-06),
+            ],
+        ),
+        ("", soft, 125.0, &[(0.5, 1.925165159e-08)]),
+        // LEVEL=2 is PSpice's name for the diode with these parameters.
+        (
+            "",
+            "level=2 is=1e-14 bv=5 ibv=1m nbv=2 ibvl=1u nbvl=50",
+            27.0,
+            &[(0.5, 9.882311633e-09)],
+        ),
+    ];
+    let at_reverse_bias = |instance: &str, model: &str, temperature: f64, reverse: f64| {
+        let deck = format!(
+            "* diode law\nv1 0 a {reverse}\nd1 a 0 dm {instance}\n.model dm d {model}\n\
+             .temp {temperature}\n.options gmin=1e-20 abstol=1e-18 reltol=1e-6\n.op\n.end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("deck parses");
+        Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::BestAvailable))
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("op failed: {error}\n{deck}"))
+            .branch_current_named("v1")
+            .expect("v1 has a branch current")
+            .abs()
+            .copysign(reverse)
+    };
+    for (instance, model, temperature, points) in cases {
+        for &(reverse, expected) in points {
+            assert_rel_close(
+                &format!("d1 {instance} ({model}) {reverse} V reverse at {temperature} C"),
+                at_reverse_bias(instance, model, temperature, reverse),
+                expected,
+                1e-4,
+            );
+        }
+        assert_eq!(
+            at_reverse_bias(instance, model, temperature, 0.0),
+            0.0,
+            "d1 {instance} ({model}) carries a current at 0 V and {temperature} C"
         );
     }
 }

@@ -224,6 +224,9 @@ pub struct ResolvedDiodeJunction {
     /// LTspice's breakdown knee current (IBV scaled by AREA*M), which the
     /// default dialect follows; `None` is the ngspice and Xyce law.
     ltspice_breakdown_current: Option<Value>,
+    /// The low-level breakdown current beside it: IBVL scaled by AREA*M, and
+    /// its emission voltage NBVL*Vt. `None` without an IBVL.
+    low_level_breakdown: Option<(Value, Value)>,
     /// The junction GMIN the diode stamps beside this law in every analysis
     /// ([`Diode::stamped_current_and_conductance`]); zero for the bare law.
     gmin: Value,
@@ -243,6 +246,7 @@ impl ResolvedDiodeJunction {
             idealized: None,
             conductance_limit: Value::INFINITY,
             ltspice_breakdown_current: None,
+            low_level_breakdown: None,
             gmin: 0.0,
         }
     }
@@ -312,12 +316,17 @@ impl ResolvedDiodeJunction {
         (-isat * (1.0 + argument), isat * 3.0 * argument / voltage)
     }
 
-    /// LTspice 17.2.4's junction: `IS*(exp(V/(N*Vt))-1) -
-    /// IBV*exp(-(V+BV)/(NBV*Vt))` at every bias, with neither SPICE2's cubic
+    /// LTspice's and QSPICE's junction: `IS*(exp(V/(N*Vt))-1)` less
+    /// `IBV*exp(-(V+BV)/(NBV*Vt))` at every bias, with neither SPICE2's cubic
     /// reverse continuation nor its IBV matching of the breakdown voltage.
-    /// Its bare-diode sweeps from -12 V to 1.2 V fit this sum to 5e-5 in
-    /// forward, reverse and breakdown, and give -IBV*exp(-BV/(NBV*Vt)) at
-    /// zero bias.
+    /// LTspice 17.2.4's bare-diode sweeps from -12 V to 1.2 V fit this sum to
+    /// 5e-5 in forward, reverse and breakdown. An IBVL adds the same term
+    /// again with NBVL, in both.
+    ///
+    /// Each breakdown term is less its own value at zero bias, so that a
+    /// diode without a voltage carries no current: QSPICE 80 does this for
+    /// both terms, LTspice 26.1.1 for the IBVL term alone. With BV=5, IBV=1u
+    /// and NBV=50, LTspice's diode drives 2.1e-8 A at 0 V.
     fn ltspice_current_and_conductance(
         self,
         voltage: Value,
@@ -328,11 +337,31 @@ impl ResolvedDiodeJunction {
         let Some((breakdown_voltage, breakdown_emission_voltage)) = self.breakdown else {
             return (current, conductance);
         };
-        let argument = -(breakdown_voltage + voltage) / breakdown_emission_voltage;
-        let (exponential, derivative) = Diode::limited_exp(argument, QSPICE_BREAKDOWN_EXP_ARG_MAX);
+        let term = |knee_current: Value, emission_voltage: Value| {
+            let argument = -(breakdown_voltage + voltage) / emission_voltage;
+            let (exponential, derivative) =
+                Diode::limited_exp(argument, QSPICE_BREAKDOWN_EXP_ARG_MAX);
+            let at_zero_bias = (-breakdown_voltage / emission_voltage).exp();
+            let normalized = -voltage / emission_voltage;
+            let rise = if normalized.abs() < 0.5 {
+                at_zero_bias * normalized.exp_m1()
+            } else {
+                exponential - at_zero_bias
+            };
+            (
+                knee_current * rise,
+                (knee_current / emission_voltage) * derivative,
+            )
+        };
+        let (knee, knee_conductance) = term(breakdown_current, breakdown_emission_voltage);
+        let (low, low_conductance) = self
+            .low_level_breakdown
+            .map_or((0.0, 0.0), |(knee_current, emission_voltage)| {
+                term(knee_current, emission_voltage)
+            });
         (
-            current - breakdown_current * exponential,
-            conductance + (breakdown_current / breakdown_emission_voltage) * derivative,
+            current - knee - low,
+            conductance + knee_conductance + low_conductance,
         )
     }
 
@@ -530,6 +559,12 @@ pub struct Diode {
     pub breakdown_emission_coefficient: Value,
     /// Whether NBV was explicitly given on the model card.
     pub breakdown_emission_given: bool,
+    /// Low-level reverse breakdown knee current (IBVL); zero without one.
+    /// The default dialect alone reads it: Xyce 7.10 takes the parameter and
+    /// ignores it, and ngspice does not know it.
+    low_level_breakdown_current: Value,
+    /// Low-level reverse breakdown emission coefficient (NBVL).
+    low_level_breakdown_emission_coefficient: Value,
     /// Sidewall high-injection knee current (IKP).
     pub sidewall_knee_current: Value,
     /// Band-to-band tunneling branch (JTUN/JTUNSW/NTUN/XTITUN/KEG).
@@ -870,6 +905,8 @@ impl Diode {
             sidewall_fc: 0.5,
             breakdown_emission_coefficient: 1.752,
             breakdown_emission_given: false,
+            low_level_breakdown_current: 0.0,
+            low_level_breakdown_emission_coefficient: 1.0,
             sidewall_knee_current: 0.0,
             tunneling: DiodeTunneling::default(),
             overlap_capacitance: 0.0,
@@ -1362,6 +1399,18 @@ impl Diode {
             self.breakdown_emission_coefficient = v;
             self.breakdown_emission_given = true;
         }
+        if let Some(&v) = params.get("IBVL")
+            && v.is_finite()
+            && v > 0.0
+        {
+            self.low_level_breakdown_current = v;
+        }
+        if let Some(&v) = params.get("NBVL")
+            && v.is_finite()
+            && v > 0.0
+        {
+            self.low_level_breakdown_emission_coefficient = v;
+        }
         if let Some(&v) = params.get("XTI") {
             self.xti = v;
         }
@@ -1641,8 +1690,8 @@ impl Diode {
     }
 
     /// LTspice's junction law, which the default dialect follows for the
-    /// diodes LTspice has: the IS exponential and the IBV breakdown
-    /// exponential summed at every bias, with no IBV matching (see
+    /// diodes LTspice has: the IS exponential and the IBV and IBVL breakdown
+    /// exponentials summed at every bias, with no IBV matching (see
     /// [`ResolvedDiodeJunction::current_and_conductance`]), NBV=1, the
     /// forward conductance limit, the IKF knee on forward current
     /// alone, an IKF however small, and TBV1 as a scale on BV.
@@ -2061,6 +2110,7 @@ impl Diode {
                 DiodeLevel::Legacy | DiodeLevel::Pspice => multiplicity,
             }
         };
+        self.low_level_breakdown_current *= scale;
         // ngspice disables an IKF below its EPSMIN ("IKF too small - model
         // effect disabled", diosetup.c:110-116). LTspice 17.2.4 limits by
         // it however small (IKF=1e-186 draws 5.2e-94 A at 0.8 V), and so
@@ -2864,6 +2914,12 @@ impl Diode {
         );
         if self.follows_ltspice_junction_law() {
             junction.ltspice_breakdown_current = Some(self.ltspice_breakdown_current());
+            junction.low_level_breakdown = (self.low_level_breakdown_current > 0.0).then(|| {
+                (
+                    self.low_level_breakdown_current,
+                    self.low_level_breakdown_emission_coefficient.max(EPSMIN) * self.vt,
+                )
+            });
         }
         junction
     }

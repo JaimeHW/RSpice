@@ -8,6 +8,8 @@ fn model(dialect: usize) -> Diode {
         ("BV".into(), 3.0),
         ("NBV".into(), 1.1),
         ("IBV".into(), 1e-6),
+        ("IBVL".into(), 1e-9),
+        ("NBVL".into(), 20.0),
         ("IKF".into(), 1e-3),
         ("IKR".into(), 1e-4),
         ("ISR".into(), 1e-15),
