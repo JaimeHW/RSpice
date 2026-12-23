@@ -7737,8 +7737,18 @@ impl VerilogADevice {
     /// one of those holds whatever [`Self::observe_variables`] last wrote there
     /// — zero if it was never called.
     pub fn variable(&self, name: &str) -> Option<f64> {
-        let idx = self.facts.variable_slot(&self.model, name)?;
-        self.context.variables.get(idx).copied()
+        self.variable_at(self.variable_slot(name)?)
+    }
+
+    /// The slot [`Self::variable_at`] reads the variable `name` from. It is
+    /// the compiled model's, so it stands for as long as the device does.
+    pub fn variable_slot(&self, name: &str) -> Option<usize> {
+        self.facts.variable_slot(&self.model, name)
+    }
+
+    /// [`Self::variable`] by the slot [`Self::variable_slot`] gave.
+    pub fn variable_at(&self, slot: usize) -> Option<f64> {
+        self.context.variables.get(slot).copied()
     }
 
     /// [`Self::variable`] as the analog events the latest evaluation ran at

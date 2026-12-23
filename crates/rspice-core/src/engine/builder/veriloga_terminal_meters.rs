@@ -1214,6 +1214,8 @@ pub(super) fn materialize(
                     branches: branch_reads,
                     aliases,
                     values: Vec::new(),
+                    #[cfg(feature = "veriloga")]
+                    places: None,
                 });
         }
         let instance_current =
@@ -1376,7 +1378,7 @@ pub(super) fn resolve(
             )));
         }
     }
-    circuit.veriloga_variable_reads = variable_reads;
+    circuit.place_veriloga_variable_reads(variable_reads);
     for meter in &mut meters {
         let position = circuit
             .voltage_sources

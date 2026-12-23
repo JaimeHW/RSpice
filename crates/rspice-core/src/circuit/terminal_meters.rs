@@ -6,6 +6,8 @@
 //! analysis publishes it through, under the instance's own names.
 
 use super::*;
+#[cfg(feature = "veriloga")]
+use rspice_veriloga::canonical_ir::HirOutputScaling;
 
 /// One metered terminal of one Verilog-A instance.
 ///
@@ -46,7 +48,7 @@ pub(crate) struct VerilogATerminalMeter {
 /// module variables, as the module declares them (`X1:gm`, `@X1[gm]`,
 /// `N(X1:gm)`, or a pattern such as `@X1[*]` that matches them), and the
 /// currents of its named branches read the same way (`X1:br`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct VerilogAVariableReads {
     /// Flattened instance name.
     pub(crate) instance: String,
@@ -61,6 +63,35 @@ pub(crate) struct VerilogAVariableReads {
     /// Each variable's value at the last accepted transient point, in the
     /// order of [`Self::variables`]; empty until the first.
     pub(crate) values: Vec<Value>,
+    /// Where [`Self::variables`] are found, once the instance is built; none
+    /// for an instance the circuit does not hold as a runtime device.
+    #[cfg(feature = "veriloga")]
+    pub(crate) places: Option<VerilogAVariablePlaces>,
+}
+
+/// Where the variables a deck reads of one runtime Verilog-A instance are
+/// found ([`CircuitData::place_veriloga_variable_reads`]).
+#[cfg(feature = "veriloga")]
+#[derive(Debug, Clone)]
+pub(crate) struct VerilogAVariablePlaces {
+    /// The instance's position among the circuit's runtime devices.
+    device: usize,
+    /// The module the instance was built from.
+    module: std::sync::Arc<rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
+    /// Each variable's slot in the compiled module, if it has one, and how
+    /// its value scales with the instance's multiplicity.
+    variables: Vec<(Option<usize>, HirOutputScaling)>,
+}
+
+/// `value` of a variable declared with `scaling`, as an instance of
+/// `multiplicity` parallel devices reports it.
+#[cfg(feature = "veriloga")]
+pub(super) fn scaled_output(value: Value, scaling: HirOutputScaling, multiplicity: Value) -> Value {
+    match scaling {
+        HirOutputScaling::Unscaled => value,
+        HirOutputScaling::Multiply => value * multiplicity,
+        HirOutputScaling::Divide => value / multiplicity,
+    }
 }
 
 impl VerilogAVariableReads {
@@ -168,6 +199,109 @@ impl CircuitData {
             }
         }
         Ok(powers)
+    }
+
+    /// Take what the deck reads inside each runtime Verilog-A instance, and
+    /// find where each variable stands in its built instance.
+    ///
+    /// Once is enough: a place depends on the instance's position and on its
+    /// compiled model, and a built circuit changes neither. A rollback, a
+    /// checkpoint and a resumed run put back copies of the same devices in
+    /// the same order, and a step, a sweep or an `.alter` that needs another
+    /// model builds another circuit, which comes here again. The multiplicity
+    /// is the device's own, read with the values.
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    pub(crate) fn place_veriloga_variable_reads(&mut self, reads: Vec<VerilogAVariableReads>) {
+        self.veriloga_variable_reads = reads;
+        #[cfg(feature = "veriloga")]
+        for reads in &mut self.veriloga_variable_reads {
+            if reads.variables.is_empty() {
+                continue;
+            }
+            let placed = self
+                .veriloga_devices
+                .iter()
+                .enumerate()
+                .find(|(_, device)| reads.instance.eq_ignore_ascii_case(&device.name));
+            let module = self
+                .veriloga_instance_modules
+                .get(&reads.instance.to_ascii_lowercase());
+            let (Some((index, device)), Some(module)) = (placed, module) else {
+                continue;
+            };
+            let mut scalings = std::collections::HashMap::new();
+            for variable in &module.hir.variables {
+                let output = variable.output.as_ref();
+                scalings
+                    .entry(variable.name.as_str())
+                    .or_insert(output.map_or_else(Default::default, |output| output.scaling));
+            }
+            reads.places = Some(VerilogAVariablePlaces {
+                device: index,
+                module: std::sync::Arc::clone(module),
+                variables: reads
+                    .variables
+                    .iter()
+                    .map(|name| {
+                        let scaling = scalings.get(name.as_str()).copied();
+                        (device.variable_slot(name), scaling.unwrap_or_default())
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    /// Compute and read each variable the deck reads of a runtime Verilog-A
+    /// instance, at the instance's last evaluation.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn observe_veriloga_variables(&mut self) -> Result<(), String> {
+        for reads in &self.veriloga_variable_reads {
+            let Some(places) = &reads.places else {
+                continue;
+            };
+            self.veriloga_devices
+                .observe_variables(places.device, &places.module)
+                .map_err(|(name, error)| {
+                    format!(
+                        "the variables of the Verilog-A instance '{name}' could not be read: \
+                         {error}"
+                    )
+                })?;
+        }
+        self.read_veriloga_variables();
+        Ok(())
+    }
+
+    /// Read each variable the deck reads of a runtime Verilog-A instance, as
+    /// the instance holds it. The instance is not evaluated.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn read_veriloga_variables(&mut self) {
+        for reads in &mut self.veriloga_variable_reads {
+            let Some(places) = &reads.places else {
+                continue;
+            };
+            let Some(device) = self.veriloga_devices.get(places.device) else {
+                continue;
+            };
+            debug_assert!(
+                reads.instance.eq_ignore_ascii_case(&device.name)
+                    && reads
+                        .variables
+                        .iter()
+                        .zip(&places.variables)
+                        .all(|(name, &(slot, _))| device.variable_slot(name) == slot),
+                "the variables of '{}' are not where they were when it was built",
+                reads.instance
+            );
+            let multiplicity = device.multiplicity();
+            reads.values.clear();
+            reads
+                .values
+                .extend(places.variables.iter().map(|&(slot, scaling)| {
+                    let value = slot.and_then(|slot| device.variable_at(slot));
+                    scaled_output(value.unwrap_or(Value::NAN), scaling, multiplicity)
+                }));
+        }
     }
 
     /// What the deck reads inside each runtime Verilog-A instance.

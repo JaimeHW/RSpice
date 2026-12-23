@@ -5063,55 +5063,7 @@ impl CircuitData {
             .map_err(|(name, error)| {
                 format!("Verilog-A device '{name}' final timepoint evaluation failed: {error}")
             })?;
-        for reads in &mut self.veriloga_variable_reads {
-            if reads.variables.is_empty() {
-                continue;
-            }
-            let Some(index) = self
-                .veriloga_devices
-                .iter()
-                .position(|device| reads.instance.eq_ignore_ascii_case(&device.name))
-            else {
-                continue;
-            };
-            let Some(artifact) = self
-                .veriloga_instance_modules
-                .get(&reads.instance.to_ascii_lowercase())
-            else {
-                continue;
-            };
-            let device = self
-                .veriloga_devices
-                .observe_variables(index, artifact)
-                .map_err(|(name, error)| {
-                    format!(
-                        "the variables of the Verilog-A instance '{name}' could not be read: \
-                         {error}"
-                    )
-                })?;
-            let multiplicity = device.multiplicity();
-            reads.values.clear();
-            for name in &reads.variables {
-                let value = device.variable(name).unwrap_or(Value::NAN);
-                let scaling = artifact
-                    .hir
-                    .variables
-                    .iter()
-                    .find(|variable| variable.name == *name)
-                    .and_then(|variable| variable.output.as_ref())
-                    .map(|output| output.scaling);
-                reads.values.push(match scaling {
-                    Some(rspice_veriloga::canonical_ir::HirOutputScaling::Multiply) => {
-                        value * multiplicity
-                    }
-                    Some(rspice_veriloga::canonical_ir::HirOutputScaling::Divide) => {
-                        value / multiplicity
-                    }
-                    _ => value,
-                });
-            }
-        }
-        Ok(())
+        self.observe_veriloga_variables()
     }
 
     /// A step's solve begins: no balance of it has been solved, so none holds

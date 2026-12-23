@@ -8,9 +8,10 @@
 //! names, a variable the source does not describe or a named branch's
 //! current.
 
+use super::terminal_meters::scaled_output;
 use super::*;
 use crate::device::veriloga::{VerilogADevice, VerilogAEvaluationMode};
-use rspice_veriloga::canonical_ir::{CanonicalIrArtifact, HirOutputScaling};
+use rspice_veriloga::canonical_ir::CanonicalIrArtifact;
 
 impl CircuitData {
     /// The units each runtime Verilog-A instance's module states for its
@@ -163,11 +164,7 @@ fn module_operating_point(
             let Some(value) = probe.variable(&variable.name) else {
                 continue;
             };
-            let value = match output.scaling {
-                HirOutputScaling::Unscaled => value,
-                HirOutputScaling::Multiply => value * multiplicity,
-                HirOutputScaling::Divide => value / multiplicity,
-            };
+            let value = scaled_output(value, output.scaling, multiplicity);
             outputs.push(ModuleOpQuantity {
                 name: variable.name.to_string(),
                 value,

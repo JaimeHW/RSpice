@@ -933,3 +933,80 @@ fn a_measure_alone_reads_a_terminal_label_in_every_analysis() {
         assert_eq!(measured["BY_VALUE"], measured["BARE"], "{analysis}");
     }
 }
+
+/// A step or an `.alter` that gives an instance another size runs it as
+/// another compiled module, and its described variables are that module's.
+#[test]
+fn a_stepped_or_altered_module_size_records_that_sizes_variables() {
+    for (tag, sizes) in [
+        (
+            "va_names_step",
+            "X1 in 0 sized n={size}\n.param size=2\n.step param size list 2 7 1\n",
+        ),
+        (
+            "va_names_alter",
+            "X1 in 0 sized n=2\n.alter seven\nX1 in 0 sized n=7\n.alter one\nX1 in 0 sized\n",
+        ),
+    ] {
+        let dir = test_dir(tag);
+        std::fs::write(
+            dir.join("module.va"),
+            r#"`include "disciplines.vams"
+module sized(a, b);
+  inout a, b; electrical a, b;
+  parameter integer n = 1 from [1:16];
+  real weighted[0:n-1];
+  integer k;
+  (* desc = "Weighted sum", units = "V" *) real total;
+  analog begin
+    for (k = 0; k < n; k = k + 1) weighted[k] = (k + 1) * V(a, b);
+    total = 0;
+    for (k = 0; k < n; k = k + 1) total = total + weighted[k];
+    I(a, b) <+ V(a, b) / 1k;
+  end
+endmodule
+"#,
+        )
+        .expect("write module");
+        let deck = dir.join("input.cir");
+        std::fs::write(
+            &deck,
+            format!(
+                "* sizes\n.hdl \"module.va\"\nV1 in 0 PWL(0 0 1u 1)\n.tran 50n 1u\n{sizes}.end\n"
+            ),
+        )
+        .expect("write deck");
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args(["--quiet", "run"])
+            .arg(&deck)
+            .args(["-f", "csv", "--no-store", "-o"])
+            .arg(dir.join("result.csv"))
+            .output()
+            .expect("run rspice");
+        assert!(output.status.success(), "{tag}: {output:?}");
+        let mut totals: Vec<f64> = std::fs::read_dir(&*dir)
+            .expect("list results")
+            .map(|entry| entry.expect("result entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "csv"))
+            .map(|path| {
+                let table = std::fs::read_to_string(path).expect("read result");
+                let mut lines = common::delimited_data_text(&table, b',').lines();
+                let header: Vec<_> = lines.next().expect("header").split(',').collect();
+                let last: Vec<_> = lines.last().expect("a row").split(',').collect();
+                let cell = |name: &str| -> f64 {
+                    let index = header.iter().position(|column| *column == name);
+                    last[index.unwrap_or_else(|| panic!("{tag}: no {name} in {header:?}"))]
+                        .parse()
+                        .expect("numeric cell")
+                };
+                assert!((cell("V(IN)") - 1.0).abs() < 1e-9, "{tag}");
+                cell("X1:total")
+            })
+            .collect();
+        totals.sort_by(f64::total_cmp);
+        assert_eq!(totals.len(), 3, "{tag}: {totals:?}");
+        for (actual, expected) in totals.iter().zip([1.0, 3.0, 28.0]) {
+            assert!((actual - expected).abs() < 1e-9, "{tag}: {totals:?}");
+        }
+    }
+}
