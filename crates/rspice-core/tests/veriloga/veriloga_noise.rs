@@ -821,25 +821,31 @@ fn a_noise_power_reads_an_event_controlled_variable_at_its_accepted_value() {
     ]);
 }
 
-/// The derivative of a filter's output is not compiled into a noise power. The
-/// refusal names the filter, and nothing stands in for the derivative.
+/// A filter of each kind on the square of V(c), and its name in a refusal.
+/// Each has settled to its input.
+const FILTERED_SQUARES: [(&str, &str, &str); 5] = [
+    (
+        "slope_transition",
+        "transition(V(c)*V(c), 0.0, 1n, 1n)",
+        "transition",
+    ),
+    ("slope_slew", "slew(V(c)*V(c), 1.0e9)", "slew"),
+    ("slope_absdelay", "absdelay(V(c)*V(c), 1n)", "absdelay"),
+    (
+        "slope_laplace",
+        "laplace_nd(V(c)*V(c), '{1.0}, '{1.0, 1.0e-9})",
+        "laplace_*",
+    ),
+    ("slope_zi", "zi_nd(V(c)*V(c), '{1.0}, '{1.0}, 1n)", "zi_*"),
+];
+
+/// Native code has no form for the derivative of a filter's output in a noise
+/// power. The refusal names the filter, and nothing stands in for the
+/// derivative.
+#[cfg(feature = "veriloga-native")]
 #[test]
 fn a_noise_power_that_cannot_be_compiled_names_the_operator_it_reads() {
-    for (name, operator, shown) in [
-        (
-            "slope_transition",
-            "transition(V(c)*V(c), 0.0, 1n, 1n)",
-            "transition",
-        ),
-        ("slope_slew", "slew(V(c)*V(c), 1.0e9)", "slew"),
-        ("slope_absdelay", "absdelay(V(c)*V(c), 1n)", "absdelay"),
-        (
-            "slope_laplace",
-            "laplace_nd(V(c)*V(c), '{1.0}, '{1.0, 1.0e-9})",
-            "laplace_*",
-        ),
-        ("slope_zi", "zi_nd(V(c)*V(c), '{1.0}, '{1.0}, 1n)", "zi_*"),
-    ] {
+    for (name, operator, shown) in FILTERED_SQUARES {
         let error = measured_power(name, &format!("g = ddx({operator}, V(c));"), "g")
             .expect_err("the derivative has no compiled form");
         assert!(
@@ -849,6 +855,17 @@ fn a_noise_power_that_cannot_be_compiled_names_the_operator_it_reads() {
             )),
             "{name}: {error}"
         );
+    }
+}
+
+/// A build without native code evaluates the derivative of a filter's settled
+/// output. V(c) is 0.75, and the derivative of its square is 2 V(c).
+#[cfg(not(feature = "veriloga-native"))]
+#[test]
+fn a_noise_power_reads_the_derivative_of_a_filters_settled_output() {
+    for (name, operator, _) in FILTERED_SQUARES {
+        let statements = format!("g = ddx({operator}, V(c));");
+        assert_powers(&[(name, &statements, "g", 2.0 * 0.75)]);
     }
 }
 
