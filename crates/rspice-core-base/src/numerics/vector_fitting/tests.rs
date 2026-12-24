@@ -224,6 +224,7 @@ fn a_rational_network_is_recovered_exactly() {
     let options = FitOptions {
         order: Some(5),
         extract_delay: false,
+        poles_follow_dc: false,
         enforce_passivity: false,
         relative_tolerance: 1e-9,
         absolute_tolerance: 1e-12,
@@ -500,6 +501,26 @@ fn circuit_6_an_amplifier_stays_active() {
     );
 }
 
+/// A band-pass of order 2 measured across its band only: what its lowest point
+/// says of DC is not what its poles lead to, so the poles have to follow both.
+#[test]
+fn a_dc_value_that_the_samples_do_not_lead_to_takes_few_poles() {
+    let parts = [Part::L(1, 3, 20e-9), Part::C(3, 2, 1e-12)];
+    let frequencies = linear_grid(0.5e9, 2e9, 300);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, 3, &[1, 2], 50.0, f))
+        .collect();
+    let dc: Vec<f64> = matrices[0].iter().map(|v| v.re).collect();
+    let options = FitOptions {
+        poles_follow_dc: true,
+        ..FitOptions::default()
+    };
+    let (model, report) = fit_within(&frequencies, &matrices, 2, Some(&dc), &options);
+    // The network's own two poles, and a pair to leave them for that value.
+    assert!(model.order() <= 4, "{report:?}");
+}
+
 #[test]
 fn circuit_7_noisy_data_without_dc_still_fits() {
     let parts = circuit_2();
@@ -607,16 +628,21 @@ fn a_gain_between_two_turns_of_a_delay_is_found() {
 fn a_tighter_search_goes_on_from_the_last_with_the_same_bits() {
     let frequencies = linear_grid(1e6, 1e9, 100);
     let matrices: Vec<_> = frequencies.iter().map(|&f| line(5.0, 1e-4, f)).collect();
+    // A value at DC that is not the line's own, for the poles to follow too.
+    let dc: Vec<f64> = matrices[0].iter().map(|v| 0.9 * v.re).collect();
     let samples = Samples {
         ports: 2,
         frequencies_hz: &frequencies,
         matrices: &matrices,
-        dc: None,
+        dc: Some(&dc),
     };
     let mut met: Option<Met> = None;
     let (mut same, mut further) = (0, 0);
     for halvings in 0..8 {
-        let options = FitOptions::default().tighter(0.5_f64.powi(halvings));
+        let options = FitOptions {
+            poles_follow_dc: true,
+            ..FitOptions::default().tighter(0.5_f64.powi(halvings))
+        };
         let problem = Problem::new(&samples, &options, Extraction::None, None).unwrap();
         met = met.map(Met::at_half);
         match &met {

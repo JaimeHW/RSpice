@@ -73,6 +73,9 @@ pub struct FitOptions {
     /// Take each entry's delay out before fitting it, when poles alone do
     /// not follow the data.
     pub extract_delay: bool,
+    /// Move the poles to follow the DC value as well as the samples, and not
+    /// only the residues: for one that the samples do not lead to.
+    pub poles_follow_dc: bool,
     /// Make the model passive: always when the data is passive, within its
     /// tolerance, and otherwise only when the change keeps the model within
     /// its tolerance of the fit.
@@ -84,13 +87,15 @@ pub struct FitOptions {
 
 impl Default for FitOptions {
     /// Spectre's `relerr` and `abserr`, the automatic order, delay
-    /// extraction, passivity enforced, and one thread.
+    /// extraction, poles that follow the samples alone, passivity enforced,
+    /// and one thread.
     fn default() -> Self {
         Self {
             relative_tolerance: 0.01,
             absolute_tolerance: 1e-4,
             order: None,
             extract_delay: true,
+            poles_follow_dc: false,
             enforce_passivity: true,
             threads: 1,
         }
@@ -984,6 +989,9 @@ struct Problem {
     /// Each sample's least-squares weight, the reciprocal of its tolerance.
     weights: Vec<Vec<f64>>,
     dc: Option<Vec<f64>>,
+    /// Each entry's weight at DC, as at a sample, where the poles are to
+    /// follow the DC value too, and otherwise none.
+    dc_weights: Vec<f64>,
     /// For each entry, the first with the same samples, weights, delays and DC
     /// value to the last bit, or itself. A reciprocal or symmetric network's
     /// file has many such entries.
@@ -1058,6 +1066,8 @@ struct Unknown {
 struct Numerators {
     /// The poles' basis functions at every sample.
     basis_rows: Vec<Vec<Complex64>>,
+    /// The basis functions at DC, where they are real, the constant's first.
+    at_dc: Vec<f64>,
     /// What holds each arrival above the band ([`Problem::held`]).
     held: Option<HouseholderQr>,
     /// Whether the constant terms were given and so are not unknowns.
@@ -1205,6 +1215,12 @@ impl Problem {
                 dc.to_vec()
             }
         });
+        let followed = dc.iter().flatten().filter(|_| options.poles_follow_dc);
+        let dc_weights = followed.enumerate().map(|(entry, dc)| {
+            let tolerance = options.relative_tolerance * dc.abs() + options.absolute_tolerance;
+            1.0 / tolerance.max(extraction.noise(entry))
+        });
+        let dc_weights: Vec<f64> = dc_weights.collect();
         let same = |a: usize, b: usize| {
             same_bits(&delays[a], &delays[b])
                 && dc
@@ -1230,6 +1246,7 @@ impl Problem {
             weights,
             alike,
             dc,
+            dc_weights,
             delays,
             later,
             passive_data,
@@ -1916,6 +1933,14 @@ impl Problem {
                 scaling.set(samples + i, n, g.im);
             }
         }
+        let left = self.dc_left(entry, self.fixed_constant.as_deref());
+        if let (Some(left), Some(w)) = (left, self.dc_weights.get(entry)) {
+            for n in 0..width {
+                // The scaling function's constant is its last term.
+                let phi = numerators.at_dc[(n + 1) % width];
+                scaling.set(2 * samples, n, -(left * w * phi));
+            }
+        }
         dense::turn(numerator, &mut scaling, abort)?;
         dense::factor(scaling.rows_from(numerator.cols()), abort)
     }
@@ -1965,7 +1990,19 @@ impl Problem {
             None => 0,
         };
         let terms = order + usize::from(!numerators.constants_given);
-        (2 * self.sample_count() + above, arrivals * terms)
+        (self.data_rows() + above, arrivals * terms)
+    }
+
+    /// The rows an entry's data has in its numerator: each sample's real part
+    /// and its imaginary part, and the DC value where the poles follow it.
+    fn data_rows(&self) -> usize {
+        2 * self.sample_count() + usize::from(!self.dc_weights.is_empty())
+    }
+
+    /// What the constant terms `given` leave of entry `entry`'s DC value.
+    fn dc_left(&self, entry: usize, given: Option<&[Vec<f64>]>) -> Option<f64> {
+        let given = given.map_or(0.0, |given| given[entry].iter().sum::<f64>());
+        self.dc.as_ref().map(|dc| dc[entry] - given)
     }
 
     /// Whether an entry has more than one arrival.
@@ -2019,8 +2056,9 @@ impl Problem {
 
     /// Entry `entry`'s numerator factored: every unknown's basis function,
     /// turned as its arrival is, at every sample over the sample's tolerance,
-    /// real parts over imaginary ones, and under them what holds each arrival
-    /// above the band.
+    /// real parts over imaginary ones; under them the same at DC, where the
+    /// poles follow its value; and under that what holds each arrival above
+    /// the band.
     fn numerator(
         &self,
         entry: usize,
@@ -2055,8 +2093,12 @@ impl Problem {
                 values[i] = value.re;
                 values[samples + i] = value.im;
             }
+            // No arrival has turned at DC.
+            if let Some(w) = self.dc_weights.get(entry) {
+                values[2 * samples] = numerators.at_dc[unknown.term] * w;
+            }
             if let Some(held) = held {
-                let first = 2 * samples + unknown.arrival * (order + 1);
+                let first = self.data_rows() + unknown.arrival * (order + 1);
                 for r in 0..=unknown.term {
                     values[first + r] = held.r(r, unknown.term);
                 }
@@ -2104,6 +2146,7 @@ impl Problem {
         };
         let mut numerators = Numerators {
             basis_rows: self.basis_rows(poles),
+            at_dc,
             held: self.held(poles, abort)?,
             constants_given: given.is_some(),
             eliminated,
@@ -2125,8 +2168,7 @@ impl Problem {
             .collect();
         let solved = self.each_apart(given, &numerators, |entry| {
             poll(abort)?;
-            let (row, terms, numerator) =
-                self.residues(entry, &at_dc, given, &numerators, abort)?;
+            let (row, terms, numerator) = self.residues(entry, given, &numerators, abort)?;
             Ok((row, terms, numerator.filter(|_| keeps[entry])))
         })?;
         let mut coefficients: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
@@ -2146,26 +2188,22 @@ impl Problem {
     }
 
     /// Entry `entry`'s residues, its constant terms, and its numerator's
-    /// factors where solving for them took any. `at_dc` is what each basis
-    /// function is at DC, the constant's first.
+    /// factors where solving for them took any.
     fn residues(
         &self,
         entry: usize,
-        at_dc: &[f64],
         given: Option<&[Vec<f64>]>,
         numerators: &Numerators,
         abort: &dyn AbortSignal,
     ) -> Result<(Vec<f64>, Vec<f64>, Option<HouseholderQr>), FitError> {
-        let (samples, order) = (self.sample_count(), at_dc.len() - 1);
-        let eliminated = numerators.eliminated;
+        let Numerators {
+            at_dc, eliminated, ..
+        } = numerators;
+        let (samples, order, eliminated) = (self.sample_count(), at_dc.len() - 1, *eliminated);
         let arrivals = self.later[entry].len() + 1;
         let unknowns = self.unknowns(entry, order, given.is_some(), eliminated);
         let gradient: Vec<f64> = unknowns.iter().map(|unknown| at_dc[unknown.term]).collect();
-        // What the terms given leave of the DC value for the unknowns.
-        let left = self.dc.as_ref().map(|dc| {
-            let given = given.map_or(0.0, |given| given[entry].iter().sum::<f64>());
-            dc[entry] - given
-        });
+        let left = self.dc_left(entry, given);
         let equality = left
             .filter(|_| eliminated.is_some())
             .map(|left| (&gradient[..], left));
@@ -2184,9 +2222,12 @@ impl Problem {
                 target.set(i, 0, f.re);
                 target.set(samples + i, 0, f.im);
             }
+            if let (Some(left), Some(w)) = (left, self.dc_weights.get(entry)) {
+                target.set(2 * samples, 0, left * w);
+            }
             if let (Some(held), Some(given)) = (&numerators.held, given) {
                 for (arrival, d) in given[entry].iter().enumerate() {
-                    let row = 2 * samples + arrival * (order + 1);
+                    let row = self.data_rows() + arrival * (order + 1);
                     target.set(row, 0, -d * held.r(0, 0));
                 }
             }

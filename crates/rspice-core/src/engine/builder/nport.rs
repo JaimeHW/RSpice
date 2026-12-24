@@ -593,6 +593,7 @@ fn fit_key(data: &NetworkData, options: &FitOptions) -> [u8; 32] {
     number(options.absolute_tolerance);
     number(options.order.map_or(-1.0, |order| order as f64));
     number(f64::from(u8::from(options.extract_delay)));
+    number(f64::from(u8::from(options.poles_follow_dc)));
     number(f64::from(u8::from(options.enforce_passivity)));
     *hasher.finalize().as_bytes()
 }
@@ -612,6 +613,11 @@ fn fitted_model(
         relative_tolerance: settings.relerr,
         absolute_tolerance: settings.abserr,
         order: settings.ratorder,
+        // A value taken from the lowest point is one that the others need not
+        // lead to. Poles moved for the others alone would leave it to be met
+        // by the residues, with many poles more than the data need, or not
+        // within the tolerance at all.
+        poles_follow_dc: !data.has_dc_point(),
         threads,
         ..FitOptions::default()
     };
