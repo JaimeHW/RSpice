@@ -47,6 +47,7 @@
 #[cfg(feature = "durable-file")]
 pub mod durable_file;
 
+mod early_flush;
 pub mod fault;
 mod recovery;
 mod set;
@@ -67,6 +68,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
+
+use early_flush::EarlyFlush;
 
 /// Stable marker used to identify an RSpice staging artifact.
 pub const STAGING_MARKER: &str = ".rspice-output-";
@@ -170,6 +173,7 @@ impl AtomicArtifactError<io::Error> {
 pub struct AtomicArtifactFile {
     destination: PathBuf,
     file: Option<File>,
+    early_flush: EarlyFlush,
     cleanup: StagingCleanup,
 }
 
@@ -235,8 +239,7 @@ impl AtomicArtifactFile {
                 operation: FlushOperation::FlushBuffer,
                 source,
             })?;
-        self.open_file_mut()
-            .and_then(|file| file.sync_all())
+        self.synchronize()
             .map_err(|source| AtomicArtifactError::Flush {
                 operation: FlushOperation::SyncFile,
                 source,
@@ -269,6 +272,7 @@ impl AtomicArtifactFile {
         let artifact = Self {
             destination: destination.to_path_buf(),
             file: Some(file),
+            early_flush: EarlyFlush::default(),
             cleanup: StagingCleanup::new(staging_path),
         };
 
@@ -296,8 +300,7 @@ impl AtomicArtifactFile {
                 operation: FlushOperation::FlushBuffer,
                 source,
             })?;
-        self.open_file_mut()
-            .and_then(|file| file.sync_all())
+        self.synchronize()
             .map_err(|source| AtomicArtifactError::Flush {
                 operation: FlushOperation::SyncFile,
                 source,
@@ -315,6 +318,19 @@ impl AtomicArtifactFile {
             cleanup,
         }
         .commit_impl(hooks)
+    }
+
+    /// Make every byte written so far durable.
+    fn synchronize(&mut self) -> io::Result<()> {
+        self.early_flush.finish()?;
+        self.open_file_mut()?.sync_all()
+    }
+
+    /// Have the `bytes` just written flushed with those before them, once there are enough.
+    fn wrote(&mut self, bytes: usize) {
+        if let Ok(stage) = self.cleanup.path() {
+            self.early_flush.wrote(stage, bytes);
+        }
     }
 
     fn open_file_mut(&mut self) -> io::Result<&mut File> {
@@ -385,7 +401,9 @@ impl PreparedAtomicArtifact {
 
 impl Write for AtomicArtifactFile {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.open_file_mut()?.write(buffer)
+        let bytes = self.open_file_mut()?.write(buffer)?;
+        self.wrote(bytes);
+        Ok(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -393,7 +411,9 @@ impl Write for AtomicArtifactFile {
     }
 
     fn write_vectored(&mut self, buffers: &[io::IoSlice<'_>]) -> io::Result<usize> {
-        self.open_file_mut()?.write_vectored(buffers)
+        let bytes = self.open_file_mut()?.write_vectored(buffers)?;
+        self.wrote(bytes);
+        Ok(bytes)
     }
 }
 
@@ -405,6 +425,8 @@ impl Seek for AtomicArtifactFile {
 
 impl Drop for AtomicArtifactFile {
     fn drop(&mut self) {
+        // The stage is discarded, and with it whatever a flush had to say about it.
+        let _ = self.early_flush.finish();
         self.file.take();
         self.cleanup.remove_now();
     }
@@ -863,6 +885,90 @@ mod tests {
                 .expect("list durable-remove stages")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_large_artifact_is_flushed_while_it_is_written_and_published_whole() {
+        let directory = TestDirectory::new("early-flush");
+        let destination = directory.destination();
+        let block: Vec<u8> = (0..65_536_u32).map(|index| (index % 251) as u8).collect();
+        let blocks = 400;
+        let mut artifact = AtomicArtifactFile::prepare(&destination).expect("prepare artifact");
+        for _ in 0..blocks {
+            artifact.write_all(&block).expect("write a block");
+        }
+        assert!(artifact.early_flush.has_started());
+
+        artifact.commit().expect("publish a large artifact");
+
+        let published = std::fs::read(&destination).expect("read the published artifact");
+        assert_eq!(published.len(), blocks * block.len());
+        assert!(published.chunks(block.len()).all(|read| read == block));
+        assert!(
+            stale_artifacts(&destination)
+                .expect("list stages")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_abandoned_large_artifact_leaves_no_stage() {
+        let directory = TestDirectory::new("early-flush-abandoned");
+        let destination = directory.destination();
+        std::fs::write(&destination, b"predecessor").expect("write predecessor");
+        let mut artifact = AtomicArtifactFile::prepare(&destination).expect("prepare artifact");
+        artifact
+            .write_all(&vec![7; 9 << 20])
+            .expect("write enough to start a flush");
+        assert!(artifact.early_flush.has_started());
+
+        drop(artifact);
+
+        assert_eq!(
+            std::fs::read(&destination).expect("read predecessor"),
+            b"predecessor"
+        );
+        assert!(
+            stale_artifacts(&destination)
+                .expect("list stages")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_flush_that_fails_while_the_artifact_is_written_stops_its_publication() {
+        for prepared_first in [false, true] {
+            let directory = TestDirectory::new("early-flush-fails");
+            let destination = directory.destination();
+            std::fs::write(&destination, b"predecessor").expect("write predecessor");
+            let mut artifact = AtomicArtifactFile::prepare(&destination).expect("prepare artifact");
+            artifact.write_all(b"successor").expect("write successor");
+            artifact.early_flush = EarlyFlush::failed(io::Error::other("lost bytes"));
+
+            let error = if prepared_first {
+                artifact.prepare_for_commit().map(|_| ())
+            } else {
+                artifact.commit()
+            }
+            .expect_err("a failed flush stops the publication");
+
+            assert!(matches!(
+                error,
+                AtomicArtifactError::Flush {
+                    operation: FlushOperation::SyncFile,
+                    ..
+                }
+            ));
+            assert_eq!(
+                std::fs::read(&destination).expect("read predecessor"),
+                b"predecessor"
+            );
+            assert!(
+                stale_artifacts(&destination)
+                    .expect("list stages")
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
