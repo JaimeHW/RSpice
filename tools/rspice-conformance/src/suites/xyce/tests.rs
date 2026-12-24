@@ -9,6 +9,57 @@ use super::contracts::XYCE_DECK_DISPOSITIONS;
 use super::output::XyceGeneratedVbicNoiseIssue;
 use super::*;
 
+#[test]
+fn comparison_policy_changes_only_the_requested_xyce_solver_axis() {
+    use crate::suites::comparison_policy;
+    use rspice_core::config::NumericalPolicy;
+    let source = XyceRunnerConfig::default().numerical_policy;
+    assert_eq!(source, NumericalPolicy::XYCE);
+    assert!(comparison_policy("unsupported", source).is_err());
+    let native = NumericalPolicy::NATIVE;
+    for key in [
+        "reference",
+        "native-matrix",
+        "native-nonlinear",
+        "native-timestep",
+        "native-periodic",
+        "native",
+    ] {
+        let policy = comparison_policy(key, source).unwrap();
+        assert_eq!(
+            policy.matrix == native.matrix,
+            matches!(key, "native" | "native-matrix")
+        );
+        assert_eq!(
+            policy.nonlinear == native.nonlinear,
+            matches!(key, "native" | "native-nonlinear")
+        );
+        assert_eq!(
+            policy.timestep == native.timestep,
+            matches!(key, "native" | "native-timestep")
+        );
+        assert_eq!(
+            policy.periodic == native.periodic,
+            matches!(key, "native" | "native-periodic")
+        );
+        let runner = XyceTestRunner::new(
+            std::env::temp_dir(),
+            XyceRunnerConfig {
+                numerical_policy: policy,
+                ..Default::default()
+            },
+        );
+        let baseline = runner.xyce_engine_config(None);
+        let locked = runner.create_xyce_static_tran_engine(Some(vec![1.0e-9]), None);
+        for config in [&baseline, locked.config()] {
+            assert_eq!(config.spice_dialect, SpiceDialect::Xyce);
+            assert_eq!(config.numerical_policy, Some(policy));
+            assert_eq!(config.temperature, 300.15);
+            assert_eq!(config.convergence_config.voltage_reltol, 1.0e-4);
+        }
+    }
+}
+
 fn assert_passing_continuous_record_without_fail_value(
     record: &rspice_core::analysis::ContinuousMeasureRecord,
     expected_raw_value: Value,

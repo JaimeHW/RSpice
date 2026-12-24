@@ -33,6 +33,43 @@
 //! [`execution`] as another [`ExecutionCorpus`](execution::ExecutionCorpus)
 //! and needs only a corpus directory and a manifest.
 
+/// Select algorithms for paired case-runner qualification. All axes other
+/// than the one named by a single-axis trial stay at the oracle baseline.
+/// This switch belongs to conformance tooling only.
+#[cfg(feature = "circuit-suites")]
+pub fn comparison_policy(
+    name: &str,
+    reference: rspice_core::config::NumericalPolicy,
+) -> Result<rspice_core::config::NumericalPolicy, String> {
+    use rspice_core::config::NumericalPolicy;
+    let native = NumericalPolicy::NATIVE;
+    Ok(match name {
+        "reference" => reference,
+        "native" => native,
+        "native-matrix" => NumericalPolicy {
+            matrix: native.matrix,
+            ..reference
+        },
+        "native-nonlinear" => NumericalPolicy {
+            nonlinear: native.nonlinear,
+            ..reference
+        },
+        "native-timestep" => NumericalPolicy {
+            timestep: native.timestep,
+            ..reference
+        },
+        "native-periodic" => NumericalPolicy {
+            periodic: native.periodic,
+            ..reference
+        },
+        _ => {
+            return Err(format!(
+                "invalid --numerical-policy {name:?}, expected reference, native, native-matrix, native-nonlinear, native-timestep or native-periodic"
+            ));
+        }
+    })
+}
+
 /// The per-case wall-clock budget shared by every circuit suite.
 #[cfg(feature = "circuit-suites")]
 pub mod deadline;

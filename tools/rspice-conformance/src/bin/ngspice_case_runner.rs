@@ -19,6 +19,7 @@
 //!
 //! ```text
 //! rspice-ngspice-case-runner --test-dir DIR --circuit DECK --result FILE
+//!                            [--numerical-policy POLICY]
 //!                            [--relative-tolerance F] [--absolute-tolerance F]
 //!                            [--max-mismatches N] [--skip-unsupported BOOL]
 //!                            [--max-time-per-test-ms MS] [--verbose BOOL]
@@ -105,6 +106,13 @@ impl Args {
                 "--max-mismatches" => config.max_mismatches = next_parse(&mut args, &flag)?,
                 "--skip-unsupported" => config.skip_unsupported = next_parse(&mut args, &flag)?,
                 "--verbose" => config.verbose = next_parse(&mut args, &flag)?,
+                "--numerical-policy" => {
+                    let policy: String = next_parse(&mut args, &flag)?;
+                    config.numerical_policy = rspice_conformance::suites::comparison_policy(
+                        &policy,
+                        TestRunnerConfig::default().numerical_policy,
+                    )?;
+                }
                 "--max-time-per-test-ms" => {
                     config.max_time_per_test_ms = next_parse(&mut args, &flag)?
                 }

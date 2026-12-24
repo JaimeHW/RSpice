@@ -414,6 +414,9 @@ struct ReferenceOutput {
 /// Configuration for the test runner
 #[derive(Debug, Clone)]
 pub struct TestRunnerConfig {
+    /// Numerical comparison profile. Oracle interpretation, tolerances,
+    /// integration requests, capture and grid alignment are independent.
+    pub numerical_policy: rspice_core::config::NumericalPolicy,
     /// Relative tolerance for value comparison (default: 2%)
     pub relative_tolerance: f64,
     /// Absolute tolerance for very small values (default: 1e-12)
@@ -450,6 +453,7 @@ pub struct TestRunnerConfig {
 impl Default for TestRunnerConfig {
     fn default() -> Self {
         Self {
+            numerical_policy: rspice_core::config::NumericalPolicy::NGSPICE,
             relative_tolerance: 0.02, // 2%
             absolute_tolerance: 1e-12,
             max_mismatches: 10,

@@ -14,6 +14,7 @@
 //!
 //! ```text
 //! rspice-xyce-case-runner --test-dir DIR --circuit DECK --result FILE
+//!                         [--numerical-policy POLICY]
 //!                         [--relative-tolerance F] [--absolute-tolerance F]
 //!                         [--voltage-absolute-tolerance F]
 //!                         [--power-absolute-tolerance F]
@@ -178,6 +179,13 @@ impl Args {
                     config.max_time_per_test_ms = next_parse(&mut args, &flag)?
                 }
                 "--verbose" => config.verbose = next_parse(&mut args, &flag)?,
+                "--numerical-policy" => {
+                    let policy: String = next_parse(&mut args, &flag)?;
+                    config.numerical_policy = rspice_conformance::suites::comparison_policy(
+                        &policy,
+                        XyceRunnerConfig::default().numerical_policy,
+                    )?;
+                }
                 _ => return Err(format!("unknown argument '{flag}'")),
             }
         }

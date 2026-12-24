@@ -13,6 +13,7 @@ impl TestRunner {
             // ngspice regression references run at 27C -> 300.15 K by default.
             temperature: 300.15,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
+            numerical_policy: Some(self.config.numerical_policy),
             ..defaults
         };
         Engine::new(config)
@@ -46,6 +47,7 @@ impl TestRunner {
             // Sub-ps floor improves waveform alignment around steep HFET/MESA edges.
             min_timestep: 1e-12,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
+            numerical_policy: Some(self.config.numerical_policy),
             ..Default::default()
         };
         Engine::new(config)
@@ -75,6 +77,33 @@ impl TestRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_policy_pins_every_ngspice_solver() {
+        use rspice_core::config::{NumericalPolicy, SpiceDialect};
+        assert_eq!(
+            TestRunnerConfig::default().numerical_policy,
+            NumericalPolicy::NGSPICE
+        );
+        let runner = TestRunner::new(
+            std::env::temp_dir(),
+            TestRunnerConfig {
+                numerical_policy: NumericalPolicy::NATIVE,
+                ..Default::default()
+            },
+        );
+        for engine in [
+            runner.create_dc_engine(),
+            runner.create_dynamic_engine(),
+            runner.create_dynamic_engine_with_locked_grid(Some(std::sync::Arc::new(vec![1e-9]))),
+        ] {
+            assert_eq!(engine.config().spice_dialect, SpiceDialect::Ngspice);
+            assert_eq!(
+                engine.config().numerical_policy,
+                Some(NumericalPolicy::NATIVE)
+            );
+        }
+    }
 
     #[test]
     fn ngspice_regression_engines_use_ngspice_dialect_and_trapezoidal_integration() {

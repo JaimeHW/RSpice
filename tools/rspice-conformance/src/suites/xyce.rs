@@ -2843,6 +2843,9 @@ enum XyceUpstreamExpectedErrorPolicy {
 /// Configuration for the Xyce corpus runner.
 #[derive(Debug, Clone)]
 pub struct XyceRunnerConfig {
+    /// Numerical comparison profile. Oracle interpretation, tolerances,
+    /// integration requests, capture and grid alignment are independent.
+    pub numerical_policy: rspice_core::config::NumericalPolicy,
     /// Relative tolerance for value comparison.
     pub relative_tolerance: f64,
     /// Absolute tolerance for current-like and unitless near-zero values.
@@ -2867,6 +2870,7 @@ pub struct XyceRunnerConfig {
 impl Default for XyceRunnerConfig {
     fn default() -> Self {
         Self {
+            numerical_policy: rspice_core::config::NumericalPolicy::XYCE,
             relative_tolerance: 0.02,
             absolute_tolerance: 1.0e-12,
             voltage_absolute_tolerance: rspice_core::constants::VNTOL,

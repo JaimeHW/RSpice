@@ -3888,6 +3888,7 @@ impl XyceTestRunner {
         SimulationConfig {
             max_iterations: defaults.max_iterations.max(1200),
             convergence_config,
+            numerical_policy: Some(self.config.numerical_policy),
             spice_dialect: SpiceDialect::Xyce,
             integration_method: rspice_core::numerics::integration::IntegrationMethod::TrapGear,
             xyce_tra_interpolation: self.config.xyce_tra_interpolation,
