@@ -636,10 +636,11 @@ pub fn build_ac_mismatch_command(spec: &AnalysisSpec) -> Result<String, String> 
 pub fn apply_simulation_options_to_netlist(netlist: &str, options_block: &str) -> String {
     // A lone `.OPTIONS` header states nothing, so an all-default option set
     // leaves the deck alone rather than adding an empty card.
-    if options_block.lines().count() <= 1 {
+    if options_block.split_whitespace().nth(1).is_none() {
         return netlist.to_string();
     }
-    splice_before_terminal_end_card(netlist, options_block)
+    let prepared = rspice_core::netlist::mask_overridden_spice_dialect(netlist, options_block);
+    splice_before_terminal_end_card(prepared.as_deref().unwrap_or(netlist), options_block)
 }
 
 /// Inject the exact model sources selected for the nominal/reference PVT
@@ -761,6 +762,73 @@ mod tests {
         let terminal_end = bound.rfind("\n.end\n").expect("terminal end remains");
         assert!(subckt_end < binding, "{bound}");
         assert!(binding < terminal_end, "{bound}");
+    }
+
+    #[test]
+    fn studio_dialect_replaces_only_authored_root_assignments() {
+        use rspice_simulation_contract::options::{SimulationCompatibility, SimulationOptions};
+        let source = "title RSPICE_DIALECT=XYCE\r\n\
+            .param p={3^2}\r\n\
+            .opts RELTOL=.01 RSpIcE_DiAlEcT = XYCE ; retain RSPICE_DIALECT=NGSPICE\r\n\
+            .options\r\n\
+            + RSPICE_DIALECT ; original declaration\r\n\
+            * between continuations\r\n\
+            + = XYCE VNTOL=1u\r\n\
+            V1 in 0 1\r\nR1 in 0 1k\r\n.end\r\n";
+        for compatibility in SimulationCompatibility::ALL {
+            let options = SimulationOptions {
+                compatibility,
+                ..Default::default()
+            };
+            let deck = apply_simulation_options_to_netlist(source, &options.to_spice_options(27.0));
+            let parsed = rspice_core::Netlist::parse(&deck)
+                .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+            let expected = compatibility
+                .core_override()
+                .unwrap_or(rspice_core::SpiceDialect::Xyce);
+            assert_eq!(
+                crate::netlist_preparation::build_engine_config(&parsed).spice_dialect,
+                expected
+            );
+            assert_eq!(
+                parsed.params.get("p"),
+                Some(if expected == rspice_core::SpiceDialect::Xyce {
+                    0.0
+                } else {
+                    9.0
+                })
+            );
+            assert_eq!(parsed.options.reltol, Some(0.01));
+            assert_eq!(parsed.options.vntol, Some(1e-6));
+            assert!(deck.starts_with("title RSPICE_DIALECT=XYCE\r\n"));
+            assert!(deck.contains("; retain RSPICE_DIALECT=NGSPICE\r\n"));
+            assert!(deck.contains("; original declaration\r\n* between continuations\r\n"));
+            assert!(deck.ends_with(".end\r\n"));
+        }
+    }
+
+    #[test]
+    fn studio_dialect_preserves_other_scopes_and_does_not_repair_conflicting_input() {
+        let options = ".options RSPICE_DIALECT=ngspice";
+        let untouched = ".include vendor.inc\n.lib corner\n.options RSPICE_DIALECT=XYCE\n.endl corner\n\
+            .control\necho RSPICE_DIALECT=XYCE\n.endc\n";
+        let source = format!(
+            "title\n.options RSPICE_DIALECT=XYCE\n{untouched}.end\n.options RSPICE_DIALECT=XYCE\n"
+        );
+        let deck = apply_simulation_options_to_netlist(&source, options);
+        assert!(deck.contains(untouched), "{deck}");
+        assert!(deck.ends_with(".end\n.options RSPICE_DIALECT=XYCE\n"));
+        assert_eq!(deck.matches("RSPICE_DIALECT=XYCE").count(), 3, "{deck}");
+
+        let conflicting =
+            "title\n.options rspice_dialect=ngspice\n.options rspice_dialect=xyce\n.end\n";
+        for input in [
+            conflicting.to_owned(),
+            apply_simulation_options_to_netlist(conflicting, options),
+        ] {
+            let error = rspice_core::Netlist::parse(&input).unwrap_err();
+            assert!(error.to_string().contains("conflicts"), "{error}");
+        }
     }
 
     #[test]

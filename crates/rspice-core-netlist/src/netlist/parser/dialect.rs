@@ -29,10 +29,17 @@ pub(crate) fn may_declare(input: &str) -> bool {
         .any(|(i, _)| i >= 6 && input.as_bytes()[i - 6..i].eq_ignore_ascii_case(b"rspice"))
 }
 
-/// Locate an option key on its actual continuation line. The logical-card
-/// reader joins trimmed segments with a single space.
-fn key_line(lines: &[&str], first: usize, offset: usize) -> usize {
+/// Map a span on the logical card to its physical lines and byte columns.
+/// The reader joins trimmed segments with one space. Neither continuation
+/// markers nor comments belong to the span. Return the first physical line.
+fn physical_card_spans(
+    lines: &[&str],
+    first: usize,
+    span: std::ops::Range<usize>,
+    mut visit: impl FnMut(usize, std::ops::Range<usize>),
+) -> usize {
     let mut start = 0;
+    let mut physical = first;
     for (index, line) in lines.iter().enumerate().skip(first - 1) {
         let text = strip_inline_semicolon_comment_with_non_semicolon_comments(line, true);
         let mut segment = text.trim();
@@ -45,18 +52,79 @@ fn key_line(lines: &[&str], first: usize, offset: usize) -> usize {
             };
             segment = rest.trim();
         }
-        if offset < start + segment.len() {
-            return index + 1;
+        let end = start + segment.len();
+        if (start..end).contains(&span.start) {
+            physical = index + 1;
         }
-        start += segment.len() + 1;
+        if span.start < end && start < span.end {
+            let column = text.trim_end().len() - segment.len();
+            visit(
+                index,
+                column + span.start.saturating_sub(start)..column + span.end.min(end) - start,
+            );
+        }
+        if end >= span.end {
+            break;
+        }
+        start = end + 1;
     }
-    first
+    physical
+}
+
+/// Materialize an explicit caller choice into a deck prepared for later
+/// parsing. Only valid, unconditional root assignments may be superseded.
+/// Keep every other byte, including the original source line boundaries.
+/// None leaves the input intact, including any errors the parser must report.
+#[doc(hidden)]
+pub fn mask_overridden_spice_dialect(input: &str, options: &str) -> Option<String> {
+    if !may_declare(options) || !may_declare(input) {
+        return None;
+    }
+    declaration(&options.lines().collect::<Vec<_>>(), 0, &NoAbort)
+        .ok()??
+        .profile?;
+
+    // Read the same root as include expansion. Omitted library sections
+    // retain blank physical lines, so original line numbers still match.
+    let (selected, _) = crate::netlist::read_library_sections(input, &[]).ok()?;
+    let lines = selected.lines().collect::<Vec<_>>();
+    let mut spans = Vec::new();
+    scan_declaration(&lines, 1, &NoAbort, |line, span| spans.push((line, span)))
+        .ok()??
+        .profile?;
+
+    let mut position = 0;
+    let starts = input
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = position;
+            position += line.len();
+            start
+        })
+        .collect::<Vec<_>>();
+    let mut prepared = input.as_bytes().to_vec();
+    for (first, span) in spans {
+        physical_card_spans(&lines, first, span, |index, columns| {
+            let offset = starts[index];
+            prepared[offset + columns.start..offset + columns.end].fill(b' ');
+        });
+    }
+    String::from_utf8(prepared).ok()
 }
 
 pub(crate) fn declaration(
     lines: &[&str],
     body_start: usize,
     abort: &dyn AbortSignal,
+) -> Result<Option<Declaration>, ParseWithAbortError> {
+    scan_declaration(lines, body_start, abort, |_, _| {})
+}
+
+fn scan_declaration(
+    lines: &[&str],
+    body_start: usize,
+    abort: &dyn AbortSignal,
+    mut profile_span: impl FnMut(usize, std::ops::Range<usize>),
 ) -> Result<Option<Declaration>, ParseWithAbortError> {
     let mut declared = Declaration::default();
     let mut in_control = false;
@@ -137,7 +205,7 @@ pub(crate) fn declaration(
                     continue;
                 }
                 let card_start = line;
-                let line = key_line(lines, card_start, offset);
+                let line = physical_card_spans(lines, card_start, offset..offset + 1, |_, _| {});
                 if conditional_depth != 0 {
                     return Err(ParseError::Syntax {
                         line,
@@ -160,10 +228,12 @@ pub(crate) fn declaration(
                     }
                     _ => SpiceInputProfile::named(value),
                 };
+                let end = stream.peek().span.end;
                 stream.advance();
                 let Some(dialect) = dialect else {
                     continue;
                 };
+                profile_span(card_start, offset..end);
                 if dialect == SpiceInputProfile::Xyce
                     && (xyce_physical_line_is_comment(lines[card_start - 1])
                         || xyce_physical_line_is_comment(lines[line - 1]))
@@ -530,6 +600,25 @@ mod tests {
             &NoAbort,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn studio_dialect_override_preserves_included_source_declarations() {
+        let source =
+            "title\n.options rspice_dialect=xyce\n.include child.inc\n.param outside={3^2}\n";
+        let options = ".options\n+ RSPICE_DIALECT=NGSPICE";
+        let prepared = mask_overridden_spice_dialect(source, options).unwrap();
+        let netlist = with_sources(
+            &format!("{prepared}{options}\n.end\n"),
+            None,
+            &[(
+                "child.inc",
+                ".options rspice_dialect=xyce\n.param child={3^2}\n",
+            )],
+        );
+        assert_eq!(netlist.parse_dialect(), SpiceDialect::Ngspice);
+        assert_eq!(netlist.params.get("outside"), Some(9.0));
+        assert_eq!(netlist.params.get("child"), Some(0.0));
     }
 
     #[test]
