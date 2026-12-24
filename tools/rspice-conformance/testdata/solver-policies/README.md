@@ -269,3 +269,64 @@ history, memristor state, diode clipping, subcircuit transients, noise
 and live measurement traces. Keep the original thresholds when
 replaying them. Use independent physical checks to distinguish a
 resolution error, a numerical failure and a reference-grid difference.
+
+## Startup with an initial current on one shared winding
+
+The CLI and a locked reference grid exercise different startup paths.
+On the default adaptive grid, `MINDUCTORS/NonLinInductor_ic.cir` used
+to fail at its first interval even with a 1 µs step ceiling. The
+estimated error approached 40 as the step approached zero.
+
+The two windings have 200 and 100 turns and equal 1 kΩ loads. At
+startup, the bias solve holds 50 mA in the primary and zero in the
+secondary. Release the constraint with the drive initially zero.
+The ideal voltage ratio and KCL require a current ratio of 2 to 1.
+Conservation of 10 ampere-turns gives 40 mA and 20 mA at the right
+limit. The 20% change in the primary is instantaneous. Squaring
+that fraction and dividing by the 0.001 relative tolerance gives
+the observed error of 40, regardless of the timestep.
+
+At `93350858b0` the first-interval check follows the common
+ampere-turns of the shared Core. The regression checks the initial
+bias, the first accepted magnetic state, both KCL constraints and
+the turns ratio through 25 ms. It also includes an independent
+1 ns RL decay to verify that ordinary inductors retain their own
+error control.
+
+The table uses the debug CLI, Xyce source rules, native stepping and
+the original decks. It reports RMS differences in primary current
+from the corresponding run with a 1 µs ceiling, interpolated onto
+25,000 uniform samples from 1 µs through 25 ms. The finer run gives
+a numerical sensitivity check. It cannot validate the constitutive
+law on its own.
+
+| Deck | Default | 20 µs ceiling | 5 µs ceiling |
+| --- | ---: | ---: | ---: |
+| NonLinInductor | 1.696 µA | 1.625 µA | 0.989 µA |
+| NonLinInductor_ic | 1.813 µA | 1.728 µA | 1.030 µA |
+
+All eight native runs finished. The two default runs took 2,779
+and 2,747 accepted samples respectively. At default settings without
+the IC, the maximum winding ratio residual was below 40 pV and the
+maximum KCL residual was below 3e−17 A.
+
+## Other checks of the native solution
+
+* On `USERS_GUIDE/DiodeClipper.cir`, the change in capacitor charge
+  should equal the integral of V(4) / 5.6 kΩ. The worst absolute
+  residual from trapezoidal quadrature on the default grid was below
+  7e−21 C. Refining to 0.5 µs changed both clipping extrema by less
+  than 2 µV. Diode model accuracy needs a separate check.
+  The separate JUNCAP200 deck requires the generated model included
+  in the conformance build.
+* `gnd_subckt.cir` and `subckt_a4_ends_warning.cir` produced 19
+  transitions through 2.5 V on the output in each run. Their first
+  and last crossings agreed with one another at default settings,
+  with 10 ns and 2 ns ceilings, and under the Xyce numerical policy.
+  The last crossing shifted by about 11 ps between default and 2 ns.
+* For `memristorPEM2.cir`, the measured device drop plus 50 Ω
+  times the reported current differed from the sine source by up
+  to 1.23 µV at default settings and 0.73 µV with a 2 µs ceiling.
+  Instantaneous terminal power was nonnegative at all accepted
+  points. The internal state and resistance still need independent
+  validation.
