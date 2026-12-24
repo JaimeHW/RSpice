@@ -315,3 +315,99 @@ fn profile_receipt_distinguishes_root_override_and_included_declarations() {
         assert!(settings["numerics"]["policy"][key].is_string());
     }
 }
+
+#[test]
+fn same_resolved_rlc_and_solver_give_identical_accepted_points() {
+    let dir = test_dir("rlc_profile_equivalence");
+    std::fs::write(
+        dir.join("rlc.cir"),
+        "Matched RLC\nV1 a 0 SIN(0 1 10k 0 0 0)\nR1 a b 1k\nL1 b c 1m\nC1 c 0 100n\n.tran 1u 100u\n.print tran V(c)\n.end\n",
+    ).unwrap();
+    let run = |profile: &str, solver: &str, reltol: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "--isolated",
+                "--quiet",
+                "run",
+                "rlc.cir",
+                "--spice-dialect",
+                profile,
+                "--solver-policy",
+                solver,
+                "--reltol",
+                reltol,
+                "-f",
+                "csv",
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{profile} {solver}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let table = String::from_utf8(out.stdout).unwrap();
+        let points: Vec<String> = table
+            .lines()
+            .filter(|row| row.starts_with(|c: char| c.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            points.len() > 50,
+            "{profile} {solver}: {} points",
+            points.len()
+        );
+        points
+    };
+    for solver in ["rspice", "ngspice", "xyce"] {
+        let expected = run("rspice", solver, "1e-3");
+        for profile in ["ngspice", "xyce", "ltspice", "qspice"] {
+            let actual = run(profile, solver, "1e-3");
+            assert_eq!(actual.len(), expected.len(), "{profile} {solver}");
+            for (got, want) in actual.iter().zip(&expected) {
+                assert_eq!(got, want, "{profile} {solver}");
+            }
+        }
+        let refined = run("xyce", solver, "1e-6");
+        assert!(
+            refined.len() > expected.len(),
+            "{solver} should respond to a tighter RELTOL"
+        );
+    }
+}
+
+#[test]
+fn transient_receipt_explains_independent_analysis_controls() {
+    let summary = run_summary(
+        "solver controls\nV1 a 0 1\nR1 a 0 1k\n.options timeint reltol=9e-5\n.options nonlin-tran reltol=4e-3\n.tran 1u 10u\n.end\n",
+        &[
+            "--spice-dialect",
+            "xyce",
+            "--solver-policy",
+            "rspice",
+            "--reltol",
+            "3e-6",
+            "--hdl-event-rounding",
+            "floor",
+        ],
+        0,
+    );
+    let settings = summary["reproducibility"]["settings"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let n = &settings["numerics"];
+    assert_eq!(n["policy"]["nonlinear"], "Native");
+    assert_eq!(n["reltol"], 3e-6);
+    assert_eq!(n["transient"]["lte_reltol"], 9e-5);
+    assert_eq!(n["transient"]["lte_reltol_origin"], "timeint");
+    assert_eq!(n["transient"]["newton_reltol"], 4e-3);
+    assert_eq!(n["transient"]["newton_reltol_origin"], "nonlin_tran");
+    assert_eq!(n["transient"]["nonlinear"], "Xyce");
+    assert_eq!(settings["hdl"]["event_rounding"], "Floor");
+}
