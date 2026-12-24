@@ -21,8 +21,8 @@ fn pss_memoryless_circuits_retain_the_driven_orbit_and_branch_currents() {
     let engine = Engine::new(
         SimulationConfig::default().with_spice_dialect(rspice_core::engine::SpiceDialect::Ngspice),
     );
-    // ngspice-46 const.h uses the CODATA 2014 pair for its diode law.
-    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    // Independent thermal voltage from the exact SI definitions at 27 °C.
+    let vt = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
     for diode in [false, true] {
         let load = if diode {
             "D1 out 0 dm\n.model dm D(IS=1u N=1 CJO=0 TT=0)\nR1 out 0 1k"

@@ -11,6 +11,9 @@ use rspice_core::netlist::Netlist;
 
 const F0: f64 = 1.0e6;
 
+// Independent of the engine constants and the deck's source syntax.
+const SI_VT_27C: f64 = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
+
 #[test]
 fn nonlinear_descriptor_large_drops_preserve_full_orbits() {
     for dialect in [
@@ -20,12 +23,7 @@ fn nonlinear_descriptor_large_drops_preserve_full_orbits() {
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
-        let thermal = 300.15
-            * if dialect == rspice_core::config::SpiceDialect::Xyce {
-                1.3806226e-23 / 1.6021918e-19
-            } else {
-                1.38064852e-23 / 1.6021766208e-19
-            };
+        let thermal = SI_VT_27C;
         let engine = Engine::new(config);
         for (source, resistance, saturation, gain, output_scale, current_scale) in [
             (1.0, 1e20, 1.0, 1e22, 100.0, 1e-20),
@@ -101,12 +99,7 @@ fn nonlinear_descriptor_small_control_signals_preserve_amplified_orbits() {
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
-        let nvt = 300.15
-            * if dialect == rspice_core::config::SpiceDialect::Xyce {
-                1.3806226e-23 / 1.6021918e-19
-            } else {
-                1.38064852e-23 / 1.6021766208e-19
-            };
+        let nvt = SI_VT_27C;
         let conductance = 0.01 / nvt;
         let gain = 1.0 / (1.0 + conductance);
         let engine = Engine::new(config);
@@ -179,14 +172,8 @@ fn nonlinear_descriptor_orbits_preserve_implicit_voltages_and_physical_currents(
                     format!("R1 src 0 1k\nH1 out 0 {control} 2\nD1 out 0 DM")
                 };
                 let deck = Netlist::parse(&format!("Implicit nonlinear orbit\n{source}\n{devices}\nCout out 0 1u\n.model DM D(IS=1e-12)\n.end\n")).unwrap();
-                // Authored N=1, IS=1e-12 at nominal 27C, with each dialect's
-                // published SPICE physical constants.
-                let nvt = 300.15
-                    * if dialect == rspice_core::config::SpiceDialect::Xyce {
-                        1.3806226e-23 / 1.6021918e-19
-                    } else {
-                        1.38064852e-23 / 1.6021766208e-19
-                    };
+                // Authored N=1, IS=1e-12 at nominal 27 °C.
+                let nvt = SI_VT_27C;
                 let isat = 1e-12;
                 // Independent closed-form junction law over this orbit's
                 // forward and reverse-leakage branches (below exp limiting).
@@ -268,12 +255,7 @@ fn nonlinear_descriptor_coupled_diode_island_matches_authored_orbit() {
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config);
         let model = "D1 a 0 DM\nD2 b 0 DM\n.model DM D(IS=1e-12)";
-        let nvt = 300.15
-            * if dialect == rspice_core::config::SpiceDialect::Xyce {
-                1.3806226e-23 / 1.6021918e-19
-            } else {
-                1.38064852e-23 / 1.6021766208e-19
-            };
+        let nvt = SI_VT_27C;
         let isat = 1e-12;
         let a = "(0.4+0.05*sin(2*pi*time))";
         let b = "(0.3+0.03*cos(2*pi*time))";

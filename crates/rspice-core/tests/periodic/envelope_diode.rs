@@ -21,17 +21,11 @@ fn envelope_restores_depletion_diffusion_and_limiter_history() {
         .temp 27\n.options tnom=27\n.options hbint tahb=0\n.end\n",
     )
     .unwrap();
-    for (dialect, method, thermal) in [
-        (
-            SpiceDialect::Ngspice,
-            IntegrationMethod::Trapezoidal,
-            300.15 * 1.38064852e-23 / 1.6021766208e-19,
-        ),
-        (
-            SpiceDialect::Xyce,
-            IntegrationMethod::Gear2,
-            300.15 * 1.3806226e-23 / 1.6021918e-19,
-        ),
+    // The two input conventions share the same physical temperature.
+    let thermal = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
+    for (dialect, method) in [
+        (SpiceDialect::Ngspice, IntegrationMethod::Trapezoidal),
+        (SpiceDialect::Xyce, IntegrationMethod::Gear2),
     ] {
         let engine = Engine::new(SimulationConfig {
             integration_method: method,

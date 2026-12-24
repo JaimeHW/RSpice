@@ -193,9 +193,9 @@ D1 out 0 DMOD
     // (below IS*BV/Vt) leaves the matched knee at the authored 5 V. Xyce
     // loads its device GMIN (1e-12 S by default) beside the junction in
     // every region, breakdown included (`gmin*Vd`), as harmonic balance does.
-    let xyce_vt: f64 = (1.3806226e-23 / 1.6021918e-19) * 300.15;
+    let si_vt: f64 = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
     let nbv = 1.48;
-    let expected_source_current = 1.0e-6 * (0.1 / (nbv * xyce_vt)).exp() + 1.0e-12 * 5.1;
+    let expected_source_current = 1.0e-6 * (0.1 / (nbv * si_vt)).exp() + 1.0e-12 * 5.1;
     let actual_source_current = source.coefficients[0].re;
     assert!(
         (actual_source_current - expected_source_current).abs()

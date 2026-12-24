@@ -54,7 +54,7 @@ fn envelope_bjt_restores_transport_depletion_and_substrate_currents() {
             result.guarantee(),
             HbEnvelopeStateGuarantee::ExactJunctionRlcMnaV1
         );
-        let thermal = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+        let thermal = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
         let expected = |time: f64| {
             let angle = TAU * 1e3 * time;
             let vb = 0.4 + 0.015 * angle.sin();
