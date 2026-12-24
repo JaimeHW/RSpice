@@ -4033,6 +4033,40 @@ fn bsim4_gate_tunnelling_logic_reaches_the_ngspice_operating_point_by_plain_newt
         ("s8_0", 0.1259273853612325),
         ("s8_1", 0.05998637264887152),
     ];
+    // An input whose source hangs below ground is not taken for a logic level,
+    // so that the solve starts where ngspice's does.
+    let supplies = GATE_TUNNELLING_LOGIC_MODELS.replace("Vi5 i5 0 1.0", "Vi5 0 i5 -1.0");
+    assert_ne!(supplies, GATE_TUNNELLING_LOGIC_MODELS);
+    assert_gate_tunnelling_logic_settles_at(&supplies, &NGSPICE, 1.0e-6, 1.0e-9);
+}
+
+/// From the levels its supplies drive, the same logic settles where they say
+/// it is, as in LTspice 26, whose BSIM4 is 4.6.1. The point ngspice reaches
+/// has a gate output at 2.26 V on a supply of 1 V.
+#[test]
+fn bsim4_gate_tunnelling_logic_settles_at_its_logic_levels() {
+    const LTSPICE: [(&str, f64); 10] = [
+        ("g0", 0.999751),
+        ("g1", 0.999997),
+        ("g2", 1.3161e-05),
+        ("g3", 3.95548e-05),
+        ("g4", 5.48951e-05),
+        ("g5", 1.31529e-05),
+        ("g6", 0.999916),
+        ("g7", 1.31583e-05),
+        ("g8", 0.999997),
+        ("g9", 0.999997),
+    ];
+    assert_gate_tunnelling_logic_settles_at(GATE_TUNNELLING_LOGIC_MODELS, &LTSPICE, 0.0, 1.0e-4);
+}
+
+#[track_caller]
+fn assert_gate_tunnelling_logic_settles_at(
+    supplies: &str,
+    point: &[(&str, f64)],
+    relative: f64,
+    absolute: f64,
+) {
     // The element order fixes the matrix ordering, and with it the rounding
     // of every Newton step; both orders must find the same point.
     let reversed: String = GATE_TUNNELLING_LOGIC_DEVICES
@@ -4044,9 +4078,8 @@ fn bsim4_gate_tunnelling_logic_reaches_the_ngspice_operating_point_by_plain_newt
         ("as written", GATE_TUNNELLING_LOGIC_DEVICES),
         ("reversed", reversed.as_str()),
     ] {
-        let deck = format!(
-            "* random CMOS logic with gate tunnelling\n{GATE_TUNNELLING_LOGIC_MODELS}{devices}.op\n.end\n"
-        );
+        let deck =
+            format!("* random CMOS logic with gate tunnelling\n{supplies}{devices}.op\n.end\n");
         let netlist = Netlist::parse(&deck).expect("gate-tunnelling logic deck parses");
         let mut config = SimulationConfig::default();
         config.convergence_config.gmin_stepping = false;
@@ -4056,13 +4089,13 @@ fn bsim4_gate_tunnelling_logic_reaches_the_ngspice_operating_point_by_plain_newt
         let result = Engine::new_with_resolved_config(config)
             .run_dc_op(&netlist)
             .unwrap_or_else(|error| panic!("{order}: plain Newton failed: {error}"));
-        for (node, expected) in NGSPICE {
+        for &(node, expected) in point {
             let got = result
                 .try_voltage_named(node)
                 .unwrap_or_else(|| panic!("{order}: missing voltage for node {node}"));
             assert!(
-                (got - expected).abs() <= 1.0e-6 * expected.abs() + 1.0e-9,
-                "{order}: V({node}) rspice={got} ngspice={expected}"
+                (got - expected).abs() <= relative * expected.abs() + absolute,
+                "{order}: V({node}) rspice={got} expected={expected}"
             );
         }
     }
