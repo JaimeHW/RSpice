@@ -250,7 +250,9 @@ enum Replay {
 
 #[derive(Debug, Default)]
 struct FactorWorkspace {
-    pinv: Vec<usize>,
+    /// The pivot position of each original row, or `u32::MAX` before it
+    /// pivots.
+    pinv: Vec<u32>,
     p_row: Vec<u32>,
     l_ptr: Vec<usize>,
     l_rows: Vec<u32>,
@@ -260,10 +262,10 @@ struct FactorWorkspace {
     u_vals: Vec<Value>,
     u_diag_recip: Vec<Value>,
     x: Vec<Value>,
-    flag: Vec<usize>,
-    topo: Vec<usize>,
-    dfs_stack: Vec<(usize, usize)>,
-    nonpivot_rows: Vec<usize>,
+    flag: Vec<u32>,
+    topo: Vec<u32>,
+    dfs_stack: Vec<(u32, u32)>,
+    nonpivot_rows: Vec<u32>,
     last: LastPattern,
 }
 
@@ -286,15 +288,15 @@ impl LastPattern {
     /// Whether a search of column `j` would find the last pattern again. It
     /// would when it still meets each row it met then unpivoted or as the
     /// pivot of the same column, and those columns hold the same rows of L.
-    fn holds(&self, j: usize, pinv: &[usize]) -> bool {
+    fn holds(&self, j: usize, pinv: &[u32]) -> bool {
         self.eliminating(j)
             .iter()
             .all(|&k| !self.changed[k as usize])
-            && pinv[self.pivot_rows[j] as usize] == usize::MAX
+            && pinv[self.pivot_rows[j] as usize] == u32::MAX
             && self
                 .below(j)
                 .iter()
-                .all(|&row| pinv[row as usize] == usize::MAX)
+                .all(|&row| pinv[row as usize] == u32::MAX)
     }
 
     /// The pivots that eliminate column `j`, in an order of elimination.
@@ -309,10 +311,13 @@ impl LastPattern {
 
     /// Whether column `j`, just searched under stamp `j + 1`, has the pivot
     /// and the rows of L it had.
-    fn matches(&self, j: usize, pivot_row: usize, l_len: usize, flag: &[usize]) -> bool {
+    fn matches(&self, j: usize, pivot_row: usize, l_len: usize, flag: &[u32]) -> bool {
         self.pivot_rows[j] as usize == pivot_row
             && self.below(j).len() == l_len
-            && self.below(j).iter().all(|&row| flag[row as usize] == j + 1)
+            && self
+                .below(j)
+                .iter()
+                .all(|&row| flag[row as usize] as usize == j + 1)
     }
 }
 
@@ -1076,9 +1081,8 @@ impl KluSolver {
             std::mem::swap(&mut self.row_perm, &mut ws.p_row);
         }
 
-        // pinv[orig_row] = pivot position, or usize::MAX while unpivoted.
-        resize_fallible(&mut ws.pinv, n, usize::MAX)?;
-        ws.pinv.fill(usize::MAX);
+        resize_fallible(&mut ws.pinv, n, u32::MAX)?;
+        ws.pinv.fill(u32::MAX);
         resize_fallible(&mut ws.p_row, n, u32::MAX)?;
         ws.p_row.fill(u32::MAX);
 
@@ -1138,7 +1142,7 @@ impl KluSolver {
         let mut lost_digits = false;
         for j in 0..n {
             let a_col = self.col_perm[j] as usize;
-            let stamp = j + 1;
+            let stamp = j as u32 + 1;
             topo.clear();
             nonpivot_rows.clear();
             let mut input_col_max: Value = 0.0;
@@ -1148,9 +1152,9 @@ impl KluSolver {
             // gives the topological elimination order reversed).
             let known = follows_last && (!pivots_moved || last.holds(j, pinv));
             if known {
-                topo.extend(last.eliminating(j).iter().rev().map(|&k| k as usize));
-                nonpivot_rows.push(last.pivot_rows[j] as usize);
-                nonpivot_rows.extend(last.below(j).iter().map(|&row| row as usize));
+                topo.extend_from_slice(last.eliminating(j));
+                nonpivot_rows.push(last.pivot_rows[j]);
+                nonpivot_rows.extend_from_slice(last.below(j));
             }
             for idx in col_ptr[a_col]..col_ptr[a_col + 1] {
                 let row = row_idx[idx] as usize;
@@ -1161,7 +1165,7 @@ impl KluSolver {
                     continue;
                 }
                 Self::dfs_reach(
-                    row,
+                    row as u32,
                     stamp,
                     flag,
                     pinv,
@@ -1175,23 +1179,25 @@ impl KluSolver {
                 x[row] += scaled_value;
             }
 
-            // Numeric left-looking elimination in topological order.
-            // `topo` holds pivot positions discovered in reverse
-            // topological order (postorder), so walk it backwards.
+            // Numeric left-looking elimination in topological order, which is
+            // the search's postorder reversed.
+            if !known {
+                topo.reverse();
+            }
             reserve_for(u_pos, topo.len().saturating_add(1))?;
             reserve_for(u_vals, topo.len().saturating_add(1))?;
-            for &k in topo.iter().rev() {
-                let pivot_row_k = p_row[k] as usize;
+            u_pos.extend_from_slice(topo);
+            for &k in topo.iter() {
+                let pivot_row_k = p_row[k as usize] as usize;
                 let alpha = x[pivot_row_k];
                 if !alpha.is_finite() {
                     return Err(SolverError::Overflow);
                 }
-                u_pos.push(k as u32);
                 u_vals.push(alpha);
                 if alpha != 0.0 {
                     // An entry that leaves the finite range never comes
                     // back, so it is met as `alpha` or among the candidates.
-                    let column = l_ptr[k]..l_ptr[k + 1];
+                    let column = l_ptr[k as usize]..l_ptr[k as usize + 1];
                     for (&row, &lv) in l_rows[column.clone()].iter().zip(&l_vals[column]) {
                         x[row as usize] -= alpha * lv;
                     }
@@ -1218,6 +1224,7 @@ impl KluSolver {
             reserve_for(l_rows, nonpivot_rows.len())?;
             reserve_for(l_vals, nonpivot_rows.len())?;
             for (slot, &row) in nonpivot_rows.iter().enumerate() {
+                let row = row as usize;
                 if !x[row].is_finite() {
                     return Err(SolverError::Overflow);
                 }
@@ -1279,12 +1286,12 @@ impl KluSolver {
             // *symbolic* — a value that cancels at this factorization can
             // be nonzero at the next refactor, which replays these slots.
             for &row in nonpivot_rows.iter() {
-                let v = x[row];
-                x[row] = 0.0;
-                if row == pivot_row {
+                let v = x[row as usize];
+                x[row as usize] = 0.0;
+                if row as usize == pivot_row {
                     continue;
                 }
-                l_rows.push(row as u32);
+                l_rows.push(row);
                 let factor_value = if direct_factorization_division {
                     v / pivot_val
                 } else if pivot_recip.is_finite() {
@@ -1300,7 +1307,7 @@ impl KluSolver {
             l_ptr.push(l_rows.len());
             u_ptr.push(u_pos.len());
 
-            pinv[pivot_row] = j;
+            pinv[pivot_row] = j as u32;
             p_row[j] = pivot_row as u32;
             if follows_last {
                 let same = if known {
@@ -1319,7 +1326,7 @@ impl KluSolver {
         self.l_rows.clear();
         reserve_for(&mut self.l_rows, l_rows.len())?;
         self.l_rows
-            .extend(l_rows.iter().map(|&row| pinv[row as usize] as u32));
+            .extend(l_rows.iter().map(|&row| pinv[row as usize]));
         self.u_rows.clear();
         reserve_for(&mut self.u_rows, u_pos.len())?;
         self.u_rows.extend(u_pos.iter().copied());
@@ -1329,7 +1336,7 @@ impl KluSolver {
         self.a_scatter.clear();
         reserve_for(&mut self.a_scatter, row_idx.len())?;
         self.a_scatter
-            .extend(row_idx.iter().map(|&row| pinv[row as usize] as u32));
+            .extend(row_idx.iter().map(|&row| pinv[row as usize]));
 
         std::mem::swap(&mut self.row_perm, p_row);
         std::mem::swap(&mut self.l_col_ptr, l_ptr);
@@ -1460,7 +1467,7 @@ impl KluSolver {
                     .get(a_col)
                     .map_or(a_col, |&row| row as usize),
             };
-            let preferred_pos = pivot_of_row[preferred_row];
+            let preferred_pos = pivot_of_row[preferred_row] as usize;
             let mut max_abs = 0.0_f64;
             let mut max_pos = usize::MAX;
             let mut diag_abs = -1.0_f64;
@@ -1562,45 +1569,43 @@ impl KluSolver {
     /// recording pivoted reach in postorder.
     #[allow(clippy::too_many_arguments)]
     fn dfs_reach(
-        start_row: usize,
-        stamp: usize,
-        flag: &mut [usize],
-        pinv: &[usize],
+        start_row: u32,
+        stamp: u32,
+        flag: &mut [u32],
+        pinv: &[u32],
         l_ptr: &[usize],
         l_rows: &[u32],
-        dfs_stack: &mut Vec<(usize, usize)>,
-        topo: &mut Vec<usize>,
-        nonpivot_rows: &mut Vec<usize>,
+        dfs_stack: &mut Vec<(u32, u32)>,
+        topo: &mut Vec<u32>,
+        nonpivot_rows: &mut Vec<u32>,
         x: &mut [Value],
     ) {
         debug_assert!(dfs_stack.is_empty());
-        flag[start_row] = stamp;
+        flag[start_row as usize] = stamp;
         dfs_stack.push((start_row, 0));
 
         while let Some(&mut (row, ref mut child)) = dfs_stack.last_mut() {
-            let k = pinv[row];
-            if k == usize::MAX {
+            let k = pinv[row as usize];
+            if k == u32::MAX {
                 // Unpivoted row: a leaf of the reach.
-                x[row] = 0.0;
+                x[row as usize] = 0.0;
                 nonpivot_rows.push(row);
                 dfs_stack.pop();
                 continue;
             }
-            let begin = l_ptr[k];
-            let end = l_ptr[k + 1];
+            let column = &l_rows[l_ptr[k as usize]..l_ptr[k as usize + 1]];
             let mut advanced = false;
-            while begin + *child < end {
-                let next = l_rows[begin + *child] as usize;
+            while let Some(&next) = column.get(*child as usize) {
                 *child += 1;
-                if flag[next] != stamp {
-                    flag[next] = stamp;
+                if flag[next as usize] != stamp {
+                    flag[next as usize] = stamp;
                     dfs_stack.push((next, 0));
                     advanced = true;
                     break;
                 }
             }
             if !advanced {
-                x[row] = 0.0;
+                x[row as usize] = 0.0;
                 topo.push(k);
                 dfs_stack.pop();
             }

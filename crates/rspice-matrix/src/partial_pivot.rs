@@ -15,7 +15,11 @@
 //! position is an exact zero, and leaving it out keeps the nets it bridges
 //! apart.
 
-use crate::{KluSolver, SolverError, SolverOptions, Value, sparse::configure_klu_backend};
+use crate::{
+    KluSolver, SolverError, SolverOptions, Value,
+    sparse::{ResidualLayout, configure_klu_backend},
+};
+use faer::sparse::SymbolicSparseColMat;
 
 /// The fraction of its column's largest candidate at which a row keeps the
 /// pivot it held in the last factorization: the customary threshold of sparse
@@ -30,10 +34,12 @@ const PIVOT_TOLERANCE: Value = 0.1;
 pub(crate) struct PartialPivotLu {
     klu: KluSolver,
     /// The positions of the matrix's value array that have held a nonzero
-    /// value, in ascending order.
+    /// value or rounding remainder, in ascending order.
     entries: Vec<u32>,
     /// Whether each position of the value array is among `entries`.
     in_pattern: Vec<bool>,
+    /// The rows of the matrix over `entries`.
+    layout: Option<ResidualLayout>,
     /// The values at `entries` that the current factors represent.
     values: Vec<Value>,
     in_charge: bool,
@@ -81,13 +87,15 @@ impl PartialPivotLu {
         self.on_trial = false;
     }
 
-    /// The factors, for solves after [`Self::factor`] succeeded.
-    pub(crate) fn factors(&mut self) -> &mut KluSolver {
-        &mut self.klu
+    /// The factors, for solves after [`Self::factor`] succeeded, and the rows
+    /// of the matrix they represent without the entries that are zero.
+    pub(crate) fn factors(&mut self) -> (&mut KluSolver, Option<&ResidualLayout>) {
+        (&mut self.klu, self.layout.as_ref())
     }
 
-    /// Factor the matrix with `values` on the given pattern, choosing its
-    /// pivots from these values. Returns whether the factors were rebuilt;
+    /// Factor the matrix `values` on the pattern `csc`, choosing its pivots
+    /// from these values. `remainders` are the rounding remainders the system
+    /// may still be refined with. Returns whether the factors were rebuilt;
     /// values that have not changed keep them.
     ///
     /// Once enough successive factorizations have kept their pivots the
@@ -95,9 +103,9 @@ impl PartialPivotLu {
     /// ordinary factors.
     pub(crate) fn factor(
         &mut self,
-        col_ptr: &[usize],
-        row_idx: &[usize],
+        csc: &SymbolicSparseColMat<usize>,
         values: &[Value],
+        remainders: &[Value],
         options: SolverOptions,
     ) -> Result<bool, SolverError> {
         configure_klu_backend(
@@ -107,9 +115,9 @@ impl PartialPivotLu {
                 ..options
             },
         )?;
-        let widened = self.widen_pattern(values)?;
+        let widened = self.widen_pattern(values, remainders)?;
         if widened {
-            self.analyze(col_ptr, row_idx)?;
+            self.analyze(csc)?;
         } else if self.klu.is_factored()
             && self
                 .entries
@@ -137,7 +145,11 @@ impl PartialPivotLu {
     /// Add the positions that hold a nonzero value for the first time. The
     /// pattern only grows, so a position that comes and goes with a device's
     /// region is analyzed once.
-    fn widen_pattern(&mut self, values: &[Value]) -> Result<bool, SolverError> {
+    fn widen_pattern(
+        &mut self,
+        values: &[Value],
+        remainders: &[Value],
+    ) -> Result<bool, SolverError> {
         if self.in_pattern.len() != values.len() {
             self.in_pattern.clear();
             self.in_pattern
@@ -147,8 +159,8 @@ impl PartialPivotLu {
             self.entries.clear();
         }
         let mut widened = false;
-        for (held, &value) in self.in_pattern.iter_mut().zip(values) {
-            if value != 0.0 && !*held {
+        for ((held, &value), &remainder) in self.in_pattern.iter_mut().zip(values).zip(remainders) {
+            if (value != 0.0 || remainder != 0.0) && !*held {
                 *held = true;
                 widened = true;
             }
@@ -170,8 +182,8 @@ impl PartialPivotLu {
         Ok(widened)
     }
 
-    fn analyze(&mut self, col_ptr: &[usize], row_idx: &[usize]) -> Result<(), SolverError> {
-        let n = col_ptr.len().saturating_sub(1);
+    fn analyze(&mut self, csc: &SymbolicSparseColMat<usize>) -> Result<(), SolverError> {
+        let (col_ptr, row_idx) = (csc.col_ptr(), csc.row_idx());
         let mut held_ptr = Vec::new();
         held_ptr
             .try_reserve(col_ptr.len())
@@ -189,6 +201,11 @@ impl PartialPivotLu {
             );
             held_ptr.push(held_rows.len());
         }
-        self.klu.analyze_for_any_pivots(n, &held_ptr, &held_rows)
+        self.klu
+            .analyze_for_any_pivots(csc.ncols(), &held_ptr, &held_rows)?;
+        self.layout = Some(ResidualLayout::of_entries(csc, |entry| {
+            self.in_pattern[entry]
+        }));
+        Ok(())
     }
 }

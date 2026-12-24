@@ -72,7 +72,8 @@ struct LuWorkspace {
 /// Row-major traversal of the immutable CSC pattern used by normal residual
 /// checks. Each row retains ascending-column order, exactly matching the
 /// arithmetic order of the former column-major scatter walk.
-struct ResidualLayout {
+#[derive(Debug)]
+pub(crate) struct ResidualLayout {
     ncols: usize,
     row_ptr: Vec<usize>,
     col_idx: Vec<usize>,
@@ -87,21 +88,32 @@ const ENTRIES_PER_BATCH: usize = 2048;
 
 impl ResidualLayout {
     fn from_csc(csc: &SymbolicSparseColMat<usize>) -> Self {
+        Self::of_entries(csc, |_| true)
+    }
+
+    /// The layout of the entries `held` accepts by their CSC index. The
+    /// others must be zero in every system it is used on.
+    pub(crate) fn of_entries(
+        csc: &SymbolicSparseColMat<usize>,
+        held: impl Fn(usize) -> bool,
+    ) -> Self {
         let nrows = csc.nrows();
-        let nnz = csc.row_idx().len();
         let mut row_ptr = vec![0usize; nrows + 1];
-        for &row in csc.row_idx() {
-            row_ptr[row + 1] += 1;
+        for (index, &row) in csc.row_idx().iter().enumerate() {
+            row_ptr[row + 1] += usize::from(held(index));
         }
         for row in 1..=nrows {
             row_ptr[row] += row_ptr[row - 1];
         }
 
         let mut next = row_ptr[..nrows].to_vec();
-        let mut col_idx = vec![0usize; nnz];
-        let mut csc_idx = vec![0usize; nnz];
+        let mut col_idx = vec![0usize; row_ptr[nrows]];
+        let mut csc_idx = vec![0usize; row_ptr[nrows]];
         for col in 0..csc.ncols() {
             for index in csc.col_ptr()[col]..csc.col_ptr()[col + 1] {
+                if !held(index) {
+                    continue;
+                }
                 let row = csc.row_idx()[index];
                 let position = next[row];
                 next[row] += 1;
@@ -1777,7 +1789,10 @@ fn refine_cancelled_solution(
 #[derive(Clone, Copy)]
 struct RealSystem<'a> {
     csc: &'a SymbolicSparseColMat<usize>,
+    /// Every entry of the matrix, for the certificate.
     residual_layout: &'a ResidualLayout,
+    /// At least the entries that are not zero, for the refinement.
+    nonzero_layout: &'a ResidualLayout,
     values: &'a [Value],
     values_lo: &'a [Value],
     rhs: &'a [Value],
@@ -1829,7 +1844,7 @@ impl RealSystem<'_> {
                 backend,
                 self.operation,
                 self.csc,
-                self.residual_layout,
+                self.nonzero_layout,
                 self.values,
                 self.values_lo,
                 self.rhs,
@@ -5218,18 +5233,20 @@ impl StaticMatrix {
         let timing = self.phase_times.is_some();
         let started = phase_clock(timing);
         let factored = partial.factor(
-            self.csc.col_ptr(),
-            self.csc.row_idx(),
+            &self.csc,
             &self.values,
+            &self.values_lo,
             self.solver_options,
         );
         if let Some(times) = self.phase_times.as_mut() {
             times.factor += phase_elapsed(started);
             times.factorizations += u64::from(matches!(factored, Ok(true)));
         }
+        let (factors, layout) = partial.factors();
         let system = RealSystem {
             csc: &self.csc,
             residual_layout: &self.residual_layout,
+            nonzero_layout: layout.unwrap_or(&self.residual_layout),
             values: &self.values,
             values_lo: &self.values_lo,
             rhs,
@@ -5237,7 +5254,7 @@ impl StaticMatrix {
         };
         let error = factored.ok().and_then(|_| {
             system.solve_with_fresh_factors(
-                partial.factors(),
+                factors,
                 solution,
                 &mut RefinementScratch {
                     residual: &mut self.residual_scratch,
@@ -5585,6 +5602,7 @@ impl StaticMatrix {
                 let system = RealSystem {
                     csc,
                     residual_layout,
+                    nonzero_layout: residual_layout,
                     values,
                     values_lo,
                     rhs,
