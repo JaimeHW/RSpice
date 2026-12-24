@@ -60,11 +60,17 @@ const NGSPICE_STACK_VOLTAGES: [f64; 20] = [
 fn the_direct_newton_fails_and_gmin_stepping_finds_the_operating_point_before_source_stepping() {
     let netlist = Netlist::parse(&stack_deck()).expect("the deck parses");
 
+    // Match the ngspice reference's junction-only GMIN. A permanent
+    // nodal shunt can let the direct solve converge without any aid.
     let ngspice = || SimulationConfig {
         classic_mos_model: rspice_core::config::ClassicMosModel::Spice3,
-        ..SimulationConfig::default()
-            .with_spice_dialect(SpiceDialect::Ngspice)
-            .with_numerical_policy(rspice_core::config::NumericalPolicy::NGSPICE)
+        spice_dialect: SpiceDialect::Ngspice,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::NGSPICE),
+        convergence_config: rspice_core::engine::ConvergenceConfig {
+            gmin_target: 0.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let mut direct_only = ngspice();
     let aids = &mut direct_only.convergence_config;
