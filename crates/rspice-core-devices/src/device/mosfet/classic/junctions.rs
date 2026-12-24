@@ -324,34 +324,47 @@ impl Mosfet {
         (self.cjsw * self.drain_perimeter).max(0.0) * self.multiplicity
     }
 
+    /// The charges at `voltage` of the bottom's and the sidewall's depletion
+    /// capacitance, `c0*PB*(1 - arg^(1-M))/(1-M)` of one that is `c0` at no
+    /// bias, and what the bias scales each by, `arg^-M`. `arg` is one less
+    /// than `ratio`, V/PB; see `graded_depletion_charge` for why the charge is
+    /// not formed from it.
     #[inline]
-    pub(in crate::device::mosfet::classic) fn junction_depletion_scaling(
+    fn graded_junctions(
+        voltage: Value,
+        ratio: Value,
         arg: Value,
-        grading: Value,
-    ) -> Value {
-        if !arg.is_finite() || arg <= 0.0 {
-            return 0.0;
-        }
-        if (grading - 0.5).abs() < 1e-15 {
-            1.0 / arg.sqrt()
-        } else {
-            (-grading * arg.ln()).exp()
-        }
-    }
-
-    /// `c0*PB*(1 - arg^(1-M))/(1-M)` from `log_arg = ln(arg)`; see
-    /// `graded_depletion_charge` for why the charge is not formed from `arg`.
-    #[inline]
-    pub(in crate::device::mosfet::classic) fn junction_depletion_charge_term(
-        c0: Value,
         bulk_potential: Value,
-        grading: Value,
-        log_arg: Value,
-    ) -> Value {
-        if c0 <= 0.0 {
-            return 0.0;
-        }
-        c0 * crate::device::semiconductor::graded_depletion_charge(bulk_potential, grading, log_arg)
+        capacitances: [(Value, Value); 2],
+    ) -> [(Value, Value); 2] {
+        let mut log_arg = None;
+        capacitances.map(|(c0, grading)| {
+            // Most cards give one of the two capacitances, and the scaling of
+            // the other, two transcendental functions, multiplies zero.
+            if c0 <= 0.0 {
+                return (0.0, 0.0);
+            }
+            if (grading - 0.5).abs() < 1e-15 {
+                // An abrupt junction's 2*PB*(1 - root) is the voltage over the
+                // mean of one and the root, which cancels nothing.
+                let root = arg.sqrt();
+                return (c0 * (2.0 * voltage / (1.0 + root)), 1.0 / root);
+            }
+            // ln(arg) without rounding 1 - V/PB to one near zero bias.
+            let log_arg = *log_arg.get_or_insert_with(|| {
+                if arg > 1e-18 {
+                    (-ratio).ln_1p()
+                } else {
+                    arg.ln()
+                }
+            });
+            let charge = crate::device::semiconductor::graded_depletion_charge(
+                bulk_potential,
+                grading,
+                log_arg,
+            );
+            (c0 * charge, (-grading * arg.ln()).exp())
+        })
     }
 
     #[inline]
@@ -373,46 +386,28 @@ impl Mosfet {
         let bulk_potential = bulk_potential.max(1e-12);
         let forward_cap_coeff = forward_cap_coeff.clamp(0.0, 0.999_999_999_999);
         let depletion_corner = forward_cap_coeff * bulk_potential;
-        // Most cards give one of the two capacitances, and the scaling of the
-        // other, two transcendental functions, multiplies zero.
-        let scaling = |capacitance: Value, arg, grading| {
-            if capacitance > 0.0 {
-                Self::junction_depletion_scaling(arg, grading)
-            } else {
-                0.0
-            }
+        let capacitances = [
+            (bottom_zero_bias_cap, bottom_grading),
+            (sidewall_zero_bias_cap, sidewall_grading),
+        ];
+        let graded = |voltage, ratio, arg| {
+            Self::graded_junctions(voltage, ratio, arg, bulk_potential, capacitances)
         };
 
         if junction_voltage < depletion_corner {
-            let arg = (1.0 - junction_voltage / bulk_potential).max(1e-18);
-            // ln(arg) without rounding 1 - V/PB to one near zero bias.
-            let log_arg = if arg > 1e-18 {
-                (-junction_voltage / bulk_potential).ln_1p()
-            } else {
-                arg.ln()
-            };
-            let bottom_scale = scaling(bottom_zero_bias_cap, arg, bottom_grading);
-            let sidewall_scale = scaling(sidewall_zero_bias_cap, arg, sidewall_grading);
-            let charge = Self::junction_depletion_charge_term(
-                bottom_zero_bias_cap,
-                bulk_potential,
-                bottom_grading,
-                log_arg,
-            ) + Self::junction_depletion_charge_term(
-                sidewall_zero_bias_cap,
-                bulk_potential,
-                sidewall_grading,
-                log_arg,
-            );
-            let capacitance = (bottom_zero_bias_cap * bottom_scale
-                + sidewall_zero_bias_cap * sidewall_scale)
-                .max(0.0);
-            return (charge, capacitance);
+            let ratio = junction_voltage / bulk_potential;
+            let arg = (1.0 - ratio).max(1e-18);
+            let [bottom, sidewall] = graded(junction_voltage, ratio, arg);
+            let capacitance =
+                (bottom_zero_bias_cap * bottom.1 + sidewall_zero_bias_cap * sidewall.1).max(0.0);
+            return (bottom.0 + sidewall.0, capacitance);
         }
 
         let arg = (1.0 - forward_cap_coeff).max(1e-18);
-        let bottom_scale = scaling(bottom_zero_bias_cap, arg, bottom_grading);
-        let sidewall_scale = scaling(sidewall_zero_bias_cap, arg, sidewall_grading);
+        let [
+            (bottom_charge, bottom_scale),
+            (sidewall_charge, sidewall_scale),
+        ] = graded(depletion_corner, forward_cap_coeff, arg);
         let f2 = bottom_zero_bias_cap
             * (1.0 - forward_cap_coeff * (1.0 + bottom_grading))
             * bottom_scale
@@ -423,18 +418,7 @@ impl Mosfet {
                 / arg;
         let f3 = bottom_zero_bias_cap * bottom_grading * bottom_scale / arg / bulk_potential
             + sidewall_zero_bias_cap * sidewall_grading * sidewall_scale / arg / bulk_potential;
-        let log_arg = (-forward_cap_coeff).ln_1p();
-        let edge_charge = Self::junction_depletion_charge_term(
-            bottom_zero_bias_cap,
-            bulk_potential,
-            bottom_grading,
-            log_arg,
-        ) + Self::junction_depletion_charge_term(
-            sidewall_zero_bias_cap,
-            bulk_potential,
-            sidewall_grading,
-            log_arg,
-        );
+        let edge_charge = bottom_charge + sidewall_charge;
         let f4 =
             edge_charge - 0.5 * f3 * depletion_corner * depletion_corner - depletion_corner * f2;
         let charge = f4 + junction_voltage * (f2 + 0.5 * junction_voltage * f3);
@@ -830,6 +814,28 @@ mod tests {
                     "Q({v:e}) = {charge:e}, expected {expected:e} (PB={pb}, MJ={mj}, MJSW={mjsw})"
                 );
             }
+        }
+    }
+
+    /// The abrupt junction's own form of the charge is the graded law at half,
+    /// each good to a few roundings.
+    #[test]
+    fn abrupt_junction_charge_is_the_graded_law_at_half() {
+        let (c0, pb, fc) = (4.5e-15, 0.8, 0.5);
+        for v in [
+            -60.0, -20.0, -3.3, -0.7, -1e-3, -1e-9, 1e-12, 0.05, 0.3, 0.399,
+        ] {
+            let (charge, capacitance) =
+                Mosfet::junction_depletion_charge_and_capacitance(v, c0, 0.0, pb, 0.5, 0.33, fc);
+            let log_arg = (-v / pb).ln_1p();
+            let graded =
+                c0 * crate::device::semiconductor::graded_depletion_charge(pb, 0.5, log_arg);
+            assert!(
+                (charge - graded).abs() <= 16.0 * Value::EPSILON * graded.abs(),
+                "Q({v:e}) = {charge:e}, by the graded law {graded:e}"
+            );
+            let scaling = (-0.5 * log_arg).exp();
+            assert!((capacitance - c0 * scaling).abs() <= 16.0 * Value::EPSILON * capacitance);
         }
     }
 
