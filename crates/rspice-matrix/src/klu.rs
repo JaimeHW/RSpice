@@ -18,6 +18,10 @@
 //!   alarm falls back to a fresh full factorization (and the caller may fall
 //!   back further).
 //!
+//! A solver analyzed for any pivots ([`KluSolver::analyze_for_any_pivots`])
+//! orders its columns so that no choice of pivot rows can fill the factors
+//! beyond a fixed bound; `PartialPivotLu` builds on it.
+//!
 //! This is the default real-valued backend (`RSPICE_SOLVER=faer` opts
 //! out). Kernel conventions, all benchmark-gated (`rspice-bench klu`):
 //! u32 row indices (half the index bandwidth), a precomputed pivot-space
@@ -87,6 +91,19 @@ const CANCELLED_PIVOT_RATIO: Value = 1e-12;
 #[inline]
 fn damaging_growth(reciprocal_pivot_growth: Value) -> bool {
     reciprocal_pivot_growth < Value::EPSILON.sqrt()
+}
+
+/// What a fill-reducing column order assumes about the pivot rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FillOrdering {
+    /// Each column pivots on its matched row: minimum degree on the pattern
+    /// of `A + A^T`. The least fill, as long as the pivots stay there.
+    MatchedPivots,
+    /// Each column pivots on any row: approximate minimum degree on the
+    /// pattern of `A^T A` (Davis, Gilbert, Larimore and Ng, 2004), whose
+    /// Cholesky factor holds the pattern of U for every sequence of row
+    /// interchanges (George and Ng, 1985).
+    AnyPivots,
 }
 
 /// Numeric quality indicators for the current factorization.
@@ -274,6 +291,9 @@ pub struct KluSolver {
     twin_row_for_col: Vec<u32>,
     /// Preorder workspace: the original column at each position.
     twin_col_at: Vec<u32>,
+    /// Whether a full factorization prefers the pivot rows of the one before
+    /// it to the transversal and the preorder.
+    prefers_last_pivots: bool,
     /// BTF block identifier for every original row and column. Numeric pivots
     /// are restricted to the current diagonal block.
     row_block: Vec<u32>,
@@ -362,6 +382,8 @@ pub struct KluSolver {
     factored: bool,
     /// Whether the current factors replay pivots chosen for earlier values.
     pivots_reused: bool,
+    /// Whether the last full factorization chose the pivots of the one before.
+    pivots_confirmed: bool,
 }
 
 impl KluSolver {
@@ -545,6 +567,7 @@ impl KluSolver {
         self.matched_row_for_col.clear();
         self.twin_row_for_col.clear();
         self.twin_col_at.clear();
+        self.prefers_last_pivots = false;
         self.row_block.clear();
         self.col_block.clear();
         self.block_count = 0;
@@ -565,6 +588,7 @@ impl KluSolver {
         self.lost_digits = None;
         self.use_diag_recip = false;
         self.factored = false;
+        self.pivots_confirmed = false;
         self.pivot_slot.clear();
         self.searched_pattern = false;
         self.replay = Replay::Undecided;
@@ -652,6 +676,12 @@ impl KluSolver {
         lost
     }
 
+    /// [`Self::pivots_lost_digits`] of the factorization just performed, which
+    /// measured it.
+    pub(crate) fn fresh_pivots_lost_digits(&self) -> bool {
+        self.factored && self.lost_digits == Some(true)
+    }
+
     /// Largest row-scaled magnitude in one original input column.
     fn scaled_input_column_max(&self, values: &[Value], a_col: usize) -> Value {
         let (a_begin, a_end) = (self.a_col_ptr[a_col], self.a_col_ptr[a_col + 1]);
@@ -666,6 +696,18 @@ impl KluSolver {
     /// Whether the current factors replay pivots chosen for earlier values.
     pub(crate) fn replays_pivots(&self) -> bool {
         self.factored && self.pivots_reused
+    }
+
+    /// Whether the last full factorization chose, for its values, the very
+    /// pivots of the factorization before it.
+    pub(crate) fn pivots_confirmed(&self) -> bool {
+        self.factored && self.pivots_confirmed
+    }
+
+    /// Give up the numeric factors, so that no later request can take them
+    /// for those of a system solved elsewhere.
+    pub(crate) fn discard_factors(&mut self) {
+        self.factored = false;
     }
 
     #[cfg(test)]
@@ -683,13 +725,40 @@ impl KluSolver {
         col_ptr: &[usize],
         row_idx: &[usize],
     ) -> Result<(), SolverError> {
+        self.analyze_with_ordering(n, col_ptr, row_idx, FillOrdering::MatchedPivots)
+    }
+
+    /// [`Self::analyze`] for a matrix whose values may call for any pivot
+    /// rows. The columns take an order that bounds the fill whichever rows
+    /// they pivot on, at the price of more fill than [`Self::analyze`]'s
+    /// while the pivots stay on the diagonal. Successive factorizations then
+    /// prefer the pivots of the last one, so that values which only drift
+    /// keep their pivot sequence.
+    pub(crate) fn analyze_for_any_pivots(
+        &mut self,
+        n: usize,
+        col_ptr: &[usize],
+        row_idx: &[usize],
+    ) -> Result<(), SolverError> {
+        self.analyze_with_ordering(n, col_ptr, row_idx, FillOrdering::AnyPivots)?;
+        self.prefers_last_pivots = true;
+        Ok(())
+    }
+
+    fn analyze_with_ordering(
+        &mut self,
+        n: usize,
+        col_ptr: &[usize],
+        row_idx: &[usize],
+        ordering: FillOrdering,
+    ) -> Result<(), SolverError> {
         // Analysis is fail-closed: after any rejected pattern the old matrix
         // cannot accidentally be factored or solved under the assumption that
         // this call succeeded.
         self.invalidate_analysis();
         validate_csc_pattern(n, col_ptr, row_idx)?;
         self.n = n;
-        if let Some(order) = btf_amd_order(n, col_ptr, row_idx)? {
+        if let Some(order) = btf_fill_order(n, col_ptr, row_idx, ordering)? {
             reserve_for(&mut self.col_perm, order.col_perm.len())?;
             self.col_perm
                 .extend(order.col_perm.into_iter().map(|col| col as u32));
@@ -698,7 +767,7 @@ impl KluSolver {
             self.col_block = order.col_block;
             self.block_count = order.block_count;
         } else {
-            let order = amd_order(n, col_ptr, row_idx)?;
+            let order = fill_order(n, col_ptr, row_idx, ordering)?;
             reserve_for(&mut self.col_perm, order.len())?;
             self.col_perm
                 .extend(order.into_iter().map(|col| col as u32));
@@ -853,23 +922,33 @@ impl KluSolver {
 
     /// Full Gilbert–Peierls factorization with fresh pivot selection.
     pub fn factor(&mut self, values: &[Value]) -> Result<(), SolverError> {
-        self.factor_with_pivot_tolerance(values, self.effective_pivot_tolerance())?;
+        self.factor_with_pivot_tolerance(values, self.effective_pivot_tolerance(), false)?;
         // Preserve the sparse diagonal on the normal path, but rebuild once
         // with maximum partial pivoting when measured element growth shows
         // that threshold pivoting selected a numerically damaging sequence.
         if !self.growth_retry_disabled && damaging_growth(self.diagnostics.reciprocal_pivot_growth)
         {
-            self.factor_with_pivot_tolerance(values, 1.0)?;
+            self.factor_with_pivot_tolerance(values, 1.0, false)?;
         }
         Ok(())
+    }
+
+    /// [`Self::factor`] that stops with `PivotGrowth` at the first column
+    /// whose element growth would make `factor` rebuild with maximum partial
+    /// pivots. That rebuild leaves the order the columns were given for
+    /// pivots near the diagonal, and its fill has no useful bound.
+    pub(crate) fn factor_refusing_growth(&mut self, values: &[Value]) -> Result<(), SolverError> {
+        self.factor_with_pivot_tolerance(values, self.effective_pivot_tolerance(), true)
     }
 
     fn factor_with_pivot_tolerance(
         &mut self,
         values: &[Value],
         pivot_tolerance: Value,
+        refuse_growth: bool,
     ) -> Result<(), SolverError> {
         self.factored = false;
+        self.pivots_confirmed = false;
         if self.a_col_ptr.len() != self.n.saturating_add(1) {
             return Err(SolverError::InvalidCircuit(
                 "KLU factorization requires a successfully analyzed pattern".to_string(),
@@ -891,8 +970,15 @@ impl KluSolver {
         if !confirm_unscaled {
             self.update_row_scaling(values)?;
         }
-        self.update_twin_pivots(values)?;
+        if !self.prefers_last_pivots {
+            self.update_twin_pivots(values)?;
+        }
         if self.searched_pattern && self.confirm_pivot_sequence(values, pivot_tolerance) {
+            if refuse_growth && damaging_growth(self.diagnostics.reciprocal_pivot_growth) {
+                self.factored = false;
+                return Err(SolverError::PivotGrowth);
+            }
+            self.pivots_confirmed = true;
             return Ok(());
         }
         self.searched_pattern = false;
@@ -1108,6 +1194,9 @@ impl KluSolver {
                 .fold(0.0_f64, |max, value| max.max(value.abs()));
             if u_col_max > 0.0 {
                 reciprocal_pivot_growth = reciprocal_pivot_growth.min(input_col_max / u_col_max);
+                if refuse_growth && damaging_growth(reciprocal_pivot_growth) {
+                    return Err(SolverError::PivotGrowth);
+                }
             }
 
             // Emit L column (unpivoted rows except the pivot). The native
@@ -1188,6 +1277,12 @@ impl KluSolver {
         self.factored = true;
         self.pivots_reused = false;
         self.searched_pattern = true;
+        if self.prefers_last_pivots {
+            resize_fallible(&mut self.matched_row_for_col, n, 0)?;
+            for (&col, &row) in self.col_perm.iter().zip(&self.row_perm) {
+                self.matched_row_for_col[col as usize] = row;
+            }
+        }
         #[cfg(test)]
         {
             self.full_factorization_count = self.full_factorization_count.saturating_add(1);
@@ -2270,10 +2365,11 @@ fn strongly_connected_components(adjacency: &FlatGraph) -> (Vec<usize>, usize) {
 }
 
 /// KLU symbolic ordering: maximum transversal, BTF, then AMD within blocks.
-fn btf_amd_order(
+fn btf_fill_order(
     n: usize,
     col_ptr: &[usize],
     row_idx: &[usize],
+    ordering: FillOrdering,
 ) -> Result<Option<BtfOrder>, SolverError> {
     if n == 0 {
         return Ok(Some(BtfOrder {
@@ -2366,7 +2462,7 @@ fn btf_amd_order(
                 local_rows[local_begin..].sort_unstable();
                 local_col_ptr.push(local_rows.len());
             }
-            let local_order = amd_order(nodes.len(), &local_col_ptr, &local_rows)?;
+            let local_order = fill_order(nodes.len(), &local_col_ptr, &local_rows, ordering)?;
             col_perm.extend(local_order.into_iter().map(|local| nodes[local]));
         }
 
@@ -2385,6 +2481,63 @@ fn btf_amd_order(
         col_block,
         block_count,
     }))
+}
+
+fn fill_order(
+    n: usize,
+    col_ptr: &[usize],
+    row_idx: &[usize],
+    ordering: FillOrdering,
+) -> Result<Vec<usize>, SolverError> {
+    match ordering {
+        FillOrdering::MatchedPivots => amd_order(n, col_ptr, row_idx),
+        FillOrdering::AnyPivots => any_pivot_order(n, col_ptr, row_idx),
+    }
+}
+
+/// Column approximate minimum degree order via faer, for factors that may
+/// pivot on any row; see [`FillOrdering::AnyPivots`]. Step k eliminates
+/// column `perm[k]`. The rows of each column must ascend.
+fn any_pivot_order(
+    n: usize,
+    col_ptr: &[usize],
+    row_idx: &[usize],
+) -> Result<Vec<usize>, SolverError> {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::sparse::linalg::colamd;
+    use faer::sparse::{FaerError, SymbolicSparseColMatRef};
+
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let csc = SymbolicSparseColMatRef::new_checked(n, n, col_ptr, None, row_idx);
+    let mut perm = Vec::new();
+    resize_fallible(&mut perm, n, 0usize)?;
+    let mut perm_inv = Vec::new();
+    resize_fallible(&mut perm_inv, n, 0usize)?;
+    let mut mem = MemBuffer::try_new(colamd::order_scratch::<usize>(n, n, row_idx.len()))
+        .map_err(|_| SolverError::OutOfMemory)?;
+    // A supply rail's row meets every column, so counting it would make
+    // `A^T A` full and the order meaningless. The authors of the method set
+    // rows and columns of more than 10 sqrt(n) entries aside; faer takes that
+    // limit as a fraction of n.
+    let dense = 10.0 / (n as f64).sqrt();
+    colamd::order(
+        &mut perm,
+        &mut perm_inv,
+        csc,
+        colamd::Control {
+            dense_row: dense,
+            dense_col: dense,
+            ..colamd::Control::default()
+        },
+        MemStack::new(&mut mem),
+    )
+    .map_err(|error| match error {
+        FaerError::OutOfMemory => SolverError::OutOfMemory,
+        _ => SolverError::InvalidCircuit("column ordering failed".to_string()),
+    })?;
+    Ok(perm)
 }
 
 /// AMD ordering on the symmetrized pattern via faer (the fill-reducing

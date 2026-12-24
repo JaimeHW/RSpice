@@ -17,6 +17,7 @@
 mod dense_eigen;
 mod dense_qr;
 mod klu;
+mod partial_pivot;
 mod sparse;
 mod team;
 

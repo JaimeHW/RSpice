@@ -9,7 +9,7 @@
 use crate::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy,
     FactorizationRequest, NumericFactorizationPolicy, RealSolverBackend, SolverError,
-    SolverOptions, Value,
+    SolverOptions, Value, partial_pivot::PartialPivotLu,
 };
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::sparse::linalg::LuError;
@@ -434,6 +434,9 @@ pub struct StaticMatrix {
     klu: Option<crate::KluSolver>,
     /// Threads the Circuit LU may share a large refactorization with.
     team: crate::SharedTeam,
+    /// The factors of the Newton iterations whose Jacobian the pivots of
+    /// `klu` do not suit; none until a first such iteration.
+    partial_pivots: Option<Box<PartialPivotLu>>,
     /// Exact matrix values represented by the current Circuit-LU factors.
     /// Comparing one compact CSC value array is far cheaper than replaying a
     /// numeric factorization for constant-coefficient timesteps.
@@ -860,7 +863,7 @@ fn klu_numeric_action(
     })
 }
 
-fn configure_klu_backend(
+pub(crate) fn configure_klu_backend(
     backend: &mut crate::KluSolver,
     options: SolverOptions,
 ) -> Result<(), SolverError> {
@@ -941,6 +944,39 @@ fn apply_klu_numeric_action(
             Err(error) => Err(error),
         },
     }
+}
+
+/// Factor a Newton iterate with the ordinary factors: replay the pivots they
+/// hold, or choose fresh ones when those meet a zero or overflow. Pivots that
+/// would let the elements grow to the factors' damage are refused with
+/// `PivotGrowth`.
+fn factor_newton_iterate(
+    backend: &mut crate::KluSolver,
+    values: &[Value],
+) -> Result<(), SolverError> {
+    if backend.is_factored() {
+        match backend.refactor_keeping_nonzero_pivots(values) {
+            Err(SolverError::PivotGrowth | SolverError::Overflow) => {}
+            refactored => return refactored,
+        }
+    }
+    match backend.factor_refusing_growth(values) {
+        // Growth past the floating-point range is growth all the same.
+        Err(SolverError::Overflow) => Err(SolverError::PivotGrowth),
+        factored => factored,
+    }
+}
+
+/// What the factors that keep their pivots near the diagonal made of a system.
+#[derive(Debug, Clone, Copy)]
+enum OrdinaryPivots {
+    /// The solution is theirs.
+    Answered,
+    /// Circuit LU cannot answer this system.
+    Refused,
+    /// Their pivots do not suit this Newton iterate. The solution holds their
+    /// best candidate if its backward error is given.
+    Unsuited(Option<BackwardError>),
 }
 
 impl BackwardError {
@@ -1670,6 +1706,135 @@ fn refine_cancelled_solution(
     (MAX_STEPS, last)
 }
 
+/// One real linear system, as the certificate and the refinement read it.
+#[derive(Clone, Copy)]
+struct RealSystem<'a> {
+    csc: &'a SymbolicSparseColMat<usize>,
+    residual_layout: &'a ResidualLayout,
+    values: &'a [Value],
+    values_lo: &'a [Value],
+    rhs: &'a [Value],
+    operation: RealSolveOp,
+}
+
+/// The retained buffers of a system's certificate and refinement. After
+/// [`RealSystem::backward_error`], `residual` holds `b - A*x`.
+struct RefinementScratch<'a> {
+    residual: &'a mut Vec<Value>,
+    gross: &'a mut Vec<Value>,
+    compensation: &'a mut Vec<Value>,
+    row_nnz: &'a mut Vec<usize>,
+    correction: &'a mut Vec<Value>,
+}
+
+impl RealSystem<'_> {
+    fn backward_error(
+        &self,
+        solution: &[Value],
+        scratch: &mut RefinementScratch<'_>,
+    ) -> Result<BackwardError, SolverError> {
+        componentwise_backward_error_with_layout(
+            self.csc,
+            self.residual_layout,
+            self.values,
+            solution,
+            self.rhs,
+            scratch.residual,
+            scratch.gross,
+            scratch.compensation,
+            scratch.row_nnz,
+            self.operation,
+        )
+    }
+
+    /// Solve the system with fresh factors of its values and refine the
+    /// answer: `solution` is then the best candidate they give, and its
+    /// backward error is returned. `None` when they give no finite candidate.
+    fn solve_with_fresh_factors(
+        &self,
+        backend: &mut crate::KluSolver,
+        solution: &mut Vec<Value>,
+        scratch: &mut RefinementScratch<'_>,
+    ) -> Option<BackwardError> {
+        backend.solve(self.rhs, solution).ok()?;
+        if backend.fresh_pivots_lost_digits() {
+            refine_cancelled_solution(
+                backend,
+                self.operation,
+                self.csc,
+                self.residual_layout,
+                self.values,
+                self.values_lo,
+                self.rhs,
+                solution,
+                scratch.residual,
+                scratch.correction,
+                scratch.gross,
+                scratch.compensation,
+                self.operation,
+            );
+        }
+        let error = self.backward_error(solution, scratch).ok()?;
+        if error.accepted() {
+            return Some(error);
+        }
+        let error = self.refine_with_fresh_factors(backend, solution, error, scratch);
+        if !error.accepted()
+            && canonicalize_real_homogeneous_zero_constraints(
+                self.csc,
+                self.residual_layout,
+                self.values,
+                self.rhs,
+                solution,
+                self.operation,
+            )
+        {
+            return self.backward_error(solution, scratch).ok();
+        }
+        Some(error)
+    }
+
+    /// Refine a candidate whose backward error is `error` and whose residual
+    /// is in `scratch` with the factors that produced it, for as long as each
+    /// step halves the certificate's ratio: a step costs a small part of the
+    /// factorization. Leaves the best iterate and returns its backward error.
+    fn refine_with_fresh_factors(
+        &self,
+        backend: &mut crate::KluSolver,
+        solution: &mut [Value],
+        mut error: BackwardError,
+        scratch: &mut RefinementScratch<'_>,
+    ) -> BackwardError {
+        const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
+        loop {
+            if backend.solve(scratch.residual, scratch.correction).is_err() {
+                return error;
+            }
+            // `correction` turns into the refined iterate and `solution`
+            // keeps the one before, which stands if the step is no better.
+            for (refined, &value) in scratch.correction.iter_mut().zip(solution.iter()) {
+                *refined += value;
+            }
+            let correction = std::mem::take(scratch.correction);
+            let refined = self.backward_error(&correction, scratch);
+            *scratch.correction = correction;
+            let Ok(refined) = refined else {
+                return error;
+            };
+            let improvement = refined.acceptance_ratio / error.acceptance_ratio;
+            // Not-a-number improves nothing.
+            if improvement.is_nan() || improvement >= 1.0 {
+                return error;
+            }
+            solution.copy_from_slice(scratch.correction);
+            error = refined;
+            if error.accepted() || improvement > MIN_IMPROVEMENT_FACTOR {
+                return error;
+            }
+        }
+    }
+}
+
 /// Fast, rigorously bounded first-pass residual. The ordinary accumulation is
 /// accepted only when its rounding-error upper bound still fits inside the
 /// shared backward-error tolerance; borderline systems fall through to the
@@ -2264,6 +2429,7 @@ impl StaticMatrix {
             lu: None,
             klu: None,
             team: crate::SharedTeam::default(),
+            partial_pivots: None,
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options: self.solver_options,
@@ -2449,6 +2615,7 @@ impl StaticMatrix {
             lu: None,
             klu: None,
             team: crate::SharedTeam::default(),
+            partial_pivots: None,
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options,
@@ -2580,6 +2747,7 @@ impl StaticMatrix {
         }
         self.lu = restored.lu;
         self.klu = restored.klu;
+        self.partial_pivots = None;
         self.klu_factored_values = restored.klu_factored_values;
         self.klu_oriented_values = restored.klu_oriented_values;
         self.remainders = checkpoint.remainders;
@@ -4802,6 +4970,13 @@ impl StaticMatrix {
     /// tens of milliseconds and stays as a safety net.
     const NEWTON_GENERAL_LU_FALLBACK_MAX_ORDER: usize = 1000;
 
+    /// Solve through Circuit LU. `Ok(false)` leaves the system to faer.
+    ///
+    /// The ordinary factors hold their pivots near the diagonal, where the
+    /// column order keeps the fill low. A Newton iterate whose Jacobian needs
+    /// other pivots goes to [`PartialPivotLu`], and so do the iterations after
+    /// it until their pivots settle. The profiles that reproduce another
+    /// solver keep to that solver's algorithm.
     fn try_solve_klu_operation_into(
         &mut self,
         rhs: &[Value],
@@ -4810,6 +4985,141 @@ impl StaticMatrix {
         factorization: FactorizationRequest,
         miss: CertificateMiss,
     ) -> Result<bool, SolverError> {
+        let options = &self.solver_options;
+        let any_pivots = miss == CertificateMiss::ReturnToNewton
+            && operation == RealSolveOp::Normal
+            && factorization == FactorizationRequest::Automatic
+            && options.circuit_lu_robustness == CircuitLuRobustness::Enhanced
+            && options.numeric_factorization == NumericFactorizationPolicy::ReusePivotSequence
+            && options.circuit_lu_orientation == CircuitLuOrientation::Native;
+        if any_pivots
+            && self
+                .partial_pivots
+                .as_ref()
+                .is_some_and(|lu| lu.in_charge())
+        {
+            if let Some(error) = self.solve_with_partial_pivots(rhs, solution) {
+                self.record_newton_candidate(error);
+                return Ok(true);
+            }
+            // They cannot factor this Jacobian. The ordinary factors decide
+            // whether anything can.
+        }
+        let candidate = match self.solve_with_ordinary_pivots(
+            rhs,
+            solution,
+            operation,
+            factorization,
+            miss,
+            any_pivots,
+        )? {
+            OrdinaryPivots::Answered => {
+                if let Some(partial) = self.partial_pivots.as_mut() {
+                    partial.ordinary_factors_answered();
+                }
+                return Ok(true);
+            }
+            OrdinaryPivots::Refused => return Ok(false),
+            OrdinaryPivots::Unsuited(candidate) => candidate,
+        };
+        self.partial_pivots
+            .get_or_insert_with(Default::default)
+            .take_charge();
+        // No later request may take factors of an earlier Jacobian, or of
+        // pivots given up here, for this system's.
+        if let Some(ordinary) = self.klu.as_mut() {
+            ordinary.discard_factors();
+        }
+        self.klu_factored_values.clear();
+        let mut fresh = Vec::new();
+        if let Some(error) = self.solve_with_partial_pivots(rhs, &mut fresh) {
+            let error = match candidate {
+                Some(kept) if kept.acceptance_ratio <= error.acceptance_ratio => kept,
+                _ => {
+                    *solution = fresh;
+                    error
+                }
+            };
+            self.record_newton_candidate(error);
+            return Ok(true);
+        }
+        let last_resort =
+            self.solve_with_ordinary_pivots(rhs, solution, operation, factorization, miss, false)?;
+        Ok(matches!(last_resort, OrdinaryPivots::Answered))
+    }
+
+    /// Note what a Newton iteration was handed: a miss of the certificate is
+    /// counted, and keeps the stamps' remainders for the next assembly.
+    fn record_newton_candidate(&mut self, error: BackwardError) {
+        self.remainders = RemainderTracking::Latched;
+        if !error.accepted() {
+            self.newton_certificate_misses.record(error, self.nrows);
+        }
+    }
+
+    /// Solve a Newton iteration's system with [`PartialPivotLu`] and return
+    /// the candidate's backward error. `None`, with those factors out of
+    /// charge, when they cannot factor it or give no finite candidate.
+    fn solve_with_partial_pivots(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+    ) -> Option<BackwardError> {
+        let partial = self.partial_pivots.as_mut()?;
+        let timing = self.phase_times.is_some();
+        let started = phase_clock(timing);
+        let factored = partial.factor(
+            self.csc.col_ptr(),
+            self.csc.row_idx(),
+            &self.values,
+            self.solver_options,
+        );
+        if let Some(times) = self.phase_times.as_mut() {
+            times.factor += phase_elapsed(started);
+            times.factorizations += u64::from(matches!(factored, Ok(true)));
+        }
+        let system = RealSystem {
+            csc: &self.csc,
+            residual_layout: &self.residual_layout,
+            values: &self.values,
+            values_lo: &self.values_lo,
+            rhs,
+            operation: RealSolveOp::Normal,
+        };
+        let error = factored.ok().and_then(|_| {
+            system.solve_with_fresh_factors(
+                partial.factors(),
+                solution,
+                &mut RefinementScratch {
+                    residual: &mut self.residual_scratch,
+                    gross: &mut self.residual_gross_scratch,
+                    compensation: &mut self.residual_compensation_scratch,
+                    row_nnz: &mut self.residual_row_nnz_scratch,
+                    correction: &mut self.klu_correction_scratch,
+                },
+            )
+        });
+        if error.is_none() {
+            partial.release();
+        }
+        error
+    }
+
+    /// Solve with the factors that keep their pivots near the diagonal.
+    ///
+    /// `any_pivots` says that the caller has other factors for a Newton
+    /// iterate these do not suit: they then give the iterate up where they
+    /// would otherwise rebuild with maximum partial pivots, whose fill in
+    /// this column order has no useful bound.
+    fn solve_with_ordinary_pivots(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        factorization: FactorizationRequest,
+        miss: CertificateMiss,
+        any_pivots: bool,
+    ) -> Result<OrdinaryPivots, SolverError> {
         let Self {
             nrows,
             csc,
@@ -4852,7 +5162,11 @@ impl StaticMatrix {
         let backend = klu.get_or_insert_with(crate::KluSolver::new);
         backend.set_team(team);
         if let Err(error) = configure_klu_backend(backend, *solver_options) {
-            return if faithful { Err(error) } else { Ok(false) };
+            return if faithful {
+                Err(error)
+            } else {
+                Ok(OrdinaryPivots::Refused)
+            };
         }
         let values_current = values_bitwise_equal(klu_factored_values, values);
         let action = klu_numeric_action(
@@ -4873,15 +5187,26 @@ impl StaticMatrix {
             && let Err(error) = backend.analyze(n, col_ptr, row_idx)
         {
             klu_factored_values.clear();
-            return if faithful { Err(error) } else { Ok(false) };
+            return if faithful {
+                Err(error)
+            } else {
+                Ok(OrdinaryPivots::Refused)
+            };
         }
-        let factored = apply_klu_numeric_action(
-            backend,
-            factor_values,
-            action,
-            solver_options.circuit_lu_robustness,
-            miss == CertificateMiss::ReturnToNewton,
-        );
+        let factored = if any_pivots && action != KluNumericAction::Reuse {
+            match factor_newton_iterate(backend, factor_values) {
+                Err(SolverError::PivotGrowth) => return Ok(OrdinaryPivots::Unsuited(None)),
+                factored => factored,
+            }
+        } else {
+            apply_klu_numeric_action(
+                backend,
+                factor_values,
+                action,
+                solver_options.circuit_lu_robustness,
+                miss == CertificateMiss::ReturnToNewton,
+            )
+        };
         if let Some(times) = phase_times.as_mut() {
             times.factor += phase_elapsed(factor_started);
             if factored.is_ok() {
@@ -4911,7 +5236,7 @@ impl StaticMatrix {
             FALLBACK_LOGGED.call_once(|| {
                 log::warn!("klu backend could not factor this system; using faer fallback");
             });
-            return Ok(false);
+            return Ok(OrdinaryPivots::Refused);
         }
         if action != KluNumericAction::Reuse && !values_current {
             klu_factored_values.resize(values.len(), 0.0);
@@ -4932,7 +5257,7 @@ impl StaticMatrix {
             } else if singular_newton_iterate(&error) {
                 Err(SolverError::SingularMatrix)
             } else {
-                Ok(false)
+                Ok(OrdinaryPivots::Refused)
             };
         }
         // A pivot that lost its digits leaves an error no residual test sees,
@@ -4976,7 +5301,7 @@ impl StaticMatrix {
                 solution,
                 operation,
             );
-            return Ok(true);
+            return Ok(OrdinaryPivots::Answered);
         }
         let mut backward_error = match componentwise_backward_error_impl(
             Some(team),
@@ -4993,10 +5318,10 @@ impl StaticMatrix {
             operation,
         ) {
             Ok(error) => error,
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(OrdinaryPivots::Refused),
         };
         if backward_error.accepted() {
-            return Ok(true);
+            return Ok(OrdinaryPivots::Answered);
         }
         *remainders = RemainderTracking::Latched;
         let mut candidate_error = backward_error;
@@ -5021,7 +5346,7 @@ impl StaticMatrix {
                 return if singular_newton_iterate(&error) {
                     Err(SolverError::SingularMatrix)
                 } else {
-                    Ok(false)
+                    Ok(OrdinaryPivots::Refused)
                 };
             }
             for (value, &delta) in solution.iter_mut().zip(klu_correction_scratch.iter()) {
@@ -5030,7 +5355,7 @@ impl StaticMatrix {
                     return if newton_fails_closed {
                         Err(SolverError::SingularMatrix)
                     } else {
-                        Ok(false)
+                        Ok(OrdinaryPivots::Refused)
                     };
                 }
                 *value = refined;
@@ -5048,10 +5373,10 @@ impl StaticMatrix {
                 operation,
             ) {
                 Ok(error) => error,
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(OrdinaryPivots::Refused),
             };
             if refined_error.accepted() {
-                return Ok(true);
+                return Ok(OrdinaryPivots::Answered);
             }
             candidate_error = refined_error;
             if refined_error.acceptance_ratio
@@ -5082,10 +5407,10 @@ impl StaticMatrix {
                 operation,
             ) {
                 Ok(error) => error,
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(OrdinaryPivots::Refused),
             };
             if canonical_error.accepted() {
-                return Ok(true);
+                return Ok(OrdinaryPivots::Answered);
             }
             candidate_error = canonical_error;
         }
@@ -5093,7 +5418,7 @@ impl StaticMatrix {
             // An unexcited cycle's LU remnants are left to the faer fallback,
             // which projects them only once its own certificate has failed.
             // Projecting them here would replace a solve that faer certifies.
-            return Ok(false);
+            return Ok(OrdinaryPivots::Refused);
         }
 
         // Pivots reused from an earlier Jacobian may no longer suit this one.
@@ -5102,6 +5427,44 @@ impl StaticMatrix {
         // has the smaller backward error.
         if backend.reused_pivots_show_damaging_growth(factor_values) {
             let repivot_started = phase_clock(timing);
+            if any_pivots {
+                let repivoted = backend.factor_refusing_growth(factor_values);
+                if let Some(times) = phase_times.as_mut() {
+                    times.factor += phase_elapsed(repivot_started);
+                    times.factorizations += u64::from(repivoted.is_ok());
+                }
+                let system = RealSystem {
+                    csc,
+                    residual_layout,
+                    values,
+                    values_lo,
+                    rhs,
+                    operation,
+                };
+                let mut fresh = Vec::new();
+                if repivoted.is_ok()
+                    && let Some(error) = system.solve_with_fresh_factors(
+                        backend,
+                        &mut fresh,
+                        &mut RefinementScratch {
+                            residual: residual_scratch,
+                            gross: residual_gross_scratch,
+                            compensation: residual_compensation_scratch,
+                            row_nnz: residual_row_nnz_scratch,
+                            correction: klu_correction_scratch,
+                        },
+                    )
+                    && error.acceptance_ratio < candidate_error.acceptance_ratio
+                {
+                    *solution = fresh;
+                    candidate_error = error;
+                }
+                return Ok(if candidate_error.accepted() {
+                    OrdinaryPivots::Answered
+                } else {
+                    OrdinaryPivots::Unsuited(Some(candidate_error))
+                });
+            }
             let repivoted = backend
                 .factor(factor_values)
                 .and_then(|()| match backend_operation {
@@ -5131,13 +5494,13 @@ impl StaticMatrix {
             {
                 solution.copy_from_slice(klu_correction_scratch);
                 if repivoted_error.accepted() {
-                    return Ok(true);
+                    return Ok(OrdinaryPivots::Answered);
                 }
                 candidate_error = repivoted_error;
             }
         }
         newton_certificate_misses.record(candidate_error, n);
-        Ok(true)
+        Ok(OrdinaryPivots::Answered)
     }
 
     /// Solve Ax = b via dense Gaussian elimination.
