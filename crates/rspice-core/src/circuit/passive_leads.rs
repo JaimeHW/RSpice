@@ -286,6 +286,19 @@ impl CircuitData {
         base
     }
 
+    /// The lead of the device that solved branch `branch` belongs to carries more than the
+    /// branch's own current.
+    pub(crate) fn branch_shares_its_lead(&self, branch: usize) -> bool {
+        let leads = self.passive_leads.as_ref();
+        leads.is_some_and(|leads| leads.branches.contains_key(&branch))
+    }
+
+    /// The lead of capacitor `index` carries more than its plate current.
+    pub(crate) fn capacitor_shares_its_lead(&self, index: usize) -> bool {
+        let leads = self.passive_leads.as_ref();
+        leads.is_some_and(|leads| leads.capacitors.contains_key(&index))
+    }
+
     #[inline]
     pub(crate) fn transient_lead_current(
         &self,

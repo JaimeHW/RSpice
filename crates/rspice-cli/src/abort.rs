@@ -116,6 +116,10 @@ impl AbortSignal for ProcessAbort {
     fn abort_reason(&self) -> rspice_core::AbortReason {
         process_abort_reason()
     }
+
+    fn observes_transient_samples(&self) -> bool {
+        false
+    }
 }
 
 /// The engine's view of why this process is stopping.
@@ -155,6 +159,10 @@ impl AbortSignal for ProgressAbort<'_> {
 
     fn abort_reason(&self) -> rspice_core::AbortReason {
         process_abort_reason()
+    }
+
+    fn observes_transient_samples(&self) -> bool {
+        false
     }
 
     fn observe_progress(&self, fraction: f64) {

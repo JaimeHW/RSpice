@@ -1172,6 +1172,8 @@ mod breakpoints;
 mod result_rows;
 pub(in crate::engine) use result_rows::SavedDeviceOps;
 use result_rows::{TransientRowLayout, TransientRows};
+mod row_sources;
+use row_sources::{RowPoint, RowSources};
 mod conduction_change;
 mod current_limits;
 mod impulses;
@@ -1418,7 +1420,6 @@ struct TransientSampleSources<'a> {
     source_side: SourceTimeSide,
     mosfet_history: &'a MosfetTransientHistory,
     jfet_history: &'a JfetTransientHistory,
-    derived_branches: &'a [DerivedTransientBranchCurrent],
     bjt_history: &'a BjtTransientHistory,
     diode_history: &'a DiodeTransientHistory,
     charges: ChargeHistories<'a>,
@@ -1437,6 +1438,7 @@ struct ChargeHistories<'a> {
 /// How much of it the run asked to keep.
 #[derive(Clone, Copy)]
 struct TransientCaptureRequest<'a> {
+    row_sources: &'a RowSources,
     current_limits: &'a [current_limits::CurrentLimit],
     record_device_op_traces: bool,
     saved_device_ops: Option<&'a SavedDeviceOps<'a>>,
@@ -3044,6 +3046,27 @@ impl Engine {
         (v_pos - v_neg) * conductance
     }
 
+    #[inline]
+    fn vccs_output_current(
+        circuit: &crate::circuit::CircuitData,
+        solution: &[Value],
+        index: usize,
+    ) -> Result<Value, SimulationError> {
+        let source = &circuit.vccs;
+        source
+            .current_at_control_voltage(
+                index,
+                Self::solution_node_voltage(solution, source.ctrl_pos[index]),
+                Self::solution_node_voltage(solution, source.ctrl_neg[index]),
+            )
+            .map_err(|error| {
+                SimulationError::Circuit(format!(
+                    "VCCS '{}' current output failed: {error:?}",
+                    source.names[index]
+                ))
+            })
+    }
+
     fn derived_transient_branch_current(
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
@@ -3068,19 +3091,7 @@ impl Engine {
                 .current_sources
                 .value_at_time_on_side(branch.index, time, side),
             DerivedTransientBranchCurrentKind::VoltageControlledCurrentSource => {
-                let source = &circuit.vccs;
-                source
-                    .current_at_control_voltage(
-                        branch.index,
-                        Self::solution_node_voltage(solution, source.ctrl_pos[branch.index]),
-                        Self::solution_node_voltage(solution, source.ctrl_neg[branch.index]),
-                    )
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "VCCS '{}' current output failed: {error:?}",
-                            source.names[branch.index]
-                        ))
-                    })?
+                Self::vccs_output_current(circuit, solution, branch.index)?
             }
             DerivedTransientBranchCurrentKind::CurrentControlledCurrentSource => {
                 let source = &circuit.cccs;
@@ -3383,6 +3394,7 @@ impl Engine {
         request: TransientCaptureRequest<'_>,
     ) -> Result<usize, SimulationError> {
         let TransientCaptureRequest {
+            row_sources,
             current_limits,
             record_device_op_traces,
             saved_device_ops,
@@ -3394,7 +3406,6 @@ impl Engine {
             source_side,
             mosfet_history,
             jfet_history,
-            derived_branches,
             bjt_history,
             diode_history,
             charges: _,
@@ -3434,19 +3445,8 @@ impl Engine {
         if let Some(trace) = integral_trace {
             added_values = added_values.saturating_add(trace.borrow_mut().record(circuit)?);
         }
-        match step_slot {
-            Some(slot) => rows.gather().1[slot] = step_size,
-            None => result.step_sizes.push(step_size),
-        }
-        // The saved values are gathered into the run's reused row buffer in
-        // slot order, voltages then currents, and written as one row.
-        let (layout, row) = rows.gather();
-        let saved_voltages = layout.voltage_nodes().len();
-        for (value, &node) in row.iter_mut().zip(layout.voltage_nodes()) {
-            *value = solution.get(node).copied().unwrap_or(0.0);
-        }
-        if keeps_rows {
-            added_values = added_values.saturating_add(saved_voltages);
+        if step_slot.is_none() {
+            result.step_sizes.push(step_size);
         }
         for (index, binding) in circuit.xyce_memristors.iter_mut().enumerate() {
             let trace = result.store_traces.get_mut(index).ok_or_else(|| {
@@ -3468,40 +3468,27 @@ impl Engine {
             }
         }
 
-        // Report solved currents plus any explicit passive shunts. A
-        // Xyce IC capacitor's branch is now its physical terminal-KCL current,
-        // so post-solving reconstruction would only discard precision. A
-        // derived branch follows the solved ones and is evaluated here, after
-        // the memristor stores above, as it always was.
-        let solved_branch_count = circuit.num_branches();
+        // The saved values are gathered into the run's reused row buffer and
+        // written as one row. They are the solved currents plus any explicit
+        // passive shunts. A Xyce IC capacitor's branch is now its physical
+        // terminal-KCL current, so post-solving reconstruction would only
+        // discard precision.
         let (layout, row) = rows.gather();
-        for (value, &branch) in row[saved_voltages..]
-            .iter_mut()
-            .zip(layout.current_branches())
-        {
-            *value = match branch.checked_sub(solved_branch_count) {
-                None => {
-                    let value = solution.get(num_nodes + branch).copied().unwrap_or(0.0);
-                    circuit.transient_lead_current(branch, solution, value)
-                }
-                Some(derived) => {
-                    let branch = derived_branches.get(derived).ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "transient branch trace {branch} has no derived current"
-                        ))
-                    })?;
-                    Self::derived_transient_branch_current(
-                        circuit,
-                        solution,
-                        (time, source_side),
-                        Some(diode_history),
-                        *branch,
-                    )?
-                }
-            };
-        }
+        row_sources.fill(
+            circuit,
+            RowPoint {
+                solution,
+                time,
+                source_side,
+                step_size,
+                diode_history,
+            },
+            row,
+        )?;
         if keeps_rows {
-            added_values = added_values.saturating_add(layout.current_branches().len());
+            added_values = added_values
+                .saturating_add(layout.voltage_nodes().len())
+                .saturating_add(layout.current_branches().len());
         }
         if !current_limits.is_empty() {
             added_values = added_values.saturating_add(current_limits::write(
@@ -9160,7 +9147,6 @@ impl Engine {
                     source_side: restart_source_side,
                     mosfet_history: &mosfet_history,
                     jfet_history: &jfet_history,
-                    derived_branches: &derived_branch_currents,
                     bjt_history: &bjt_history,
                     diode_history: &diode_history,
                     charges: ChargeHistories {
@@ -9178,6 +9164,13 @@ impl Engine {
             events.declare_recorded(&mut rows, &result)?;
         }
         rows.start()?;
+        let row_sources = RowSources::new(
+            rows.layout(),
+            &circuit,
+            &derived_branch_currents,
+            solution.len(),
+        )?;
+        let samples_observed = abort.observes_transient_samples();
         // The network load serves no circuit with event nets, so its points
         // have none to publish.
         let points_publish_events = record_xspice_event_traces && network_load.is_none();
@@ -9198,6 +9191,7 @@ impl Engine {
                         },
                         $sources,
                         TransientCaptureRequest {
+                            row_sources: &row_sources,
                             current_limits: &current_limits,
                             record_device_op_traces,
                             saved_device_ops,
@@ -9210,27 +9204,32 @@ impl Engine {
         }
         macro_rules! commit_accepted_row {
             ($circuit:expr, $time:expr) => {
-                retained_result_values = self.commit_accepted_transient_point(
-                    &mut result,
-                    &rows,
-                    $circuit,
-                    $time,
-                    TransientEventCapture {
-                        changes: &mut event_changes,
-                        points: &mut event_trace_points,
-                        record_traces: points_publish_events,
-                        digital_snapshot: &mut digital_snapshot,
-                        digital_event_codes: &mut digital_event_codes,
-                        real_snapshot: &mut real_snapshot,
-                        digital_trace_indices: &mut digital_trace_indices,
-                        real_trace_indices: &mut real_trace_indices,
-                        retained_event_nodes: &capture_plan.event_nodes,
-                        sample_buses: &sample_buses,
-                        hdl_variables: &mut hdl_variables,
-                    },
-                    retained_result_values,
-                    abort,
-                )?;
+                if points_publish_events || samples_observed {
+                    retained_result_values = self.commit_accepted_transient_point(
+                        &mut result,
+                        &rows,
+                        $circuit,
+                        $time,
+                        TransientEventCapture {
+                            changes: &mut event_changes,
+                            points: &mut event_trace_points,
+                            record_traces: points_publish_events,
+                            digital_snapshot: &mut digital_snapshot,
+                            digital_event_codes: &mut digital_event_codes,
+                            real_snapshot: &mut real_snapshot,
+                            digital_trace_indices: &mut digital_trace_indices,
+                            real_trace_indices: &mut real_trace_indices,
+                            retained_event_nodes: &capture_plan.event_nodes,
+                            sample_buses: &sample_buses,
+                            hdl_variables: &mut hdl_variables,
+                        },
+                        retained_result_values,
+                        abort,
+                    )?;
+                } else {
+                    // Nothing hears of the point: what is left is the check.
+                    self.ensure_transient_result_limits(retained_result_values)?;
+                }
                 if let Some(events) = sink_events.as_mut() {
                     events.gathered(&mut rows, &mut result, &mut retained_result_values)?;
                 }
@@ -9376,10 +9375,7 @@ impl Engine {
                             point.solution,
                             point.time,
                             point.dt,
-                            point.histories.sample_sources(
-                                SourceTimeSide::Published,
-                                &derived_branch_currents
-                            )
+                            point.histories.sample_sources(SourceTimeSide::Published)
                         );
                         commit_accepted_row!(point.circuit, point.time);
                         Ok(!rows.stopped())
@@ -14042,7 +14038,6 @@ impl Engine {
                                 source_side: trial_source_side,
                                 mosfet_history: &row.mosfet,
                                 jfet_history: &row.jfet,
-                                derived_branches: &derived_branch_currents,
                                 bjt_history: &row.bjt,
                                 diode_history: &row.diode,
                                 charges: ChargeHistories {
@@ -14060,7 +14055,6 @@ impl Engine {
                                 source_side: trial_source_side,
                                 mosfet_history: &mosfet_history,
                                 jfet_history: &jfet_history,
-                                derived_branches: &derived_branch_currents,
                                 bjt_history: &bjt_history,
                                 diode_history: &diode_history,
                                 charges: ChargeHistories {
@@ -14097,7 +14091,6 @@ impl Engine {
                                     source_side: SourceTimeSide::RightLimit,
                                     mosfet_history: &mosfet_history,
                                     jfet_history: &jfet_history,
-                                    derived_branches: &derived_branch_currents,
                                     bjt_history: &bjt_history,
                                     diode_history: &diode_history,
                                     charges: ChargeHistories {
@@ -14917,7 +14910,6 @@ impl Engine {
                         source_side: trial_source_side,
                         mosfet_history: &row.mosfet,
                         jfet_history: &row.jfet,
-                        derived_branches: &derived_branch_currents,
                         bjt_history: &row.bjt,
                         diode_history: &row.diode,
                         charges: ChargeHistories {
@@ -14935,7 +14927,6 @@ impl Engine {
                         source_side: trial_source_side,
                         mosfet_history: &mosfet_history,
                         jfet_history: &jfet_history,
-                        derived_branches: &derived_branch_currents,
                         bjt_history: &bjt_history,
                         diode_history: &diode_history,
                         charges: ChargeHistories {
@@ -14972,7 +14963,6 @@ impl Engine {
                             source_side: SourceTimeSide::RightLimit,
                             mosfet_history: &mosfet_history,
                             jfet_history: &jfet_history,
-                            derived_branches: &derived_branch_currents,
                             bjt_history: &bjt_history,
                             diode_history: &diode_history,
                             charges: ChargeHistories {

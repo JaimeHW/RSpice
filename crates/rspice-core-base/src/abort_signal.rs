@@ -359,6 +359,15 @@ pub trait AbortSignal: Send + Sync {
     /// attempts never cross this boundary. The default is intentionally inert
     /// so non-interactive engine users pay no allocation or transport cost.
     fn observe_transient_sample(&self, _sample: TransientSample<'_>) {}
+
+    /// Whether [`observe_transient_sample`](Self::observe_transient_sample) does anything here.
+    ///
+    /// The engine asks once a run, and puts no samples together for a signal that says it
+    /// ignores them: on a small circuit that is a noticeable part of a step. Wrappers must
+    /// forward the question with the hook.
+    fn observes_transient_samples(&self) -> bool {
+        true
+    }
 }
 
 //=============================================================================
@@ -377,6 +386,10 @@ pub struct NoAbort;
 impl AbortSignal for NoAbort {
     #[inline(always)]
     fn is_aborted(&self) -> bool {
+        false
+    }
+
+    fn observes_transient_samples(&self) -> bool {
         false
     }
 }
@@ -443,6 +456,10 @@ impl AbortSignal for AtomicAbort {
     fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::SeqCst)
     }
+
+    fn observes_transient_samples(&self) -> bool {
+        false
+    }
 }
 
 /// Share one flag across threads without borrowing it.
@@ -451,6 +468,10 @@ impl AbortSignal for Arc<AtomicAbort> {
     fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::SeqCst)
     }
+
+    fn observes_transient_samples(&self) -> bool {
+        false
+    }
 }
 
 /// Drive aborts from a plain `std` atomic a frontend already owns.
@@ -458,6 +479,10 @@ impl AbortSignal for Arc<AtomicBool> {
     #[inline(always)]
     fn is_aborted(&self) -> bool {
         self.load(Ordering::SeqCst)
+    }
+
+    fn observes_transient_samples(&self) -> bool {
+        false
     }
 }
 
@@ -486,6 +511,10 @@ impl<T: AbortSignal + ?Sized> AbortSignal for &T {
     fn observe_transient_sample(&self, sample: TransientSample<'_>) {
         (*self).observe_transient_sample(sample);
     }
+
+    fn observes_transient_samples(&self) -> bool {
+        (*self).observes_transient_samples()
+    }
 }
 
 /// Accept an owned, type-erased signal.
@@ -513,6 +542,10 @@ impl AbortSignal for Box<dyn AbortSignal + '_> {
     fn observe_transient_sample(&self, sample: TransientSample<'_>) {
         self.as_ref().observe_transient_sample(sample);
     }
+
+    fn observes_transient_samples(&self) -> bool {
+        self.as_ref().observes_transient_samples()
+    }
 }
 
 /// Accept a shared, type-erased signal.
@@ -539,6 +572,10 @@ impl AbortSignal for Arc<dyn AbortSignal + '_> {
 
     fn observe_transient_sample(&self, sample: TransientSample<'_>) {
         self.as_ref().observe_transient_sample(sample);
+    }
+
+    fn observes_transient_samples(&self) -> bool {
+        self.as_ref().observes_transient_samples()
     }
 }
 

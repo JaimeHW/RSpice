@@ -78,6 +78,9 @@ impl AbortSignal for StudyStage<'_, '_> {
     fn observe_transient_sample(&self, sample: TransientSample<'_>) {
         self.study.parent.observe_transient_sample(sample);
     }
+    fn observes_transient_samples(&self) -> bool {
+        self.study.parent.observes_transient_samples()
+    }
     fn observe_phase(&self, phase: crate::abort_signal::EnginePhase) {
         self.study.parent.observe_phase(phase);
     }

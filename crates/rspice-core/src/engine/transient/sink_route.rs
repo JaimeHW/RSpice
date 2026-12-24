@@ -89,13 +89,13 @@ impl ResultSink for StopLatch<'_> {
 
     #[inline]
     fn row(&mut self, x: f64, values: &[f64]) -> Result<(), SinkStop> {
-        let written = self.sink.row(x, values);
-        if let Err(stop) = &written
-            && self.stop.is_none()
-        {
-            self.stop = Some(stop.clone());
+        match self.sink.row(x, values) {
+            Ok(()) => Ok(()),
+            Err(stop) => {
+                self.stop.get_or_insert_with(|| stop.clone());
+                Err(stop)
+            }
         }
-        written
     }
 
     fn amend_open_row(&mut self, row: u64, column: u32, value: f64) -> Result<(), SinkStop> {

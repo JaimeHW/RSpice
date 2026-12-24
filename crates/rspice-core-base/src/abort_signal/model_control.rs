@@ -192,6 +192,9 @@ impl crate::AbortSignal for ModelRunSignal<'_> {
     fn observe_transient_sample(&self, sample: crate::abort_signal::TransientSample<'_>) {
         self.parent.observe_transient_sample(sample);
     }
+    fn observes_transient_samples(&self) -> bool {
+        self.parent.observes_transient_samples()
+    }
 }
 
 #[cfg(test)]

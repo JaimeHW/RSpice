@@ -138,6 +138,7 @@ pub struct ResourceLimitError {
 impl ResourceLimitError {
     /// Check one observed amount against a limit.
     #[doc(hidden)]
+    #[inline]
     pub fn ensure(resource: ResourceKind, requested: usize, limit: usize) -> Result<(), Self> {
         if requested <= limit {
             Ok(())

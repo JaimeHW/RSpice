@@ -33,16 +33,14 @@ pub(super) struct TransientDeviceHistories<'a> {
 
 impl TransientDeviceHistories<'_> {
     /// What a row of the result at their point reads of them.
-    pub(super) fn sample_sources<'a>(
-        &'a self,
+    pub(super) fn sample_sources(
+        &self,
         source_side: crate::circuit::SourceTimeSide,
-        derived_branches: &'a [DerivedTransientBranchCurrent],
-    ) -> TransientSampleSources<'a> {
+    ) -> TransientSampleSources<'_> {
         TransientSampleSources {
             source_side,
             mosfet_history: self.mosfet,
             jfet_history: self.jfet,
-            derived_branches,
             bjt_history: self.bjt,
             diode_history: self.diode,
             charges: ChargeHistories {
