@@ -202,7 +202,11 @@ impl NetworkLoad {
         let first_slope = PER_JUNCTION * diodes.len();
         let conductances = first_slope + SLOPES * mosfets.len();
         let largest = matrix.values_mut().len().max(branches).max(conductances);
-        if engine.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
+        if engine
+            .config
+            .resolved_transient_numerical_policy()
+            .nonlinear
+            == NonlinearPolicy::Xyce
             || !circuit.has_network_transient_load()
             || largest >= LEAVES as usize
         {

@@ -5720,7 +5720,7 @@ impl Engine {
                     tstop,
                     tstep_hint: max_step,
                     rules: circuit.independent_source_rules(self.config.spice_dialect),
-                    timestep: self.config.resolved_numerical_policy().timestep,
+                    timestep: self.config.resolved_transient_numerical_policy().timestep,
                 },
                 &mut breakpoints,
                 abort,

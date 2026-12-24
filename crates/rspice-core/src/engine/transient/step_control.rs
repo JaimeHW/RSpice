@@ -168,22 +168,26 @@ impl Engine {
         &self,
         startup_recovery: bool,
     ) -> usize {
-        let standard_budget = match self.config.resolved_numerical_policy().nonlinear {
-            // Xyce's NOX transient parameter set owns an independent MAXSTEP
-            // budget whose 7.10 default is 20.
-            NonlinearPolicy::Xyce => self
-                .config
-                .transient_nonlinear_max_iterations
-                .unwrap_or(20)
-                .max(1),
-            // ngspice's NIiter() raises any smaller iteration limit to 100
-            // (niiter.c) for every Newton solve, transient timepoints included.
-            NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self
-                .config
-                .transient_max_iterations
-                .max(1)
-                .max(NGSPICE_NIITER_MIN_ITERATIONS),
-        };
+        // A separate, explicit NONLIN-TRAN MAXSTEP is a hard budget.
+        // NIiter's floor still applies to ITL4 in its absence.
+        let standard_budget = self
+            .config
+            .transient_nonlinear_max_iterations
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().nonlinear {
+                    // Xyce's NOX transient parameter set owns an independent MAXSTEP
+                    // budget whose 7.10 default is 20.
+                    NonlinearPolicy::Xyce => 20,
+                    // ngspice's NIiter() raises any smaller iteration limit to 100
+                    // (niiter.c) for every Newton solve, transient timepoints included.
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self
+                        .config
+                        .transient_max_iterations
+                        .max(1)
+                        .max(NGSPICE_NIITER_MIN_ITERATIONS),
+                },
+            )
+            .max(1);
         if startup_recovery {
             standard_budget.min(128)
         } else {

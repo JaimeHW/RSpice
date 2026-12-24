@@ -2400,7 +2400,7 @@ impl Engine {
         config: &super::SimulationConfig,
         circuit: &crate::circuit::CircuitData,
     ) -> bool {
-        config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
+        config.resolved_transient_numerical_policy().nonlinear == NonlinearPolicy::Xyce
             && !config.transient_nonlinear_nox.unwrap_or(false)
             // Shared LEVEL=2 magnetic residuals require coupled correction
             // equations. A tiny LEVEL=1 vacuum coefficient likewise needs
@@ -2420,7 +2420,13 @@ impl Engine {
         time: Value,
         global_max_step: Value,
     ) -> Value {
-        let policy = self.config.resolved_numerical_policy().timestep;
+        // Explicit USEDEVICEMAX requests Xyce VSRC ceilings on the selected
+        // controller. A false value disables source-provided caps.
+        let policy = match self.config.transient_use_device_max_timestep {
+            Some(false) => return global_max_step,
+            Some(true) => TimestepPolicy::Xyce,
+            None => self.config.resolved_transient_numerical_policy().timestep,
+        };
         if policy == TimestepPolicy::Native {
             return [
                 circuit.voltage_sources.waveform_max_timestep_at(time),
@@ -2429,13 +2435,6 @@ impl Engine {
             .into_iter()
             .flatten()
             .fold(global_max_step, Value::min);
-        }
-        if !self
-            .config
-            .transient_use_device_max_timestep
-            .unwrap_or(true)
-        {
-            return global_max_step;
         }
 
         circuit
@@ -4156,7 +4155,7 @@ impl Engine {
             BreakpointWindow {
                 tstop,
                 tstep_hint: source_step_hint,
-                timestep: self.config.resolved_numerical_policy().timestep,
+                timestep: self.config.resolved_transient_numerical_policy().timestep,
                 rules: circuit.independent_source_rules(self.config.spice_dialect),
             },
             (!selected.is_empty()).then_some(&selected),
@@ -5374,7 +5373,7 @@ impl Engine {
             Self::validate_checkpoint_noise(netlist, checkpoint)?;
         }
         let trapezoidal_xmu =
-            if self.config.resolved_numerical_policy().timestep == TimestepPolicy::Xyce {
+            if self.config.resolved_transient_numerical_policy().timestep == TimestepPolicy::Xyce {
                 0.5
             } else {
                 netlist.options.xmu.unwrap_or(0.5)
@@ -6072,7 +6071,7 @@ impl Engine {
             || image.map_or(0.0, |image| image.time),
             |checkpoint| checkpoint.time,
         );
-        let numerical = self.config.resolved_numerical_policy();
+        let numerical = self.config.resolved_transient_numerical_policy();
         let source_rules = circuit.independent_source_rules(self.config.spice_dialect);
         if source_rules.dialect == SpiceDialect::Xyce {
             // A resumed source must observe the tolerance belonging to the
@@ -20140,6 +20139,39 @@ D1 D 0 DMOD
             Engine::source_ramp_tracking_delta(&jfet_circuit, 0.35, best),
             0.35
         );
+    }
+
+    #[test]
+    fn numerical_policy_applies_shared_device_and_iteration_limits() {
+        use crate::config::NumericalPolicy;
+        for policy in [
+            NumericalPolicy::NATIVE,
+            NumericalPolicy::NGSPICE,
+            NumericalPolicy::XYCE,
+        ] {
+            for (value, maximum) in [(0, 1.0), (1, 0.1)] {
+                let deck = Netlist::parse(&format!(
+                    "limits\nV1 in 0 PULSE(0 1 1 1 1 4 10)\nR1 in 0 1k\n.options TIMEINT USEDEVICEMAX={value}\n.options NONLIN-TRAN MAXSTEP=7\n.end\n"
+                )).unwrap();
+                let engine = Engine::new(SimulationConfig::default().with_numerical_policy(policy))
+                    .resolved_for_netlist(&deck);
+                let mut circuit = engine.build_circuit(&deck).unwrap();
+                circuit.set_independent_source_context(
+                    crate::circuit::SourceTimeBasis {
+                        tstep: 0.01,
+                        tstop: 10.0,
+                    },
+                    engine.source_rules(&deck),
+                    engine.config.resource_limits,
+                );
+                assert_eq!(engine.config.resolved_transient_numerical_policy(), policy);
+                assert_eq!(engine.transient_newton_iteration_budget(false), 7);
+                assert_eq!(
+                    engine.transient_device_max_timestep(&circuit, 0., 1.),
+                    maximum
+                );
+            }
+        }
     }
 
     #[test]

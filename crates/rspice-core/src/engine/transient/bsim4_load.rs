@@ -478,7 +478,11 @@ impl Bsim4TransientLoad {
         rhs: &mut [Value],
         baseline_diag_gmin: Value,
     ) -> Option<Self> {
-        if engine.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
+        if engine
+            .config
+            .resolved_transient_numerical_policy()
+            .nonlinear
+            == NonlinearPolicy::Xyce
             || !circuit.has_bsim4_transient_load()
         {
             return None;

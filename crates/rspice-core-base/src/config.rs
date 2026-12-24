@@ -1298,6 +1298,8 @@ impl SimulationConfig {
         self
     }
 
+    /// Algorithms independent of transient-only requests. In particular a
+    /// NONLIN-TRAN request cannot alter an unrelated DC operating point.
     #[inline]
     #[must_use]
     pub const fn resolved_numerical_policy(&self) -> NumericalPolicy {
@@ -1307,11 +1309,56 @@ impl SimulationConfig {
         }
     }
 
+    /// The requested algorithms after applying controller-specific options.
+    /// Keep the request in `numerical_policy` so a caller can inspect which
+    /// axes changed. The legacy path keeps its historical behavior until the
+    /// common solver has been qualified.
+    #[inline]
+    #[must_use]
+    pub const fn resolved_transient_numerical_policy(&self) -> NumericalPolicy {
+        let Some(mut policy) = self.numerical_policy else {
+            return NumericalPolicy::legacy(self.spice_dialect);
+        };
+
+        // Only OneStep implements iteration-based error control, the span
+        // floor and Xyce's order/restart controls. Generic LTE tolerances,
+        // DELMAX and USEDEVICEMAX never require changing integrators.
+        if !matches!(policy.timestep, TimestepPolicy::Xyce)
+            && (matches!(
+                self.transient_error_control,
+                TransientErrorControl::NonlinearIterations
+            ) || matches!(self.transient_min_steps_between_breakpoints, Some(1..))
+                || self.transient_timeint_min_order != 1
+                || self.transient_timeint_max_order != 2
+                || self.transient_timeint_nlmin != XYCE_DEFAULT_NLMIN
+                || self.transient_timeint_nlmax != XYCE_DEFAULT_NLMAX
+                || !self.transient_new_bp_stepping
+                || self.transient_timesteps_reversal)
+        {
+            policy.timestep = TimestepPolicy::Xyce;
+        }
+
+        // Weighted full-vector corrections and the NOX status tests have
+        // no native equivalent. MAXSTEP and device convergence are shared.
+        if !matches!(policy.nonlinear, NonlinearPolicy::Xyce)
+            && (self.transient_nonlinear_reltol.is_some()
+                || self.transient_nonlinear_abstol.is_some()
+                || self.transient_nonlinear_deltaxtol.is_some()
+                || self.transient_nonlinear_rhstol.is_some()
+                || self.transient_nonlinear_nox.is_some()
+                || self.transient_nonlinear_near_convergence.is_some()
+                || self.transient_nonlinear_small_update.is_some())
+        {
+            policy.nonlinear = NonlinearPolicy::Xyce;
+        }
+        policy
+    }
+
     #[inline]
     #[must_use]
     pub fn resolved_transient_lte_reference(&self) -> TransientLteReference {
         self.transient_lte_reference.unwrap_or_else(|| {
-            self.resolved_numerical_policy()
+            self.resolved_transient_numerical_policy()
                 .timestep
                 .default_lte_reference()
         })
@@ -1321,7 +1368,7 @@ impl SimulationConfig {
     /// span. `ERROPTION=1` makes the metadata default of ten active only when
     /// the deck omitted `MINTIMESTEPSBP`; an authored zero disables it.
     pub fn effective_transient_min_steps_between_breakpoints(&self) -> Option<usize> {
-        if self.resolved_numerical_policy().timestep != TimestepPolicy::Xyce {
+        if self.resolved_transient_numerical_policy().timestep != TimestepPolicy::Xyce {
             return None;
         }
         match self.transient_min_steps_between_breakpoints {
@@ -1356,7 +1403,7 @@ impl SimulationConfig {
     #[must_use]
     pub fn resolved_transient_trtol(&self) -> Value {
         match (
-            self.resolved_numerical_policy().timestep,
+            self.resolved_transient_numerical_policy().timestep,
             self.transient_trtol,
         ) {
             (TimestepPolicy::Native | TimestepPolicy::Ngspice, Some(trtol)) => trtol,

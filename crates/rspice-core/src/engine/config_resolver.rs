@@ -132,7 +132,9 @@ pub fn resolve_simulation_config(
     let mut transient_nonlinear_nox = base.transient_nonlinear_nox;
     let mut transient_nonlinear_near_convergence = base.transient_nonlinear_near_convergence;
     let mut transient_nonlinear_small_update = base.transient_nonlinear_small_update;
-    let mut transient_lte_reference = base.resolved_transient_lte_reference();
+    // The default depends on the selected controller after all TIMEINT
+    // options and caller overrides have been resolved.
+    let mut transient_lte_reference = base.transient_lte_reference;
     let mut transient_new_bp_stepping = base.transient_new_bp_stepping;
     let mut ramptime = base.ramptime;
     let mut digital_delay_type = base.digital_delay_type;
@@ -292,7 +294,7 @@ pub fn resolve_simulation_config(
             transient_nonlinear_small_update = Some(accept);
         }
         if let Some(reference) = opts.transient_lte_reference {
-            transient_lte_reference = reference;
+            transient_lte_reference = Some(reference);
         }
         if let Some(enabled) = opts.transient_new_bp_stepping {
             transient_new_bp_stepping = enabled;
@@ -448,17 +450,12 @@ pub fn resolve_simulation_config(
         .or_else(|| netlist_options.and_then(|options| options.spice_dialect))
     {
         resolved = resolved.with_spice_dialect(dialect);
-        if base.transient_lte_reference.is_none()
-            && netlist_options.is_none_or(|options| options.transient_lte_reference.is_none())
-        {
-            transient_lte_reference = resolved.resolved_transient_lte_reference();
-        }
     }
     if let Some(model) = overrides.jfet_level2_model {
         resolved.jfet_level2_model = model;
     }
     if let Some(reference) = overrides.transient_lte_reference {
-        transient_lte_reference = reference;
+        transient_lte_reference = Some(reference);
     }
     if let Some(enabled) = overrides.transient_new_bp_stepping {
         transient_new_bp_stepping = enabled;
@@ -516,8 +513,14 @@ pub fn resolve_simulation_config(
     resolved.transient_nonlinear_nox = transient_nonlinear_nox;
     resolved.transient_nonlinear_near_convergence = transient_nonlinear_near_convergence;
     resolved.transient_nonlinear_small_update = transient_nonlinear_small_update;
-    resolved.transient_lte_reference = Some(transient_lte_reference);
     resolved.transient_new_bp_stepping = transient_new_bp_stepping;
+
+    resolved.transient_lte_reference = Some(transient_lte_reference.unwrap_or_else(|| {
+        resolved
+            .resolved_transient_numerical_policy()
+            .timestep
+            .default_lte_reference()
+    }));
     resolved.ramptime = ramptime;
     resolved.digital_delay_type = digital_delay_type;
     resolved.convergence_config.voltage_reltol = voltage_reltol;
@@ -814,6 +817,71 @@ mod tests {
                 assert_eq!(explicit.transient_lte_reltol, Some(7e-7));
             }
         }
+    }
+
+    #[test]
+    fn numerical_policy_honors_controller_specific_options_on_independent_axes() {
+        use crate::config::{NonlinearPolicy, NumericalPolicy, TimestepPolicy};
+
+        let base = SimulationConfig::default().with_numerical_policy(NumericalPolicy::NATIVE);
+        let resolve = |source: &str| {
+            let deck =
+                crate::Netlist::parse(&format!("controls\nR1 in 0 1k\n{source}\n.end\n")).unwrap();
+            resolve_simulation_config(&base, Some(&deck.options), &Default::default())
+        };
+        let time = resolve(".options TIMEINT ERROPTION=1");
+        assert_eq!(
+            time.resolved_transient_numerical_policy(),
+            NumericalPolicy {
+                timestep: TimestepPolicy::Xyce,
+                ..NumericalPolicy::NATIVE
+            }
+        );
+        assert_eq!(
+            time.effective_transient_min_steps_between_breakpoints(),
+            Some(10)
+        );
+        assert_eq!(
+            time.resolved_transient_lte_reference(),
+            TransientLteReference::PointGlobal
+        );
+        let disabled = resolve(".options TIMEINT ERROPTION=1 MINTIMESTEPSBP=0");
+        assert_eq!(
+            disabled.effective_transient_min_steps_between_breakpoints(),
+            None
+        );
+        let control = resolve(".options NONLIN-TRAN NOX=1 RHSTOL=1e-8");
+        assert_eq!(
+            control.resolved_transient_numerical_policy(),
+            NumericalPolicy {
+                nonlinear: NonlinearPolicy::Xyce,
+                ..NumericalPolicy::NATIVE
+            }
+        );
+        assert_eq!(control.transient_nonlinear_rhstol, Some(1e-8));
+        let both = resolve(".options TIMEINT MAXORD=1\n.options NONLIN-TRAN DELTAXTOL=0.2");
+        assert_eq!(
+            both.resolved_transient_numerical_policy(),
+            NumericalPolicy {
+                timestep: TimestepPolicy::Xyce,
+                nonlinear: NonlinearPolicy::Xyce,
+                ..NumericalPolicy::NATIVE
+            }
+        );
+        assert_eq!(both.numerical_policy, Some(NumericalPolicy::NATIVE));
+        assert_eq!(both.resolved_numerical_policy(), NumericalPolicy::NATIVE);
+        let shared = resolve(
+            ".options TIMEINT RELTOL=1e-8 ABSTOL=2e-9 DELMAX=3e-6\n.options TRTOL=4\n.options NONLIN-TRAN MAXSTEP=7",
+        );
+        assert_eq!(
+            shared.resolved_transient_numerical_policy(),
+            NumericalPolicy::NATIVE
+        );
+        assert_eq!(shared.resolved_transient_trtol(), 4.0);
+        assert_eq!(shared.transient_lte_reltol, Some(1e-8));
+        assert_eq!(shared.transient_lte_abstol, Some(2e-9));
+        assert_eq!(shared.transient_timeint_max_timestep, Some(3e-6));
+        assert_eq!(shared.transient_nonlinear_max_iterations, Some(7));
     }
 
     #[test]

@@ -121,7 +121,7 @@ impl Engine {
         Self::sanitize_positive_tolerance(
             self.config.resolved_transient_trtol(),
             self.config
-                .resolved_numerical_policy()
+                .resolved_transient_numerical_policy()
                 .timestep
                 .default_trtol(),
         )
@@ -132,14 +132,16 @@ impl Engine {
         self.config
             .transient_lte_reltol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.resolved_numerical_policy().timestep {
-                // Xyce's TIAParams constructor defaults TIMEINT RELTOL to
-                // 1e-3 when the netlist does not provide an explicit option.
-                // This is independent of the nonlinear-solver RELTOL and
-                // controls only local-truncation-error acceptance.
-                TimestepPolicy::Xyce => 1.0e-3,
-                TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_reltol(),
-            })
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().timestep {
+                    // Xyce's TIAParams constructor defaults TIMEINT RELTOL to
+                    // 1e-3 when the netlist does not provide an explicit option.
+                    // This is independent of the nonlinear-solver RELTOL and
+                    // controls only local-truncation-error acceptance.
+                    TimestepPolicy::Xyce => 1.0e-3,
+                    TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_reltol(),
+                },
+            )
     }
 
     #[inline]
@@ -147,10 +149,12 @@ impl Engine {
         self.config
             .transient_lte_abstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.resolved_numerical_policy().timestep {
-                TimestepPolicy::Xyce => 1.0e-6,
-                TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_abstol(),
-            })
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().timestep {
+                    TimestepPolicy::Xyce => 1.0e-6,
+                    TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_abstol(),
+                },
+            )
     }
 
     /// The tolerances a periodic orbit's time discretization is held to when
@@ -172,10 +176,12 @@ impl Engine {
         self.config
             .transient_nonlinear_reltol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
-                NonlinearPolicy::Xyce => 1.0e-2,
-                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_reltol(),
-            })
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 1.0e-2,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_reltol(),
+                },
+            )
     }
 
     #[inline]
@@ -183,10 +189,12 @@ impl Engine {
         self.config
             .transient_nonlinear_abstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
-                NonlinearPolicy::Xyce => 1.0e-6,
-                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_abstol(),
-            })
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 1.0e-6,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_abstol(),
+                },
+            )
     }
 
     #[inline]
@@ -194,10 +202,12 @@ impl Engine {
         self.config
             .transient_nonlinear_deltaxtol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(match self.config.resolved_numerical_policy().nonlinear {
-                NonlinearPolicy::Xyce => 0.33,
-                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => 1.0,
-            })
+            .unwrap_or(
+                match self.config.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 0.33,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => 1.0,
+                },
+            )
     }
 
     #[inline]
@@ -205,10 +215,12 @@ impl Engine {
         self.config
             .transient_nonlinear_rhstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
-                NonlinearPolicy::Xyce => 1.0e-2,
-                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.current_abstol(),
-            })
+            .unwrap_or_else(
+                || match self.config.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 1.0e-2,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.current_abstol(),
+                },
+            )
     }
 
     /// Resolve the transient `ENFORCEDEVICECONV` status-test policy.
@@ -235,7 +247,7 @@ impl Engine {
         initial: &[Value],
         accepted: &[Value],
     ) -> Option<Vec<Value>> {
-        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
+        if self.config.resolved_transient_numerical_policy().nonlinear != NonlinearPolicy::Xyce
             || initial.len() != accepted.len()
         {
             return None;
@@ -269,7 +281,7 @@ impl Engine {
             return false;
         }
 
-        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
+        if self.config.resolved_transient_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             if iteration == 0 {
                 return false;
             }
@@ -299,7 +311,7 @@ impl Engine {
         node_count: usize,
         xyce_weights: Option<&[Value]>,
     ) -> Value {
-        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
+        if self.config.resolved_transient_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             return self
                 .transient_newton_weighted_update_norm(old, new, xyce_weights)
                 .unwrap_or(Value::INFINITY);
@@ -330,7 +342,7 @@ impl Engine {
         new: &[Value],
         xyce_weights: Option<&[Value]>,
     ) -> Option<Value> {
-        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
+        if self.config.resolved_transient_numerical_policy().nonlinear != NonlinearPolicy::Xyce
             || old.len() != new.len()
             || old.iter().chain(new.iter()).any(|value| !value.is_finite())
         {
@@ -361,7 +373,7 @@ impl Engine {
         correction: &[Value],
         xyce_weights: Option<&[Value]>,
     ) -> Option<Value> {
-        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
+        if self.config.resolved_transient_numerical_policy().nonlinear != NonlinearPolicy::Xyce
             || correction.iter().any(|value| !value.is_finite())
         {
             return None;
@@ -499,7 +511,7 @@ impl Engine {
     #[inline]
     pub(crate) fn transient_device_convergence_criteria(&self) -> NonlinearConvergenceCriteria {
         let criteria = self.device_convergence_criteria();
-        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
+        if self.config.resolved_transient_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             criteria.with_internal_nodes_in_update_test()
         } else {
             criteria

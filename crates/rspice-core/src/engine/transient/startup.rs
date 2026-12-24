@@ -606,7 +606,7 @@ impl Engine {
         SimulationError,
     > {
         let constraints = self.collect_initial_condition_hints(netlist, circuit);
-        if self.config.resolved_numerical_policy().nonlinear
+        if self.config.resolved_transient_numerical_policy().nonlinear
             == crate::config::NonlinearPolicy::Native
         {
             circuit.winding_bias_ties = Self::winding_bias_ties(circuit, &constraints);

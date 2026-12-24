@@ -216,7 +216,7 @@ impl Engine {
         xyce_one_step_order2: bool,
         xyce_static_history: Option<&[Value]>,
     ) -> bool {
-        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce {
+        if self.config.resolved_transient_numerical_policy().nonlinear != NonlinearPolicy::Xyce {
             return self.residual_convergence_met(circuit, matrix, solution, rhs);
         }
 
@@ -262,7 +262,7 @@ impl Engine {
         rhs: &[Value],
         correction: &[Value],
     ) -> bool {
-        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce {
+        if self.config.resolved_transient_numerical_policy().nonlinear != NonlinearPolicy::Xyce {
             return self
                 .direct_transient_residual_norm(circuit, matrix, solution, rhs, correction)
                 .is_some_and(|norm| norm <= 1.0);
@@ -984,7 +984,7 @@ impl Engine {
         correction: Option<&[Value]>,
     ) -> bool {
         if !BEHAVIORAL_ROUNDING_FLOOR.get()
-            || self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
+            || self.config.resolved_transient_numerical_policy().nonlinear == NonlinearPolicy::Xyce
             || circuit.behavioral_sources.is_empty()
         {
             return false;
