@@ -487,3 +487,85 @@ fn check_rlc_waveform(points: &[String]) {
     // solution on this grid, including the startup boundary layer.
     assert!(peak_error < 1e-6, "peak RLC error {peak_error:e} V");
 }
+
+#[test]
+fn gated_source_and_classic_mos_ring_keep_the_native_grid() {
+    let dir = test_dir("native_gate_ring");
+    let gate =
+        "Gate\nB1 a 0 V={IF(TIME>0.5m,1,0)}\nR1 a 0 1k\n.tran 1u 1m\n.print tran v(a)\n.end\n";
+    let ring = "Ring
+VDD vdd 0 3.3
+.subckt inv a y vdd
+MP y a vdd vdd pm W=4u L=0.5u
+MN y a 0 0 nm W=2u L=0.5u
+CL y 0 5f
+.ends
+X1 n1 n2 vdd inv
+X2 n2 n3 vdd inv
+X3 n3 n4 vdd inv
+X4 n4 n5 vdd inv
+X5 n5 n1 vdd inv
+.ic v(n1)=0 v(n2)=3.3 v(n3)=0 v(n4)=3.3 v(n5)=0
+.model nm NMOS(LEVEL=1 VTO=0.7 KP=110u GAMMA=0.4 LAMBDA=0.04 PHI=0.7 TOX=10n CGSO=200p CGDO=200p)
+.model pm PMOS(LEVEL=1 VTO=-0.8 KP=50u GAMMA=0.5 LAMBDA=0.05 PHI=0.8 TOX=10n CGSO=200p CGDO=200p)
+.tran 50p 2n 0 10p uic
+.print tran v(n1) v(n3)
+.end
+";
+    for (card, source) in [("gate.cir", gate), ("ring.cir", ring)] {
+        std::fs::write(dir.join(card), source).unwrap();
+        let run = |profile| {
+            let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(&dir)
+                .args([
+                    "--isolated",
+                    "--quiet",
+                    "run",
+                    card,
+                    "--spice-dialect",
+                    profile,
+                    "--no-store",
+                    "-f",
+                    "csv",
+                    "-o",
+                    "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{card} {profile}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .filter(|row| row.starts_with(|c: char| c.is_ascii_digit()))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let expected = run("rspice");
+        assert!(expected.len() > 100);
+        let rising = expected
+            .iter()
+            .map(|row| row.split(',').nth(1).unwrap().parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        let threshold = if card == "gate.cir" { 0.5 } else { 1.65 };
+        let crossings = rising
+            .windows(2)
+            .filter(|pair| pair[0] < threshold && pair[1] >= threshold)
+            .count();
+        if card == "gate.cir" {
+            assert_eq!(crossings, 1);
+        } else {
+            assert!(crossings >= 3);
+        }
+        for profile in ["ngspice", "xyce", "ltspice", "qspice"] {
+            let actual = run(profile);
+            assert_eq!(actual.len(), expected.len(), "{card} {profile}");
+            for (got, want) in actual.iter().zip(&expected) {
+                assert_eq!(got, want, "{card} {profile}");
+            }
+        }
+    }
+}
