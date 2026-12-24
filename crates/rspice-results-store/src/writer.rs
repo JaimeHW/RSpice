@@ -87,6 +87,9 @@ pub struct StoreReceipt {
     /// The segment's length in bytes.
     pub bytes: u64,
     pub digest: Digest,
+    /// Whether every value of every row is known to be finite. A segment that was reopened does
+    /// not know it of the rows it already had.
+    pub all_finite: bool,
 }
 
 /// The open chunk: x and the value slots of up to `chunk_rows` rows, row-major as the engine
@@ -351,6 +354,8 @@ pub(crate) struct Encoder<I: SegmentIo> {
     /// Whether blocks may be compressed (tests write `plain`-only segments to compare digests).
     compress: bool,
     digest: LogicalDigest,
+    /// Whether every value of the rows so far went through here and is finite.
+    all_finite: bool,
     /// The provisional frames of the open chunk, gathered for their one write.
     provisional: Vec<u8>,
 }
@@ -425,6 +430,7 @@ impl<I: SegmentIo> Encoder<I> {
             event_scratch: EventScratch::new(compress),
             compress,
             digest: LogicalDigest::new(layout.slots, layout.events.iter().map(|&(id, _)| id)),
+            all_finite: true,
             provisional: Vec::new(),
             layout,
             io,
@@ -634,6 +640,9 @@ impl<I: SegmentIo> Encoder<I> {
         }
         let chunk_index = self.next_chunk;
         let (x_min, x_max) = self.encode_chunk(batch, chunk_index, 0);
+        // Every value is looked at, which the compiler turns into vector code.
+        self.all_finite &= (batch.values[..batch.rows * batch.slots].iter())
+            .fold(true, |finite, value| finite & value.is_finite());
         // The frame ends with the digest's row stream state after this chunk, each column
         // digest's, the run's x first, then the summary stream's, which a reopened segment
         // continues from. A chunk the segment does not keep leaves the digests as they were.
@@ -956,6 +965,7 @@ impl<I: SegmentIo> Encoder<I> {
             events: self.events.iter().map(|buffer| buffer.written).sum(),
             bytes: self.tail,
             digest,
+            all_finite: self.all_finite,
         };
         Ok((receipt, self.io))
     }

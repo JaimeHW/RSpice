@@ -120,6 +120,35 @@ fn segment(
     (io.into_bytes(), receipt)
 }
 
+/// A receipt vouches for the values only when each went through its writer and is finite.
+#[test]
+fn a_receipt_says_whether_every_value_is_finite() {
+    let schema = mixed_schema();
+    let row = [1.5, -0.0, f64::MIN_POSITIVE, f64::MAX];
+    let write = |odd: Option<(usize, usize, f64)>| {
+        let mut writer =
+            SegmentWriter::with_chunk_rows(MemoryIo::new(), &schema, &meta(), 64).unwrap();
+        for at in 0..200 {
+            let mut values = row;
+            if let Some((_, slot, value)) = odd.filter(|(odd, ..)| *odd == at) {
+                values[slot] = value;
+            }
+            writer.push_row(at as f64, &values).unwrap();
+        }
+        writer.finish(RunStatus::Completed).unwrap()
+    };
+    let (receipt, io) = write(None);
+    assert!(receipt.all_finite);
+    for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (at, slot) in [(0, 0), (70, 3), (199, 1)] {
+            assert!(!write(Some((at, slot, odd))).0.all_finite, "{at} {slot}");
+        }
+    }
+    let reopened = SegmentWriter::reopen_with_chunk_rows(io, 150.0, Some(64)).unwrap();
+    let (receipt, _) = reopened.finish(RunStatus::Completed).unwrap();
+    assert!(!receipt.all_finite, "it has not seen the rows it kept");
+}
+
 #[test]
 fn the_same_rows_give_the_same_bytes_with_and_without_flushes_and_across_push_chunkings() {
     let (reference, receipt) = segment(1000, 64, &[1], &[]);

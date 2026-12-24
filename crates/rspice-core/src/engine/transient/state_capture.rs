@@ -702,6 +702,7 @@ impl crate::result_sink::ResultSink for AcceptedTimes {
             events: 0,
             bytes: 0,
             digest: None,
+            all_finite: false,
         })
     }
 

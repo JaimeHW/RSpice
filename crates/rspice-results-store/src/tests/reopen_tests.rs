@@ -63,12 +63,15 @@ fn push<I: SegmentIo>(writer: &mut SegmentWriter<I>, steps: &[Step]) {
     }
 }
 
+/// The segment an uninterrupted run leaves, and its receipt as a resumed run gives it: that one
+/// has not seen the rows it kept, so it does not vouch for their values.
 fn whole_run(steps: &[Step], chunk_rows: usize) -> (StoreReceipt, Vec<u8>) {
     let mut writer =
         SegmentWriter::with_chunk_rows(MemoryIo::new(), &event_schema(), &meta(), chunk_rows)
             .unwrap();
     push(&mut writer, steps);
-    let (receipt, io) = writer.finish(RunStatus::Completed).unwrap();
+    let (mut receipt, io) = writer.finish(RunStatus::Completed).unwrap();
+    receipt.all_finite = false;
     (receipt, io.into_bytes())
 }
 

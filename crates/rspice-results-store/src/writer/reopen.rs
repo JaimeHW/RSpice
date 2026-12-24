@@ -270,6 +270,7 @@ impl<I: SegmentIo> Encoder<I> {
         encoder.file_end = file_end;
         encoder.next_chunk = k as u64;
         encoder.rows = rows;
+        encoder.all_finite = false;
         encoder.entries = entries;
         encoder.chunks_since_index = chunks_since_index;
         encoder.index_first_row = index_rows;

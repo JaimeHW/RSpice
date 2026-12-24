@@ -2156,6 +2156,10 @@ impl StoredRows {
         waive: impl FnOnce() -> bool,
         shell: &TransientResult,
     ) -> Result<(), CliError> {
+        // The store looked at every value as it took them.
+        if self.receipt.all_finite {
+            return Ok(());
+        }
         let rows = self.rows();
         let chunks = self.reader.chunk_spans().len();
         let found = row_blocks::in_ranges(self.workers, chunks, |chunks| {

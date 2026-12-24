@@ -148,6 +148,7 @@ impl<I: RunIo> StoreSink<I> {
             events: receipt.events,
             bytes: receipt.bytes,
             digest: Some(receipt.digest.0),
+            all_finite: receipt.all_finite,
         })
     }
 

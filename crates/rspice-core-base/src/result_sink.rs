@@ -160,6 +160,9 @@ pub struct SinkReceipt {
     pub bytes: u64,
     /// The logical digest of what was kept, from a sink that computes one.
     pub digest: Option<[u8; 32]>,
+    /// Whether the sink knows every value it kept to be finite. False says
+    /// nothing about them.
+    pub all_finite: bool,
 }
 
 /// Why a sink refused a write. Everything accepted before it stays readable.
@@ -382,6 +385,7 @@ impl ResultSink for VecSink {
             events: self.events.len() as u64,
             bytes: 0,
             digest: None,
+            all_finite: false,
         })
     }
 

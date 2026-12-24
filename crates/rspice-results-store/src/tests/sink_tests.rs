@@ -178,7 +178,9 @@ fn a_resumed_run_appends_to_the_segment_it_continues() {
         sink.end(sink::RunStatus::Completed).unwrap()
     };
     let mut whole = StoreSink::new(MemoryIo::new());
-    let whole_receipt = run(&mut whole, 0..x.len(), true);
+    let mut whole_receipt = run(&mut whole, 0..x.len(), true);
+    // The resumed run has not seen the rows it kept.
+    whole_receipt.all_finite = false;
     let mut first = StoreSink::new(MemoryIo::new());
     run(&mut first, 0..1500, true);
     let through = 1110;
@@ -226,7 +228,9 @@ fn a_segment_file_reopens_writable_for_the_run_that_resumes_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("000000.rsr");
     let mut whole = StoreSink::new(MemoryIo::new());
-    let whole_receipt = run(&mut whole, 0..x.len());
+    let mut whole_receipt = run(&mut whole, 0..x.len());
+    // The resumed run has not seen the rows it kept.
+    whole_receipt.all_finite = false;
     let mut first = StoreSink::new(FileIo::create(&path).unwrap());
     run(&mut first, 0..700);
     drop(first);
