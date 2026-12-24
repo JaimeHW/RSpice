@@ -9644,43 +9644,46 @@ impl Engine {
                 tstop,
                 exact_device_event_time.or(exact_grid_time),
             );
-            let mut expected_source_delta =
-                Self::max_expected_source_delta(&circuit, t, candidate_step_time);
             if locked_grid.is_none() {
-                let interior_source_delta = if at_breakpoint && dt.is_finite() && dt > 0.0 {
-                    Self::max_expected_source_delta(&circuit, t, t + 0.5 * dt)
+                let recovery_cap_enabled =
+                    Self::should_apply_active_source_recovery_cap(force_accept_cooldown);
+                // Only the two caps read how far the sources move.
+                let biased_dt = if recovery_cap_enabled || nonlinear_source_ramp_cap_enabled {
+                    let expected_source_delta =
+                        Self::max_expected_source_delta(&circuit, t, candidate_step_time);
+                    let interior_source_delta = if at_breakpoint && dt.is_finite() && dt > 0.0 {
+                        Self::max_expected_source_delta(&circuit, t, t + 0.5 * dt)
+                    } else {
+                        expected_source_delta
+                    };
+                    Self::bias_transient_step_for_source_activity(
+                        dt,
+                        tstop - t,
+                        at_breakpoint,
+                        SourceActivityDeltas {
+                            expected_source_delta,
+                            interior_source_delta,
+                            source_ramp_tracking_delta: Self::source_ramp_tracking_delta(
+                                &circuit,
+                                self.config.transient_node_activity_bound,
+                                self.config.spice_dialect,
+                            ),
+                        },
+                        StepBiasFloors {
+                            practical_min_dt: practical_min,
+                            preferred_min_dt: timestep.preferred_min_dt(),
+                            recovery_cap_enabled,
+                            nonlinear_source_ramp_cap_enabled,
+                        },
+                    )
                 } else {
-                    expected_source_delta
+                    dt.min(tstop - t)
                 };
-                let biased_dt = Self::bias_transient_step_for_source_activity(
-                    dt,
-                    tstop - t,
-                    at_breakpoint,
-                    SourceActivityDeltas {
-                        expected_source_delta,
-                        interior_source_delta,
-                        source_ramp_tracking_delta: Self::source_ramp_tracking_delta(
-                            &circuit,
-                            self.config.transient_node_activity_bound,
-                            self.config.spice_dialect,
-                        ),
-                    },
-                    StepBiasFloors {
-                        practical_min_dt: practical_min,
-                        preferred_min_dt: timestep.preferred_min_dt(),
-                        recovery_cap_enabled: Self::should_apply_active_source_recovery_cap(
-                            force_accept_cooldown,
-                        ),
-                        nonlinear_source_ramp_cap_enabled,
-                    },
-                );
                 if biased_dt + 1e-30 < dt {
                     dt = biased_dt;
                     exact_device_event_time = None;
                     candidate_step_time = canonical_transient_step_time(t, dt, tstop);
                     at_breakpoint = breakpoints.at_breakpoint(candidate_step_time);
-                    expected_source_delta =
-                        Self::max_expected_source_delta(&circuit, t, candidate_step_time);
                 }
             }
             if locked_grid.is_none() && (model_min_dt > 0.0 || phase_arrival.is_some()) {
@@ -9732,8 +9735,6 @@ impl Engine {
                     );
                     at_breakpoint = exact_device_event_time.is_some()
                         || breakpoints.at_breakpoint(candidate_step_time);
-                    expected_source_delta =
-                        Self::max_expected_source_delta(&circuit, t, candidate_step_time);
                 }
             }
             if locked_grid.is_none()
@@ -9760,8 +9761,6 @@ impl Engine {
                 candidate_step_time = fitted.time;
                 at_breakpoint = exact_device_event_time.is_some()
                     || breakpoints.at_breakpoint(candidate_step_time);
-                expected_source_delta =
-                    Self::max_expected_source_delta(&circuit, t, candidate_step_time);
             }
             // Exact histories cannot be snapped to the horizon after solving.
             // Xyce's policy never balances the steps before a breakpoint, so
@@ -9800,9 +9799,10 @@ impl Engine {
                 dt = fitted.dt;
                 candidate_step_time = fitted.time;
                 at_breakpoint = breakpoints.at_breakpoint(candidate_step_time);
-                expected_source_delta =
-                    Self::max_expected_source_delta(&circuit, t, candidate_step_time);
             }
+            // Where the sources stand at the end of this step, for the
+            // recovery paths that ask how far they move over it.
+            let mut source_activity_end = candidate_step_time;
             // Reapply after replay, source bias and interval fitting. Even an
             // addition rounded onto the deadline must use its original clock.
             if let Some(deadline) = physical_event_time
@@ -9817,7 +9817,7 @@ impl Engine {
                     .as_ref()
                     .and_then(|grid| grid.get(locked_cursor))
                     .is_some_and(|target| *target == deadline);
-                expected_source_delta = Self::max_expected_source_delta(&circuit, t, deadline);
+                source_activity_end = deadline;
             }
             // A step raised to the floor can pass a breakpoint closer than the
             // floor, and acceptance would then snap the clock back onto it: the
@@ -9842,7 +9842,7 @@ impl Engine {
                 {
                     dt = clock - t;
                     at_breakpoint = true;
-                    expected_source_delta = Self::max_expected_source_delta(&circuit, t, clock);
+                    source_activity_end = clock;
                 }
             }
             if fixed_method.is_none() {
@@ -9965,23 +9965,26 @@ impl Engine {
             let analysis_initial_step = false;
             let analysis_final_step =
                 transient_horizon_reached(self.config.spice_dialect, step_time, tstop);
-            let retry_floor_source_activity_delta =
-                Self::startup_source_activity_delta_for_retry_floor(
-                    &circuit,
-                    t,
-                    dt,
-                    tstop,
-                    initial_step,
-                    timestep.preferred_min_dt(),
-                );
-            let legacy_bjt_retry_floor_dt = Self::legacy_bjt_startup_retry_floor(
-                has_bjts,
-                step_time,
-                hinted_max_step,
-                retry_floor_source_activity_delta,
-                initial_step,
-                timestep.preferred_min_dt(),
-            );
+            let legacy_bjt_retry_floor_dt = has_bjts
+                .then(|| {
+                    let source_activity_delta = Self::startup_source_activity_delta_for_retry_floor(
+                        &circuit,
+                        t,
+                        dt,
+                        tstop,
+                        initial_step,
+                        timestep.preferred_min_dt(),
+                    );
+                    Self::legacy_bjt_startup_retry_floor(
+                        has_bjts,
+                        step_time,
+                        hinted_max_step,
+                        source_activity_delta,
+                        initial_step,
+                        timestep.preferred_min_dt(),
+                    )
+                })
+                .flatten();
             let newton_step_delta_limit = Self::startup_step_delta_limit(
                 initial_solution_mode,
                 step_time,
@@ -10002,11 +10005,13 @@ impl Engine {
             let locked_edge_order_reset = locked_edge_order
                 && breakpoints.at_breakpoint(t)
                 && !breakpoints.lands_without_restart(t);
-            let xyce_one_step_stateful_topology =
-                Self::xyce_one_step_requires_order_one_for_ic_branch(&circuit)
+            // Only a locked grid and Xyce's OneStep ask what the topology keeps.
+            let xyce_one_step_stateful_topology = (locked_grid.is_some()
+                || self.config.spice_dialect == SpiceDialect::Xyce)
+                && (Self::xyce_one_step_requires_order_one_for_ic_branch(&circuit)
                     || Self::xyce_one_step_requires_order_one_for_stateful_topology(&circuit)
                     || !circuit.tlines.is_empty()
-                    || !circuit.coupled_tlines.is_empty();
+                    || !circuit.coupled_tlines.is_empty());
             let locked_reference_order_restart = !xyce_one_step_stateful_topology
                 && locked_grid.as_ref().is_some_and(|grid| {
                     Self::dialect_requires_locked_grid_order_restart(
@@ -13060,6 +13065,11 @@ impl Engine {
                             ideal_output_pairs: &ideal_output_pairs,
                         },
                     )?;
+                    let expected_source_delta = Self::max_expected_source_delta(
+                        &circuit,
+                        step_started_at,
+                        source_activity_end,
+                    );
                     let unbounded_force_candidate = Self::is_unbounded_step(
                         &solution,
                         &bounded_force_candidate,
@@ -14916,6 +14926,18 @@ impl Engine {
                     // the accepted solve exceeded NLMAX.
                     timestep.force_step((dt * lte_scale).min(accepted_max_step));
                 } else {
+                    let source_activity_growth_cap_enabled =
+                        Self::should_apply_active_source_recovery_cap(force_accept_cooldown);
+                    // Only the cap reads how far the sources moved.
+                    let expected_source_delta = if source_activity_growth_cap_enabled {
+                        Self::max_expected_source_delta(
+                            &circuit,
+                            step_started_at,
+                            source_activity_end,
+                        )
+                    } else {
+                        0.0
+                    };
                     Self::recover_timestep_after_accepted_step(
                         &mut timestep,
                         &lte_estimator,
@@ -14925,8 +14947,7 @@ impl Engine {
                         SourceActivityRecovery {
                             is_strictly_linear_transient,
                             expected_source_delta,
-                            source_activity_growth_cap_enabled:
-                                Self::should_apply_active_source_recovery_cap(force_accept_cooldown),
+                            source_activity_growth_cap_enabled,
                             accepted_scale: Some(lte_scale),
                         },
                     );
