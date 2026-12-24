@@ -14,6 +14,7 @@
 //! system, whose companion terms are far larger than the currents at a small
 //! step.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use rspice_matrix::SharedTeam;
@@ -60,6 +61,15 @@ const SERVICEABLE_DRIFT: Value = 0.2;
 /// The part of the distance to the solution a solve over such factors may
 /// leave. A larger one says that they do not suit the circuit.
 const LEFT_BY_KEPT_FACTORS: Value = 0.25;
+/// What is kept from one measurement to the next of how much solves over such
+/// factors leave, so that few steps need another iterate for having tried.
+const REMEMBERED: Value = 0.99;
+/// The part of what a solved step may leave that such a solve is to leave at
+/// the least for its measurement to tell something of the factors.
+const TELLING: Value = 0.01;
+/// What such a solve is taken to leave, before one was measured and at the
+/// least: the part of its correction by which the conductances changed.
+const LEAST_LEVERAGE: Value = 1.0;
 
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
@@ -257,24 +267,57 @@ struct KeptFactors {
     /// While the system at hand is to be solved over them, how much the
     /// conductances have changed.
     drift: Option<Value>,
-    /// The size of the correction such a solve gave.
+    /// The size of the correction the last such solve gave.
     correction: Value,
+    /// That of the first solve of the last step, whatever its factors, and
+    /// whether the step at hand has yet to have one.
+    first_correction: Value,
+    awaits_first: bool,
+    /// How many times the part of the correction by which the conductances
+    /// changed such solves leave in this circuit, as they were measured.
+    leverage: Value,
 }
 
 impl KeptFactors {
+    /// How far the conductances may have changed for a solve that gives a
+    /// correction of `size`.
+    fn serviceable_drift(&self, size: Value) -> Value {
+        let leaves = self.leverage * size;
+        if leaves * SERVICEABLE_DRIFT <= LEFT_WHERE_SOLVED {
+            SERVICEABLE_DRIFT
+        } else {
+            LEFT_WHERE_SOLVED / leaves
+        }
+    }
+
     /// The largest change of one of `conductances` since the factors were
-    /// made, as a part of what it was. None where they cannot serve.
-    fn drift(&self, conductances: &[Value]) -> Option<Value> {
-        let (mut drift, mut changes) = (0.0, 0.0);
+    /// made, as a part of what it was. None where it is more than `most`.
+    fn drift(&self, conductances: &[Value], most: Value) -> Option<Value> {
+        let mut drift = 0.0;
         for (now, before) in conductances.iter().zip(&self.conductances) {
             let (change, size) = ((now - before).abs(), before.abs() + self.gmin);
-            changes += change;
-            if change > drift * size {
-                drift = change / size;
+            if change <= drift * size {
+                continue;
+            }
+            drift = change / size;
+            // A conductance that is no number has no change either.
+            if drift.partial_cmp(&most).is_none_or(Ordering::is_gt) {
+                return None;
             }
         }
-        // No number compares with one that is none.
-        (drift <= SERVICEABLE_DRIFT && changes.is_finite()).then_some(drift)
+        Some(drift)
+    }
+
+    /// Learn from a solve over the factors that left `left` of its correction.
+    fn learn(&mut self, drift: Value, left: Value) {
+        self.refused =
+            left > LEFT_BY_KEPT_FACTORS * self.correction && self.correction > LEFT_WHERE_SOLVED;
+        // What is left where next to nothing should be is the rounding of the
+        // residual, and says nothing of the factors.
+        let measured = left / (drift * self.correction).max(TELLING * LEFT_WHERE_SOLVED);
+        if measured.is_finite() {
+            self.leverage = (measured.max(REMEMBERED * self.leverage)).max(LEAST_LEVERAGE);
+        }
     }
 }
 
@@ -581,6 +624,7 @@ impl NetworkLoad {
             factors: KeptFactors {
                 gmin: engine
                     .effective_device_junction_gmin(engine.config.convergence_config.gmin_target),
+                leverage: LEAST_LEVERAGE,
                 ..KeptFactors::default()
             },
             judged: None,
@@ -609,6 +653,7 @@ impl NetworkLoad {
         self.undisturbed = false;
         self.residual_formed = false;
         self.factors.refused = false;
+        self.factors.awaits_first = true;
         (self.coeff, self.dt, self.time) = (*coeff, dt, time);
 
         let num_nodes = circuit.num_nodes();
@@ -1015,6 +1060,7 @@ impl NetworkLoad {
     /// starts here.
     pub(super) fn forget_factors(&mut self) {
         self.factors.assembly = None;
+        self.factors.leverage = LEAST_LEVERAGE;
     }
 
     /// Whether the last solve was over the factors of an earlier iterate.
@@ -1050,7 +1096,10 @@ impl NetworkLoad {
             && !self.limiter_shaped_matrix
             && factors.assembly == Some(matrix.assembly())
             && self.base_gain == Some(factors.gain))
-        .then(|| factors.drift(&self.conductances))
+        .then(|| {
+            let size = self.correction_size().unwrap_or(factors.first_correction);
+            factors.drift(&self.conductances, factors.serviceable_drift(size))
+        })
         .flatten();
         if self.factors.drift.is_none() {
             self.form_matrix(matrix);
@@ -1073,23 +1122,38 @@ impl NetworkLoad {
         correction: &[Value],
         solution: &mut Vec<Value>,
     ) -> Result<(), crate::solver::SolverError> {
+        let found = self.correction_size();
         if let Some(drift) = self.factors.drift {
-            let size = if let (Some(size), true) = (self.left_size, self.residual_formed) {
-                // The correction was found when the iterate was judged.
+            let size = if found.is_some() {
                 solution.clone_from(&self.left);
-                Some(size)
+                found
             } else {
                 (matrix.estimate_on_factors(correction, solution))
                     .then(|| self.size(engine, circuit, solution))
             };
-            if let Some(size) = size.filter(|size| drift * size <= LEFT_WHERE_SOLVED) {
+            if let Some(size) = size
+                && drift <= self.factors.serviceable_drift(size)
+            {
                 self.factors.correction = size;
+                if std::mem::take(&mut self.factors.awaits_first) {
+                    self.factors.first_correction = size;
+                }
                 return Ok(());
             }
             self.factors.drift = None;
             self.form_matrix(matrix);
         }
-        Engine::solve_transient_newton_iteration(matrix, correction, solution, false)
+        Engine::solve_transient_newton_iteration(matrix, correction, solution, false)?;
+        if std::mem::take(&mut self.factors.awaits_first) && self.factors.allowed {
+            self.factors.first_correction = self.size(engine, circuit, solution);
+        }
+        Ok(())
+    }
+
+    /// The size of the correction at the evaluated iterate, where it was found
+    /// when that was judged.
+    fn correction_size(&self) -> Option<Value> {
+        self.left_size.filter(|_| self.residual_formed)
     }
 
     /// The largest part of `correction`, each as a multiple of its unknown's
@@ -1363,10 +1427,8 @@ impl NetworkLoad {
         let Some(size) = self.left_size else {
             return false;
         };
-        if self.solved_over_kept_factors() {
-            let correction = self.factors.correction;
-            self.factors.refused =
-                size > LEFT_BY_KEPT_FACTORS * correction && correction > LEFT_WHERE_SOLVED;
+        if let Some(drift) = self.factors.drift {
+            self.factors.learn(drift, size);
         }
         size <= LEFT_WHERE_SOLVED && !self.factors.refused
     }
