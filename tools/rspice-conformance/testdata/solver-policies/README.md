@@ -17,7 +17,7 @@ The script launches a fresh child for each deck and policy. It keeps one executa
 
 ## Controlled settings
 
-The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`.
+The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`. Both historical snapshots predate the default change and both arms specify their solver settings explicitly.
 
 | Switch value | Xyce reference | RSpice candidate |
 | --- | --- | --- |
@@ -65,4 +65,15 @@ All eleven contract flags were `upstream_exclusion_promotion_mismatch`. The harn
 
 A separate local probe at `c0ebf1d9ca` set `SimulationConfig::default().numerical_policy` to `Some(NumericalPolicy::NATIVE)` and changed the absent-policy fallback to `NumericalPolicy::NATIVE`. The debug `rspice-core --lib` suite passed 3,399 tests and failed 31 with zero skipped. Failures covered 13 transient tests, eight nonlinear solver tests, five PSS tests, three settings tests, one DC test and one HB test. One transient test checks whether the old profiles produce different RC grids. Several other tests check a particular solver's behavior. Those require explicit reference settings before interpreting the remaining failures as accuracy regressions.
 
-The probe was reverted. Its counts predate the control changes above. The 3,435 tests passing at `4e438acd74` used the existing production defaults.
+The probe was reverted. Its counts predate the control changes above. The 3,435 tests passing at `4e438acd74` used the defaults in effect before the migration.
+
+## Physical check for BUG_518
+
+The original `BUG_518_SON/bug518.cir` drives two center-tapped transformers from a 14 V, 120 Hz sine. The native operating point failed at zero source scale. The ideal primary windings in parallel with a zero-volt source leave the DC current split underdetermined. A separate run with UIC bypassed that failure, then the trapezoidal solve exhausted its retries near a reversal. The two fixes are independent.
+
+- `fc8e6068c8` allows the existing transient startup solver to seed redundant winding currents for a Core under native convergence. The regression checks that an unrelated winding fed by 5 V through 100 Ω retains its 50 mA bias.
+- `f9b76063c2` retains one flux equation in the shared Level 1 Core companion when the independent magnetization equation is absent. The remaining winding rows enforce the ideal voltage ratio. Evaluating one rounded flux difference per winding had amplified error as the step shrank.
+
+For an independent check, let `e = n × Vprimary` for each secondary half. Here `n = 10` for the Core and `n = sqrt(399)` for the linear transformer. From top to bottom the load resistances are 100 Ω, 100 Ω and 1 Ω. The two winding drops and terminal KCL imply a top voltage of `(2 − 3/102) × e` and a tap voltage of `(1 − 3/102) × e`. At `3c9e8b2011`, a direct native debug run through 20 ms with a 0.4 ms ceiling produced 406 samples. The worst absolute voltage errors at those samples were below 5.7e−14 V on the Core terminals and 1.2e−12 V on the linear control. These checks constrain the secondary voltages only. They do not establish the accuracy of every internal magnetic state.
+
+Separately, a debug case runner built with `--no-default-features --features circuit-suites` at `3c9e8b2011` passed the unmodified `static_prn_tran` contract with zero mismatches under `reference`, `native`, `native-nonlinear` and `native-timestep`. All four comparisons used interpolation. These later probes are separate from the release matrices.
