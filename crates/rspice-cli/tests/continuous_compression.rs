@@ -37,6 +37,10 @@ fn continuous_measurements_and_verdicts_use_the_accepted_transient_before_compre
                 .args([
                     "--spice-dialect",
                     "xyce",
+                    // This fixture's 0.505 V verdict at 173 us straddles
+                    // the interpolation error on different time grids.
+                    "--solver-policy",
+                    "xyce",
                     "--summary",
                     "-",
                     "-f",

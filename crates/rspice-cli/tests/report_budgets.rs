@@ -172,7 +172,9 @@ fn continuous_evaluator_limits_reach_every_cli_analysis_route() {
         ("DC", "dc V1 0 1 1", "0.5"),
         ("AC", "ac lin 3 1 3", "1.5"),
         ("NOISE", "noise V(out) V1 lin 3 1 3", "1.5"),
-        ("TRAN", "tran 0.01 0.1", "0.05"),
+        // Bound waveform size explicitly so the report limit is reached
+        // before the control script's in-memory waveform limit.
+        ("TRAN", "tran 0.01 0.1 0 0.01", "0.05"),
     ] {
         let measurements: String = (0..300)
             .map(|index| format!(".MEAS {analysis}_CONT sample{index} FIND TIME AT={at}\n"))
