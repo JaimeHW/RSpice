@@ -3644,6 +3644,37 @@ fn recurrence_miss(
     tstab: Value,
     relative: Value,
 ) -> (Value, (usize, usize)) {
+    recurrence_miss_of(deck, frequency, tstab, |central| central(relative))
+}
+
+/// [`recurrence_miss`] against the differences of steps `relative` and half
+/// of it, extrapolated to no step: `(4·D(h/2) - D(h))/3` cancels their
+/// truncation `c·h²`, and leaves `d·h⁴/4` of the next term `d·h⁴`. Of a
+/// rounding `ρ/h` in each it leaves at most `(4·2ρ/h + ρ/h)/3 = 3ρ/h`.
+fn extrapolated_recurrence_miss(
+    deck: &str,
+    frequency: Value,
+    tstab: Value,
+    relative: Value,
+) -> (Value, (usize, usize)) {
+    recurrence_miss_of(deck, frequency, tstab, |central| {
+        let (whole, mut half) = (central(relative), central(0.5 * relative));
+        for (half, whole) in half.iter_mut().flatten().zip(whole.iter().flatten()) {
+            *half = (4.0 * *half - whole) / 3.0;
+        }
+        half
+    })
+}
+
+/// The worst miss of the period map's recurrence against what `differenced`
+/// makes of the central differences, which it is given by their relative
+/// step.
+fn recurrence_miss_of(
+    deck: &str,
+    frequency: Value,
+    tstab: Value,
+    differenced: impl Fn(&dyn Fn(Value) -> Vec<Vec<Value>>) -> Vec<Vec<Value>>,
+) -> (Value, (usize, usize)) {
     let config = PssConfig::new(frequency).with_tstab(tstab);
     let netlist = Netlist::parse(deck).expect("the deck parses");
     let engine = Engine::new(SimulationConfig::default());
@@ -3661,8 +3692,8 @@ fn recurrence_miss(
         .variational_jacobian(image, &z, mesh)
         .expect("the recurrence runs")
         .expect("the recurrence carries the code models");
-    let central = central_monodromy(&orbit, image, (&z, mesh), &base, relative);
-    worst_relative(&exact, &central)
+    let central = |relative| central_monodromy(&orbit, image, (&z, mesh), &base, relative);
+    worst_relative(&exact, &differenced(&central))
 }
 
 /// A phase detector whose B input rises 1 us after its A input pumps
@@ -4701,19 +4732,22 @@ C2 os 0 470p
 "
 }
 
-/// Central differences of relative step `h` err by their truncation `c·h²`
-/// and their rounding `ρ/h`. Between steps of 1e-3 and 3e-4 they change by
-/// 8.7e-7 of the largest entry, at most `c` = 0.96; from 3e-4 to 1e-4 the
-/// change, 7.6e-8, gives the same `c`. Between 3e-6 and 1e-6 they change by
-/// 2.6e-9, which taken as all rounding gives `ρ` = 2.0e-15. At 1e-5 they err
-/// by at most 9.6e-11 + 2.0e-10 = 3.0e-10, and the recurrence meets them to
-/// 1.7e-10.
+/// Central differences of relative step `h` err by their truncation
+/// `c·h² + d·h⁴` and their rounding `ρ/h`. Between steps of 1e-2 and 3e-3
+/// they change by 8.66676e-5 of the largest entry and between 3e-3 and 1e-3
+/// by 7.61937e-6, which gives `c` = 0.952 and `d` = -0.30. From 3e-6 down to
+/// 1e-7 each changes from the one before by no more than `ρ` = 7.0e-15 over
+/// its step. Extrapolated from steps of 1e-3 and 5e-4 they err by at most
+/// 0.30e-12/4 + 3·7.0e-12 < 2.2e-11, and the recurrence meets them to
+/// 7.3e-12. A single step errs by 6.8e-10 at best,
+/// where truncation and rounding balance.
 #[test]
 fn the_recurrence_meets_the_differenced_period_map_of_a_swept_quadrature_modulator() {
-    let (miss, at) = recurrence_miss(swept_quadrature_modulator(), 100.0e3, 30.0e-6, 1.0e-5);
-    eprintln!("swept modulator: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    let (miss, at) =
+        extrapolated_recurrence_miss(swept_quadrature_modulator(), 100.0e3, 30.0e-6, 1.0e-3);
+    eprintln!("swept modulator: |exact - extrapolated| = {miss:e} of the largest entry at {at:?}");
     assert!(
-        miss <= 3.0e-10,
+        miss <= 2.2e-11,
         "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
          error"
     );
