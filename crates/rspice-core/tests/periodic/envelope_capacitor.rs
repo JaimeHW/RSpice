@@ -20,12 +20,12 @@ fn envelope_expression_capacitors_keep_coupled_state_integrals_and_charge_drift(
             "Expression capacitor origin\n\
             Vctrl ctrl 0 SIN(0 .2 1k 0 0 90)\n\
             Vmod mod 0 PWL(0 .1 .1m .1 .2m .2 1m .2)\n\
-            Bdrive 0 out I={{(.3+.2*sin(2*pi*1k*time))/1k+100n*(1+.3*(.3+.2*sin(2*pi*1k*time))^2+.2*(.1+.15*cos(2*pi*1k*time))^2+.02*(1-cos(2*pi*1k*time))+V(mod))*.2*2*pi*1k*cos(2*pi*1k*time)}}\n\
-            Bdrive2 0 out2 I={{(.1+.15*cos(2*pi*1k*time))/1k-200n*(1+.2*(.1+.15*cos(2*pi*1k*time))^2+.3*(.3+.2*sin(2*pi*1k*time))^2+.1*cos(2*pi*1k*time))*.15*2*pi*1k*sin(2*pi*1k*time)}}\n\
+            Bdrive 0 out I={{(.3+.2*sin(2*pi*1k*time))/1k+100n*(1+.3*(.3+.2*sin(2*pi*1k*time))**2+.2*(.1+.15*cos(2*pi*1k*time))**2+.02*(1-cos(2*pi*1k*time))+V(mod))*.2*2*pi*1k*cos(2*pi*1k*time)}}\n\
+            Bdrive2 0 out2 I={{(.1+.15*cos(2*pi*1k*time))/1k-200n*(1+.2*(.1+.15*cos(2*pi*1k*time))**2+.3*(.3+.2*sin(2*pi*1k*time))**2+.1*cos(2*pi*1k*time))*.15*2*pi*1k*sin(2*pi*1k*time)}}\n\
             R1 out 0 1k\nR2 out2 0 1k\n\
-            C1 out 0 C={{100n*(1+.3*V(out)^2+.2*V(out2)^2+.1*(2*pi*1k)^2*SDT(SDT(V(ctrl)))+V(mod))}}{ic}\n\
-            C2 out2 0 C={{200n*(1+.2*V(out2)^2+.3*V(out)^2+.1*cos(2*pi*1k*time))}}{ic}\n\
-            Bmemory memory 0 V={{(2*pi*1k)^2*SDT(SDT(V(ctrl)))}}\nRm memory 0 1k\n\
+            C1 out 0 C={{100n*(1+.3*V(out)**2+.2*V(out2)**2+.1*(2*pi*1k)**2*SDT(SDT(V(ctrl)))+V(mod))}}{ic}\n\
+            C2 out2 0 C={{200n*(1+.2*V(out2)**2+.3*V(out)**2+.1*cos(2*pi*1k*time))}}{ic}\n\
+            Bmemory memory 0 V={{(2*pi*1k)**2*SDT(SDT(V(ctrl)))}}\nRm memory 0 1k\n\
             .options hbint tahb=0\n.end\n"
         ), NetlistParseOptions { expression_dialect: ExpressionDialect::Xyce, ..Default::default() }).unwrap();
         let engine = Engine::new(SimulationConfig {

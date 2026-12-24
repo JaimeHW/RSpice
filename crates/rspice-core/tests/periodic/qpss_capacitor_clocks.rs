@@ -85,7 +85,7 @@ fn qpss_capacitor_clocks_and_nested_memory_match_carrier_and_qpac() {
                 0 => format!("100n*(1.02-0.02*cos(2*pi*{second}*time))"),
                 1 => format!("100n*(1+0.1*(2*pi*{second})*SDT(0.2*sin(2*pi*{second}*time)))"),
                 _ => {
-                    format!("100n*(1+0.1*(2*pi*{second})^2*SDT(SDT(0.2*cos(2*pi*{second}*time))))")
+                    format!("100n*(1+0.1*(2*pi*{second})**2*SDT(SDT(0.2*cos(2*pi*{second}*time))))")
                 }
             };
             let law = if differential {

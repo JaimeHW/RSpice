@@ -27,7 +27,7 @@ fn deck(depth: usize, startup: &str) -> Netlist {
     let (memory, phase) = if depth == 1 {
         ("(2*pi*1k)*SDT(V(ctrl))", 0)
     } else {
-        ("(2*pi*1k)^2*SDT(SDT(V(ctrl)))", 90)
+        ("(2*pi*1k)**2*SDT(SDT(V(ctrl)))", 90)
     };
     parse(&format!(
         "Capacitor memory\nVctrl ctrl 0 SIN(0 0.2 1k 0 0 {phase})\n\
