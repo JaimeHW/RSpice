@@ -25,7 +25,7 @@ impl Clone for Bsim4v8Device {
             node_source_body: self.node_source_body,
             node_charge_deficit: self.node_charge_deficit,
             multiplier: self.multiplier,
-            core: self.core.clone(),
+            core: Arc::clone(&self.core),
             gmin: self.gmin,
             op: self.op.clone(),
             bias: self.bias,
@@ -97,7 +97,9 @@ impl Clone for Bsim4v8Device {
         self.node_source_body = *node_source_body;
         self.node_charge_deficit = *node_charge_deficit;
         self.multiplier = *multiplier;
-        self.core.clone_from(core);
+        if !Arc::ptr_eq(&self.core, core) {
+            self.core = Arc::clone(core);
+        }
         self.gmin = *gmin;
         self.op.clone_from(op);
         self.bias = *bias;

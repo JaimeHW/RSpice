@@ -33,6 +33,7 @@ use super::eval::{Bsim4v8Bias, Bsim4v8Charge, Bsim4v8JunctionBias, Bsim4v8Op};
 use super::{Bsim4v8, common, pnjlim};
 use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::{Complex64, NodeId, Value};
+use std::sync::Arc;
 
 const TRNQS_SCALING: Value = 1.0e-9;
 
@@ -134,8 +135,9 @@ pub struct Bsim4v8Device {
     /// time; `NF` is folded into the eval by the module).
     pub multiplier: Value,
 
-    /// Model math: card + temperature/size knots + instance tail.
-    pub core: Bsim4v8,
+    /// Model math: card + temperature/size knots + instance tail. Constant
+    /// through an analysis, so the copies a run keeps of its devices share it.
+    pub core: Arc<Bsim4v8>,
 
     /// Engine `CKTgmin` consumed by the junction diodes inside `eval`.
     gmin: Value,
@@ -214,7 +216,7 @@ impl Bsim4v8Device {
             node_source_body,
             node_charge_deficit,
             multiplier: if multiplier > 0.0 { multiplier } else { 1.0 },
-            core,
+            core: Arc::new(core),
             gmin: 1e-12,
             op: Bsim4v8Op::default(),
             bias: Bsim4v8Bias {
