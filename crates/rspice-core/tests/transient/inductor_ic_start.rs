@@ -369,3 +369,53 @@ l2 mid 0 1u ic=1m
         "{message}"
     );
 }
+
+#[test]
+fn shared_core_startup_tracks_ampere_turns_when_a_winding_ic_is_released() {
+    // At t=0 the constrained bias is (50, 0) mA. With two 1 kOhm
+    // terminations, 2:1 turns and initially zero drive, the right limit
+    // is (40, 20) mA. Both states give 10 ampere-turns. The redistribution
+    // is instantaneous, while the decay of the common field takes time.
+    let deck = "* Shared Core with unequal winding ICs
+VS 1 0 SIN(0 169.7 60)
+R1 1 2 1k
+R2 3 0 1k
+L1 2 0 200 IC=0.05
+L2 3 0 100
+K1 L1 L2 1 cm
+.model cm CORE
+.tran 100u 25m
+.end";
+    let result = run(deck, SpiceDialect::Xyce, 25e-3, 100e-6);
+    assert_eq!(result.time.last(), Some(&25e-3));
+    let i1 = &result.branch_currents[branch(&result, "L1")];
+    let i2 = &result.branch_currents[branch(&result, "L2")];
+    assert!((i1[0] - 0.05).abs() < 1e-9 && i2[0].abs() < 1e-9);
+    let field = 200. * i1[1] + 100. * i2[1];
+    assert!(
+        (field - 10.).abs() < 0.32,
+        "first accepted state {field} At"
+    );
+    let v2 = &result.voltages[node(&result, "2")];
+    let v3 = &result.voltages[node(&result, "3")];
+    for (k, &time) in result.time.iter().enumerate().skip(1) {
+        let vs = 169.7 * (std::f64::consts::TAU * 60. * time).sin();
+        assert!((v2[k] - 2. * v3[k]).abs() < 1e-8, "turns at {time}");
+        assert!(
+            (i1[k] - (vs - v2[k]) / 1e3).abs() < 1e-10,
+            "primary at {time}"
+        );
+        assert!((i2[k] + v3[k] / 1e3).abs() < 1e-10, "secondary at {time}");
+    }
+
+    // An unrelated 1 ns RL decay must still limit the first step. This
+    // also gives a close view of the two winding currents at t = 0+.
+    let mixed = deck.replace(".end", "L3 x 0 1u IC=1m\nR3 x 0 1k\n.end");
+    let fast = run(&mixed, SpiceDialect::Xyce, 25e-3, 100e-6);
+    let t = fast.time[1];
+    let current = |name| fast.branch_currents[branch(&fast, name)][1];
+    assert!(t < 1e-9, "first step {t}");
+    assert!((current("L3") - 1e-3 * (-t / 1e-9).exp()).abs() < 1e-6);
+    assert!((current("L1") - 0.04).abs() < 1e-6);
+    assert!((current("L2") - 0.02).abs() < 1e-6);
+}
