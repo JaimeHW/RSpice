@@ -92,6 +92,7 @@ pub enum SpiceDialectArg {
     /// Use RSpice's most accurate available device evaluator while retaining
     /// ngspice-compatible expression syntax; omitted source fields take the
     /// first established default of QSPICE, LTspice, Xyce, ngspice.
+    #[value(name = "rspice", alias = "best", alias = "best_available")]
     Best,
     /// Prefer ngspice-compatible expression and device semantics; omitted
     /// source fields take the ngspice manual's defaults.
@@ -488,7 +489,7 @@ pub struct NetlistOptions {
     pub defines: Vec<String>,
 
     /// Select a consistent parsing and simulation compatibility dialect
-    #[arg(long, value_enum, value_name = "DIALECT")]
+    #[arg(long, value_enum, ignore_case = true, value_name = "DIALECT")]
     #[arg(help_heading = "Netlist")]
     pub spice_dialect: Option<SpiceDialectArg>,
 
@@ -1485,6 +1486,16 @@ mod tests {
         use rspice_core::config::ExpressionDialect;
 
         for (spelling, expression, simulation) in [
+            (
+                "rspice",
+                ExpressionDialect::Ngspice,
+                SpiceDialect::BestAvailable,
+            ),
+            (
+                "BEST_AVAILABLE",
+                ExpressionDialect::Ngspice,
+                SpiceDialect::BestAvailable,
+            ),
             (
                 "best",
                 ExpressionDialect::Ngspice,

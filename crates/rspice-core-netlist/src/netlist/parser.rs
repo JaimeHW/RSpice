@@ -5968,7 +5968,7 @@ fn prescan_random_seed(cards: &[ScannedCard]) -> Result<Option<u64>, ParseError>
 
 fn spice_dialect_named(name: &str) -> Option<crate::config::SpiceDialect> {
     match name.to_ascii_uppercase().as_str() {
-        "BEST_AVAILABLE" => Some(crate::config::SpiceDialect::BestAvailable),
+        "RSPICE" | "BEST" | "BEST_AVAILABLE" => Some(crate::config::SpiceDialect::BestAvailable),
         "NGSPICE" => Some(crate::config::SpiceDialect::Ngspice),
         "XYCE" => Some(crate::config::SpiceDialect::Xyce),
         _ => None,

@@ -6083,7 +6083,7 @@ impl EfficiencyOptions {
 /// All fields are optional - unspecified values use engine defaults.
 #[derive(Debug, Clone, Default)]
 pub struct SimulationOptions {
-    /// RSpice `.OPTIONS RSPICE_DIALECT=BEST_AVAILABLE|NGSPICE|XYCE` selects
+    /// RSpice `.OPTIONS RSPICE_DIALECT=RSPICE|NGSPICE|XYCE` selects
     /// device and numerical compatibility defaults, independently of the
     /// expression syntax chosen when parsing the deck.
     pub spice_dialect: Option<crate::config::SpiceDialect>,

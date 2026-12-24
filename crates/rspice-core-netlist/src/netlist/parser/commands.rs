@@ -10201,6 +10201,19 @@ R1 a 0 1k
         );
     }
 
+    #[test]
+    fn native_dialect_accepts_current_and_legacy_spellings() {
+        for name in ["RSPICE", "best", "Best_Available"] {
+            let deck = format!("aliases\n.options rspice_dialect={name}\n.end\n");
+            let netlist = Netlist::parse(&deck).unwrap();
+            assert_eq!(
+                netlist.parse_dialect(),
+                crate::config::SpiceDialect::BestAvailable
+            );
+            assert_eq!(netlist.options.spice_dialect, Some(netlist.parse_dialect()));
+        }
+    }
+
     fn parse_in(deck: &str, dialect: crate::config::SpiceDialect) -> Result<Netlist, ParseError> {
         Netlist::parse_with_options(
             deck,

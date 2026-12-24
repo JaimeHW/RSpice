@@ -221,8 +221,9 @@ dropped.
 HSPICE `.ALTER` and `.DATA` expand into a plan of concrete decks, each parsed
 and solved independently, tagged so one run cannot overwrite another, and
 spread across workers with `-j`. `--spice-dialect` picks the expression,
-measurement and device semantics to match: `ngspice`, `xyce`, or `best` for
-RSpice's most accurate evaluator with ngspice-compatible expression syntax.
+measurement and device semantics to match. Choose `ngspice`, `xyce` or
+`rspice`. The native `rspice` profile also accepts the legacy spellings
+`best` and `BEST_AVAILABLE`.
 
 Selecting a dialect does not authorize Xyce output files. To export Xyce
 tables, measurements and step files, use `rspice run deck.cir --spice-dialect xyce --xyce-output-dir results`.
