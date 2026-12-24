@@ -99,10 +99,27 @@ pub struct VerilogAModuleRecord {
     /// What the last check made while the text was written found, and of
     /// which text.
     pub check: Option<(ContentDigest, Arc<SourceDiagnosticCollection>)>,
-    /// The findings the compile history keeps of the compile of the text
-    /// the source holds now, by the entry's sequence: what an earlier
-    /// session's compile found.
-    pub recorded: Option<(u64, ContentDigest, Arc<SourceDiagnosticCollection>)>,
+    /// What the compile history keeps of the compile of the text the source
+    /// holds now: an earlier session's, or a run's.
+    recorded: Option<RecordedVerilogACompile>,
+}
+
+/// What a source's compile history keeps of one compile of a module.
+#[derive(Debug, Clone)]
+struct RecordedVerilogACompile {
+    /// The history entry's sequence.
+    sequence: u64,
+    /// The text it compiled.
+    digest: ContentDigest,
+    findings: Arc<SourceDiagnosticCollection>,
+    refused_a_run: bool,
+}
+
+/// Whether `entry` is of a run the module stopped: the compiler refused the
+/// text for the deck the run built, whatever it made of the text before.
+fn refused_a_run(entry: &crate::state::ProjectSourceQualificationRecord) -> bool {
+    entry.trigger == crate::state::ProjectSourceCompileTrigger::Run
+        && entry.disposition == ProjectSourceQualificationDisposition::Failed
 }
 
 /// A compile asked for while another one runs, waiting its turn.
@@ -440,18 +457,19 @@ impl VerilogACompiles {
             if record
                 .recorded
                 .as_ref()
-                .is_some_and(|(sequence, _, _)| *sequence == entry.sequence())
+                .is_some_and(|recorded| recorded.sequence == entry.sequence())
             {
                 continue;
             }
-            record.recorded = Some((
-                entry.sequence(),
+            record.recorded = Some(RecordedVerilogACompile {
+                sequence: entry.sequence(),
                 digest,
-                Arc::new(crate::workbench::app_state::model::recorded_findings(
+                findings: Arc::new(crate::workbench::app_state::model::recorded_findings(
                     bundle.id(),
                     entry,
                 )),
-            ));
+                refused_a_run: refused_a_run(entry),
+            });
         }
     }
 
@@ -470,9 +488,11 @@ impl VerilogACompiles {
         }
         let digest = self.digest_of(bundle);
         let record = self.record(key);
+        let entry = bundle.qualification_at(key.module.as_deref(), digest);
         if let Some(compile) = record
             .and_then(|record| record.compile.as_ref())
             .filter(|compile| compile.token.closure_digest == digest)
+            .filter(|_| !entry.is_some_and(refused_a_run))
         {
             let summary = compile.findings().summary();
             return match &compile.outcome {
@@ -489,7 +509,7 @@ impl VerilogACompiles {
                 },
             };
         }
-        if let Some(entry) = bundle.qualification_at(key.module.as_deref(), digest) {
+        if let Some(entry) = entry {
             return match entry.disposition {
                 ProjectSourceQualificationDisposition::Passed => {
                     let notes = entry.findings.len().saturating_sub(entry.warning_count);
@@ -513,9 +533,10 @@ impl VerilogACompiles {
         }
     }
 
-    /// The findings that stand for `key` of `bundle`: a compile's of the text
-    /// as it stands, else the check's of it, else what the history keeps of a
-    /// compile of it, else the last compile's of an earlier text.
+    /// The findings that stand for `key` of `bundle`: those that stopped the
+    /// last run of the text as it stands, else a compile's of it, else the
+    /// check's of it, else what the history keeps of a compile of it, else
+    /// the last compile's of an earlier text.
     #[must_use]
     pub fn findings(
         &self,
@@ -533,6 +554,17 @@ impl VerilogACompiles {
         digest: ContentDigest,
     ) -> Option<VerilogAModuleFindings> {
         let record = self.record(key)?;
+        let recorded = record
+            .recorded
+            .as_ref()
+            .filter(|recorded| recorded.digest == digest);
+        let as_recorded = |recorded: &RecordedVerilogACompile| VerilogAModuleFindings {
+            findings: Arc::clone(&recorded.findings),
+            current: true,
+        };
+        if let Some(recorded) = recorded.filter(|recorded| recorded.refused_a_run) {
+            return Some(as_recorded(recorded));
+        }
         let compile = record.compile.as_ref();
         if let Some(compile) = compile.filter(|compile| compile.token.closure_digest == digest) {
             return Some(VerilogAModuleFindings {
@@ -546,12 +578,8 @@ impl VerilogACompiles {
                 current: true,
             });
         }
-        if let Some((_, _, findings)) = record.recorded.as_ref().filter(|(_, of, _)| *of == digest)
-        {
-            return Some(VerilogAModuleFindings {
-                findings: Arc::clone(findings),
-                current: true,
-            });
+        if let Some(recorded) = recorded {
+            return Some(as_recorded(recorded));
         }
         compile.map(|compile| VerilogAModuleFindings {
             findings: Arc::clone(compile.findings()),

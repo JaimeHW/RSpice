@@ -72,9 +72,73 @@ struct PreparationAsides {
     /// What the deck needs and RSpice lacks, where the failure refuses the
     /// deck rather than finding it wrong.
     refusal: Option<PreparationRefusal>,
+    /// The value of an instance that reads a name nothing defines.
+    instance_value: Option<rspice_core::netlist::UndefinedInstanceValueError>,
     /// Each cause the netlist generator raised, when the failure is that it
     /// could not write the deck.
     causes: Vec<crate::netlist_gen::GenerationError>,
+    /// Each Verilog-A module of the design the compiler refused, when that
+    /// is the failure.
+    refused_modules: Vec<RefusedVerilogAModule>,
+}
+
+/// A Verilog-A module of the project the compiler refused as a run compiled
+/// it: what a host lists of it is its own errors, where they were written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedVerilogAModule {
+    /// The source that holds the module.
+    pub bundle: rspice_design::project_sources::ProjectSourceId,
+    pub module: String,
+    /// The text the compiler read.
+    pub closure_digest: rspice_vocabulary::product::ContentDigest,
+    /// What the compiler found, each finding at its file and line.
+    pub findings: Vec<rspice_vocabulary::diagnostics::SourceDiagnostic>,
+    sentence: String,
+}
+
+impl RefusedVerilogAModule {
+    pub(crate) fn new(
+        bundle: &rspice_design::project_sources::ProjectSourceBundle,
+        module: &str,
+        findings: Vec<rspice_vocabulary::diagnostics::SourceDiagnostic>,
+    ) -> Self {
+        let first = findings.iter().find(|finding| {
+            finding.severity == rspice_vocabulary::diagnostics::DiagnosticSeverity::Error
+        });
+        let sentence = first.map_or_else(
+            || format!("{module} does not compile"),
+            |error| {
+                let file = bundle.shown_path(
+                    error
+                        .source_path
+                        .as_deref()
+                        .unwrap_or_else(|| bundle.root().logical_path()),
+                );
+                let place = match error.line {
+                    Some(line) => format!("{file}:{line}"),
+                    None => file,
+                };
+                format!(
+                    "{module} does not compile: {} ({place})",
+                    error.message.trim_end_matches('.')
+                )
+            },
+        );
+        Self {
+            bundle: bundle.id(),
+            module: module.to_owned(),
+            closure_digest: bundle.closure_digest(),
+            findings,
+            sentence,
+        }
+    }
+
+    /// The refusal in one sentence: the module, and the first of its errors
+    /// with its file and line.
+    #[must_use]
+    pub fn sentence(&self) -> &str {
+        &self.sentence
+    }
 }
 
 /// What a failure that refuses a deck, rather than finding it wrong, says
@@ -164,6 +228,39 @@ impl PreparationError {
     /// every other failure.
     pub fn generation_errors(&self) -> &[crate::netlist_gen::GenerationError] {
         self.asides.as_ref().map_or(&[], |asides| &asides.causes)
+    }
+
+    /// The failure of a run whose design instantiates `modules`, which the
+    /// Verilog-A compiler refused.
+    pub(crate) fn of_refused_modules(modules: Vec<RefusedVerilogAModule>) -> Self {
+        let message = modules
+            .iter()
+            .map(RefusedVerilogAModule::sentence)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut failure = Self::new(PreparationStage::ModelBindings, message);
+        failure
+            .asides
+            .get_or_insert_with(Box::default)
+            .refused_modules = modules;
+        failure
+    }
+
+    /// The instance, its parameter and the value written for it, when the
+    /// failure is that the value reads a name nothing defines.
+    pub fn undefined_instance_value(
+        &self,
+    ) -> Option<&rspice_core::netlist::UndefinedInstanceValueError> {
+        self.asides.as_ref()?.instance_value.as_ref()
+    }
+
+    /// Each Verilog-A module of the design the compiler refused, with what
+    /// it found in it: what a host lists module by module. Empty for every
+    /// other failure.
+    pub fn refused_modules(&self) -> &[RefusedVerilogAModule] {
+        self.asides
+            .as_ref()
+            .map_or(&[], |asides| &asides.refused_modules)
     }
 
     /// The same failure, on the directive note line `deck` wrote at the deck
@@ -416,6 +513,12 @@ impl PreparationError {
                     if origin.path.is_some() {
                         failure = failure.written_at(origin.clone());
                     }
+                }
+                if let ParseError::UndefinedInstanceValue(value) = &error {
+                    failure
+                        .asides
+                        .get_or_insert_with(Box::default)
+                        .instance_value = Some((**value).clone());
                 }
                 failure.finding_of(&error)
             }

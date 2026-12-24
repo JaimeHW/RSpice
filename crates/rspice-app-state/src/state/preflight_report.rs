@@ -20,6 +20,13 @@ pub enum PreflightRemediation {
     /// their own rules, so Problems does not list this a second time; the
     /// run names them by it.
     DesignRuleErrors,
+    /// The source of a Verilog-A module the compiler refused, in the view
+    /// that owns it. The module's errors are listed where they were written,
+    /// so Problems does not list this beside them; the run names them by it.
+    VerilogAModule {
+        bundle: crate::state::ProjectSourceId,
+        module: String,
+    },
     /// The Analyses page, open on the analysis the finding is about.
     SimulationPlan {
         /// The plan instance the finding names, taken from the instance the

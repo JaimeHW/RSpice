@@ -142,6 +142,72 @@ impl Model {
         }
     }
 
+    /// Keep what the compiler found in each of `modules`, which it refused
+    /// as a run compiled them, in the source's compile history: the module
+    /// then reads as failed, with its errors listed where they were written.
+    /// A module whose text the history already has as failed is not kept
+    /// again, and one whose text has moved since is let go.
+    pub fn keep_refused_veriloga(
+        &mut self,
+        modules: &[rspice_simulation::preparation::RefusedVerilogAModule],
+    ) {
+        for refused in modules {
+            let Some(bundle) = self
+                .workspace
+                .content
+                .project_sources
+                .get_bundle(refused.bundle)
+                .filter(|bundle| bundle.closure_digest() == refused.closure_digest)
+            else {
+                continue;
+            };
+            if self.lists_errors_of_module(refused.bundle, &refused.module) {
+                continue;
+            }
+            let kept = super::compile_record(
+                bundle,
+                super::CompileRecordInputs {
+                    report: None,
+                    diagnostics: &refused.findings,
+                    selected_module: Some(&refused.module),
+                    duration: None,
+                    trigger: ProjectSourceCompileTrigger::Run,
+                    passed: false,
+                },
+            )
+            .and_then(|attempt| {
+                self.workspace
+                    .content
+                    .append_project_source_qualification(refused.bundle, attempt)
+                    .map_err(|error| error.to_string())
+            });
+            // What could not be kept is still stated, by the finding that
+            // stopped the run.
+            if let Err(error) = kept {
+                log::warn!(
+                    "the refused compile of {} was not recorded: {error}",
+                    refused.module
+                );
+            }
+        }
+    }
+
+    /// Whether the compile history of `bundle` has `module`, at the text the
+    /// source holds now, as refused for errors: what lists each of them at
+    /// its file and line.
+    #[must_use]
+    pub fn lists_errors_of_module(&self, bundle: ProjectSourceId, module: &str) -> bool {
+        self.workspace
+            .content
+            .project_sources
+            .get_bundle(bundle)
+            .and_then(|bundle| bundle.qualification_at(Some(module), bundle.closure_digest()))
+            .is_some_and(|record| {
+                record.disposition == ProjectSourceQualificationDisposition::Failed
+                    && record.error_count > 0
+            })
+    }
+
     /// Whether a Verilog-A source the shown run compiled has been edited
     /// since: its values are then of another module than the one the drawing
     /// now instantiates.

@@ -36,6 +36,7 @@ const NO_DC_PATH_CHECK: &str = "Nodes without a DC path";
 const LOOP_CHECK: &str = "Voltage-source loops";
 const BIN_CHECK: &str = "Model-bin coverage";
 const BUILD_CHECK: &str = "Netlist";
+const VALUE_CHECK: &str = "Component value";
 const CONNECT_CHECK: &str = "Connect rules";
 const NPORT_CHECK: &str = "S-parameter block";
 const TONE_CHECK: &str = "Harmonic-balance tones";
@@ -70,8 +71,34 @@ pub(super) fn engine_refusal_issues(
         .collect()
 }
 
-/// The blocker for a build pass that ended without saying what the engine
-/// refuses. A run the pass could not speak for is not authorized.
+/// The blocker an instance's value that reads a name nothing defines stands
+/// as, on the instance drawn with it.
+pub(super) fn undefined_value_issue(
+    model: &Model,
+    value: &rspice_core::netlist::UndefinedInstanceValueError,
+) -> PreflightIssue {
+    let (instance, remediation) =
+        DrawnDesign::configured(model).element(&value.qualified_instance_name);
+    // The engine folds a name's case; the reader looks for it as written.
+    let written = value
+        .expression
+        .to_ascii_lowercase()
+        .find(&value.missing.to_ascii_lowercase())
+        .and_then(|start| value.expression.get(start..start + value.missing.len()))
+        .unwrap_or(&value.missing);
+    PreflightIssue {
+        check: VALUE_CHECK.to_owned(),
+        headline: None,
+        observed: format!(
+            "{instance} sets {} to '{}', but nothing defines '{written}'.",
+            value.parameter_name.to_ascii_lowercase(),
+            value.expression
+        ),
+        required: Some("Write a number, or define the parameter the value names".to_owned()),
+        remediation,
+    }
+}
+
 /// The converters the checked decks insert, each with the drawn net it
 /// converts.
 pub(super) fn checked_converters(model: &Model, sets: &[DeckConverters]) -> Vec<CheckedConverters> {
@@ -101,6 +128,8 @@ pub(super) fn checked_converters(model: &Model, sets: &[DeckConverters]) -> Vec<
         .collect()
 }
 
+/// The blocker for a build pass that ended without saying what the engine
+/// refuses. A run the pass could not speak for is not authorized.
 pub(super) fn no_verdict_issue() -> PreflightIssue {
     PreflightIssue {
         check: BUILD_CHECK.to_owned(),

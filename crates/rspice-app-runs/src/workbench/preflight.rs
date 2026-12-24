@@ -329,11 +329,30 @@ pub fn analyses_run_runs(model: &Model) -> Vec<String> {
 }
 
 /// The blockers a preparation failure stands as: one for each cause of a
-/// netlist that could not be written, else one for the failure.
+/// netlist that could not be written or Verilog-A module that does not
+/// compile, else one for the failure.
 pub fn preparation_issues(state: &impl RunHost, error: &PreparationError) -> Vec<PreflightIssue> {
-    match error.generation_errors() {
-        [] => vec![preparation_issue(state, error)],
-        causes => causes.iter().map(generation_issue).collect(),
+    match (error.generation_errors(), error.refused_modules()) {
+        ([], []) => vec![preparation_issue(state, error)],
+        ([], modules) => modules.iter().map(refused_module_issue).collect(),
+        (causes, _) => causes.iter().map(generation_issue).collect(),
+    }
+}
+
+/// The blocker a Verilog-A module the compiler refused stands as, whose
+/// remedy is in the module's own source.
+fn refused_module_issue(
+    refused: &rspice_simulation::preparation::RefusedVerilogAModule,
+) -> PreflightIssue {
+    PreflightIssue {
+        check: "Verilog-A".to_owned(),
+        headline: Some(format!("{} does not compile", refused.module)),
+        observed: refused.sentence().to_owned(),
+        required: Some("Correct the module so it compiles".to_owned()),
+        remediation: PreflightRemediation::VerilogAModule {
+            bundle: refused.bundle,
+            module: refused.module.clone(),
+        },
     }
 }
 
@@ -387,6 +406,9 @@ fn generation_issue(cause: &rspice_simulation::netlist_gen::GenerationError) -> 
 /// would go past said in `state`'s words, never the engine's.
 fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
     use rspice_simulation::preparation::PreparationSubject;
+    if let Some(value) = error.undefined_instance_value() {
+        return engine_refusals::undefined_value_issue(state.model(), value);
+    }
     let mode = state.model().sim_setup.run_set.mode;
     let (check, required) = match error.subject() {
         // A finding that names no dimension is about the setup of the mode
@@ -564,6 +586,9 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     match verdict {
         PreflightVerdict::Blocked => {}
         PreflightVerdict::NotPrepared(error) => {
+            state
+                .model_mut()
+                .keep_refused_veriloga(error.refused_modules());
             // A transistor no bin holds refuses the test as it is prepared,
             // before the engine pass could state it on the drawn device; the
             // engine's decisions over the design deck name each one.

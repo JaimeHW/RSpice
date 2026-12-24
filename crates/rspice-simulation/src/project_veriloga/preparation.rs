@@ -1,13 +1,14 @@
 //! Prepare exact project, configured-cell and sealed-library Verilog-A runtimes.
 
 use crate::netlist_preparation::executable_logical_lines;
-use crate::preparation::{PreparationError, PreparationStage};
+use crate::preparation::{PreparationError, PreparationStage, RefusedVerilogAModule};
 use crate::project_veriloga::receipt::ProjectCompileReceipt;
 use rspice_core::ResourceLimits;
 use rspice_design::project_sources::{ProjectSourceBundle, ProjectSourceRegistry};
 use rspice_design::projection::ConfigurationExecutionProjection;
 use rspice_veriloga::ExternalCell;
 use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
+use rspice_vocabulary::diagnostics::SourceDiagnostic;
 use rspice_vocabulary::product::ProjectId;
 use std::collections::HashMap;
 
@@ -51,6 +52,8 @@ pub fn deck_hdl_of(parsed: &rspice_core::Netlist) -> (Vec<ExternalCell>, Digital
 
 /// The runtimes of the configured Verilog-A cell views, each compiled
 /// against `cells` and under `delay_select`, those of the deck it runs in.
+/// Every module is compiled before a refusal is answered, so the failure
+/// names each one the compiler refuses.
 pub fn prepared_configuration_veriloga_runtimes(
     project_id: ProjectId,
     sources: &ProjectSourceRegistry,
@@ -59,6 +62,7 @@ pub fn prepared_configuration_veriloga_runtimes(
     delay_select: DigitalDelaySelect,
 ) -> Result<crate::veriloga::PreparedVerilogARuntimeSet, PreparationError> {
     let mut prepared = HashMap::<String, crate::veriloga::PreparedVerilogARuntime>::new();
+    let mut refused = Vec::<RefusedVerilogAModule>::new();
     for execution in projection.plan().distinct_bindings() {
         let Some(binding) = execution.project_veriloga() else {
             continue;
@@ -69,8 +73,8 @@ pub fn prepared_configuration_veriloga_runtimes(
                 PreparationError::new(
                     PreparationStage::ModelBindings,
                     format!(
-                        "Configured Verilog-A source bundle {} at {} no longer exists",
-                        binding.source_bundle_id(),
+                        "The Verilog-A source of '{}' at {} is no longer in the project",
+                        binding.selected_module(),
                         execution.instance_path()
                     ),
                 )
@@ -79,19 +83,40 @@ pub fn prepared_configuration_veriloga_runtimes(
             return Err(PreparationError::new(
                 PreparationStage::ModelBindings,
                 format!(
-                    "Configured Verilog-A source bundle {} changed after hierarchy resolution",
-                    binding.source_bundle_id()
+                    "The Verilog-A source of '{}' changed while the run was prepared",
+                    binding.selected_module()
                 ),
             ));
         }
-        let (runtime, module) = crate::project_veriloga::project_source_bundle_runtime(
+        // The instances of one module share its refusal.
+        if refused.iter().any(|refusal| {
+            refusal.bundle == bundle.id() && refusal.module == binding.selected_module()
+        }) {
+            continue;
+        }
+        let (runtime, module) = match crate::project_veriloga::project_source_bundle_runtime(
             project_id,
             bundle,
             binding.selected_module(),
             Some(cells),
             delay_select,
-        )
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
+        ) {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                let findings = crate::project_veriloga::diagnostics::project_compile_outcome(
+                    bundle,
+                    Err(error),
+                )
+                .err()
+                .unwrap_or_default();
+                refused.push(RefusedVerilogAModule::new(
+                    bundle,
+                    binding.selected_module(),
+                    findings.into_iter().map(SourceDiagnostic::from).collect(),
+                ));
+                continue;
+            }
+        };
         if runtime.source_key() != binding.source_key()
             || !runtime
                 .netlist_alias()
@@ -157,6 +182,9 @@ pub fn prepared_configuration_veriloga_runtimes(
         } else {
             prepared.insert(runtime.source_key().to_owned(), runtime);
         }
+    }
+    if !refused.is_empty() {
+        return Err(PreparationError::of_refused_modules(refused));
     }
     crate::veriloga::PreparedVerilogARuntimeSet::try_new(prepared.into_values().collect())
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))

@@ -343,9 +343,7 @@ pub fn project_bundle_source_closure(
         .virtual_source_closure(&virtual_bundle, project_virtual_compile_limits())
         .map_err(|error| {
             PreparedRuntimeError::Compile(format!(
-                "Could not read the Verilog-A files of module '{module_name}' from project \
-                 bundle {}: {error}",
-                bundle.id(),
+                "Could not read the Verilog-A files of module '{module_name}': {error}"
             ))
         })
 }
@@ -362,28 +360,6 @@ pub fn compile_project_source_bundle_runtime(
 ) -> Result<PreparedVerilogARuntime, PreparedRuntimeError> {
     project_source_bundle_runtime(project_id, bundle, module_name, cells, delay_select)
         .map(|(runtime, _)| runtime)
-}
-
-/// [`compile_project_source_bundle_runtime`], with the stored module the
-/// runtime was made from.
-pub(crate) fn project_source_bundle_runtime(
-    project_id: rspice_vocabulary::product::ProjectId,
-    bundle: &rspice_design::project_sources::ProjectSourceBundle,
-    module_name: &str,
-    cells: Option<&[ExternalCell]>,
-    delay_select: DigitalDelaySelect,
-) -> Result<(PreparedVerilogARuntime, Arc<StoredModule>), PreparedRuntimeError> {
-    let source_key = rspice_design::project_sources::project_veriloga_bundle_source_key(
-        project_id,
-        bundle,
-        module_name,
-    )
-    .map_err(|error| PreparedRuntimeError::SourceIdentity(error.to_string()))?;
-    let netlist_alias =
-        rspice_design::project_sources::project_veriloga_bundle_alias(bundle, module_name)
-            .map_err(|error| PreparedRuntimeError::SourceIdentity(error.to_string()))?;
-    let module = ProjectCompile::of(bundle, Some(module_name), cells, delay_select)
-        .and_then(|compile| compile.run_module())
         .map_err(|error| match error {
             ProjectVerilogACompileError::BuildProfile(detail) => {
                 PreparedRuntimeError::SourceIdentity(detail)
@@ -392,19 +368,41 @@ pub(crate) fn project_source_bundle_runtime(
                 PreparedRuntimeError::SourceBundle(detail)
             }
             // A compile told its module never asks for one.
-            ProjectVerilogACompileError::RootModuleRequired => PreparedRuntimeError::SourceIdentity(
-                "Select the root module before compiling this multi-file Verilog-A bundle."
-                    .to_owned(),
-            ),
+            ProjectVerilogACompileError::RootModuleRequired => {
+                PreparedRuntimeError::SourceIdentity(
+                    "Select the root module before compiling this multi-file Verilog-A bundle."
+                        .to_owned(),
+                )
+            }
             ProjectVerilogACompileError::Compile(error) => PreparedRuntimeError::Compile(format!(
-                "Could not compile Verilog-A module '{module_name}' from project bundle {}: {error}",
-                bundle.id(),
+                "Verilog-A module '{module_name}' does not compile: {error}"
             )),
             ProjectVerilogACompileError::Virtual(error) => PreparedRuntimeError::Compile(format!(
-                "Could not compile Verilog-A module '{module_name}' from project bundle {}: {error}",
-                bundle.id(),
+                "Verilog-A module '{module_name}' does not compile: {error}"
             )),
-        })?;
+        })
+}
+
+/// [`compile_project_source_bundle_runtime`], with the stored module the
+/// runtime was made from, and a refusal as the compiler states it.
+pub(crate) fn project_source_bundle_runtime(
+    project_id: rspice_vocabulary::product::ProjectId,
+    bundle: &rspice_design::project_sources::ProjectSourceBundle,
+    module_name: &str,
+    cells: Option<&[ExternalCell]>,
+    delay_select: DigitalDelaySelect,
+) -> Result<(PreparedVerilogARuntime, Arc<StoredModule>), ProjectVerilogACompileError> {
+    let source_key = rspice_design::project_sources::project_veriloga_bundle_source_key(
+        project_id,
+        bundle,
+        module_name,
+    )
+    .map_err(|error| ProjectVerilogACompileError::SourceClosure(error.to_string()))?;
+    let netlist_alias =
+        rspice_design::project_sources::project_veriloga_bundle_alias(bundle, module_name)
+            .map_err(|error| ProjectVerilogACompileError::SourceClosure(error.to_string()))?;
+    let module =
+        ProjectCompile::of(bundle, Some(module_name), cells, delay_select)?.run_module()?;
     let runtime = PreparedVerilogARuntime::from_stored(
         source_key,
         bundle.closure_digest(),
@@ -412,7 +410,8 @@ pub(crate) fn project_source_bundle_runtime(
         &module,
         cells,
         delay_select,
-    )?;
+    )
+    .map_err(|error| ProjectVerilogACompileError::SourceClosure(error.to_string()))?;
     Ok((runtime, module))
 }
 

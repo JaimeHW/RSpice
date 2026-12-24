@@ -818,9 +818,12 @@ pub(super) fn row(
                 elide_tail(text, room, columns),
                 theme::mono(CONSOLE_FONT_SIZE, weight),
             ),
+            // A message of several lines shows its first, which states the
+            // problem; the tooltip has them all.
             ProblemColumn::Message => {
                 let font = message_font();
-                (crate::ui::panels::elide_text(ui, text, &font, room), font)
+                let first = text.lines().next().unwrap_or_default();
+                (crate::ui::panels::elide_text(ui, first, &font, room), font)
             }
         };
         rspice_ui_kit::text::paint_text(

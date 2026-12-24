@@ -462,6 +462,7 @@ fn refusal_in(
 ) -> GenerationRefusal {
     match refusal {
         GeneratedRefusal::Run(error) => {
+            cx.model.keep_refused_veriloga(error.refused_modules());
             let code = crate::workbench::framework::run_view::RunCodeFacts {
                 veriloga_compilation: crate::workbench::slots::veriloga_compilation_in(
                     &cx.state.source_editing,

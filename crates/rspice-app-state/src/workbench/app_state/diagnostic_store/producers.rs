@@ -256,7 +256,14 @@ impl Model {
                 }
                 causes
                     .iter()
-                    .filter(|cause| !self.dispatch_states(&cause.observed, facts))
+                    .filter(|cause| {
+                        !self.dispatch_states(&cause.observed, facts)
+                            && !matches!(
+                                &cause.remedy,
+                                Some(PreflightRemediation::VerilogAModule { bundle, module })
+                                    if self.lists_errors_of_module(*bundle, module)
+                            )
+                    })
                     .collect::<Vec<_>>()
             }
             _ => Vec::new(),
@@ -374,10 +381,15 @@ impl Model {
         // so one that names no destination is not told apart from the others
         // by its place in the pass, which another pass need not keep.
         // The design-rule blocker stands for findings the design-rule
-        // producer lists under their own identities; as a row of its own it
-        // would state each of them a second time.
-        let listed = |issue: &&PreflightIssue| {
-            !matches!(issue.remediation, PreflightRemediation::DesignRuleErrors)
+        // producer lists under their own identities, and a refused module's
+        // for the errors its source lists; as a row of its own each would
+        // state them a second time.
+        let listed = |issue: &&PreflightIssue| match &issue.remediation {
+            PreflightRemediation::DesignRuleErrors => false,
+            PreflightRemediation::VerilogAModule { bundle, module } => {
+                !self.lists_errors_of_module(*bundle, module)
+            }
+            _ => true,
         };
         let blocker_keys = report.blockers.iter().filter(listed).map(|issue| {
             let (producer, family) = remediation_producer(&issue.remediation);
@@ -481,6 +493,9 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
     match remediation {
         PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
             "design-checks".to_owned()
+        }
+        PreflightRemediation::VerilogAModule { bundle, module } => {
+            format!("veriloga-module:{bundle}:{module}")
         }
         PreflightRemediation::SimulationPlan { analysis: None } => "simulation-plan".to_owned(),
         PreflightRemediation::SimulationPlan {
@@ -626,6 +641,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         }
         PreflightRemediation::DesignChecks
         | PreflightRemediation::DesignRuleErrors
+        | PreflightRemediation::VerilogAModule { .. }
         | PreflightRemediation::TestStimuli
         | PreflightRemediation::DropTestStimulus { .. }
         | PreflightRemediation::SimulationPlan { .. }
@@ -644,6 +660,7 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
             "Design checks".to_owned()
         }
+        PreflightRemediation::VerilogAModule { module, .. } => module.clone(),
         PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::AnalysisField { .. } => "Analyses".to_owned(),
         PreflightRemediation::ConnectRules => "Connect rules".to_owned(),

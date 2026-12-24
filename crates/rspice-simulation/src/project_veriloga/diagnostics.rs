@@ -186,7 +186,12 @@ fn virtual_compile_error_outcome(
                 "rspice.veriloga.compiler",
                 diagnostic.code,
                 ProjectDiagnosticSeverity::Error,
-                diagnostic.message,
+                without_place(
+                    diagnostic.message,
+                    diagnostic.logical_path.as_deref(),
+                    diagnostic.line,
+                    diagnostic.column,
+                ),
                 source_label,
             )
             .with_source(
@@ -199,6 +204,28 @@ fn virtual_compile_error_outcome(
         })
         .collect();
     Err(diagnostics)
+}
+
+/// `message` without the place the preprocessor writes in front of it, which
+/// the finding states on its own: said twice, a long path leaves a list no
+/// room for the error itself.
+fn without_place(
+    message: String,
+    path: Option<&str>,
+    line: Option<usize>,
+    column: Option<usize>,
+) -> String {
+    let (Some(path), Some(line)) = (path, line) else {
+        return message;
+    };
+    let place = match column {
+        Some(column) => format!("{path}:{line}:{column}: "),
+        None => format!("{path}:{line}: "),
+    };
+    match message.strip_prefix(&place) {
+        Some(said) => said.to_owned(),
+        None => message,
+    }
 }
 
 pub(super) fn compiler_diagnostics(report: &RuntimeCompileReport) -> Vec<ProjectCompileDiagnostic> {

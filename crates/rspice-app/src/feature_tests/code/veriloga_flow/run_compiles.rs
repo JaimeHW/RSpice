@@ -6,6 +6,8 @@
 use super::*;
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use rspice_app_code::workbench::documents::source_editing::{self, VerilogAModuleStanding};
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticLevel, listing::listing};
 use rspice_app_workbench::workbench::state::ConsoleChannel;
 
 /// Bring `view` to the front in Design.
@@ -101,6 +103,109 @@ fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_change
     assert!(
         user.app.state.model.veriloga_changed_since_shown_run(),
         "the run's values are of the module before this edit"
+    );
+}
+
+/// Press Run and frame until its check has refused the design. Returns what
+/// Problems lists as errors, each with its subject and the place it names.
+#[cfg(not(target_arch = "wasm32"))]
+fn errors_of_a_refused_run(user: &mut User) -> Vec<[String; 3]> {
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.frame(Vec::new());
+    user.wait_for("the run's refusal", |app| {
+        let preflight = &app.state.runs.preflight;
+        preflight.checking.is_none()
+            && preflight
+                .report
+                .as_ref()
+                .is_some_and(|report| !report.blockers.is_empty())
+    });
+    user.settle();
+    let listed = listing(&user.app.state);
+    (0..listed.len())
+        .filter_map(|row| listed.row(row))
+        .filter(|row| row.level == DiagnosticLevel::Error)
+        .map(|row| [row.message.to_owned(), row.subject, row.location])
+        .collect()
+}
+
+/// A run of a design whose module does not compile lists the module's own
+/// errors, each at its file and line, and nothing that only says the module
+/// failed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_refused_for_a_module_lists_the_modules_own_errors() {
+    let (mut user, device) = wired_device();
+    let top = user
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    open(&mut user, &device.view);
+    edit_source(
+        &mut user.app,
+        &MODULE.replace("+ gain * (V(inp)", "+ gian * (V(inp)"),
+    );
+    user.settle();
+    open(&mut user, &top);
+
+    let errors = errors_of_a_refused_run(&mut user);
+    let [[message, file, location]] = errors.as_slice() else {
+        panic!("one mistake is one row: {errors:#?}");
+    };
+    assert!(message.contains("gian"), "{message}");
+    assert_eq!(file, "vcvs_gain.va");
+    assert_eq!(location, "line 9 \u{b7} column 25");
+
+    open(&mut user, &device.view);
+    assert!(
+        matches!(standing(&user), VerilogAModuleStanding::Failed { .. }),
+        "{:?}",
+        standing(&user)
+    );
+}
+
+/// An instance's value that names nothing defined is refused by the name of
+/// the instance and of its parameter.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_refused_for_an_undefined_value_names_the_instance_and_the_parameter() {
+    let (mut user, _) = wired_device();
+    let placed = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.library_cell.is_some())
+        .expect("the placed device")
+        .clone();
+    let mut undefined = placed.clone();
+    undefined.params = undefined.params.replace("gain=5", "gain=abc");
+    assert_ne!(undefined.params, placed.params);
+    assert_eq!(
+        user.app
+            .state
+            .model
+            .edit_component_transaction(&placed, undefined, "edit value"),
+        Ok(true)
+    );
+    user.settle();
+
+    let errors = errors_of_a_refused_run(&mut user);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|[message, ..]| message.as_str())
+            .collect::<Vec<_>>(),
+        [format!(
+            "'{}' sets gain to 'abc', but nothing defines 'abc'.",
+            placed.name
+        )],
     );
 }
 

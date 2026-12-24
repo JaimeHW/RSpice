@@ -397,6 +397,23 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             }
             app.execute_command_key(ShellCommand::OpenProblems.key());
         }
+        // The module's source, with its errors listed below it.
+        PreflightRemediation::VerilogAModule { bundle, .. } => {
+            let owner = app
+                .state
+                .model
+                .workspace
+                .content
+                .project_sources
+                .get_bundle(bundle)
+                .map(|bundle| bundle.owner().clone());
+            if let Some(rspice_app_state::state::ProjectSourceOwner::CellView { reference }) = owner
+            {
+                app.state.open_workspace_view(reference);
+                app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
+            }
+            app.execute_command_key(ShellCommand::OpenProblems.key());
+        }
         // The analysis the finding is about, selected before the page opens
         // so its first frame shows it. One the plan no longer holds is said
         // rather than skipped: the page would otherwise settle on its first
@@ -781,6 +798,9 @@ fn remediation_refusal(state: &AppState, remediation: &PreflightRemediation) -> 
         .then(|| messages.text(MessageId::ProblemRouteAnalysisGone)),
         PreflightRemediation::DropTestStimulus { source } => {
             model.clear_test_choice_refusal(source)
+        }
+        PreflightRemediation::VerilogAModule { bundle, module } => {
+            code_document_refusal(state, *bundle, module)
         }
         PreflightRemediation::PlanModels {
             library: Some(library),
