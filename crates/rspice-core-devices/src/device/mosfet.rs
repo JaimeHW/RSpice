@@ -145,7 +145,12 @@ pub use bsim4v8::{Bsim4v8, Bsim4v8Device, Bsim4v8Model};
 #[doc(hidden)]
 pub use classic::{AcceptedMosfetNonlinearCheckpoint, MosBodyJunctionModel};
 #[doc(hidden)]
-pub use classic::{ClassicMosCurrents, ClassicMosTransientConstants, MosfetNonlinearState};
+pub use classic::{
+    ClassicMosCurrents, ClassicMosTransientConstants, Level1Record, MosfetNonlinearState,
+};
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub use classic::{FourLevel1, Level1Card};
 pub use classic::{MosType, Mosfet};
 #[doc(hidden)]
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};

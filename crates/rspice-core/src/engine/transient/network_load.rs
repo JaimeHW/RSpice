@@ -23,18 +23,21 @@ use super::load_rows::{
 };
 use super::transistor_load::{
     EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, Terminals, TransistorCharges,
-    TransistorEvaluation, TransistorPiece, TransistorPlace, least_gate_allowance,
+    TransistorEvaluation, TransistorPiece, TransistorPlace, cards, least_gate_allowance,
 };
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
+use crate::device::mosfet::Level1Record;
 use crate::device::semiconductor::PreparedDiode;
 use crate::device::{Diode, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
-/// Diodes or transistors evaluated as one piece of work: some microseconds,
+/// Diodes evaluated as one piece of work: some microseconds,
 /// long beside handing it to a thread and short beside the whole load.
 const DEVICES_PER_BATCH: usize = 32;
+/// The same of the transistors, which take less time each.
+pub(super) const TRANSISTORS_PER_PIECE: usize = 64;
 /// Transistors whose truncation error is tested, or whose charges are
 /// accepted, as one piece of work.
 const TRANSISTORS_PER_BATCH: usize = 256;
@@ -134,6 +137,8 @@ pub(super) struct NetworkLoad {
     /// The nodes of each, close together: every iterate asks of every
     /// transistor whether they moved.
     terminals: Vec<Terminals>,
+    /// See [`TransistorEvaluation::cards`].
+    cards: Vec<Option<Level1Record>>,
     /// The transistors whose gates hold charge, in runs of at most
     /// [`TRANSISTORS_PER_BATCH`].
     charged: Vec<Range<usize>>,
@@ -388,8 +393,8 @@ impl NetworkLoad {
             }
         }
 
-        let batches =
-            diodes.len().div_ceil(DEVICES_PER_BATCH) + mosfets.len().div_ceil(DEVICES_PER_BATCH);
+        let batches = diodes.len().div_ceil(DEVICES_PER_BATCH)
+            + mosfets.len().div_ceil(TRANSISTORS_PER_PIECE);
         let shares = diodes.len() + mosfets.len() >= WORTH_SHARING;
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
@@ -407,6 +412,7 @@ impl NetworkLoad {
             charges: vec![TransistorCharges::default(); transistors.len()],
             charged: charged_runs(&transistors),
             terminals: transistors.iter().map(Terminals::of).collect(),
+            cards: cards(mosfets, &transistors),
             transistors,
             first_switch,
             first_junction,
@@ -547,6 +553,7 @@ impl NetworkLoad {
         let evaluation = TransistorEvaluation {
             places: &self.transistors,
             terminals: &self.terminals,
+            cards: &self.cards,
             moved: &self.moved,
             rest_converges,
             step,
@@ -595,13 +602,13 @@ impl NetworkLoad {
                     }
                 },
             );
-        let transistor_pieces = (mosfets.chunks_mut(DEVICES_PER_BATCH))
-            .zip(self.charges.chunks_mut(DEVICES_PER_BATCH))
-            .zip(self.kept.chunks_mut(DEVICES_PER_BATCH))
-            .zip(slopes.chunks_mut(SLOPES * DEVICES_PER_BATCH))
-            .zip(currents.chunks_mut(TERMINALS * DEVICES_PER_BATCH))
+        let transistor_pieces = (mosfets.chunks_mut(TRANSISTORS_PER_PIECE))
+            .zip(self.charges.chunks_mut(TRANSISTORS_PER_PIECE))
+            .zip(self.kept.chunks_mut(TRANSISTORS_PER_PIECE))
+            .zip(slopes.chunks_mut(SLOPES * TRANSISTORS_PER_PIECE))
+            .zip(currents.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
             .zip(transistors_settled)
-            .zip(firsts(DEVICES_PER_BATCH))
+            .zip(firsts(TRANSISTORS_PER_PIECE))
             .map(
                 |((((((devices, charges), kept), slopes), currents), settled), first)| {
                     Piece::Transistors(TransistorPiece {

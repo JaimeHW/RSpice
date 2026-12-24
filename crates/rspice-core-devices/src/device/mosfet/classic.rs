@@ -24,6 +24,12 @@ pub use checkpoint::AcceptedMosfetNonlinearCheckpoint;
 mod construction;
 mod current;
 mod junctions;
+mod level1_lanes;
+#[doc(hidden)]
+pub use level1_lanes::Level1Record;
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub use level1_lanes::{FourLevel1, Level1Card};
 mod meyer;
 mod mos2;
 use mos2::{Level2BiasState, Level2Constants};
