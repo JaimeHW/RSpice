@@ -1116,6 +1116,19 @@ fn xyce_caret_and_power_agree_in_parameter_function_and_behavioral_programs() {
 }
 
 #[test]
+fn ltspice_2611_pwr_uses_magnitude_in_parameters_and_b_sources() {
+    let mut params = ParamContext::new();
+    params.set_ltspice_operators(true);
+    assert_eq!(eval_with(&params, "pwr(-2,2)"), 4.0);
+    assert_eq!(eval_with(&params, "pwr(-2,3)"), 8.0);
+    check_behavioral_value_and_slope("pwr(V(in),2)", &params, &[(-2.0, 4.0, -4.0)]);
+    check_behavioral_value_and_slope("pwr(V(in),3)", &params, &[(-2.0, 8.0, -12.0)]);
+    check_behavioral_value_and_slope("pwr(V(in),0.5)", &params, &[(-4.0, 2.0, -0.25)]);
+    params.define_function("pwr", vec!["x".into(), "y".into()], "x+y");
+    check_behavioral_value_and_slope("pwr(V(in),2)", &params, &[(-2.0, 0.0, 1.0)]);
+}
+
+#[test]
 fn ltspice_2611_parameters_and_b_sources_share_boolean_and_power_precedence() {
     let _memo = ParseMemo::enter();
     let mut ctx = ParamContext::new();

@@ -1445,6 +1445,29 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                         self.params.get_function(&name)
                     };
                     let Some(func_def) = user_function else {
+                        // LTspice 26.1.1 PWR is magnitude power in B and
+                        // VALUE sources. ngspice 46 uses signed magnitude
+                        // here, even though both read .PARAM as magnitude.
+                        if self.params.ltspice_operators()
+                            && name == "PWR"
+                            && arg_count == 2
+                            && !self.params.has_function("PWR")
+                        {
+                            let [base, exponent]: [NetExpr; 2] =
+                                expanded_args.try_into().expect("checked arity");
+                            values.push(
+                                NetExpr::BinOp {
+                                    op: BinOpKind::Pow,
+                                    left: Box::new(NetExpr::FnCall {
+                                        name: "ABS".into(),
+                                        args: vec![base],
+                                    }),
+                                    right: Box::new(exponent),
+                                },
+                                (arg_depths[0] + 2).max(arg_depths[1] + 1),
+                            )?;
+                            continue;
+                        }
                         if let Some(index) = fold_condition_branch(&name, &expanded_args) {
                             values.push(expanded_args.swap_remove(index), arg_depths[index])?;
                             continue;
