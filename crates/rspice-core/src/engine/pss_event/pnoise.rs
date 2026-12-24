@@ -560,7 +560,7 @@ pub(super) enum NoisePeriod {
     Timed(Box<ForcedPeriod>),
     /// Theta steps, which hold each switch to the instant the orbit changes
     /// it.
-    Held(LinearPeriod, HeldBecause),
+    Held(Box<LinearPeriod>, HeldBecause),
 }
 
 impl NoisePeriod {
@@ -1559,7 +1559,7 @@ impl Engine {
             };
             orbit
                 .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))
-                .map(|period| Some(NoisePeriod::Held(period, held)))
+                .map(|period| Some(NoisePeriod::Held(Box::new(period), held)))
         };
         let probes = probe_frequencies(offsets);
         // The noise on the orbit's mesh halved until two agree.
