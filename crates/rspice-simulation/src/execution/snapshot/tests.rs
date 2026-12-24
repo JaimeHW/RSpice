@@ -557,6 +557,25 @@ fn a_run_set_point_of_a_sampling_deck_draws_its_own_values() {
         values(deck(SAMPLE)),
         "a replay redraws the same sample"
     );
+    assert_eq!(
+        drawn,
+        values(deck(".option\n+ Rspice_Statistics = Sample\n"))
+    );
+    assert_eq!(nominal, values(deck("* rspice_statistics=sample\n")));
+    assert_eq!(
+        nominal,
+        values(deck(&format!(
+            "{SAMPLE}.options rspice_statistics=nominal\n"
+        )))
+    );
+    for option in ["seed", "rndseed"] {
+        let pinned = |seed| values(deck(&format!("{SAMPLE}.options {option} = {seed}\n")));
+        let first = pinned(19);
+        assert!(first.iter().all(|value| *value == first[0]), "{first:?}");
+        assert_ne!(first, nominal);
+        assert_ne!(first, pinned(23));
+        assert_eq!(first, pinned(19));
+    }
 }
 
 #[test]

@@ -1530,6 +1530,7 @@ impl PreparedRunSnapshot {
                 &parts.corner_veriloga_runtimes,
                 parts.reference_temperature_celsius,
                 limits,
+                abort,
             )?
         } else {
             // A Run Set object exists even when all of its axes are disabled.

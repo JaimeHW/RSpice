@@ -70,6 +70,37 @@ pub(super) fn run_set_point_task_label(
     label
 }
 
+/// Resolve sampling under the runner's nominal default. An authored seed
+/// pins the draw across points. A sampling deck without a seed gets the
+/// reproducible stream for its point, independent of scheduling.
+fn needs_point_seed(
+    source: &str,
+    limits: rspice_core::ResourceLimits,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<bool, PreparationError> {
+    use rspice_core::netlist::{NetlistParseOptions, StatisticalParamMode};
+    let parsed = rspice_core::Netlist::parse_with_options_and_abort(
+        source,
+        NetlistParseOptions {
+            resource_limits: limits,
+            statistical_mode: StatisticalParamMode::Nominal,
+            ..Default::default()
+        },
+        abort,
+    )
+    .map_err(|error| {
+        PreparationError::from_parse(
+            PreparationStage::Netlist,
+            "Cannot resolve Run Set sampling options",
+            error,
+        )
+    })?;
+    Ok(
+        parsed.params.statistical_mode() == StatisticalParamMode::Sample
+            && parsed.options.seed.is_none(),
+    )
+}
+
 /// Expand every ordinary plan analysis across the points it declared itself at.
 ///
 /// Each point's deck is read under `limits`, the limits its run executes
@@ -85,6 +116,7 @@ pub(super) fn expand_global_run_set_tasks(
     corner_veriloga: &CornerVerilogARuntimes,
     reference_temperature_celsius: f64,
     limits: rspice_core::ResourceLimits,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
     if pvt_points.is_empty() {
         return Err(PreparationError::new(
@@ -146,13 +178,36 @@ pub(super) fn expand_global_run_set_tasks(
         .collect();
 
     let mut prepared_sources = Vec::with_capacity(pvt_points.len());
+    // Only a change of process sections can bring in different options.
+    // Source and parameter coordinates change values, never option cards.
+    let mut needs_seed = HashMap::new();
     for point in pvt_points {
-        prepared_sources.push(prepare_pvt_point_source(
-            executable_netlist,
-            point,
-            corner_veriloga,
-            limits,
-        )?);
+        PreparationError::check_abort(abort)?;
+        let (mut deck, nominal) =
+            prepare_pvt_point_source(executable_netlist, point, corner_veriloga, limits)?;
+        // Monte Carlo trials supply their own mode and seed.
+        if let Some(key) = point.run_set_point_key.as_deref()
+            && point.monte_carlo.is_none()
+        {
+            let source = deck.as_deref().unwrap_or(executable_netlist);
+            let seed_point = match needs_seed.entry(&point.sections) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    *entry.insert(needs_point_seed(source, limits, abort)?)
+                }
+            };
+            if seed_point {
+                let mut hash: u32 = 0x811c_9dc5;
+                for byte in key.bytes() {
+                    hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+                }
+                deck = Some(splice_before_terminal_end_card(
+                    source,
+                    &format!(".options seed={}", hash & 0x7fff_ffff),
+                ));
+            }
+        }
+        prepared_sources.push((deck, nominal));
     }
     // Each task keeps its own copy of its point's deck: weighed before any
     // is made.
