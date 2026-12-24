@@ -1083,7 +1083,7 @@ impl XyceDTff {
         Value,
         DigitalOutputTransitionSources,
     ) {
-        let (t, t_transition_time, _) = Self::sample_input(
+        let (t, t_transition_time, t_changed) = Self::sample_input(
             ctx,
             "t",
             STATE_T,
@@ -1110,6 +1110,17 @@ impl XyceDTff {
         // again (TffData::evalTruthTable).
         let mut qbar = q_state(ctx.state_prev(STATE_QBAR)).or(q.map(|value| !value));
         let old_clk = q_state(ctx.state_prev(STATE_CLK));
+        // Both Schmitt crossings can occur in one accepted analog step.
+        // A later T transition cannot retroactively change the value at
+        // the rising clock. Coincident edges retain the settled input.
+        let t_at_clock = if clk_changed
+            && t_changed
+            && t_transition_time > clk_transition_time + ctx.coincidence
+        {
+            q_state(ctx.state_prev(STATE_T))
+        } else {
+            t
+        };
         let mut transition_start = ctx.state_prev(STATE_Q_TRANSITION_START);
         let mut transition_from = q_state(ctx.state_prev(STATE_Q_TRANSITION_FROM));
         let mut qbar_from = q_state(ctx.state_prev(STATE_QBAR_TRANSITION_FROM));
@@ -1129,10 +1140,13 @@ impl XyceDTff {
             transition_from = q;
             qbar_from = qbar;
             pending_q = None;
-        } else if clk_changed && old_clk == Some(false) && clk == Some(true) && t == Some(true) {
-            let input_transition_time = clk_transition_time.max(t_transition_time);
+        } else if clk_changed
+            && old_clk == Some(false)
+            && clk == Some(true)
+            && t_at_clock == Some(true)
+        {
             let target = !q.unwrap_or(false);
-            let pending_time = input_transition_time + params.delay;
+            let pending_time = clk_transition_time + params.delay;
             if ctx.is_due(pending_time) {
                 transition_from = q;
                 qbar_from = qbar;
@@ -3349,6 +3363,42 @@ mod tests {
         ctx.set_input_analog("clk", 3.0);
         XyceDTff.evaluate(&mut ctx).expect("evaluate xyce_d_tff");
         assert!(ctx.take_requested_breakpoints().contains(&(120.0e-9)));
+    }
+
+    #[test]
+    fn tff_samples_t_at_the_clock_even_when_both_cross_in_one_step() {
+        // Clock rises through 1.8 V at 12 ns. T falls through 1 V or
+        // rises through 1.8 V. The 20 ns output delay starts at the clock.
+        for (start, finish, toggle) in [
+            (3.0, 0.0, true),  // falls at 13 1/3 ns
+            (2.0, 0.0, false), // falls at 10 ns
+            (0.0, 2.0, false), // rises at 18 ns
+            (0.0, 3.0, true),  // coincident rise
+            (0.0, 4.0, true),  // rises at 9 ns
+        ] {
+            let mut ctx = context();
+            ctx.set_param("delay", 20e-9);
+            ctx.set_param("s0vhi", 1.8);
+            ctx.set_param("s1vlo", 1.0);
+            ctx.analysis = AnalysisType::DcOp;
+            ctx.set_input_analog("t", start);
+            XyceDTff.init(&mut ctx).unwrap();
+            XyceDTff.evaluate(&mut ctx).unwrap();
+            let initial = q_state(ctx.state(STATE_Q)).unwrap();
+            ctx.advance_state();
+            ctx.analysis = AnalysisType::Transient;
+            ctx.time_prev = 0.0;
+            ctx.time = 20e-9;
+            ctx.timestep = 20e-9;
+            ctx.set_input_analog("clk", 3.0);
+            ctx.set_input_analog("t", finish);
+            XyceDTff.evaluate(&mut ctx).unwrap();
+            let pending = q_state(ctx.state(STATE_PENDING_Q));
+            assert_eq!(pending, toggle.then_some(!initial), "T {start} -> {finish}");
+            if toggle {
+                assert!((ctx.state(STATE_PENDING_TIME) - 32e-9).abs() < 1e-20);
+            }
+        }
     }
 
     #[test]
