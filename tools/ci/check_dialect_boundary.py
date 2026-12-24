@@ -34,6 +34,18 @@ INDEPENDENT = {
     "crates/rspice-cli/src/commands/run/xyce_files.rs",
     "crates/rspice-cli/src/commands/run/advanced.rs",
     "crates/rspice-core/src/analysis/measure/stream.rs",
+    "crates/rspice-core/src/circuit/scheduler.rs",
+    "crates/rspice-simulation/src/engine_bridge/transient.rs",
+    "crates/rspice-simulation/src/engine_services/sweeps/parametric.rs",
+    ENGINE + "control/transient.rs",
+    ENGINE + "small_signal_state.rs",
+    ENGINE + "hb/state.rs",
+    ENGINE + "pss/variational.rs",
+    ENGINE + "convergence/solve.rs",
+    ENGINE + "convergence/damping.rs",
+    ENGINE + "convergence/residuals.rs",
+    ENGINE + "convergence/tolerances.rs",
+    ENGINE + "convergence/continuation.rs",
 }
 RETIRED = (
     (re.compile(r"\.\s*verilog_a_physical_constants\s*\("), "use the shared Verilog-A k/q"),
@@ -73,6 +85,9 @@ def production_lines(source: str):
             continue
         if line.startswith("#[cfg(test)]"):
             pending = True
+            continue
+        if pending and line.startswith("use ") and line.endswith(";"):
+            pending = False
             continue
         if pending and re.match(r"(?:pub\S* )?mod \w+ \{", line):
             testing = True
