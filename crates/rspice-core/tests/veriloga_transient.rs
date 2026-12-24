@@ -2986,10 +2986,10 @@ fn an_analog_event_takes_effect_at_its_instant() {
 /// their instant, each at an instant of its own. V(in) is time over 100 us.
 const LEFT_LIMIT_EVENTS: &str = r#"
 `include "disciplines.vams"
-module va_left_limit(in, timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late);
+module va_left_limit(in, timed, crossed, passed, ramp, slewed, caught, sampled, delayed, compared, late);
   input in;
-  output timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late;
-  electrical in, timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late;
+  output timed, crossed, passed, ramp, slewed, caught, sampled, delayed, compared, late;
+  electrical in, timed, crossed, passed, ramp, slewed, caught, sampled, delayed, compared, late;
   real t, c, a, x, y, l;
   analog begin
     @(timer(10u)) t = 1;
@@ -3005,6 +3005,7 @@ module va_left_limit(in, timed, crossed, passed, ramp, slewed, sampled, delayed,
     V(passed) <+ a;
     V(ramp) <+ transition(x, 5u, 10u);
     V(slewed) <+ slew(x, 100k, -100k);
+    V(caught) <+ slew(x * (1 - (V(in) - 0.25) * 4.0 / 3.0), 20k, -20k);
     V(sampled) <+ zi_nd(V(in), {1.0}, {1.0}, 45u, 3u, 0);
     V(delayed) <+ absdelay(x, 25u);
     V(compared) <+ transition(y, 0, 3u);
@@ -3069,7 +3070,7 @@ fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_i
          Vs s 0 PWL(0 0 1u 1)\n\
          Rq s q 1k\n\
          Cq q 0 20n\n\
-         X1 in timed crossed passed ramp slewed sampled delayed compared late va_left_limit\n\
+         X1 in timed crossed passed ramp slewed caught sampled delayed compared late va_left_limit\n\
          .va \"{}\" va_left_limit\n",
         deck_path(&files[0])
     );
@@ -3130,6 +3131,8 @@ fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_i
         ("ramp", 40.0e-6, 1.0),
         ("sampled", 45.0e-6, 0.0),
         ("delayed", 50.0e-6, 0.0),
+        // Its input falls towards it: they meet at 0.6 V.
+        ("caught", 55.0e-6, 0.6),
         ("compared", 60.0e-6, 0.0),
     ] {
         let (order_two, _, at) = landing(node, instant);
