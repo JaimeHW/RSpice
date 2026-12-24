@@ -289,6 +289,7 @@ impl ResolvedDiodeJunction {
         self.unlimited_current_and_conductance(voltage)
     }
 
+    #[inline]
     fn unlimited_current_and_conductance(self, voltage: Value) -> (Value, Value) {
         if let Some(idealized) = self.idealized {
             return idealized.current_and_conductance(voltage, 0.0);
@@ -333,6 +334,7 @@ impl ResolvedDiodeJunction {
     /// diode without a voltage carries no current: QSPICE 80 does this for
     /// both terms, LTspice 26.1.1 for the IBVL term alone. With BV=5, IBV=1u
     /// and NBV=50, LTspice's diode drives 2.1e-8 A at 0 V.
+    #[inline]
     fn ltspice_current_and_conductance(
         self,
         voltage: Value,
@@ -1085,6 +1087,7 @@ impl Diode {
     /// candidate above `Vcrit` coming from a bias at or below zero, so they
     /// answered an infinite voltage to a junction at rest. Such a junction is
     /// limited from zero bias up, as the BJT's is.
+    #[inline]
     fn limiter_thermal_and_critical_voltages(&self) -> (Value, Value) {
         let (emission, saturation) = match self.sidewall_role {
             DiodeSidewallRole::Combined => (self.n, self.vcrit_saturation_current()),
@@ -1106,6 +1109,7 @@ impl Diode {
     }
 
     #[doc(hidden)]
+    #[inline]
     pub fn limited_linearization(&self, vd_raw: Value) -> (Value, Value, Value) {
         // dioload.c's MODEINITJCT arms assign the junction voltage outright
         // rather than handing a reference to pnjlim: an instance the deck
@@ -1749,6 +1753,7 @@ impl Diode {
 
     /// `vd_raw` limited against the last load's voltage, and whether that
     /// changed it.
+    #[inline]
     fn limited_junction_voltage(&self, vd_raw: Value) -> (Value, bool) {
         if self.idealized.is_some() || !self.voltage_limiting {
             return (vd_raw, false);
@@ -2136,6 +2141,7 @@ impl Diode {
 
     /// Whether this instance can store junction, diffusion, or overlap charge.
     #[doc(hidden)]
+    #[inline]
     pub fn has_charge_storage(&self) -> bool {
         self.cj0 != 0.0
             || self.tt != 0.0
@@ -2390,6 +2396,7 @@ impl Diode {
     }
 
     #[doc(hidden)]
+    #[inline]
     pub fn terminal_voltage(&self, voltages: &[Value]) -> Value {
         let va = if self.node_anode == 0 {
             0.0
@@ -2468,6 +2475,7 @@ impl Diode {
 
     /// Xyce multiplies the complete device equations by M, including GMIN.
     /// ngspice folds M into model parameters before adding its unscaled GMIN.
+    #[inline]
     fn stamped_junction_gmin(&self) -> Value {
         if self.idealized.is_some() {
             return 0.0;
@@ -2690,14 +2698,40 @@ impl Diode {
     }
 
     /// [`NonlinearDevice::update`] to a junction voltage of `vd`, by what was
-    /// prepared of this diode.
-    #[doc(hidden)]
+    /// prepared of this diode if anything was.
     #[inline]
-    pub fn update_prepared(&mut self, prepared: &PreparedDiode, vd: Value) {
+    fn update_to(&mut self, prepared: Option<&PreparedDiode>, vd: Value) {
         self.prev_vd_old = self.prev_vd;
         self.prev_vd = vd;
-        (self.prev_id, self.prev_gd) = prepared.current_and_conductance(self, vd);
+        (self.prev_id, self.prev_gd) = match prepared {
+            Some(prepared) => prepared.current_and_conductance(self, vd),
+            None => self.current_and_conductance(vd),
+        };
         self.candidate_eval_valid = true;
+    }
+
+    /// Move the diode to a junction voltage of `vd`, take what it stamps there
+    /// and judge that by `criteria`: [`NonlinearDevice::update`] and
+    /// [`NonlinearDevice::is_converged`] with one look at everything.
+    /// `prepared` is what was prepared of this diode, if anything was.
+    #[doc(hidden)]
+    #[inline]
+    pub fn load(
+        &mut self,
+        prepared: Option<&PreparedDiode>,
+        vd: Value,
+        criteria: Option<NonlinearConvergenceCriteria>,
+    ) -> DiodeLoad {
+        self.update_to(prepared, vd);
+        let (current, conductance) = self.candidate_stamped_current_and_conductance(vd);
+        let foretold =
+            criteria.is_some_and(|criteria| self.follows_linearization(current, criteria));
+        DiodeLoad {
+            current,
+            conductance,
+            foretold,
+            converged: foretold && criteria.is_some_and(|criteria| self.rests(criteria)),
+        }
     }
 
     /// Reuse the evaluation populated by `update` only at the exact same
@@ -2717,6 +2751,7 @@ impl Diode {
     /// conductance. A changed GMIN therefore cannot stale it. Xyce's active
     /// forward knee is the one non-affine GMIN path and must reevaluate F/G.
     #[doc(hidden)]
+    #[inline]
     pub fn candidate_stamped_current_and_conductance(&self, vd: Value) -> (Value, Value) {
         let gmin = self.stamped_junction_gmin();
         if gmin != 0.0 && self.xyce_forward_injection(vd) {
@@ -2727,6 +2762,7 @@ impl Diode {
         }
     }
 
+    #[inline]
     fn xyce_forward_injection(&self, vd: Value) -> bool {
         self.xyce_dialect && self.forward_knee_current > 0.0 && vd >= -3.0 * self.n * self.vt
     }
@@ -3052,6 +3088,7 @@ impl Diode {
     /// comparatively large IBV drives that meeting point below zero. When it
     /// does, `vd < -brkdwn_v` is satisfied everywhere in reverse, which is the
     /// intended reading — the junction has no ordinary reverse region left.
+    #[inline]
     fn active_breakdown_voltage(&self) -> Option<Value> {
         if let Some(brkdwn_v) = self.temperature_breakdown_voltage
             && brkdwn_v.is_finite()
@@ -3106,6 +3143,7 @@ impl Diode {
     /// Evaluate Is*(exp(V/VT)-1) without cancelling the current near zero
     /// or losing a representable result in the intermediate V/VT quotient.
     /// The exponential continuation and its tangent are unchanged.
+    #[inline]
     fn exponential_current(saturation: Value, voltage: Value, thermal: Value) -> (Value, Value) {
         let argument = voltage / thermal;
         let (exponential, derivative) = Self::limited_exp(argument, MAX_EXP_ARG);
@@ -3128,6 +3166,7 @@ impl Diode {
         (current, conductance)
     }
 
+    #[inline]
     fn limited_exp(arg: Value, max_arg: Value) -> (Value, Value) {
         if arg < EXP_ARG_OF_ZERO {
             return (0.0, 0.0);
@@ -3234,6 +3273,7 @@ impl Diode {
         (current / (1.0 + sqrt_knee), limited_conductance)
     }
 
+    #[inline]
     fn has_native_xyce_convergence(&self) -> bool {
         self.xyce_dialect && self.native_xyce_transient_convergence
     }
@@ -3241,25 +3281,57 @@ impl Diode {
     /// Whether the diode carries what its last linearization said it would:
     /// all of [`NonlinearDevice::is_converged`] but that its voltage has come
     /// to rest.
-    #[doc(hidden)]
-    pub fn follows_linearization(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+    /// It stamps `candidate_current` there.
+    #[inline]
+    fn follows_linearization(
+        &self,
+        candidate_current: Value,
+        criteria: NonlinearConvergenceCriteria,
+    ) -> bool {
         // A pnjlim-clamped step must iterate again regardless of the
         // voltage delta (ngspice `Check` semantics).
         !self.limited.get()
             && (self.has_native_xyce_convergence()
-                || self.linearized_current_matches_candidate(criteria))
+                || self.linearized_current_matches(candidate_current, criteria))
     }
 
-    fn linearized_current_matches_candidate(&self, criteria: NonlinearConvergenceCriteria) -> bool {
-        let candidate_current = self
-            .candidate_stamped_current_and_conductance(self.prev_vd)
-            .0;
+    /// Whether the last step moved the junction by less than the tolerance.
+    #[inline]
+    fn rests(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        // VNTOL judges the step only above the rounding the solve leaves in
+        // the junction voltage: VNTOL=1e-15 at 0.62 V is nine ulps, and
+        // behind a 0.5 ohm RS the solve dithers the junction by 4e-14 V.
+        let tolerance = criteria.voltage_tolerance() + criteria.voltage_resolution;
+        self.has_native_xyce_convergence() || (self.prev_vd - self.prev_vd_old).abs() < tolerance
+    }
+
+    #[inline]
+    fn linearized_current_matches(
+        &self,
+        candidate_current: Value,
+        criteria: NonlinearConvergenceCriteria,
+    ) -> bool {
         let predicted_current = self.last_stamp_id.get()
             + self.last_stamp_gd.get() * (self.prev_vd - self.last_stamp_vd.get());
         let tolerance = criteria.current_tolerance()
             + criteria.relative_tolerance() * candidate_current.abs().max(predicted_current.abs());
         (candidate_current - predicted_current).abs() <= tolerance
     }
+}
+
+/// What [`Diode::load`] finds.
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct DiodeLoad {
+    /// The current the diode stamps at its voltage, its limiter aside.
+    pub current: Value,
+    /// The conductance it stamps there.
+    pub conductance: Value,
+    /// Whether it carries what its last linearization said it would, where
+    /// that was to be judged.
+    pub foretold: bool,
+    /// Whether it has converged as well.
+    pub converged: bool,
 }
 
 /// The charge of a depletion region and its derivative, the capacitance.
@@ -3404,20 +3476,7 @@ impl NonlinearDevice for Diode {
     }
 
     fn update(&mut self, voltages: &[Value]) {
-        let va = if self.node_anode == 0 {
-            0.0
-        } else {
-            voltages[self.node_anode - 1]
-        };
-        let vc = if self.node_cathode == 0 {
-            0.0
-        } else {
-            voltages[self.node_cathode - 1]
-        };
-        self.prev_vd_old = self.prev_vd;
-        self.prev_vd = va - vc;
-        (self.prev_id, self.prev_gd) = self.current_and_conductance(self.prev_vd);
-        self.candidate_eval_valid = true;
+        self.update_to(None, self.terminal_voltage(voltages));
     }
 
     fn stamp_nonlinear(
@@ -3457,12 +3516,10 @@ impl NonlinearDevice for Diode {
     }
 
     fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
-        // VNTOL judges the step only above the rounding the solve leaves in
-        // the junction voltage: VNTOL=1e-15 at 0.62 V is nine ulps, and
-        // behind a 0.5 ohm RS the solve dithers the junction by 4e-14 V.
-        let tolerance = criteria.voltage_tolerance() + criteria.voltage_resolution;
-        (self.has_native_xyce_convergence() || (self.prev_vd - self.prev_vd_old).abs() < tolerance)
-            && self.follows_linearization(criteria)
+        self.rests(criteria) && {
+            let (current, _) = self.candidate_stamped_current_and_conductance(self.prev_vd);
+            self.follows_linearization(current, criteria)
+        }
     }
 }
 

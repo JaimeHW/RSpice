@@ -12396,11 +12396,17 @@ impl Engine {
                         trtol: self.transient_trtol(),
                     };
                     let kept = network_load.as_ref().and_then(|load| {
+                        let widths = (
+                            bjt_history.accepted_dt_prev,
+                            bjt_history.accepted_dt_prev_prev,
+                        );
+                        let truncation =
+                            NgspiceChargeTruncationContext::of(truncation_step, widths, tolerances);
                         load.bipolar_truncation_limit(
                             &new_solution,
-                            truncation_step,
+                            truncation_step.dt,
                             &bjt_history,
-                            tolerances,
+                            truncation.as_ref(),
                         )
                     });
                     kept.unwrap_or_else(|| {
@@ -12532,11 +12538,17 @@ impl Engine {
                 network_load
                     .as_ref()
                     .and_then(|load| {
+                        let widths = (
+                            diode_history.accepted_dt_prev,
+                            diode_history.accepted_dt_prev_prev,
+                        );
+                        let truncation =
+                            NgspiceChargeTruncationContext::of(truncation_step, widths, tolerances);
                         load.diode_truncation_limit(
                             &new_solution,
-                            truncation_step,
+                            truncation_step.dt,
                             &diode_history,
-                            tolerances,
+                            truncation.as_ref(),
                         )
                     })
                     .unwrap_or_else(|| {

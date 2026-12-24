@@ -235,6 +235,34 @@ struct AmpleStep {
     bound: Value,
 }
 
+/// The test of the charges of a run's steps, kept from one to the next while
+/// their widths stay the same.
+#[derive(Default)]
+pub(super) struct KeptTruncation {
+    /// The step's and those of the two before it, the latest first.
+    widths: [Value; 3],
+    context: Option<NgspiceChargeTruncationContext>,
+}
+
+impl KeptTruncation {
+    /// [`NgspiceChargeTruncationContext::of`], where every call is with the
+    /// same method, order and tolerances.
+    #[inline]
+    pub(super) fn of(
+        &mut self,
+        step: TruncationStep,
+        previous: (Value, Value),
+        tolerances: NgspiceTruncationTolerances,
+    ) -> Option<&NgspiceChargeTruncationContext> {
+        let widths = [step.dt, previous.0, previous.1];
+        if self.widths != widths {
+            self.widths = widths;
+            self.context = NgspiceChargeTruncationContext::of(step, previous, tolerances);
+        }
+        self.context.as_ref()
+    }
+}
+
 impl AmpleStep {
     /// None where a product of the spans or tolerances could leave the range
     /// of doubles, or the least error of a rate does not allow twice the step
@@ -273,6 +301,29 @@ impl AmpleStep {
 }
 
 impl NgspiceChargeTruncationContext {
+    /// The test of the charges of `step`, which came after two others of
+    /// `previous` widths, the latest first.
+    #[inline]
+    pub(super) fn of(
+        step: TruncationStep,
+        (prev_dt, prev_prev_dt): (Value, Value),
+        tolerances: NgspiceTruncationTolerances,
+    ) -> Option<Self> {
+        Self::new(
+            step.dt,
+            prev_dt,
+            prev_prev_dt,
+            step.method,
+            step.trap_order,
+            tolerances,
+        )
+    }
+
+    /// The width of the step.
+    pub(super) fn dt(&self) -> Value {
+        self.dt
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(super) fn new(
@@ -731,43 +782,36 @@ impl Engine {
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
-        (prev_dt, prev_prev_dt): (Value, Value),
+        previous: (Value, Value),
         tolerances: NgspiceTruncationTolerances,
+        accepted_states_out: Option<&mut Vec<CapacitorAcceptedState>>,
+    ) -> Option<Value> {
+        Self::capacitor_charge_truncation_limit(
+            circuit,
+            candidate_solution,
+            interpolation,
+            &step.coeff,
+            NgspiceChargeTruncationContext::of(step, previous, tolerances).as_ref(),
+            accepted_states_out,
+        )
+    }
+
+    /// [`Self::capacitor_ngspice_truncation_limit`] by the test `truncation`.
+    #[inline]
+    pub(super) fn capacitor_charge_truncation_limit(
+        circuit: &crate::circuit::CircuitData,
+        candidate_solution: &[Value],
+        interpolation: Option<(Value, Value)>,
+        coeff: &CompanionCoefficients,
+        truncation: Option<&NgspiceChargeTruncationContext>,
         mut accepted_states_out: Option<&mut Vec<CapacitorAcceptedState>>,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-            coeff,
-        } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
         if let Some(states) = accepted_states_out.as_deref_mut() {
             states.clear();
             states.reserve(circuit.capacitors.stamps.len());
         }
-        if !prev_dt.is_finite() || prev_dt <= 0.0 {
-            return None;
-        }
-
-        let truncation = NgspiceChargeTruncationContext::new(
-            dt,
-            prev_dt,
-            prev_prev_dt,
-            method,
-            trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
-        )?;
+        let truncation = truncation?;
+        let dt = truncation.dt;
         let mut least = truncation.least();
         let mut accepted_states_complete = true;
 
@@ -806,7 +850,7 @@ impl Engine {
                 circuit.capacitors.v_prev[idx],
                 circuit.capacitors.v_prev_prev[idx],
                 circuit.capacitors.i_prev[idx],
-            ) + circuit.capacitors.prescribed_current(idx, dt, &coeff);
+            ) + circuit.capacitors.prescribed_current(idx, dt, coeff);
             let cq_prev = circuit.capacitors.i_prev[idx];
             if let Some(states) = accepted_states_out.as_deref_mut() {
                 let accepted_current =
@@ -869,24 +913,28 @@ impl Engine {
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
-        (prev_dt, prev_prev_dt): (Value, Value),
+        previous: (Value, Value),
         tolerances: NgspiceTruncationTolerances,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-            coeff,
-        } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
-        if !prev_dt.is_finite() || prev_dt <= 0.0 {
-            return None;
-        }
+        Self::inductor_flux_truncation_limit(
+            circuit,
+            candidate_solution,
+            interpolation,
+            &step.coeff,
+            NgspiceChargeTruncationContext::of(step, previous, tolerances).as_ref(),
+        )
+    }
+
+    /// [`Self::inductor_ngspice_truncation_limit`] by the test `truncation`.
+    #[inline]
+    pub(super) fn inductor_flux_truncation_limit(
+        circuit: &crate::circuit::CircuitData,
+        candidate_solution: &[Value],
+        interpolation: Option<(Value, Value)>,
+        coeff: &CompanionCoefficients,
+        truncation: Option<&NgspiceChargeTruncationContext>,
+    ) -> Option<Value> {
+        let truncation = truncation?;
         if !circuit.coupled_inductor_pairs.is_empty()
             || !circuit.multi_winding_transformers.is_empty()
             || !circuit.jiles_atherton_inductors.is_empty()
@@ -894,20 +942,7 @@ impl Engine {
         {
             return None;
         }
-
-        let truncation = NgspiceChargeTruncationContext::new(
-            dt,
-            prev_dt,
-            prev_prev_dt,
-            method,
-            trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
-        )?;
+        let dt = truncation.dt;
         let num_nodes = circuit.num_nodes();
         let inductors = &circuit.inductors;
         let mut least = truncation.least();
@@ -1582,7 +1617,9 @@ impl Engine {
                     integrated_charge_current(&step.coeff, step.dt, charge, history.branch(idx));
                 (charge, current)
             });
-        Self::diode_charge_truncation_limit(charges, step, history, tolerances)
+        let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+        let truncation = NgspiceChargeTruncationContext::of(step, widths, tolerances)?;
+        Self::diode_charge_truncation_limit(charges, history, &truncation)
     }
 
     /// [`Self::diode_ngspice_truncation_limit`] of the diodes' charges at the
@@ -1590,28 +1627,9 @@ impl Engine {
     #[inline]
     pub(super) fn diode_charge_truncation_limit(
         charges: impl Iterator<Item = (Value, Value)>,
-        step: TruncationStep,
         history: &DiodeTransientHistory,
-        tolerances: NgspiceTruncationTolerances,
+        truncation: &NgspiceChargeTruncationContext,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-            coeff: _,
-        } = step;
-        if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
-            return None;
-        }
-
-        let truncation = NgspiceChargeTruncationContext::new(
-            dt,
-            history.accepted_dt_prev,
-            history.accepted_dt_prev_prev,
-            method,
-            trap_order,
-            tolerances,
-        )?;
         let mut least = truncation.least();
 
         // A zero-charge diode (CJO=0, TT=0) is not skipped: DIOtrunc runs

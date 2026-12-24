@@ -578,7 +578,9 @@ impl NetworkLoad {
             &mut self.currents[self.first_behavioral..],
             &mut self.conductances[self.first_behavioral_slope..],
         )?;
-        if std::mem::replace(&mut self.undisturbed, true) {
+        if self.transistors.is_empty() {
+            // Only they ask what moved.
+        } else if std::mem::replace(&mut self.undisturbed, true) {
             let moved = (self.solution.iter().zip(solution))
                 .map(|(before, now)| before.to_bits() != now.to_bits());
             self.moved.clear();
@@ -637,58 +639,68 @@ impl NetworkLoad {
         let junctions_settled = take(&mut settled, diodes.len().div_ceil(DEVICES_PER_BATCH));
         let bipolars_settled = take(&mut settled, bjts.len().div_ceil(DEVICES_PER_BATCH));
         let firsts = |batch: usize| (0..).step_by(batch);
-        let diode_pieces = (diodes.chunks_mut(DEVICES_PER_BATCH))
-            .zip(self.junctions.chunks_mut(DEVICES_PER_BATCH))
-            .zip(of_junctions.chunks_mut(PER_JUNCTION * DEVICES_PER_BATCH))
-            .zip(through_junctions.chunks_mut(DEVICES_PER_BATCH))
-            .zip(junctions_settled)
-            .zip(firsts(DEVICES_PER_BATCH))
-            .map(
-                |(((((devices, junctions), conductances), currents), settled), first)| DiodePiece {
-                    first,
-                    devices,
-                    junctions,
-                    conductances,
-                    currents,
-                    settled,
-                },
-            );
-        let transistor_pieces = (mosfets.chunks_mut(TRANSISTORS_PER_PIECE))
-            .zip(self.charges.chunks_mut(TRANSISTORS_PER_PIECE))
-            .zip(self.kept.chunks_mut(TRANSISTORS_PER_PIECE))
-            .zip(slopes.chunks_mut(SLOPES * TRANSISTORS_PER_PIECE))
-            .zip(through_mosfets.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
-            .zip(settled)
-            .zip(firsts(TRANSISTORS_PER_PIECE))
-            .map(
-                |((((((devices, charges), kept), slopes), currents), settled), first)| {
-                    TransistorPiece {
+        let (has_diodes, has_bipolars) = (!diodes.is_empty(), !bjts.is_empty());
+        let has_transistors = !mosfets.is_empty();
+        let diode_pieces = || {
+            (diodes.chunks_mut(DEVICES_PER_BATCH))
+                .zip(self.junctions.chunks_mut(DEVICES_PER_BATCH))
+                .zip(of_junctions.chunks_mut(PER_JUNCTION * DEVICES_PER_BATCH))
+                .zip(through_junctions.chunks_mut(DEVICES_PER_BATCH))
+                .zip(junctions_settled)
+                .zip(firsts(DEVICES_PER_BATCH))
+                .map(
+                    |(((((devices, junctions), conductances), currents), settled), first)| {
+                        DiodePiece {
+                            first,
+                            devices,
+                            junctions,
+                            conductances,
+                            currents,
+                            settled,
+                        }
+                    },
+                )
+        };
+        let transistor_pieces = || {
+            (mosfets.chunks_mut(TRANSISTORS_PER_PIECE))
+                .zip(self.charges.chunks_mut(TRANSISTORS_PER_PIECE))
+                .zip(self.kept.chunks_mut(TRANSISTORS_PER_PIECE))
+                .zip(slopes.chunks_mut(SLOPES * TRANSISTORS_PER_PIECE))
+                .zip(through_mosfets.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
+                .zip(settled)
+                .zip(firsts(TRANSISTORS_PER_PIECE))
+                .map(
+                    |((((((devices, charges), kept), slopes), currents), settled), first)| {
+                        TransistorPiece {
+                            first,
+                            devices,
+                            charges,
+                            kept,
+                            slopes: slopes.as_chunks_mut().0,
+                            currents: currents.as_chunks_mut().0,
+                            settled,
+                        }
+                    },
+                )
+        };
+        let bipolar_pieces = || {
+            (bjts.chunks_mut(DEVICES_PER_BATCH))
+                .zip(self.bipolar_charges.chunks_mut(DEVICES_PER_BATCH))
+                .zip(bipolar_slopes.chunks_mut(bipolar_load::SLOPES * DEVICES_PER_BATCH))
+                .zip(currents.chunks_mut(bipolar_load::CURRENTS * DEVICES_PER_BATCH))
+                .zip(bipolars_settled)
+                .zip(firsts(DEVICES_PER_BATCH))
+                .map(
+                    |(((((devices, charges), slopes), currents), settled), first)| BipolarPiece {
                         first,
                         devices,
                         charges,
-                        kept,
                         slopes: slopes.as_chunks_mut().0,
                         currents: currents.as_chunks_mut().0,
                         settled,
-                    }
-                },
-            );
-        let bipolar_pieces = (bjts.chunks_mut(DEVICES_PER_BATCH))
-            .zip(self.bipolar_charges.chunks_mut(DEVICES_PER_BATCH))
-            .zip(bipolar_slopes.chunks_mut(bipolar_load::SLOPES * DEVICES_PER_BATCH))
-            .zip(currents.chunks_mut(bipolar_load::CURRENTS * DEVICES_PER_BATCH))
-            .zip(bipolars_settled)
-            .zip(firsts(DEVICES_PER_BATCH))
-            .map(
-                |(((((devices, charges), slopes), currents), settled), first)| BipolarPiece {
-                    first,
-                    devices,
-                    charges,
-                    slopes: slopes.as_chunks_mut().0,
-                    currents: currents.as_chunks_mut().0,
-                    settled,
-                },
-            );
+                    },
+                )
+        };
         let along_resistors = |first: usize, currents: &mut [Value]| {
             let stamps = resistors.stamps[first..].iter();
             for ((current, stamp), conductance) in (currents.iter_mut())
@@ -746,22 +758,29 @@ impl NetworkLoad {
                 .zip(conductances.chunks_exact_mut(PER_JUNCTION).zip(currents))
             {
                 let prepared = prepared[index].as_ref();
-                if let Some(prepared) = prepared {
-                    diode.update_prepared(prepared, diode.terminal_voltage(solution));
-                } else {
-                    diode.update(solution);
-                }
+                let voltage = diode.terminal_voltage(solution);
                 // Judged against the linearization that led here, before
                 // another replaces it.
-                settled.foretold &=
-                    criteria.is_some_and(|criteria| diode.follows_linearization(criteria));
-                settled.converged &= settled.foretold
-                    && criteria.is_some_and(|criteria| diode.is_converged(criteria));
-                let of_charge;
-                let conductance;
-                (*junction, of_charge, conductance, *through) =
-                    junction_at(diode, prepared, index, step, history.diode);
-                conductances.copy_from_slice(&[of_charge, conductance]);
+                let found = diode.load(prepared, voltage, criteria);
+                settled.foretold &= found.foretold;
+                settled.converged &= found.converged;
+                let (mut of_charge, mut charge, mut charge_current) = (0.0, 0.0, 0.0);
+                if diode.has_charge_storage() {
+                    (of_charge, _, charge, charge_current) = charge_companion_at(
+                        diode,
+                        prepared,
+                        (voltage, found.current, found.conductance),
+                        (step.coeff, step.dt),
+                        history.diode.branch(index),
+                    );
+                }
+                *junction = Junction {
+                    voltage,
+                    charge,
+                    charge_current,
+                };
+                conductances.copy_from_slice(&[of_charge, found.conductance]);
+                *through = found.current + charge_current;
             }
         };
         if let Some(team) = &self.team {
@@ -778,9 +797,9 @@ impl NetworkLoad {
                 .zip(firsts(BRANCHES_PER_BATCH))
                 .map(|(voltages, first)| Piece::Inductions { first, voltages });
             // The transistors first: theirs are the longest pieces.
-            let pieces = (transistor_pieces.map(Piece::Transistors))
-                .chain(bipolar_pieces.map(Piece::Bipolars))
-                .chain(diode_pieces.map(Piece::Diodes))
+            let pieces = (transistor_pieces().map(Piece::Transistors))
+                .chain(bipolar_pieces().map(Piece::Bipolars))
+                .chain(diode_pieces().map(Piece::Diodes))
                 .chain(resistor_pieces)
                 .chain(capacitor_pieces)
                 .chain(induction_pieces);
@@ -796,9 +815,16 @@ impl NetworkLoad {
             along_resistors(0, through_resistors);
             along_capacitors(0, through_capacitors);
             across_windings(0, induced);
-            diode_pieces.for_each(across_diodes);
-            bipolar_pieces.for_each(|piece| piece.run(places, step, history.bjt));
-            transistor_pieces.for_each(|piece| evaluation.run(piece));
+            // Even to find that there are no pieces takes time.
+            if has_diodes {
+                diode_pieces().for_each(across_diodes);
+            }
+            if has_bipolars {
+                bipolar_pieces().for_each(|piece| piece.run(places, step, history.bjt));
+            }
+            if has_transistors {
+                transistor_pieces().for_each(|piece| evaluation.run(piece));
+            }
         }
         circuit.add_device_evaluation(clock);
         Ok(())
@@ -1219,18 +1245,13 @@ impl NetworkLoad {
     pub(super) fn bipolar_truncation_limit(
         &self,
         solution: &[Value],
-        step: TruncationStep,
+        dt: Value,
         history: &BjtTransientHistory,
-        tolerances: NgspiceTruncationTolerances,
+        truncation: Option<&NgspiceChargeTruncationContext>,
     ) -> Option<Option<Value>> {
-        self.holds_bipolars_at(solution, step.dt).then(|| {
-            bipolar_load::truncation_limit(
-                &self.bipolars,
-                &self.bipolar_charges,
-                step,
-                history,
-                tolerances,
-            )
+        self.holds_bipolars_at(solution, dt).then(|| {
+            let charges = &self.bipolar_charges;
+            bipolar_load::truncation_limit(&self.bipolars, charges, history, truncation?)
         })
     }
 
@@ -1253,15 +1274,15 @@ impl NetworkLoad {
     pub(super) fn diode_truncation_limit(
         &self,
         solution: &[Value],
-        step: TruncationStep,
+        dt: Value,
         history: &DiodeTransientHistory,
-        tolerances: NgspiceTruncationTolerances,
+        truncation: Option<&NgspiceChargeTruncationContext>,
     ) -> Option<Option<Value>> {
-        let junctions = self.junctions_at(solution, step.dt)?.iter();
+        let junctions = self.junctions_at(solution, dt)?.iter();
         let charges = junctions.map(|junction| (junction.charge, junction.charge_current));
-        Some(Engine::diode_charge_truncation_limit(
-            charges, step, history, tolerances,
-        ))
+        Some(truncation.and_then(|truncation| {
+            Engine::diode_charge_truncation_limit(charges, history, truncation)
+        }))
     }
 
     /// [`Engine::mosfet_ngspice_truncation_limit`] at `solution`, from the
@@ -1352,36 +1373,6 @@ fn charge_companion_at(
         diode.charge_and_capacitance_beside(voltage, || (current, conductance))
     };
     nonlinear_charge_companion_terms(coeff, dt, capacitance, voltage, charge, history)
-}
-
-/// `diode`, number `index`, at the step's solution, with the conductances of
-/// its charge and of its current and what it carries.
-#[inline]
-fn junction_at(
-    diode: &Diode,
-    prepared: Option<&PreparedDiode>,
-    index: usize,
-    step: EvaluationStep<'_>,
-    history: &DiodeTransientHistory,
-) -> (Junction, Value, Value, Value) {
-    let voltage = diode.terminal_voltage(step.solution);
-    let (current, conductance) = diode.candidate_stamped_current_and_conductance(voltage);
-    let mut junction = Junction {
-        voltage,
-        ..Junction::default()
-    };
-    let mut of_charge = 0.0;
-    if diode.has_charge_storage() {
-        (of_charge, _, junction.charge, junction.charge_current) = charge_companion_at(
-            diode,
-            prepared,
-            (voltage, current, conductance),
-            (step.coeff, step.dt),
-            history.branch(index),
-        );
-    }
-    let through = current + junction.charge_current;
-    (junction, of_charge, conductance, through)
 }
 
 impl ExactValues {
@@ -2104,7 +2095,9 @@ Rl amp 0 1k
             .expect("every charge is finite");
             let mut general_history = history.clone();
             Engine::commit_bjt_history(&mut general_history, prepared);
-            let limit = load.bipolar_truncation_limit(&solution, step, &history, tolerances);
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = NgspiceChargeTruncationContext::of(step, widths, tolerances);
+            let limit = load.bipolar_truncation_limit(&solution, dt, &history, truncation.as_ref());
             if let Some(limit) = limit {
                 kept += 1;
                 // There is none after the first step.

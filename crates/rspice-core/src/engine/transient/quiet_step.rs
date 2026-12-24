@@ -11,6 +11,7 @@
 //! start left it.
 
 use super::load_rows::Balance;
+use super::truncation::KeptTruncation;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::device::SwitchNonlinearState;
@@ -123,6 +124,7 @@ pub(super) struct QuietSteps {
     solver: Option<SolverMark>,
     /// The solver with the pivots it now has, and where it stood then.
     pivots: Option<(SolverMark, StaticMatrixSolverCheckpoint)>,
+    truncation: KeptTruncation,
 }
 
 impl QuietSteps {
@@ -135,6 +137,7 @@ impl QuietSteps {
             switches: Vec::new(),
             solver: None,
             pivots: None,
+            truncation: KeptTruncation::default(),
         }
     }
 
@@ -374,7 +377,7 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
             if solved_at_once {
-                candidate.copy_from_slice(solved);
+                std::mem::swap(candidate, solved);
                 break;
             }
             // The system a linear circuit solved is the one its answer is held
@@ -387,7 +390,7 @@ impl QuietSteps {
                     None,
                     *iterations,
                 );
-            candidate.copy_from_slice(solved);
+            std::mem::swap(candidate, solved);
             let judged = self.run.enforce_device_convergence;
             let evaluated = load.evaluate(circuit, history, judged.then_some(criteria), candidate);
             if evaluated.is_err() {
@@ -426,13 +429,12 @@ impl QuietSteps {
         let capacitor_limit = if circuit.capacitors.is_empty() {
             None
         } else {
-            Engine::capacitor_ngspice_truncation_limit(
+            Engine::capacitor_charge_truncation_limit(
                 circuit,
                 candidate,
                 interpolation,
-                truncation,
-                (previous_dt, before_dt),
-                tolerances,
+                &coeff,
+                (self.truncation).of(truncation, (previous_dt, before_dt), tolerances),
                 Some(state.capacitor_states),
             )
             .filter(usable)
@@ -440,27 +442,36 @@ impl QuietSteps {
         let inductor_limit = if circuit.inductors.is_empty() {
             None
         } else {
-            Engine::inductor_ngspice_truncation_limit(
+            Engine::inductor_flux_truncation_limit(
                 circuit,
                 candidate,
                 interpolation.map(|(relative, _)| (relative, self.run.current_abstol)),
-                truncation,
-                (previous_dt, before_dt),
-                tolerances,
+                &coeff,
+                (self.truncation).of(truncation, (previous_dt, before_dt), tolerances),
             )
             .filter(usable)
         };
         let diode_limit = if circuit.diodes.is_empty() {
             None
         } else {
-            load.diode_truncation_limit(candidate, truncation, history.diode, tolerances)
+            let widths = (
+                history.diode.accepted_dt_prev,
+                history.diode.accepted_dt_prev_prev,
+            );
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            load.diode_truncation_limit(candidate, dt, history.diode, truncation)
                 .flatten()
                 .filter(usable)
         };
         let bipolar_limit = if circuit.bjts.is_empty() {
             None
         } else {
-            load.bipolar_truncation_limit(candidate, truncation, history.bjt, tolerances)
+            let widths = (
+                history.bjt.accepted_dt_prev,
+                history.bjt.accepted_dt_prev_prev,
+            );
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            load.bipolar_truncation_limit(candidate, dt, history.bjt, truncation)
                 .flatten()
                 .filter(usable)
         };

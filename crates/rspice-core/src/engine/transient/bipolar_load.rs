@@ -316,19 +316,10 @@ fn before(history: &BjtTransientHistory, index: usize, charge: usize) -> BranchC
 pub(super) fn truncation_limit(
     places: &[BipolarPlace],
     charges: &[BipolarCharges],
-    step: TruncationStep,
     history: &BjtTransientHistory,
-    tolerances: NgspiceTruncationTolerances,
+    truncation: &NgspiceChargeTruncationContext,
 ) -> Option<Value> {
-    let context = NgspiceChargeTruncationContext::new(
-        step.dt,
-        history.accepted_dt_prev,
-        history.accepted_dt_prev_prev,
-        step.method,
-        step.trap_order,
-        tolerances,
-    )?;
-    let mut least = context.least();
+    let mut least = truncation.least();
     for (index, (place, kept)) in places.iter().zip(charges).enumerate() {
         for charge in TESTED {
             // A charge that is always zero allows any step.
@@ -350,7 +341,7 @@ pub(super) fn truncation_limit(
             });
         }
     }
-    let widest = 2.0 * step.dt;
+    let widest = 2.0 * truncation.dt();
     Some(least.step().map_or(widest, |limit| limit.min(widest)))
 }
 
