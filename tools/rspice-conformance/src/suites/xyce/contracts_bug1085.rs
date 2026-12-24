@@ -170,7 +170,7 @@ impl XyceBug1085UserFunctionSnapshot {
         for (key, expected_args, expected_body) in [
             ("leaf", vec!["X", "Y"], "y"),
             ("diff", vec!["X", "Y"], "x-y"),
-            ("f", vec!["X", "Y", "Z"], "diff(y,z)-4+$leaf(z,x)**2"),
+            ("f", vec!["X", "Y", "Z"], "(diff(y,z)-4+($leaf(z,x)**2))"),
         ] {
             let source_name = match key {
                 "leaf" => role.leaf_name(),
