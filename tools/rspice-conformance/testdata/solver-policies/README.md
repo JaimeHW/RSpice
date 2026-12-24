@@ -1,5 +1,7 @@
 # Solver qualification for circuits with Xyce references
 
+The [latest release results](#release-verification-of-the-shared-core-correction) include a breakdown of the remaining differences.
+
 This trial replays the 40 decks from the 2026-12-24 dialect audit that regressed under an earlier solver substitution. [xyce.tsv](xyce.tsv) freezes their paths, contract names and original 29 s or 90 s budgets. A green row establishes agreement under that contract only. Some contracts compare relations, some use published samples and some replay a reference grid.
 
 ## Reproduce
@@ -17,7 +19,7 @@ The script launches a fresh child for each deck and policy. It keeps one executa
 
 ## Controlled settings
 
-The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`. Both historical snapshots predate the default change and both arms specify their solver settings explicitly.
+The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`. The first two historical snapshots predate the default change and both arms specify their solver settings explicitly.
 
 | Switch value | Xyce reference | RSpice candidate |
 | --- | --- | --- |
@@ -272,7 +274,7 @@ resolution error, a numerical failure and a reference-grid difference.
 
 ## Startup with an initial current on one shared winding
 
-The CLI and a locked reference grid exercise different startup paths.
+An adaptive run can encounter a startup failure that a locked grid bypasses.
 On the default adaptive grid, `MINDUCTORS/NonLinInductor_ic.cir` used
 to fail at its first interval even with a 1 µs step ceiling. The
 estimated error approached 40 as the step approached zero.
@@ -330,3 +332,33 @@ maximum KCL residual was below 3e−17 A.
   Instantaneous terminal power was nonnegative at all accepted
   points. The internal state and resistance still need independent
   validation.
+
+## Release verification of the shared Core correction
+
+At `93350858b0` the same command and budgets produced the same
+[240 classifications](outcomes-current.tsv) as `83e5b29bc6`.
+The final runner SHA-256 was
+`ba7aea7c7b442a549afa8093b31140afc5b2275e28c997f148aee6a896bd4b8e`.
+The script again exited nonzero. The only changes to recorded grid
+alignment were on `NonLinInductor_ic.cir` under the native-timestep
+and all-native requests. Both moved from index alignment to interpolation.
+The six reported current differences in each were unchanged. Standard
+adaptive CLI startup now succeeds independently of that comparison.
+
+The 28 outstanding cases under the native request group as follows.
+Each case appears once, even if multiple checks fail.
+
+| Circuit family | Cases | Remaining question |
+| --- | ---: | --- |
+| Magnetic cores and coupled windings | 9 | Are the field history, loop area and reversals correct under refinement? |
+| BJT temperature and nominal temperature | 5 | How much of the archive difference remains with matched equations and constants? |
+| MOS multiplicity and inverter chains | 5 | Do edge timing and input currents converge at equal controls? |
+| Digital latch and flip-flop | 2 | What timing and ramp behavior does each event imply? |
+| Continuous measurements | 2 | Which reported samples bracket each interpolated crossing? |
+| Diode clippers | 2 | How closely do the two distinct junction models reproduce the measured waveform? |
+| Noise | 2 | Are the gain reference and device contributions consistent across frequency? |
+| Memristor | 1 | Does the internal state follow the specified rate law? |
+
+The original checks remain the criteria for reproducing these archived
+outputs. Physical checks above establish narrower properties of the
+native calculations.
