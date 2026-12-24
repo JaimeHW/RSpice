@@ -287,7 +287,7 @@ fn gp_diode_smooth_model_terms_do_not_create_endless_delay_events() {
                 let after = |t: f64, event: f64| {
                     t > event && (t - event).abs() > 8.0 * f64::EPSILON * event
                 };
-                let vt = thermal_voltage(dialect);
+                let vt = THERMAL_VOLTAGE;
                 for (index, &time) in result.time.iter().enumerate() {
                     let voltage = if after(time, 1e-9) { 0.61 } else { 0.6 };
                     let delayed = if after(time, 1e-9 + 0.1e-9) {

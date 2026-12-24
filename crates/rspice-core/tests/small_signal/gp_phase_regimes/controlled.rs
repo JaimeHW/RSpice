@@ -68,8 +68,7 @@ fn gp_voltage_controlled_sources_preserve_transport_charge_currents_and_restart(
                     }
                     if uic && branch_name.eq_ignore_ascii_case("e1") {
                         let initial = trace.points.iter().find(|point| point.time == 0.0).unwrap();
-                        let expected =
-                            -polarity * TF * diode(0.7, thermal_voltage(dialect), dialect).0;
+                        let expected = -polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
                         assert!(
                             (initial.charge_coulombs - expected).abs()
                                 < 1e-25 + expected.abs() * 1e-10
@@ -125,7 +124,7 @@ fn gp_voltage_controlled_step_preserves_charge_impulse_and_transport_arrival() {
             let base = result.try_branch_current_waveform_named("e1").unwrap();
             let collector = result.try_branch_current_waveform_named("vc").unwrap();
             let extra = result.try_branch_current_waveform_named("g1").unwrap();
-            let vt = thermal_voltage(dialect);
+            let vt = THERMAL_VOLTAGE;
             for (index, &time) in result.time.iter().enumerate() {
                 let voltage = if after(time, jump) { 0.701 } else { 0.7 };
                 let delayed = if after(time, arrival) { 0.701 } else { 0.7 };

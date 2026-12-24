@@ -39,6 +39,7 @@ mod private_nodes;
 mod static_private;
 use charge::ChargeLaw;
 
+const THERMAL_VOLTAGE: f64 = super::K_OVER_Q * 300.15;
 const IS: f64 = 1e-16;
 const BF: f64 = 80.0;
 const BR: f64 = 5.0;
@@ -95,14 +96,6 @@ struct State {
     charge_factor: f64,
     forward_transport: f64,
     forward_transport_rate: f64,
-}
-
-fn thermal_voltage(dialect: SpiceDialect) -> f64 {
-    match dialect {
-        SpiceDialect::Ngspice => 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19,
-        SpiceDialect::Xyce => 1.380_622_6e-23 * 300.15 / 1.602_191_8e-19,
-        SpiceDialect::BestAvailable => 1.380_649e-23 * 300.15 / 1.602_176_634e-19,
-    }
 }
 
 /// Value and derivative with respect to junction voltage. Ngspice's reverse
@@ -165,7 +158,7 @@ fn gp_clamped_uic_preserves_tight_charge_tolerance() {
                 .iter()
                 .find(|point| point.time == 0.0)
                 .unwrap();
-            let expected = -polarity * TF * diode(0.7, thermal_voltage(dialect), dialect).0;
+            let expected = -polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
             assert!((startup.charge_coulombs - expected).abs() < 1e-26 + 1e-10 * expected.abs());
             assert_eq!(engine.convergence_quality().force_accepted_points, 0);
         }
@@ -185,8 +178,8 @@ impl Regime {
     fn state(self, time: f64, dialect: SpiceDialect) -> State {
         let (base, db) = Self::waveform(self.base, self.base_amplitude, 5e8, time);
         let (collector, dc) = Self::waveform(self.collector, self.collector_amplitude, 7e8, time);
-        let (forward, gf) = diode(base, thermal_voltage(dialect), dialect);
-        let (reverse, gr) = diode(base - collector, thermal_voltage(dialect), dialect);
+        let (forward, gf) = diode(base, THERMAL_VOLTAGE, dialect);
+        let (reverse, gr) = diode(base - collector, THERMAL_VOLTAGE, dialect);
         let df = gf * db;
         let dr = gr * (db - dc);
         let q1 = 1.0 / (1.0 - (base - collector) / VAF - base / VAR);

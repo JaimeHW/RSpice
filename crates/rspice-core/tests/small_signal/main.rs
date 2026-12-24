@@ -1,6 +1,10 @@
 //! Small-signal analyses that also run in a WebAssembly worker: gain-phase,
 //! pole-zero, stability, sensitivity and control transfer.
 
+// Use the exact SI definitions in all independent thermal-voltage oracles.
+// An input profile can select a model convention, but cannot change k or q.
+const K_OVER_Q: f64 = 1.380_649e-23 / 1.602_176_634e-19;
+
 #[path = "../common/stop_at_completion.rs"]
 mod stop_at_completion;
 

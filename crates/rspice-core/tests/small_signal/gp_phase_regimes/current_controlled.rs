@@ -49,7 +49,7 @@ fn gp_constant_bias_current_fanout_preserves_resistive_output_and_restart() {
                 let base = result.try_branch_current_waveform_named("vb").unwrap();
                 let copy = result.try_branch_current_waveform_named("f2").unwrap();
                 let winding = result.try_branch_current_waveform_named("l1").unwrap();
-                let vt = thermal_voltage(dialect);
+                let vt = THERMAL_VOLTAGE;
                 let bias = diode(0.7, vt, dialect).0 / 100.0 + diode(-1.3, vt, dialect).0;
                 let omega = std::f64::consts::TAU * 1e9;
                 let reactance = omega * 1e-6;
@@ -143,7 +143,7 @@ fn gp_finite_behavioral_current_controls_preserve_rl_law_and_packed_restart() {
                         let resistor = result.try_branch_current_waveform_named("r1").unwrap();
                         let base = result.try_branch_current_waveform_named("vb").unwrap();
                         let collector = result.try_branch_current_waveform_named("vc").unwrap();
-                        let vt = thermal_voltage(dialect);
+                        let vt = THERMAL_VOLTAGE;
                         let forward = diode(0.7, vt, dialect).0;
                         let reverse = diode(-1.3, vt, dialect).0;
                         let omega = std::f64::consts::TAU * 1e9;
@@ -272,8 +272,7 @@ fn gp_current_controlled_sources_preserve_finite_currents_impulses_and_restart()
                         .all(|point| point.charge_coulombs == 0.0)
                 );
                 if uic {
-                    let charge =
-                        2.0 * polarity * TF * diode(0.7, thermal_voltage(dialect), dialect).0;
+                    let charge = 2.0 * polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
                     let initial = trace(result, "fcopy")
                         .points
                         .iter()
@@ -501,8 +500,7 @@ fn check_gp_finite_ccvs(probe: bool) {
                         );
                     }
                     if uic {
-                        let expected =
-                            -polarity * TF * diode(0.7, thermal_voltage(dialect), dialect).0;
+                        let expected = -polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
                         let initial = trace(result, "h1")
                             .points
                             .iter()
@@ -613,7 +611,7 @@ fn check_gp_finite_ccvs_step(probe: bool) {
                         &rspice_core::NoAbort,
                     )
                     .unwrap_or_else(|error| panic!("{dialect:?}/{method:?}/{polarity}: {error}"));
-                let vt = thermal_voltage(dialect);
+                let vt = THERMAL_VOLTAGE;
                 let base_current =
                     |v: f64| diode(v, vt, dialect).0 / 100.0 + diode(v - 2.0, vt, dialect).0;
                 let charge =

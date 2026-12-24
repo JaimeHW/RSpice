@@ -25,7 +25,7 @@ fn gp_nodal_voltage_preserves_transport_charge_startup_and_packed_restart() {
         };
         config.convergence_config.gmin_target = 0.0;
         let engine = Engine::new(config);
-        let vt = thermal_voltage(dialect);
+        let vt = THERMAL_VOLTAGE;
         for polarity in [1.0, -1.0] {
             let kind = if polarity > 0.0 { "NPN" } else { "PNP" };
             let deck=Netlist::parse(&format!(
@@ -156,7 +156,7 @@ fn gp_nodal_voltage_feedback_preserves_nonlinear_charge_jump_and_current_fanout(
             let w = result.try_voltage_waveform_named("w").unwrap();
             let ib = result.try_branch_current_waveform_named("bv").unwrap();
             let fanout = result.try_branch_current_waveform_named("f1").unwrap();
-            let vt = thermal_voltage(dialect);
+            let vt = THERMAL_VOLTAGE;
             // Both base junctions of the load transistor are forward biased;
             // its base current is I_BE/BF + I_BC/BR. Only CJE stores charge.
             let leakage = |v: f64| 1.01 * diode(v, vt, dialect).0;

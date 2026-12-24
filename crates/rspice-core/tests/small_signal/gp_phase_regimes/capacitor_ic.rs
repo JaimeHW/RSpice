@@ -180,7 +180,7 @@ fn gp_capacitor_ic_charge_fanout_survives_packed_restart() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn gp_capacitor_ic_shares_nonlinear_junction_charge_without_double_counting() {
-    let vt = thermal_voltage(SpiceDialect::Xyce);
+    let vt = THERMAL_VOLTAGE;
     let forward = |base: f64| 1e-16 * (base / vt).exp_m1();
     let intrinsic_jump = 1e-9 * (forward(0.65) - forward(0.6));
     let capacitor_jump = 2e-12 * (0.65 - 0.6);

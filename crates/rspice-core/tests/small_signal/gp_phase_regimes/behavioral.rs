@@ -16,7 +16,7 @@ pub(super) fn check(
     let base = result.try_branch_current_waveform_named(base_name).unwrap();
     let extra = current.map(|name| result.try_branch_current_waveform_named(name).unwrap());
     let omega = std::f64::consts::TAU * 1e9;
-    let vt = thermal_voltage(dialect);
+    let vt = THERMAL_VOLTAGE;
     for (index, &time) in result.time.iter().enumerate() {
         // t = 0 publishes the operating point, where the charge is static
         // (ngspice 46's OP row), or under UIC the authored initial state,
@@ -185,7 +185,7 @@ fn gp_behavioral_uic_preserves_charge_impulses_and_zero_transport_prehistory() {
                 &trace.owner, CurrentImpulseOwner::Branch { branch_name } if branch_name.eq_ignore_ascii_case("bb")
             )).unwrap();
             let initial = base.points.iter().find(|point| point.time == 0.0).unwrap();
-            let expected = -polarity * TF * diode(0.7, thermal_voltage(dialect), dialect).0;
+            let expected = -polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
             assert!((initial.charge_coulombs - expected).abs() < 1e-25 + expected.abs() * 1e-10);
             let current = impulses.iter().find(|trace| matches!(
                 &trace.owner, CurrentImpulseOwner::Branch { branch_name } if branch_name.eq_ignore_ascii_case("bi")
@@ -363,8 +363,8 @@ fn gp_nodal_behavioral_current_couples_to_gp_charge_at_startup() {
                     } else {
                         1e-6 * omega * (omega * time).cos()
                     };
-                    let (forward, conductance) = diode(vb, thermal_voltage(dialect), dialect);
-                    let reverse = diode(vb - 2.0, thermal_voltage(dialect), dialect).0;
+                    let (forward, conductance) = diode(vb, THERMAL_VOLTAGE, dialect);
+                    let reverse = diode(vb - 2.0, THERMAL_VOLTAGE, dialect).0;
                     let forcing = 1e-6 * (vb / 0.7).powi(2) * (omega * time).cos();
                     assert!((polarity * voltage[index] - vb).abs() < 1e-10);
                     assert!((polarity * current[index] - forcing).abs() < 1e-16);

@@ -66,8 +66,8 @@ impl ChargeLaw {
             return 0.0;
         }
         let vbc = state.base - state.collector;
-        let (_, gf) = diode(state.base, thermal_voltage(dialect), dialect);
-        let (_, gr) = diode(vbc, thermal_voltage(dialect), dialect);
+        let (_, gf) = diode(state.base, THERMAL_VOLTAGE, dialect);
+        let (_, gr) = diode(vbc, THERMAL_VOLTAGE, dialect);
         let q1 = 1.0 / (1.0 - vbc / VAF - state.base / VAR);
         let root = (1.0 + 4.0 * (state.forward / IKF + state.reverse / IKR)).sqrt();
         let qb = state.charge_factor;

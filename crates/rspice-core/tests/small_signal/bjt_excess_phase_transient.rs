@@ -260,16 +260,12 @@ fn gp_hierarchical_noncausal_phase_names_the_elaborated_instance() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn gp_exact_transport_refines_toward_the_independent_delayed_exponential() {
+    let vt = super::K_OVER_Q * 300.15;
     for dialect in [
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        let vt = match dialect {
-            SpiceDialect::Ngspice => 1.380_648_52e-23 * 300.15 / 1.602_176_620_8e-19,
-            SpiceDialect::Xyce => 1.380_622_6e-23 * 300.15 / 1.602_191_8e-19,
-            SpiceDialect::BestAvailable => 1.380_649e-23 * 300.15 / 1.602_176_634e-19,
-        };
         for (kind, polarity) in [("NPN", 1.0), ("PNP", -1.0)] {
             let source = Netlist::parse(&format!(
                 "Independent delayed transport\nVC c 0 {}\nVB b 0 SIN({} {} 1G)\nQ1 c b 0 model\n.model model {kind} IS=1e-16 BF=100 BR=1 TF=1n PTF=57.29577951308232 TNOM=27\n.options TEMP=27 GMIN=0 RELTOL=.01 ABSTOL=1e-15 VNTOL=1e-9\n.end\n",
@@ -314,11 +310,6 @@ fn gp_phase_preserves_nominal_delay_at_temperature_with_area_and_multiplicity() 
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        let k_over_q = match dialect {
-            SpiceDialect::Ngspice => 1.380_648_52e-23 / 1.602_176_620_8e-19,
-            SpiceDialect::Xyce => 1.380_622_6e-23 / 1.602_191_8e-19,
-            SpiceDialect::BestAvailable => 1.380_649e-23 / 1.602_176_634e-19,
-        };
         // TTF1 is a native ngspice extension; Xyce correctly rejects it.
         let tf_temperature = if dialect == SpiceDialect::Xyce {
             ""
@@ -356,7 +347,7 @@ fn gp_phase_preserves_nominal_delay_at_temperature_with_area_and_multiplicity() 
                     let collector = result.try_branch_current_waveform_named("vc").unwrap();
                     let base_current = result.try_branch_current_waveform_named("vb").unwrap();
                     let emitter = result.try_branch_current_waveform_named("ve").unwrap();
-                    let vt = k_over_q * (temperature + 273.15);
+                    let vt = super::K_OVER_Q * (temperature + 273.15);
                     let saturation = area * multiplier * 1e-16;
                     let forward = |time: f64| {
                         let base = 0.6 + 0.01 * (std::f64::consts::TAU * 1e9 * time).sin();

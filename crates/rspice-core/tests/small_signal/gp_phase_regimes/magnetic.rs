@@ -20,7 +20,7 @@ fn gp_small_steps_preserve_constant_bias_charge_current() {
         let voltage = result.try_voltage_waveform_named("b").unwrap();
         let base = result.try_branch_current_waveform_named("vb").unwrap();
         let winding = result.try_branch_current_waveform_named("l1").unwrap();
-        let vt = thermal_voltage(dialect);
+        let vt = THERMAL_VOLTAGE;
         let bias = diode(0.7, vt, dialect).0 / 100.0 + diode(-1.3, vt, dialect).0;
         for (index, &time) in result.time.iter().enumerate() {
             assert_eq!(polarity * voltage[index], 0.7);
@@ -373,7 +373,7 @@ fn gp_small_step_preserves_source_current_and_cccs_feedback() {
                     let copy_current = result.try_branch_current_waveform_named("f2").unwrap();
                     let copy_voltage = result.try_voltage_waveform_named("copy").unwrap();
                     let voltage = result.try_voltage_waveform_named("b").unwrap();
-                    let vt = thermal_voltage(dialect);
+                    let vt = THERMAL_VOLTAGE;
                     let current =
                         polarity * (diode(0.7, vt, dialect).0 / 100.0 + diode(-1.3, vt, dialect).0);
                     for (index, &time) in result.time.iter().enumerate() {
