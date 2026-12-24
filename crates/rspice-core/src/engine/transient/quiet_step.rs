@@ -268,6 +268,12 @@ impl QuietSteps {
             if solved.iter().any(|value| !value.is_finite()) {
                 return Ok(None);
             }
+            // Neither a linear step's one solve nor the balance below shows
+            // what a solve lost to the rounding of its pivots. The loop knows
+            // how to go on from there.
+            if !engine.newton_solve_settled(circuit, state.matrix, solved) {
+                return Ok(None);
+            }
             if linear {
                 candidate.copy_from_slice(solved);
                 break;
@@ -497,6 +503,18 @@ D3 d e rect
 .model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45 TT=1n
 .end
 ";
+    /// The capacitor's 1e8 S hide the resistors, so the pivots of every solve
+    /// lose digits and its answer is refined.
+    const FLOATING: &str = "\
+Floating capacitor between megohms
+V1 in 0 SIN(0 0.5 1meg)
+R1 in a 1meg
+C1 a b 0.1
+R2 b 0 3meg
+D1 in 0 small
+.model small D IS=1e-15 CJO=1p
+.end
+";
 
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, and the step proposal, histories and
@@ -508,12 +526,15 @@ D3 d e rect
         // Its source moves further in most steps than one step may follow, so
         // the loop shortens those and the two take turns.
         let overdriven = MULTIPLIER.replace("SIN(0 20", "SIN(0 50");
+        let floating_alone = FLOATING.replace("D1 in 0 small\n", "");
         for (deck, mostly_quiet) in [
             (FOLLOWER, true),
             (LADDER, true),
             (BRIDGE, true),
             (MULTIPLIER, true),
             (&overdriven, false),
+            (FLOATING, true),
+            (&floating_alone, true),
         ] {
             let title = deck.lines().next().unwrap_or_default();
             for method in ["trap", "gear"] {

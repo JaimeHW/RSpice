@@ -1087,3 +1087,29 @@ c1 y 0 1p
         );
     }
 }
+
+/// A capacitor of 10 mF holds its nodes together with 1e11 S at the first steps
+/// of the pulse, and the sums of that take most digits of the resistors beside
+/// it. The solves before had no such pivot, so the matrix kept no remainders,
+/// and the one solve a linear step takes put V(b) at 74.47 mV for 75 mV. In
+/// 1 us the capacitor charges by 25 nV, so V(b) is the divider's.
+#[test]
+fn a_linear_step_is_not_accepted_from_rounded_sums() {
+    let deck = "* floating capacitor\nv1 in 0 pulse(0 1 1u 1p 1p 1 2)\nr1 in a 1k\n\
+                c1 a b 10m\nr2 b 0 3k\n.end\n";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let config = SimulationConfig::default();
+    let tolerances = config.convergence_config.clone();
+    let result = Engine::new(config)
+        .run_tran(&netlist, 2.0e-6, 1.0e-9)
+        .expect("transient solves");
+    let wave = |node| result.try_voltage_waveform_named(node).expect("waveform");
+    for ((time, drive), b) in result.time.iter().zip(wave("in")).zip(wave("b")) {
+        let expected = 0.75 * drive;
+        let allowed = tolerances.voltage_reltol * expected + tolerances.voltage_abstol;
+        assert!(
+            (b - expected).abs() <= allowed,
+            "V(b) = {b:.6e} at {time:.6e} s, expected {expected:.6e}"
+        );
+    }
+}

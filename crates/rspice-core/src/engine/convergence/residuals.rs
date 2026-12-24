@@ -909,13 +909,18 @@ impl Engine {
     /// answer stops at the same place every time, which reads as a fixed
     /// point, and its residual is lost in the rounding of the large terms.
     /// After a refusal the matrix answers such a solve in extended precision,
-    /// where the system is small enough for that.
+    /// where the system is small enough for that. An answer refined from
+    /// rounded sums is only refused: the next one says whether that settles.
     pub(in crate::engine) fn newton_solve_settled(
         &self,
         circuit: &CircuitData,
         matrix: &mut StaticMatrix,
         solution: &[Value],
     ) -> bool {
+        if matrix.refined_from_rounded_sums() {
+            log::debug!("Refused an iterate that was refined from rounded sums");
+            return false;
+        }
         let Some(correction) = matrix.unsettled_correction() else {
             return true;
         };
@@ -1031,6 +1036,7 @@ impl Engine {
         // Xyce's tests hold the raw residual to its RHSTOL, never to a row.
         if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce
             || matrix.unsettled_correction().is_some()
+            || matrix.refined_from_rounded_sums()
         {
             return;
         }

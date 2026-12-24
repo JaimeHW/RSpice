@@ -11578,13 +11578,17 @@ impl Engine {
 
                         if is_strictly_linear_transient && !uses_inductor_correction {
                             // An absolute solve is exact for an ordinary linear
-                            // deck. Correction-form inductive solves still run
-                            // the normal fixed-point/status check so a second
-                            // small correction can remove forward error from an
-                            // ill-conditioned companion row.
+                            // deck once it has settled. Correction-form inductive
+                            // solves still run the normal fixed-point/status check
+                            // so a second small correction can remove forward error
+                            // from an ill-conditioned companion row.
                             new_solution.copy_from_slice(sol);
-                            converged = true;
-                            break;
+                            if self.newton_solve_settled(&circuit, &mut matrix, &new_solution) {
+                                converged = true;
+                                break;
+                            }
+                            total_postsolve_nanos += postsolve_phase_start.elapsed().as_nanos();
+                            continue;
                         }
 
                         if uses_xyce_nox_status {
@@ -11807,7 +11811,10 @@ impl Engine {
                             residual_mixed_inspection = circuit.take_mixed_inspection_record();
                             total_postsolve_residual_nanos +=
                                 postsolve_residual_start.elapsed().as_nanos();
-                            refines_solve = !residual_converged_for_acceptance;
+                            // A slew on its line refuses every iterate, and no
+                            // solve brings one closer.
+                            refines_solve = !residual_converged_for_acceptance
+                                && !circuit.stands_on_a_rate_limit_line();
                             system_matches_new_solution = failed_proof_stamp_serves_newton
                                 && !residual_converged_for_acceptance;
                             // The proof restamp refreshes nonlinear, generated,
