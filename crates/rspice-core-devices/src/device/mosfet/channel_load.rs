@@ -1,6 +1,7 @@
 //! What the load of a transient takes from a transistor that is a channel and
 //! a few branches beside it, which conduct and store charge.
 
+use crate::device::traits::NonlinearConvergenceCriteria;
 use crate::{NodeId, Value};
 
 /// The branches such a transistor has beside its channel at most.
@@ -54,6 +55,21 @@ pub struct ChannelLoad {
     /// channel's current of one it held back leads to the iterate along its
     /// tangent.
     pub unlimited: bool,
-    /// Whether the transistor has converged, where that was to be judged.
+    /// Whether the transistor carries what its last linearization said it
+    /// would, where that was to be judged.
+    pub foretold: bool,
+    /// Whether it has converged.
     pub converged: bool,
+}
+
+/// Whether a current is what a linearization `predicted`.
+#[inline]
+pub(super) fn is_foretold(
+    criteria: NonlinearConvergenceCriteria,
+    current: Value,
+    predicted: Value,
+) -> bool {
+    (current - predicted).abs()
+        <= criteria.relative_tolerance() * current.abs().max(predicted.abs())
+            + criteria.current_tolerance()
 }

@@ -2431,13 +2431,19 @@ D1 0 far junction
     /// near to it, however far from it the iteration began.
     #[test]
     fn an_iterate_taken_for_the_solution_is_at_it() {
-        let (engine, circuit, mut matrix, settled, mut load) = at_rest(DIODE_NETWORK);
+        for deck in [DIODE_NETWORK, POWER_NETWORK] {
+            takes_what_is_at_the_solution_of(deck);
+        }
+    }
+
+    fn takes_what_is_at_the_solution_of(deck: &str) {
+        let (engine, circuit, mut matrix, settled, mut load) = at_rest(deck);
         let seed = ReactiveHistorySeed::SolvedBias;
         let history = DeviceHistories {
             bjt: &BjtTransientHistory::default(),
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
-            vdmos: &VdmosTransientHistory::default(),
+            vdmos: &Engine::initialize_vdmos_history(&circuit, &settled),
         };
         let coeff = CompanionCoefficients::trapezoidal();
         let criteria = engine.transient_device_convergence_criteria();

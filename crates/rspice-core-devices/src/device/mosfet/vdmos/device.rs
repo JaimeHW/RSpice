@@ -1,5 +1,6 @@
 use super::*;
 use crate::constants::PhysicalConstants;
+use crate::device::mosfet::channel_load::is_foretold;
 
 mod body_diode;
 mod load;
@@ -3177,9 +3178,11 @@ impl Vdmos {
         if !(old.is_finite() && new.is_finite()) {
             return false;
         }
-        let predicted = old_current + old_conductance * (new - old);
-        (current - predicted).abs()
-            <= criteria.rel * current.abs().max(predicted.abs()) + criteria.current_abs
+        is_foretold(
+            criteria,
+            current,
+            old_current + old_conductance * (new - old),
+        )
     }
 
     #[inline]

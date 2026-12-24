@@ -263,19 +263,26 @@ impl Vdmos {
             .gate_drain_charge_and_capacitance(to_drain)
             .expect("a card with that charge");
 
+        let body_foretold = criteria.is_some_and(|criteria| {
+            Self::follows_tangent(
+                criteria,
+                (self.d1_vd_prev, body_before),
+                (junction, body_current),
+            )
+        });
+        let predicted = self.id_prev
+            + self.gm_prev * (vgs - self.eval_vgs_prev)
+            + self.gds_prev * (vds - self.eval_vds_prev);
         let mut load = ChannelLoad {
             current: current + gm * (raw.vgs - vgs) + gds * (raw.vds - vds),
             gm,
             gds,
             unlimited: !limited,
-            converged: criteria.is_some_and(|criteria| {
-                self.voltages_converged(criteria)
-                    && Self::follows_tangent(
-                        criteria,
-                        (self.d1_vd_prev, body_before),
-                        (junction, body_current),
-                    )
-            }),
+            foretold: body_foretold
+                && !limited
+                && criteria.is_some_and(|criteria| is_foretold(criteria, current, predicted)),
+            converged: body_foretold
+                && criteria.is_some_and(|criteria| self.voltages_converged(criteria)),
             ..ChannelLoad::default()
         };
         load.branches[GATE_SOURCE] = BranchLoad {

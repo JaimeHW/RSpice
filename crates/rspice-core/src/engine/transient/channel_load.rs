@@ -343,11 +343,7 @@ impl<D: ChannelDevice> FamilyPiece<'_, D> {
     /// Move the transistors of the piece to the step's solution and take what
     /// they carry and store there.
     pub(super) fn run(self, step: EvaluationStep<'_>, history: &D::History) {
-        // Only their own test weighs how far they moved.
-        *self.settled = Settled {
-            foretold: false,
-            ..Settled::ALL
-        };
+        *self.settled = Settled::ALL;
         for ((((index, device), card), stores), (kept, (slopes, currents))) in (self.first..)
             .zip(self.devices)
             .zip(self.cards)
@@ -359,6 +355,7 @@ impl<D: ChannelDevice> FamilyPiece<'_, D> {
             )
         {
             let load = device.load(card, step.solution, step.criteria);
+            self.settled.foretold &= load.foretold;
             self.settled.converged &= load.converged;
             self.settled.unlimited &= load.unlimited;
             (slopes[0], slopes[1], currents[0]) = (load.gm, load.gds, load.current);
