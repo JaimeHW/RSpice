@@ -831,6 +831,7 @@ impl Engine {
             }
             Err(SimulationError::Aborted) => Err(SimulationError::Aborted),
             Err(primary_err) => {
+                let primary_diagnostic = self.convergence_quality().failure_diagnostic;
                 log::warn!(
                     "Transient initial DC operating point failed: {}. Retrying with robust DC aids.",
                     primary_err
@@ -928,10 +929,21 @@ impl Engine {
                     {
                         Err(linear_err)
                     }
-                    Err(linear_err) => Err(SimulationError::Circuit(format!(
-                        "Transient startup failed: primary DC error: {}; linearized fallback error: {}",
-                        primary_err, linear_err
-                    ))),
+                    // The seed leaves every nonlinear device and expression
+                    // out, so the rows it finds empty are its own doing and
+                    // say nothing about how the circuit is wired. The report
+                    // is the operating point's.
+                    Err(linear_err) => {
+                        log::debug!("The linearized startup seed failed as well: {linear_err}");
+                        if let Some(diagnostic) = primary_diagnostic {
+                            self.record_convergence(|quality| {
+                                quality.record_failure_diagnostic(diagnostic)
+                            });
+                        }
+                        Err(SimulationError::Circuit(format!(
+                            "The transient analysis has no starting point, because its DC operating point failed. {primary_err}"
+                        )))
+                    }
                 }
             }
         }

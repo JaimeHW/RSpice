@@ -149,7 +149,19 @@ fn a_conductance_past_all_precision_is_refused_by_name() {
         refused(100.0, 1e3, "RL c 0 2.2k"),
         refused(125.0, 1.0, "RL c 0 1"),
     ];
-    for message in &messages {
+    let netlist = Netlist::parse(&deck(
+        125.0,
+        1.0,
+        "RL c 0 1\nEX x 0 VALUE={V(c)*2}\nRX x 0 1k",
+        "PWL(0 0.5 1u 1)",
+        ".tran 0.1u 3u",
+    ))
+    .expect("deck parses");
+    let transient = Engine::new(SimulationConfig::default())
+        .run_tran(&netlist, 3e-6, 1e-7)
+        .expect_err("no starting point is known at 125 C")
+        .to_string();
+    for message in messages.iter().chain([&transient]) {
         assert!(
             message.contains("the conductance between nodes '"),
             "{message}"

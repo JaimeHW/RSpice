@@ -278,12 +278,12 @@ endmodule
     match error {
         rspice_core::SimulationError::ConvergenceFailed(_) => {}
         rspice_core::SimulationError::Circuit(detail) => {
-            // Exhausted startup recovery retains both failures in one
-            // diagnostic. It must still identify the failed DC equilibrium.
+            // Exhausted startup recovery reports the failed DC equilibrium.
             assert!(
-                detail
-                    .starts_with("Transient startup failed: primary DC error: Convergence failed")
-                    && detail.contains("; linearized fallback error:"),
+                detail.starts_with(
+                    "The transient analysis has no starting point, because its DC operating \
+                     point failed. Convergence failed"
+                ),
                 "unexpected startup refusal: {detail}"
             );
         }
