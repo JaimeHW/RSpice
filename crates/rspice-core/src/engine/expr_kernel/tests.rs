@@ -2064,6 +2064,96 @@ fn with_and_without_kernels<R>(run: impl Fn() -> R) -> (R, R, Vec<(&'static str,
     (compiled, interpreted, installed)
 }
 
+/// At 250 mV Xyce sees a true XOR operand and LTspice sees a false
+/// one. Neither XOR contributes a small-signal slope. Squaring contributes
+/// twice the bias, including in LTspice E VALUE, which reads caret as power.
+#[test]
+fn dialect_operators_match_in_dc_and_ac_with_and_without_kernels() {
+    use crate::config::SpiceDialect;
+    use crate::netlist::{Netlist, NetlistParseOptions};
+    let square = (0.0625, 0.5);
+    let low = (0.0, 0.0);
+    let high = (1.0, 0.0);
+    for (source, dialect, caret, controlled, pwr) in [
+        (
+            "",
+            Some(SpiceDialect::Ngspice),
+            square,
+            square,
+            (-0.0625, -0.5),
+        ),
+        ("", Some(SpiceDialect::Xyce), low, low, square),
+        (".options rspice_source=ltspice", None, high, square, square),
+    ] {
+        let deck = format!(
+            "dialect operators
+{source}
+Vin in 0 0.25 AC 1
+Bcaret logic 0 V={{V(in)^2}}
+Evalue controlled 0 VALUE={{V(in)^2}}
+Bsquare square 0 V={{V(in)**2}}
+Bmagnitude magnitude 0 V={{pwr(-V(in),2)}}
+R1 logic 0 1k
+R2 controlled 0 1k
+R3 square 0 1k
+R4 magnitude 0 1k
+.end
+"
+        );
+        let netlist = Netlist::parse_with_options(
+            &deck,
+            NetlistParseOptions {
+                spice_dialect: dialect,
+                expression_dialect: if dialect == Some(SpiceDialect::Xyce) {
+                    ExpressionDialect::Xyce
+                } else {
+                    ExpressionDialect::Ngspice
+                },
+                ..Default::default()
+            },
+        )
+        .expect("deck parses");
+        let (compiled, interpreted, installed) = with_and_without_kernels(|| {
+            let engine = crate::engine::Engine::default();
+            let op = engine.run_dc_op(&netlist).expect("bias solves");
+            let ac = engine.run_ac(&netlist, &[1e3]).expect("AC solves");
+            (op, ac)
+        });
+        assert!(
+            installed.contains(&("Behavioural source", Entries::BEHAVIORAL_SOURCE)),
+            "no source kernel installed: {installed:?}"
+        );
+        for (node, (bias, gain)) in [
+            ("logic", caret),
+            ("controlled", controlled),
+            ("square", square),
+            ("magnitude", pwr),
+        ] {
+            let position = |names: &[String]| {
+                names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(node))
+                    .unwrap_or_else(|| panic!("node {node} missing"))
+            };
+            let read = |op: &crate::solver::SimulationResult,
+                        ac: &crate::analysis::ac::AcResult| {
+                let dc = op.node_voltages[position(&op.node_names)];
+                let v = ac.voltages[position(&ac.node_names)];
+                assert!(
+                    (dc - bias).abs() < 1e-12 && (v.re - gain).abs() < 1e-12 && v.im.abs() < 1e-12,
+                    "{source} {dialect:?} {node}: dc={dc}, ac={v}, expected {bias} and {gain}"
+                );
+                [dc.to_bits(), v.re.to_bits(), v.im.to_bits()]
+            };
+            assert_eq!(
+                read(&compiled.0, &compiled.1[0]),
+                read(&interpreted.0, &interpreted.1[0]),
+                "{source} {dialect:?} {node}",
+            );
+        }
+    }
+}
+
 /// Every bit of `values`.
 fn bits(values: &[Vec<f64>]) -> Vec<Vec<u64>> {
     values
