@@ -15,13 +15,19 @@ const VBIC13_TEST_NBBE: f64 = 5.0;
 const VBIC13_TEST_IBBE: f64 = 1e-9;
 const VBIC13_TEST_VBE: f64 = -2.4;
 
-fn gp_thermal_voltage(dialect: SpiceDialect, temperature: f64) -> f64 {
-    let constants = match dialect {
-        SpiceDialect::Ngspice => rspice_core::constants::PhysicalConstants::NGSPICE_46,
-        SpiceDialect::Xyce => rspice_core::constants::PhysicalConstants::XYCE_7_10,
-        _ => rspice_core::constants::PhysicalConstants::CODATA_2018,
-    };
-    constants.boltzmann * temperature / constants.electron_charge
+// SI values independent of the solver's constants table.
+const SI_K_OVER_Q: f64 = 1.380649e-23 / 1.602176634e-19;
+
+fn gp_thermal_voltage(temperature: f64) -> f64 {
+    SI_K_OVER_Q * temperature
+}
+
+fn reference_k_over_q(dialect: SpiceDialect) -> f64 {
+    match dialect {
+        SpiceDialect::Ngspice => 1.38064852e-23 / 1.6021766208e-19,
+        SpiceDialect::Xyce => 1.3806226e-23 / 1.6021918e-19,
+        SpiceDialect::BestAvailable => SI_K_OVER_Q,
+    }
 }
 
 #[cfg(all(
@@ -1330,47 +1336,26 @@ fn legacy_bjt_transient_current_integrates_charge_with_negative_slope() {
 }
 
 #[test]
-fn xyce_dialect_uses_xyce710_bjt_thermal_voltage_constants() {
+fn bjt_thermal_voltage_uses_si_across_all_input_profiles() {
     let deck = op_deck(".model qmod NPN (IS=1e-16 BF=100)").replace(
         "* bjt level policy\n",
         "* bjt level policy\n.options gmin=0\n",
     );
-    let config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
-    let base_source_current = branch_current_with_config(&deck, "vb", config);
-
-    // Xyce 7.10 N_DEV_Const.h defines k and q for native devices. At the
-    // fixed 0.7 V base bias this is the level-1 ideal base-junction current;
-    // the reverse B-C term is below the asserted relative precision.
-    let vt: f64 = 300.15 * 1.380_622_6e-23 / 1.602_191_8e-19;
+    let vt = gp_thermal_voltage(300.15);
     let expected = -(1.0e-16 / 100.0) * (0.7 / vt).exp_m1();
-    assert_rel_close(
-        "Xyce-dialect level-1 BJT I(VB)",
-        base_source_current,
-        expected,
-        1.0e-8,
-    );
-
-    // Each dialect selects its own physical-constant pair.
-    let modern_vt: f64 = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
-    let modern_expected = -(1.0e-16 / 100.0) * (0.7 / modern_vt).exp_m1();
-    assert_rel_close(
-        "best-available level-1 BJT I(VB)",
-        branch_current_with_config(&deck, "vb", SimulationConfig::default()),
-        modern_expected,
-        1.0e-8,
-    );
-    let ngspice_vt = gp_thermal_voltage(SpiceDialect::Ngspice, 300.15);
-    let ngspice_expected = -(1.0e-16 / 100.0) * (0.7 / ngspice_vt).exp_m1();
-    assert_rel_close(
-        "ngspice level-1 BJT I(VB)",
-        branch_current_with_config(
-            &deck,
-            "vb",
-            SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice),
-        ),
-        ngspice_expected,
-        1.0e-8,
-    );
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let config = SimulationConfig::default().with_spice_dialect(dialect);
+        assert_rel_close(
+            &format!("{dialect:?} level-1 BJT I(VB)"),
+            branch_current_with_config(&deck, "vb", config),
+            expected,
+            1.0e-8,
+        );
+    }
 }
 
 #[test]
@@ -2343,7 +2328,7 @@ fn legacy_temperature_controls_and_cryogenic_currents_preserve_the_equations() {
     use rspice_core::Complex64;
     // Warning-free ngspice 46 and XyceNF 7.10 DC captures. Xyce clips its
     // junction exponent at 100; the cryogenic Xyce-dialect case instead
-    // checks the physical equations with Xyce's k/q, as AC must retain the
+    // checks the physical equations with SI constants. AC must retain the
     // derivative of the actual junction current rather than a capped value.
     for (dialect, exponent, energy, temperature, vb, vc, reference) in [
         (
@@ -2448,40 +2433,44 @@ fn legacy_temperature_controls_and_cryogenic_currents_preserve_the_equations() {
         (SpiceDialect::Xyce, 3.0, 1.11, -196.15, 1.0, 0.9, None),
     ] {
         let temp = temperature + 273.15;
-        let vt = gp_thermal_voltage(dialect, temp);
-        let ratio = temp / 300.15;
-        let log_factor = (ratio - 1.0) * energy / vt + exponent * ratio.ln();
-        let beta = ratio.powf(-0.7);
-        let diode = |nominal: f64, bias: f64, emission: f64, log_scale: f64| {
-            let saturation = nominal * 6.0 * log_scale.exp();
-            (
-                saturation * (bias / (emission * vt)).exp_m1(),
-                saturation * (bias / (emission * vt)).exp() / (emission * vt),
-            )
+        let response = |vt: f64| {
+            let ratio = temp / 300.15;
+            let log_factor = (ratio - 1.0) * energy / vt + exponent * ratio.ln();
+            let beta = ratio.powf(-0.7);
+            let diode = |nominal: f64, bias: f64, emission: f64, log_scale: f64| {
+                let saturation = nominal * 6.0 * log_scale.exp();
+                (
+                    saturation * (bias / (emission * vt)).exp_m1(),
+                    saturation * (bias / (emission * vt)).exp() / (emission * vt),
+                )
+            };
+            let (forward, gf) = diode(1e-14, vb, 1.0, log_factor);
+            let reverse_area = if dialect == SpiceDialect::Ngspice {
+                2.0
+            } else {
+                1.0
+            };
+            let (reverse, gr) = diode(reverse_area * 1e-14, vb - vc, 1.0, log_factor);
+            let (leak_be, gle) = diode(1e-16, vb, 1.5, log_factor / 1.5 - beta.ln());
+            let (leak_bc, glc) = diode(2e-16, vb - vc, 2.0, log_factor / 2.0 - beta.ln());
+            let bf = 90.0 * beta;
+            let br = 3.0 * beta;
+            let expected_dc = [
+                -forward + (1.0 + 1.0 / br) * reverse + leak_bc,
+                -forward / bf - reverse / br - leak_be - leak_bc,
+            ];
+            let omega = std::f64::consts::TAU * 1e6;
+            let expected_ac = [
+                Complex64::new(-gf + (1.0 + 1.0 / br) * gr + glc, omega * 2e-9 * gr),
+                Complex64::new(
+                    -gf / bf - gr / br - gle - glc,
+                    -omega * (1e-9 * gf + 2e-9 * gr),
+                ),
+            ];
+            (expected_dc, expected_ac)
         };
-        let (forward, gf) = diode(1e-14, vb, 1.0, log_factor);
-        let reverse_area = if dialect == SpiceDialect::Ngspice {
-            2.0
-        } else {
-            1.0
-        };
-        let (reverse, gr) = diode(reverse_area * 1e-14, vb - vc, 1.0, log_factor);
-        let (leak_be, gle) = diode(1e-16, vb, 1.5, log_factor / 1.5 - beta.ln());
-        let (leak_bc, glc) = diode(2e-16, vb - vc, 2.0, log_factor / 2.0 - beta.ln());
-        let bf = 90.0 * beta;
-        let br = 3.0 * beta;
-        let expected_dc = [
-            -forward + (1.0 + 1.0 / br) * reverse + leak_bc,
-            -forward / bf - reverse / br - leak_be - leak_bc,
-        ];
-        let omega = std::f64::consts::TAU * 1e6;
-        let expected_ac = [
-            Complex64::new(-gf + (1.0 + 1.0 / br) * gr + glc, omega * 2e-9 * gr),
-            Complex64::new(
-                -gf / bf - gr / br - gle - glc,
-                -omega * (1e-9 * gf + 2e-9 * gr),
-            ),
-        ];
+        let (expected_dc, expected_ac) = response(gp_thermal_voltage(temp));
+        let (archived_dc, _) = response(temp * reference_k_over_q(dialect));
         let engine = Engine::new(SimulationConfig {
             spice_dialect: dialect,
             temperature: temp,
@@ -2516,13 +2505,14 @@ fn legacy_temperature_controls_and_cryogenic_currents_preserve_the_equations() {
                         "{dialect:?} {kind} {alias}={exponent} EG={energy} T={temperature} {name}"
                     );
                     if let Some(reference) = reference {
-                        // Account for the known older ngspice k/q constants.
+                        // Compare against the recorded simulator at its own k/q.
+                        // The strict DC and AC comparisons below use SI.
                         let tolerance = if dialect == SpiceDialect::Ngspice {
                             2e-5
                         } else {
                             1e-8
                         };
-                        assert_rel_close(&label, current, polarity * reference[i], tolerance);
+                        assert_rel_close(&label, archived_dc[i], reference[i], tolerance);
                     }
                     assert!(
                         (current - polarity * expected_dc[i]).abs()
@@ -2565,7 +2555,7 @@ fn legacy_temperature_controls_and_cryogenic_currents_preserve_the_equations() {
 #[test]
 fn legacy_junction_exponentials_preserve_tiny_and_large_finite_currents() {
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-        let vt = gp_thermal_voltage(dialect, 300.15);
+        let vt = gp_thermal_voltage(300.15);
         let engine = Engine::new(SimulationConfig {
             spice_dialect: dialect,
             convergence_config: ConvergenceConfig {
@@ -2616,7 +2606,7 @@ fn cryogenic_bjt_coefficients_reach_terminal_currents_and_diffusion_charge() {
         (SpiceDialect::Xyce, false),
     ] {
         let temperature = 10.0;
-        let vt = gp_thermal_voltage(dialect, temperature);
+        let vt = gp_thermal_voltage(temperature);
         let ratio = temperature / 300.15;
         let thermal = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
         let beta = ratio.powf(-0.7);
@@ -2822,7 +2812,7 @@ fn legacy_split_currents_reach_dc_ac_and_transient() {
         ),
     ] {
         let temp = temperature + 273.15;
-        let vt = gp_thermal_voltage(SpiceDialect::Ngspice, temp);
+        let vt = gp_thermal_voltage(temp);
         let ratio = temp / 300.15;
         let log_factor = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
         let bc_area = if subs == 1 { 3.0 } else { 5.0 };
@@ -2994,7 +2984,7 @@ fn legacy_substrate_current_and_charge_flow_through_the_intrinsic_lead() {
         )),
         ..Default::default()
     });
-    let nvt = 1.2 * gp_thermal_voltage(SpiceDialect::Ngspice, 300.15);
+    let nvt = 1.2 * gp_thermal_voltage(300.15);
     let isat = 8e-12; // Unsplit ISS uses AREA*M, independently of AREAB/C.
     let resistance = 1000.0; // Authored 8 kohm / (AREA=2 * M=4).
     for (subs, lead, capacitance) in [(1, "RC=8k", 40e-12), (-1, "RB=8k RBM=1k", 24e-12)] {
@@ -3160,7 +3150,7 @@ fn legacy_tlev_current_laws_match_ngspice_and_dynamic_equations() {
     ] {
         let t = celsius + 273.15;
         let dt = celsius - 27.0;
-        let vt = gp_thermal_voltage(SpiceDialect::Ngspice, t);
+        let vt = gp_thermal_voltage(t);
         let ratio = t / 300.15;
         let factlog = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
         let xtb = if law == 1 { 0.005 } else { -0.7 };
@@ -3405,7 +3395,7 @@ fn legacy_tlev_validates_domains_and_preserves_power_limits() {
     }
     // Zero nominal values follow pow's zero-exponent rule, but an absent
     // ISS never creates a substrate diode, even for a zero or negative power.
-    let vt = gp_thermal_voltage(SpiceDialect::Ngspice, 301.15);
+    let vt = gp_thermal_voltage(301.15);
     for (substrate, power, current) in [
         ("", -1.0, 0.0),
         ("", -2.0, 0.0),
@@ -3533,7 +3523,7 @@ fn legacy_emission_temperature_controls_match_ngspice_and_dynamic_equations() {
     ] {
         let temperature = celsius + 273.15;
         let delta = celsius - 27.0;
-        let vt = gp_thermal_voltage(SpiceDialect::Ngspice, temperature);
+        let vt = gp_thermal_voltage(temperature);
         let ratio = temperature / 300.15;
         let factlog = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
         let beta = ratio.powf(-0.7);
@@ -3763,7 +3753,7 @@ fn legacy_split_current_presence_and_validation_follow_the_model_family() {
         ..Default::default()
     };
     let engine = Engine::new(config);
-    let vt = gp_thermal_voltage(SpiceDialect::Ngspice, 300.15);
+    let vt = gp_thermal_voltage(300.15);
     for (fields, be, bc) in [
         ("IBE=0 IBC=7p", 0.0, 7e-12),
         ("IBE=2p IBC=0", 2e-12, 0.0),
@@ -5377,7 +5367,10 @@ fn private_bjt_charge_solver_cannot_be_disabled_by_obsolete_flags() {
 
 #[test]
 fn xyce_private_bjt_transient_matches_explicit_base_resistor() {
-    let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+    // The exact accepted-grid comparison qualifies the OneStep controller.
+    let mut config = SimulationConfig::default()
+        .with_spice_dialect(SpiceDialect::Xyce)
+        .with_numerical_policy(rspice_core::config::NumericalPolicy::XYCE);
     config.convergence_config.gmin_target = 0.0;
     config.convergence_config.junction_gmin_target = 0.0;
     config.convergence_config.voltage_abstol = 1e-12;
