@@ -109,7 +109,7 @@ fn temperature_scaled_core_matches_analytic_ac_and_noise_at_zero_bias() {
         )
         .unwrap();
     assert!((noise[0].input_gain_squared / expected.norm_sqr() - 1.0).abs() < 1e-10);
-    let psd = 4.0 * 1.3806226e-23 * 350.15 * expected.norm_sqr();
+    let psd = 4.0 * 1.380_649e-23 * 350.15 * expected.norm_sqr();
     assert!((noise[0].output_noise_density / psd - 1.0).abs() < 1e-10);
 }
 

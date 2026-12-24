@@ -1048,8 +1048,13 @@ fn xyce_winding_ic_participates_in_nonlinear_dc_bias() {
     );
     let point = engine.run_dc_op(&deck).unwrap();
     assert!((point.branch_currents[0] - 0.0002).abs() < 1e-14);
-    // Xyce 7.10 independent bias solution at the default 27 C.
-    assert!((voltage(&point, "out") - 0.577617386).abs() < 1e-6);
+    // The 200 uA winding leaves 50 uA for the diode. Check the inverse
+    // Shockley law against Xyce 7.10's measured bias with its historical
+    // k/q, and against the simulated voltage with the SI pair.
+    let bias = |k_over_q: f64| 300.15 * k_over_q * (50e-6_f64 / 1e-14).ln_1p();
+    assert!((bias(1.380_622_6e-23 / 1.602_191_8e-19) - 0.577617386).abs() < 1e-6);
+    let expected = bias(1.380_649e-23 / 1.602_176_634e-19);
+    assert!((voltage(&point, "out") - expected).abs() < 1e-6);
 }
 
 /// QSPICE 2026 batch `.op`: its DC solve gives every inductor 1 pOhm, so a

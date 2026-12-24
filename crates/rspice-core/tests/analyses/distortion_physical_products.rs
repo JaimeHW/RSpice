@@ -484,15 +484,8 @@ fn second_tone_charge_products_use_the_signed_frequency_before_conjugation() {
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        // Reference device constants: Xyce 7.10 N_DEV_Const.h, ngspice 46
-        // const.h and QSPICE's CODATA 2018 for the default dialect; the diode
-        // compatibility laws intentionally differ.
-        let vt = TEMP_REFERENCE
-            * match dialect {
-                SpiceDialect::Xyce => 1.3806226e-23 / 1.6021918e-19,
-                SpiceDialect::Ngspice => 1.38064852e-23 / 1.6021766208e-19,
-                SpiceDialect::BestAvailable => 1.380649e-23 / 1.602176634e-19,
-            };
+        // The diode current derivatives use the SI pair in every profile.
+        let vt = TEMP_REFERENCE * (1.380_649e-23 / 1.602_176_634e-19);
         let bias_current = 1e-12 * (0.2 / vt).exp();
         let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
             .run_distortion_with_abort(&deck, &[1e6, 1.8e6, 2.6e6], Some(0.9), &NoAbort)

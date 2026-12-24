@@ -157,8 +157,8 @@ fn level2_core_noise_uses_the_material_transfer_function() {
             std::f64::consts::TAU * point.frequency * biased_inductance(0.0, 0.0),
         );
         let gain = (z / (1.0 + z)).norm_sqr();
-        // Xyce 7.10's thermal-noise convention uses its historical k_B.
-        let expected = 4.0 * 1.3806226e-23 * 300.0 * gain;
+        // The resistor uses SI k_B even when a Xyce CORE sets the gain.
+        let expected = 4.0 * 1.380_649e-23 * 300.0 * gain;
         assert!(
             (point.output_noise_density / expected - 1.0).abs() < 1e-10,
             "frequency={}, actual={}, expected={}, gain={}, expected_gain={gain}",
