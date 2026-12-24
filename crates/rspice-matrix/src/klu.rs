@@ -264,6 +264,56 @@ struct FactorWorkspace {
     topo: Vec<usize>,
     dfs_stack: Vec<(usize, usize)>,
     nonpivot_rows: Vec<usize>,
+    last: LastPattern,
+}
+
+/// The pattern the last full factorization found, which the next one reads
+/// where its own pivots leave a column's search unchanged.
+#[derive(Debug, Default)]
+struct LastPattern {
+    l_ptr: Vec<usize>,
+    /// L's rows, in original row indices.
+    l_rows: Vec<u32>,
+    u_ptr: Vec<usize>,
+    /// The pivot positions of U's rows, each column's diagonal last.
+    u_pos: Vec<u32>,
+    pivot_rows: Vec<u32>,
+    /// The columns whose pivot or L pattern is no longer the last one's.
+    changed: Vec<bool>,
+}
+
+impl LastPattern {
+    /// Whether a search of column `j` would find the last pattern again. It
+    /// would when it still meets each row it met then unpivoted or as the
+    /// pivot of the same column, and those columns hold the same rows of L.
+    fn holds(&self, j: usize, pinv: &[usize]) -> bool {
+        self.eliminating(j)
+            .iter()
+            .all(|&k| !self.changed[k as usize])
+            && pinv[self.pivot_rows[j] as usize] == usize::MAX
+            && self
+                .below(j)
+                .iter()
+                .all(|&row| pinv[row as usize] == usize::MAX)
+    }
+
+    /// The pivots that eliminate column `j`, in an order of elimination.
+    fn eliminating(&self, j: usize) -> &[u32] {
+        &self.u_pos[self.u_ptr[j]..self.u_ptr[j + 1] - 1]
+    }
+
+    /// The rows of column `j` in L.
+    fn below(&self, j: usize) -> &[u32] {
+        &self.l_rows[self.l_ptr[j]..self.l_ptr[j + 1]]
+    }
+
+    /// Whether column `j`, just searched under stamp `j + 1`, has the pivot
+    /// and the rows of L it had.
+    fn matches(&self, j: usize, pivot_row: usize, l_len: usize, flag: &[usize]) -> bool {
+        self.pivot_rows[j] as usize == pivot_row
+            && self.below(j).len() == l_len
+            && self.below(j).iter().all(|&row| flag[row as usize] == j + 1)
+    }
 }
 
 /// Sparse LU with a reusable pivot sequence.
@@ -973,7 +1023,11 @@ impl KluSolver {
         if !self.prefers_last_pivots {
             self.update_twin_pivots(values)?;
         }
-        if self.searched_pattern && self.confirm_pivot_sequence(values, pivot_tolerance) {
+        let follows_last = self.prefers_last_pivots && self.searched_pattern;
+        if !follows_last
+            && self.searched_pattern
+            && self.confirm_pivot_sequence(values, pivot_tolerance)
+        {
             if refuse_growth && damaging_growth(self.diagnostics.reciprocal_pivot_growth) {
                 self.factored = false;
                 return Err(SolverError::PivotGrowth);
@@ -992,6 +1046,17 @@ impl KluSolver {
         let col_ptr = &self.a_col_ptr;
         let row_idx = &self.a_rows;
         let ws = &mut self.factor_workspace;
+        if follows_last {
+            let last = &mut ws.last;
+            std::mem::swap(&mut last.l_ptr, &mut self.l_col_ptr);
+            std::mem::swap(&mut last.l_rows, &mut ws.l_rows);
+            std::mem::swap(&mut last.u_ptr, &mut self.u_col_ptr);
+            std::mem::swap(&mut last.u_pos, &mut ws.u_pos);
+            std::mem::swap(&mut last.pivot_rows, &mut self.row_perm);
+            last.changed.clear();
+            resize_fallible(&mut last.changed, n, false)?;
+        }
+        let mut pivots_moved = !follows_last;
 
         // Move the current factor storage into the build workspace so a full
         // repivot reuses its capacity. The workspace receives empty vectors
@@ -1066,6 +1131,7 @@ impl KluSolver {
             topo,
             dfs_stack,
             nonpivot_rows,
+            last,
         } = ws;
 
         let direct_factorization_division = self.direct_factorization_division;
@@ -1080,11 +1146,17 @@ impl KluSolver {
             // Symbolic + numeric scatter: reach of the column's pattern
             // through already-built L columns (depth-first, postorder
             // gives the topological elimination order reversed).
+            let known = follows_last && (!pivots_moved || last.holds(j, pinv));
+            if known {
+                topo.extend(last.eliminating(j).iter().rev().map(|&k| k as usize));
+                nonpivot_rows.push(last.pivot_rows[j] as usize);
+                nonpivot_rows.extend(last.below(j).iter().map(|&row| row as usize));
+            }
             for idx in col_ptr[a_col]..col_ptr[a_col + 1] {
                 let row = row_idx[idx] as usize;
                 let scaled_value = values[idx] * self.row_scale[row];
                 input_col_max = input_col_max.max(scaled_value.abs());
-                if flag[row] == stamp {
+                if known || flag[row] == stamp {
                     x[row] += scaled_value;
                     continue;
                 }
@@ -1117,13 +1189,11 @@ impl KluSolver {
                 u_pos.push(k as u32);
                 u_vals.push(alpha);
                 if alpha != 0.0 {
-                    for li in l_ptr[k]..l_ptr[k + 1] {
-                        let row = l_rows[li] as usize;
-                        let updated = x[row] - alpha * l_vals[li];
-                        if !updated.is_finite() {
-                            return Err(SolverError::Overflow);
-                        }
-                        x[row] = updated;
+                    // An entry that leaves the finite range never comes
+                    // back, so it is met as `alpha` or among the candidates.
+                    let column = l_ptr[k]..l_ptr[k + 1];
+                    for (&row, &lv) in l_rows[column.clone()].iter().zip(&l_vals[column]) {
+                        x[row as usize] -= alpha * lv;
                     }
                 }
                 x[pivot_row_k] = 0.0;
@@ -1148,6 +1218,9 @@ impl KluSolver {
             reserve_for(l_rows, nonpivot_rows.len())?;
             reserve_for(l_vals, nonpivot_rows.len())?;
             for (slot, &row) in nonpivot_rows.iter().enumerate() {
+                if !x[row].is_finite() {
+                    return Err(SolverError::Overflow);
+                }
                 if current_block.is_some_and(|block| self.row_block[row] != block) {
                     continue;
                 }
@@ -1208,9 +1281,6 @@ impl KluSolver {
             for &row in nonpivot_rows.iter() {
                 let v = x[row];
                 x[row] = 0.0;
-                if !v.is_finite() {
-                    return Err(SolverError::Overflow);
-                }
                 if row == pivot_row {
                     continue;
                 }
@@ -1232,6 +1302,15 @@ impl KluSolver {
 
             pinv[pivot_row] = j;
             p_row[j] = pivot_row as u32;
+            if follows_last {
+                let same = if known {
+                    last.pivot_rows[j] as usize == pivot_row
+                } else {
+                    last.matches(j, pivot_row, l_ptr[j + 1] - l_ptr[j], flag)
+                };
+                last.changed[j] = !same;
+                pivots_moved |= last.pivot_rows[j] as usize != pivot_row;
+            }
         }
 
         // Remap L's original row indices into pivot space (after a full
@@ -1276,6 +1355,7 @@ impl KluSolver {
         };
         self.factored = true;
         self.pivots_reused = false;
+        self.pivots_confirmed = !pivots_moved;
         self.searched_pattern = true;
         if self.prefers_last_pivots {
             resize_fallible(&mut self.matched_row_for_col, n, 0)?;
@@ -1354,12 +1434,10 @@ impl KluSolver {
                 u_col_max = u_col_max.max(alpha.abs());
                 if alpha != 0.0 {
                     let (ls, le) = (self.l_col_ptr[k], self.l_col_ptr[k + 1]);
+                    // A value out of the finite range is met below, as in the
+                    // full factorization.
                     for (&row, &lv) in self.l_rows[ls..le].iter().zip(&self.l_vals[ls..le]) {
-                        let updated = x[row as usize] - alpha * lv;
-                        if !updated.is_finite() {
-                            return false;
-                        }
-                        x[row as usize] = updated;
+                        x[row as usize] -= alpha * lv;
                     }
                 }
                 x[k] = 0.0;
