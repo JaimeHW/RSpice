@@ -82,7 +82,7 @@ pub struct Bsim4v8JunctionBias {
 /// direction. Everything that b4ld.c multiplies by `nf` is `nf`-scaled
 /// here; none of the fields carries the `m` multiplier — ngspice applies
 /// `m` at stamp time and so must the caller.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Bsim4v8Op {
     pub mode: i32,
 
@@ -202,7 +202,7 @@ pub struct Bsim4v8Op {
 /// `capbs` the junction depletion capacitances; `cgdo`/`cgso`/`qgdo`/
 /// `qgso` the bias-dependent effective overlap capacitances and charges of
 /// b4ld.c:4148-4175 (`nf`-scaled).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Bsim4v8Charge {
     pub qgate: Value,
     pub qbulk: Value,

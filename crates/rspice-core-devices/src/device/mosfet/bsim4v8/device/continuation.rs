@@ -163,7 +163,7 @@ impl Bsim4v8Device {
         let storage = if self.uses_trnqs() {
             Self::trnqs_overlap_charge(&charge)
         } else {
-            charge.clone()
+            charge
         };
         let c = Self::charge_matrix_for_rgate(&storage, mode, self.core.model.rgate_mod);
         let rate = |node| Self::node_voltage(rates, node);

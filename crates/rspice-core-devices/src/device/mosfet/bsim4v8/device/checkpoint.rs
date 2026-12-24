@@ -43,7 +43,7 @@ impl Bsim4v8Device {
     pub fn accepted_nonlinear_checkpoint(
         &self,
     ) -> Result<AcceptedBsim4NonlinearCheckpoint, String> {
-        let charge = self.op.charge.clone().unwrap_or_default();
+        let charge = self.op.charge.unwrap_or_default();
         let raw = self.initial_off_seed_raw.unwrap_or(Bsim4v8Bias {
             vds: 0.0,
             vgs: 0.0,

@@ -1172,11 +1172,16 @@ impl Engine {
             bsim4_trnqs_coeff,
         } = step;
         let num_nodes = circuit.num_nodes();
+        let capacitor_accepted_states = capacitor_accepted_states
+            .filter(|states| states.len() == circuit.capacitors.stamps.len());
         if let Some(event) = physical_event {
             physical_event::commit_capacitors(circuit, &event.capacitors);
+        } else if let Some(states) = capacitor_accepted_states
+            && !circuit.capacitors.has_solution_dependent_values()
+        {
+            let states = states.iter().map(|state| (state.voltage, state.current));
+            circuit.capacitors.accept_history(states);
         } else {
-            let capacitor_accepted_states = capacitor_accepted_states
-                .filter(|states| states.len() == circuit.capacitors.stamps.len());
             for (cap_idx, cap) in circuit.capacitors.stamps.iter().enumerate() {
                 if circuit
                     .capacitors

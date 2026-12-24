@@ -101,7 +101,13 @@ struct Bsim4v8LimitAnchor {
     junction_bias: Bsim4v8JunctionBias,
     von: Value,
     valid: bool,
+    /// What limiting the raw voltages against this came to, for the loads
+    /// that ask again. Unset while the `OFF` startup state stands in for it.
+    limited: Option<Bsim4v8LimitedVoltages>,
 }
+
+/// The branch voltages to linearize at, and whether `DEVpnjlim` flagged them.
+type Bsim4v8LimitedVoltages = (Bsim4v8Bias, Option<Bsim4v8JunctionBias>, bool);
 
 /// One BSIM4 v4.8 instance wired into the engine.
 #[derive(Debug)]
@@ -259,6 +265,9 @@ impl Bsim4v8Device {
     #[doc(hidden)]
     pub fn set_voltage_limiting_enabled(&mut self, enabled: bool) {
         self.voltage_limiting = enabled;
+        if let Some(anchor) = &mut self.last_update {
+            anchor.limited = None;
+        }
     }
 
     /// Set the engine's junction GMIN (ngspice `CKTgmin`). The module's
@@ -379,10 +388,7 @@ impl Bsim4v8Device {
     /// The b4ld.c limiting sequence against the previous accepted iterate;
     /// the first iterate of a phase passes through (ngspice seeds CKTstate0
     /// before the first NIiter, the engine seeds from the raw solution).
-    fn limited_branch_voltages(
-        &self,
-        v: &[Value],
-    ) -> (Bsim4v8Bias, Option<Bsim4v8JunctionBias>, bool) {
+    fn limited_branch_voltages(&self, v: &[Value]) -> Bsim4v8LimitedVoltages {
         // b4ld.c:316 assigns `vds = vgs = vbs = vges = vgms = 0` and
         // `vdbs = vsbs = vdes = vses = qdef = 0` on MODEINITJCT whenever the
         // instance carries the OFF keyword, in every compatibility mode. That
@@ -403,6 +409,9 @@ impl Bsim4v8Device {
         let raw = self.raw_branch_voltages(v);
         let raw_junction = self.raw_junction_bias(v);
         let anchor = self.limit_anchor(raw, raw_junction);
+        if let Some(limited) = anchor.limited {
+            return limited;
+        }
         if !self.voltage_limiting || !anchor.valid {
             return (raw, raw_junction, false);
         }
@@ -486,6 +495,7 @@ impl Bsim4v8Device {
             junction_bias: self.junction_bias,
             von: self.von_prev,
             valid: self.limit_anchor_valid.get(),
+            limited: None,
         }
     }
 
@@ -508,20 +518,24 @@ impl Bsim4v8Device {
     /// of the module's `eval` are charge-model rejections, which the
     /// builder rules out at construction; the DC-only call cannot fail.
     fn eval_dc(&self, bias: Bsim4v8Bias, junction_bias: Option<Bsim4v8JunctionBias>) -> Bsim4v8Op {
-        self.eval_dc_with_charges(bias, junction_bias, false)
+        let mut op = Bsim4v8Op::default();
+        let inputs = self.record_dc(bias, junction_bias, false);
+        self.eval_memo.read_dc(&inputs, &mut op);
+        op
     }
 
-    /// [`Self::eval_dc`]; with `with_charges` a new evaluation also runs the
-    /// charge model and records it for the charge requests that follow.
-    fn eval_dc_with_charges(
+    /// Have the memo hold the evaluation at an already-limited bias; with
+    /// `with_charges` a new evaluation also runs the charge model for the
+    /// charge requests that follow.
+    fn record_dc(
         &self,
         bias: Bsim4v8Bias,
         junction_bias: Option<Bsim4v8JunctionBias>,
         with_charges: bool,
-    ) -> Bsim4v8Op {
+    ) -> Bsim4v8EvalInputs {
         let inputs = Bsim4v8EvalInputs::new(bias, junction_bias, None, self.gmin);
-        if let Some(op) = self.eval_memo.dc(&inputs) {
-            return op;
+        if self.eval_memo.has_dc(&inputs) {
+            return inputs;
         }
         // rgateMod=3 charges read the gate-mid bias, which this caller lacks.
         let evaluated = (with_charges && self.core.model.rgate_mod != 3)
@@ -531,15 +545,13 @@ impl Bsim4v8Device {
                     .ok()
             })
             .flatten();
-        let (mut op, dc_output_vdsat) = evaluated.unwrap_or_else(|| {
+        let (op, dc_output_vdsat) = evaluated.unwrap_or_else(|| {
             self.core
                 .eval_with_dc_output_vdsat(bias, junction_bias, None, self.gmin, false)
                 .expect("BSIM4 DC eval: no charge model requested")
         });
         self.eval_memo.record(inputs, &op, dc_output_vdsat);
-        op.charge = None;
-        op.output_vdsat = dc_output_vdsat;
-        op
+        inputs
     }
 
     #[doc(hidden)]
@@ -602,6 +614,17 @@ impl Bsim4v8Device {
 
     #[doc(hidden)]
     pub fn charge_at_with_probe(&self, v: &[Value], physical_probe: bool) -> (Bsim4v8Charge, i32) {
+        self.read_charge_at(v, physical_probe, |charge, mode| (*charge, mode))
+    }
+
+    /// Hand `read` what [`Self::charge_at_with_probe`] returns, in place.
+    #[doc(hidden)]
+    pub fn read_charge_at<T>(
+        &self,
+        v: &[Value],
+        physical_probe: bool,
+        read: impl FnOnce(&Bsim4v8Charge, i32) -> T,
+    ) -> T {
         let (bias, junction_bias) = self.evaluation_bias(v, physical_probe);
         let gate_mid_vgs = (self.core.model.rgate_mod == 3).then(|| {
             self.core.mtype
@@ -610,18 +633,16 @@ impl Bsim4v8Device {
         });
         self.eval_memo.request_charges();
         let inputs = Bsim4v8EvalInputs::new(bias, junction_bias, gate_mid_vgs, self.gmin);
-        if let Some(recorded) = self.eval_memo.charge(&inputs) {
-            return recorded;
+        if !self.eval_memo.has_charge(&inputs) {
+            let (op, dc_output_vdsat) = self
+                .core
+                .eval_with_dc_output_vdsat(bias, junction_bias, gate_mid_vgs, self.gmin, true)
+                .expect("BSIM4 charge eval: charge model validated at build");
+            self.eval_memo.record(inputs, &op, dc_output_vdsat);
         }
-        let (op, dc_output_vdsat) = self
-            .core
-            .eval_with_dc_output_vdsat(bias, junction_bias, gate_mid_vgs, self.gmin, true)
-            .expect("BSIM4 charge eval: charge model validated at build");
-        self.eval_memo.record(inputs, &op, dc_output_vdsat);
-        let charge = op
-            .charge
-            .expect("compute_charges=true yields a charge state");
-        (charge, op.mode)
+        self.eval_memo
+            .read_charge(&inputs, read)
+            .expect("compute_charges=true yields a charge state")
     }
 
     pub fn trnqs_qdef(&self, voltages: &[Value]) -> Value {
@@ -2189,14 +2210,21 @@ impl NonlinearDevice for Bsim4v8Device {
             self.raw_branch_voltages(voltages),
             self.raw_junction_bias(voltages),
         );
-        let (bias, junction_bias, check) = self.limited_branch_voltages(voltages);
+        let limited = self.limited_branch_voltages(voltages);
+        if !(self.initial_off && self.initial_off_seed_pending)
+            && let Some(anchor) = &mut self.last_update
+        {
+            anchor.limited = Some(limited);
+        }
+        let (bias, junction_bias, check) = limited;
         self.last_limited.set(check);
         self.bias = bias;
         if let Some(junction_bias) = junction_bias {
             self.junction_bias = junction_bias;
         }
         let with_charges = self.eval_memo.take_charge_request();
-        self.op = self.eval_dc_with_charges(bias, junction_bias, with_charges);
+        let inputs = self.record_dc(bias, junction_bias, with_charges);
+        self.eval_memo.read_dc(&inputs, &mut self.op);
         self.von_prev = self.op.von;
         self.has_history = true;
         self.limit_anchor_valid.set(true);

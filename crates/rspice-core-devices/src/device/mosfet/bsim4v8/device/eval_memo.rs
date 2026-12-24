@@ -92,39 +92,42 @@ impl fmt::Debug for Bsim4v8EvalMemo {
 }
 
 impl Bsim4v8EvalMemo {
-    fn find<T>(&self, mut hit: impl FnMut(&Bsim4v8EvalRecord) -> Option<T>) -> Option<T> {
+    /// Whether an evaluation at the DC part of `inputs` is recorded.
+    pub(super) fn has_dc(&self, inputs: &Bsim4v8EvalInputs) -> bool {
+        (self.records.borrow().iter().flatten())
+            .any(|record| record.valid && record.inputs.same_dc_inputs(inputs))
+    }
+
+    /// Copy the DC-only result of a recorded evaluation at `inputs`, exactly
+    /// what `eval` returns without the charge model, to `op`.
+    pub(super) fn read_dc(&self, inputs: &Bsim4v8EvalInputs, op: &mut Bsim4v8Op) {
         let records = self.records.borrow();
-        records
-            .iter()
-            .flatten()
-            .filter(|record| record.valid)
-            .find_map(|record| hit(record))
+        let record = (records.iter().flatten())
+            .find(|record| record.valid && record.inputs.same_dc_inputs(inputs))
+            .expect("the evaluation was recorded");
+        *op = record.op;
+        op.charge = None;
+        op.output_vdsat = record.dc_output_vdsat;
     }
 
-    /// The DC-only result of a recorded evaluation at `inputs`: exactly what
-    /// `eval` returns without the charge model.
-    pub(super) fn dc(&self, inputs: &Bsim4v8EvalInputs) -> Option<Bsim4v8Op> {
-        self.find(|record| {
-            record.inputs.same_dc_inputs(inputs).then(|| {
-                let mut op = record.op.clone();
-                op.charge = None;
-                op.output_vdsat = record.dc_output_vdsat;
-                op
-            })
-        })
+    /// Hand `read` the charge state and channel mode of a recorded evaluation
+    /// at `inputs` that ran the charge model.
+    pub(super) fn read_charge<T>(
+        &self,
+        inputs: &Bsim4v8EvalInputs,
+        read: impl FnOnce(&Bsim4v8Charge, i32) -> T,
+    ) -> Option<T> {
+        let records = self.records.borrow();
+        let (charge, mode) = (records.iter().flatten())
+            .filter(|record| record.valid && record.inputs == *inputs)
+            .find_map(|record| Some((record.op.charge.as_ref()?, record.op.mode)))?;
+        Some(read(charge, mode))
     }
 
-    /// The charge state and channel mode of a recorded evaluation at `inputs`
-    /// that ran the charge model.
-    pub(super) fn charge(&self, inputs: &Bsim4v8EvalInputs) -> Option<(Bsim4v8Charge, i32)> {
-        self.find(|record| {
-            let charge = record
-                .op
-                .charge
-                .as_ref()
-                .filter(|_| record.inputs == *inputs)?;
-            Some((charge.clone(), record.op.mode))
-        })
+    /// Whether an evaluation at `inputs` that ran the charge model is
+    /// recorded.
+    pub(super) fn has_charge(&self, inputs: &Bsim4v8EvalInputs) -> bool {
+        self.read_charge(inputs, |_, _| ()).is_some()
     }
 
     /// Record an evaluation as the newest, evicting the older record.
@@ -135,14 +138,14 @@ impl Bsim4v8EvalMemo {
             Some(record) => {
                 record.valid = true;
                 record.inputs = inputs;
-                record.op.clone_from(op);
+                record.op = *op;
                 record.dc_output_vdsat = dc_output_vdsat;
             }
             slot @ None => {
                 *slot = Some(Box::new(Bsim4v8EvalRecord {
                     valid: true,
                     inputs,
-                    op: op.clone(),
+                    op: *op,
                     dc_output_vdsat,
                 }));
             }

@@ -19,7 +19,7 @@ use rspice_matrix::SharedTeam;
 
 use super::*;
 use crate::NodeId;
-use crate::circuit::{Capacitors, CircuitData, Resistors};
+use crate::circuit::{CircuitData, TwoTerminalStamp};
 use crate::device::{Bsim4v8Device, MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
@@ -140,6 +140,9 @@ pub(super) struct Bsim4TransientLoad {
     value_ranges: Vec<ValueRange>,
 
     // The network of resistors, capacitors and constant stamps.
+    /// The nodes of each resistor and each capacitor.
+    resistor_nodes: Vec<[u32; 2]>,
+    capacitor_nodes: Vec<[u32; 2]>,
     /// The constant stamps that are not resistors.
     fixed: SparseRows,
     fixed_values: Vec<Value>,
@@ -259,9 +262,14 @@ fn take<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
     taken
 }
 
+/// The voltage from the first of `nodes` to the second.
 #[inline]
-fn at(solution: &[Value], node: NodeId) -> Value {
-    if node == 0 { 0.0 } else { solution[node - 1] }
+fn across(solution: &[Value], nodes: [u32; 2]) -> Value {
+    let [positive, negative] = nodes.map(|node| match node as usize {
+        0 => 0.0,
+        node => solution[node - 1],
+    });
+    positive - negative
 }
 
 impl Bsim4TransientLoad {
@@ -378,6 +386,10 @@ impl Bsim4TransientLoad {
             return None;
         }
         let (term_start, terms) = flatten(row_terms);
+        let nodes_of = |stamps: &[TwoTerminalStamp]| {
+            let nodes = |stamp: &TwoTerminalStamp| [stamp.pp.row as u32, stamp.nn.row as u32];
+            stamps.iter().map(nodes).collect()
+        };
 
         let settled = BatchOutcome {
             converged: false,
@@ -407,6 +419,8 @@ impl Bsim4TransientLoad {
             touched_start,
             touched_positions: order,
             value_ranges,
+            resistor_nodes: nodes_of(&circuit.resistors.stamps),
+            capacitor_nodes: nodes_of(&circuit.capacitors.stamps),
             fixed,
             base: fixed_values.clone(),
             fixed_values,
@@ -508,6 +522,7 @@ impl Bsim4TransientLoad {
             dt: self.dt,
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
+        let (resistor_nodes, capacitor_nodes) = (&self.resistor_nodes, &self.capacitor_nodes);
 
         let mut pieces = Vec::new();
         let mut devices = circuit.bsim4v8.devices.as_mut_slice();
@@ -535,7 +550,7 @@ impl Bsim4TransientLoad {
             });
             first += count;
         }
-        let through_resistors = take(&mut currents, resistors.stamps.len());
+        let through_resistors = take(&mut currents, resistor_nodes.len());
         for (batch, currents) in through_resistors.chunks_mut(BRANCHES_PER_BATCH).enumerate() {
             let first = batch * BRANCHES_PER_BATCH;
             pieces.push(Piece::Resistors { first, currents });
@@ -613,10 +628,25 @@ impl Bsim4TransientLoad {
                     }
                 }
                 Piece::Resistors { first, currents } => {
-                    resistor_currents(resistors, *first, solution, currents);
+                    let conductances = &resistors.conductances[*first..];
+                    let nodes = &resistor_nodes[*first..];
+                    for ((current, &nodes), conductance) in
+                        currents.iter_mut().zip(nodes).zip(conductances)
+                    {
+                        *current = conductance * across(solution, nodes);
+                    }
                 }
                 Piece::Capacitors { first, currents } => {
-                    capacitor_currents(capacitors, *first, solution, step, currents);
+                    for (index, current) in (*first..).zip(&mut **currents) {
+                        *current = step.coeff.capacitor_current(
+                            capacitors.capacitances[index],
+                            step.dt,
+                            across(solution, capacitor_nodes[index]),
+                            capacitors.v_prev[index],
+                            capacitors.v_prev_prev[index],
+                            capacitors.i_prev[index],
+                        );
+                    }
                 }
             });
         circuit.add_device_evaluation(clock);
@@ -871,38 +901,6 @@ fn flatten<T>(rows: Vec<Vec<T>>) -> (Vec<u32>, Vec<T>) {
         start.push(entries.len() as u32);
     }
     (start, entries)
-}
-
-fn resistor_currents(
-    resistors: &Resistors,
-    first: usize,
-    solution: &[Value],
-    currents: &mut [Value],
-) {
-    let (stamps, conductances) = (&resistors.stamps[first..], &resistors.conductances[first..]);
-    for ((current, stamp), conductance) in currents.iter_mut().zip(stamps).zip(conductances) {
-        *current = conductance * (at(solution, stamp.pp.row) - at(solution, stamp.nn.row));
-    }
-}
-
-fn capacitor_currents(
-    capacitors: &Capacitors,
-    first: usize,
-    solution: &[Value],
-    step: Bsim4CompanionStep<'_>,
-    currents: &mut [Value],
-) {
-    for (index, current) in (first..).zip(currents) {
-        let stamp = &capacitors.stamps[index];
-        *current = step.coeff.capacitor_current(
-            capacitors.capacitances[index],
-            step.dt,
-            at(solution, stamp.pp.row) - at(solution, stamp.nn.row),
-            capacitors.v_prev[index],
-            capacitors.v_prev_prev[index],
-            capacitors.i_prev[index],
-        );
-    }
 }
 
 #[cfg(test)]

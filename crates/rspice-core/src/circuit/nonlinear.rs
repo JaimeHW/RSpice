@@ -1319,6 +1319,21 @@ impl CircuitData {
         self.refresh_nonlinear_state_snapshot_impl(snapshot, false);
     }
 
+    /// [`Self::refresh_transient_trial_state_snapshot`] with the BSIM4
+    /// transistors' part shared among `team`.
+    pub(crate) fn share_transient_trial_state_snapshot(
+        &mut self,
+        snapshot: &mut NonlinearDeviceStateSnapshot,
+        team: &rspice_matrix::SharedTeam,
+    ) {
+        let mut live = std::mem::take(&mut self.bsim4v8);
+        let mut kept = std::mem::take(&mut snapshot.0.bsim4v8);
+        kept.share_clone_from(&mut live, team);
+        self.refresh_transient_trial_state_snapshot(snapshot);
+        self.bsim4v8 = live;
+        snapshot.0.bsim4v8 = kept;
+    }
+
     /// Restore mutable nonlinear evaluation state after a trial residual probe.
     pub(crate) fn restore_nonlinear_state(&mut self, snapshot: NonlinearDeviceStateSnapshot) {
         self.restore_nonlinear_state_with_xyce_core_carry(snapshot, false);

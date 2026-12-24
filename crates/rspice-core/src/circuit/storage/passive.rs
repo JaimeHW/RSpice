@@ -1201,6 +1201,16 @@ impl Capacitors {
         })
     }
 
+    /// Shift every capacitor's history back one accepted step and store the
+    /// newest voltage and current of each.
+    pub(crate) fn accept_history(&mut self, states: impl Iterator<Item = (Value, Value)>) {
+        std::mem::swap(&mut self.v_prev_prev_prev, &mut self.v_prev_prev);
+        std::mem::swap(&mut self.v_prev_prev, &mut self.v_prev);
+        for ((v_prev, i_prev), state) in self.v_prev.iter_mut().zip(&mut self.i_prev).zip(states) {
+            (*v_prev, *i_prev) = state;
+        }
+    }
+
     /// Access a retained solution-dependent capacitance evaluator by storage
     /// index.
     pub fn value_expression(&self, index: usize) -> Option<&SolutionDependentCapacitor> {

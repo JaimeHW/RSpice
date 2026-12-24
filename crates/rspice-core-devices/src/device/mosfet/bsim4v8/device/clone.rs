@@ -27,7 +27,7 @@ impl Clone for Bsim4v8Device {
             multiplier: self.multiplier,
             core: Arc::clone(&self.core),
             gmin: self.gmin,
-            op: self.op.clone(),
+            op: self.op,
             bias: self.bias,
             converged_ref: self.converged_ref,
             junction_bias: self.junction_bias,
@@ -103,7 +103,7 @@ impl Clone for Bsim4v8Device {
             self.core = Arc::clone(core);
         }
         self.gmin = *gmin;
-        self.op.clone_from(op);
+        self.op = *op;
         self.bias = *bias;
         self.converged_ref = *converged_ref;
         self.junction_bias = *junction_bias;

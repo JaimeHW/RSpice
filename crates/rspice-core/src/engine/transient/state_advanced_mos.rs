@@ -1106,54 +1106,55 @@ impl Engine {
         if ag0 <= 0.0 {
             return None;
         }
-        let (charge, mode) = dev.charge_at_with_probe(voltages, physical_probe);
-        let state = Self::integrate_bsim4_charges(
-            dev,
-            idx,
-            &charge,
-            voltages,
-            step,
-            history,
-            physical_probe,
-        );
-        let [cqg, cqgmid, cqb, cqd, cqbs, cqbd, cqcheq, cqcdump] = state.currents;
-        // The history carries per-device charges; the device stamp
-        // applies the parallel multiplier itself (b4ld.c: mult_q * ceqq*).
-        if dev.uses_trnqs() {
-            dev.remove_trnqs_dc_anchor(stamper);
-            dev.stamp_trnqs_charge_companion_with_probe(
-                &charge,
-                mode,
-                ag0,
-                cqg,
-                cqgmid,
-                cqb,
-                cqd,
-                cqbs,
-                cqbd,
-                cqcheq,
-                cqcdump,
+        dev.read_charge_at(voltages, physical_probe, |charge, mode| {
+            let state = Self::integrate_bsim4_charges(
+                dev,
+                idx,
+                charge,
                 voltages,
-                stamper,
+                step,
+                history,
                 physical_probe,
             );
-        } else {
-            dev.stamp_charge_companion_with_probe(
-                &charge,
-                mode,
-                ag0,
-                cqg,
-                cqgmid,
-                cqb,
-                cqd,
-                cqbs,
-                cqbd,
-                voltages,
-                stamper,
-                physical_probe,
-            );
-        }
-        Some(state)
+            let [cqg, cqgmid, cqb, cqd, cqbs, cqbd, cqcheq, cqcdump] = state.currents;
+            // The history carries per-device charges; the device stamp
+            // applies the parallel multiplier itself (b4ld.c: mult_q * ceqq*).
+            if dev.uses_trnqs() {
+                dev.remove_trnqs_dc_anchor(stamper);
+                dev.stamp_trnqs_charge_companion_with_probe(
+                    charge,
+                    mode,
+                    ag0,
+                    cqg,
+                    cqgmid,
+                    cqb,
+                    cqd,
+                    cqbs,
+                    cqbd,
+                    cqcheq,
+                    cqcdump,
+                    voltages,
+                    stamper,
+                    physical_probe,
+                );
+            } else {
+                dev.stamp_charge_companion_with_probe(
+                    charge,
+                    mode,
+                    ag0,
+                    cqg,
+                    cqgmid,
+                    cqb,
+                    cqd,
+                    cqbs,
+                    cqbd,
+                    voltages,
+                    stamper,
+                    physical_probe,
+                );
+            }
+            Some(state)
+        })
     }
 
     /// Commit the BSIM4 charge history after an accepted timestep. `states`

@@ -285,6 +285,24 @@ impl<D: Clone> Clone for NewtonFamily<D> {
     }
 }
 
+impl<D: Clone + Send> NewtonFamily<D> {
+    /// [`Clone::clone_from`] shared among `team`. The devices keep caches in
+    /// cells, so each is lent to one thread.
+    pub(crate) fn share_clone_from(&mut self, source: &mut Self, team: &rspice_matrix::SharedTeam) {
+        const DEVICES_PER_BATCH: usize = 64;
+        if self.devices.len() != source.devices.len() {
+            self.clone_from(source);
+            return;
+        }
+        let mut batches: Vec<_> = (self.devices.chunks_mut(DEVICES_PER_BATCH))
+            .zip(source.devices.chunks_mut(DEVICES_PER_BATCH))
+            .collect();
+        team.lock().for_each_mut(&mut batches, |_, (own, source)| {
+            own.clone_from_slice(source);
+        });
+    }
+}
+
 impl<D> Default for NewtonFamily<D> {
     fn default() -> Self {
         Self {
