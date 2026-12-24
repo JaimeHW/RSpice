@@ -575,6 +575,79 @@ impl Bsim4v8Device {
         inputs
     }
 
+    /// Update a device that [carries its
+    /// linearization](Self::carries_linearization) to `voltages` and return
+    /// the evaluation with its charge state, for a load that stamps both at
+    /// once. Nothing is recorded for a later request.
+    pub fn update_with_charges(&mut self, voltages: &[Value]) -> Bsim4v8Op {
+        let (bias, junction_bias) = self.move_to(voltages);
+        let (evaluated, dc_output_vdsat) = self
+            .core
+            .eval_with_dc_output_vdsat(bias, junction_bias, None, self.gmin, true)
+            .expect("BSIM4 charge eval: charge model validated at build");
+        self.op = Bsim4v8Op {
+            charge: None,
+            output_vdsat: dc_output_vdsat,
+            ..evaluated
+        };
+        self.finish_update();
+        evaluated
+    }
+
+    /// Take the bias `voltages` gives the device after limiting, from where
+    /// its last update left it.
+    fn move_to(&mut self, voltages: &[Value]) -> (Bsim4v8Bias, Option<Bsim4v8JunctionBias>) {
+        self.converged_ref = self.bias;
+        self.converged_junction_ref = self.junction_bias;
+        // The OFF startup state owns the device only until Newton produces a
+        // new iterate, exactly as MODEINITJCT gives way to MODEINITFLOAT after
+        // ngspice's first load. The operating-point seed here is primed and
+        // then re-evaluated at the same solution before anything is stamped,
+        // so a changed raw bias retires the state; without that the keyword
+        // would be spent before it reached the matrix. Terminals an ideal
+        // source pins never change, so the evaluation count retires it too —
+        // otherwise such an instance would report cut off forever.
+        if self.initial_off && self.initial_off_seed_pending {
+            let raw = self.raw_branch_voltages(voltages);
+            let moved = self.initial_off_seed_raw.is_some_and(|prev| prev != raw);
+            if moved || self.initial_off_seed_evaluations >= 2 {
+                self.initial_off_seed_pending = false;
+                // The startup bias is the state the first Newton iterate is
+                // limited against, as b4ld.c limits against the zeroed
+                // CKTstate0, whatever an earlier pass anchored.
+                self.last_update = None;
+            } else {
+                self.initial_off_seed_evaluations += 1;
+                self.initial_off_seed_raw = Some(raw);
+            }
+        }
+        self.begin_update(
+            self.raw_branch_voltages(voltages),
+            self.raw_junction_bias(voltages),
+        );
+        let limited = self.limited_branch_voltages(voltages);
+        if !(self.initial_off && self.initial_off_seed_pending)
+            && let Some(anchor) = &mut self.last_update
+        {
+            anchor.limited = Some(limited);
+        }
+        let (bias, junction_bias, check) = limited;
+        self.last_limited.set(check);
+        self.bias = bias;
+        if let Some(junction_bias) = junction_bias {
+            self.junction_bias = junction_bias;
+        }
+        (bias, junction_bias)
+    }
+
+    /// Let the evaluation at the bias just taken be what the next update is
+    /// limited against.
+    fn finish_update(&mut self) {
+        self.von_prev = self.op.von;
+        self.has_history = true;
+        self.limit_anchor_valid.set(true);
+    }
+
     #[doc(hidden)]
     pub fn stamp_static_probe(&self, voltages: &[Value], matrix: &mut impl MatrixStamper) {
         let bias = self.raw_branch_voltages(voltages);
@@ -641,15 +714,18 @@ impl Bsim4v8Device {
     /// currents that integrate its charges, which
     /// [`Self::stamp_charge_currents`] adds, and return the charge states: gate,
     /// mid-gate, bulk, drain, source junction, drain junction, `qcheq` and
-    /// `qcdump`.
+    /// `qcdump`. The charges are those of `evaluated`, the result of
+    /// [`Self::update_with_charges`] at `voltages`, or without it a new
+    /// evaluation's.
     pub fn stamp_charge_slopes(
         &self,
+        evaluated: Option<&Bsim4v8Op>,
         voltages: &[Value],
         ag0: Value,
         matrix: &mut impl MatrixStamper,
         physical_probe: bool,
     ) -> [Value; 8] {
-        self.read_charge_at(voltages, physical_probe, |charge, mode| {
+        let mut stamp = |charge: &Bsim4v8Charge, mode| {
             self.stamp_charge_companion_with_probe(
                 charge,
                 mode,
@@ -674,7 +750,11 @@ impl Bsim4v8Device {
                 charge.qchqs,
                 0.0,
             ]
-        })
+        };
+        match evaluated.and_then(|op| Some((op.charge.as_ref()?, op.mode))) {
+            Some((charge, mode)) => stamp(charge, mode),
+            None => self.read_charge_at(voltages, physical_probe, stamp),
+        }
     }
 
     /// Stamp the currents that integrate the gate, bulk, drain,
@@ -2370,52 +2450,11 @@ impl NonlinearDevice for Bsim4v8Device {
     }
 
     fn update(&mut self, voltages: &[Value]) {
-        self.converged_ref = self.bias;
-        self.converged_junction_ref = self.junction_bias;
-        // The OFF startup state owns the device only until Newton produces a
-        // new iterate, exactly as MODEINITJCT gives way to MODEINITFLOAT after
-        // ngspice's first load. The operating-point seed here is primed and
-        // then re-evaluated at the same solution before anything is stamped,
-        // so a changed raw bias retires the state; without that the keyword
-        // would be spent before it reached the matrix. Terminals an ideal
-        // source pins never change, so the evaluation count retires it too —
-        // otherwise such an instance would report cut off forever.
-        if self.initial_off && self.initial_off_seed_pending {
-            let raw = self.raw_branch_voltages(voltages);
-            let moved = self.initial_off_seed_raw.is_some_and(|prev| prev != raw);
-            if moved || self.initial_off_seed_evaluations >= 2 {
-                self.initial_off_seed_pending = false;
-                // The startup bias is the state the first Newton iterate is
-                // limited against, as b4ld.c limits against the zeroed
-                // CKTstate0, whatever an earlier pass anchored.
-                self.last_update = None;
-            } else {
-                self.initial_off_seed_evaluations += 1;
-                self.initial_off_seed_raw = Some(raw);
-            }
-        }
-        self.begin_update(
-            self.raw_branch_voltages(voltages),
-            self.raw_junction_bias(voltages),
-        );
-        let limited = self.limited_branch_voltages(voltages);
-        if !(self.initial_off && self.initial_off_seed_pending)
-            && let Some(anchor) = &mut self.last_update
-        {
-            anchor.limited = Some(limited);
-        }
-        let (bias, junction_bias, check) = limited;
-        self.last_limited.set(check);
-        self.bias = bias;
-        if let Some(junction_bias) = junction_bias {
-            self.junction_bias = junction_bias;
-        }
+        let (bias, junction_bias) = self.move_to(voltages);
         let with_charges = self.eval_memo.take_charge_request();
         let inputs = self.record_dc(bias, junction_bias, with_charges);
         self.eval_memo.read_dc(&inputs, &mut self.op);
-        self.von_prev = self.op.von;
-        self.has_history = true;
-        self.limit_anchor_valid.set(true);
+        self.finish_update();
     }
 
     fn stamp_nonlinear(

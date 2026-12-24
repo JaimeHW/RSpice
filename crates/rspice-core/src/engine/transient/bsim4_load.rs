@@ -20,7 +20,7 @@ use rspice_matrix::SharedTeam;
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
-use crate::device::mosfet::bsim4v8::{Bsim4v8Bias, Bsim4v8JunctionBias};
+use crate::device::mosfet::bsim4v8::{Bsim4v8Bias, Bsim4v8JunctionBias, Bsim4v8Op};
 use crate::device::{Bsim4v8Device, MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
@@ -435,13 +435,14 @@ impl KeptPart<'_> {
         }
     }
 
-    /// Take the linearization of `device` at `solution`: the one it holds, or
-    /// for a `probe` the one it would have there without limiting.
+    /// Take the linearization of `device` at `solution`: the one its update
+    /// there `evaluated`, or without that the one it would have there without
+    /// limiting.
     fn linearize(
         &mut self,
         device: &Bsim4v8Device,
         solution: &[Value],
-        probe: bool,
+        evaluated: Option<&Bsim4v8Op>,
         site: Site<'_>,
     ) -> Anchor {
         for (at, &row) in self.at.iter_mut().zip(site.rows) {
@@ -456,6 +457,7 @@ impl KeptPart<'_> {
             part.fill(0.0);
         }
         let mut stamper = site.stamper(self.conductances, self.currents);
+        let probe = evaluated.is_none();
         if probe {
             device.stamp_static_probe(solution, &mut stamper);
         } else {
@@ -464,7 +466,7 @@ impl KeptPart<'_> {
         // The stamp order goes on where the static stamps left it.
         (stamper.values, stamper.affine) = (&mut *self.capacitances, &mut *self.charges);
         Anchor {
-            charges: device.stamp_charge_slopes(solution, 1.0, &mut stamper, probe),
+            charges: device.stamp_charge_slopes(evaluated, solution, 1.0, &mut stamper, probe),
             point: device.linearization_point(),
             gain: Value::NAN,
         }
@@ -726,7 +728,7 @@ impl Bsim4TransientLoad {
                 order: &mut self.orders[index],
                 outside: &mut None,
             };
-            own.anchors[0] = Some(own.linearize(device, &solution, true, site));
+            own.anchors[0] = Some(own.linearize(device, &solution, None, site));
         }
     }
 
@@ -937,15 +939,21 @@ impl Bsim4TransientLoad {
                                 )
                         });
                         let mut unlimited = true;
+                        let in_parts = carries[index] && gain > 0.0;
+                        let mut evaluated = None;
                         if anchor.is_none() {
-                            device.update(solution);
+                            if in_parts {
+                                evaluated = Some(device.update_with_charges(solution));
+                            } else {
+                                device.update(solution);
+                            }
                             unlimited = device.is_linearized_at(solution);
                             outcome.converged &= device.is_converged(criteria);
                             outcome.unlimited &= unlimited;
                         }
-                        if carries[index] && gain > 0.0 {
+                        if in_parts {
                             let mut linearization = anchor.unwrap_or_else(|| {
-                                kept.linearize(device, solution, false, site.again())
+                                kept.linearize(device, solution, evaluated.as_ref(), site.again())
                             });
                             if linearization.gain != gain {
                                 linearization.gain = gain;
@@ -1375,7 +1383,6 @@ mod tests {
             bjt_history: &Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap(),
             jfet_history: &Engine::initialize_jfet_history(&circuit, &settled, seed),
             diode_history: &Engine::initialize_diode_history(&circuit, &settled, seed),
-            diode_attempt_cache: None,
             mosfet_history: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
             mosfet_companion_slots: &Engine::link_mosfet_companion_slots(&circuit, &matrix),
             vdmos_history: &Engine::initialize_vdmos_history(&circuit, &settled),
