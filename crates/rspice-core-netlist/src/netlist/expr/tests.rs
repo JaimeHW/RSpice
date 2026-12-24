@@ -1062,6 +1062,31 @@ fn check_behavioral_value_and_slope(
 }
 
 #[test]
+fn ngspice_46_keeps_different_pwr_signs_in_parameters_and_b_sources() {
+    let deck = crate::netlist::Netlist::parse_with_options(
+        "ngspice PWR\n.param p={pwr(-2,2)}\nVin in 0 -2\n\
+         B1 out 0 V={pwr(-2,2)}\n.op\n.end\n",
+        crate::netlist::NetlistParseOptions {
+            spice_dialect: Some(crate::config::SpiceDialect::Ngspice),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(deck.params.get("p"), Some(4.0));
+    let crate::netlist::ElementKind::BehavioralVoltage { expression, .. } = &deck.elements[1].kind
+    else {
+        panic!("expected a B source");
+    };
+    let prepared = prepare_behavioral_expression(expression, &deck.params).unwrap();
+    let ast = crate::expr::parse_expression_strict(&prepared).unwrap();
+    let program = crate::expr::compile(&ast);
+    let mut point = crate::expr::Context::dc(&[], &[]);
+    point.expression_dialect = deck.params.expression_dialect();
+    assert_eq!(crate::expr::Vm::new().execute(&program, &point), -4.0);
+    check_behavioral_value_and_slope("pwr(V(in),2)", &deck.params, &[(-2.0, -4.0, 4.0)]);
+}
+
+#[test]
 fn xyce_caret_and_power_agree_in_parameter_function_and_behavioral_programs() {
     let deck = crate::netlist::Netlist::parse_with_options(
         "Xyce operators\n.func f(x) {x^1}\n.param p={f(3)} k={2**3**2}\n\
