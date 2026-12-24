@@ -211,6 +211,46 @@ fn lte_values_bit_equal(left: &[Value], right: &[Value]) -> bool {
             .all(|(left, right)| left.to_bits() == right.to_bits())
 }
 
+/// How the next solution follows from the accepted ones: what is the same for
+/// every unknown of one step.
+#[derive(Debug, Clone, Copy)]
+enum Predictor {
+    /// The last accepted value.
+    Constant,
+    /// The slope over the last interval, carried on for `dt`.
+    Slope { interval: Value, dt: Value },
+    /// The last accepted difference, scaled by the ratio of the intervals.
+    Ratio(Value),
+    /// The Lagrange weights of the last three accepted values.
+    Quadratic([Value; 3]),
+    /// The weights of the last two accepted differences.
+    Differences { beta1: Value, beta2: Value },
+}
+
+impl Predictor {
+    /// The predicted value of an unknown whose last accepted values are
+    /// `accepted`, the latest first. `previous_difference` is its recorded
+    /// difference before the last, where the history keeps one.
+    #[inline]
+    fn value(self, accepted: [Value; 3], previous_difference: Option<Value>) -> Value {
+        let [prev, prev_prev, prev_prev_prev] = accepted;
+        match self {
+            Self::Constant => prev,
+            Self::Slope { interval, dt } => {
+                let slope = (prev - prev_prev) / interval;
+                prev + slope * dt
+            }
+            Self::Ratio(ratio) => prev + ratio * (prev - prev_prev),
+            Self::Quadratic([l0, l1, l2]) => prev * l0 + prev_prev * l1 + prev_prev_prev * l2,
+            Self::Differences { beta1, beta2 } => {
+                let difference = prev - prev_prev;
+                let previous_difference = previous_difference.unwrap_or(prev_prev - prev_prev_prev);
+                prev + beta1 * difference + beta2 * previous_difference
+            }
+        }
+    }
+}
+
 impl LteEstimator {
     /// Create a new LTE estimator with legacy single-tolerance semantics.
     ///
@@ -789,15 +829,8 @@ impl LteEstimator {
         Ok(())
     }
 
-    #[inline]
-    fn predict_next_value(
-        &self,
-        prev: Value,
-        prev_prev: Value,
-        prev_prev_prev: Value,
-        dt: Value,
-        method_order: u32,
-    ) -> Value {
+    /// The order-consistent polynomial through the accepted solutions.
+    fn polynomial_predictor(&self, dt: Value, method_order: u32) -> Predictor {
         if method_order >= 2 && self.history_count >= 3 && self.prev_prev_dt > 0.0 {
             // Evaluate the quadratic interpolant through the previous three
             // accepted points at the proposed next time. This keeps the LTE
@@ -811,52 +844,44 @@ impl LteEstimator {
             let t2 = -(h1 + h2);
             let t = dt;
 
-            let l0 = (t - t1) * (t - t2) / ((t0 - t1) * (t0 - t2));
-            let l1 = (t - t0) * (t - t2) / ((t1 - t0) * (t1 - t2));
-            let l2 = (t - t0) * (t - t1) / ((t2 - t0) * (t2 - t1));
-            prev * l0 + prev_prev * l1 + prev_prev_prev * l2
+            Predictor::Quadratic([
+                (t - t1) * (t - t2) / ((t0 - t1) * (t0 - t2)),
+                (t - t0) * (t - t2) / ((t1 - t0) * (t1 - t2)),
+                (t - t0) * (t - t1) / ((t2 - t0) * (t2 - t1)),
+            ])
         } else if self.history_count >= 2 && self.prev_dt > 0.0 {
-            let slope = (prev - prev_prev) / self.prev_dt;
-            prev + slope * dt
+            Predictor::Slope {
+                interval: self.prev_dt,
+                dt,
+            }
         } else {
-            prev
+            Predictor::Constant
         }
     }
 
-    #[inline]
-    fn predict_trapezoidal_order1_value(&self, prev: Value, prev_prev: Value, dt: Value) -> Value {
-        let predictor_dt = if self.uses_accepted_solution_reference()
-            && self.xyce_attempt_prev_dt.is_finite()
-            && self.xyce_attempt_prev_dt > 0.0
-        {
-            self.xyce_attempt_prev_dt
-        } else {
-            self.prev_dt
-        };
+    fn trapezoidal_order1_predictor(&self, dt: Value) -> Predictor {
+        let predictor_dt = self.trapezoidal_predictor_dt();
         if self.history_count >= 2 && predictor_dt > 0.0 {
-            prev + (dt / predictor_dt) * (prev - prev_prev)
+            Predictor::Ratio(dt / predictor_dt)
         } else {
-            prev
+            Predictor::Constant
         }
     }
 
-    #[inline]
-    fn predict_trapezoidal_order2_value(
-        &self,
-        index: usize,
-        prev: Value,
-        prev_prev: Value,
-        prev_prev_prev: Value,
-        dt: Value,
-    ) -> Value {
-        let predictor_dt = if self.uses_accepted_solution_reference()
+    /// The interval the last accepted difference spans.
+    fn trapezoidal_predictor_dt(&self) -> Value {
+        if self.uses_accepted_solution_reference()
             && self.xyce_attempt_prev_dt.is_finite()
             && self.xyce_attempt_prev_dt > 0.0
         {
             self.xyce_attempt_prev_dt
         } else {
             self.prev_dt
-        };
+        }
+    }
+
+    fn trapezoidal_order2_predictor(&self, dt: Value) -> Predictor {
+        let predictor_dt = self.trapezoidal_predictor_dt();
         let predictor_prev_dt = if self.uses_accepted_solution_reference()
             && self.xyce_attempt_prev_prev_dt.is_finite()
             && self.xyce_attempt_prev_prev_dt > 0.0
@@ -871,84 +896,60 @@ impl LteEstimator {
             // beta2 from three sequential divisions; algebraically reducing
             // those products changes the low bits that decide an adaptive
             // retry at hysteresis reversals.
-            let difference = prev - prev_prev;
-            let previous_difference = self
-                .xyce_order_two_difference
-                .get(index)
-                .copied()
-                .unwrap_or(prev_prev - prev_prev_prev);
             let ratio = dt / predictor_dt;
-            let beta1 = ratio + (ratio * ratio) / 2.0;
-            let beta2 = -(dt * dt / predictor_dt / predictor_prev_dt / 2.0);
-            prev + beta1 * difference + beta2 * previous_difference
+            Predictor::Differences {
+                beta1: ratio + (ratio * ratio) / 2.0,
+                beta2: -(dt * dt / predictor_dt / predictor_prev_dt / 2.0),
+            }
         } else {
-            self.predict_trapezoidal_order1_value(prev, prev_prev, dt)
+            self.trapezoidal_order1_predictor(dt)
         }
     }
 
-    /// Predict the next solution vector prefix from accepted history.
+    /// Predict the next full solution vector from accepted history into
+    /// `predicted`, whose storage is reused. Without a history, or an
+    /// interval to predict over, this returns false.
     ///
-    /// The predicted vector is initialized from the most recently accepted
-    /// solution, then the first `predicted_len` entries are extrapolated.
     /// This mirrors ngspice's `NIpred` behavior for trapezoidal integration and
     /// falls back to order-consistent polynomial extrapolation for Gear methods.
-    pub fn predict_solution_prefix(
+    pub fn predict_solution_into(
         &self,
         dt: Value,
         method: IntegrationMethod,
         trap_order: u8,
-        predicted_len: usize,
-    ) -> Option<Vec<Value>> {
+        predicted: &mut Vec<Value>,
+    ) -> bool {
         if self.history_count == 0 || self.prev_solution.is_empty() || !dt.is_finite() || dt <= 0.0
         {
-            return None;
+            return false;
         }
 
-        let mut predicted = self.prev_solution.clone();
-        let predicted_len = predicted_len.min(predicted.len());
-        let method_order = Self::integration_method_order(method, trap_order);
-        for (idx, value) in predicted.iter_mut().enumerate().take(predicted_len) {
-            let prev = self.prev_solution[idx];
-            let prev_prev = self.prev_prev_solution.get(idx).copied().unwrap_or(prev);
+        let predictor = match method {
+            IntegrationMethod::BackwardEuler => self.trapezoidal_order1_predictor(dt),
+            IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear if trap_order >= 2 => {
+                self.trapezoidal_order2_predictor(dt)
+            }
+            IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear => {
+                self.trapezoidal_order1_predictor(dt)
+            }
+            IntegrationMethod::Gear2 => {
+                self.polynomial_predictor(dt, Self::integration_method_order(method, trap_order))
+            }
+        };
+        predicted.clear();
+        predicted.extend(self.prev_solution.iter().enumerate().map(|(index, &prev)| {
+            let prev_prev = self.prev_prev_solution.get(index).copied().unwrap_or(prev);
             let prev_prev_prev = self
                 .prev_prev_prev_solution
-                .get(idx)
+                .get(index)
                 .copied()
                 .unwrap_or(prev_prev);
-            *value = match method {
-                IntegrationMethod::BackwardEuler => {
-                    self.predict_trapezoidal_order1_value(prev, prev_prev, dt)
-                }
-                IntegrationMethod::Trapezoidal | IntegrationMethod::TrapGear => {
-                    if trap_order >= 2 {
-                        self.predict_trapezoidal_order2_value(
-                            idx,
-                            prev,
-                            prev_prev,
-                            prev_prev_prev,
-                            dt,
-                        )
-                    } else {
-                        self.predict_trapezoidal_order1_value(prev, prev_prev, dt)
-                    }
-                }
-                IntegrationMethod::Gear2 => {
-                    self.predict_next_value(prev, prev_prev, prev_prev_prev, dt, method_order)
-                }
-            };
-        }
-
-        Some(predicted)
-    }
-
-    /// Predict the next full solution vector from accepted history.
-    pub fn predict_solution(
-        &self,
-        dt: Value,
-        method: IntegrationMethod,
-        trap_order: u8,
-    ) -> Option<Vec<Value>> {
-        self.predict_solution_prefix(dt, method, trap_order, usize::MAX)
+            predictor.value(
+                [prev, prev_prev, prev_prev_prev],
+                self.xyce_order_two_difference.get(index).copied(),
+            )
+        }));
+        true
     }
 
     /// Set the integration method order for accurate timestep scaling
@@ -984,7 +985,7 @@ impl LteEstimator {
     /// Whether the predictor is just the constant the last accepted point holds.
     ///
     /// One point of history predicts `prev` at every candidate width (see
-    /// [`Self::predict_next_value`]), so `|curr - pred|` is then the step's own
+    /// [`Self::polynomial_predictor`]), so `|curr - pred|` is then the step's own
     /// increment and not a truncation error: it falls in proportion to the
     /// width instead of with a power of it, and the width that would bring it
     /// under `reltol` is `(abstol + reltol * |v|) / slope` — 1.0e-13 s for a
@@ -1090,12 +1091,13 @@ impl LteEstimator {
             && self.prev_dt > 0.0
             && self.prev_solution.len() == self.prev_prev_solution.len()
         {
-            self.xyce_order_two_difference = self
-                .prev_solution
-                .iter()
-                .zip(&self.prev_prev_solution)
-                .map(|(current, previous)| current - previous)
-                .collect();
+            self.xyce_order_two_difference.clear();
+            self.xyce_order_two_difference.extend(
+                self.prev_solution
+                    .iter()
+                    .zip(&self.prev_prev_solution)
+                    .map(|(current, previous)| current - previous),
+            );
             self.xyce_order_two_difference_dt = self.prev_dt;
         }
         self.record_prefix(solution, prefix_len, dt);
@@ -1112,9 +1114,14 @@ impl LteEstimator {
 
         // Shift history: prev_prev_prev <- prev_prev <- prev <- new
         let prior_history_count = self.history_count;
-        self.prev_prev_prev_solution = std::mem::take(&mut self.prev_prev_solution);
-        self.prev_prev_solution = std::mem::take(&mut self.prev_solution);
-        self.prev_solution = solution.to_vec();
+        // The oldest solution's storage takes the new one.
+        std::mem::swap(
+            &mut self.prev_prev_prev_solution,
+            &mut self.prev_prev_solution,
+        );
+        std::mem::swap(&mut self.prev_prev_solution, &mut self.prev_solution);
+        self.prev_solution.clear();
+        self.prev_solution.extend_from_slice(solution);
         // A timestep is an interval between two accepted solutions. The first
         // recorded solution therefore has no associated interval, and the
         // synthetic restart timestep attached to a one-solution history must
@@ -1309,6 +1316,7 @@ impl LteEstimator {
 
         // For trapezoidal, LTE ~ (dt^3 / 12) * d^3v/dt^3
         // We approximate by comparing predicted (linear extrapolation) vs actual
+        let predictor = self.polynomial_predictor(dt, method_order);
         for (i, &curr_val) in current.iter().take(len).enumerate() {
             if self.auxiliary_indices.binary_search(&i).is_ok() {
                 if !curr_val.is_finite()
@@ -1330,15 +1338,7 @@ impl LteEstimator {
                 .copied()
                 .unwrap_or(prev_prev_val);
             let predicted = predicted_solution.map_or_else(
-                || {
-                    self.predict_next_value(
-                        prev_val,
-                        prev_prev_val,
-                        prev_prev_prev_val,
-                        dt,
-                        method_order,
-                    )
-                },
+                || predictor.value([prev_val, prev_prev_val, prev_prev_prev_val], None),
                 |predicted| predicted[i],
             );
             if !curr_val.is_finite() || !predicted.is_finite() {
@@ -1533,6 +1533,19 @@ impl LteEstimator {
 #[cfg(test)]
 mod lte_estimator_tests {
     use super::*;
+
+    impl LteEstimator {
+        fn predict_solution(
+            &self,
+            dt: Value,
+            method: IntegrationMethod,
+            trap_order: u8,
+        ) -> Option<Vec<Value>> {
+            let mut predicted = Vec::new();
+            self.predict_solution_into(dt, method, trap_order, &mut predicted)
+                .then_some(predicted)
+        }
+    }
 
     #[test]
     fn projected_restart_keeps_checkpoint_references_on_the_accepted_boundary() {

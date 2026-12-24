@@ -8393,6 +8393,7 @@ impl Engine {
             )
         });
         let mut new_solution = solution.clone();
+        let mut predicted_solution = Vec::with_capacity(size);
         let mut linear_solution = Vec::with_capacity(size);
         let mut correction_rhs = Vec::with_capacity(size);
         let mut bsim4_load = Bsim4TransientLoad::new(
@@ -10532,10 +10533,14 @@ impl Engine {
             // unknown, including branch-current equations, not just node
             // voltages. Matching that behavior materially improves the initial
             // Newton guess for source-heavy compact-model decks.
-            let lte_predicted_solution =
-                lte_estimator.predict_solution(dt, current_method, step_trap_order);
-            if let Some(predicted_solution) = lte_predicted_solution.as_ref() {
-                new_solution.clone_from(predicted_solution);
+            let predicted = lte_estimator.predict_solution_into(
+                dt,
+                current_method,
+                step_trap_order,
+                &mut predicted_solution,
+            );
+            if predicted {
+                new_solution.clone_from(&predicted_solution);
             } else {
                 new_solution.clone_from(&solution);
             }
@@ -12868,7 +12873,7 @@ impl Engine {
                 Self::estimate_transient_lte(
                     &circuit,
                     &new_solution,
-                    lte_predicted_solution.as_deref(),
+                    predicted.then_some(predicted_solution.as_slice()),
                     truncation_step,
                     is_strictly_linear_transient,
                     VoltageLteConfig {
