@@ -20617,6 +20617,25 @@ D1 D 0 DMOD
         };
         assert!(resume(NumericalPolicy::NATIVE).is_ok());
         assert!(resume(NumericalPolicy::NGSPICE).is_err());
+
+        // Same deck and requested policy, different effective controller.
+        // The legacy default does not opt into weighted corrections.
+        let deck = crate::Netlist::parse(
+            "resume\nV1 a 0 1\nR1 a 0 1k\n.options NONLIN-TRAN DELTAXTOL=0.15\n.end\n",
+        )
+        .unwrap();
+        let (_, snapshot) = Engine::default()
+            .run_tran_checkpointed_with_abort(&deck, 0.4, 0.1, &crate::NoAbort)
+            .unwrap();
+        let checkpoint = snapshot.into_checkpoint().unwrap();
+        let explicit = Engine::new(
+            crate::SimulationConfig::default().with_numerical_policy(NumericalPolicy::NATIVE),
+        );
+        assert!(
+            explicit
+                .run_tran_resume_with_abort(&deck, &checkpoint, 1.0, 0.1, &crate::NoAbort)
+                .is_err()
+        );
     }
 
     #[test]

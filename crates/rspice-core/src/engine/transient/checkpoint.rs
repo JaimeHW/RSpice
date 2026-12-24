@@ -1191,6 +1191,12 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     if policy != crate::config::NumericalPolicy::legacy(config.spice_dialect) {
         hash_field(&mut hasher, "numerical_policy", policy);
     }
+    // A controller-specific option can change the transient algorithm
+    // without changing the algorithm used to find the operating point.
+    let transient_policy = config.resolved_transient_numerical_policy();
+    if transient_policy != policy {
+        hash_field(&mut hasher, "transient_numerical_policy", transient_policy);
+    }
     hash_field(
         &mut hasher,
         "xyce_tra_interpolation",

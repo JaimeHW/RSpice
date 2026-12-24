@@ -395,6 +395,14 @@ fn hb_resolved_simulation_identity(config: &super::SimulationConfig) -> String {
             format!("{policy:?}").as_bytes(),
         );
     }
+    let transient_policy = config.resolved_transient_numerical_policy();
+    if transient_policy != policy {
+        hb_identity_field(
+            &mut hasher,
+            "transient_numerical_policy",
+            format!("{transient_policy:?}").as_bytes(),
+        );
+    }
     hasher.finalize().to_hex().to_string()
 }
 
