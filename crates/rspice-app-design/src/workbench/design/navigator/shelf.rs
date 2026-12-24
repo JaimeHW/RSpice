@@ -17,7 +17,7 @@
 mod hover;
 mod library_parts;
 
-use hover::built_in_hover;
+use hover::{built_in_hover, cell_hover, row_hover};
 pub(crate) use library_parts::copy_into_project;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
 use library_parts::{
@@ -45,7 +45,7 @@ use crate::state::model_library::ModelLibraryManager;
 use crate::state::part_placement::{PartPlacement, refusal_sentence};
 use crate::state::{
     ComponentType, FunctionalPartDescriptor, LibraryCellInstance, LibraryCellPlacementCandidate,
-    Tool, functional_library_binding, functional_part, generated_veriloga_devices,
+    Tool, ViewType, functional_library_binding, functional_part, generated_veriloga_devices,
     generated_veriloga_library_binding, library_cell_placement_candidates,
 };
 use crate::ui::theme::{self, FontWeight};
@@ -65,7 +65,6 @@ use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
 use crate::workbench::docks::navigator::{
     PanelSearchKeys, SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT,
     empty_navigator_row, panel_search_keys, row_context_menu, schematic_nav_row_fitted_response,
-    schematic_nav_row_indented_drag_response, schematic_nav_row_indented_response,
     search_focus_requested,
 };
 use rspice_app_state::workbench::app::schematic::placement::arm_cell_instance;
@@ -143,7 +142,7 @@ pub(super) enum ShelfGlyph {
     /// abbreviation (`MR`, `VA`), or the Passives em dash.
     Text(&'static str),
     /// A design-system icon: ground's supply bars, the interface pin, the
-    /// Models mark on library rows.
+    /// Models mark on library rows, a schematic cell's.
     Icon(WorkbenchIcon),
     /// The source circle — the mockup's ◯.
     Source,
@@ -376,28 +375,6 @@ pub(super) fn virtual_rows<R>(
     requested
 }
 
-fn nav_row_indented(
-    ui: &mut Ui,
-    icon: WorkbenchIcon,
-    label: &str,
-    selected: bool,
-    meta: Option<&str>,
-    level: usize,
-) -> bool {
-    nav_row_indented_response(ui, icon, label, selected, meta, level).clicked()
-}
-
-fn nav_row_indented_response(
-    ui: &mut Ui,
-    icon: WorkbenchIcon,
-    label: &str,
-    selected: bool,
-    meta: Option<&str>,
-    level: usize,
-) -> Response {
-    schematic_nav_row_indented_response(ui, icon, label, selected, meta, level, false, false, false)
-}
-
 /// A library `part`'s row at `level`, its meta given way as
 /// [`LibraryPartRow::meta_in`] says.
 fn library_part_nav_row(ui: &mut Ui, part: &LibraryPartRow, level: usize) -> Response {
@@ -474,7 +451,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             let in_folders =
                 library_parts_section(ui, cx.model, "Library folders", parts.folder_rows());
             requested_part = requested_part.take().or(in_folders);
-            cell = project_library(ui, cx.model, &cells);
+            cell = project_library(ui, cx.model, &cells, symbols);
             // Every fold position on the shelf is persisted under its own
             // group row, so the traversal moves all of them itself and has
             // nothing to hand back. Bound rather than discarded, so a row
@@ -1053,9 +1030,9 @@ fn resolve_shelf_entry(
             }
             Some(ShelfEntryRow {
                 entry: entry.clone(),
-                glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                glyph: cell_shelf_glyph(candidate),
                 label: candidate.cell.clone(),
-                meta: Some(candidate.view.clone()),
+                meta: Some(cell_shelf_meta(candidate)),
                 selected: placing_cell
                     && pending.is_some_and(|binding| binding == &candidate.binding),
                 arm: ShelfArm::Cell(Box::new(candidate.binding.clone())),
@@ -1153,7 +1130,7 @@ fn shelf_entry_rows(
             ShelfArm::Part(part) => Some(part.as_ref()),
             _ => None,
         };
-        let response = built_in_hover(
+        let response = row_hover(
             shelf_row(
                 ui,
                 row.glyph,
@@ -1163,7 +1140,9 @@ fn shelf_entry_rows(
                 part,
                 0,
             ),
+            Some(&row.entry),
             &row.arm,
+            model,
             symbols,
         );
         if let Some(payload) = shelf_drag_payload(&row.arm) {
@@ -1309,10 +1288,10 @@ fn carry_to_canvas<P: std::any::Any + Send + Sync>(response: &Response, payload:
 /// at the symbol tint, the sans label, the mono meta column — on the same
 /// 24 px schematic tree-row contract every navigator row keeps.
 ///
-/// [`schematic_nav_row_indented_drag_response`] paints this geometry for
-/// [`WorkbenchIcon`] rows; the shelf's identity column is a [`ShelfGlyph`],
-/// so the shelf owns this variant rather than widening every navigator row
-/// call in the crate with a parameter only this panel would pass.
+/// The navigator's own rows paint this geometry for [`WorkbenchIcon`] rows;
+/// the shelf's identity column is a [`ShelfGlyph`], so the shelf owns this
+/// variant rather than widening every navigator row call in the crate with a
+/// parameter only this panel would pass.
 pub(super) fn shelf_part_row(
     ui: &mut Ui,
     glyph: ShelfGlyph,
@@ -2035,6 +2014,7 @@ fn project_library(
     ui: &mut Ui,
     model: &mut Model,
     cells: &[CellCandidate],
+    symbols: Option<&SymbolLibrary>,
 ) -> Option<LibraryCellInstance> {
     let mut grouped = BTreeMap::<String, Vec<CellCandidate>>::new();
     for candidate in cells.iter().cloned() {
@@ -2054,10 +2034,31 @@ fn project_library(
             grouped_cells.len(),
             false,
         ) {
-            armed = cell_rows(ui, model, &grouped_cells, 2).or_else(|| armed.take());
+            armed = cell_rows(ui, model, &grouped_cells, 2, symbols).or_else(|| armed.take());
         }
     }
     armed
+}
+
+/// The glyph a library cell's row carries: the mark of the shipped Verilog-A
+/// models for a cell a module defines, and the navigator's own mark of a
+/// cell for one drawn as a schematic.
+fn cell_shelf_glyph(candidate: &CellCandidate) -> ShelfGlyph {
+    match candidate.view_type {
+        ViewType::VerilogA | ViewType::VerilogAms => ShelfGlyph::Text("VA"),
+        ViewType::Schematic => ShelfGlyph::Icon(WorkbenchIcon::Design),
+        _ => ShelfGlyph::Icon(WorkbenchIcon::Models),
+    }
+}
+
+/// A library cell's pins and the view that is placed, beside its name, as a
+/// shipped model's row states its pins and class.
+fn cell_shelf_meta(candidate: &CellCandidate) -> String {
+    let view = candidate.view_type.caption_for(&candidate.view);
+    match candidate.binding.terminal_order.len() {
+        0 => view.to_owned(),
+        pins => format!("{pins} pin \u{00b7} {view}"),
+    }
 }
 
 fn cell_rows(
@@ -2065,52 +2066,43 @@ fn cell_rows(
     model: &mut Model,
     cells: &[CellCandidate],
     level: usize,
+    symbols: Option<&SymbolLibrary>,
 ) -> Option<LibraryCellInstance> {
     let mut armed = None;
     for candidate in cells {
+        let editor = &model.schematic.session.editor;
+        let selected = editor.tool == Tool::Place(ComponentType::CellInstance)
+            && editor
+                .pending_library_cell
+                .as_ref()
+                .is_some_and(|pending| pending.binding == candidate.binding);
         let meta = if candidate.ready {
-            candidate.view.as_str()
+            cell_shelf_meta(candidate)
         } else {
-            candidate.unavailable_reason.as_str()
+            candidate.unavailable_reason.clone()
         };
-        let offered = ui
+        let response = ui
             .add_enabled_ui(candidate.ready, |ui| {
-                if candidate.ready {
-                    let payload =
-                        SchematicShelfDragPayload::library_cell(candidate.binding.clone());
-                    let response = schematic_nav_row_indented_drag_response(
-                        ui,
-                        WorkbenchIcon::Models,
-                        &candidate.cell,
-                        false,
-                        Some(meta),
-                        level,
-                        false,
-                        false,
-                        false,
-                    );
-                    carry_to_canvas(&response, payload);
-                    Some(response.on_hover_text(format!(
-                        "Click to arm {}/{} or drag it onto the sheet",
-                        candidate.library, candidate.cell
-                    )))
-                } else {
-                    nav_row_indented(
-                        ui,
-                        WorkbenchIcon::Models,
-                        &candidate.cell,
-                        false,
-                        Some(meta),
-                        level,
-                    );
-                    None
-                }
+                shelf_part_row(
+                    ui,
+                    cell_shelf_glyph(candidate),
+                    &candidate.cell,
+                    selected,
+                    Some(&meta),
+                    level,
+                )
             })
             .inner;
         // A cell whose view cannot be drawn has no placement to pin.
-        let Some(response) = offered else {
+        if !candidate.ready {
+            response.on_disabled_hover_text(candidate.unavailable_reason.as_str());
             continue;
-        };
+        }
+        let response = cell_hover(response, model, &candidate.binding, symbols);
+        carry_to_canvas(
+            &response,
+            SchematicShelfDragPayload::library_cell(candidate.binding.clone()),
+        );
         if response.clicked() {
             armed = Some(candidate.binding.clone());
         }
@@ -2521,7 +2513,7 @@ fn answers(
             offer(&mut found_cells, rank, entry);
         } else if let Some(rank) = rank {
             let hit = ShelfHit {
-                glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                glyph: cell_shelf_glyph(candidate),
                 label: candidate.cell.clone(),
                 meta: Some(candidate.unavailable_reason.clone()),
                 selected: false,
@@ -2617,7 +2609,7 @@ fn shelf_results(
             ShelfArm::Part(row) if matches!(row.action, LibraryPartAction::CopyThenArm { .. }) => {
                 response.on_hover_text(library_part_hover(row))
             }
-            arm => built_in_hover(response, arm, symbols),
+            arm => row_hover(response, hit.pin.as_ref(), arm, model, symbols),
         };
         if let Some(payload) = hit.drag.clone() {
             carry_to_canvas(&response, payload);
