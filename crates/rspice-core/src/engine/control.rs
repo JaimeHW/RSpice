@@ -680,8 +680,12 @@ impl ControlCircuit {
                 ))
             }
             CommandKind::Analysis => {
-                let analysis =
-                    Self::parse_analysis_command(command, engine.config().resource_limits, abort)?;
+                let analysis = Self::parse_analysis_command_in(
+                    command,
+                    Some(&self.netlist),
+                    engine.config().resource_limits,
+                    abort,
+                )?;
                 Ok(PreparedCommand::Analyses(vec![(analysis, None)]))
             }
             CommandKind::Run => {

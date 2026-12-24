@@ -1,7 +1,7 @@
 //! Non-executing command admission shared by static checks and execution.
 use super::*;
 use crate::ResourceLimits;
-use crate::netlist::{NetlistParseOptions, ParseError, ParseWithAbortError};
+use crate::netlist::{ParseError, ParseWithAbortError};
 
 impl ControlCircuit {
     /// Direct control command for an analysis identity, if this host executes it.
@@ -39,6 +39,17 @@ impl ControlCircuit {
         resource_limits: ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<AnalysisCommand, ControlExecutionError> {
+        Self::parse_analysis_command_in(command, None, resource_limits, abort)
+    }
+
+    /// Admit a control analysis under the owning source's input profile.
+    /// Preflight and live execution must read substituted values identically.
+    pub fn parse_analysis_command_in(
+        command: &ControlCommand,
+        host: Option<&Netlist>,
+        resource_limits: ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<AnalysisCommand, ControlExecutionError> {
         let line = command.line;
         if !matches!(CommandKind::parse(command)?, CommandKind::Analysis) {
             return Err(
@@ -55,25 +66,20 @@ impl ControlCircuit {
         if command.name == "op" && !command.arguments.trim().is_empty() {
             return Err(command_error(line, "op does not accept arguments").into());
         }
-        let source = format!(
-            "control analysis\n.{} {}\n.end\n",
-            command.name, command.arguments
-        );
-        let parsed = Netlist::parse_with_options_and_abort(
-            &source,
-            NetlistParseOptions {
-                resource_limits,
-                ..NetlistParseOptions::default()
-            },
-            abort,
-        )
-        .map_err(|error| match error {
-            ParseWithAbortError::Aborted => simulation_error(line, SimulationError::Aborted),
-            ParseWithAbortError::Parse(ParseError::ResourceLimit(error)) => {
-                simulation_error(line, error.into())
-            }
-            error => ControlError::new(line, ControlErrorKind::Syntax, error.to_string()).into(),
-        })?;
+        let card = format_args!(".{} {}", command.name, command.arguments);
+        let parsed =
+            Netlist::parse_control_card_with_abort(host, line, card, resource_limits, abort)
+                .map_err(|error| match error {
+                    ParseWithAbortError::Aborted => {
+                        simulation_error(line, SimulationError::Aborted)
+                    }
+                    ParseWithAbortError::Parse(ParseError::ResourceLimit(error)) => {
+                        simulation_error(line, error.into())
+                    }
+                    error => {
+                        ControlError::new(line, ControlErrorKind::Syntax, error.to_string()).into()
+                    }
+                })?;
         let mut analyses = parsed.analyses.into_iter();
         let analysis = analyses
             .next()

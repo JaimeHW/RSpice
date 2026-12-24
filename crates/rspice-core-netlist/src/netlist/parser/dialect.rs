@@ -12,7 +12,7 @@ pub(crate) struct Declaration {
     repeat_line: usize,
     statistics_line: usize,
     line: usize,
-    pub(super) source: Option<crate::netlist::SourceSimulator>,
+    pub(crate) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistics: Option<StatisticalParamMode>,
     pub(super) repeat: Option<crate::netlist::ExpTrainDialect>,
 }

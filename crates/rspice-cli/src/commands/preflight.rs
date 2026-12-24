@@ -458,8 +458,9 @@ pub(crate) fn check_requests(
                 deferred.push(command.line);
                 continue;
             }
-            let analysis = ControlCircuit::parse_analysis_command(
+            let analysis = ControlCircuit::parse_analysis_command_in(
                 &command,
+                Some(netlist),
                 limits,
                 &crate::abort::ProcessAbort,
             )

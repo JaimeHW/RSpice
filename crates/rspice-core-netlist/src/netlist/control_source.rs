@@ -12,7 +12,58 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub struct ControlScriptSource {
     text: String,
-    origins: BTreeMap<usize, NetlistSourceLocation>,
+    origins: BTreeMap<usize, (NetlistSourceLocation, LocalReading)>,
+}
+
+/// Include overrides only. Root defaults are resolved after extraction,
+/// including an explicit caller override of the root declaration.
+#[derive(Debug, Default, Clone, Copy)]
+struct LocalReading {
+    profile: Option<SpiceInputProfile>,
+    source: Option<SourceSimulator>,
+}
+
+impl Netlist {
+    /// Read a substituted control analysis with the syntax that owns its
+    /// physical line. A retained script can span several library profiles.
+    #[doc(hidden)]
+    pub fn parse_control_card_with_abort(
+        host: Option<&Self>,
+        line: usize,
+        card: std::fmt::Arguments<'_>,
+        resource_limits: crate::resource::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, ParseWithAbortError> {
+        let local = host
+            .and_then(|deck| deck.control_script.as_deref())
+            .and_then(|script| script.origins.get(&line))
+            .map(|(_, reading)| *reading)
+            .unwrap_or_default();
+        let mut options = NetlistParseOptions {
+            resource_limits,
+            ..Default::default()
+        };
+        let mut source = local.source;
+        if let Some(deck) = host {
+            options.expression_dialect = deck.params.expression_dialect();
+            options.spice_dialect = local
+                .profile
+                .map(SpiceInputProfile::dialect)
+                .or(deck.options.spice_dialect);
+            if local.profile.is_none() {
+                source = source.or(deck.options.source_simulator);
+            }
+        }
+        // A legacy source marker can set the LTspice expression operators
+        // independently of the numeric suffix and LOG reading.
+        let marker = match source {
+            Some(SourceSimulator::Ltspice) => ".options RSPICE_SOURCE=LTSPICE\n",
+            Some(SourceSimulator::Qspice) => ".options RSPICE_SOURCE=QSPICE\n",
+            _ => "",
+        };
+        let text = format!("control analysis\n{marker}{card}\n.end\n");
+        Self::parse_with_options_and_abort(&text, options, abort)
+    }
 }
 
 impl ControlScriptSource {
@@ -21,12 +72,13 @@ impl ControlScriptSource {
     }
 
     pub fn origin(&self, expanded_line: usize) -> Option<&NetlistSourceLocation> {
-        self.origins.get(&expanded_line)
+        self.origins.get(&expanded_line).map(|(origin, _)| origin)
     }
 }
 
 struct Extractor {
     script: ControlScriptSource,
+    reading: LocalReading,
     opened: Option<NetlistSourceLocation>,
     found: bool,
     line: usize,
@@ -42,6 +94,7 @@ impl Extractor {
                 text: String::new(),
                 origins: BTreeMap::new(),
             },
+            reading: LocalReading::default(),
             opened: None,
             found: false,
             line: 0,
@@ -82,7 +135,9 @@ impl Extractor {
         if boundary || self.opened.is_some() {
             self.preload.observe(text, origin.line, Some(origin));
             self.script.text.push_str(text);
-            self.script.origins.insert(self.line, origin.clone());
+            self.script
+                .origins
+                .insert(self.line, (origin.clone(), self.reading));
             // Preserve mapped physical lines and include-frame events. The
             // declarative parser must never promote anything from this block.
             text.clear();
@@ -154,12 +209,82 @@ pub(super) fn prepare_expanded(
         extractor.script.text.push_str("control script\n");
         extractor.line = 1;
     }
+    let mut parents = Vec::new();
     for (index, item) in expanded.items.iter_mut().enumerate() {
         poll_parse_abort(abort, index)?;
-        if let ExpandedSourceItem::Line { text, origin } = item {
-            poll_parse_text(abort, text)?;
-            extractor.line(text, origin, std::mem::take(&mut title_pending))?;
+        match item {
+            ExpandedSourceItem::EnterSource { declaration, .. } => {
+                parents.push(extractor.reading);
+                if parents.len() > 1
+                    && let Some(local) = declaration
+                {
+                    if let Some(profile) = local.profile {
+                        extractor.reading.profile = Some(profile);
+                        extractor.reading.source = profile.source();
+                    }
+                    if local.source.is_some() {
+                        extractor.reading.source = local.source;
+                    }
+                }
+            }
+            ExpandedSourceItem::ExitSource { .. } => {
+                extractor.reading = parents.pop().unwrap_or_default();
+            }
+            ExpandedSourceItem::Line { text, origin } => {
+                poll_parse_text(abort, text)?;
+                extractor.line(text, origin, std::mem::take(&mut title_pending))?;
+            }
+            ExpandedSourceItem::EndCard { .. } => {}
         }
     }
     Ok((expanded, extractor.finish()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_commands_keep_the_root_override_and_each_included_reading() {
+        let dir = std::env::temp_dir().join(format!("control-reading-{}", std::process::id()));
+        let deck = "host\n.options rspice_dialect=xyce\n.include child.inc\n.control\nac lin 2 0.1 1x\n.endc\n.end\n";
+        let children = [
+            (dir.join("child.inc"), ".options rspice_dialect=xyce\n.include grandchild.inc\n.control\nac lin 2 0.1 {log(100)}\n.endc\n".into()),
+            (dir.join("grandchild.inc"), ".options rspice_dialect=ltspice\n.control\nac lin 2 0.1 {(2^3)+1}\n.endc\n".into()),
+        ];
+        let parsed = Netlist::parse_with_editor_sources_and_abort(
+            deck,
+            &dir.join("host.cir"),
+            &[],
+            &dir,
+            &children,
+            NetlistParseOptions {
+                spice_profile: Some(SpiceInputProfile::Ngspice),
+                retain_control_script: true,
+                ..Default::default()
+            },
+            &NoAbort,
+        )
+        .unwrap();
+        let script = parsed.control_script.as_deref().unwrap();
+        let mut stops = Vec::new();
+        for (index, command) in script.text().lines().enumerate() {
+            if !command.starts_with("ac ") {
+                continue;
+            }
+            let card = Netlist::parse_control_card_with_abort(
+                Some(&parsed),
+                index + 1,
+                format_args!(".{command}"),
+                Default::default(),
+                &NoAbort,
+            )
+            .unwrap();
+            let AnalysisCommand::Ac { stop_freq, .. } = card.analyses[0] else {
+                panic!("expected ac analysis");
+            };
+            stops.push(stop_freq);
+        }
+        assert_eq!(stops, [1.0, 2.0, 1.0]);
+    }
 }
