@@ -11,7 +11,12 @@ fn prepared_points_consume_own_state_once_and_honor_cancellation() {
     // Warm the built-in code model catalogue. An empty circuit should
     // retain a shared reference without rebuilding the catalogue.
     drop(rspice_core::CircuitData::new());
-    let (_, registry) = measured_stats(rspice_core::xspice::CodeModelRegistry::with_builtins);
+    // The catalogue is built at its first use.
+    let (_, registry) = measured_stats(|| {
+        let registry = rspice_core::xspice::CodeModelRegistry::with_builtins();
+        assert!(!registry.is_empty());
+        registry
+    });
     let (_, empty) = measured_stats(rspice_core::CircuitData::new);
     assert!(empty.calls < registry.calls);
     assert!(empty.peak < registry.peak);

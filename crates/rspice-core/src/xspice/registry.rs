@@ -7,7 +7,7 @@ use super::declaration::{CodeModelDeclaration, RegisteredModel};
 use super::traits::CodeModel;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 //=============================================================================
 // Registry
@@ -19,8 +19,9 @@ use std::sync::Arc;
 /// Models are registered by name and can be instantiated for circuit use.
 #[derive(Default)]
 pub struct CodeModelRegistry {
-    /// Registered models by name (lowercase)
-    models: HashMap<String, RegisteredModel>,
+    /// Registered models by name (lowercase). The built-in ones are made when one is first asked
+    /// for, which a deck without code models never does.
+    models: LazyLock<HashMap<String, RegisteredModel>>,
 }
 
 #[inline]
@@ -45,9 +46,13 @@ impl CodeModelRegistry {
 
     /// Create a registry with all built-in models registered
     pub fn with_builtins() -> Self {
-        let mut registry = Self::new();
-        registry.register_builtins();
-        registry
+        Self {
+            models: LazyLock::new(|| {
+                let mut registry = Self::new();
+                registry.register_builtins();
+                std::mem::take(LazyLock::force_mut(&mut registry.models))
+            }),
+        }
     }
 
     /// Register a code model the simulator evaluates
@@ -64,7 +69,7 @@ impl CodeModelRegistry {
     }
 
     fn insert(&mut self, model: RegisteredModel) {
-        self.models.insert(canonical_model_key(model.name()), model);
+        LazyLock::force_mut(&mut self.models).insert(canonical_model_key(model.name()), model);
     }
 
     /// Get a code model by name, if the simulator evaluates it.
@@ -210,13 +215,8 @@ impl CodeModelRegistry {
     }
 
     fn apply_builtin_metadata_overlays(&mut self) {
-        let names: Vec<String> = self.models.keys().cloned().collect();
-        for name in names {
-            let Some(model) = self.models.remove(&name) else {
-                continue;
-            };
-            let model = super::metadata::with_builtin_metadata(model);
-            self.models.insert(canonical_model_key(model.name()), model);
+        for model in std::mem::take(LazyLock::force_mut(&mut self.models)).into_values() {
+            self.insert(super::metadata::with_builtin_metadata(model));
         }
     }
 }
@@ -360,6 +360,13 @@ mod tests {
         assert!(!crate::codemodels::is_builtin_codemodel_library_path(
             "./custom.cm"
         ));
+    }
+
+    #[test]
+    fn only_a_registry_with_builtins_starts_with_models() {
+        assert!(CodeModelRegistry::new().is_empty());
+        assert!(CodeModelRegistry::default().is_empty());
+        assert!(!CodeModelRegistry::with_builtins().is_empty());
     }
 
     #[test]
