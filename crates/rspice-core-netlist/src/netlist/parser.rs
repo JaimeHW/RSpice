@@ -62,6 +62,7 @@ pub(crate) mod dialect;
 mod forward_params;
 mod literal_warnings;
 mod option_names;
+mod resistor_geometry;
 mod root_redefinitions;
 mod root_scans;
 mod scopes;
@@ -1321,6 +1322,7 @@ fn parse_netlist_impl(
     let pending_xyce_diode_model_warnings =
         std::mem::take(&mut state.pending_xyce_diode_model_warnings);
     validate_resistor_model_references_with_abort(&mut state, abort)?;
+    resistor_geometry::warn_open_widths(&mut state, abort)?;
     validate_coupling_model_references_with_abort(&mut state, abort)?;
 
     ensure_parse_not_aborted(abort)?;
