@@ -34,9 +34,11 @@
 use crate::team::{SharedTeam, WorkerTeam};
 use crate::{SolverError, Value};
 
+mod steps;
 mod subtrees;
 mod supernodes;
 
+use steps::Steps;
 use subtrees::{Shared, TreePlan};
 use supernodes::{Pattern, larger, scaled_entry};
 
@@ -282,6 +284,23 @@ enum Replay {
     Planned(Box<TreePlan>),
 }
 
+/// The steps of the current L/U pattern, for [`KluSolver::replay_in_steps`].
+#[derive(Debug)]
+enum Listing {
+    /// Not listed after so many solves. A pattern that is soon given up never
+    /// pays for its list.
+    After(u32),
+    Listed(Box<Steps>),
+    /// Never: the pattern is too large, or has a plan of its own.
+    Declined,
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self::After(0)
+    }
+}
+
 #[derive(Debug, Default)]
 struct FactorWorkspace {
     /// The pivot position of each original row, or `u32::MAX` before it
@@ -465,6 +484,7 @@ pub struct KluSolver {
     searched_pattern: bool,
     factor_workspace: FactorWorkspace,
     replay: Replay,
+    listing: Listing,
     /// Threads a planned refactorization may share its work with.
     team: SharedTeam,
     /// Whether L/U currently hold a valid factorization.
@@ -551,7 +571,8 @@ impl KluSolver {
         self.searched_pattern = false;
         // The run that left the checkpoint had its plan already.
         self.replay = Replay::PlanNext;
-        self.unit_row_scale = false;
+        self.listing = Listing::default();
+        self.unit_row_scale = self.row_scale.iter().all(|&scale| scale == 1.0);
         Ok(())
     }
 
@@ -686,6 +707,7 @@ impl KluSolver {
         self.pivot_slot.clear();
         self.searched_pattern = false;
         self.replay = Replay::Undecided;
+        self.listing = Listing::default();
         self.unit_row_scale = false;
     }
 
@@ -1129,6 +1151,7 @@ impl KluSolver {
         }
         self.searched_pattern = false;
         self.replay = Replay::Undecided;
+        self.listing = Listing::default();
         if confirm_unscaled {
             self.update_row_scaling(values)?;
         }
@@ -1914,6 +1937,101 @@ impl KluSolver {
             Replay::Columns => self.replay = Replay::Columns,
         }
         None
+    }
+
+    /// Note a solve with the current factors, and list the steps of their
+    /// pattern once it has served a few.
+    pub(crate) fn list_steps_in_time(&mut self) {
+        const SOLVES: u32 = 8;
+        if !self.factored {
+            return;
+        }
+        self.listing = match self.listing {
+            Listing::After(_) if self.n > steps::MOST_UNKNOWNS => Listing::Declined,
+            Listing::After(SOLVES) => {
+                let filled = supernodes::blocks_pay(&self.l_col_ptr, &self.u_col_ptr, &self.u_rows);
+                match TreePlan::new(&self.pattern(), filled) {
+                    Ok(None) => match Steps::new(&self.pattern(), &self.a_rows, &self.row_perm) {
+                        Ok(Some(steps)) => Listing::Listed(steps),
+                        _ => Listing::Declined,
+                    },
+                    _ => Listing::Declined,
+                }
+            }
+            Listing::After(solves) => Listing::After(solves + 1),
+            _ => return,
+        };
+    }
+
+    /// Whether [`Self::replay_in_steps`] and [`Self::solve_in_steps`] can
+    /// serve the current factors.
+    #[inline]
+    pub(crate) fn goes_by_steps(&self) -> bool {
+        matches!(self.listing, Listing::Listed(_))
+            && self.factored
+            && self.unit_row_scale
+            && self.use_diag_recip
+            && self.lost_digits == Some(false)
+    }
+
+    /// [`Self::refactor`] for a small system whose factors go by steps.
+    /// `keep_nonzero_pivots` makes it [`Self::refactor_keeping_nonzero_pivots`].
+    ///
+    /// False leaves the factors of no matrix at all: where a pivot is to be
+    /// refused, lost its digits or comes close to either, and where a value
+    /// is not finite. The caller then refactors in the ordinary way, which
+    /// tells these apart.
+    pub(crate) fn replay_in_steps(&mut self, values: &[Value], keep_nonzero_pivots: bool) -> bool {
+        let Listing::Listed(steps) = &mut self.listing else {
+            return false;
+        };
+        let factors = steps::Factors {
+            l: &mut self.l_vals,
+            u: &mut self.u_vals,
+            reciprocals: &mut self.u_diag_recip,
+        };
+        let pivot_alarm = if keep_nonzero_pivots {
+            0.0
+        } else {
+            REFACTOR_PIVOT_TOL
+        };
+        let Some((min_abs_pivot, max_abs_pivot)) = steps.refactor(values, factors, pivot_alarm)
+        else {
+            return false;
+        };
+        self.diagnostics = KluDiagnostics {
+            reciprocal_pivot_growth: self.diagnostics.reciprocal_pivot_growth,
+            diagonal_rcond: min_abs_pivot / max_abs_pivot,
+            min_abs_pivot,
+            max_abs_pivot,
+        };
+        self.pivots_reused = true;
+        true
+    }
+
+    /// [`Self::solve`] with factors that go by steps. False, with `out` as it
+    /// was, where that would fail.
+    pub(crate) fn solve_in_steps(&mut self, b: &[Value], out: &mut Vec<Value>) -> bool {
+        let Listing::Listed(steps) = &mut self.listing else {
+            return false;
+        };
+        let factors = (&*self.l_vals, &*self.u_vals, &*self.u_diag_recip);
+        matches!(steps.solve(b, factors, out), Ok(true))
+    }
+
+    /// Whether the last [`Self::solve_in_steps`] leaves the residual of every
+    /// equation of `values * x = b` within `limit` of the sum of its terms'
+    /// magnitudes.
+    pub(crate) fn steps_leave_within(
+        &mut self,
+        values: &[Value],
+        b: &[Value],
+        limit: Value,
+    ) -> bool {
+        let Listing::Listed(steps) = &mut self.listing else {
+            return false;
+        };
+        steps.leaves_within(values, b, limit)
     }
 
     fn pattern(&self) -> Pattern<'_> {

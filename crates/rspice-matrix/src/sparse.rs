@@ -479,6 +479,8 @@ pub struct StaticMatrix {
     /// Explicit per-matrix backend policy. This avoids process-global solver
     /// state while preserving an environment-aware compatibility constructor.
     solver_options: SolverOptions,
+    /// Whether those options are the ones [`Self::solve_in_steps`] is for.
+    steps_allowed: bool,
     /// Scratch values + RHS retained between residual probes (see
     /// [`StaticMatrix::with_probe_values`]).
     probe_values: Option<Vec<Value>>,
@@ -948,6 +950,28 @@ fn klu_numeric_action(
         NumericFactorizationPolicy::FreshPivotSelection => KluNumericAction::Factor,
         NumericFactorizationPolicy::ReusePivotSequence => KluNumericAction::Refactor,
     })
+}
+
+/// Copy `values` to `kept` and say whether it held the same bits already.
+#[inline]
+fn keep_values(kept: &mut [Value], values: &[Value]) -> bool {
+    let mut changed = 0;
+    for (kept, &value) in kept.iter_mut().zip(values) {
+        changed |= kept.to_bits() ^ value.to_bits();
+        *kept = value;
+    }
+    changed == 0
+}
+
+/// Whether [`StaticMatrix::solve_in_steps`] does what these options ask for.
+fn options_allow_steps(options: &SolverOptions) -> bool {
+    options.real_backend != RealSolverBackend::Faer
+        && options.absolute_pivot_tolerance == 0.0
+        && options.numeric_factorization == NumericFactorizationPolicy::ReusePivotSequence
+        && options.factorization_division == DivisionPolicy::ReciprocalMultiplication
+        && options.diagonal_solve == DivisionPolicy::ReciprocalMultiplication
+        && options.circuit_lu_orientation == CircuitLuOrientation::Native
+        && options.circuit_lu_robustness == CircuitLuRobustness::Enhanced
 }
 
 pub(crate) fn configure_klu_backend(
@@ -2188,6 +2212,9 @@ struct NormalRows<'a> {
     denominator_floor: Option<&'a [Value]>,
 }
 
+/// See [`NormalRows::plainly_accepted`].
+const PLAINLY_WITHIN: Value = 59.0 * Value::EPSILON;
+
 impl NormalRows<'_> {
     /// Whether [`Self::backward_error`] is sure to accept every row, by a
     /// bound that takes no division and no count of the nonzeros. It says
@@ -2199,7 +2226,6 @@ impl NormalRows<'_> {
     /// denominator leaves one to spare even at `n = 0`. A term that is not
     /// finite leaves a residual that is not, which is within nothing.
     fn plainly_accepted(&self) -> bool {
-        const WITHIN: Value = 59.0 * Value::EPSILON;
         let layout = self.layout;
         (layout.row_ptr.windows(2).zip(self.rhs)).all(|(row, &rhs)| {
             let own = row[0]..row[1];
@@ -2210,7 +2236,7 @@ impl NormalRows<'_> {
                 residual -= term;
                 denominator += term.abs();
             }
-            denominator.is_finite() && residual.abs() <= WITHIN * denominator
+            denominator.is_finite() && residual.abs() <= PLAINLY_WITHIN * denominator
         })
     }
 
@@ -2880,6 +2906,7 @@ impl StaticMatrix {
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options: self.solver_options,
+            steps_allowed: self.steps_allowed,
             probe_values: None,
             probe_values_lo: None,
             probe_rhs: None,
@@ -3074,6 +3101,7 @@ impl StaticMatrix {
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options,
+            steps_allowed: options_allow_steps(&solver_options),
             probe_values: None,
             probe_values_lo: None,
             probe_rhs: None,
@@ -5129,6 +5157,9 @@ impl StaticMatrix {
         factorization: FactorizationRequest,
         miss: CertificateMiss,
     ) -> Result<(), SolverError> {
+        if self.solve_in_steps(rhs, solution, factorization, miss) {
+            return Ok(());
+        }
         let solved = self.solve_sparse_real_into(rhs, solution, factorization, miss);
         // A solve that ended the first assembly's tracking zeroed what the
         // sums had rounded away.
@@ -5149,6 +5180,68 @@ impl StaticMatrix {
             return Ok(());
         }
         solved
+    }
+
+    /// Solve as [`Self::solve_sparse_real_into`] does where nothing is out of
+    /// the ordinary, which is nearly every solve of a small circuit: the
+    /// pivots at hand still suit the values, and the answer passes its
+    /// certificate by a wide margin.
+    ///
+    /// False says that something is, and leaves the solve to that function.
+    /// It then finds the factors of these very values, or none it takes for
+    /// them, and comes to the result it would have come to alone.
+    fn solve_in_steps(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        factorization: FactorizationRequest,
+        miss: CertificateMiss,
+    ) -> bool {
+        let Some(backend) = self.klu.as_mut().filter(|klu| klu.goes_by_steps()) else {
+            return false;
+        };
+        if !self.steps_allowed
+            || factorization != FactorizationRequest::Automatic
+            || self.stamping_error.is_some()
+            || self.phase_times.is_some()
+            || self.partial_pivots.is_some()
+            || backend.search_is_due()
+            || rhs.len() != self.nrows
+            || self.klu_factored_values.len() != self.values.len()
+        {
+            return false;
+        }
+        if !keep_values(&mut self.klu_factored_values, &self.values)
+            && !backend.replay_in_steps(&self.values, miss == CertificateMiss::ReturnToNewton)
+        {
+            self.klu_factored_values.clear();
+            return false;
+        }
+        if !backend.solve_in_steps(rhs, solution) {
+            return false;
+        }
+        if !backend.steps_leave_within(&self.values, rhs, PLAINLY_WITHIN)
+            && !componentwise_backward_error_with_layout(
+                &self.csc,
+                &self.residual_layout,
+                &self.values,
+                solution,
+                rhs,
+                &mut self.residual_scratch,
+                &mut self.residual_gross_scratch,
+                &mut self.residual_compensation_scratch,
+                &mut self.residual_row_nnz_scratch,
+                RealSolveOp::Normal,
+            )
+            .is_ok_and(BackwardError::accepted)
+        {
+            return false;
+        }
+        self.unsettled_correction.clear();
+        self.refined_from_rounded_sums = false;
+        end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        self.holds_exact_sums &= self.tracks_remainders();
+        true
     }
 
     fn solve_sparse_real_into(
@@ -5191,6 +5284,9 @@ impl StaticMatrix {
             }
             match attempt {
                 Ok(true) => {
+                    if let Some(backend) = self.klu.as_mut().filter(|_| self.steps_allowed) {
+                        backend.list_steps_in_time();
+                    }
                     return if solution.iter().all(|value| value.is_finite()) {
                         Ok(())
                     } else {
