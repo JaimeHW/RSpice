@@ -5,16 +5,18 @@
 //! the file durability work have completed. Publication then uses a
 //! same-directory atomic replace operation appropriate for the host platform.
 //!
-//! # One publication policy
+//! # Durability
 //!
-//! The artifact APIs below use the same policy, so no caller can
-//! weaken the durability of one result: the complete staging file is flushed
-//! and synchronized, the replace itself is durable
-//! (`MOVEFILE_WRITE_THROUGH` on Windows), the published directory entry is
-//! synchronized where the host exposes that operation (`fsync` of the parent
-//! directory on Unix), and a failed replace removes the staging file rather
-//! than leaving a successor behind. The policy is deliberately not a
-//! parameter.
+//! An artifact is [`Durability::OnDisk`] unless its writer says otherwise:
+//! the complete staging file is flushed and synchronized, the replace itself
+//! is durable (`MOVEFILE_WRITE_THROUGH` on Windows), and the published
+//! directory entry is synchronized where the host exposes that operation
+//! (`fsync` of the parent directory on Unix). A result that another run gives
+//! again is [`Durability::WithSystem`] and waits for none of that.
+//!
+//! Either way the destination holds its old bytes or all of the new ones for
+//! every program that reads it, whatever becomes of the writer, and a failed
+//! replace removes the staging file rather than leaving a successor behind.
 //!
 //! # One file or a set
 //!
@@ -79,6 +81,19 @@ pub const PREDECESSOR_MARKER: &str = ".rspice-predecessor-";
 
 const MAX_STAGING_ATTEMPTS: u64 = 1_024;
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
+
+/// When a complete artifact may take its destination's place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Durability {
+    /// Once it is on the disk: a power cut leaves the old artifact or the new one.
+    #[default]
+    OnDisk,
+    /// Once the system has all of it, which puts it on the disk in its own time, commonly within
+    /// seconds. A power cut before then can lose the new artifact and the one it replaced, and an
+    /// error the system meets only as it writes, on a network share, goes unseen. This is for
+    /// what a run would give again: the disk can take longer than the run did.
+    WithSystem,
+}
 
 /// Operation that failed while flushing or synchronizing staged data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,36 +183,38 @@ const WRITE_BYTES: usize = 256 << 10;
 /// Seekable, same-directory staging file for a long-running artifact write.
 ///
 /// All writes target a uniquely created sibling of the destination. Calling
-/// [`Self::commit`] flushes and synchronizes the completed file, then
-/// atomically replaces the destination. Dropping this value without
+/// [`Self::commit`] flushes the completed file, has it as durable as it is to
+/// be, then atomically replaces the destination. Dropping this value without
 /// committing closes and removes the staging file, leaving an existing
 /// destination byte-identical.
 #[derive(Debug)]
 pub struct AtomicArtifactFile {
     destination: PathBuf,
+    durability: Durability,
     file: Option<File>,
     early_flush: EarlyFlush,
     cleanup: StagingCleanup,
 }
 
-/// A completely written, flushed, and synchronized artifact that has not yet
-/// replaced its destination.
+/// A completely written and flushed artifact, as durable as it is to be, that
+/// has not yet replaced its destination.
 ///
 /// This split phase is what lets [`AtomicArtifactSet`] complete every member
 /// of a result before it touches the first destination, and it lets a single
-/// publisher re-validate its destination after the bytes are durable but
+/// publisher re-validate its destination after the bytes are complete but
 /// before the namespace changes. Dropping a prepared artifact removes only
 /// its staging file and leaves the destination unchanged.
 #[derive(Debug)]
 pub struct PreparedAtomicArtifact {
     destination: PathBuf,
+    durability: Durability,
     cleanup: StagingCleanup,
 }
 
 impl AtomicArtifactFile {
     /// Prepare a seekable staging file beside `destination`.
     pub fn prepare(destination: &Path) -> Result<Self, AtomicArtifactError<io::Error>> {
-        Self::prepare_impl::<io::Error, _>(destination, &mut AmbientFaults)
+        Self::prepare_impl::<io::Error, _>(destination, Durability::OnDisk, &mut AmbientFaults)
     }
 
     /// Publish the completed staging file atomically.
@@ -257,12 +274,14 @@ impl AtomicArtifactFile {
         let cleanup = std::mem::replace(&mut self.cleanup, StagingCleanup { path: None });
         Ok(PreparedAtomicArtifact {
             destination: self.destination.clone(),
+            durability: self.durability,
             cleanup,
         })
     }
 
     pub(crate) fn prepare_impl<E, H>(
         destination: &Path,
+        durability: Durability,
         hooks: &mut H,
     ) -> Result<Self, AtomicArtifactError<E>>
     where
@@ -274,8 +293,12 @@ impl AtomicArtifactFile {
             create_staging_file(destination).map_err(AtomicArtifactError::Prepare)?;
         let artifact = Self {
             destination: destination.to_path_buf(),
+            durability,
             file: Some(file),
-            early_flush: EarlyFlush::at(staging_path.clone()),
+            early_flush: match durability {
+                Durability::OnDisk => EarlyFlush::at(staging_path.clone()),
+                Durability::WithSystem => EarlyFlush::never(),
+            },
             cleanup: StagingCleanup::new(staging_path),
         };
 
@@ -318,13 +341,17 @@ impl AtomicArtifactFile {
         let cleanup = std::mem::replace(&mut self.cleanup, StagingCleanup { path: None });
         PreparedAtomicArtifact {
             destination: self.destination.clone(),
+            durability: self.durability,
             cleanup,
         }
         .commit_impl(hooks)
     }
 
-    /// Make every byte written so far durable.
+    /// Make every byte written so far as durable as the artifact is to be.
     fn synchronize(&mut self) -> io::Result<()> {
+        if self.durability == Durability::WithSystem {
+            return Ok(());
+        }
         self.early_flush.finish()?;
         self.open_file_mut()?.sync_all()
     }
@@ -347,10 +374,12 @@ impl PreparedAtomicArtifact {
         let stage = self.cleanup.path().map_err(precommit_error)?;
         std::fs::hard_link(stage, &self.destination).map_err(precommit_error)?;
         self.cleanup.remove_now();
-        sync_parent_directory(&self.destination).map_err(|source| AtomicArtifactError::Commit {
-            operation: CommitOperation::SyncParent,
-            destination_state: DestinationState::PublishedDurabilityUncertain,
-            source,
+        sync_parent(&self.destination, self.durability).map_err(|source| {
+            AtomicArtifactError::Commit {
+                operation: CommitOperation::SyncParent,
+                destination_state: DestinationState::PublishedDurabilityUncertain,
+                source,
+            }
         })
     }
 
@@ -372,7 +401,7 @@ impl PreparedAtomicArtifact {
         let staging_path = self.cleanup.path().map_err(precommit_error)?.to_path_buf();
         let replace_result = hooks
             .check(FaultPoint::Replace)
-            .and_then(|()| commit_staging_file(&staging_path, &self.destination));
+            .and_then(|()| commit_staging_file(&staging_path, &self.destination, self.durability));
         if let Err(source) = replace_result {
             self.cleanup.remove_now();
             return Err(AtomicArtifactError::Commit {
@@ -385,7 +414,7 @@ impl PreparedAtomicArtifact {
 
         hooks
             .check(FaultPoint::SyncParent)
-            .and_then(|()| sync_parent_directory(&self.destination))
+            .and_then(|()| sync_parent(&self.destination, self.durability))
             .map_err(|source| AtomicArtifactError::Commit {
                 operation: CommitOperation::SyncParent,
                 destination_state: DestinationState::PublishedDurabilityUncertain,
@@ -437,15 +466,17 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
-    write_atomic_when(destination, write, || Ok(()))
+    write_atomic_when(destination, Durability::OnDisk, write, || Ok(()))
 }
 
-/// [`write_atomic`], replacing the destination only once `ready` allows it.
+/// [`write_atomic`], replacing the destination once the artifact is as durable as `durability`
+/// says and `ready` allows it.
 ///
-/// `ready` is asked when the staged artifact is durable. Its error, reported as a failed write,
-/// leaves the destination unchanged and removes the stage.
+/// `ready` is asked last. Its error, reported as a failed write, leaves the destination unchanged
+/// and removes the stage.
 pub fn write_atomic_when<E, F, R>(
     destination: &Path,
+    durability: Durability,
     write: F,
     ready: R,
 ) -> Result<(), AtomicArtifactError<E>>
@@ -454,7 +485,7 @@ where
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
     R: FnOnce() -> Result<(), E>,
 {
-    write_atomic_impl(destination, write, ready, &mut AmbientFaults)
+    write_atomic_impl(destination, durability, write, ready, &mut AmbientFaults)
 }
 
 /// List crash-left staging files associated with `destination`.
@@ -484,6 +515,7 @@ pub fn stale_artifacts(destination: &Path) -> io::Result<Vec<PathBuf>> {
 
 fn write_atomic_impl<E, F, R, H>(
     destination: &Path,
+    durability: Durability,
     write: F,
     ready: R,
     hooks: &mut H,
@@ -494,7 +526,7 @@ where
     R: FnOnce() -> Result<(), E>,
     H: FaultHooks,
 {
-    let artifact = AtomicArtifactFile::prepare_impl::<E, _>(destination, hooks)?;
+    let artifact = AtomicArtifactFile::prepare_impl::<E, _>(destination, durability, hooks)?;
     let mut writer = BufWriter::with_capacity(WRITE_BYTES, artifact);
     if let Err(source) = write(&mut writer) {
         drop(writer);
@@ -592,7 +624,7 @@ pub(crate) fn destination_parent(destination: &Path) -> &Path {
 /// been consumed.
 pub(crate) fn restore_artifact_durably(recovery: &Path, destination: &Path) -> io::Result<()> {
     reject_symlink_destination(destination)?;
-    commit_staging_file(recovery, destination)?;
+    commit_staging_file(recovery, destination, Durability::OnDisk)?;
     sync_parent_directory(destination)
 }
 
@@ -616,7 +648,7 @@ fn remove_artifact_durably_impl(destination: &Path) -> io::Result<()> {
 fn remove_artifact_durably_impl(destination: &Path) -> io::Result<()> {
     let (tombstone, reservation) = create_staging_file(destination)?;
     drop(reservation);
-    if let Err(error) = commit_staging_file(destination, &tombstone) {
+    if let Err(error) = commit_staging_file(destination, &tombstone, Durability::OnDisk) {
         let _ = std::fs::remove_file(&tombstone);
         return Err(error);
     }
@@ -639,12 +671,16 @@ fn reject_symlink_destination(destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn commit_staging_file(staging: &Path, destination: &Path) -> io::Result<()> {
+fn commit_staging_file(staging: &Path, destination: &Path, _: Durability) -> io::Result<()> {
     std::fs::rename(staging, destination)
 }
 
 #[cfg(windows)]
-fn commit_staging_file(staging: &Path, destination: &Path) -> io::Result<()> {
+fn commit_staging_file(
+    staging: &Path,
+    destination: &Path,
+    durability: Durability,
+) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -681,7 +717,11 @@ fn commit_staging_file(staging: &Path, destination: &Path) -> io::Result<()> {
 
     let staging_wide = wide_path(&verbatim(staging)?)?;
     let destination_wide = wide_path(&verbatim(destination)?)?;
-    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let flags = MOVEFILE_REPLACE_EXISTING
+        | match durability {
+            Durability::OnDisk => MOVEFILE_WRITE_THROUGH,
+            Durability::WithSystem => 0,
+        };
 
     // SAFETY: Both buffers are NUL-terminated and remain alive through this
     // call. Staging beside the destination guarantees a same-volume move.
@@ -690,6 +730,14 @@ fn commit_staging_file(staging: &Path, destination: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// [`sync_parent_directory`] of an artifact that is to be on the disk.
+fn sync_parent(destination: &Path, durability: Durability) -> io::Result<()> {
+    match durability {
+        Durability::OnDisk => sync_parent_directory(destination),
+        Durability::WithSystem => Ok(()),
     }
 }
 
@@ -883,28 +931,44 @@ mod tests {
         );
     }
 
+    /// Only one that is to be on the disk is flushed as it is written.
     #[test]
-    fn a_large_artifact_is_flushed_while_it_is_written_and_published_whole() {
-        let directory = TestDirectory::new("early-flush");
-        let destination = directory.destination();
-        let block: Vec<u8> = (0..65_536_u32).map(|index| (index % 251) as u8).collect();
-        let blocks = 400;
-        let mut artifact = AtomicArtifactFile::prepare(&destination).expect("prepare artifact");
-        for _ in 0..blocks {
-            artifact.write_all(&block).expect("write a block");
+    fn a_large_artifact_is_published_whole() {
+        for durability in [Durability::OnDisk, Durability::WithSystem] {
+            let directory = TestDirectory::new("early-flush");
+            let destination = directory.destination();
+            std::fs::write(&destination, b"predecessor").expect("write predecessor");
+            let block: Vec<u8> = (0..65_536_u32).map(|index| (index % 251) as u8).collect();
+            let blocks = 400;
+            let mut artifact = AtomicArtifactFile::prepare_impl::<io::Error, _>(
+                &destination,
+                durability,
+                &mut AmbientFaults,
+            )
+            .expect("prepare artifact");
+            for _ in 0..blocks {
+                artifact.write_all(&block).expect("write a block");
+            }
+            assert_eq!(
+                artifact.early_flush.has_started(),
+                durability == Durability::OnDisk
+            );
+            assert_eq!(
+                std::fs::read(&destination).expect("read predecessor"),
+                b"predecessor"
+            );
+
+            artifact.commit().expect("publish a large artifact");
+
+            let published = std::fs::read(&destination).expect("read the published artifact");
+            assert_eq!(published.len(), blocks * block.len());
+            assert!(published.chunks(block.len()).all(|read| read == block));
+            assert!(
+                stale_artifacts(&destination)
+                    .expect("list stages")
+                    .is_empty()
+            );
         }
-        assert!(artifact.early_flush.has_started());
-
-        artifact.commit().expect("publish a large artifact");
-
-        let published = std::fs::read(&destination).expect("read the published artifact");
-        assert_eq!(published.len(), blocks * block.len());
-        assert!(published.chunks(block.len()).all(|read| read == block));
-        assert!(
-            stale_artifacts(&destination)
-                .expect("list stages")
-                .is_empty()
-        );
     }
 
     #[test]
@@ -1173,6 +1237,7 @@ mod tests {
             seed(&destination, preexisting);
             let error = write_atomic_impl::<io::Error, _, _, _>(
                 &destination,
+                Durability::OnDisk,
                 |_| Ok(()),
                 || Ok(()),
                 &mut InjectFault(FaultPoint::AfterPrepare),
@@ -1214,6 +1279,7 @@ mod tests {
                 seed(&destination, preexisting);
                 let error = write_atomic_impl(
                     &destination,
+                    Durability::OnDisk,
                     |writer| writer.write_all(b"new complete artifact"),
                     || Ok(()),
                     &mut InjectFault(fault),
@@ -1265,6 +1331,7 @@ mod tests {
             seed(&destination, preexisting);
             let error = write_atomic_when(
                 &destination,
+                Durability::OnDisk,
                 |writer| writer.write_all(b"new complete artifact"),
                 || {
                     assert_old_or_absent(&destination, preexisting);
@@ -1286,6 +1353,7 @@ mod tests {
             seed(&destination, preexisting);
             let error = write_atomic_impl(
                 &destination,
+                Durability::OnDisk,
                 |writer| writer.write_all(b"new complete artifact"),
                 || Ok(()),
                 &mut InjectFault(FaultPoint::Replace),

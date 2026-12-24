@@ -7,8 +7,8 @@
 //! visible as a complete-looking result that is missing part of itself.
 //!
 //! [`AtomicArtifactSet`] removes that window. Every member is written to a
-//! staging file beside its own destination and completely flushed and
-//! synchronized before any destination is touched. The commit then snapshots
+//! staging file beside its own destination, completely flushed and as durable
+//! as it is to be before any destination is touched. The commit then snapshots
 //! every predecessor, replaces the destinations in order, and — if any
 //! replacement fails — restores every predecessor byte-identically and
 //! removes the destinations that did not previously exist. The manifest
@@ -22,7 +22,7 @@ use thiserror::Error;
 
 use crate::{
     AmbientFaults, AtomicArtifactError, AtomicArtifactFile, CommitOperation, DestinationState,
-    FaultHooks, FaultPoint, PREDECESSOR_MARKER, PreparedAtomicArtifact, WRITE_BYTES,
+    Durability, FaultHooks, FaultPoint, PREDECESSOR_MARKER, PreparedAtomicArtifact, WRITE_BYTES,
     create_sibling_file, remove_artifact_durably, restore_artifact_durably, sync_parent_directory,
 };
 
@@ -174,7 +174,20 @@ impl StagedArtifact {
         E: std::error::Error + 'static,
         F: FnOnce(&mut dyn Write) -> Result<(), E>,
     {
-        Self::stage_impl(destination, write, &mut AmbientFaults)
+        Self::stage_with(destination, Durability::OnDisk, write)
+    }
+
+    /// [`Self::stage`], with the member as durable as `durability` says.
+    pub fn stage_with<E, F>(
+        destination: &Path,
+        durability: Durability,
+        write: F,
+    ) -> Result<Self, AtomicArtifactSetError<E>>
+    where
+        E: std::error::Error + 'static,
+        F: FnOnce(&mut dyn Write) -> Result<(), E>,
+    {
+        Self::stage_impl(destination, durability, write, &mut AmbientFaults)
     }
 
     /// Destination this member will replace when its set commits.
@@ -185,6 +198,7 @@ impl StagedArtifact {
 
     pub(crate) fn stage_impl<E, F, H>(
         destination: &Path,
+        durability: Durability,
         write: F,
         hooks: &mut H,
     ) -> Result<Self, AtomicArtifactSetError<E>>
@@ -197,8 +211,8 @@ impl StagedArtifact {
             destination: destination.to_path_buf(),
             source,
         };
-        let artifact =
-            AtomicArtifactFile::prepare_impl::<E, _>(destination, hooks).map_err(stage_error)?;
+        let artifact = AtomicArtifactFile::prepare_impl::<E, _>(destination, durability, hooks)
+            .map_err(stage_error)?;
         let mut writer = BufWriter::with_capacity(WRITE_BYTES, artifact);
         if let Err(source) = hooks
             .check(FaultPoint::SetStage)
@@ -235,6 +249,7 @@ pub struct AtomicArtifactSet {
 #[derive(Debug)]
 struct SetMember {
     destination: PathBuf,
+    durability: Durability,
     prepared: Option<PreparedAtomicArtifact>,
     predecessor: Predecessor,
     committed: bool,
@@ -245,6 +260,7 @@ impl SetMember {
     fn new(staged: StagedArtifact) -> Self {
         Self {
             destination: staged.destination,
+            durability: staged.prepared.durability,
             prepared: Some(staged.prepared),
             predecessor: Predecessor::Absent,
             committed: false,
@@ -617,7 +633,8 @@ fn discard_predecessor_snapshot_failures(members: &mut [SetMember]) -> Vec<Strin
 
 fn sync_member_parents(members: &[SetMember]) -> Result<(), String> {
     let mut synchronized = HashSet::new();
-    for member in members {
+    let on_disk = |member: &&SetMember| member.durability == Durability::OnDisk;
+    for member in members.iter().filter(on_disk) {
         let parent = crate::destination_parent(&member.destination).to_path_buf();
         if synchronized.insert(parent) {
             sync_parent_directory(&member.destination).map_err(|error| {
@@ -749,6 +766,7 @@ mod tests {
             hooks.enter_member(index);
             let staged = StagedArtifact::stage_impl::<io::Error, _, _>(
                 path,
+                Durability::OnDisk,
                 |writer| writer.write_all(format!("new {index}").as_bytes()),
                 hooks,
             )?;

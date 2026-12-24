@@ -60,6 +60,14 @@ impl EarlyFlush {
         Self::waiting(Handle::Open(file))
     }
 
+    /// No flushes, for a file its writer leaves to the system.
+    pub(crate) fn never() -> Self {
+        Self {
+            pending: 0,
+            state: State::Ended,
+        }
+    }
+
     fn waiting(handle: Handle) -> Self {
         Self {
             pending: 0,

@@ -2,13 +2,12 @@
 
 Transactional publication of native artifacts. A writer streams into a
 uniquely named sibling of the destination, and the destination changes only
-after serialization and durability work have both completed, so a failed,
-cancelled or crashed run never leaves a half-written artifact where a complete
-one used to be. The engine's rawfile, waveform-stream and transient-checkpoint
-writers, every result file the CLI's `run` and `export` commands produce and
-the engine adapter publish through this one crate, so none
-of them can weaken the policy. It owns no serialization format; callers write
-the bytes.
+once the artifact is complete, so a failed, cancelled or crashed run never
+leaves a half-written artifact where a complete one used to be. The engine's
+rawfile, waveform-stream and transient-checkpoint writers, every result file
+the CLI's `run` and `export` commands produce and the engine adapter publish
+through this one crate. It owns no serialization format; callers write the
+bytes.
 
 ## What's in here
 
@@ -34,10 +33,15 @@ the bytes.
 
 ## Publication contract
 
-- The staging file is flushed and synchronized, the replace is durable
+- An artifact is `Durability::OnDisk` unless its writer says otherwise: the
+  staging file is flushed and synchronized, the replace is durable
   (`MOVEFILE_WRITE_THROUGH` on Windows), and the parent directory is
-  synchronized where the host exposes that (`fsync` on Unix). The policy is
-  not a parameter.
+  synchronized where the host exposes that (`fsync` on Unix).
+- `Durability::WithSystem` waits for none of that. The system puts the artifact
+  on the disk in its own time, and a power cut before then can lose it and the
+  one it replaced. It is for what a run would give again, such as the files the
+  CLI writes its results to. Checkpoints, and the rows they continue from, stay
+  `OnDisk`.
 - A failed replace removes its staging file. A failed set commit restores
   every predecessor byte-identically, or removes destinations that did not
   exist, before the error is returned.
