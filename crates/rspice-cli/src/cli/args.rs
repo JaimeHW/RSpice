@@ -82,40 +82,43 @@ pub enum RedefinedParamsMode {
     Error,
 }
 
-/// Compatibility policy applied consistently to parsing and simulation.
-///
-/// A field an independent source leaves out takes the default of the
-/// simulator the deck was written for: the program a deck's `.options
-/// RSPICE_SOURCE=QSPICE|LTSPICE` names, else the dialect's simulator.
+/// Source interpretation requested for the root deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SpiceDialectArg {
-    /// Use RSpice's most accurate available device evaluator while retaining
-    /// ngspice-compatible expression syntax; omitted source fields take the
-    /// first established default of QSPICE, LTspice, Xyce, ngspice.
+    /// Native RSpice syntax. Accepts the legacy best and best_available names.
     #[value(name = "rspice", alias = "best", alias = "best_available")]
     Best,
-    /// Prefer ngspice-compatible expression and device semantics; omitted
-    /// source fields take the ngspice manual's defaults.
+    /// Read ngspice expressions, source defaults and measurement windows.
     Ngspice,
-    /// Prefer Xyce-compatible expression, measurement, and device semantics;
-    /// omitted source fields take the Xyce Reference Guide's defaults.
+    /// Read Xyce expressions, source defaults and measurement windows.
     Xyce,
+    /// Partial LTspice support for operators, sources and measurement windows.
+    Ltspice,
+    /// Partial QSPICE support for sources and measurement windows.
+    Qspice,
 }
 
 impl SpiceDialectArg {
+    pub const fn input_profile(self) -> rspice_core::netlist::SpiceInputProfile {
+        use rspice_core::netlist::SpiceInputProfile;
+        match self {
+            Self::Best => SpiceInputProfile::Rspice,
+            Self::Ngspice => SpiceInputProfile::Ngspice,
+            Self::Xyce => SpiceInputProfile::Xyce,
+            Self::Ltspice => SpiceInputProfile::Ltspice,
+            Self::Qspice => SpiceInputProfile::Qspice,
+        }
+    }
+
     pub const fn expression_dialect(self) -> rspice_core::config::ExpressionDialect {
         match self {
-            Self::Best | Self::Ngspice => rspice_core::config::ExpressionDialect::Ngspice,
             Self::Xyce => rspice_core::config::ExpressionDialect::Xyce,
+            _ => rspice_core::config::ExpressionDialect::Ngspice,
         }
     }
 
     pub const fn simulation_dialect(self) -> rspice_core::SpiceDialect {
-        match self {
-            Self::Best => rspice_core::SpiceDialect::BestAvailable,
-            Self::Ngspice => rspice_core::SpiceDialect::Ngspice,
-            Self::Xyce => rspice_core::SpiceDialect::Xyce,
-        }
+        self.input_profile().dialect()
     }
 }
 
@@ -488,7 +491,7 @@ pub struct NetlistOptions {
     #[arg(help_heading = "Netlist")]
     pub defines: Vec<String>,
 
-    /// Select a consistent parsing and simulation compatibility dialect
+    /// Override root input interpretation. Included files can declare their own dialect
     #[arg(long, value_enum, ignore_case = true, value_name = "DIALECT")]
     #[arg(help_heading = "Netlist")]
     pub spice_dialect: Option<SpiceDialectArg>,
@@ -1508,6 +1511,16 @@ mod tests {
             ),
             ("ngspice", ExpressionDialect::Ngspice, SpiceDialect::Ngspice),
             ("xyce", ExpressionDialect::Xyce, SpiceDialect::Xyce),
+            (
+                "ltspice",
+                ExpressionDialect::Ngspice,
+                SpiceDialect::BestAvailable,
+            ),
+            (
+                "QSPICE",
+                ExpressionDialect::Ngspice,
+                SpiceDialect::BestAvailable,
+            ),
         ] {
             let cli =
                 Cli::try_parse_from(["rspice", "run", "dialect.cir", "--spice-dialect", spelling])
@@ -1519,6 +1532,11 @@ mod tests {
                 .netlist_options
                 .spice_dialect
                 .expect("dialect retained");
+            let profile_name = match spelling {
+                "best" | "BEST_AVAILABLE" => "rspice".to_owned(),
+                _ => spelling.to_ascii_lowercase(),
+            };
+            assert_eq!(actual.input_profile().name(), profile_name);
             assert_eq!(actual.expression_dialect(), expression);
             assert_eq!(actual.simulation_dialect(), simulation);
         }
