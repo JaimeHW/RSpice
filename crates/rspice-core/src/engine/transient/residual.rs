@@ -975,7 +975,7 @@ impl Engine {
     /// native and ngspice tests take it: Xyce's is its own unscaled norm.
     /// `correction` is the directly assembled residual when the test uses
     /// that form.
-    fn converged_within_behavioral_rounding(
+    pub(super) fn converged_within_behavioral_rounding(
         &self,
         circuit: &crate::circuit::CircuitData,
         matrix: &mut crate::solver::StaticMatrix,

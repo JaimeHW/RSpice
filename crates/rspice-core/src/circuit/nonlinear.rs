@@ -564,7 +564,8 @@ impl CircuitData {
     /// windings: the ordinary RC network of
     /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
     /// carrying its own charge current, and any inductors, coupled in pairs or
-    /// not.
+    /// not. A behavioral source is one of the sources where it is a compiled
+    /// function of the unknowns and the time alone.
     pub(crate) fn has_network_transient_load(&self) -> bool {
         let inductors = &self.inductors;
         self.only_family_on_linear_network(OrdinaryRcLoadFamily::DiodeAndClassicMos)
@@ -591,7 +592,8 @@ impl CircuitData {
     /// network is ordinary RC: no solution-dependent capacitor, thermal
     /// resistor, inductor, line, coupling, behavioral source, XSPICE or
     /// dynamic Verilog-A participant. It fails closed around every family
-    /// it does not name.
+    /// it does not name. The load of diodes and classic MOS transistors also
+    /// serves the behavioral sources that hold no state.
     fn only_family_on_ordinary_rc(&self, family: OrdinaryRcLoadFamily) -> bool {
         self.inductors.is_empty()
             && self.couplings.is_empty()
@@ -627,6 +629,8 @@ impl CircuitData {
                 .iswitches
                 .iter()
                 .all(CurrentSwitch::is_switched_resistor);
+        let behavioral = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
+            && self.behavioral_sources.are_compiled_and_memoryless();
 
         (diodes || self.diodes.is_empty())
             && (family == OrdinaryRcLoadFamily::GummelPoon || self.bjts.is_empty())
@@ -645,7 +649,7 @@ impl CircuitData {
             && self.generic_switches.is_empty()
             && self.jiles_atherton_inductors.is_empty()
             && self.xyce_core_groups.is_empty()
-            && self.behavioral_sources.is_empty()
+            && (behavioral || self.behavioral_sources.is_empty())
             && self.resistors.thermal.iter().all(Option::is_none)
             && self.tlines.is_empty()
             && self.coupled_tlines.is_empty()
@@ -2463,6 +2467,20 @@ impl CircuitData {
     ) -> Result<bool, StampError> {
         self.behavioral_sources
             .linearizations_converged(solution, time, reltol, voltage_abstol, current_abstol)
+            .map_err(behavioral_stamp_error)
+    }
+
+    /// [`BehavioralSources::linearize_transient`], failing as a stamp does.
+    pub(crate) fn linearize_behavioral_sources(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        judged: Option<crate::device::behavioral::LinearizationTolerances>,
+        values: &mut [Value],
+        slopes: &mut [Value],
+    ) -> Result<bool, StampError> {
+        self.behavioral_sources
+            .linearize_transient(solution, time, judged, values, slopes)
             .map_err(behavioral_stamp_error)
     }
 }

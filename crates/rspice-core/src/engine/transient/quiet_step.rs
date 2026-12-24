@@ -225,6 +225,7 @@ impl QuietSteps {
         let settled = std::mem::take(&mut self.settled);
         circuit.diodes.restore_nonlinear_state(settled);
         circuit.restore_switch_states(&self.switches);
+        circuit.behavioral_sources.forget_exact_constraints();
     }
 
     /// Have the step just solved tried again no wider than `limit`. The solver
@@ -304,7 +305,7 @@ impl QuietSteps {
         if !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate) {
             return Ok(Attempt::NotQuiet);
         }
-        circuit.enforce_ideal_voltage_constraint_values(candidate, load.source_voltages())?;
+        circuit.enforce_ideal_voltage_constraint_values(candidate, load.source_voltages(), time)?;
         if candidate.iter().any(|value| !value.is_finite()) {
             return Ok(Attempt::NotQuiet);
         }
@@ -332,13 +333,16 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
             *iterations += 1;
-            load.assemble(
+            let assembled = load.assemble(
                 circuit,
                 history,
                 candidate,
                 state.matrix,
                 state.correction_rhs,
             );
+            if assembled.is_err() {
+                return Ok(Attempt::NotQuiet);
+            }
             let solved = &mut *state.solved;
             if Engine::solve_transient_newton_iteration(
                 state.matrix,
@@ -376,8 +380,12 @@ impl QuietSteps {
                 );
             candidate.copy_from_slice(solved);
             let judged = settled && self.run.enforce_device_convergence;
-            load.evaluate(circuit, history, judged.then_some(criteria), candidate);
+            let evaluated = load.evaluate(circuit, history, judged.then_some(criteria), candidate);
+            if evaluated.is_err() {
+                return Ok(Attempt::NotQuiet);
+            }
             if !settled
+                || !load.behavioral_converged()
                 || (judged
                     && !load.devices_converged()
                     && !load.is_solved(engine, circuit, state.matrix))
@@ -502,9 +510,11 @@ impl QuietSteps {
         let circuit = &mut *state.circuit;
         *state.step_attempts = state.step_attempts.saturating_add(1);
         *state.retries = 0;
-        let projected = circuit
-            .voltage_sources
-            .enforce_voltage_constraint_values(state.candidate, state.load.source_voltages())?;
+        let projected = circuit.enforce_prescribed_voltage_constraint_values(
+            state.candidate,
+            state.load.source_voltages(),
+            step.time,
+        )?;
         if projected && circuit.has_nonlinear_devices() {
             engine.update_transient_nonlinear_devices(
                 circuit,
@@ -685,6 +695,33 @@ R2 dump 0 100
 .model rect D IS=1e-9 RS=0.02
 .end
 ";
+    #[cfg(behavioral_kernels)]
+    const MIXER: &str = "\
+Mixer and rectifier
+V1 a 0 SIN(0 1 1meg)
+V2 b 0 SIN(0 1 3meg)
+B1 c 0 V=V(a)*V(b)+0.1*V(a)**2
+R1 c d 1k
+C1 d 0 0.1n
+B2 0 e I=1m*tanh(V(d))
+R2 e 0 1k
+C2 e 0 10p
+B3 f 0 V=3*V(e)*(1+time*1e5)
+D1 f g rect
+C3 g 0 1n
+R3 g 0 1k
+.model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45 TT=1n
+.end
+";
+    #[cfg(behavioral_kernels)]
+    const TIMED: &str = "\
+Voltage and current of the time alone
+B1 in 0 V=1e6*time
+B2 0 out I=1e3*time
+R1 in out 1k
+C1 out 0 0.1n
+.end
+";
 
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, the step proposal, histories and
@@ -707,6 +744,10 @@ R2 dump 0 100
             (BOOSTER, true),
             (RECTIFIER, true),
             (BUCK, true),
+            #[cfg(behavioral_kernels)]
+            (MIXER, true),
+            #[cfg(behavioral_kernels)]
+            (TIMED, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),

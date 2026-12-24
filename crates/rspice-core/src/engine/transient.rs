@@ -1211,6 +1211,7 @@ use state::TransientDeviceHistories;
 pub(in crate::engine) use state::{ReactiveHistorySeed, TransientCompanionStamp};
 mod xyce_dae;
 use state::{AcceptedJunctionHistoryRestart, MosfetGateCompanionCharges};
+mod behavioral_load;
 mod bsim4_load;
 mod carried_error;
 #[cfg(feature = "veriloga")]
@@ -8454,7 +8455,9 @@ impl Engine {
         // A candidate the residual proof turns away takes one more Newton
         // iteration at that same point. Where the proof's stamp is the one
         // that iteration would build, it is kept instead of built twice.
+        // The network load proves a candidate without a stamp.
         let failed_proof_stamp_serves_newton = numerical.nonlinear != NonlinearPolicy::Xyce
+            && network_load.is_none()
             && circuit.transient_proof_stamp_is_newton_stamp();
         #[cfg(test)]
         let failed_proof_stamp_serves_newton =
@@ -10726,6 +10729,7 @@ impl Engine {
                 circuit.enforce_ideal_voltage_constraint_values(
                     &mut new_solution,
                     load.source_voltages(),
+                    step_time,
                 )?;
             } else {
                 circuit.enforce_ideal_voltage_constraints_on_side(
@@ -10978,7 +10982,7 @@ impl Engine {
                         &mut correction_rhs,
                     );
                 } else if let Some(load) = network_load.as_mut().filter(|_| loads_network) {
-                    load.assemble(
+                    stamp_trial_or_reject!(load.assemble(
                         &mut circuit,
                         DeviceHistories {
                             diode: &diode_history,
@@ -10987,7 +10991,7 @@ impl Engine {
                         &new_solution,
                         &mut matrix,
                         &mut correction_rhs,
-                    );
+                    ));
                 } else {
                     stamp_trial_or_reject!(self.stamp_transient_system(
                         &mut circuit,
@@ -11761,17 +11765,20 @@ impl Engine {
                             } else if let Some(load) =
                                 network_load.as_mut().filter(|_| loads_network)
                             {
-                                load.evaluate(
-                                    &mut circuit,
-                                    DeviceHistories {
-                                        diode: &diode_history,
-                                        mosfet: &mosfet_history,
-                                    },
-                                    // Nobody asks after the devices of an
-                                    // iterate that is still moving.
-                                    (update_converged_for_acceptance && enforce_device_convergence)
-                                        .then(|| self.transient_device_convergence_criteria()),
-                                    &new_solution,
+                                stamp_trial_or_reject!(
+                                    load.evaluate(
+                                        &mut circuit,
+                                        DeviceHistories {
+                                            diode: &diode_history,
+                                            mosfet: &mosfet_history,
+                                        },
+                                        // Nobody asks after the devices of an
+                                        // iterate that is still moving.
+                                        (update_converged_for_acceptance
+                                            && enforce_device_convergence)
+                                            .then(|| self.transient_device_convergence_criteria()),
+                                        &new_solution,
+                                    )
                                 );
                                 fused_device_converged = Some(
                                     load.devices_converged()
@@ -11804,17 +11811,22 @@ impl Engine {
                         // behavioral-expression linearization, not a device
                         // `isConverged` flag controlled by Xyce's
                         // ENFORCEDEVICECONV status test.
-                        let mut behavioral_converged = stamp_trial_or_reject!(
-                            circuit
-                                .behavioral_linearizations_converged(
-                                    &new_solution,
-                                    step_time,
-                                    self.voltage_reltol(),
-                                    self.voltage_abstol(),
-                                    self.current_abstol(),
+                        let mut behavioral_converged =
+                            if let Some(load) = network_load.as_ref().filter(|_| loads_network) {
+                                load.behavioral_converged()
+                            } else {
+                                stamp_trial_or_reject!(
+                                    circuit
+                                        .behavioral_linearizations_converged(
+                                            &new_solution,
+                                            step_time,
+                                            self.voltage_reltol(),
+                                            self.voltage_abstol(),
+                                            self.current_abstol(),
+                                        )
+                                        .map_err(SimulationError::from)
                                 )
-                                .map_err(SimulationError::from)
-                        );
+                            };
                         let mut residual_converged_for_acceptance = false;
                         total_postsolve_convergence_nanos +=
                             postsolve_convergence_start.elapsed().as_nanos();
@@ -14321,9 +14333,11 @@ impl Engine {
 
             // Keep ideal source constraints exact before LTE and state updates.
             let projected_voltage_sources = if let Some(load) = network_load.as_ref() {
-                circuit
-                    .voltage_sources
-                    .enforce_voltage_constraint_values(&mut new_solution, load.source_voltages())?
+                circuit.enforce_prescribed_voltage_constraint_values(
+                    &mut new_solution,
+                    load.source_voltages(),
+                    step_time,
+                )?
             } else if trial_source_side == crate::circuit::SourceTimeSide::Published {
                 circuit.enforce_prescribed_transient_voltage_constraints(
                     &mut new_solution,

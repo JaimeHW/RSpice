@@ -460,18 +460,31 @@ impl CircuitData {
     }
 
     /// [`Self::enforce_ideal_voltage_constraints`] with the value of every
-    /// independent voltage source already taken, in a circuit without
-    /// behavioral sources.
+    /// independent voltage source already taken.
     pub(crate) fn enforce_ideal_voltage_constraint_values(
         &self,
         solution: &mut [Value],
         source_values: &[Value],
+        time: Value,
     ) -> Result<bool, CircuitError> {
-        debug_assert!(self.behavioral_sources.is_empty());
+        let mut changed =
+            self.enforce_prescribed_voltage_constraint_values(solution, source_values, time)?;
+        changed |= self.enforce_dependent_voltage_constraints(solution);
+        Ok(changed)
+    }
+
+    /// [`Self::enforce_prescribed_transient_voltage_constraints`] with the
+    /// value of every independent voltage source already taken.
+    pub(crate) fn enforce_prescribed_voltage_constraint_values(
+        &self,
+        solution: &mut [Value],
+        source_values: &[Value],
+        time: Value,
+    ) -> Result<bool, CircuitError> {
         let mut changed = self
             .voltage_sources
             .enforce_voltage_constraint_values(solution, source_values)?;
-        changed |= self.enforce_dependent_voltage_constraints(solution);
+        changed |= self.enforce_prescribed_behavioral_voltage_constraints(solution, time);
         Ok(changed)
     }
 

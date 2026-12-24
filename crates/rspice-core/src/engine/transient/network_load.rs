@@ -1,5 +1,6 @@
 //! The transient load of a network of resistors, capacitors, inductors,
-//! sources, diodes, classic MOS transistors and ideal switches.
+//! sources, behavioral ones among them, diodes, classic MOS transistors and
+//! ideal switches.
 //!
 //! One Newton iterate asks a diode or a transistor for its linearization, the
 //! current it really carries, whether it has settled, and its charges: for
@@ -17,6 +18,7 @@ use std::ops::Range;
 
 use rspice_matrix::SharedTeam;
 
+use super::behavioral_load::BehavioralPlaces;
 use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
     add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
@@ -51,7 +53,7 @@ const LEFT_WHERE_SOLVED: Value = 1.0e-7;
 
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
-const NEGATED: u32 = 1 << 31;
+pub(super) const NEGATED: u32 = 1 << 31;
 
 /// The voltage the changing current of one winding induces in a winding: in
 /// itself through its inductance, or in one it is coupled to through their
@@ -123,9 +125,9 @@ pub(super) struct NetworkLoad {
     /// The stored columns and offsets of each matrix row.
     layout: Rows<(u32, u32)>,
     /// The currents summed in each row: resistors, then capacitors, then
-    /// diodes, then the terminals of the transistors. Between the capacitors
-    /// and the diodes are the induced voltages, which the rows of the windings
-    /// sum, and the switches.
+    /// diodes, then the terminals of the transistors, then the values of the
+    /// behavioral sources. Between the capacitors and the diodes are the
+    /// induced voltages, which the rows of the windings sum, and the switches.
     terms: Rows<u32>,
     inductions: Vec<Induction>,
     switches: Vec<SwitchPlace>,
@@ -142,25 +144,32 @@ pub(super) struct NetworkLoad {
     /// The transistors whose gates hold charge, in runs of at most
     /// [`TRANSISTORS_PER_BATCH`].
     charged: Vec<Range<usize>>,
+    behavioral: BehavioralPlaces,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
-    /// Where the currents of the switches, the diodes and the transistors
-    /// begin.
+    /// Where the currents of the switches, the diodes and the transistors and
+    /// the values of the behavioral sources begin.
     first_switch: usize,
     first_junction: usize,
     first_terminal: usize,
+    first_behavioral: usize,
+    /// Where the slopes of the behavioral sources begin among the
+    /// conductances.
+    first_behavioral_slope: usize,
 
     // The attempted step.
     coeff: CompanionCoefficients,
     dt: Value,
+    time: Value,
     source_voltages: Vec<Value>,
     sources: Vec<Value>,
     /// The matrix without the devices, and the capacitor gain it holds.
     base: ExactValues,
     base_gain: Option<Value>,
 
-    // The last evaluation.
+    // The last evaluation, and the iterate of the one before.
     solution: Vec<Value>,
+    previous: Vec<Value>,
     evaluated: bool,
     /// Whether the step is still the same since then, and nothing but this
     /// load has moved a device.
@@ -171,7 +180,8 @@ pub(super) struct NetworkLoad {
     kept: Vec<Kept>,
     currents: Vec<Value>,
     /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each transistor,
-    /// then [`PER_SWITCH`] of each switch.
+    /// then the slopes of each behavioral source, then [`PER_SWITCH`] of each
+    /// switch.
     conductances: Vec<Value>,
     junctions: Vec<Junction>,
     charges: Vec<TransistorCharges>,
@@ -179,6 +189,8 @@ pub(super) struct NetworkLoad {
     settled: Vec<Settled>,
     /// Whether no switch changed, where the evaluation was to judge that.
     switches_settled: bool,
+    /// Whether the linearization of every behavioral source foretold its value.
+    behavioral_settled: bool,
     /// Whether the diodes' conductances and currents are the limiter's.
     junctions_limited: bool,
     /// Whether that was so of the last assembled system.
@@ -259,9 +271,12 @@ impl NetworkLoad {
         let switches = switches(circuit);
         let first_junction = first_switch + switches.len();
         let first_terminal = first_junction + diodes.len();
-        let branches = first_terminal + TERMINALS * mosfets.len();
+        let first_behavioral = first_terminal + TERMINALS * mosfets.len();
+        let behavioral = BehavioralPlaces::of(engine, circuit);
+        let branches = first_behavioral + behavioral.len();
         let first_slope = PER_JUNCTION * diodes.len();
-        let first_switched = first_slope + SLOPES * mosfets.len();
+        let first_behavioral_slope = first_slope + SLOPES * mosfets.len();
+        let first_switched = first_behavioral_slope + behavioral.slopes();
         let conductances = first_switched + PER_SWITCH * switches.len();
         let largest = matrix.values_mut().len().max(branches).max(conductances);
         if engine
@@ -291,6 +306,7 @@ impl NetworkLoad {
                     }
                 }
             }
+            BehavioralPlaces::stamp_incidence(circuit, matrix);
         });
         let size = rhs.len();
         let stored: Vec<_> = matrix.stored_entries().collect();
@@ -333,6 +349,8 @@ impl NetworkLoad {
             }
         }
 
+        behavioral.add_terms(&mut row_terms, first_behavioral);
+
         // What falls on each stored value, in the order it is added.
         let mut entries = Vec::new();
         for (index, &nodes) in junction_nodes.iter().enumerate() {
@@ -367,6 +385,7 @@ impl NetworkLoad {
                 }
             }
         }
+        behavioral.add_entries(matrix, first_behavioral_slope, &mut entries)?;
 
         for (index, switch) in switches.iter().enumerate() {
             let own = (first_switched + PER_SWITCH * index) as u32;
@@ -415,14 +434,19 @@ impl NetworkLoad {
             cards: cards(mosfets, &transistors),
             transistors,
             first_switch,
+            behavioral,
             first_junction,
             first_terminal,
+            first_behavioral,
+            first_behavioral_slope,
             coeff: CompanionCoefficients::backward_euler(),
             dt: 0.0,
+            time: 0.0,
             source_voltages: Vec::with_capacity(circuit.voltage_sources.len()),
             sources: vec![0.0; size],
             base_gain: None,
             solution: Vec::with_capacity(size),
+            previous: Vec::with_capacity(size),
             evaluated: false,
             undisturbed: false,
             moved: Vec::with_capacity(size + 1),
@@ -432,6 +456,7 @@ impl NetworkLoad {
             junctions: vec![Junction::default(); diodes.len()],
             settled: vec![Settled::NOT; batches],
             switches_settled: false,
+            behavioral_settled: false,
             junctions_limited: false,
             limiter_shaped_matrix: false,
             left: Vec::with_capacity(size),
@@ -460,7 +485,7 @@ impl NetworkLoad {
         self.evaluated = false;
         self.undisturbed = false;
         self.residual_formed = false;
-        (self.coeff, self.dt) = (*coeff, dt);
+        (self.coeff, self.dt, self.time) = (*coeff, dt, time);
 
         let num_nodes = circuit.num_nodes();
         self.sources.copy_from_slice(&self.fixed_rhs);
@@ -510,15 +535,25 @@ impl NetworkLoad {
 
     /// Move every device to `solution` and take its currents and charges, and
     /// the current of every other branch, there. `criteria` has it judge
-    /// whether the devices have converged.
+    /// whether the devices have converged. It fails, before it moves one,
+    /// where a behavioral source has no finite value or slope.
     pub(super) fn evaluate(
         &mut self,
         circuit: &mut CircuitData,
         history: DeviceHistories<'_>,
         criteria: Option<NonlinearConvergenceCriteria>,
         solution: &[Value],
-    ) {
+    ) -> Result<(), SimulationError> {
         let clock = circuit.device_evaluation_started();
+        let judged = std::mem::replace(&mut self.evaluated, false);
+        self.behavioral_settled = self.behavioral.evaluate(
+            circuit,
+            solution,
+            self.time,
+            judged,
+            &mut self.currents[self.first_behavioral..],
+            &mut self.conductances[self.first_behavioral_slope..],
+        )?;
         if std::mem::replace(&mut self.undisturbed, true) {
             let moved = (self.solution.iter().zip(solution))
                 .map(|(before, now)| before.to_bits() != now.to_bits());
@@ -534,6 +569,7 @@ impl NetworkLoad {
         let rest_converges = criteria.is_some_and(|criteria| {
             criteria.voltage_tolerance() > 0.0 && criteria.current_tolerance() > 0.0
         });
+        std::mem::swap(&mut self.solution, &mut self.previous);
         self.solution.clear();
         self.solution.extend_from_slice(solution);
         self.residual_formed = false;
@@ -567,6 +603,7 @@ impl NetworkLoad {
         let induced = take(&mut currents, inductions.len());
         take(&mut currents, self.switches.len());
         let through_junctions = take(&mut currents, diodes.len());
+        let through_terminals = take(&mut currents, TERMINALS * mosfets.len());
         let (of_junctions, slopes) =
             (self.conductances).split_at_mut(PER_JUNCTION * through_junctions.len());
         let (junctions_settled, transistors_settled) =
@@ -606,7 +643,7 @@ impl NetworkLoad {
             .zip(self.charges.chunks_mut(TRANSISTORS_PER_PIECE))
             .zip(self.kept.chunks_mut(TRANSISTORS_PER_PIECE))
             .zip(slopes.chunks_mut(SLOPES * TRANSISTORS_PER_PIECE))
-            .zip(currents.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
+            .zip(through_terminals.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
             .zip(transistors_settled)
             .zip(firsts(TRANSISTORS_PER_PIECE))
             .map(
@@ -705,6 +742,13 @@ impl NetworkLoad {
             Piece::Transistors(piece) => evaluation.run(piece),
         });
         circuit.add_device_evaluation(clock);
+        Ok(())
+    }
+
+    /// Whether the value of every behavioral source at the last evaluated
+    /// iterate was what its linearization at the one before made of it.
+    pub(super) fn behavioral_converged(&self) -> bool {
+        self.behavioral_settled
     }
 
     /// Move every switch to `solution`.
@@ -762,9 +806,9 @@ impl NetworkLoad {
         solution: &[Value],
         matrix: &mut StaticMatrix,
         correction: &mut Vec<Value>,
-    ) {
+    ) -> Result<(), SimulationError> {
         if !self.holds(solution) {
-            self.evaluate(circuit, history, None, solution);
+            self.evaluate(circuit, history, None, solution)?;
         }
         self.linearize_junctions(circuit);
         self.limiter_shaped_matrix = self.junctions_limited;
@@ -774,6 +818,7 @@ impl NetworkLoad {
         correction.clear();
         correction.extend_from_slice(&self.residual);
         self.form_matrix(matrix);
+        Ok(())
     }
 
     /// Take the linearization of every diode, which its limiter may hold away
@@ -887,7 +932,12 @@ impl NetworkLoad {
             row_products(self.layout.row(row), &self.base.values, solution);
         for &term in own {
             let current = (term & !LEAVES) as usize;
-            if let Some(terminal) = current.checked_sub(self.first_terminal) {
+            if let Some(source) = current.checked_sub(self.first_behavioral) {
+                let slopes = &self.conductances[self.first_behavioral_slope..];
+                let (sum, magnitudes) = self.behavioral.products(source, slopes, solution);
+                product += if term & LEAVES == 0 { -sum } else { sum };
+                gross += magnitudes;
+            } else if let Some(terminal) = current.checked_sub(self.first_terminal) {
                 let (index, terminal) = (terminal / TERMINALS, terminal % TERMINALS);
                 let first =
                     PER_JUNCTION * self.junctions.len() + SLOPES * index + TERMINALS * terminal;
@@ -936,7 +986,12 @@ impl NetworkLoad {
         if let (Some(judged), true) = (self.judged, self.residual_formed) {
             return judged;
         }
-        let balance = self.form_residual(RowTolerance::of(engine, circuit.num_nodes()));
+        let mut balance = self.form_residual(RowTolerance::of(engine, circuit.num_nodes()));
+        if balance == Balance::Outside && !self.behavioral.is_empty() {
+            // The rounding within a source's own expression may account for
+            // the rest, and only the assembled system's test weighs that.
+            balance = Balance::Open;
+        }
         self.judged = Some(balance);
         balance
     }
@@ -1004,22 +1059,37 @@ impl NetworkLoad {
             }
         }
         self.undisturbed = false;
-        engine.stamp_transient_system_with_generated_mode(
-            circuit,
-            matrix,
-            rhs,
-            solution,
-            time,
-            self.dt,
-            ctx,
-            &mut [],
-            false,
-            residual::CoreEvaluation::ReuseCandidate,
-            0.0,
-            crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
-            Some(correction),
-        )?;
-        Ok(engine.transient_direct_residual_converged(circuit, matrix, solution, rhs, correction))
+        // A behavioral source is allowed the rounding of its value in the
+        // system the iterate was solved from as well as in its own.
+        let solved_from = (!self.behavioral.is_empty()).then_some(self.previous.as_slice());
+        for iterate in solved_from.into_iter().chain([solution]) {
+            engine.stamp_transient_system_with_generated_mode(
+                circuit,
+                matrix,
+                rhs,
+                iterate,
+                time,
+                self.dt,
+                ctx,
+                &mut [],
+                false,
+                residual::CoreEvaluation::ReuseCandidate,
+                0.0,
+                crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
+                Some(&mut *correction),
+            )?;
+        }
+        let correction = correction.as_slice();
+        Ok(
+            engine.transient_direct_residual_converged(circuit, matrix, solution, rhs, correction)
+                || engine.converged_within_behavioral_rounding(
+                    circuit,
+                    matrix,
+                    solution,
+                    rhs,
+                    Some(correction),
+                ),
+        )
     }
 
     /// Whether the last evaluation was of `solution` after a step of `dt`.
@@ -1406,6 +1476,36 @@ Rl amp 0 1k
 .end
 ";
 
+    /// Voltages and currents worked out from node voltages, branch currents
+    /// and the time, with a gain that rounds the rest of its row away, beside
+    /// a diode. The load serves these where they are compiled.
+    #[cfg(behavioral_kernels)]
+    const BEHAVIORAL_NETWORK: &str = "\
+Behavioral network
+Vdd supply 0 5
+Vin in 0 PULSE(0 1.2 20p 30p 30p 300p 700p)
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+B1 product supply V=V(in)*V(out)+0.1*V(out)**2+1e3*I(Vdd)
+B2 0 out I=1m*tanh(V(product,out))
+B3 out far I=1u*V(out)*(1+time*1e9)*exp(-V(far)/10)
+B4 clock 0 V=2*sin(6.28e9*time)
+B5 scaled 0 V=1e6*(V(clock)-V(far))
+B6 in in I=V(out)
+E1 amp 0 value={if(V(out)>V(far),V(out),V(far))}
+G1 0 far value={max(V(in),V(out))*1u}
+R1 supply out 2k
+R2 product far 5k
+R3 scaled 0 1meg
+R4 amp far 1k
+R5 clock out 10k
+R6 far 0 1k
+C1 out 0 2p
+C2 far in 1p
+D1 out 0 junction
+.model junction D IS=1e-14 N=1.05 RS=2 CJO=0.3p M=0.4 VJ=0.8 TT=20p
+.end
+";
+
     /// `deck`'s circuit at its operating point, and the load of its
     /// transient.
     fn at_rest(deck: &str) -> (Engine, CircuitData, StaticMatrix, Vec<Value>, NetworkLoad) {
@@ -1441,6 +1541,9 @@ Rl amp 0 1k
             MAGNETIC_NETWORK,
             SWITCHED_NETWORK,
             TRANSISTOR_NETWORK,
+            TRANSISTOR_NETWORK,
+            #[cfg(behavioral_kernels)]
+            BEHAVIORAL_NETWORK,
         ] {
             assembles_the_general_system_of(deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
@@ -1498,6 +1601,22 @@ Rl amp 0 1k
             diode: &diode_history,
             mosfet: &mosfet_history,
         };
+        let foretell = |circuit: &mut CircuitData, iterate: &[Value]| {
+            let (relative, voltage) = (engine.voltage_reltol(), engine.voltage_abstol());
+            circuit
+                .behavioral_linearizations_converged(
+                    iterate,
+                    time,
+                    relative,
+                    voltage,
+                    engine.current_abstol(),
+                )
+                .expect("behavioral sources have values")
+        };
+        // From here on the behavioral sources are judged by their
+        // linearizations at the start.
+        load.evaluate(&mut circuit, history, None, &settled)
+            .expect("evaluates");
         let (mut followed, mut limited) = (false, false);
         for reach in [0.0, 1e-3, 1.5, -1.5, 4.0] {
             let iterate = moved(&settled, reach);
@@ -1506,6 +1625,7 @@ Rl amp 0 1k
                 .update_transient_nonlinear_devices(&mut general, &Default::default(), &iterate)
                 .expect("devices follow");
             let converged = general.nonlinear_converged(criteria);
+            let foretold = foretell(&mut general, &iterate);
             let mut assemble = |mode, matrix: &mut StaticMatrix| {
                 let mut correction = Vec::new();
                 engine
@@ -1546,8 +1666,10 @@ Rl amp 0 1k
             };
 
             let mut fused = circuit.clone();
-            load.evaluate(&mut fused, history, Some(criteria), &iterate);
+            load.evaluate(&mut fused, history, Some(criteria), &iterate)
+                .expect("evaluates");
             assert_eq!(load.devices_converged(), converged);
+            assert_eq!(load.behavioral_converged(), foretold, "reach {reach}");
             let (_, expected, gross) = assemble(GeneratedEvaluationMode::StaticProbe, &mut matrix);
             if load.settled.iter().all(|settled| settled.unlimited) {
                 followed = true;
@@ -1560,7 +1682,8 @@ Rl amp 0 1k
             let (entries, expected, gross) =
                 assemble(GeneratedEvaluationMode::NewtonLimited, &mut matrix);
             let mut residual = Vec::new();
-            load.assemble(&mut fused, history, &iterate, &mut matrix, &mut residual);
+            load.assemble(&mut fused, history, &iterate, &mut matrix, &mut residual)
+                .expect("assembles");
             limited |= load.junctions_limited;
             let mut largest = vec![0.0; gross.len()];
             for &(row, _, value) in &entries {
@@ -1585,6 +1708,30 @@ Rl amp 0 1k
 
     /// An evaluation that keeps what it can from the one before finds what one
     /// of every device does.
+    /// The load takes a behavioral source for a function of the unknowns and
+    /// the time, so one that remembers or draws noise is not its to serve.
+    #[test]
+    #[cfg(behavioral_kernels)]
+    fn a_behavioral_source_with_a_memory_is_left_to_the_general_path() {
+        for (expression, served) in [
+            ("V(in)*tanh(1e3*time)+I(Vin)", true),
+            ("if(V(in)>0.5,1,table(V(in),0,0,1,2))", true),
+            ("sdt(V(in))", false),
+            ("idtmod(V(in),0,1)", false),
+            ("V(in)*rand(1e6*time)", false),
+            ("white(1e6*time)", false),
+        ] {
+            let deck = format!(
+                "Source with or without a memory\nVin in 0 SIN(0 1 1k)\n\
+                 B1 out 0 V={expression}\nR1 out 0 1k\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let circuit = engine.build_circuit(&netlist).expect("circuit builds");
+            assert_eq!(circuit.has_network_transient_load(), served, "{expression}");
+        }
+    }
+
     #[test]
     fn a_still_transistor_keeps_what_it_carries() {
         let (engine, mut circuit, _, settled, mut keeping) = at_rest(TRANSISTOR_NETWORK);
@@ -1607,9 +1754,13 @@ Rl amp 0 1k
                 load.begin_attempt(&circuit, 41e-12, dt, &coeff, SourceTimeSide::Published);
             }
             for iterate in [&start, &start, &start, &one_moved, &one_moved, &start] {
-                keeping.evaluate(&mut circuit, history, criteria, iterate);
+                keeping
+                    .evaluate(&mut circuit, history, criteria, iterate)
+                    .unwrap();
                 whole.undisturbed = false;
-                whole.evaluate(&mut other_circuit, history, criteria, iterate);
+                whole
+                    .evaluate(&mut other_circuit, history, criteria, iterate)
+                    .unwrap();
                 assert_eq!(keeping.currents, whole.currents);
                 assert_eq!(keeping.conductances, whole.conductances);
                 assert_eq!(keeping.devices_converged(), whole.devices_converged());
@@ -1654,7 +1805,8 @@ Rl amp 0 1k
                 },
                 None,
                 &solution,
-            );
+            )
+            .unwrap();
             let step = TruncationStep {
                 method: IntegrationMethod::Trapezoidal,
                 trap_order: 2,
@@ -1718,20 +1870,23 @@ Rl amp 0 1k
             let (mut correction, mut next) = (Vec::new(), Vec::new());
             let mut iterate = settled.clone();
             let mut newton = |load: &mut NetworkLoad, devices: &mut _, iterate: &mut Vec<_>| {
-                load.assemble(devices, history, iterate, &mut matrix, &mut correction);
+                load.assemble(devices, history, iterate, &mut matrix, &mut correction)
+                    .unwrap();
                 matrix
                     .solve_newton_into(&correction, &mut next)
                     .expect("solves");
                 Engine::add_iterate(&mut next, iterate);
                 std::mem::swap(iterate, &mut next);
-                load.evaluate(devices, history, Some(criteria), iterate);
+                load.evaluate(devices, history, Some(criteria), iterate)
+                    .unwrap();
             };
             for _ in 0..12 {
                 newton(&mut load, &mut devices, &mut iterate);
             }
             let exact = iterate.clone();
             iterate = moved(&exact, reach);
-            load.evaluate(&mut devices, history, Some(criteria), &iterate);
+            load.evaluate(&mut devices, history, Some(criteria), &iterate)
+                .unwrap();
             newton(&mut load, &mut devices, &mut iterate);
             let left = engine.transient_newton_update_norm(&iterate, &exact, nodes, None);
             if load.is_solved(&engine, &devices, &mut matrix) {

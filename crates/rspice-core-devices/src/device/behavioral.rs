@@ -16,7 +16,7 @@ pub(crate) use crate::expr::behavioral_derivative::{
     eval_binary_with_derivative,
 };
 use crate::expr::{
-    BinaryOp, CompiledExpr, Context, EXPR_ZERO_TOLERANCE, Expr, Function, Linearized,
+    BinaryOp, CompiledExpr, Context, EXPR_ZERO_TOLERANCE, Expr, Function, Instruction, Linearized,
     LogarithmDomain, Partials, UnaryOp, Vm, compile, compile_shared, normalize_expression_boundary,
     parse_expression_strict, resolve_file_lookup_functions_with_limits,
 };
@@ -1173,6 +1173,34 @@ impl BehavioralVoltageSource {
         Ok(linearization_values_converged(
             actual, linearized, reltol, abstol,
         ))
+    }
+
+    /// Linearize at a transient iterate, as [`Self::stamp`] does: the value
+    /// there into `value`, and the slopes into the next of `slopes`. The
+    /// answer is [`Self::linearization_converged`]'s of the linearization
+    /// before, by the relative and absolute tolerance of `judged`.
+    fn follow(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        judged: Option<(Value, Value)>,
+        value: &mut Value,
+        slopes: &mut std::slice::IterMut<'_, Value>,
+    ) -> Result<bool, BehavioralEvaluationError> {
+        let foretold = judged.map(|_| self.linearized_expression_value(solution));
+        if let Some(foretold) = foretold.filter(|foretold| !foretold.is_finite()) {
+            return Err(self.nonfinite_error("cached linearized value", time, foretold));
+        }
+        self.linearize_expression(solution, time)?;
+        *value = self.linearized_value;
+        for ((_, partial), slope) in self.linearized_partials().zip(slopes) {
+            *slope = partial;
+        }
+        Ok(judged
+            .zip(foretold)
+            .is_some_and(|((reltol, abstol), foretold)| {
+                linearization_values_converged(*value, foretold, reltol, abstol)
+            }))
     }
 
     /// Stamp into the matrix (MNA voltage source with computed value)
@@ -2595,6 +2623,34 @@ impl BehavioralCurrentSource {
         ))
     }
 
+    /// Linearize at a transient iterate, as [`Self::stamp`] does: the value
+    /// there into `value`, and the slopes into the next of `slopes`. The
+    /// answer is [`Self::linearization_converged`]'s of the linearization
+    /// before, by the relative and absolute tolerance of `judged`.
+    fn follow(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        judged: Option<(Value, Value)>,
+        value: &mut Value,
+        slopes: &mut std::slice::IterMut<'_, Value>,
+    ) -> Result<bool, BehavioralEvaluationError> {
+        let foretold = judged.map(|_| self.linearized_expression_value(solution));
+        if let Some(foretold) = foretold.filter(|foretold| !foretold.is_finite()) {
+            return Err(self.nonfinite_error("cached linearized value", time, foretold));
+        }
+        self.linearize_expression(solution, time)?;
+        *value = self.linearized_value;
+        for ((_, partial), slope) in self.linearized_partials().zip(slopes) {
+            *slope = partial;
+        }
+        Ok(judged
+            .zip(foretold)
+            .is_some_and(|((reltol, abstol), foretold)| {
+                linearization_values_converged(*value, foretold, reltol, abstol)
+            }))
+    }
+
     /// Stamp linearized behavioral current source into matrix and RHS.
     pub fn stamp(
         &mut self,
@@ -2819,6 +2875,25 @@ fn affine_rounding<'a>(
     bound.is_finite().then_some((bound, operations))
 }
 
+/// Whether `program` is compiled and its value depends on its inputs, the time
+/// and constants of the run alone: it holds no integral and draws no seeded
+/// noise.
+fn is_compiled_and_memoryless(program: &CompiledExpr) -> bool {
+    program.kernel().is_some()
+        && program.sdt_count == 0
+        && !(program.instructions.iter())
+            .any(|instruction| matches!(instruction, Instruction::SeededRandom(..)))
+}
+
+/// What [`BehavioralSources::linearizations_converged`] judges by.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LinearizationTolerances {
+    pub relative: Value,
+    pub voltage: Value,
+    pub current: Value,
+}
+
 /// Storage for behavioral sources (not SoA due to compiled programs)
 #[derive(Debug, Default)]
 pub struct BehavioralSources {
@@ -2956,6 +3031,53 @@ impl BehavioralSources {
             }
         }
         Ok(true)
+    }
+
+    /// Whether every source is a compiled expression of node voltages, branch
+    /// currents and the time, without a memory of its own.
+    #[doc(hidden)]
+    pub fn are_compiled_and_memoryless(&self) -> bool {
+        (self.voltage_sources.iter().map(|source| &source.program))
+            .chain(self.current_sources.iter().map(|source| &source.program))
+            .all(|program| is_compiled_and_memoryless(program))
+    }
+
+    /// Linearize every source at a transient iterate, as its stamp does: the
+    /// value of each into `values`, the voltage sources first, and its slopes
+    /// into `slopes`, end to end, each source's in the order of its
+    /// `bound_solution_indices`. With `judged`, where the sources stand
+    /// linearized at the iterate this one was solved from, the answer is that
+    /// of [`Self::linearizations_converged`].
+    #[doc(hidden)]
+    pub fn linearize_transient(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        judged: Option<LinearizationTolerances>,
+        values: &mut [Value],
+        slopes: &mut [Value],
+    ) -> Result<bool, BehavioralEvaluationError> {
+        let (of_voltages, of_currents) = values.split_at_mut(self.voltage_sources.len());
+        let mut slopes = slopes.iter_mut();
+        let mut converged = true;
+        let judged_by = judged.map(|by| (by.relative, by.voltage));
+        for (source, value) in self.voltage_sources.iter_mut().zip(of_voltages) {
+            converged &= source.follow(solution, time, judged_by, value, &mut slopes)?;
+        }
+        let judged_by = judged.map(|by| (by.relative, by.current));
+        for (source, value) in self.current_sources.iter_mut().zip(of_currents) {
+            converged &= source.follow(solution, time, judged_by, value, &mut slopes)?;
+        }
+        Ok(converged)
+    }
+
+    /// Forget the exact voltages of sources of the time alone, as before
+    /// anything was evaluated at the latest time.
+    #[doc(hidden)]
+    pub fn forget_exact_constraints(&mut self) {
+        for source in &mut self.voltage_sources {
+            source.invalidate_cached_exact_constraint();
+        }
     }
 
     /// Commit stateful expression operators once at a successful timestep.
