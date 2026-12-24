@@ -18,23 +18,22 @@ use super::behavioral::{
 };
 use super::{
     Expr, FunctionDef, FunctionProbeOperands, ParamContext, ParseExpressionWithAbortError,
-    parse_expression_with_abort, parse_xyce_expression_with_abort,
+    api::parse_with_syntax_and_abort, parse_xyce_expression_with_abort, parser::OperatorSyntax,
 };
 use crate::abort_signal::AbortSignal;
-use crate::config::ExpressionDialect;
 
 /// How a text is read: the deck's expression dialect and its reading of
 /// number suffixes, the two settings a parse depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Grammar {
-    colon_identifiers: bool,
+    syntax: OperatorSyntax,
     ngspice_numbers: bool,
 }
 
 impl Grammar {
     fn of(params: &ParamContext) -> Self {
         Self {
-            colon_identifiers: params.expression_dialect() == ExpressionDialect::Xyce,
+            syntax: params.operator_syntax(),
             ngspice_numbers: crate::spice_number::reading_numbers_as_ngspice(),
         }
     }
@@ -44,10 +43,10 @@ impl Grammar {
         text: &str,
         abort: &dyn AbortSignal,
     ) -> Result<Expr, ParseExpressionWithAbortError> {
-        if self.colon_identifiers {
+        if self.syntax == OperatorSyntax::Xyce {
             parse_xyce_expression_with_abort(text, abort)
         } else {
-            parse_expression_with_abort(text, abort)
+            parse_with_syntax_and_abort(text, self.syntax, abort)
         }
     }
 }

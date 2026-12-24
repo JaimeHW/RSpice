@@ -421,6 +421,8 @@ pub struct ParamContext {
     /// process/mismatch plan during elaboration.  Parsers consult this set to
     /// retain dependent expressions instead of freezing them at nominal.
     spectre_statistical_parameters: BTreeSet<String>,
+    /// LTspice source frames use their own operator precedence and truth test.
+    ltspice_operators: bool,
     /// Dialect-specific expression-function behavior.
     expression_dialect: ExpressionDialect,
     /// Whose meaning an `EXP` with a repeat takes in this deck.
@@ -1381,6 +1383,14 @@ impl ParamContext {
         Ok(())
     }
 
+    pub(crate) fn set_ltspice_operators(&mut self, enabled: bool) {
+        self.ltspice_operators = enabled;
+    }
+
+    pub(crate) fn ltspice_operators(&self) -> bool {
+        self.ltspice_operators
+    }
+
     /// Set dialect-specific expression-function semantics.
     pub fn set_expression_dialect(&mut self, dialect: ExpressionDialect) {
         self.expression_dialect = dialect;
@@ -1677,11 +1687,12 @@ impl ParamContext {
         let mut functions = self.functions.values().cloned().collect::<Vec<_>>();
         functions.sort_unstable_by(|left, right| left.name.cmp(&right.name));
         let mut snapshot = format!(
-            "numeric={numeric:?}\ncomplex={complex:?}\nstrings={strings:?}\nparameter_expressions={parameter_expressions:?}\nglobal_numeric={global_numeric:?}\nglobal_complex={global_complex:?}\nglobal_strings={global_strings:?}\nglobal_expressions={globals:?}\nfunctions={functions:?}\nrandom_seed={}\nstatistical_mode={:?}\nspectre_statistical_parameters={:?}\nexpression_dialect={:?}\nfunction_probe_operands={:?}\nparameter_redefinition_policy={:?}\n",
+            "numeric={numeric:?}\ncomplex={complex:?}\nstrings={strings:?}\nparameter_expressions={parameter_expressions:?}\nglobal_numeric={global_numeric:?}\nglobal_complex={global_complex:?}\nglobal_strings={global_strings:?}\nglobal_expressions={globals:?}\nfunctions={functions:?}\nrandom_seed={}\nstatistical_mode={:?}\nspectre_statistical_parameters={:?}\nexpression_dialect={:?}\nltspice_operators={}\nfunction_probe_operands={:?}\nparameter_redefinition_policy={:?}\n",
             self.random.seed,
             self.statistical_mode,
             self.spectre_statistical_parameters,
             self.expression_dialect,
+            self.ltspice_operators,
             self.function_probe_operands,
             self.parameter_redefinition_policy,
         );

@@ -1091,6 +1091,37 @@ fn xyce_caret_and_power_agree_in_parameter_function_and_behavioral_programs() {
 }
 
 #[test]
+fn ltspice_2611_parameters_and_b_sources_share_boolean_and_power_precedence() {
+    let _memo = ParseMemo::enter();
+    let mut ctx = ParamContext::new();
+    ctx.set_ltspice_operators(true);
+    for (text, expected) in [
+        ("3^2", 0.0),
+        ("0.5^0", 1.0),
+        ("0.4999^0", 0.0),
+        ("1|0^1", 0.0),
+        ("0&1^1", 1.0),
+        ("0.25&1", 0.0),
+        ("0.5|0", 1.0),
+        ("2**3**2", 512.0),
+        ("-3**2", 9.0),
+        ("2**-3**2", 512.0),
+    ] {
+        assert_eq!(eval_with(&ctx, text), expected, "{text}");
+    }
+    check_behavioral_value_and_slope(
+        "V(in)^0",
+        &ctx,
+        &[(-3.0, 0.0, 0.0), (0.4999, 0.0, 0.0), (0.5, 1.0, 0.0)],
+    );
+    check_behavioral_value_and_slope("-V(in)**2", &ctx, &[(3.0, 9.0, 6.0)]);
+    ctx.set_ltspice_operators(false);
+    assert_eq!(eval_with(&ctx, "3^2"), 9.0);
+    ctx.set_expression_dialect(ExpressionDialect::Xyce);
+    assert_eq!(eval_with(&ctx, "0.4999^0"), 1.0);
+}
+
+#[test]
 fn xyce_i0_user_function_is_not_a_current_probe_accessor() {
     let options = crate::netlist::NetlistParseOptions {
         expression_dialect: ExpressionDialect::Xyce,

@@ -24,10 +24,14 @@ type Parsed = (Expr, usize);
 pub(super) enum OperatorSyntax {
     Spice,
     Xyce,
+    Ltspice,
 }
 
 impl ParamContext {
     pub(super) fn operator_syntax(&self) -> OperatorSyntax {
+        if self.ltspice_operators() {
+            return OperatorSyntax::Ltspice;
+        }
         match self.expression_dialect() {
             crate::config::ExpressionDialect::Xyce => OperatorSyntax::Xyce,
             crate::config::ExpressionDialect::Ngspice => OperatorSyntax::Spice,
@@ -232,7 +236,9 @@ impl<'a> ExprParser<'a> {
     /// unary signs bind below power, and ngspice control `not` below addition.
     fn prefixes(&mut self, pending: &mut Operators) -> Result<(), ExprError> {
         let exponent = matches!(pending.top, Some(Pending::Binary(_, BinOpKind::Pow, _)));
-        let sign = if exponent && self.syntax == OperatorSyntax::Spice {
+        let sign = if self.syntax == OperatorSyntax::Ltspice
+            || (exponent && self.syntax == OperatorSyntax::Spice)
+        {
             BinaryLevel::Exponent
         } else {
             BinaryLevel::Prefix
@@ -255,7 +261,7 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    /// Fold through the next operator's level. Xyce power associates right,
+    /// Fold through the next operator's level. Xyce and LTspice powers associate right,
     /// so its equal level stays pending. Prefixes and exponents hold an extra
     /// grammar level until its operand is complete.
     fn reduce(
@@ -270,7 +276,7 @@ impl<'a> ExprParser<'a> {
         while let Some(top) = pending.top.as_ref() {
             match top {
                 Pending::Binary(_, _, BinaryLevel::Power)
-                    if lowest == BinaryLevel::Power && self.syntax == OperatorSyntax::Xyce =>
+                    if lowest == BinaryLevel::Power && self.syntax != OperatorSyntax::Spice =>
                 {
                     break;
                 }
@@ -296,9 +302,9 @@ impl<'a> ExprParser<'a> {
                     // ^ is XOR of the positive real parts. Both subtrees
                     // are evaluated once. Comparisons already have zero
                     // derivative in the scalar, vector and compiled paths.
-                    let (left, depth) = if level == BinaryLevel::Xor {
-                        value = boolean_operand(value, 0.0)?;
-                        boolean_operand(left, 0.0)?
+                    let (left, depth) = if level == BinaryLevel::Boolean {
+                        value = boolean_operand(value, self.syntax)?;
+                        boolean_operand(left, self.syntax)?
                     } else {
                         left
                     };
@@ -363,6 +369,10 @@ impl<'a> ExprParser<'a> {
     fn binary_operator(&mut self) -> Option<(BinOpKind, BinaryLevel)> {
         let syntax = self.syntax;
         let level = |op| match op {
+            // LTspice reads | & ^ at the same level, left to right.
+            BinOpKind::Or | BinOpKind::And if syntax == OperatorSyntax::Ltspice => {
+                BinaryLevel::Boolean
+            }
             BinOpKind::Or => BinaryLevel::Or,
             BinOpKind::And if syntax == OperatorSyntax::Xyce => BinaryLevel::Or,
             BinOpKind::And => BinaryLevel::And,
@@ -400,8 +410,8 @@ impl<'a> ExprParser<'a> {
             '+' => BinOpKind::Add,
             '-' => BinOpKind::Sub,
             '%' => BinOpKind::Mod,
-            '^' if syntax == OperatorSyntax::Xyce => {
-                return Some((BinOpKind::Ne, BinaryLevel::Xor));
+            '^' if syntax != OperatorSyntax::Spice => {
+                return Some((BinOpKind::Ne, BinaryLevel::Boolean));
             }
             '^' => BinOpKind::Pow,
             '*' if self.consume('*') => BinOpKind::Pow,
@@ -967,7 +977,7 @@ enum Pending {
     Else(Parsed, Parsed),
 }
 
-fn boolean_operand((value, depth): Parsed, threshold: Value) -> Result<Parsed, ExprError> {
+fn boolean_operand((value, depth): Parsed, syntax: OperatorSyntax) -> Result<Parsed, ExprError> {
     // A comparison or a previous XOR already returns exactly zero or one.
     if matches!(
         &value,
@@ -985,9 +995,15 @@ fn boolean_operand((value, depth): Parsed, threshold: Value) -> Result<Parsed, E
     ) {
         return Ok((value, depth));
     }
+    // LTspice 26.1.1 returns 1 for both 0.5^0 and V(in)^0 at 0.5 V.
+    let (op, threshold) = match syntax {
+        OperatorSyntax::Ltspice => (BinOpKind::Ge, 0.5),
+        OperatorSyntax::Xyce => (BinOpKind::Gt, 0.0),
+        OperatorSyntax::Spice => unreachable!("native operators are already lowered"),
+    };
     ExprParser::checked((
         Expr::BinOp {
-            op: BinOpKind::Gt,
+            op,
             left: Box::new(value),
             right: Box::new(Expr::Number(threshold)),
         },
@@ -1000,7 +1016,7 @@ fn boolean_operand((value, depth): Parsed, threshold: Value) -> Result<Parsed, E
 enum BinaryLevel {
     Or,
     And,
-    Xor,
+    Boolean,
     Comparison,
     WordNot,
     Additive,

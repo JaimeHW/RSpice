@@ -9901,6 +9901,39 @@ fn take_square_law_threshold(
     Ok((!linear).then_some(SquareLawThreshold { vto, dir }))
 }
 
+/// LTspice 26.1.1 reads a caret as power in E/G VALUE but as XOR in a
+/// B source. Keep the distinction when lowering VALUE onto the B engine.
+/// Quoted filenames and probe names are operands, never operators.
+fn controlled_source_value(expression: String, params: &ParamContext) -> String {
+    if !params.ltspice_operators() || !expression.contains('^') {
+        return expression;
+    }
+    let mut out = String::with_capacity(expression.len() + 1);
+    let mut quoted = false;
+    let mut probe = false;
+    for (offset, c) in expression.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted && !probe => {
+                let prefix = expression[..offset].trim_end();
+                let mut previous = prefix.chars().rev();
+                probe = matches!(previous.next(), Some('v' | 'V' | 'i' | 'I'))
+                    && previous
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            }
+            ')' if !quoted => probe = false,
+            '^' if !probe && !quoted => {
+                out.push_str("**");
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Shared implementation for E (VCVS) and G (VCCS) parsing, covering the
 /// linear, POLY, VALUE, and TABLE forms. Extended forms lower onto the
 /// behavioral-source engine, which provides Newton linearization, AC
@@ -9959,7 +9992,7 @@ fn parse_voltage_controlled_source(
         )?;
         let expression = lower_dynamic_operators(
             &name,
-            expression,
+            controlled_source_value(expression, params),
             line_num,
             params.random().seed(),
             elements,
@@ -10025,7 +10058,7 @@ fn parse_voltage_controlled_source(
             )?;
             let expression = lower_dynamic_operators(
                 &name,
-                expression,
+                controlled_source_value(expression, params),
                 line_num,
                 params.random().seed(),
                 elements,
@@ -12150,6 +12183,44 @@ fn parse_string_field_value(raw_value: &str, params_ctx: &ParamContext) -> Optio
     }
     let expr = strip_wrapping_expression_delimiters(raw_value);
     params_ctx.get_string(expr).map(ToString::to_string)
+}
+
+#[cfg(test)]
+mod controlled_source_operators {
+    use super::*;
+
+    #[test]
+    fn value_keeps_the_power_operator_only_in_ltspice_source_context() {
+        let mut params = ParamContext::new();
+        for ltspice in [true, false] {
+            params.set_ltspice_operators(ltspice);
+            for card in ["E1 out 0 VALUE={3^2}", "G1 out 0 VALUE {3^2}"] {
+                let mut stream = TokenStream::new(tokenize(card).unwrap());
+                let mut elements = Vec::new();
+                parse_voltage_controlled_source(
+                    &mut stream,
+                    1,
+                    &mut elements,
+                    &params,
+                    card.starts_with('E'),
+                    false,
+                    None,
+                )
+                .unwrap();
+                let expression = match &elements[0].kind {
+                    ElementKind::BehavioralVoltage { expression, .. }
+                    | ElementKind::BehavioralCurrent { expression, .. } => expression,
+                    _ => panic!("expected a behavioral source"),
+                };
+                assert_eq!(expression, if ltspice { "3**2" } else { "3^2" });
+            }
+        }
+        params.set_ltspice_operators(true);
+        assert_eq!(
+            controlled_source_value(r#"V(a^b)^2+table("x^y")"#.to_string(), &params),
+            r#"V(a^b)**2+table("x^y")"#
+        );
+    }
 }
 
 #[cfg(test)]

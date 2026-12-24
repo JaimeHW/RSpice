@@ -43,7 +43,7 @@ fn parse_with_syntax(input: &str, syntax: OperatorSyntax) -> Result<Expr, ExprEr
 
 /// The parse of every distinct expression text read while a [`ParseMemo`]
 /// scope is open on this thread, for each way of reading operators and suffixes.
-type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 4];
+type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 6];
 
 thread_local! {
     static PARSED_TEXTS: std::cell::RefCell<Option<ParsedTexts>> =
@@ -119,7 +119,7 @@ pub fn parse_expression_with_abort(
     parse_with_syntax_and_abort(input, OperatorSyntax::Spice, abort)
 }
 
-fn parse_with_syntax_and_abort(
+pub(super) fn parse_with_syntax_and_abort(
     input: &str,
     syntax: OperatorSyntax,
     abort: &dyn crate::abort_signal::AbortSignal,
