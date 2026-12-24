@@ -6290,9 +6290,10 @@ impl StaticMatrix {
         }
 
         self.unsettled_correction.clear();
-        let factors = DenseFactors::eliminate(self.to_dense_real(), rhs.len())?;
-        let solution = self.certify_dense_solution(rhs, factors.solve(rhs.to_vec())?)?;
-        if factors.lost_digits {
+        let mut eliminated = rhs.to_vec();
+        let factors = DenseFactors::eliminate(self.to_dense_real(), &mut eliminated)?;
+        let solution = self.certify_dense_solution(rhs, factors.back_substitute(&eliminated)?)?;
+        if factors.lost_digits(&self.csc, &self.values) {
             self.remainders.keep_for_measurement();
             self.measure_correction(rhs, &solution, |_, residual, correction| {
                 *correction = factors.solve(residual.to_vec())?;
@@ -9140,34 +9141,28 @@ struct DenseFactors {
     rows: Vec<Vec<Value>>,
     /// The row each step exchanged with its own.
     exchanges: Vec<usize>,
-    /// Whether a pivot lost its digits to cancellation, by the measure of
-    /// [`crate::KluSolver::pivots_lost_digits`].
-    lost_digits: bool,
 }
 
 impl DenseFactors {
-    fn eliminate(mut rows: Vec<Vec<Value>>, n: usize) -> Result<Self, SolverError> {
+    /// Eliminate below the diagonal of `rows`, and in `b` with them.
+    fn eliminate(mut rows: Vec<Vec<Value>>, b: &mut [Value]) -> Result<Self, SolverError> {
+        let n = b.len();
         if rows.len() != n || rows.iter().any(|row| row.len() != n) {
             return Err(SolverError::InvalidCircuit(format!(
                 "Dense solve requires an {n}x{n} coefficient matrix"
             )));
         }
-        if rows.iter().flatten().any(|value| !value.is_finite()) {
+        if b.iter().any(|value| !value.is_finite())
+            || rows.iter().flatten().any(|value| !value.is_finite())
+        {
             return Err(SolverError::Overflow);
-        }
-        let mut column_max = vec![0.0; n];
-        for row in &rows {
-            for (max, value) in column_max.iter_mut().zip(row) {
-                *max = value.abs().max(*max);
-            }
         }
 
         let mut exchanges = Vec::with_capacity(n);
-        let mut lost_digits = false;
         for k in 0..n {
             let mut max_row = k;
             let mut max_val = rows[k][k].abs();
-            for (i, row) in rows.iter().enumerate().skip(k + 1) {
+            for (i, row) in rows.iter().enumerate().take(n).skip(k + 1) {
                 if row[k].abs() > max_val {
                     max_val = row[k].abs();
                     max_row = i;
@@ -9176,57 +9171,77 @@ impl DenseFactors {
             if max_val == 0.0 || !max_val.is_finite() {
                 return Err(SolverError::SingularMatrix);
             }
-            lost_digits |= max_val < crate::klu::CANCELLED_PIVOT_RATIO * column_max[k];
-            rows.swap(k, max_row);
+            if max_row != k {
+                rows.swap(k, max_row);
+                b.swap(k, max_row);
+            }
             exchanges.push(max_row);
 
-            let (above, below) = rows.split_at_mut(k + 1);
-            let pivot_row = &above[k];
-            for target_row in below {
+            for i in (k + 1)..n {
+                // `i > k`, so the split leaves the pivot row in `above` and
+                // the row being eliminated at the head of `below`.
+                let (above, below) = rows.split_at_mut(i);
+                let pivot_row = &above[k];
+                let target_row = &mut below[0];
                 let factor = target_row[k] / pivot_row[k];
                 if !factor.is_finite() {
                     return Err(SolverError::Overflow);
                 }
-                target_row[k] = factor;
-                for (target, &pivot) in target_row[k + 1..].iter_mut().zip(&pivot_row[k + 1..]) {
+                for (target, &pivot) in target_row[k..n].iter_mut().zip(&pivot_row[k..n]) {
                     *target -= factor * pivot;
                     if !target.is_finite() {
                         return Err(SolverError::Overflow);
                     }
                 }
+                target_row[k] = factor;
+                b[i] -= factor * b[k];
+                if !b[i].is_finite() {
+                    return Err(SolverError::Overflow);
+                }
             }
         }
-        Ok(Self {
-            rows,
-            exchanges,
-            lost_digits,
-        })
+        Ok(Self { rows, exchanges })
     }
 
-    fn solve(&self, mut b: Vec<Value>) -> Result<Vec<Value>, SolverError> {
+    /// Solve for the right-hand side `b` that went through the elimination.
+    fn back_substitute(&self, b: &[Value]) -> Result<Vec<Value>, SolverError> {
         let n = self.rows.len();
+        let mut x = vec![0.0; n];
+        for i in (0..n).rev() {
+            let row = &self.rows[i];
+            let mut sum = b[i];
+            for (coefficient, solved) in row[i + 1..].iter().zip(&x[i + 1..]) {
+                sum -= coefficient * solved;
+            }
+            x[i] = sum / row[i];
+        }
+        finite_solution_or_singular(x)
+    }
+
+    /// Solve for another right-hand side.
+    fn solve(&self, mut b: Vec<Value>) -> Result<Vec<Value>, SolverError> {
         for (k, &exchange) in self.exchanges.iter().enumerate() {
             b.swap(k, exchange);
         }
-        for i in 1..n {
+        for i in 1..b.len() {
             let (solved, rest) = b.split_at_mut(i);
             for (factor, value) in self.rows[i].iter().zip(solved.iter()) {
                 rest[0] -= factor * value;
             }
         }
-        if b.iter().any(|value| !value.is_finite()) {
-            return Err(SolverError::Overflow);
-        }
+        self.back_substitute(&b)
+    }
 
-        let mut x = vec![0.0; n];
-        for i in (0..n).rev() {
-            let mut sum = b[i];
-            for j in (i + 1)..n {
-                sum -= self.rows[i][j] * x[j];
-            }
-            x[i] = sum / self.rows[i][i];
-        }
-        finite_solution_or_singular(x)
+    /// Whether a pivot of the elimination of `values` on the pattern `csc`
+    /// lost its digits to cancellation, by the measure of
+    /// [`crate::KluSolver::pivots_lost_digits`].
+    fn lost_digits(&self, csc: &SymbolicSparseColMat<usize>, values: &[Value]) -> bool {
+        csc.col_ptr().windows(2).enumerate().any(|(column, span)| {
+            let largest = values[span[0]..span[1]]
+                .iter()
+                .fold(0.0, |largest: Value, value| largest.max(value.abs()));
+            self.rows[column][column].abs() < crate::klu::CANCELLED_PIVOT_RATIO * largest
+        })
     }
 }
 
@@ -14034,11 +14049,11 @@ mod tests {
         assert_relative_solution(&matrix.solve_dense(&[2.0e-300]).unwrap(), &[2.0]);
 
         assert!(matches!(
-            DenseFactors::eliminate(vec![vec![1.0, 0.0]], 1),
+            DenseFactors::eliminate(vec![vec![1.0, 0.0]], &mut [1.0]),
             Err(SolverError::InvalidCircuit(_))
         ));
         assert!(matches!(
-            DenseFactors::eliminate(vec![vec![Value::NAN]], 1),
+            DenseFactors::eliminate(vec![vec![Value::NAN]], &mut [1.0]),
             Err(SolverError::Overflow)
         ));
     }
