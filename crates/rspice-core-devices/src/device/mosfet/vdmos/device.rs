@@ -1991,10 +1991,13 @@ impl Vdmos {
             );
         }
 
-        let (id, region) = self.calculate_id_with_body(vgs, vds, vbs);
-        let gm = self.gm(vgs, vds, vbs);
-        let gds = self.gds(vgs, vds, vbs);
-        let gmb = self.gmb(vgs, vds, vbs);
+        let (id, region, [gm, gds, gmb]) = if self.xyce_level18 {
+            let (id, region) = self.calculate_id_with_body(vgs, vds, vbs);
+            (id, region, self.channel_slopes(vgs, vds, vbs))
+        } else {
+            let ([id, gm, gds], region) = self.channel(vgs, vds);
+            (id, region, [gm, self.floored_drain_slope(gds), 0.0])
+        };
         let id_eq = id - gm * vgs - gds * vds - gmb * vbs;
         (id, region, gm, gds, gmb, id_eq)
     }
@@ -2397,44 +2400,103 @@ impl Vdmos {
         self.calculate_id_with_body(vgs, vds, 0.0)
     }
 
+    /// The current of the channel in forward mode and its slopes against `vgs`
+    /// and `vds`, all polarity normalized.
     #[inline]
-    fn calculate_id_ngspice_forward(&self, vgs: Value, vds: Value) -> (Value, VdmosRegion) {
+    fn forward_channel(&self, vgs: Value, vds: Value) -> ([Value; 3], VdmosRegion) {
         let raw_overdrive = vgs - self.vth;
         let vdsat = raw_overdrive.max(0.0);
         let slope = self.ngspice_ksubthres.max(1.0e-12);
         let scaled_overdrive = (raw_overdrive - self.ngspice_subshift) / slope;
-        let overdrive = if scaled_overdrive > 40.0 {
-            raw_overdrive - self.ngspice_subshift
-        } else if scaled_overdrive < -40.0 {
-            slope * scaled_overdrive.exp()
+        // The overdrive, and how it rises with `vgs`.
+        let (overdrive, rise) = if scaled_overdrive > 40.0 {
+            (raw_overdrive - self.ngspice_subshift, 1.0)
         } else {
-            slope * scaled_overdrive.exp().ln_1p()
+            let exponential = scaled_overdrive.exp();
+            if scaled_overdrive < -40.0 {
+                (slope * exponential, exponential)
+            } else {
+                (
+                    slope * exponential.ln_1p(),
+                    exponential / (1.0 + exponential),
+                )
+            }
         };
-        let scaled_vds = vds * self.mtriode.max(1.0e-12);
+        let triode_factor = self.mtriode.max(1.0e-12);
+        let scaled_vds = vds * triode_factor;
         let mobility_denominator = (1.0 + self.ngspice_theta * vdsat).max(1.0e-12);
         let beta = self.kp * (1.0 + self.lambda * vds) / mobility_denominator;
+        let beta_by_vds = self.kp * self.lambda / mobility_denominator;
+        let beta_by_vgs = if vdsat > 0.0 && mobility_denominator > 1.0e-12 {
+            -beta * self.ngspice_theta / mobility_denominator
+        } else {
+            0.0
+        };
 
         // Quasi-saturation does not reduce the channel current here: ngspice
         // models it as the bias-dependent drain resistance that
         // `drain_conductance_at` stamps.
-        if overdrive <= scaled_vds {
+        let (current, shape, [by_overdrive, by_vds], region) = if overdrive <= scaled_vds {
             (
                 0.5 * beta * overdrive * overdrive,
-                if raw_overdrive <= 0.0 {
-                    VdmosRegion::Cutoff
-                } else {
-                    VdmosRegion::Saturation
-                },
+                0.5 * overdrive * overdrive,
+                [overdrive, 0.0],
+                VdmosRegion::Saturation,
             )
         } else {
+            let mean = overdrive - 0.5 * scaled_vds;
             (
-                beta * scaled_vds * (overdrive - 0.5 * scaled_vds),
-                if raw_overdrive <= 0.0 {
-                    VdmosRegion::Cutoff
-                } else {
-                    VdmosRegion::Triode
-                },
+                beta * scaled_vds * mean,
+                scaled_vds * mean,
+                [scaled_vds, triode_factor * (overdrive - scaled_vds)],
+                VdmosRegion::Triode,
             )
+        };
+        (
+            [
+                current,
+                beta * by_overdrive * rise + beta_by_vgs * shape,
+                beta * by_vds + beta_by_vds * shape,
+            ],
+            if raw_overdrive <= 0.0 {
+                VdmosRegion::Cutoff
+            } else {
+                region
+            },
+        )
+    }
+
+    /// The channel's current and its slopes against `vgs` and `vds`, on every
+    /// card but Xyce's LEVEL=18. The bulk takes no part in it.
+    fn channel(&self, vgs: Value, vds: Value) -> ([Value; 3], VdmosRegion) {
+        let p = self.polarity();
+        let vgs_eff = p * vgs;
+        let vds_eff = p * vds;
+
+        // Check for body diode conduction (reverse Vds)
+        if vds_eff < -0.3 && !self.d1_current_enabled {
+            // Body diode conducting
+            let nvt = self.n * self.body_junction_thermal_voltage();
+            let exponential = (-vds_eff / nvt).exp();
+            return (
+                [
+                    p * (-(self.is * (exponential - 1.0))),
+                    0.0,
+                    self.is * exponential / nvt,
+                ],
+                VdmosRegion::BodyDiode,
+            );
+        }
+
+        if vds_eff >= 0.0 {
+            let ([current, by_vgs, by_vds], region) = self.forward_channel(vgs_eff, vds_eff);
+            ([p * current, by_vgs, by_vds], region)
+        } else {
+            // ngspice evaluates reverse mode by exchanging drain and source;
+            // VGD = VGS - VDS is then the controlling gate voltage.
+            let ([current, by_vgd, by_vsd], region) =
+                self.forward_channel(vgs_eff - vds_eff, -vds_eff);
+            ([-p * current, -by_vgd, by_vgd + by_vsd], region)
         }
     }
 
@@ -2448,54 +2510,48 @@ impl Vdmos {
             let (channel_id, region) = self.calculate_id_xyce_level18(vgs_eff, vds_eff, vbs_eff);
             return (p * channel_id, region);
         }
-
-        // Check for body diode conduction (reverse Vds)
-        if vds_eff < -0.3 && !self.d1_current_enabled {
-            // Body diode conducting
-            let vd = -vds_eff; // Forward diode voltage
-            let vt = self.body_junction_thermal_voltage();
-            let id_diode = self.is * ((vd / (self.n * vt)).exp() - 1.0);
-            return (p * (-id_diode), VdmosRegion::BodyDiode);
-        }
-
-        if vds_eff >= 0.0 {
-            let (current, region) = self.calculate_id_ngspice_forward(vgs_eff, vds_eff);
-            (p * current, region)
-        } else {
-            // ngspice evaluates reverse mode by exchanging drain and source;
-            // VGD = VGS - VDS is then the controlling gate voltage.
-            let (current, region) = self.calculate_id_ngspice_forward(vgs_eff - vds_eff, -vds_eff);
-            (-p * current, region)
-        }
+        let ([current, ..], region) = self.channel(vgs, vds);
+        (current, region)
     }
 
-    /// Calculate transconductance gm = dId/dVgs
-    pub fn gm(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
-        if let Some(linearization) = self.xyce_level18_linearization(vgs, vds, vbs) {
-            return linearization.gm;
-        }
-
-        let delta = 1e-6;
-        let (id_plus, _) = self.calculate_id_with_body(vgs + delta, vds, vbs);
-        let (id_minus, _) = self.calculate_id_with_body(vgs - delta, vds, vbs);
-        (id_plus - id_minus) / (2.0 * delta)
-    }
-
-    /// Calculate output conductance gds = dId/dVds. An off channel reads its
-    /// own derivative in the ngspice and default dialects: neither ngspice-46
+    /// The channel's slopes against `vgs`, `vds` and `vbs`. An off channel
+    /// reads its own in the ngspice and default dialects: neither ngspice-46
     /// nor QSPICE floors it. ngspice loads GMIN across the body diode instead,
     /// and QSPICE a leak from drain to source. A card that loads no GMIN, as in
-    /// the Xyce dialect, keeps a 1e-12 S floor so that an off channel cannot
-    /// leave its drain floating.
-    pub fn gds(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
+    /// the Xyce dialect, keeps a 1e-12 S floor against `vds` so that an off
+    /// channel cannot leave its drain floating.
+    fn channel_slopes(&self, vgs: Value, vds: Value, vbs: Value) -> [Value; 3] {
         if let Some(linearization) = self.xyce_level18_linearization(vgs, vds, vbs) {
-            return linearization.gds;
+            return [linearization.gm, linearization.gds, linearization.gmb];
+        }
+        if !self.xyce_level18 {
+            let ([_, gm, gds], _) = self.channel(vgs, vds);
+            return [gm, self.floored_drain_slope(gds), 0.0];
         }
 
+        // LEVEL=18 with its drift inside the channel's equation has no
+        // derivative of its own.
         let delta = 1e-6;
-        let (id_plus, _) = self.calculate_id_with_body(vgs, vds + delta, vbs);
-        let (id_minus, _) = self.calculate_id_with_body(vgs, vds - delta, vbs);
-        let gds = (id_plus - id_minus) / (2.0 * delta);
+        let slope = |step: [Value; 3]| {
+            let current = |sign: Value| {
+                let [vgs, vds, vbs] = [
+                    vgs + sign * step[0],
+                    vds + sign * step[1],
+                    vbs + sign * step[2],
+                ];
+                self.calculate_id_with_body(vgs, vds, vbs).0
+            };
+            (current(1.0) - current(-1.0)) / (2.0 * delta)
+        };
+        [
+            slope([delta, 0.0, 0.0]),
+            self.floored_drain_slope(slope([0.0, delta, 0.0])),
+            slope([0.0, 0.0, delta]),
+        ]
+    }
+
+    #[inline]
+    fn floored_drain_slope(&self, gds: Value) -> Value {
         if self.gmin_loading == VdmosGminLoading::None {
             gds.max(1e-12)
         } else {
@@ -2503,15 +2559,19 @@ impl Vdmos {
         }
     }
 
-    pub fn gmb(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
-        if let Some(linearization) = self.xyce_level18_linearization(vgs, vds, vbs) {
-            return linearization.gmb;
-        }
+    /// Calculate transconductance gm = dId/dVgs
+    pub fn gm(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
+        self.channel_slopes(vgs, vds, vbs)[0]
+    }
 
-        let delta = 1e-6;
-        let (id_plus, _) = self.calculate_id_with_body(vgs, vds, vbs + delta);
-        let (id_minus, _) = self.calculate_id_with_body(vgs, vds, vbs - delta);
-        (id_plus - id_minus) / (2.0 * delta)
+    /// Calculate output conductance gds = dId/dVds.
+    pub fn gds(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
+        self.channel_slopes(vgs, vds, vbs)[1]
+    }
+
+    /// Calculate body transconductance gmb = dId/dVbs
+    pub fn gmb(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
+        self.channel_slopes(vgs, vds, vbs)[2]
     }
 
     //=========================================================================
@@ -4328,6 +4388,63 @@ mod tests {
         let expected_threshold = 0.5 * 0.2 * soft_overdrive.powi(2);
         assert!((threshold_current - expected_threshold).abs() < 1.0e-12);
         assert_eq!(threshold_region, VdmosRegion::Cutoff);
+    }
+
+    #[test]
+    fn the_channels_slopes_are_the_derivatives_of_its_current() {
+        let (kp, slope) = (12.0, 0.15);
+        let params = HashMap::from([
+            ("VTO".to_string(), 2.5),
+            ("KP".to_string(), kp),
+            ("LAMBDA".to_string(), 0.02),
+            ("MTRIODE".to_string(), 1.3),
+            ("KSUBTHRES".to_string(), slope),
+            ("SUBSHIFT".to_string(), 0.1),
+            ("THETA".to_string(), 0.05),
+        ]);
+        let step = 1.0e-6;
+        for vdmos in [
+            Vdmos::new_nvdmos("n".to_string(), 1, 2, 3),
+            Vdmos::new_pvdmos("p".to_string(), 1, 2, 3),
+        ] {
+            let p = vdmos.polarity();
+            let vdmos = vdmos.with_params(
+                &params
+                    .iter()
+                    .map(|(name, &value)| {
+                        (name.clone(), if name == "VTO" { p * value } else { value })
+                    })
+                    .collect(),
+                SpiceDialect::Ngspice,
+            );
+            for vgs in [-1.0, 1.7, 2.4, 2.7, 4.0, 11.0] {
+                for vds in [-20.0, -1.1, -0.01, 0.01, 0.4, 3.0, 80.0] {
+                    let (vgs, vds) = (p * vgs, p * vds);
+                    let ([current, gm, gds], _) = vdmos.channel(vgs, vds);
+                    let difference = |by_vgs: Value, by_vds: Value| {
+                        let at = |sign: Value| {
+                            vdmos
+                                .calculate_id(vgs + sign * by_vgs, vds + sign * by_vds)
+                                .0
+                        };
+                        (at(1.0) - at(-1.0)) / (2.0 * step)
+                    };
+                    // What a central difference loses to rounding, and to the
+                    // third derivative.
+                    let bound = 8.0 * Value::EPSILON * current.abs() / step
+                        + step * step * kp * (1.0 + 0.02 * vds.abs()) / (slope * slope);
+                    for (label, exact, difference) in [
+                        ("gm", gm, difference(step, 0.0)),
+                        ("gds", gds, difference(0.0, step)),
+                    ] {
+                        assert!(
+                            (exact - difference).abs() <= bound,
+                            "{label} at vgs={vgs} vds={vds}: {exact:e} vs {difference:e}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn assert_temperature_value(label: &str, actual: Value, expected: Value) {
