@@ -1040,6 +1040,34 @@ pub(in crate::engine) struct MosfetTransientHistory {
 }
 
 impl MosfetTransientHistory {
+    /// Of each gate branch: its charge at the last three accepted points, its
+    /// charge current at the last, and half its Meyer capacitance there.
+    pub(super) fn gate_columns(&self) -> [[&[Value]; 5]; 3] {
+        [
+            [
+                &self.qgs_prev,
+                &self.qgs_prev_prev,
+                &self.qgs_prev_prev_prev,
+                &self.cqgs_prev,
+                &self.capgs_prev_half,
+            ],
+            [
+                &self.qgd_prev,
+                &self.qgd_prev_prev,
+                &self.qgd_prev_prev_prev,
+                &self.cqgd_prev,
+                &self.capgd_prev_half,
+            ],
+            [
+                &self.qgb_prev,
+                &self.qgb_prev_prev,
+                &self.qgb_prev_prev_prev,
+                &self.cqgb_prev,
+                &self.capgb_prev_half,
+            ],
+        ]
+    }
+
     pub(super) fn columns(&self) -> [(&'static str, &Vec<Value>); 33] {
         [
             ("vgs_prev", &self.vgs_prev),

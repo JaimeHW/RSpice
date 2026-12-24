@@ -13,15 +13,17 @@
 //! system, whose companion terms are far larger than the currents at a small
 //! step.
 
+use std::ops::Range;
+
 use rspice_matrix::SharedTeam;
 
 use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
-    add_branch_terms, add_currents, row_products, share, stored_columns, take,
+    add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
 };
 use super::transistor_load::{
     EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, Terminals, TransistorCharges,
-    TransistorPlace,
+    TransistorPlace, least_gate_allowance,
 };
 use super::*;
 use crate::NodeId;
@@ -132,8 +134,9 @@ pub(super) struct NetworkLoad {
     /// The nodes of each, close together: every iterate asks of every
     /// transistor whether they moved.
     terminals: Vec<Terminals>,
-    /// The transistors whose gates hold charge.
-    charged: Vec<u32>,
+    /// The transistors whose gates hold charge, in runs of at most
+    /// [`TRANSISTORS_PER_BATCH`].
+    charged: Vec<Range<usize>>,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the switches, the diodes and the transistors
@@ -410,10 +413,7 @@ impl NetworkLoad {
             junction_nodes,
             prepared: diodes.iter().map(PreparedDiode::of).collect(),
             charges: vec![TransistorCharges::default(); transistors.len()],
-            charged: (0u32..)
-                .zip(&transistors)
-                .filter_map(|(index, place)| place.gate_stores_charge().then_some(index))
-                .collect(),
+            charged: charged_runs(&transistors),
             terminals: transistors.iter().map(Terminals::of).collect(),
             transistors,
             first_switch,
@@ -1133,29 +1133,52 @@ impl NetworkLoad {
             return Some(None);
         };
         // The charge of every other gate stays zero.
-        let uncharged = (self.charged.len() < self.transistors.len())
-            .then(|| context.uncharged_gate_limit())
-            .flatten();
-        let limit_of = |batch: &[u32]| {
-            (batch.iter().map(|&index| index as usize))
-                .filter_map(|index| {
-                    let charges = &self.charges[index];
-                    self.transistors[index].truncation_limit(index, charges, history, &context)
-                })
-                .reduce(Value::min)
-        };
-        let batches = self.charged.chunks(TRANSISTORS_PER_BATCH);
-        let charged = if let Some(team) = &self.team {
-            let mut limits: Vec<_> = batches.map(|batch| (batch, None)).collect();
-            share(Some(team), limits.iter_mut(), |(batch, limit)| {
-                *limit = limit_of(batch);
-            });
-            (limits.into_iter().filter_map(|(_, limit)| limit)).reduce(Value::min)
+        let holding: usize = self.charged.iter().map(ExactSizeIterator::len).sum();
+        let uncharged = if holding < self.transistors.len() {
+            context.uncharged_gate_allowance()
         } else {
-            batches.filter_map(limit_of).reduce(Value::min)
+            Value::INFINITY
         };
-        Some(uncharged.into_iter().chain(charged).reduce(Value::min))
+        let least_of = |run: &Range<usize>| {
+            let (places, charges) = (&self.transistors[run.clone()], &self.charges[run.clone()]);
+            least_gate_allowance(run.start, places, charges, history, &context)
+        };
+        let charged = if let Some(team) = &self.team {
+            let mut runs: Vec<_> = (self.charged.iter())
+                .map(|run| (run, Value::INFINITY))
+                .collect();
+            share(Some(team), runs.iter_mut(), |(run, least)| {
+                *least = least_of(run);
+            });
+            (runs.into_iter().map(|(_, least)| least)).fold(uncharged, Value::min)
+        } else {
+            vectorized(|| {
+                self.charged
+                    .iter()
+                    .map(least_of)
+                    .fold(uncharged, Value::min)
+            })
+        };
+        Some(context.gate_limit(charged))
     }
+}
+
+/// The runs of transistors whose gates hold charge, none longer than
+/// [`TRANSISTORS_PER_BATCH`].
+fn charged_runs(transistors: &[TransistorPlace]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (index, transistor) in transistors.iter().enumerate() {
+        if !transistor.gate_stores_charge() {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.end == index && run.len() < TRANSISTORS_PER_BATCH => {
+                run.end += 1;
+            }
+            _ => runs.push(index..index + 1),
+        }
+    }
+    runs
 }
 
 /// `diode`, number `index`, at the step's solution, with the conductances of

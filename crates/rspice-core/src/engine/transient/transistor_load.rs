@@ -65,7 +65,7 @@ struct Linearization {
 #[derive(Clone, Copy, Default)]
 pub(super) struct TransistorCharges {
     /// Half of each Meyer capacitance; the next step averages with them.
-    halves: (Value, Value, Value),
+    halves: [Value; 3],
     branches: [MosfetChargeBranch; BRANCHES],
     /// What each branch carries at the terminals' own voltages.
     currents: [Value; BRANCHES],
@@ -221,7 +221,8 @@ impl TransistorPlace {
             history,
             Some(&self.constants),
             &mut charges.branches,
-        );
+        )
+        .into();
         charges.currents = charges.branches.map(|branch| branch.current);
         if through.terminal != through.evaluated {
             let (vgs, vds, vbs) = through.terminal;
@@ -356,24 +357,50 @@ impl TransistorPlace {
             *source += std::mem::take(bulk);
         }
     }
+}
 
-    /// The step the gate charges of transistor `index` allow.
-    pub(super) fn truncation_limit(
-        &self,
-        index: usize,
-        charges: &TransistorCharges,
-        history: &MosfetTransientHistory,
-        context: &NgspiceChargeTruncationContext,
-    ) -> Option<Value> {
-        let [gs, gd, gb, ..] = charges.branches;
-        context.mosfet_gate_limit(
-            index,
-            &[gs, gd, gb].map(|branch| (branch.charge, branch.current)),
-            charges.halves,
-            self.constants.overlap_capacitances(),
-            history,
-        )
+/// The least [`NgspiceChargeTruncationContext::allowance`] of the gate
+/// charges of the transistors at `places`, the first of which is number
+/// `first`, as an evaluation `found` them.
+pub(super) fn least_gate_allowance(
+    first: usize,
+    places: &[TransistorPlace],
+    found: &[TransistorCharges],
+    history: &MosfetTransientHistory,
+    context: &NgspiceChargeTruncationContext,
+) -> Value {
+    /// Transistors worked out together, few enough to stay at hand.
+    const RUN: usize = 64;
+    let [mut charge, mut current, mut scratch] = [[0.0; RUN]; 3];
+    let mut least = Value::INFINITY;
+    let runs = places.chunks(RUN).zip(found.chunks(RUN));
+    for (first, (places, found)) in (first..).step_by(RUN).zip(runs) {
+        let count = places.len();
+        for (branch, columns) in history.gate_columns().into_iter().enumerate() {
+            let [before @ .., halves] = columns.map(|column| &column[first..first + count]);
+            let now = charge.iter_mut().zip(&mut current);
+            let devices = places.iter().zip(found).zip(halves);
+            for ((charge, current), ((place, found), half)) in now.zip(devices) {
+                let overlap: [Value; 3] = place.constants.overlap_capacitances().into();
+                let capacitance = found.halves[branch] + half + overlap[branch];
+                // A charge limits the step where it has a capacitance, if of
+                // nothing; one without end does not.
+                *charge = if capacitance.is_finite() && capacitance >= 0.0 {
+                    found.branches[branch].charge
+                } else {
+                    Value::INFINITY
+                };
+                *current = found.branches[branch].current;
+            }
+            least = least.min(context.least_allowance(
+                &charge[..count],
+                &current[..count],
+                before,
+                &mut scratch,
+            ));
+        }
     }
+    least
 }
 
 /// The accepted history of a run of transistors.
@@ -445,9 +472,8 @@ impl<'a> HistoryPart<'a> {
     pub(super) fn accept(&mut self, places: &[TransistorPlace], found: &[TransistorCharges]) {
         for (index, (place, charges)) in places.iter().zip(found).enumerate() {
             let (gates, junctions) = charges.branches.split_at(3);
-            let halves = [charges.halves.0, charges.halves.1, charges.halves.2];
             for (([voltage, charge, current, kept], branch), half) in
-                (self.gates.iter_mut().zip(gates)).zip(halves)
+                (self.gates.iter_mut().zip(gates)).zip(charges.halves)
             {
                 voltage[index] = branch.voltage;
                 charge[index] = branch.charge;

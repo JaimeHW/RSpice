@@ -214,6 +214,24 @@ pub(super) fn take<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
     taken
 }
 
+/// Run `work` as compiled for 256-bit vectors where the processor has them.
+/// AVX2 has no fused multiply-add, so the arithmetic is the portable build's.
+#[inline(always)]
+pub(super) fn vectorized<R>(work: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2")]
+        fn wide<R>(work: impl FnOnce() -> R) -> R {
+            work()
+        }
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2, the one requirement of the call.
+            return unsafe { wide(work) };
+        }
+    }
+    work()
+}
+
 /// Do `work` on every piece: shared among `team`, or without one in order on
 /// the calling thread.
 #[inline]

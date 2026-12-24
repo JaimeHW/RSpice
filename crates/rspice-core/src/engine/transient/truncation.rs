@@ -380,10 +380,11 @@ impl NgspiceChargeTruncationContext {
             && difference.abs() + ample.rounding * largest <= ample.bound * error
     }
 
-    /// The step a charge allows, or twice this one where it allows more: a
-    /// step grows no further.
-    #[inline]
-    fn limit(&self, samples: ChargeSamples) -> Option<Value> {
+    /// The step a charge allows at order one, and the square of that step at
+    /// order two: infinite where the charge does not limit it. It has no
+    /// branches, so that a run of charges is worked out several at a time.
+    #[inline(always)]
+    fn allowance(&self, samples: ChargeSamples) -> Value {
         let ChargeSamples {
             q_curr,
             q_prev,
@@ -392,15 +393,10 @@ impl NgspiceChargeTruncationContext {
             cq_curr,
             cq_prev,
         } = samples;
-        let charge = q_curr.abs().max(q_prev.abs());
-        let rate = cq_curr.abs().max(cq_prev.abs());
-        if self.allows_twice_the_step(&samples, charge, rate) {
-            return Some(2.0 * self.dt);
-        }
-        let tol = self.tolerance(charge, rate);
-        if !tol.is_finite() || tol <= 0.0 {
-            return None;
-        }
+        let tol = self.tolerance(
+            q_curr.abs().max(q_prev.abs()),
+            cq_curr.abs().max(cq_prev.abs()),
+        );
 
         // This is the scalar expansion of ngspice's in-place divided-
         // difference triangle. Preserve its operation order so the optimized
@@ -416,27 +412,95 @@ impl NgspiceChargeTruncationContext {
             (d01 - d12) / self.first_span
         };
         let denom = self.current_abstol.max(self.factor * diff.abs());
-        if !denom.is_finite() || denom <= 0.0 {
-            return None;
+        let allowance = self.trtol * tol / denom;
+        let limits = |value: Value| value.is_finite() & (value > 0.0);
+        if limits(tol) & limits(denom) & limits(allowance) {
+            allowance
+        } else {
+            Value::INFINITY
         }
+    }
 
-        let mut limit = self.trtol * tol / denom;
-        if self.order >= 2 {
-            limit = limit.sqrt();
+    /// The step an [`Self::allowance`] stands for.
+    #[inline]
+    fn step_of(&self, allowance: Value) -> Option<Value> {
+        let limit = if self.order >= 2 {
+            allowance.sqrt()
+        } else {
+            allowance
+        };
+        limit.is_finite().then_some(limit)
+    }
+
+    /// The step a charge allows, or twice this one where it allows more: a
+    /// step grows no further.
+    #[inline]
+    fn limit(&self, samples: ChargeSamples) -> Option<Value> {
+        let charge = samples.q_curr.abs().max(samples.q_prev.abs());
+        let rate = samples.cq_curr.abs().max(samples.cq_prev.abs());
+        if self.allows_twice_the_step(&samples, charge, rate) {
+            return Some(2.0 * self.dt);
         }
-        (limit.is_finite() && limit > 0.0).then_some(limit)
+        self.step_of(self.allowance(samples))
+    }
+
+    /// The least [`Self::allowance`] of a run of charges, from their samples
+    /// at the candidate and the columns of their accepted history.
+    #[inline]
+    pub(super) fn least_allowance(
+        &self,
+        q_curr: &[Value],
+        cq_curr: &[Value],
+        [q_prev, q_prev_prev, q_prev_prev_prev, cq_prev]: [&[Value]; 4],
+        scratch: &mut [Value],
+    ) -> Value {
+        let count = q_curr.len();
+        let allowances = &mut scratch[..count];
+        let cq_curr = &cq_curr[..count];
+        let (q_prev, q_prev_prev) = (&q_prev[..count], &q_prev_prev[..count]);
+        let (q_prev_prev_prev, cq_prev) = (&q_prev_prev_prev[..count], &cq_prev[..count]);
+        for (index, allowance) in allowances.iter_mut().enumerate() {
+            *allowance = self.allowance(ChargeSamples {
+                q_curr: q_curr[index],
+                q_prev: q_prev[index],
+                q_prev_prev: q_prev_prev[index],
+                q_prev_prev_prev: q_prev_prev_prev[index],
+                cq_curr: cq_curr[index],
+                cq_prev: cq_prev[index],
+            });
+        }
+        let least = |least: Value, allowance: Value| {
+            if allowance < least { allowance } else { least }
+        };
+        let (fours, rest) = allowances.as_chunks::<4>();
+        let mut lanes = [Value::INFINITY; 4];
+        for four in fours {
+            for (lane, &allowance) in lanes.iter_mut().zip(four) {
+                *lane = least(*lane, allowance);
+            }
+        }
+        lanes
+            .into_iter()
+            .chain(rest.iter().copied())
+            .fold(Value::INFINITY, least)
     }
 
     /// What a gate allows that holds no charge.
-    pub(super) fn uncharged_gate_limit(&self) -> Option<Value> {
-        let limit = self.limit(ChargeSamples {
+    pub(super) fn uncharged_gate_allowance(&self) -> Value {
+        self.allowance(ChargeSamples {
             q_curr: 0.0,
             q_prev: 0.0,
             q_prev_prev: 0.0,
             q_prev_prev_prev: 0.0,
             cq_curr: 0.0,
             cq_prev: 0.0,
-        })?;
+        })
+    }
+
+    /// The step the least `allowance` of the gates stands for, at most twice
+    /// this one.
+    pub(super) fn gate_limit(&self, allowance: Value) -> Option<Value> {
+        let limit = self.step_of(allowance)?;
         Some(limit.min(2.0 * self.dt))
     }
 
@@ -498,73 +562,6 @@ impl NgspiceChargeTruncationContext {
             }
         }
         Some(limit)
-    }
-
-    /// The step the gate charges of transistor `idx` allow, from the `charges`
-    /// and currents an evaluation found, as
-    /// `Engine::mosfet_ngspice_truncation_limit` finds it from the solution.
-    /// `caps` are the halves of its Meyer capacitances there.
-    #[inline]
-    pub(super) fn mosfet_gate_limit(
-        &self,
-        idx: usize,
-        charges: &MosfetGateCompanionCharges,
-        caps: (Value, Value, Value),
-        overlap: (Value, Value, Value),
-        history: &MosfetTransientHistory,
-    ) -> Option<Value> {
-        let (cgs_ov, cgd_ov, cgb_ov) = overlap;
-        let capacitances = [
-            caps.0 + history.capgs_prev_half[idx] + cgs_ov,
-            caps.1 + history.capgd_prev_half[idx] + cgd_ov,
-            caps.2 + history.capgb_prev_half[idx] + cgb_ov,
-        ];
-        let histories = [
-            (
-                history.qgs_prev[idx],
-                history.qgs_prev_prev[idx],
-                history.qgs_prev_prev_prev[idx],
-                history.cqgs_prev[idx],
-            ),
-            (
-                history.qgd_prev[idx],
-                history.qgd_prev_prev[idx],
-                history.qgd_prev_prev_prev[idx],
-                history.cqgd_prev[idx],
-            ),
-            (
-                history.qgb_prev[idx],
-                history.qgb_prev_prev[idx],
-                history.qgb_prev_prev_prev[idx],
-                history.cqgb_prev[idx],
-            ),
-        ];
-
-        let mut limit = 2.0 * self.dt;
-        let mut found_branch = false;
-        for branch in 0..3 {
-            let capacitance = capacitances[branch];
-            // A branch without capacitance has a charge that stays zero, which
-            // `Engine::mosfet_ngspice_truncation_limit` walks as well.
-            if !capacitance.is_finite() || capacitance < 0.0 {
-                continue;
-            }
-            let (q_curr, cq_curr) = charges[branch];
-            let (q_prev, q_prev_prev, q_prev_prev_prev, cq_prev) = histories[branch];
-            let Some(branch_limit) = self.limit(ChargeSamples {
-                q_curr,
-                q_prev,
-                q_prev_prev,
-                q_prev_prev_prev,
-                cq_curr,
-                cq_prev,
-            }) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
-        }
-        found_branch.then_some(limit)
     }
 }
 
