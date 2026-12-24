@@ -11219,6 +11219,8 @@ impl Engine {
                         uses_xyce_damped_solver,
                     );
                 let mut solved_weighted_correction_norm = None;
+                // The extended solves are the sparse path's.
+                let prefer_dense_solver = prefer_dense_solver && !matrix.extends_unsettled_solves();
                 let solve_result: Result<(), rspice_matrix::SolverError> = if let Some(direct_rhs) =
                     direct_correction_rhs
                 {
@@ -11798,6 +11800,10 @@ impl Engine {
                                     &mut correction_rhs,
                                 ))
                             };
+                            // Every load's own residual misses what a solve
+                            // lost to the rounding of its pivots.
+                            residual_converged_for_acceptance = residual_converged_for_acceptance
+                                && self.newton_solve_settled(&circuit, &mut matrix, &new_solution);
                             residual_mixed_inspection = circuit.take_mixed_inspection_record();
                             total_postsolve_residual_nanos +=
                                 postsolve_residual_start.elapsed().as_nanos();

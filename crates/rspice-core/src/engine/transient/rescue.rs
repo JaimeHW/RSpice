@@ -329,7 +329,8 @@ impl Engine {
                 // `accepted_merit` came from the raw physical probe. The
                 // committed Newton stamp may be affine-limited and therefore
                 // cannot replace the physical residual as an acceptance test.
-                let residual_converged = accepted_merit <= 1.0;
+                let residual_converged =
+                    accepted_merit <= 1.0 && self.newton_solve_settled(circuit, matrix, &accepted);
                 iterate = accepted;
                 if circuit.has_nonlinear_devices() {
                     circuit.update_nonlinear(&iterate);

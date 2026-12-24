@@ -683,6 +683,11 @@ impl NetworkLoad {
                 }
             });
         }
+        // A transistor's slopes are sums themselves, rounded before they get
+        // here.
+        if self.transistors.is_empty() {
+            matrix.vouch_for_exact_sums();
+        }
     }
 
     /// Sum the residual of every row at the evaluated iterate and judge the

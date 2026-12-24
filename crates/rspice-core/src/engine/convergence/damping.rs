@@ -807,7 +807,9 @@ impl Engine {
             let residual_only_acceptable =
                 residual_converged && circuit.has_jfet_gate_generation_branches();
 
-            residual_converged && (fixed_point_converged || residual_only_acceptable)
+            residual_converged
+                && (fixed_point_converged || residual_only_acceptable)
+                && self.newton_solve_settled(circuit, probe, &next_solution)
         });
         circuit.restore_nonlinear_state(snapshot);
         verdict

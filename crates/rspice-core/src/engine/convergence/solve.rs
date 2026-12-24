@@ -10,7 +10,7 @@ pub(in crate::engine::convergence) const SINGULAR_ROWS_SHOWN: usize = 8;
 
 /// The largest system whose Newton solve keeps the strict backward-error
 /// certificate; a DC solve that misses it is retried in extended precision.
-const EXTENDED_PRECISION_RETRY_UNKNOWNS: usize = 128;
+pub(in crate::engine::convergence) const EXTENDED_PRECISION_RETRY_UNKNOWNS: usize = 128;
 
 /// Whether a DC linear solve keeps the strict backward-error certificate.
 ///
@@ -1542,13 +1542,45 @@ impl Engine {
         projection: NoGainProjection,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
-        let solution = self.solve_nonlinear_with_guess_unchecked(
+        let extendable = circuit.matrix_size() <= EXTENDED_PRECISION_RETRY_UNKNOWNS
+            && !matrix.extends_unsettled_solves();
+        let entry_state = extendable.then(|| circuit.nonlinear_state_snapshot());
+        let mut stalled = false;
+        let mut solved = self.solve_nonlinear_with_guess_unchecked(
             circuit,
             matrix,
             initial_guess,
             projection,
             abort,
-        )?;
+            &mut stalled,
+        );
+        // Rounding stops every stage of every aid alike. A conductance whose
+        // rounding exceeds everything else at its nodes leaves the system
+        // singular in working precision. One that does not still moves a node
+        // held by picosiemens, between two blocked junctions say, by more
+        // than its correction may be, so Newton stalls on an iterate that has
+        // settled. The stamps' exact sums may hold what was rounded away.
+        if let Some(entry_state) = entry_state
+            && solved
+                .as_ref()
+                .is_err_and(Self::is_recoverable_startup_error)
+            && (stalled || matrix.found_singular_system())
+        {
+            log::info!(
+                "The operating point was not found in working precision. It is solved again in extended precision."
+            );
+            matrix.extend_unsettled_solves();
+            circuit.restore_nonlinear_state(entry_state);
+            solved = self.solve_nonlinear_with_guess_unchecked(
+                circuit,
+                matrix,
+                initial_guess,
+                projection,
+                abort,
+                &mut stalled,
+            );
+        }
+        let solution = solved?;
         self.check_settled_compact_model_private_nodes(circuit, &solution)?;
         Ok(solution)
     }
@@ -1649,6 +1681,7 @@ impl Engine {
         initial_guess: Option<&[Value]>,
         projection: NoGainProjection,
         abort: &dyn AbortSignal,
+        stalled: &mut bool,
     ) -> Result<Option<Vec<Value>>, SimulationError> {
         self.attempt_at_zero_dc_nodal_floor(circuit, matrix, abort, &mut |circuit, matrix| {
             self.solve_nonlinear_with_guess_unchecked(
@@ -1657,6 +1690,7 @@ impl Engine {
                 initial_guess,
                 projection,
                 abort,
+                stalled,
             )
         })
     }
@@ -1918,6 +1952,8 @@ impl Engine {
         ) && !(aids_enabled && circuit.matrix_size() <= Self::DC_LIMIT_CYCLE_MAX_TRACKED_VALUES)
     }
 
+    /// Sets `stalled` when the direct Newton gives up on an iterate that has
+    /// settled and that its residual checks keep refusing.
     fn solve_nonlinear_with_guess_unchecked(
         &self,
         circuit: &mut CircuitData,
@@ -1925,6 +1961,7 @@ impl Engine {
         initial_guess: Option<&[Value]>,
         projection: NoGainProjection,
         abort: &dyn AbortSignal,
+        stalled: &mut bool,
     ) -> Result<Vec<Value>, SimulationError> {
         if self.tries_zero_dc_nodal_floor(circuit)
             && let Some(solution) = self.solve_at_zero_dc_nodal_floor(
@@ -1933,6 +1970,7 @@ impl Engine {
                 initial_guess,
                 projection,
                 abort,
+                stalled,
             )?
         {
             return Ok(solution);
@@ -2241,6 +2279,7 @@ impl Engine {
                 residual_stall_iterations += 1;
                 if residual_stall_iterations >= Self::DC_RESIDUAL_STALL_LIMIT {
                     residual_stalled = true;
+                    *stalled = true;
                     break;
                 }
             } else {

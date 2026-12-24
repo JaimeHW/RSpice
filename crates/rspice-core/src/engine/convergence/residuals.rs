@@ -1,6 +1,6 @@
 //! Residual reconstruction, convergence checks, and nonlinear merit functions.
 
-use super::solve::DcSolve;
+use super::solve::{DcSolve, EXTENDED_PRECISION_RETRY_UNKNOWNS};
 use super::*;
 
 impl Engine {
@@ -427,10 +427,13 @@ impl Engine {
             // Xyce 7.10's DC NOX status test accepts the candidate when
             // the unscaled infinity norm of F=A*x-b is below RHSTOL
             // (1e-6 by default). It deliberately does not require the
-            // stricter fixed-point polish used by native RSpice.
+            // stricter fixed-point polish used by native RSpice. That norm
+            // cannot see a solve that lost its digits, so the solve that made
+            // the candidate must have settled.
             probe
                 .raw_residual_inf_norm(solution, rhs)
                 .is_ok_and(|norm| norm.is_finite() && norm < 1.0e-6)
+                && self.newton_solve_settled(circuit, probe, solution)
         } else {
             self.residual_probe_fixed_point_converged(circuit, probe, solution, rhs)
         }
@@ -591,7 +594,8 @@ impl Engine {
         if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
             return correction_rhs
                 .iter()
-                .all(|value| value.is_finite() && value.abs() < 1e-6);
+                .all(|value| value.is_finite() && value.abs() < 1e-6)
+                && self.newton_solve_settled(circuit, matrix, solution);
         }
         if !self
             .direct_operating_point_residual_norm(circuit, matrix, solution, correction_rhs)
@@ -610,6 +614,7 @@ impl Engine {
             DcSolve::Certified,
         )
         .is_err()
+            || !self.newton_solve_settled(circuit, matrix, &next)
         {
             return false;
         }
@@ -876,6 +881,9 @@ impl Engine {
         {
             return false;
         }
+        if !self.newton_solve_settled(circuit, probe, &next_solution) {
+            return false;
+        }
         let node_count = circuit
             .num_nodes()
             .min(solution.len())
@@ -892,6 +900,38 @@ impl Engine {
             self.voltage_reltol(),
         );
         fixed_point_converged || circuit.has_jfet_gate_generation_branches()
+    }
+
+    /// Whether the last linear solve of `matrix` knows the node voltages to
+    /// the node test an iterate passes.
+    ///
+    /// Newton's own tests cannot tell: a solve that stopped short of its
+    /// answer stops at the same place every time, which reads as a fixed
+    /// point, and its residual is lost in the rounding of the large terms.
+    /// After a refusal the matrix answers such a solve in extended precision,
+    /// where the system is small enough for that.
+    pub(in crate::engine) fn newton_solve_settled(
+        &self,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &[Value],
+    ) -> bool {
+        let Some(correction) = matrix.unsettled_correction() else {
+            return true;
+        };
+        let (reltol, abstol) = (self.voltage_reltol(), self.voltage_abstol());
+        let settled = (correction.iter().zip(solution))
+            .take(circuit.num_nodes())
+            .all(|(correction, value)| *correction <= reltol * value.abs() + abstol);
+        if !settled {
+            log::debug!(
+                "Refused an iterate whose linear solve still moved by more than the node voltage tolerance"
+            );
+            if solution.len() <= EXTENDED_PRECISION_RETRY_UNKNOWNS {
+                matrix.extend_unsettled_solves();
+            }
+        }
+        settled
     }
 
     #[inline]
@@ -976,7 +1016,10 @@ impl Engine {
     /// iterate that every other test accepted. The tolerances stay as they
     /// are: the refined iterate meets them or is refused like any other. A
     /// solution that already meets them is left alone, and so is one that a
-    /// step does not bring at least halfway closer.
+    /// step does not bring at least halfway closer. Factors that did not
+    /// settle their own answer are not asked for a correction: solving for it
+    /// would replace what the matrix reports of that answer. A correction that
+    /// did not settle is not used.
     pub(in crate::engine) fn refine_newton_solution(
         &self,
         circuit: &CircuitData,
@@ -986,7 +1029,9 @@ impl Engine {
     ) {
         const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
         // Xyce's tests hold the raw residual to its RHSTOL, never to a row.
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce
+            || matrix.unsettled_correction().is_some()
+        {
             return;
         }
         let mut residual = Vec::new();
@@ -999,6 +1044,7 @@ impl Engine {
                 .correction_rhs_into(rhs, solution, &mut residual)
                 .and_then(|()| matrix.solve_newton_into(&residual, &mut correction))
                 .is_err()
+                || matrix.unsettled_correction().is_some()
             {
                 return;
             }

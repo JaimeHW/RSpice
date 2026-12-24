@@ -4933,6 +4933,7 @@ impl Engine {
                         && device_converged
                         && linearized_residual_converged
                         && settled
+                        && self.newton_solve_settled(circuit, matrix, &new_solution)
                         && self.pss_check_physical_candidate(
                             circuit,
                             matrix,

@@ -162,3 +162,51 @@ fn a_bench_beside_an_equation_without_a_solution_is_refused() {
     let refused = Engine::new(SimulationConfig::default()).run_dc_op(&netlist);
     assert!(refused.is_err(), "v = 1 + v^2 has no real solution");
 }
+
+/// Saturated 2N3904 switches, each with two blocked diodes in series from
+/// ground to its base. The node between the diodes is held by some 1e-11 S.
+/// What the siemens around it round away moves that node by microvolts from
+/// one iterate to the next, and the test of a transistor whose base
+/// resistance falls with its current allows one. Whether every node passes is
+/// luck: six switches and eight stopped the direct Newton and every aid. The
+/// exact sums of the stamps are no aid of continuation, so they answer with
+/// every aid off as well.
+#[test]
+fn nodes_between_two_blocked_diodes_do_not_stop_the_operating_point() {
+    const CARDS: &str = ".model D916 D(IS=4n N=1.9 RS=0.6)\n\
+        .model M0 NPN(IS=4.56e-15 BF=223.2 VAF=102.3 IKF=0.2417 NK=0.5362 ISE=1.071e-15 \
+        NE=1.354 BR=4.425 ISC=1.206e-10 NC=1.989 IKR=0.001 RB=89.59 RBM=1.452 \
+        IRB=2.015e-05 RE=0.05512 RC=0.2225)\n";
+    for switches in 1..=8 {
+        let mut deck = format!("blocked diodes\n{CARDS}");
+        for i in 1..=switches {
+            let (collector, base) = (27.5 * f64::from(i), 1e3 * f64::from(i));
+            deck += &format!(
+                "VC{i} v{i} 0 3\nRC{i} v{i} c{i} {collector}\nVI{i} i{i} 0 10.9\n\
+                 RB{i} i{i} b{i} {base}\nQ{i} c{i} b{i} 0 M0\n\
+                 DA{i} 0 m{i} D916\nDB{i} m{i} b{i} D916\n"
+            );
+        }
+        let netlist = Netlist::parse(&(deck + ".op\n.end\n")).expect("the bench parses");
+        for aids in [true, false] {
+            let mut config = SimulationConfig::default();
+            config.convergence_config.source_stepping &= aids;
+            config.convergence_config.pseudo_transient &= aids;
+            config.convergence_config.gmin_stepping &= aids;
+            config.convergence_config.arc_length &= aids;
+            let point = Engine::new(config)
+                .run_dc_op(&netlist)
+                .unwrap_or_else(|error| panic!("{switches} switches, aids {aids}: {error}"));
+            for i in 1..=switches {
+                let node = |name: &str| point.try_voltage_named(&format!("{name}{i}")).unwrap();
+                // The same current through two equal diodes.
+                let (middle, base) = (node("m"), node("b"));
+                assert!(
+                    (middle - 0.5 * base).abs() <= 1e-3 * middle + 1e-6,
+                    "switch {i} of {switches}: {middle} V between the diodes, {base} V at the base"
+                );
+                assert!(node("c") < 0.2, "switch {i} of {switches} is saturated");
+            }
+        }
+    }
+}

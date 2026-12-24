@@ -446,10 +446,10 @@ impl Engine {
         if solution.len() != rhs.len() {
             return 0.0;
         }
-        let magnitudes: Vec<Value> = {
-            let (values, _) = matrix.values_and_remainders_mut();
-            values.iter().map(|value| value.abs()).collect()
-        };
+        let magnitudes: Vec<Value> = matrix
+            .stored_entries()
+            .map(|(_, _, value)| value.abs())
+            .collect();
         let state: Vec<Value> = solution.iter().map(|value| value.abs()).collect();
         let mut terms = Vec::new();
         if matrix
