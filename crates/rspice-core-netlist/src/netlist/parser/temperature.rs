@@ -114,7 +114,7 @@ impl ParserTemperatures {
             params.set_circuit_temperature(temp);
         }
         if let Some(tnom) = self.tnom {
-            params.set("TNOM", tnom);
+            params.set_temperature_default("TNOM", tnom);
         }
     }
 }

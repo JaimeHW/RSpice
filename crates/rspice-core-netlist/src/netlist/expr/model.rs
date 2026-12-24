@@ -262,10 +262,7 @@ impl<'a> ModelEvaluationContext<'a> {
         set_model_temperature_scalars(&mut params, current_temp_c, nominal_value);
         let mut ctx = Self::new(params, abort);
         let enclosing_binding = |name: &str| {
-            enclosing.has_any_parameter_binding(name)
-                && !MODEL_TEMPERATURE_PARAMETERS
-                    .iter()
-                    .any(|temperature| name.eq_ignore_ascii_case(temperature))
+            enclosing.has_any_parameter_binding(name) && !enclosing.is_model_temperature(name)
         };
         for (name, value) in model_params {
             check_abort(abort)?;
@@ -315,7 +312,9 @@ impl<'a> ModelEvaluationContext<'a> {
                         .insert(name.to_ascii_uppercase(), value);
                 }
             }
-            ctx.set_complex("TNOM", value);
+            if !enclosing_binding("TNOM") {
+                ctx.set_complex("TNOM", value);
+            }
             ctx.resolved_expressions.insert("TNOM".to_owned(), value);
         }
         if fixed_nominal {
@@ -376,12 +375,14 @@ fn check_abort(abort: &dyn AbortSignal) -> Result<(), ParameterResolutionError> 
     }
 }
 
+/// Give the names a model's expressions read the temperature by their values.
+/// A parameter of the deck named `VT` or `TNOM` keeps its own.
 #[doc(hidden)]
 pub fn set_model_temperature_scalars(ctx: &mut ParamContext, temp_c: Value, tnom_c: Value) {
     ctx.set("TEMP", temp_c);
     ctx.set("TEMPER", temp_c);
-    ctx.set("TNOM", tnom_c);
-    ctx.set(
+    ctx.set_temperature_default("TNOM", tnom_c);
+    ctx.set_temperature_default(
         "VT",
         crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(temp_c)),
     );

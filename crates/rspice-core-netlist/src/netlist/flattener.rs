@@ -3932,8 +3932,9 @@ impl<'a> Flattener<'a> {
         preserved_parameters.extend(
             super::expr::MODEL_TEMPERATURE_PARAMETERS
                 .into_iter()
-                .filter(|name| {
-                    kind != ScopedModelKind::External || scope.is_temperature_default(name)
+                .filter(|name| match kind {
+                    ScopedModelKind::External => scope.is_temperature_default(name),
+                    _ => scope.is_model_temperature(name),
                 })
                 .map(str::to_string),
         );
@@ -4167,7 +4168,7 @@ impl<'a> Flattener<'a> {
         } else {
             context.set("TEMP", temp);
             context.set("TEMPER", temp);
-            context.set("TNOM", tnom);
+            context.set_temperature_default("TNOM", tnom);
             Ok(context)
         }
     }

@@ -619,11 +619,13 @@ impl Engine {
         let name = step.name.to_ascii_uppercase();
         match step.target {
             StepTarget::Param => Ok(vec![format!("PARAM:{name}")]),
-            StepTarget::Temp => Ok(vec![
-                "PARAM:TEMP".to_string(),
-                "PARAM:TEMPER".to_string(),
-                "PARAM:VT".to_string(),
-            ]),
+            // `TEMPER` and `VT` follow the temperature unless the deck binds
+            // them, and are then targets of their own.
+            StepTarget::Temp => Ok(["TEMP", "TEMPER", "VT"]
+                .into_iter()
+                .filter(|name| *name == "TEMP" || netlist.params.is_temperature_default(name))
+                .map(|name| format!("PARAM:{name}"))
+                .collect()),
             StepTarget::Model => {
                 let explicit_param = step.param_name.as_deref().ok_or_else(|| {
                     SimulationError::Circuit(format!(
@@ -2672,6 +2674,31 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("Duplicate .STEP target"), "{message}");
         assert!(message.contains("MODEL:RMOD:RSH"), "{message}");
+    }
+
+    /// A `.step param` line declares its parameter, so `vt` is the deck's own
+    /// here with or without a `.param` line.
+    #[test]
+    fn a_parameter_named_vt_steps_beside_the_temperature() {
+        for declaration in [".param vt=1.5", "* no parameter"] {
+            let netlist = Netlist::parse(&format!(
+                "own parameter, not the thermal voltage\n\
+                 {declaration}\n\
+                 R1 out 0 {{1k*vt}}\n\
+                 .step param vt list 1 2\n\
+                 .step temp list 25 50\n\
+                 .end\n",
+            ))
+            .expect("deck parses");
+            Engine::new(SimulationConfig::default())
+                .plan_step_commands_with_abort(
+                    &netlist,
+                    &step_commands(&netlist),
+                    plan_limits(4),
+                    &NoAbort,
+                )
+                .unwrap_or_else(|error| panic!("{declaration}: {error}"));
+        }
     }
 
     #[test]

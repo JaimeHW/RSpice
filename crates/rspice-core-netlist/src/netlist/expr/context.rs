@@ -45,6 +45,7 @@ fn temperature_bit(key: &str) -> u8 {
         "TEMP" => 1,
         "TEMPER" => 2,
         "VT" => 4,
+        "TNOM" => 8,
         _ => 0,
     }
 }
@@ -472,16 +473,36 @@ impl ParamContext {
     pub fn set_temperature_defaults(&mut self, celsius: Value) {
         let vt = crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(celsius));
         for (name, value) in [("TEMP", celsius), ("TEMPER", celsius), ("VT", vt)] {
-            if self.is_temperature_default(name) {
-                self.set(name, value);
-                self.temperature_defaults |= temperature_bit(name);
-            }
+            self.set_temperature_default(name, value);
         }
     }
 
-    pub(crate) fn is_temperature_default(&self, name: &str) -> bool {
+    /// Give `name` the value the run has for it, unless the deck binds it.
+    pub(crate) fn set_temperature_default(&mut self, name: &str, value: Value) {
+        if self.is_temperature_default(name) {
+            self.set(name, value);
+            self.temperature_defaults |= temperature_bit(name);
+        }
+    }
+
+    /// Whether the run gives `name`, in capitals, its value here, or would:
+    /// the deck does not bind it.
+    #[doc(hidden)]
+    pub fn is_temperature_default(&self, name: &str) -> bool {
         self.temperature_defaults & temperature_bit(name) != 0
             || !self.has_any_parameter_binding(name)
+    }
+
+    /// Whether `name` in an expression of a model card means the temperature
+    /// the model is built at. A deck that binds `VT` or `TNOM` means its own
+    /// parameter, as in every other expression.
+    pub(crate) fn is_model_temperature(&self, name: &str) -> bool {
+        MODEL_TEMPERATURE_PARAMETERS
+            .into_iter()
+            .find(|parameter| name.eq_ignore_ascii_case(parameter))
+            .is_some_and(|parameter| {
+                matches!(parameter, "TEMP" | "TEMPER") || self.is_temperature_default(parameter)
+            })
     }
 
     /// Set a parameter value
@@ -1224,11 +1245,7 @@ impl ParamContext {
     ) -> Result<bool, super::BehavioralPreparationError> {
         self.expression_references_parameters_with_abort(
             expression,
-            |name| {
-                MODEL_TEMPERATURE_PARAMETERS
-                    .iter()
-                    .any(|parameter| name.eq_ignore_ascii_case(parameter))
-            },
+            |name| self.is_model_temperature(name),
             abort,
         )
     }

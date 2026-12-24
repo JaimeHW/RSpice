@@ -937,11 +937,11 @@ fn statistical_expression_context(
     for (name, value) in mismatch {
         context.set(name, *value);
     }
-    let temperature_celsius = crate::constants::kelvin_to_celsius(temperature_kelvin);
-    context.set("TEMP", temperature_celsius);
-    context.set("TEMPER", temperature_celsius);
-    context.set("TNOM", netlist.options.tnom.unwrap_or(27.0));
-    context.set("VT", crate::constants::thermal_voltage(temperature_kelvin));
+    crate::netlist::expr::set_model_temperature_scalars(
+        &mut context,
+        crate::constants::kelvin_to_celsius(temperature_kelvin),
+        netlist.options.tnom.unwrap_or(27.0),
+    );
     context.set(
         "GMIN",
         netlist.options.gmin.unwrap_or(crate::constants::GMIN),
