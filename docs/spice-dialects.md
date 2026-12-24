@@ -98,6 +98,19 @@ specified constants. Regenerate older transient and harmonic balance
 checkpoints after upgrading. Compare vendor measurements at matched
 thermal voltage when testing the same junction equation.
 
+Classic MOS levels 1 through 3 use the same current law by default.
+The engine exposes `SimulationConfig::classic_mos_model` for direct
+comparisons to archived Spice3 and Xyce models. Geometry defaults can
+still depend on the model card and its source.
+
+Noise referred to an input uses the gain from a unit excitation at that
+input. Other AC drives are suppressed for that gain calculation. The AC
+observations retain every authored excitation. The engine can explicitly
+select `NoiseReference::AcOutput` for the full differential AC response
+or `MosNoiseModel::FixedCurrent` for the fixed drain-current noise law.
+The default MOS noise calculation honors `NLEV`. Neither convention
+depends on the solver policy. The run summary records both choices.
+
 Grant write access to an existing directory with `--deck-output-dir`
 for control redirects, `.WAVE` or `.SAVEBIAS`. Add `--replace-deck-files`
 only when existing targets may be replaced or appended to. Use a fresh
@@ -115,7 +128,8 @@ Use `--hb-two-sided` for half-amplitude positive and negative bins.
   Check the summary when importing a project with existing
   `rspice_source`, `rspice_exp_repeat` or `rspice_statistics` markers.
 * The arithmetic of a common model and the choice of a model are
-  distinct checks. Model mapping, source timing, noise and startup
-  paths still require further equivalence studies. Run
+  distinct checks. In particular, diode breakdown and bipolar charge
+  equations, implicit source timing and initial conditions can depend
+  on interpretation. These mappings still need independent checks. Run
   `python tools/ci/check_dialect_boundary.py --inventory` for the current
   review list. The CI check guards the converted paths.
