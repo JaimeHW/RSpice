@@ -9618,6 +9618,107 @@ mod tests {
         assert_eq!(steps, 0);
     }
 
+    /// A ring of four nodes, whose factors fill in, and a node that a source
+    /// holds and whose current is the sixth unknown.
+    const RING: [(usize, usize, Value); 16] = [
+        (1, 1, 6.0),
+        (2, 2, 7.0),
+        (3, 3, 5.0),
+        (5, 5, 6.0),
+        (1, 2, -1.5),
+        (2, 1, -1.0),
+        (2, 3, -2.0),
+        (3, 2, -1.0),
+        (3, 5, -1.0),
+        (5, 3, -0.5),
+        (5, 1, -1.0),
+        (1, 5, -2.0),
+        (0, 0, 5.0),
+        (1, 0, -2.0),
+        (0, 4, 1.0),
+        (4, 0, 1.0),
+    ];
+
+    /// A system that goes by steps finds the answers, factors and verdicts it
+    /// would find by columns, also where the steps have to give up.
+    #[test]
+    fn steps_and_columns_find_the_same_bits() {
+        let ring = |own: Value, right: Value, left: Value| -> Vec<(usize, usize, Value)> {
+            let nodes = [1, 2, 3, 5];
+            let next = |at: usize| nodes[(at + 1) % 4];
+            (0..4)
+                .flat_map(|at| {
+                    let (node, next) = (nodes[at], next(at));
+                    [(node, node, own), (node, next, right), (next, node, left)]
+                })
+                .collect()
+        };
+        // Factors that overflow, a pivot that is zero, one that is too small
+        // and one that has lost its digits, and a value that is no number.
+        let upsets = [
+            ring(1.7e308, 1.7e308, -1.7e308),
+            vec![(4, 0, 0.0)],
+            vec![(4, 0, 1e-10)],
+            ring(2.0 + 1e-14, -1.0, -1.0),
+            vec![(3, 3, Value::NAN)],
+        ];
+        // The rows of a matrix this small are scaled, and go by columns.
+        for (scale, goes_by_steps) in [(1.0, true), (1e-310, false)] {
+            for (upset, miss) in upsets.iter().flat_map(|upset| {
+                [CertificateMiss::Refuse, CertificateMiss::ReturnToNewton].map(|miss| (upset, miss))
+            }) {
+                let entries = RING.map(|(row, col, value)| (row, col, value * scale));
+                let mut steps = StaticMatrix::from_triplets(6, 6, &entries).unwrap();
+                let mut columns = StaticMatrix::from_triplets(6, 6, &entries).unwrap();
+                columns.steps_allowed = false;
+                let (mut found, mut expected) = (Vec::new(), Vec::new());
+                for step in 0..32 {
+                    let changes = if step == 15 { upset.as_slice() } else { &[] };
+                    steps.clear_values();
+                    columns.clear_values();
+                    for (index, &(row, col, value)) in RING.iter().enumerate() {
+                        let change = changes.iter().find(|&&(r, c, _)| (r, c) == (row, col));
+                        let drift = 1.0 + 0.2 * (0.7 * step as Value + index as Value).sin();
+                        let value = change.map_or(value * drift, |change| change.2) * scale;
+                        steps.add(row, col, value);
+                        columns.add(row, col, value);
+                    }
+                    for drive in [1.0, -0.3] {
+                        let rhs = [0.0, -0.0, drive, 0.2, 5.0, -drive].map(|value| value * scale);
+                        let request = FactorizationRequest::Automatic;
+                        let taken = steps.solve_in_steps(&rhs, &mut found, request, miss);
+                        let by_steps = if taken {
+                            Ok(())
+                        } else {
+                            steps.solve_real_into(&rhs, &mut found, request, miss)
+                        };
+                        let by_columns =
+                            columns.solve_real_into(&rhs, &mut expected, request, miss);
+                        let state = |matrix: &StaticMatrix, outcome, solution: &[Value]| {
+                            let bits: Vec<_> =
+                                solution.iter().map(|value| value.to_bits()).collect();
+                            let (mark, factors) =
+                                (matrix.solver_mark(), matrix.capture_solver_checkpoint());
+                            format!("{outcome:?} {bits:?} {mark:?} {factors:?}")
+                        };
+                        match step {
+                            5..15 => assert_eq!(taken, goes_by_steps, "{step}"),
+                            15 if drive == 1.0 && miss == CertificateMiss::Refuse => {
+                                assert!(!taken, "{upset:?}");
+                            }
+                            _ => {}
+                        }
+                        assert_eq!(
+                            state(&steps, by_steps, &found),
+                            state(&columns, by_columns, &expected),
+                            "{upset:?} {miss:?} at {step}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Solves that are given up leave no trace, whether the factors they found
     /// were a pivot search's own or replayed its pivots.
     #[test]
