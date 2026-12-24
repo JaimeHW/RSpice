@@ -823,7 +823,14 @@ fn clone_netlist_with_abort(
         included_source_paths: source.included_source_paths.clone(),
         resolved_includes: source.resolved_includes.clone(),
         replay_context: None,
-        ast_overlay: Default::default(),
+        ast_overlay: super::NetlistAstOverlay {
+            input_profile: source.ast_overlay.input_profile,
+            profile_declarations: source.ast_overlay.profile_declarations.clone(),
+            caller_profile: source.ast_overlay.caller_profile,
+            caller_dialect: source.ast_overlay.caller_dialect,
+            caller_expressions: source.ast_overlay.caller_expressions,
+            ..Default::default()
+        },
         parameter_direction: None,
         parse_dialect: source.parse_dialect,
         skip_unreferenced_models: source.skip_unreferenced_models,

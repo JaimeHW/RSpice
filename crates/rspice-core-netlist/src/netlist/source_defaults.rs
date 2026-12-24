@@ -329,11 +329,10 @@ pub(super) fn bind_local_defaults(
             return Err(super::ParseError::Syntax {
                 line,
                 message: format!(
-                    "Source '{name}' omits {}. Its local default ({}) cannot be represented under the parent source rules ({}). Specify {} explicitly or use the same source profile in both files",
+                    "Source '{name}' omits {}. Its local default ({}) cannot be represented under the parent source rules ({}). Provide an explicit equivalent waveform or use the same source profile in both files",
                     field.label(),
                     rule.describe(),
-                    root.default_for(field).describe(),
-                    field.label()
+                    root.default_for(field).describe()
                 ),
             });
         }

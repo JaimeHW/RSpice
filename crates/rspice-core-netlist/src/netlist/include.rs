@@ -432,6 +432,8 @@ pub struct IncludeProcessor {
 #[derive(Debug)]
 struct PreparedSource {
     text: Arc<str>,
+    /// Filter once for all repeated includes and library selections.
+    may_declare: bool,
     spectre_names: Option<super::spectre_adapter::SpectreSourceNames>,
     /// Byte range of each line, split as [`str::lines`] splits the text.
     lines: Vec<std::ops::Range<usize>>,
@@ -472,6 +474,7 @@ impl PreparedSource {
             start += piece.len();
         }
         Ok(Self {
+            may_declare: super::parser::dialect::may_declare(&text),
             text,
             spectre_names,
             lines,
@@ -1995,8 +1998,12 @@ impl IncludeProcessor {
         abort: &dyn AbortSignal,
     ) -> Result<ExpandedSource, ParseWithAbortError> {
         use super::parser::dialect;
-        let declaration = if dialect::may_declare(&source.text) {
-            let (selected, _) = read_library_sections(&source.text, selected_section.as_slice())?;
+        let declaration = if source.may_declare {
+            let selected = if source.section_cards.is_empty() {
+                std::borrow::Cow::Borrowed(source.text.as_ref())
+            } else {
+                read_library_sections(&source.text, selected_section.as_slice())?.0
+            };
             let body_start = usize::from(
                 !strip_end_cards && !self.read_as_include && source.spectre_names.is_none(),
             );

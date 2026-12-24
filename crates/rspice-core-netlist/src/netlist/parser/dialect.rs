@@ -29,6 +29,30 @@ pub(crate) fn may_declare(input: &str) -> bool {
         .any(|(i, _)| i >= 6 && input.as_bytes()[i - 6..i].eq_ignore_ascii_case(b"rspice"))
 }
 
+/// Locate an option key on its actual continuation line. The logical-card
+/// reader joins trimmed segments with a single space.
+fn key_line(lines: &[&str], first: usize, offset: usize) -> usize {
+    let mut start = 0;
+    for (index, line) in lines.iter().enumerate().skip(first - 1) {
+        let text = strip_inline_semicolon_comment_with_non_semicolon_comments(line, true);
+        let mut segment = text.trim();
+        if segment.is_empty() || segment.starts_with('*') {
+            continue;
+        }
+        if index + 1 != first {
+            let Some(rest) = segment.strip_prefix('+') else {
+                break;
+            };
+            segment = rest.trim();
+        }
+        if offset < start + segment.len() {
+            return index + 1;
+        }
+        start += segment.len() + 1;
+    }
+    first
+}
+
 pub(crate) fn declaration(
     lines: &[&str],
     body_start: usize,
@@ -45,7 +69,15 @@ pub(crate) fn declaration(
         body_start,
         true,
         false,
-        |head| head.starts_with('.'),
+        |head| {
+            head.starts_with('.')
+                && (is_options_head(head)
+                    || head.eq_ignore_ascii_case(".control")
+                    || head.eq_ignore_ascii_case(".endc")
+                    || head.eq_ignore_ascii_case(".end")
+                    || head.eq_ignore_ascii_case(".alter")
+                    || conditionals::parse_conditional_directive(head).is_some())
+        },
         abort,
         |text, line| {
             if ended {
@@ -84,6 +116,7 @@ pub(crate) fn declaration(
                     stream.advance();
                     continue;
                 }
+                let offset = stream.peek().span.start;
                 let (key, _) = expect_option_key(&mut stream, line)?;
                 let has_equals = stream.consume(&TokenKind::Equals);
                 if !has_equals && option_package_key_is_known(&key.to_ascii_uppercase()) {
@@ -103,6 +136,8 @@ pub(crate) fn declaration(
                     }
                     continue;
                 }
+                let card_start = line;
+                let line = key_line(lines, card_start, offset);
                 if conditional_depth != 0 {
                     return Err(ParseError::Syntax {
                         line,
@@ -130,7 +165,8 @@ pub(crate) fn declaration(
                     continue;
                 };
                 if dialect == SpiceInputProfile::Xyce
-                    && xyce_physical_line_is_comment(lines[line - 1])
+                    && (xyce_physical_line_is_comment(lines[card_start - 1])
+                        || xyce_physical_line_is_comment(lines[line - 1]))
                 {
                     return Err(ParseError::Syntax { line, message:
                         "An indented RSPICE_DIALECT=XYCE would be a comment. Start .OPTIONS in column one".into() });
@@ -409,7 +445,7 @@ mod tests {
                 .iter()
                 .find(|d| d.code == "spice-dialect-overridden")
                 .unwrap();
-            assert_eq!(warning.line, 4);
+            assert_eq!(warning.line, 5);
             assert!(warning.message.contains("rspice") && warning.message.contains("xyce"));
             let replay = native
                 .replay_root_source_with_parameter_overrides_and_abort(
@@ -430,6 +466,18 @@ mod tests {
             let netlist = parse(source, None, path);
             assert_eq!(netlist.options.spice_dialect, None);
             assert_eq!(netlist.params.get("p"), Some(100f64.ln()));
+        }
+    }
+
+    #[test]
+    fn continuation_origins_survive_comments_and_case_normalization() {
+        let deck = "title\n.options reltol=.001\n* source\n+  rspice_dialect=BEST\n.end\n";
+        for path in [false, true] {
+            let netlist = parse(deck, None, path);
+            let declarations = &netlist.ast_overlay().profile_declarations;
+            assert_eq!(declarations.len(), 1);
+            assert_eq!(declarations[0].origin.line, 4);
+            assert_eq!(declarations[0].profile.name(), "rspice");
         }
     }
 
