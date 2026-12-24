@@ -2923,17 +2923,39 @@ fn an_analog_event_takes_effect_at_its_instant() {
             "{what}: {actual:.9e}, expected {expected:.9e}"
         );
     };
+    let arrival = times
+        .iter()
+        .position(|&time| time == 550.0e-6)
+        .unwrap_or_else(|| panic!("no point at the delayed arrival: {times:?}"));
     // The delayed arrival at 550 us and the transition's end at 600 us are
-    // analog events too, and a step that lands on one is solved at order one:
-    // backward Euler over a step h leaves the capacitor (h / RC)^2 / 2 of what
-    // it still has to charge short. Two such steps of the largest size, 1 us,
-    // bound the error at 600 us; an event that acted one step late would miss
-    // by a hundred times as much.
-    let largest_step = 1.0e-6 / 1.0e-4_f64;
+    // events too, and the steps that land on them hold nothing of the change,
+    // so they keep order two. A trapezoidal step h leaves the capacitor
+    // (h / RC)^3 / 12 of what it still has to charge out, and a backward Euler
+    // step (h / RC)^2 / 2. Only the two steps that leave an event, its
+    // completion and the one after, are of order one. The sum over the steps
+    // taken is about 3.2e-6 at 600 us; landing on either event at order one
+    // would add 1e-5.
+    let left_out: f64 = times
+        .windows(2)
+        .enumerate()
+        .skip(event)
+        .take_while(|(_, step)| step[1] <= 600.0e-6)
+        .map(|(from, step)| {
+            let h = (step[1] - step[0]) / 1.0e-4;
+            if [event, arrival]
+                .iter()
+                .any(|&at| from == at || from == at + 1)
+            {
+                h.powi(2) / 2.0
+            } else {
+                h.powi(3) / 12.0
+            }
+        })
+        .sum();
     close(
         trace_at(times, c, 600.0e-6),
         1.0 - (-1.0f64).exp(),
-        largest_step.powi(2) * (-1.0f64).exp(),
+        left_out * (-1.0f64).exp(),
         "capacitor at 600 us",
     );
     close(trace_at(times, ti, 600.0e-6), 0.1, 1.0e-9, "idt at 600 us");
@@ -2955,13 +2977,175 @@ fn an_analog_event_takes_effect_at_its_instant() {
         0.0,
         "absdelay after arrival",
     );
-    let arrival = times
-        .iter()
-        .position(|&time| time == 550.0e-6)
-        .unwrap_or_else(|| panic!("no point at the delayed arrival: {times:?}"));
     assert_eq!(ad[arrival], 0.0, "the arrival solves its left limit");
 
     let _ = std::fs::remove_file(model);
+}
+
+/// Producers of analog events whose change waits for the step that leaves
+/// their instant, each at an instant of its own. V(in) is time over 100 us.
+const LEFT_LIMIT_EVENTS: &str = r#"
+`include "disciplines.vams"
+module va_left_limit(in, timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late);
+  input in;
+  output timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late;
+  electrical in, timed, crossed, passed, ramp, slewed, sampled, delayed, compared, late;
+  real t, c, a, x, y, l;
+  analog begin
+    @(timer(10u)) t = 1;
+    @(cross(V(in) - 0.15, +1)) c = 1;
+    @(above(V(in) - 0.2)) a = 1;
+    @(timer(25u)) x = 1;
+    @(cross(V(in) - 0.6, +1)) ;
+    y = V(in) > 0.6;
+    @(timer(65u)) l = 1;
+    @(timer(68u)) ;
+    V(timed) <+ t;
+    V(crossed) <+ c;
+    V(passed) <+ a;
+    V(ramp) <+ transition(x, 5u, 10u);
+    V(slewed) <+ slew(x, 100k, -100k);
+    V(sampled) <+ zi_nd(V(in), {1.0}, {1.0}, 45u, 3u, 0);
+    V(delayed) <+ absdelay(x, 25u);
+    V(compared) <+ transition(y, 0, 3u);
+    V(late) <+ l;
+  end
+endmodule
+"#;
+
+/// A step that lands on an analog event is solved at order two where the
+/// landing solve still holds the value from before the event, and at order one
+/// where it can already hold the event's change, which the trapezoidal rule
+/// would average into the interval and carry on past it. Of two events at one
+/// instant the more cautious decides.
+///
+/// The order is read off a resistor and capacitor beside the modules: over a
+/// step h the backward Euler rule leaves 1 / (1 + h/RC) of the charge still to
+/// come and the trapezoidal rule (1 - h/2RC) / (1 + h/2RC).
+#[test]
+fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_it() {
+    // Producers whose change is in the landing solve, and when they act.
+    let in_place = [
+        (
+            // Beside the timer `late` waits for.
+            "timed_condition",
+            65.0e-6,
+            "@(timer(65u)) ;\n V(out) <+ ($abstime >= 65u) ? 1 : 0;",
+        ),
+        (
+            // Its crossing is a few ulps before the timer of the other module
+            // at 68 us, so only the solve that lands there finds it.
+            "found_crossing",
+            68.0e-6,
+            "@(cross(V(in) - 0.679999999999999, +1)) ;\n \
+             V(out) <+ (V(in) > 0.679999999999999) ? 1 : 0;",
+        ),
+        (
+            "comparator",
+            72.0e-6,
+            "@(cross(V(in) - 0.72, +1)) ;\n V(out) <+ (V(in) > 0.72) ? 1 : 0;",
+        ),
+        (
+            "last_crossing",
+            77.0e-6,
+            "@(cross(V(in) - 0.77, +1)) ;\n V(out) <+ last_crossing(V(in) - 0.77, +1) > 0;",
+        ),
+        (
+            "instant_ramp",
+            80.0e-6,
+            "@(timer(70u)) x = 1;\n V(out) <+ transition(x, 10u);",
+        ),
+        (
+            "instant_sample",
+            85.0e-6,
+            "x = zi_nd(V(in) > 0.8, {1.0}, {1.0}, 85u, 0, 0);\n V(out) <+ x;",
+        ),
+        ("final_step", 95.0e-6, "@(final_step) x = 1;\n V(out) <+ x;"),
+    ];
+    let mut files = vec![write_model("left_limit_events", LEFT_LIMIT_EVENTS)];
+    let mut deck = format!(
+        "* steps onto analog events\n\
+         Vin in 0 PWL(0 0 100u 1)\n\
+         Vs s 0 PWL(0 0 1u 1)\n\
+         Rq s q 1k\n\
+         Cq q 0 20n\n\
+         X1 in timed crossed passed ramp slewed sampled delayed compared late va_left_limit\n\
+         .va \"{}\" va_left_limit\n",
+        deck_path(&files[0])
+    );
+    for (name, _, body) in in_place {
+        // The directive leaves a `transition` without times no duration.
+        let file = write_model(
+            &format!("in_place_{name}"),
+            &format!(
+                "`include \"disciplines.vams\"\n`default_transition 0\n\
+                 module va_{name}(in, out);\n input in; output out;\n electrical in, out;\n \
+                 real x;\n analog begin\n {body}\n end\nendmodule\n"
+            ),
+        );
+        deck.push_str(&format!(
+            "X{name} in {name} va_{name}\n.va \"{}\" va_{name}\n",
+            deck_path(&file)
+        ));
+        files.push(file);
+    }
+    deck.push_str(".end\n");
+    let netlist = Netlist::parse(&deck).expect("parse event landing deck");
+    let result = Engine::default()
+        .run_tran(&netlist, 95.0e-6, 1.0e-6)
+        .expect("event landing transient run");
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+
+    let times = &result.time;
+    let charge = node_series(&result.node_names, &result.voltages, "q");
+    // Whether the step onto `instant` was of order two, and `node` before the
+    // landing and at it.
+    let landing = |node: &str, instant: f64| {
+        // A crossing is landed a few ulps past its root and a slew ends an
+        // edge completion late.
+        let at = times
+            .iter()
+            .position(|&time| (time - instant).abs() <= 2.0e-12)
+            .unwrap_or_else(|| panic!("{node}: no point at {instant:e}: {times:?}"));
+        let step = (times[at] - times[at - 1]) / 2.0e-5;
+        let left = (1.0 - charge[at]) / (1.0 - charge[at - 1]);
+        let euler = (left - 1.0 / (1.0 + step)).abs();
+        let trapezoid = (left - (1.0 - 0.5 * step) / (1.0 + 0.5 * step)).abs();
+        assert!(
+            euler.min(trapezoid) <= 1.0e-3 * euler.max(trapezoid),
+            "{node}: a step of {step:e} RC follows neither rule: {euler:e}, {trapezoid:e}"
+        );
+        let output = node_series(&result.node_names, &result.voltages, node);
+        (trapezoid < euler, output[at - 1], output[at])
+    };
+
+    for (node, instant, value) in [
+        ("timed", 10.0e-6, 0.0),
+        ("crossed", 15.0e-6, 0.0),
+        ("passed", 20.0e-6, 0.0),
+        ("ramp", 30.0e-6, 0.0),
+        ("slewed", 35.0e-6, 1.0),
+        ("ramp", 40.0e-6, 1.0),
+        ("sampled", 45.0e-6, 0.0),
+        ("delayed", 50.0e-6, 0.0),
+        ("compared", 60.0e-6, 0.0),
+    ] {
+        let (order_two, _, at) = landing(node, instant);
+        assert!(order_two, "{node} at {instant:e}: dropped to order one");
+        assert!(
+            (at - value).abs() <= 1.0e-6,
+            "{node} at {instant:e}: {at}, expected {value}"
+        );
+    }
+    for (name, instant, _) in in_place {
+        let (order_two, before, at) = landing(name, instant);
+        assert!(!order_two, "{name}: the landing kept order two");
+        assert_eq!((before, at), (0.0, 1.0), "{name}: the change is landed on");
+    }
+    let (_, _, late) = landing("late", 65.0e-6);
+    assert_eq!(late, 0.0, "a timer's own value waits beside a condition's");
 }
 
 /// A run checkpointed before an analog event, at its instant (with the event
