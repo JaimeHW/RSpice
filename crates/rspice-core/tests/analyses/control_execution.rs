@@ -3359,8 +3359,12 @@ fn a_subcircuit_branch_reads_by_its_ngspice_flat_name() {
     assert!((printed(&presented[0])[0].y.samples[0].re + 2e-3).abs() < 1e-12);
 }
 
-/// What each `print` of a script prints for the bipolar deck the numbers
-/// below were read from, under ngspice's physical constants.
+// Reference measurements below use ngspice-46 with numdgt=14 and
+// .options TEMP=27.000101878086923 TNOM=27.000101878086923.
+// This matches kT/q at 27 °C with SI constants while keeping T/Tnom = 1.
+const Q1_BIAS_GM: f64 = 2.298_095_589_325_25e-2;
+
+/// Return the samples from each print in the bipolar deck.
 fn device_quantities(script: &str) -> Vec<Vec<Vec<ComplexValue>>> {
     let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice));
     let source = format!(
@@ -3392,18 +3396,16 @@ fn assert_quantity(column: &[ComplexValue], expected: &[f64], tolerance: f64) {
 }
 
 /// `@device[quantity]` after `op` is the device's value whether or not a
-/// `save` named it. ngspice-46 prints gm = 2.298115e-02, go = 2.623332e-05,
-/// gpi = 2.134915e-04, gmu = 1.000000e-12, ic = 6.252246e-04 and
-/// ib = 5.521936e-06, and an instance parameter answers too.
+/// `save` named it. An instance parameter answers too.
 #[test]
 fn print_and_let_read_a_device_quantity_after_an_operating_point() {
     let quantities = [
-        ("gm", 2.298115e-2),
-        ("go", 2.623332e-5),
-        ("gpi", 2.134915e-4),
-        ("gmu", 1.0e-12),
-        ("ic", 6.252246e-4),
-        ("ib", 5.521936e-6),
+        ("gm", Q1_BIAS_GM),
+        ("go", 2.623_309_998_188_91e-5),
+        ("gpi", 2.134_895_062_805_41e-4),
+        ("gmu", 1.000_000_000_204_22e-12),
+        ("ic", 6.252_192_642_296_92e-4),
+        ("ib", 5.521_886_609_115_27e-6),
     ];
     let names = quantities
         .iter()
@@ -3423,39 +3425,41 @@ fn print_and_let_read_a_device_quantity_after_an_operating_point() {
         "op\nlet x = @q1[gm]*2\nprint x\nprint @q1[gm]+@q1[go]\nprint @r1[resistance]\n\
          print @vcc[dc]\n",
     );
-    assert_quantity(&printed[0][0], &[4.596230e-2], 1.0e-6);
-    assert_quantity(&printed[1][0], &[2.300738e-2], 1.0e-6);
+    assert_quantity(&printed[0][0], &[4.596_191_178_650_50e-2], 1.0e-6);
+    assert_quantity(&printed[1][0], &[2.300_718_899_323_44e-2], 1.0e-6);
     assert_quantity(&printed[2][0], &[1000.0], 1.0e-12);
     assert_quantity(&printed[3][0], &[5.0], 1.0e-12);
 }
 
 /// A saved quantity is a vector of the plot; anything else is what the device
-/// was left holding, one value long. For `dc vb 0.6 0.8 0.1` ngspice-46 prints
-/// a saved gm of 5.481787e-04, 2.298066e-02, 2.757943e-01 and, unsaved,
-/// gm = 2.757943e-01 and go = 4.444552e-04; ngspice stops its sweep points
+/// was left holding, one value long. ngspice-46 stops its sweep points
 /// less tightly than the operating point, hence the wider tolerance.
 #[test]
 fn a_saved_quantity_is_a_vector_and_an_unsaved_one_the_last_state() {
     let printed = device_quantities("dc vb 0.6 0.8 0.1\nprint @q1[gm]\n");
-    assert_quantity(&printed[0][0], &[2.757943e-1], 5.0e-5);
+    assert_quantity(&printed[0][0], &[2.757_930_268_248_78e-1], 5.0e-5);
 
     let printed = device_quantities(
         "save @q1[gm]\ndc vb 0.6 0.8 0.1\nprint @q1[gm]\nprint @q1[go]\nprint v(c)+@q1[go]\n",
     );
     assert_quantity(
         &printed[0][0],
-        &[5.481787e-4, 2.298066e-2, 2.757943e-1],
+        &[
+            5.481_741_625_040_12e-4,
+            2.298_046_745_825_44e-2,
+            2.757_930_268_248_78e-1,
+        ],
         5.0e-5,
     );
-    assert_quantity(&printed[1][0], &[4.444552e-4], 5.0e-5);
+    assert_quantity(&printed[1][0], &[4.444_529_138_168_97e-4], 5.0e-5);
     assert_eq!(printed[2][0].len(), 3);
 
-    // ngspice-46: unsaved after `tran` or `ac`, 2.298115e-02, one value long;
+    // ngspice-46: unsaved after `tran` or `ac`, one bias value;
     // saved through a transient, a value per time point; saved through `ac`,
     // the one bias value, as complex data.
     for analysis in ["tran 0.1n 0.5n", "ac lin 2 1k 2k"] {
         let printed = device_quantities(&format!("{analysis}\nprint @q1[gm]\n"));
-        assert_quantity(&printed[0][0], &[2.298115e-2], 1.0e-6);
+        assert_quantity(&printed[0][0], &[Q1_BIAS_GM], 1.0e-6);
     }
     let printed =
         device_quantities("save @q1[gm] v(c)\ntran 0.1n 0.5n\nprint @q1[gm]\nprint v(c)\n");
@@ -3463,11 +3467,11 @@ fn a_saved_quantity_is_a_vector_and_an_unsaved_one_the_last_state() {
     assert_eq!(printed[0][0].len(), printed[1][0].len());
     assert_quantity(
         &printed[0][0][printed[0][0].len() - 1..],
-        &[2.298115e-2],
+        &[Q1_BIAS_GM],
         1.0e-6,
     );
     let printed = device_quantities("save @q1[gm] v(c)\nac lin 2 1k 2k\nprint @q1[gm]\n");
-    assert_quantity(&printed[0][0], &[2.298115e-2], 1.0e-6);
+    assert_quantity(&printed[0][0], &[Q1_BIAS_GM], 1.0e-6);
 }
 
 /// The state is the last analysis's whichever plot is current. After `op`
@@ -3476,8 +3480,8 @@ fn a_saved_quantity_is_a_vector_and_an_unsaved_one_the_last_state() {
 fn a_device_quantity_follows_the_last_analysis_not_the_current_plot() {
     let printed =
         device_quantities("op\ndc vb 0.6 0.8 0.1\nsetplot op1\nprint @q1[gm]\nprint op1.@q1[gm]\n");
-    assert_quantity(&printed[0][0], &[2.757943e-1], 5.0e-5);
-    assert_quantity(&printed[1][0], &[2.757943e-1], 5.0e-5);
+    assert_quantity(&printed[0][0], &[2.757_930_268_248_78e-1], 5.0e-5);
+    assert_quantity(&printed[1][0], &[2.757_930_268_248_78e-1], 5.0e-5);
 }
 
 #[test]
@@ -3707,7 +3711,7 @@ fn write_lists_a_saved_device_quantity() {
         ascii_raw(text)[0]
             .values
             .iter()
-            .any(|row| row.iter().any(|value| (value - 2.298115e-2).abs() < 1e-7))
+            .any(|row| row.iter().any(|value| (value - Q1_BIAS_GM).abs() < 1e-7))
     );
 }
 

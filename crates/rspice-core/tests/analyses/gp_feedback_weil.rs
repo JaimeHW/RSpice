@@ -66,7 +66,18 @@ impl Case {
     }
 
     fn netlist(&self, polarity: f64) -> Netlist {
-        Netlist::parse(&self.source(polarity)).unwrap()
+        // The recorded decks use ngspice-46's k/q at T = Tnom = 300.15 K.
+        // Match their thermal voltage and T/Tnom with SI constants so that
+        // the discrete Weil response can use every original sample unchanged.
+        let ng46_k_over_q = 1.380_648_52e-23 / 1.602_176_620_8e-19;
+        let si_k_over_q = 1.380_649e-23 / 1.602_176_634e-19;
+        let temp_c = 300.15 * ng46_k_over_q / si_k_over_q - 273.15;
+        let source = self.source(polarity);
+        assert!(source.contains("TNOM=27)") && source.contains(".options TEMP=27 "));
+        let source = source
+            .replace("TNOM=27)", &format!("TNOM={temp_c})"))
+            .replace(".options TEMP=27 ", &format!(".options TEMP={temp_c} "));
+        Netlist::parse(&source).unwrap()
     }
 
     fn rows(&self) -> Vec<[f64; 6]> {
