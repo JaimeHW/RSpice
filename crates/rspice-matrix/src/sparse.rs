@@ -8,7 +8,7 @@
 
 use crate::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy,
-    FactorizationRequest, NumericFactorizationPolicy, RealSolverBackend, SolverError,
+    FactorizationRequest, NumericFactorizationPolicy, PivotRepairs, RealSolverBackend, SolverError,
     SolverOptions, Value, partial_pivot::PartialPivotLu,
 };
 use faer::dyn_stack::{MemBuffer, MemStack};
@@ -301,6 +301,7 @@ impl MatrixStampError {
 pub struct SolverMark {
     pivot_searches: u64,
     replays_pivots: bool,
+    repairs: PivotRepairs,
     remainders: RemainderTracking,
     found_singular_system: bool,
 }
@@ -320,8 +321,8 @@ impl SolverMark {
 /// and the matrix's current stamp values are not part of this image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticMatrixSolverCheckpoint {
-    /// Numeric and symbolic reconstruction contract version: 2 since the image
-    /// carries the remainder tracking.
+    /// Numeric and symbolic reconstruction contract version: 3 since the image
+    /// carries the pivots' repairs.
     pub version: u32,
     /// Whether the matrix kept its stamps' rounding remainders. A Newton
     /// correction's residual reads them while it does, so a matrix restored
@@ -375,7 +376,7 @@ impl StaticMatrixSolverCheckpoint {
             SolverError::InvalidCircuit(format!("invalid sparse-solver checkpoint: {detail}"))
         };
         let n = self.dimension;
-        if self.version != 2
+        if self.version != 3
             || n == 0
             || n > u32::MAX as usize
             || n.checked_add(1) != Some(self.col_ptr.len())
@@ -1031,14 +1032,15 @@ fn apply_klu_numeric_action(
 }
 
 /// Factor a Newton iterate with the ordinary factors: replay the pivots they
-/// hold, or choose fresh ones when those meet a zero or overflow. Pivots that
-/// would let the elements grow to the factors' damage are refused with
-/// `PivotGrowth`.
+/// hold, or choose fresh ones when a search is due or those meet a zero or
+/// overflow. Pivots that would let the elements grow to the factors' damage
+/// are refused with `PivotGrowth`.
 fn factor_newton_iterate(
     backend: &mut crate::KluSolver,
     values: &[Value],
+    search_due: bool,
 ) -> Result<(), SolverError> {
-    if backend.is_factored() {
+    if backend.is_factored() && !search_due {
         match backend.refactor_keeping_nonzero_pivots(values) {
             Err(SolverError::PivotGrowth | SolverError::Overflow) => {}
             refactored => return refactored,
@@ -3110,7 +3112,7 @@ impl StaticMatrix {
             .as_ref()
             .and_then(crate::KluSolver::capture_numeric_checkpoint);
         let checkpoint = StaticMatrixSolverCheckpoint {
-            version: 2,
+            version: 3,
             remainders: self.remainders,
             dimension: self.nrows,
             col_ptr: self.csc.col_ptr().to_vec(),
@@ -3221,6 +3223,7 @@ impl StaticMatrix {
         SolverMark {
             pivot_searches: self.pivot_searches,
             replays_pivots: (self.klu.as_ref()).is_some_and(crate::KluSolver::replays_pivots),
+            repairs: (self.klu.as_ref()).map_or_else(Default::default, crate::KluSolver::repairs),
             remainders: self.remainders,
             found_singular_system: self.found_singular_system,
         }
@@ -3234,7 +3237,21 @@ impl StaticMatrix {
         mark: SolverMark,
         pivots: &StaticMatrixSolverCheckpoint,
     ) -> Result<(), SolverError> {
+        let found = self.solver_mark();
+        if let Some(backend) = &mut self.klu {
+            backend.set_repairs(mark.repairs);
+        }
+        if (SolverMark {
+            repairs: mark.repairs,
+            ..found
+        }) == mark
+        {
+            return Ok(());
+        }
         self.restore_solver_checkpoint(pivots)?;
+        if let Some(backend) = &mut self.klu {
+            backend.set_repairs(mark.repairs);
+        }
         if mark.replays_pivots {
             // The factors of the mark are gone, and the next solve replays its
             // pivots on its own values.
@@ -5926,6 +5943,14 @@ impl StaticMatrix {
             solver_options.numeric_factorization,
             factorization,
         )?;
+        let search_due = factorization == FactorizationRequest::Automatic
+            && !faithful
+            && backend.search_is_due();
+        let action = if search_due {
+            KluNumericAction::Factor
+        } else {
+            action
+        };
         let (col_ptr, row_idx, factor_values) = prepare_klu_input(
             solver_options.circuit_lu_orientation,
             csc,
@@ -5946,7 +5971,7 @@ impl StaticMatrix {
         }
         let newton = any_pivots && action != KluNumericAction::Reuse;
         let factored = if newton {
-            factor_newton_iterate(backend, factor_values)
+            factor_newton_iterate(backend, factor_values, search_due)
         } else {
             apply_klu_numeric_action(
                 backend,
@@ -5956,6 +5981,9 @@ impl StaticMatrix {
                 miss == CertificateMiss::ReturnToNewton,
             )
         };
+        if search_due {
+            backend.settle_repairs();
+        }
         *pivot_searches += u64::from(pivots_replaced(backend, action));
         if newton && matches!(factored, Err(SolverError::PivotGrowth)) {
             return Ok(OrdinaryPivots::Unsuited(None));
@@ -6121,9 +6149,9 @@ impl StaticMatrix {
         // componentwise backward error comparable to the equilibrated faer
         // backend. Failure falls through to faer instead of exposing a
         // finite-but-inaccurate circuit state.
-        const MAX_KLU_REFINEMENTS: usize = 5;
+        const MAX_KLU_REFINEMENTS: u32 = 5;
         const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
-        for _ in 0..MAX_KLU_REFINEMENTS {
+        for step in 1..=MAX_KLU_REFINEMENTS {
             let correction_result = match backend_operation {
                 RealSolveOp::Normal => backend.solve(residual_scratch, klu_correction_scratch),
                 RealSolveOp::Transpose => {
@@ -6164,6 +6192,7 @@ impl StaticMatrix {
                 Err(_) => return Ok(OrdinaryPivots::Refused),
             };
             if refined_error.accepted() {
+                backend.note_repair(step);
                 return Ok(OrdinaryPivots::Answered);
             }
             candidate_error = refined_error;
@@ -9370,6 +9399,93 @@ fn solve_gauss_extended(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A converter of a switch, a diode's conductance, an inductor and a
+    /// capacitor, whose first pivots are those of its operating point, where
+    /// the inductor is a short.
+    fn converter() -> StaticMatrix {
+        let mut entries = Vec::new();
+        for (row, col) in [
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            (1, 1),
+            (0, 3),
+            (3, 0),
+            (1, 4),
+            (4, 1),
+        ] {
+            entries.push((row, col, 0.0));
+        }
+        for (row, col) in [(2, 2), (2, 4), (4, 2), (4, 4)] {
+            entries.push((row, col, 0.0));
+        }
+        StaticMatrix::from_triplets(5, 5, &entries).unwrap()
+    }
+
+    /// Solve [`converter`] with a time step's companion conductance `rate` and
+    /// the switch on or off.
+    fn solve_converter(matrix: &mut StaticMatrix, rate: Value, on: bool, drive: Value) -> Vec<u64> {
+        let (switch, diode) = if on { (20.0, 1e-9) } else { (1e-6, 35.0) };
+        matrix.clear_values();
+        for (row, col, value) in [
+            (0, 0, switch),
+            (0, 1, -switch),
+            (1, 0, -switch),
+            (1, 1, switch + diode),
+            (0, 3, 1.0),
+            (3, 0, 1.0),
+            (1, 4, 1.0),
+            (4, 1, 1.0),
+            (2, 2, 0.1 + 47e-6 * rate),
+            (2, 4, -1.0),
+            (4, 2, -1.0),
+            (4, 4, -22e-6 * rate),
+        ] {
+            matrix.add(row, col, value);
+        }
+        let rhs = [
+            0.0,
+            0.7 * diode,
+            47e-6 * rate * drive,
+            12.0,
+            -22e-6 * rate * 0.3 * drive,
+        ];
+        let solution = matrix.solve(&rhs).unwrap();
+        solution.iter().map(|value| value.to_bits()).collect()
+    }
+
+    /// Pivots that keep needing repair are searched for again, after which
+    /// the solves need none, and a run resumed on the way goes the same way.
+    #[test]
+    fn pivots_that_keep_needing_repair_are_searched_for_again() {
+        let mut matrix = converter();
+        solve_converter(&mut matrix, 0.0, false, 5.0);
+        let searches = matrix.pivot_searches;
+        let mut resumed = None;
+        let mut steps = 0;
+        for step in 0..2000 {
+            let solve = |matrix: &mut StaticMatrix| {
+                let drive = 5.0 + (step as Value * 0.37).sin();
+                solve_converter(matrix, 4e7 * (1.0 + 0.1 * drive), step % 20 < 8, drive)
+            };
+            let bits = solve(&mut matrix);
+            if let Some(resumed) = &mut resumed {
+                assert_eq!(solve(resumed), bits, "{step}");
+            }
+            let repairs = matrix.solver_mark().repairs;
+            if repairs.steps == 2 && resumed.is_none() {
+                let mut copy = converter();
+                copy.restore_solver_checkpoint(&matrix.capture_solver_checkpoint().unwrap())
+                    .unwrap();
+                resumed = Some(copy);
+            }
+            steps = repairs.steps;
+        }
+        assert!(resumed.is_some());
+        assert_eq!(matrix.pivot_searches, searches + 1);
+        assert_eq!(steps, 0);
+    }
 
     /// Solves that are given up leave no trace, whether the factors they found
     /// were a pivot search's own or replayed its pivots.

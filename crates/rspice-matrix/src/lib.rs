@@ -26,7 +26,7 @@ pub use dense_eigen::{
     qualified_dense_eigenspectrum,
 };
 pub use dense_qr::HouseholderQr;
-pub use klu::{KluDiagnostics, KluNumericCheckpoint, KluSolver};
+pub use klu::{KluDiagnostics, KluNumericCheckpoint, KluSolver, PivotRepairs};
 pub use sparse::{
     ComplexMatrix, ComplexTransposeBackwardErrorReport, CscIndex, CscPatternToken,
     LinearSolvePhaseTimes, RemainderTracking, SolverMark, SparseLuSolver, StaticMatrix,

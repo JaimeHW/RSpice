@@ -86,6 +86,9 @@ const REFACTOR_PIVOT_TOL: Value = 1e-8;
 /// held by picosiemens otherwise settles 0.7% off.
 pub(crate) const CANCELLED_PIVOT_RATIO: Value = 1e-12;
 
+/// A pivot search is not weighed against fewer refinement steps than this.
+const FEWEST_REPAIRS: u32 = 4;
+
 /// Reciprocal pivot growth below `sqrt(eps)` marks a pivot sequence that
 /// threshold pivoting chose to the factors' numerical damage.
 #[inline]
@@ -123,6 +126,32 @@ pub struct KluDiagnostics {
     pub max_abs_pivot: Value,
 }
 
+/// What the pivots at hand have cost in repairs: refinement steps for solves
+/// whose backward error they left too large.
+///
+/// Replayed pivots grow poor as the matrix leaves the values they were chosen
+/// for. An inductor's branch has no diagonal at the operating point, and a
+/// switch changes its conductance a billionfold. Their solves stay correct, at
+/// the price of a refinement step each, so once those steps come to the work of
+/// another pivot search, the next factorization makes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PivotRepairs {
+    /// The refinement steps since a search was last made for their sake.
+    pub steps: u32,
+    /// How many searches' work the steps are to come to before the next one:
+    /// one, and twice as many after each that chose the same pivots again.
+    pub patience: u32,
+}
+
+impl Default for PivotRepairs {
+    fn default() -> Self {
+        Self {
+            steps: 0,
+            patience: 1,
+        }
+    }
+}
+
 /// Accepted numeric factors, in their original elimination order.
 ///
 /// Symbolic analysis and scratch buffers are reconstructed from the live
@@ -149,6 +178,8 @@ pub struct KluNumericCheckpoint {
     pub row_scale: Vec<Value>,
     /// Retained factorization quality indicators used by later refactors.
     pub diagnostics: KluDiagnostics,
+    /// What decides when the pivots are searched for again.
+    pub repairs: PivotRepairs,
 }
 
 impl KluNumericCheckpoint {
@@ -165,6 +196,9 @@ impl KluNumericCheckpoint {
             || n.checked_add(1) != Some(self.u_col_ptr.len())
         {
             return Err(invalid("dimension mismatch"));
+        }
+        if self.repairs.patience == 0 {
+            return Err(invalid("a pivot search is due after no work"));
         }
         let mut seen = Vec::new();
         resize_fallible(&mut seen, n, false)?;
@@ -439,6 +473,9 @@ pub struct KluSolver {
     pivots_reused: bool,
     /// Whether the last full factorization chose the pivots of the one before.
     pivots_confirmed: bool,
+    repairs: PivotRepairs,
+    /// Whether the repairs have come to what another pivot search is worth.
+    search_due: bool,
 }
 
 impl KluSolver {
@@ -453,6 +490,7 @@ impl KluSolver {
             u_values: self.u_vals.clone(),
             row_scale: self.row_scale.clone(),
             diagnostics: self.diagnostics,
+            repairs: self.repairs,
         })
     }
 
@@ -506,6 +544,7 @@ impl KluSolver {
         self.a_entry_scale = entry_scale;
         self.work = work;
         self.diagnostics = checkpoint.diagnostics;
+        self.set_repairs(checkpoint.repairs);
         self.lost_digits = None;
         self.factored = true;
         self.pivots_reused = false;
@@ -746,6 +785,52 @@ impl KluSolver {
             .fold(0.0_f64, |max, (&value, &scale)| {
                 max.max((value * scale).abs())
             })
+    }
+
+    /// Note that a solve with these factors took `steps` refinement steps.
+    pub(crate) fn note_repair(&mut self, steps: u32) {
+        self.set_repairs(PivotRepairs {
+            steps: self.repairs.steps.saturating_add(steps),
+            ..self.repairs
+        });
+    }
+
+    pub(crate) fn repairs(&self) -> PivotRepairs {
+        self.repairs
+    }
+
+    pub(crate) fn set_repairs(&mut self, repairs: PivotRepairs) {
+        self.repairs = repairs;
+        self.search_due = repairs.steps >= FEWEST_REPAIRS && {
+            // In multiply-adds: a step solves with the factors and takes a
+            // residual of twice the working precision. A search eliminates,
+            // and finds its way through the pattern as it goes, which costs
+            // about as much as eight operations for every entry it meets.
+            let factors = (self.l_vals.len() + self.u_vals.len()) as u64;
+            let step = 2 * factors + 4 * self.a_rows.len() as u64;
+            let elimination = (self.u_rows.iter())
+                .map(|&k| (self.l_col_ptr[k as usize + 1] - self.l_col_ptr[k as usize]) as u64)
+                .sum::<u64>();
+            let search = 8 * (factors + elimination);
+            u64::from(repairs.steps) * step >= u64::from(repairs.patience) * search
+        };
+    }
+
+    /// Whether the next factorization is to search for its pivots, because
+    /// repairing the solves of those at hand has cost as much.
+    pub(crate) fn search_is_due(&self) -> bool {
+        self.search_due
+    }
+
+    /// Start to count repairs anew after the search that was due. One that
+    /// changed nothing is not made again so soon.
+    pub(crate) fn settle_repairs(&mut self) {
+        let patience = if self.pivots_confirmed {
+            self.repairs.patience.saturating_mul(2)
+        } else {
+            1
+        };
+        self.set_repairs(PivotRepairs { steps: 0, patience });
     }
 
     /// Whether the current factors replay pivots chosen for earlier values.

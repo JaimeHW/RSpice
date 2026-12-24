@@ -3,8 +3,8 @@
 use super::*;
 use rspice_matrix::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy, KluDiagnostics,
-    KluNumericCheckpoint, NumericFactorizationPolicy, RealSolverBackend, RemainderTracking,
-    SolverOptions,
+    KluNumericCheckpoint, NumericFactorizationPolicy, PivotRepairs, RealSolverBackend,
+    RemainderTracking, SolverOptions,
 };
 
 /// The remainder trackings in their wire order.
@@ -140,6 +140,10 @@ pub(super) fn write_solver_state(
             ],
             abort,
         )?;
+        out.push_str(&format!(
+            "accepted_solver_klu_repairs {} {}\n",
+            klu.repairs.steps, klu.repairs.patience
+        ));
     } else {
         out.push_str("accepted_solver_klu none\n");
     }
@@ -284,6 +288,10 @@ pub(super) fn read_solver_state(
             else {
                 return Err("solver diagnostics must have four entries".into());
             };
+            let repairs = fields::<2>(lines, "accepted_solver_klu_repairs")?;
+            let [Ok(steps), Ok(patience)] = repairs.map(str::parse) else {
+                return Err("invalid solver repair counts".into());
+            };
             Some(KluNumericCheckpoint {
                 row_perm,
                 l_col_ptr,
@@ -299,6 +307,7 @@ pub(super) fn read_solver_state(
                     min_abs_pivot: *min_abs_pivot,
                     max_abs_pivot: *max_abs_pivot,
                 },
+                repairs: PivotRepairs { steps, patience },
             })
         }
         _ => return Err("invalid solver KLU state presence".into()),

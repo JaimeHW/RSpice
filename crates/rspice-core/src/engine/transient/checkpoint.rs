@@ -11233,13 +11233,13 @@ mod tests {
         let text = sample().to_text();
         for (from, to) in [
             (
-                "accepted_solver_state 2 5 0",
+                "accepted_solver_state 3 5 0",
                 "accepted_solver_state 99 5 0",
             ),
-            ("accepted_solver_state 2 5 0", "accepted_solver_state 1 5 0"),
+            ("accepted_solver_state 3 5 0", "accepted_solver_state 2 5 0"),
             (
-                "accepted_solver_state 2 5 0",
-                "accepted_solver_state 2 18446744073709551615 0",
+                "accepted_solver_state 3 5 0",
+                "accepted_solver_state 3 18446744073709551615 0",
             ),
             ("accepted_solver_options 1", "accepted_solver_options 99"),
             (
@@ -11261,6 +11261,10 @@ mod tests {
             (
                 "accepted_solver_klu_row_scale 5\n1\n",
                 "accepted_solver_klu_row_scale 5\nNaN\n",
+            ),
+            (
+                "accepted_solver_klu_repairs 0 1\n",
+                "accepted_solver_klu_repairs 0 0\n",
             ),
             ("accepted_solver_klu present", "accepted_solver_klu invalid"),
             ("accepted_solver_end", "accepted_solver_end unexpected"),
