@@ -109,7 +109,7 @@
 
 use std::cell::RefCell;
 
-use super::instances::{Declined, Instances, SlotMap, StepTolerances};
+use super::instances::{Declined, Instances, SlotMap, Stamped, StepTolerances};
 use super::newton::Orbit;
 use super::pac::Linearizer;
 use super::pnoise::{NoiseCatalog, PointNoise};
@@ -162,13 +162,13 @@ struct Point {
     models: Vec<Vec<Value>>,
 }
 
-/// The unknowns of the recurrence's matrices and the entries they store: the
-/// circuit's, then those the runtime Verilog-A instances add.
-struct Layout {
+/// The unknowns of a linearized period's matrices and the entries they
+/// store: the circuit's, then those the runtime Verilog-A instances add.
+pub(super) struct Layout {
     /// How many unknowns the circuit has, and how many there are.
     circuit: usize,
-    unknowns: usize,
-    positions: Vec<(usize, usize)>,
+    pub(super) unknowns: usize,
+    pub(super) positions: Vec<(usize, usize)>,
     /// Where the circuit's stored entries are among them; empty when no
     /// instance adds any.
     places: Vec<usize>,
@@ -176,13 +176,13 @@ struct Layout {
 }
 
 impl Layout {
-    /// The layout beside a matrix that stores its entries; `None` where that
-    /// would not store what the circuit's does.
-    fn of(
+    /// The layout beside a matrix that stores its entries and factors each
+    /// step's once; `None` where that would not store what the circuit's does.
+    pub(super) fn of(
         structure: &StaticMatrix,
         circuit: usize,
         instances: &Instances,
-    ) -> Result<Option<(Self, Working)>, SimulationError> {
+    ) -> Result<Option<(Self, StaticMatrix)>, SimulationError> {
         let unknowns = circuit + instances.unknowns();
         let stored: Vec<(usize, usize)> = structure.stored_positions().collect();
         let mut entries: std::collections::BTreeSet<(usize, usize)> =
@@ -202,7 +202,7 @@ impl Layout {
             StaticMatrix::from_triplets_with_options(unknowns, unknowns, &pattern, options)
                 .map_err(|error| {
                     SimulationError::Circuit(format!(
-                        "the period map's recurrence has no step matrix: {error}"
+                        "the linearized period has no step matrix: {error}"
                     ))
                 })?;
         let positions: Vec<(usize, usize)> = template.stored_positions().collect();
@@ -229,11 +229,23 @@ impl Layout {
             places,
             index,
         };
-        let working = Working {
-            matrix: template,
-            step: None,
-        };
-        Ok(Some((layout, working)))
+        Ok(Some((layout, template)))
+    }
+
+    /// The circuit's operators `G` and `C` with what the instances add, and
+    /// that `C` before the charges of the instances' equations; `None` where
+    /// an entry has no place.
+    pub(super) fn place(
+        &self,
+        (g, c): (Vec<Value>, Vec<Value>),
+        stamped: &Stamped,
+    ) -> Option<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+        let (mut g, mut taken) = (self.spread(g), self.spread(c));
+        self.add(&mut g, &stamped.g)?;
+        self.add(&mut taken, &stamped.integrals)?;
+        let mut c = taken.clone();
+        self.add(&mut c, &stamped.charges)?;
+        Some((g, c, taken))
     }
 
     /// Values on the circuit's stored entries, on all of them.
@@ -750,24 +762,17 @@ impl Orbit<'_> {
             .map(|(index, _)| index)
             .collect();
         let structure = self.engine.build_matrix(&start.circuit)?;
-        let newton = &self.engine.config.convergence_config;
-        let instances = Instances::of(
-            &start,
-            self.basis,
-            self.config.period() / mesh.len().max(1) as Value,
-            StepTolerances {
-                relative: newton.voltage_reltol,
-                current: newton.current_abstol,
-                voltage: newton.voltage_abstol,
-            },
-        );
-        let mut instances = match instances {
+        let mut instances = match self.instances(&start, mesh.len()) {
             Ok(instances) => instances,
             Err(declined) => return Ok(Err(declined)),
         };
-        let Some((layout, working)) = Layout::of(&structure, start.solution.len(), &instances)?
+        let Some((layout, template)) = Layout::of(&structure, start.solution.len(), &instances)?
         else {
             return Ok(Err(Declined::default()));
+        };
+        let working = Working {
+            matrix: template,
+            step: None,
         };
         // A step keeps its matrix, its charges' operator and its solution.
         crate::ResourceLimitError::ensure(
@@ -857,6 +862,26 @@ impl Orbit<'_> {
         }))
     }
 
+    /// The runtime Verilog-A instances of the traversal of `steps` steps that
+    /// leaves `start`.
+    pub(super) fn instances(
+        &self,
+        start: &CapturedTransientState,
+        steps: usize,
+    ) -> Result<Instances, Declined> {
+        let newton = &self.engine.config.convergence_config;
+        Instances::of(
+            start,
+            self.basis,
+            self.config.period() / steps.max(1) as Value,
+            StepTolerances {
+                relative: newton.voltage_reltol,
+                current: newton.current_abstol,
+                voltage: newton.voltage_abstol,
+            },
+        )
+    }
+
     /// One traversal from `start`, linearized at every accepted point, with
     /// the device noise sources there when `noise` asks for them; or why it
     /// is not: its stamps are not `G + jωC`, or an instance does something
@@ -911,16 +936,11 @@ impl Orbit<'_> {
             }
             let stamped =
                 instances.stamp(point.time, circuit, &point.solution, point.step.as_ref())?;
-            let (mut g, mut c) = (layout.spread(point.g), layout.spread(point.c));
+            let (g, c, taken) = layout
+                .place((point.g, point.c), &stamped)
+                .ok_or_else(Declined::default)?;
             let mut solution = point.solution;
             solution.extend(stamped.unknowns);
-            let placed = layout
-                .add(&mut g, &stamped.g)
-                .and_then(|()| layout.add(&mut c, &stamped.integrals));
-            let taken = c.clone();
-            placed
-                .and_then(|()| layout.add(&mut c, &stamped.charges))
-                .ok_or_else(Declined::default)?;
             Ok((
                 Point {
                     g,

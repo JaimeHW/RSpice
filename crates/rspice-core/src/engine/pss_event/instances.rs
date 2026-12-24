@@ -25,6 +25,9 @@
 //! A real variable the instance keeps unchanged over the period (a gain an
 //! `@(initial_step)` sets) is a coordinate too: an unknown `r` with
 //! `dr/dt = 0`.
+//!
+//! The period that holds every switch to its instant ([`super::pac`]) takes
+//! the same rows, on its own steps.
 
 use super::basis::ShootingBasis;
 use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
@@ -128,6 +131,10 @@ impl Instance {
     fn constants(&self) -> std::iter::Empty<usize> {
         match *self {}
     }
+
+    fn rates(&self) -> std::iter::Empty<usize> {
+        match *self {}
+    }
 }
 
 /// The instances one traversal's recurrence carries, in `z`'s order.
@@ -200,6 +207,11 @@ impl Instances {
     /// Their unknowns that nothing moves over the period.
     pub(super) fn constants(&self) -> Vec<usize> {
         self.list.iter().flat_map(Instance::constants).collect()
+    }
+
+    /// Their unknowns that are the rate of a `ddt`.
+    pub(super) fn rates(&self) -> Vec<usize> {
+        self.list.iter().flat_map(Instance::rates).collect()
     }
 
     /// How each of their coordinates of `z` meets the recurrence, in order,

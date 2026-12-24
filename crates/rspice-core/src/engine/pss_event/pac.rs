@@ -23,7 +23,9 @@
 //!   there. `G`, `C`, `A` and `B` live on the circuit matrix's stored
 //!   positions, and each step's `A` is factored once by the sparse solver the
 //!   transient uses. Those steps hold every switch to its instant, so an
-//!   input that reaches a switch's control is refused there.
+//!   input that reaches a switch's control is refused there. A Verilog-A
+//!   instance adds the rows it adds to the recurrence, with `θ = 1` on a
+//!   `ddt`'s rate, which `θ = ½` would leave alternating from step to step.
 //! - **The periodic response.** For `u(t) = e^{jωt}` the response satisfies
 //!   `x(t₀ + T) = e^{jωT}·x(t₀)`. A sweep from rest gives `r(ω)`, the
 //!   recurrence's monodromy `M` gives `x(t₀) = (e^{jωT}I − M)⁻¹·r(ω)`, and a
@@ -46,10 +48,11 @@ use std::cell::RefCell;
 use super::basis::CoordinateUnit;
 use super::certify::RebuiltPeriod;
 use super::forced::{ForcedPeriod, HeldBecause};
-use super::instances::Obstacle;
+use super::instances::{Declined, Obstacle, Stamped};
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
+use super::variational::Layout;
 use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
@@ -62,9 +65,7 @@ use crate::engine::{
     Engine, PacAnalysisResult, PssOperatingPoint, SimulationError, UnsupportedCapabilityError,
 };
 use crate::identity::AnalysisKind;
-use crate::solver::{
-    ComplexMatrix, FactorizationRequest, NumericFactorizationPolicy, StaticMatrix,
-};
+use crate::solver::{ComplexMatrix, FactorizationRequest, StaticMatrix};
 use crate::{CircuitData, Complex64, Netlist, Value};
 
 pub(super) const SMALL_SIGNAL_MESH_UNCERTIFIED: &str =
@@ -141,6 +142,9 @@ pub(super) struct Operator {
     events: Vec<Option<EventSample>>,
     /// The solution here, read only by the held period's refusal.
     solution: Vec<Value>,
+    /// What the runtime Verilog-A instances left out of the operators add to
+    /// them, which only the held period places.
+    instances: Stamped,
 }
 
 /// What an accepted point holds of one code model event shooting carries:
@@ -172,7 +176,7 @@ impl EventSample {
 pub(super) struct Step {
     /// `A`, factored once by the sparse solver and reused by every solve.
     a: RefCell<StaticMatrix>,
-    /// `B` on the structure's stored positions.
+    /// `B` on the period's stored positions.
     b: Vec<Value>,
     /// Each row's `θ`: the weight of the input at the step's end.
     pub(super) theta: Vec<Value>,
@@ -190,8 +194,7 @@ pub(super) struct LinearPeriod {
     /// Every accepted point's absolute time from the start of the period
     /// that holds the boundary.
     pub(super) phases: Vec<Value>,
-    /// The row and column of every stored position, in the structure's
-    /// order.
+    /// The row and column of every stored position.
     positions: Vec<(usize, usize)>,
     pub(super) steps: Vec<Step>,
     pub(super) monodromy: Monodromy,
@@ -476,21 +479,6 @@ impl Engine {
             Some((period, _)) if period.confirmed(&orbit, (start, z), &excitation)? => period,
             _ => {
                 let held = orbit.held(AnalysisKind::Pac, start, z, &rebuilt.mesh)?;
-                #[cfg(feature = "veriloga")]
-                if let Some(device) = circuit.veriloga_devices().iter().next() {
-                    let instance = device.name.to_string();
-                    return Err(small_signal_refusal(
-                        AnalysisKind::Pac,
-                        EVENT_CARRIER,
-                        format!(
-                            "PAC could not follow the switch changes of this steady state with \
-                             the input, and with the switches held it cannot yet linearize \
-                             Verilog-A instance '{instance}'. Put a built-in device model in \
-                             its place to run this PAC."
-                        ),
-                        Some(&instance),
-                    ));
-                }
                 certified(Some(held))?
                     .expect("the theta steps form on every mesh")
                     .0
@@ -966,6 +954,7 @@ impl<'a> Linearizer<'a> {
             capacitors,
             events: Vec::new(),
             solution: Vec::new(),
+            instances: Stamped::default(),
         })
     }
 
@@ -1063,11 +1052,33 @@ impl Orbit<'_> {
             AnalysisKind::Pac
         };
         let start = self.basis.write(image, z)?;
+        let declined = |Declined(obstacle): Declined| match obstacle {
+            Some(obstacle) => instance_refusal(analysis, &obstacle),
+            None => SimulationError::Circuit(
+                "a Verilog-A instance has no small-signal equations around the periodic steady \
+                 state"
+                    .to_string(),
+            ),
+        };
+        let mut instances = self.instances(&start, mesh.len()).map_err(declined)?;
+        let (layout, template) = Layout::of(structure, start.solution.len(), &instances)?
+            .ok_or_else(|| {
+                SimulationError::Circuit(
+                    "the linearized period's step matrix does not keep the operators' positions"
+                        .to_string(),
+                )
+            })?;
         let mut linearizer = Linearizer::new(self.engine, &start.circuit, structure, noise)?;
+        if !instances.is_empty() {
+            linearizer = linearizer.without_instances();
+        }
         let mut first =
             linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, true)?;
         first.events = EventSample::of(&start.circuit);
         first.solution = start.solution.clone();
+        first.instances = instances
+            .stamp(start.time, &start.circuit, &start.solution, None)
+            .map_err(declined)?;
         // A stamp that is not `G + jωC` cannot be split at one frequency.
         let doubled =
             linearizer.operator(start.time, &start.circuit, &start.solution, 2.0, false)?;
@@ -1096,7 +1107,9 @@ impl Orbit<'_> {
                 None,
             ));
         }
+        let (rates, constants) = (instances.rates(), instances.constants());
         let linearizer = RefCell::new(linearizer);
+        let instances = RefCell::new(instances);
         let operators = RefCell::new(vec![first]);
         let observer = |time: Value,
                         circuit: &CircuitData,
@@ -1107,6 +1120,12 @@ impl Orbit<'_> {
                 .operator(time, circuit, solution, 1.0, true)?;
             point.events = EventSample::of(circuit);
             point.solution = solution.to_vec();
+            // These steps are the period's own, not the transient's, so what
+            // the transient made of its step is not asked.
+            point.instances = instances
+                .borrow_mut()
+                .stamp(time, circuit, solution, None)
+                .map_err(declined)?;
             let mut operators = operators.borrow_mut();
             // The segment offers its start, and an instant it accepts twice
             // keeps its later state, which the next step starts from.
@@ -1139,39 +1158,41 @@ impl Orbit<'_> {
         linearizer
             .into_inner()
             .add_capacitor_laws(&mut operators, period)?;
-        LinearPeriod::new(operators, structure, excitation.to_vec(), period, t0)
+        if !instances.borrow().is_empty() {
+            for point in &mut operators {
+                let circuit = (std::mem::take(&mut point.g), std::mem::take(&mut point.c));
+                (point.g, point.c, _) = layout
+                    .place(circuit, &point.instances)
+                    .ok_or_else(|| declined(Declined::default()))?;
+            }
+        }
+        let mut excitation = excitation.to_vec();
+        excitation.resize(layout.unknowns, 0.0);
+        LinearPeriod::new(
+            operators,
+            (layout.positions, template),
+            (start.solution.len(), &rates, &constants),
+            excitation,
+            period,
+            t0,
+        )
     }
 }
 
 impl LinearPeriod {
+    /// The period whose operators at its accepted points are `operators`, on
+    /// `positions`, which `template` stores. The first `circuit` unknowns are
+    /// the circuit's; among the others, `rates` are the rate of a charge of
+    /// their row, and nothing moves the `constants`.
     fn new(
         mut operators: Vec<Operator>,
-        structure: &StaticMatrix,
+        (positions, template): (Vec<(usize, usize)>, StaticMatrix),
+        (circuit, rates, constants): (usize, &[usize], &[usize]),
         excitation: Vec<Value>,
         period: Value,
         t0: Value,
     ) -> Result<Self, SimulationError> {
         let n = excitation.len();
-        let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
-        // Each step's `A` is factored once and solved many times.
-        let mut options = structure.solver_options();
-        options.numeric_factorization = NumericFactorizationPolicy::ReusePivotSequence;
-        let pattern: Vec<(usize, usize, Value)> = positions
-            .iter()
-            .map(|&(row, col)| (row, col, 0.0))
-            .collect();
-        let template =
-            StaticMatrix::from_triplets_with_options(n, n, &pattern, options).map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "the linearized period has no step matrix: {error}"
-                ))
-            })?;
-        if !template.stored_positions().eq(positions.iter().copied()) {
-            return Err(SimulationError::Circuit(
-                "the linearized period's step matrix does not keep the operators' positions"
-                    .to_string(),
-            ));
-        }
         let origin = (t0 / period).floor() * period;
         let phases = operators.iter().map(|point| point.time - origin).collect();
         let mut steps = Vec::with_capacity(operators.len().saturating_sub(1));
@@ -1200,7 +1221,7 @@ impl LinearPeriod {
                     dynamic[row] = true;
                 }
             }
-            let theta: Vec<Value> = dynamic
+            let mut theta: Vec<Value> = dynamic
                 .iter()
                 .map(|&dynamic| {
                     if !dynamic || !changes.is_empty() {
@@ -1210,6 +1231,9 @@ impl LinearPeriod {
                     }
                 })
                 .collect();
+            for &rate in rates {
+                theta[rate] = 1.0;
+            }
             let mut a = template.clone_structure();
             for (entry, (value, &(row, _))) in a.values_mut().iter_mut().zip(&positions).enumerate()
             {
@@ -1244,7 +1268,16 @@ impl LinearPeriod {
             excitation,
             noise,
         };
-        period_map.monodromy = Monodromy::reduce(period_map.monodromy_columns()?, n);
+        let mut monodromy = period_map.monodromy_columns()?;
+        // What nothing moves is no undamped response of the circuit.
+        for &constant in constants {
+            monodromy[constant * n..(constant + 1) * n].fill(0.0);
+        }
+        period_map.monodromy = if n == circuit {
+            Monodromy::reduce(monodromy, n)
+        } else {
+            Monodromy::balanced(monodromy, n)
+        };
         Ok(period_map)
     }
 
@@ -1572,7 +1605,7 @@ impl LinearPeriod {
             let scale = response
                 .trajectory
                 .iter()
-                .flatten()
+                .flat_map(|x| &x[..circuit.matrix_size()])
                 .fold(0.0, |m: Value, v| m.max(v.norm()));
             for &(point, switch) in &changes {
                 let value = control(switch, &response.trajectory[point]).norm();

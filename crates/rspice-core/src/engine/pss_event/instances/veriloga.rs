@@ -280,6 +280,14 @@ impl Instance {
         sites.chain(self.constants())
     }
 
+    /// The `ddt` outputs that are unknowns.
+    pub(super) fn rates(&self) -> impl Iterator<Item = usize> + '_ {
+        self.sites
+            .iter()
+            .filter(|site| site.site.kind == PeriodicOperatorKind::Derivative)
+            .map(|site| site.unknown)
+    }
+
     /// The variables it keeps that are unknowns.
     pub(super) fn constants(&self) -> impl Iterator<Item = usize> + '_ {
         self.kept

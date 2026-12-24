@@ -252,6 +252,96 @@ fn a_kept_conductance_answers_at_the_fundamentals_multiples() {
             .expect("PAC answers at the fundamental's multiples")
     };
     assert_same_pac("kept", &answers(&kept, "vin"), &answers(&native, "vin"));
+    let held = Solved {
+        point: kept.point.clone().with_rejected_recurrence(),
+        ..kept
+    };
+    assert_same_pac("kept, held", &answers(&held, "vb"), &answers(&native, "vb"));
+}
+
+/// An input that moves no switch is answered on the steps that hold every
+/// switch to its instant, as where the PSS could not confirm the recurrence.
+/// Those steps carry a module's charge, its integral, a rate its current is
+/// quadratic in, and a conductance it keeps, and meet the recurrence on each.
+#[test]
+fn steps_that_hold_their_switches_carry_an_instance_as_the_recurrence_does() {
+    let capacitor = module("va_cap_held", CAPACITOR);
+    let kept = module("va_kept_held", KEPT_RESISTOR);
+    let rates = module(
+        "va_rates_held",
+        "module va_rates(p, n);\n\
+         inout p, n;\n\
+         electrical p, n;\n\
+         real rate;\n\
+         analog begin\n\
+         rate = ddt(90p * V(p, n));\n\
+         I(p, n) <+ ddt(180p * V(p, n)) + rate * (1.0 + 200.0 * rate)\n\
+         + idt(V(p, n), 0.0) / 1m;\n\
+         end\n\
+         endmodule\n",
+    );
+    for (label, held, models) in [
+        (
+            "charge",
+            "xc x 0 va_cap c=150p m=2",
+            format!(".va \"{capacitor}\" va_cap"),
+        ),
+        (
+            "rates",
+            "xc x 0 va_rates",
+            format!(".va \"{rates}\" va_rates"),
+        ),
+        (
+            "kept",
+            "c2 x 0 300p\nxr x 0 va_kept r=5k",
+            format!(".va \"{kept}\" va_kept"),
+        ),
+    ] {
+        let timed = Solved::of(&sampler(held, &models), &sampler_config(None));
+        assert!(timed.point.analysis().recurrence_confirmed, "{label}");
+        let sweep = (1.0e4, 1.21e6, 3);
+        let answer = timed.pac("vb", "x", sweep).expect("PAC by the recurrence");
+        let held = Solved {
+            point: timed.point.clone().with_rejected_recurrence(),
+            ..timed
+        };
+        assert_same_pac(
+            label,
+            &held.pac("vb", "x", sweep).expect("PAC with switches held"),
+            &answer,
+        );
+        let refusal = held
+            .pac("vin", "x", sweep)
+            .expect_err("vin moves the switch")
+            .to_string();
+        assert!(
+            refusal.contains("could not confirm how far it moves"),
+            "{label}: {refusal}"
+        );
+    }
+}
+
+/// A capacitance that reads a voltage keeps the recurrence from stating the
+/// period, so the steps that hold every switch answer, with a module's
+/// capacitor in them as with the circuit's own.
+#[test]
+fn a_modules_capacitor_beside_a_voltage_controlled_one_answers_as_the_circuits_own() {
+    let model = module("va_cap_beside", CAPACITOR);
+    let controlled = "c3 x 0 C={100p*(1+0.2*V(x))}";
+    let sweep = (1.0e4, 1.21e6, 3);
+    let [own, native] = [
+        sampler(
+            &format!("xc x 0 va_cap c=200p\n{controlled}"),
+            &format!(".va \"{model}\" va_cap"),
+        ),
+        sampler(&format!("c2 x 0 200p\n{controlled}"), ""),
+    ]
+    .map(|deck| {
+        Solved::of(&deck, &sampler_config(None))
+            .pac("vb", "x", sweep)
+            .expect("PAC with switches held")
+    });
+    assert_same_pac("beside a controlled capacitance", &own, &native);
 }
 
 /// A junction's charge as a module answers as the charge of the circuit's own
@@ -458,7 +548,9 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
 ///
 /// A current of `k` = 1e-20 A·s²/V times the voltage's second derivative,
 /// behind 1 kOhm, rings at 50 MHz, which Gear's method damps by three quarters
-/// over a period, and passes `1/(1 + s²Rk)`.
+/// over a period, and passes `1/(1 + s²Rk)`. And in the sampler, a thousand
+/// times as fast, a current quadratic in the rate is answered on the steps
+/// that hold the switch as by the recurrence.
 #[test]
 fn a_rate_in_volts_a_second_is_no_natural_response() {
     let ringing = module(
@@ -497,6 +589,37 @@ fn a_rate_in_volts_a_second_is_no_natural_response() {
         assert!(off <= allowed, "{frequency} Hz: {answer} against {exact}");
         assert!(below.norm() <= allowed && above.norm() <= allowed);
     }
+
+    let quadratic = module(
+        "va_quadratic",
+        "module va_quadratic(p, n);\n\
+         inout p, n;\n\
+         electrical p, n;\n\
+         real rate;\n\
+         analog begin\n\
+         rate = ddt(V(p, n));\n\
+         I(p, n) <+ 0.3p * rate * (1.0 + 1e-10 * rate);\n\
+         end\n\
+         endmodule\n",
+    );
+    let deck = sampler(
+        "xc x 0 va_quadratic",
+        &format!(".va \"{quadratic}\" va_quadratic"),
+    )
+    .replace("1meg", "1g")
+    .replace("c1 c 0 300p", "c1 c 0 0.3p");
+    let timed = Solved::of(&deck, &PssConfig::new(1.0e9).with_tstab(5.0e-9));
+    let sweep = (1.0e7, 1.21e9, 3);
+    let answer = timed.pac("vb", "x", sweep).expect("PAC by the recurrence");
+    let held = Solved {
+        point: timed.point.clone().with_rejected_recurrence(),
+        ..timed
+    };
+    assert_same_pac(
+        "rate in V/s, held",
+        &held.pac("vb", "x", sweep).expect("PAC with switches held"),
+        &answer,
+    );
 }
 
 /// The charge-pump loop of
