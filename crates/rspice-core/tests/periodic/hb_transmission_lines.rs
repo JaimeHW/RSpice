@@ -131,20 +131,24 @@ fn hb_lossless_delay_line_has_exact_dc_and_multi_harmonic_phase() {
 
 #[test]
 fn a_transient_start_without_line_port_currents_takes_the_standard_start() {
+    use rspice_core::config::NumericalPolicy;
     // The retained transient carries no waveform for the line's port
-    // branches, so a transient-assisted start, the Xyce default or an
-    // authored TAHB=1, takes the standard start instead of refusing. Each
-    // dialect is checked against its own direct (TAHB=0) start, because the
-    // Xyce dialect samples the pulse on the collocation grid.
+    // branches. Both the Xyce policy's implicit transient-assisted start and
+    // explicit TAHB=1 must fall back to a direct start with the same inputs.
     let with_tahb =
         |mode: u8| scalar_deck().replace(".end\n", &format!(".options hbint tahb={mode}\n.end\n"));
-    for (dialect, deck) in [
-        (SpiceDialect::Xyce, scalar_deck().to_string()),
-        (SpiceDialect::Xyce, with_tahb(1)),
-        (SpiceDialect::Ngspice, with_tahb(1)),
+    for (dialect, numerical_policy, deck) in [
+        (
+            SpiceDialect::Xyce,
+            Some(NumericalPolicy::XYCE),
+            scalar_deck().to_string(),
+        ),
+        (SpiceDialect::Xyce, None, with_tahb(1)),
+        (SpiceDialect::Ngspice, None, with_tahb(1)),
     ] {
         let engine = Engine::new(SimulationConfig {
             spice_dialect: dialect,
+            numerical_policy,
             ..Default::default()
         });
         let expected = engine
