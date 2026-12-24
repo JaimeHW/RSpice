@@ -86,6 +86,9 @@ fn singular_system_failure(
     #[cfg(not(feature = "veriloga"))]
     let feedback_hint = "";
     if rows.is_empty() {
+        if let Some(message) = overwhelming_conductance(circuit, matrix) {
+            return (message, None);
+        }
         return (
             format!(
                 "matrix is singular with no structurally empty rows; the usual causes are \
@@ -155,6 +158,83 @@ fn singular_system_failure(
         failure_message: message.clone(),
     };
     (message, Some(diagnostic))
+}
+
+/// The conductance that cuts a group of nodes off from the rest of `matrix`
+/// by its rounding, in words; `None` when none does.
+///
+/// A node equation sums the conductances that meet at the node, so an element
+/// below the last digit of the largest is gone from the sum. Nodes joined by
+/// such large conductances, whose every other element is that small, have
+/// nothing left that sets their voltage, and the system is singular although
+/// the circuit is not.
+fn overwhelming_conductance(circuit: &CircuitData, matrix: &StaticMatrix) -> Option<String> {
+    let num_nodes = circuit.num_nodes();
+    let mut scale = vec![0.0; num_nodes];
+    let mut links = Vec::new();
+    let mut balance = vec![0.0; num_nodes];
+    let mut terms = vec![0.0; num_nodes];
+    let mut anchored = vec![false; num_nodes];
+    for (row, column, value) in matrix.stored_entries() {
+        if row >= num_nodes || value == 0.0 {
+            continue;
+        }
+        if column >= num_nodes {
+            // A branch current: a source or an inductor holds the node.
+            anchored[row] = true;
+            continue;
+        }
+        let magnitude = value.abs();
+        scale[row] = magnitude.max(scale[row]);
+        terms[row] += 1.0;
+        if row == column {
+            balance[row] += magnitude;
+        } else {
+            balance[row] -= magnitude;
+            links.push((row, column, magnitude));
+        }
+    }
+    let hidden = |row: usize, magnitude: Value| magnitude <= Value::EPSILON * scale[row];
+    let mut group: Vec<usize> = (0..num_nodes).collect();
+    fn root(group: &mut [usize], mut node: usize) -> usize {
+        while group[node] != node {
+            group[node] = group[group[node]];
+            node = group[node];
+        }
+        node
+    }
+    for &(row, column, magnitude) in &links {
+        if !hidden(row, magnitude) && !hidden(column, magnitude) {
+            let (row, column) = (root(&mut group, row), root(&mut group, column));
+            group[row] = column;
+        }
+    }
+    let mut holds = vec![false; num_nodes];
+    for row in 0..num_nodes {
+        // What the diagonal holds beyond the links goes to ground.
+        let grounded = balance[row] > terms[row] * Value::EPSILON * scale[row];
+        holds[root(&mut group, row)] |= anchored[row] || grounded;
+    }
+    let mut hides = vec![false; num_nodes];
+    for &(row, _, magnitude) in &links {
+        hides[root(&mut group, row)] |= hidden(row, magnitude);
+    }
+    let &(row, column, conductance) = links
+        .iter()
+        .filter(|link| {
+            let group = root(&mut group, link.0);
+            hides[group] && !holds[group]
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))?;
+    let names = circuit.node_names_sorted();
+    let name = |row: usize| names.get(row).map_or("?", String::as_str);
+    Some(format!(
+        "the conductance between nodes '{}' and '{}' is {conductance:.3e} S, so large that the \
+         other elements at these nodes are lost in its rounding; check the temperature and the \
+         model parameters of the device between them",
+        name(row),
+        name(column)
+    ))
 }
 
 impl Engine {
@@ -1580,7 +1660,15 @@ impl Engine {
                 &mut stalled,
             );
         }
-        let solution = solved?;
+        let solution = solved.map_err(|error| match error {
+            SimulationError::ContinuationFailed(mut failure)
+                if failure.cause.is_none() && matrix.found_singular_system() =>
+            {
+                failure.cause = overwhelming_conductance(circuit, matrix);
+                SimulationError::ContinuationFailed(failure)
+            }
+            error => error,
+        })?;
         self.check_settled_compact_model_private_nodes(circuit, &solution)?;
         Ok(solution)
     }

@@ -132,3 +132,33 @@ fn hot_diodes_follow_a_ramped_supply() {
         assert_nodes(&format!("{temp} C at 3 us"), last, 0.6875);
     }
 }
+
+/// At 100 C the junctions conduct 1e26 S and at 125 C 1e37 S, and a load of
+/// millisiemens, then any load, is lost even from the exact sums of the node
+/// equations. The run is refused, and the refusal names the conductance it
+/// found and never the wiring, which is sound: the transient's linear seed
+/// used to report every row it left out.
+#[test]
+fn a_conductance_past_all_precision_is_refused_by_name() {
+    let refused = |temp, source, load| {
+        operating_point(&deck(temp, source, load, "1", ".op"))
+            .expect_err("the load is lost from the node equations")
+            .to_string()
+    };
+    let messages = [
+        refused(100.0, 1e3, "RL c 0 2.2k"),
+        refused(125.0, 1.0, "RL c 0 1"),
+    ];
+    for message in &messages {
+        assert!(
+            message.contains("the conductance between nodes '"),
+            "{message}"
+        );
+        assert!(
+            ["wiring", "floating", "loops of ideal"]
+                .iter()
+                .all(|wrong| !message.contains(wrong)),
+            "{message}"
+        );
+    }
+}
