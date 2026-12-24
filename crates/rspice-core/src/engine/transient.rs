@@ -6185,7 +6185,7 @@ impl Engine {
         }
         let transient_baseline_diag_gmin = 0.0;
         if circuit.has_nonlinear_devices() {
-            self.update_transient_nonlinear_devices(&mut circuit, &solution)?;
+            self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &solution)?;
         }
         circuit.refresh_jiles_atherton_inductances(&solution);
 
@@ -8101,7 +8101,7 @@ impl Engine {
                 "Physical startup source impulses (MNA coordinate, C): {:?}",
                 startup.impulses
             );
-            self.update_transient_nonlinear_devices(&mut circuit, &solution)?;
+            self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &solution)?;
             trapgear.restart_from(&solution);
             lte_estimator.restart_history_from(&solution);
             // The integration leaves t = 0 from the outgoing state, a right
@@ -11517,7 +11517,7 @@ impl Engine {
                             continue;
                         }
 
-                        let update_converged_for_acceptance = self
+                        let mut update_converged_for_acceptance = self
                             .transient_newton_update_convergence_met(
                                 &new_solution,
                                 sol,
@@ -11525,6 +11525,19 @@ impl Engine {
                                 transient_newton_update_weights.as_deref(),
                                 _iter.saturating_add(1),
                             );
+                        if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
+                            update_converged_for_acceptance = load.update_ends_iteration(
+                                update_converged_for_acceptance,
+                                || {
+                                    self.transient_newton_update_norm(
+                                        &new_solution,
+                                        sol,
+                                        num_nodes,
+                                        None,
+                                    )
+                                },
+                            );
+                        }
                         if _iter == 0 && globalization_active && !update_converged_for_acceptance {
                             // The circuit still holds the first stamped
                             // iterate here. Capture its rollback state only
@@ -11638,9 +11651,7 @@ impl Engine {
                                     cached_mosfet_truncation_limit_valid = false;
                                 }
                             } else {
-                                self.update_transient_nonlinear_devices(
-                                    &mut circuit,
-                                    &new_solution,
+                                self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution,
                                 )?;
                                 mosfet_companion_terms_valid = false;
                                 cached_mosfet_truncation_limit_valid = false;
@@ -13134,7 +13145,7 @@ impl Engine {
                     new_solution = bounded_force_candidate;
 
                     if circuit.has_nonlinear_devices() {
-                        self.update_transient_nonlinear_devices(&mut circuit, &new_solution)?;
+                        self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution)?;
                     }
                     reject_for_veriloga_event_refinement!(
                         &new_solution,
@@ -14291,7 +14302,7 @@ impl Engine {
             bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
             let method_after_step = current_integration_method(&trapgear);
             if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution {
-                self.update_transient_nonlinear_devices(&mut circuit, &new_solution)?;
+                self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution)?;
             }
 
             total_middle_nanos += middle_phase_start.elapsed().as_nanos();

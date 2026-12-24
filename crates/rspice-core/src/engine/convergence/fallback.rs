@@ -393,17 +393,17 @@ impl Engine {
                 self.node_voltage_convergence_met(&solution, &new_solution, node_count);
             match seed_mode {
                 CorrectorSeedMode::StaticJfetEveryIteration => {
-                    self.update_device_states_for_dc(circuit, &new_solution);
+                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                     circuit.update_jfet_static_linearizations(&new_solution);
                 }
                 CorrectorSeedMode::StaticProbeEveryIteration => {
-                    self.update_device_states_for_dc(circuit, &new_solution);
+                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                     circuit.update_bjt_static_linearizations(&new_solution);
                     circuit.update_b3soi_static_linearizations(&new_solution);
                     circuit.update_jfet_static_linearizations(&new_solution);
                 }
                 _ => {
-                    self.update_device_states_for_dc(circuit, &new_solution);
+                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                 }
             }
             let device_converged = self.devices_converged_after_solve(

@@ -115,7 +115,7 @@ fn check_core_evaluation_ownership(shared: bool) {
     solution[p] = 0.3;
     solution[branch] = 0.003;
     engine
-        .update_transient_nonlinear_devices(&mut circuit, &solution)
+        .update_transient_nonlinear_devices(&mut circuit, &Default::default(), &solution)
         .unwrap();
     let before_newton = circuit.nonlinear_state_snapshot();
     stamp(

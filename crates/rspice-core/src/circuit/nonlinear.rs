@@ -1477,14 +1477,14 @@ impl CircuitData {
 
     /// Update all nonlinear devices with current solution
     pub fn update_nonlinear(&mut self, voltages: &[Value]) {
-        self.update_nonlinear_impl(voltages, None, false);
+        self.update_nonlinear_impl(voltages, None, None, false);
     }
 
     /// Prime device history from a solver seed while preserving the one-shot
     /// BJT and switch initial-junction loads. Preparatory seed evaluation is
     /// not a matrix load and therefore must not consume instance `ON`/`OFF`.
     pub(crate) fn prime_nonlinear_operating_point(&mut self, voltages: &[Value]) {
-        self.update_nonlinear_impl(voltages, None, true);
+        self.update_nonlinear_impl(voltages, None, None, true);
     }
 
     /// Start the next operating-point solve from a solved bias, or leave the
@@ -1517,48 +1517,26 @@ impl CircuitData {
         &mut self,
         voltages: &[Value],
         worker_count: usize,
+        team: &rspice_matrix::SharedTeam,
     ) {
-        self.update_nonlinear_impl(voltages, Some(worker_count), false);
+        self.update_nonlinear_impl(voltages, Some(worker_count), Some(team), false);
     }
 
-    /// [`Self::update_nonlinear`] with the BSIM4 instances evaluated in
-    /// `worker_count` contiguous chunks on the caller's Rayon pool. Each
-    /// update reads only the solution and writes only its own instance, so
-    /// the result is the serial one.
-    #[cfg(feature = "parallel")]
-    pub(crate) fn update_nonlinear_parallel_bsim4(
+    /// [`Self::update_nonlinear`] with the BSIM4 instances shared among
+    /// `team`. The result is the serial one.
+    pub(crate) fn update_nonlinear_sharing_bsim4(
         &mut self,
         voltages: &[Value],
-        classic_mos_workers: Option<usize>,
-        worker_count: usize,
+        team: &rspice_matrix::SharedTeam,
     ) {
-        self.update_nonlinear_impl_with_bsim4(
-            voltages,
-            classic_mos_workers,
-            Some(worker_count),
-            false,
-        );
+        self.update_nonlinear_impl(voltages, None, Some(team), false);
     }
 
     fn update_nonlinear_impl(
         &mut self,
         voltages: &[Value],
         parallel_classic_mos_workers: Option<usize>,
-        preserve_initial_load: bool,
-    ) {
-        self.update_nonlinear_impl_with_bsim4(
-            voltages,
-            parallel_classic_mos_workers,
-            None,
-            preserve_initial_load,
-        );
-    }
-
-    fn update_nonlinear_impl_with_bsim4(
-        &mut self,
-        voltages: &[Value],
-        parallel_classic_mos_workers: Option<usize>,
-        parallel_bsim4_workers: Option<usize>,
+        bsim4_team: Option<&rspice_matrix::SharedTeam>,
         preserve_initial_load: bool,
     ) {
         use crate::device::NonlinearDevice;
@@ -1595,16 +1573,9 @@ impl CircuitData {
         self.b3soi_fd.update_all(voltages);
         self.b3soi_pd.update_all(voltages);
         self.bsim3v3.update_all(voltages);
-        #[cfg(feature = "parallel")]
-        if let Some(worker_count) = parallel_bsim4_workers {
-            self.bsim4v8.update_all_parallel(voltages, worker_count);
-        } else {
-            self.bsim4v8.update_all(voltages);
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            let _ = parallel_bsim4_workers;
-            self.bsim4v8.update_all(voltages);
+        match bsim4_team {
+            Some(team) => self.bsim4v8.share_update_all(voltages, team),
+            None => self.bsim4v8.update_all(voltages),
         }
         self.vdmoses.update_all(voltages);
         let mut order: Vec<usize> = (0..self.jfets.len()).collect();

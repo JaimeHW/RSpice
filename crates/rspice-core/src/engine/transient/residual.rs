@@ -29,12 +29,6 @@ pub fn set_behavioral_rounding_floor(enabled: bool) {
 const PARALLEL_CLASSIC_MOS_THRESHOLD: usize = 2_048;
 #[cfg(feature = "parallel")]
 const CLASSIC_MOS_INSTANCES_PER_WORKER: usize = 512;
-// A BSIM4 update (limiting plus the full model with charges) costs
-// microseconds, so a few dozen instances already amortize a fork/join.
-#[cfg(feature = "parallel")]
-const PARALLEL_BSIM4_THRESHOLD: usize = 128;
-#[cfg(feature = "parallel")]
-const BSIM4_INSTANCES_PER_WORKER: usize = 64;
 // Unlike the update kernel, the residual proof also captures a compact static
 // term stream and dispatches a second row walk. Keep its independently measured
 // crossover above the general classic-MOS parallel threshold.
@@ -871,12 +865,12 @@ impl Engine {
                     }
                     Some(terms.as_slice())
                 } else {
-                    self.update_transient_nonlinear_devices(circuit, solution)?;
+                    self.update_transient_nonlinear_devices(circuit, matrix.team(), solution)?;
                     None
                 }
             } else {
                 if refresh_nonlinear {
-                    self.update_transient_nonlinear_devices(circuit, solution)?;
+                    self.update_transient_nonlinear_devices(circuit, matrix.team(), solution)?;
                 }
                 None
             };
@@ -1161,11 +1155,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Refresh nonlinear trial state, parallelizing the model-batched classic
-    /// MOS family only when its population amortizes bounded-pool dispatch.
+    /// Refresh nonlinear trial state. `team` shares a large BSIM4 family; the
+    /// model-batched classic MOS family is shared only when its population
+    /// amortizes bounded-pool dispatch.
     pub(in crate::engine) fn update_transient_nonlinear_devices(
         &self,
         circuit: &mut crate::circuit::CircuitData,
+        team: &rspice_matrix::SharedTeam,
         solution: &[Value],
     ) -> Result<(), SimulationError> {
         #[cfg(feature = "parallel")]
@@ -1175,37 +1171,14 @@ impl Engine {
             // topology; the decision is independent of deck identity or node
             // names and scales larger model populations upward.
             let instance_count = circuit.mosfets.len();
-            let classic_mos_workers = self.classic_mos_parallel_worker_count(instance_count);
-            if let Some(bsim4_workers) = self.bsim4_parallel_worker_count(circuit.bsim4v8.len()) {
+            if let Some(worker_count) = self.classic_mos_parallel_worker_count(instance_count) {
                 return self.install_classic_mos_parallel(|| {
-                    circuit.update_nonlinear_parallel_bsim4(
-                        solution,
-                        classic_mos_workers,
-                        bsim4_workers,
-                    );
-                });
-            }
-            if let Some(worker_count) = classic_mos_workers {
-                return self.install_classic_mos_parallel(|| {
-                    circuit.update_nonlinear_parallel_classic_mos(solution, worker_count);
+                    circuit.update_nonlinear_parallel_classic_mos(solution, worker_count, team);
                 });
             }
         }
-        circuit.update_nonlinear(solution);
+        circuit.update_nonlinear_sharing_bsim4(solution, team);
         Ok(())
-    }
-
-    /// Workers for the BSIM4 update, or None to update serially.
-    #[cfg(feature = "parallel")]
-    fn bsim4_parallel_worker_count(&self, instance_count: usize) -> Option<usize> {
-        if instance_count < PARALLEL_BSIM4_THRESHOLD {
-            return None;
-        }
-        let useful_workers = instance_count.div_ceil(BSIM4_INSTANCES_PER_WORKER);
-        let worker_count = self
-            .parallel_worker_count(instance_count)
-            .min(useful_workers.max(1));
-        (worker_count > 1).then_some(worker_count)
     }
 
     /// Evaluate one contiguous candidate batch without sparse writes. Optional
@@ -1774,7 +1747,7 @@ impl Engine {
         circuit.set_xyce_memristor_operating_point_mode(false);
         let evaluation = circuit.device_evaluation_started();
         if refresh_nonlinear && circuit.has_nonlinear_devices() {
-            self.update_transient_nonlinear_devices(circuit, solution)?;
+            self.update_transient_nonlinear_devices(circuit, matrix.team(), solution)?;
             if evaluation_mode
                 == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe
             {

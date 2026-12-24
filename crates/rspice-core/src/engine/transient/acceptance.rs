@@ -95,6 +95,7 @@ impl Engine {
         let has_xspice = circuit.has_xspice_devices();
         let rollback = has_xspice.then(|| circuit.capture_xspice_acceptance());
         let mut projected = Vec::new();
+        let team = matrix.team().clone();
         let result = (|| {
             let finish = |circuit: &mut crate::CircuitData,
                           solution: &mut [Value],
@@ -118,7 +119,7 @@ impl Engine {
                     || physical_event
                     || (!projected.is_empty() && circuit.has_nonlinear_devices())
                 {
-                    self.update_transient_nonlinear_devices(circuit, solution)?;
+                    self.update_transient_nonlinear_devices(circuit, &team, solution)?;
                 }
                 #[cfg(feature = "veriloga")]
                 if circuit.has_veriloga_devices() {

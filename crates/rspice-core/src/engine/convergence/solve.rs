@@ -1465,7 +1465,7 @@ impl Engine {
                 node_count,
                 iteration,
             );
-            self.update_device_states_for_dc(circuit, &new_solution);
+            self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
             let device_converged = self.devices_converged_after_solve(
                 circuit,
                 matrix,
@@ -2154,7 +2154,7 @@ impl Engine {
                 self.residual_convergence_met(circuit, matrix, new_solution, &rhs)
             };
             // Device convergence must be checked at the candidate iterate, not the prior iterate.
-            self.update_device_states_for_dc(circuit, new_solution);
+            self.update_device_states_for_dc(circuit, matrix.team(), new_solution);
             let device_converged = self.devices_converged_after_solve(
                 circuit,
                 matrix,
@@ -2993,6 +2993,7 @@ impl Engine {
             );
             self.update_device_states_for_operating_point(
                 circuit,
+                matrix.team(),
                 OperatingPointProbe {
                     solution: &new_solution,
                     time,
@@ -3779,6 +3780,7 @@ impl Engine {
             );
             self.update_device_states_for_operating_point(
                 circuit,
+                matrix.team(),
                 OperatingPointProbe {
                     solution: new_solution,
                     time,

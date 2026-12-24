@@ -335,18 +335,17 @@ impl<D: crate::device::NonlinearDevice> NewtonFamily<D> {
         }
     }
 
-    /// [`Self::update_all`] in `worker_count` contiguous chunks on the
-    /// caller's Rayon pool. Every update reads only the solution and writes
-    /// only its own device, so the result is the serial one.
-    #[cfg(feature = "parallel")]
-    pub(crate) fn update_all_parallel(&mut self, voltages: &[Value], worker_count: usize)
+    /// [`Self::update_all`] shared among `team`. Every update reads only the
+    /// solution and writes only its own device, so the result is the serial
+    /// one.
+    pub(crate) fn share_update_all(&mut self, voltages: &[Value], team: &rspice_matrix::SharedTeam)
     where
         D: Send,
     {
-        use rayon::prelude::*;
-        let chunk_size = self.devices.len().div_ceil(worker_count.max(1)).max(1);
-        self.devices.par_chunks_mut(chunk_size).for_each(|chunk| {
-            for device in chunk {
+        const DEVICES_PER_BATCH: usize = 16;
+        let mut batches: Vec<_> = self.devices.chunks_mut(DEVICES_PER_BATCH).collect();
+        team.lock().for_each_mut(&mut batches, |_, devices| {
+            for device in devices.iter_mut() {
                 device.update(voltages);
             }
         });

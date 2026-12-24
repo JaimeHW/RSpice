@@ -792,7 +792,7 @@ impl Engine {
                     &new_solution,
                     circuit.num_nodes(),
                 );
-                self.update_device_states_for_dc(circuit, &new_solution);
+                self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                 solution = new_solution;
                 let device_converged =
                     self.devices_converged_after_solve(circuit, matrix, &rhs, &solution, converged);
@@ -1440,7 +1440,12 @@ impl Engine {
         let mut solution = initial_solution.to_vec();
         let junction_gmin = stage.junction;
         let floor = self.dc_nodal_gmin_floor(circuit);
-        self.update_device_states_for_dc_with_junction_gmin(circuit, &solution, junction_gmin);
+        self.update_device_states_for_dc_with_junction_gmin(
+            circuit,
+            matrix.team(),
+            &solution,
+            junction_gmin,
+        );
         let mut used_iterations = 0usize;
         let mut rhs = vec![0.0; solution.len()];
         let mut raw_solution = Vec::with_capacity(solution.len());
@@ -1521,6 +1526,7 @@ impl Engine {
                 self.node_voltage_convergence_met(&solution, &new_solution, node_count);
             self.update_device_states_for_dc_with_junction_gmin(
                 circuit,
+                matrix.team(),
                 &new_solution,
                 junction_gmin,
             );

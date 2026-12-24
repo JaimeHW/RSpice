@@ -190,7 +190,7 @@ impl Engine {
         circuit.set_b3soi_operating_point_mode(true);
         circuit.set_xyce_memristor_operating_point_mode(true);
         circuit.set_semiconductor_junction_gmin(junction_gmin);
-        self.update_operating_point_nonlinear(circuit, solution);
+        self.update_operating_point_nonlinear(circuit, matrix.team(), solution);
         if static_probe {
             circuit.update_bjt_static_linearizations(solution);
             circuit.update_b3soi_static_linearizations(solution);
@@ -228,14 +228,19 @@ impl Engine {
     }
 
     /// The device update of an operating-point Newton load. A large BSIM4 or
-    /// classic-MOS population evaluates on the bounded worker pool the
-    /// transient update uses, as ngspice-46 loads BSIM4 under OpenMP in every
-    /// analysis. Each instance reads only the solution and writes only its
+    /// classic-MOS population is shared among threads as in the transient
+    /// update, and as ngspice-46 loads BSIM4 under OpenMP in every analysis.
+    /// Each instance reads only the solution and writes only its
     /// own state, so the result is the serial one; a pool that cannot start
     /// has touched nothing, and the serial update runs instead.
-    fn update_operating_point_nonlinear(&self, circuit: &mut CircuitData, solution: &[Value]) {
+    fn update_operating_point_nonlinear(
+        &self,
+        circuit: &mut CircuitData,
+        team: &rspice_matrix::SharedTeam,
+        solution: &[Value],
+    ) {
         if self
-            .update_transient_nonlinear_devices(circuit, solution)
+            .update_transient_nonlinear_devices(circuit, team, solution)
             .is_err()
         {
             circuit.update_nonlinear(solution);
@@ -246,22 +251,25 @@ impl Engine {
     pub(in crate::engine::convergence) fn update_device_states_for_dc(
         &self,
         circuit: &mut CircuitData,
+        team: &rspice_matrix::SharedTeam,
         solution: &[Value],
     ) {
         let junction_gmin =
             self.effective_device_junction_gmin(self.config.convergence_config.gmin_target);
-        self.update_device_states_for_dc_with_junction_gmin(circuit, solution, junction_gmin);
+        self.update_device_states_for_dc_with_junction_gmin(circuit, team, solution, junction_gmin);
     }
 
     #[inline]
     pub(in crate::engine::convergence) fn update_device_states_for_dc_with_junction_gmin(
         &self,
         circuit: &mut CircuitData,
+        team: &rspice_matrix::SharedTeam,
         solution: &[Value],
         junction_gmin: Value,
     ) {
         self.update_device_states_for_operating_point(
             circuit,
+            team,
             OperatingPointProbe {
                 solution,
                 time: 0.0,
@@ -275,6 +283,7 @@ impl Engine {
     pub(in crate::engine::convergence) fn update_device_states_for_operating_point(
         &self,
         circuit: &mut CircuitData,
+        team: &rspice_matrix::SharedTeam,
         probe: OperatingPointProbe<'_>,
     ) {
         let OperatingPointProbe {
@@ -286,7 +295,7 @@ impl Engine {
         circuit.set_b3soi_operating_point_mode(true);
         circuit.set_xyce_memristor_operating_point_mode(true);
         circuit.set_semiconductor_junction_gmin(junction_gmin);
-        self.update_operating_point_nonlinear(circuit, solution);
+        self.update_operating_point_nonlinear(circuit, team, solution);
         // A Verilog-A device has no convergence test of its own beyond its
         // limiters, so the iterate is held to the terminal currents its
         // Newton stamp predicts, as a SPICE device is held to its branch
