@@ -892,12 +892,26 @@ mod tests {
                 whole.gamma = 0.4;
                 let constants = whole.classic_transient_constants();
                 let mut repeating = whole.clone();
+                // Not updated at all once at rest, until the voltages move.
+                let mut skipping = whole.clone();
                 let mut rests = 0;
                 for iterate in iterates {
                     // The limiter follows a bulk junction driven volts forward
                     // in steps of a tenth of a volt.
+                    let mut at_rest = false;
                     for update in 0..60 {
                         whole.update_with_classic_transient_constants(&iterate, &constants);
+                        if !at_rest {
+                            at_rest = skipping.repeat_update(&iterate).unwrap_or_else(|| {
+                                skipping
+                                    .update_with_classic_transient_constants(&iterate, &constants);
+                                false
+                            });
+                            assert_eq!(
+                                skipping.nonlinear_state_snapshot(),
+                                whole.nonlinear_state_snapshot()
+                            );
+                        }
                         if let Some(at_rest) = repeating.repeat_update(&iterate) {
                             assert!(update > 0, "level {level}: the voltages had moved");
                             assert!(!at_rest || repeating.is_converged(criteria));

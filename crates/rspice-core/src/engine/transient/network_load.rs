@@ -549,7 +549,11 @@ impl NetworkLoad {
                         // change is the iterate before, which convergence is
                         // judged against.
                         if *kept == Kept::All {
-                            debug_assert!(device.repeat_update(solution).is_some());
+                            // Asked of a copy: the update would leave the
+                            // transistor's currents, slopes and history as
+                            // they are, but not its count of updates made at
+                            // this iterate.
+                            debug_assert!(device.clone().repeat_update(solution).is_some());
                             settled.converged &= rest_converges;
                             continue;
                         }
@@ -994,6 +998,7 @@ Diode network
 Vdd supply 0 5
 Vin in 0 PULSE(0 1.2 20p 30p 30p 300p 700p)
 Ib out 0 10u
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
 R1 supply out 2k
 R2 in out 5k
 Rlink out far 1m
@@ -1018,6 +1023,7 @@ Transistor network
 Vdd supply 0 5
 Vin in 0 PULSE(0 5 20p 30p 30p 300p 700p)
 Ib supply mirror 20u
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
 M1 a in 0 0 n1 W=10u L=2u AD=20p AS=20p PD=14u PS=14u
 M2 a in supply supply p1 W=20u L=2u AD=40p AS=40p PD=24u PS=24u
 M3 mirror mirror 0 0 n2 W=8u L=4u AD=20p AS=20p
@@ -1084,11 +1090,15 @@ Rl amp 0 1k
     #[test]
     fn the_load_assembles_the_general_system() {
         for deck in [DIODE_NETWORK, TRANSISTOR_NETWORK] {
-            assembles_the_general_system_of(deck);
+            assembles_the_general_system_of(deck, SourceTimeSide::Published);
+            let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
+                .map(|side| assembles_the_general_system_of(deck, side));
+            assert_ne!(before, after, "a source is meant to jump at the time");
         }
     }
 
-    fn assembles_the_general_system_of(deck: &str) {
+    /// Returns what the sources of the load are at the time.
+    fn assembles_the_general_system_of(deck: &str, side: SourceTimeSide) -> Vec<Value> {
         let (engine, mut circuit, mut matrix, settled, mut load) = at_rest(deck);
         let mut rhs = vec![0.0; circuit.matrix_size()];
         let gmin = engine.config.convergence_config.gmin_target.max(0.0);
@@ -1105,7 +1115,7 @@ Rl amp 0 1k
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
             bjt_phase: Default::default(),
-            source_time_side: SourceTimeSide::Published,
+            source_time_side: side,
             coeff: &coeff,
             xyce_one_step: false,
             xyce_one_step_order2: false,
@@ -1129,7 +1139,6 @@ Rl amp 0 1k
             analysis_initial_step: false,
             analysis_final_step: false,
         };
-        let side = ctx.source_time_side;
         load.begin_attempt(&circuit, time, dt, &coeff, side);
 
         let criteria = engine.transient_device_convergence_criteria();
@@ -1219,6 +1228,7 @@ Rl amp 0 1k
             followed && limited,
             "one iterate is meant to be out of a device's reach"
         );
+        load.sources
     }
 
     /// An evaluation that keeps what it can from the one before finds what one
