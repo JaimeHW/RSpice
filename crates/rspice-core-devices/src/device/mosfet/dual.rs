@@ -1,28 +1,47 @@
-//! Three-voltage forward derivatives shared by native MOS equations.
+//! Forward derivatives by the branch voltages of a MOS transistor, shared by
+//! the native MOS equations.
 
 use crate::Value;
+use std::array::from_fn;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
+/// A value and its derivatives by the last `N` of the gate's, the drain's and
+/// the bulk's voltages. It does not depend on the ones before.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Dual3 {
+pub(super) struct Dual<const N: usize> {
     pub(super) value: Value,
-    pub(super) derivative: [Value; 3],
+    pub(super) derivative: [Value; N],
 }
 
-impl Dual3 {
+/// By all three voltages.
+pub(super) type Dual3 = Dual<3>;
+
+impl<const N: usize> Dual<N> {
     #[inline]
     pub(super) fn constant(value: Value) -> Self {
         Self {
             value,
-            derivative: [0.0; 3],
+            derivative: [0.0; N],
         }
     }
 
     #[inline]
     pub(super) fn variable(value: Value, index: usize) -> Self {
-        let mut derivative = [0.0; 3];
+        let mut derivative = [0.0; N];
         derivative[index] = 1.0;
         Self { value, derivative }
+    }
+
+    /// The same by `M` voltages.
+    #[inline]
+    pub(super) fn widen<const M: usize>(self) -> Dual<M> {
+        const { assert!(M >= N) };
+        let mut derivative = [0.0; M];
+        derivative[M - N..].copy_from_slice(&self.derivative);
+        Dual {
+            value: self.value,
+            derivative,
+        }
     }
 
     #[inline]
@@ -77,11 +96,7 @@ impl Dual3 {
     pub(super) fn map_unary(self, value: Value, scale: Value) -> Self {
         Self {
             value,
-            derivative: [
-                self.derivative[0] * scale,
-                self.derivative[1] * scale,
-                self.derivative[2] * scale,
-            ],
+            derivative: self.derivative.map(|slope| slope * scale),
         }
     }
 
@@ -92,23 +107,19 @@ impl Dual3 {
     }
 }
 
-impl Add for Dual3 {
+impl<const N: usize> Add for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn add(self, rhs: Self) -> Self::Output {
         Self {
             value: self.value + rhs.value,
-            derivative: [
-                self.derivative[0] + rhs.derivative[0],
-                self.derivative[1] + rhs.derivative[1],
-                self.derivative[2] + rhs.derivative[2],
-            ],
+            derivative: from_fn(|i| self.derivative[i] + rhs.derivative[i]),
         }
     }
 }
 
-impl Add<Value> for Dual3 {
+impl<const N: usize> Add<Value> for Dual<N> {
     type Output = Self;
 
     #[inline]
@@ -120,32 +131,28 @@ impl Add<Value> for Dual3 {
     }
 }
 
-impl Add<Dual3> for Value {
-    type Output = Dual3;
+impl<const N: usize> Add<Dual<N>> for Value {
+    type Output = Dual<N>;
 
     #[inline]
-    fn add(self, rhs: Dual3) -> Self::Output {
+    fn add(self, rhs: Dual<N>) -> Self::Output {
         rhs + self
     }
 }
 
-impl Sub for Dual3 {
+impl<const N: usize> Sub for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn sub(self, rhs: Self) -> Self::Output {
         Self {
             value: self.value - rhs.value,
-            derivative: [
-                self.derivative[0] - rhs.derivative[0],
-                self.derivative[1] - rhs.derivative[1],
-                self.derivative[2] - rhs.derivative[2],
-            ],
+            derivative: from_fn(|i| self.derivative[i] - rhs.derivative[i]),
         }
     }
 }
 
-impl Sub<Value> for Dual3 {
+impl<const N: usize> Sub<Value> for Dual<N> {
     type Output = Self;
 
     #[inline]
@@ -157,60 +164,51 @@ impl Sub<Value> for Dual3 {
     }
 }
 
-impl Sub<Dual3> for Value {
-    type Output = Dual3;
+impl<const N: usize> Sub<Dual<N>> for Value {
+    type Output = Dual<N>;
 
     #[inline]
-    fn sub(self, rhs: Dual3) -> Self::Output {
-        Dual3 {
+    fn sub(self, rhs: Dual<N>) -> Self::Output {
+        Dual {
             value: self - rhs.value,
-            derivative: [-rhs.derivative[0], -rhs.derivative[1], -rhs.derivative[2]],
+            derivative: rhs.derivative.map(|slope| -slope),
         }
     }
 }
 
-impl Mul for Dual3 {
+impl<const N: usize> Mul for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn mul(self, rhs: Self) -> Self::Output {
         Self {
             value: self.value * rhs.value,
-            derivative: [
-                self.derivative[0] * rhs.value + self.value * rhs.derivative[0],
-                self.derivative[1] * rhs.value + self.value * rhs.derivative[1],
-                self.derivative[2] * rhs.value + self.value * rhs.derivative[2],
-            ],
+            derivative: from_fn(|i| {
+                self.derivative[i] * rhs.value + self.value * rhs.derivative[i]
+            }),
         }
     }
 }
 
-impl Mul<Value> for Dual3 {
+impl<const N: usize> Mul<Value> for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn mul(self, rhs: Value) -> Self::Output {
-        Self {
-            value: self.value * rhs,
-            derivative: [
-                self.derivative[0] * rhs,
-                self.derivative[1] * rhs,
-                self.derivative[2] * rhs,
-            ],
-        }
+        self.map_unary(self.value * rhs, rhs)
     }
 }
 
-impl Mul<Dual3> for Value {
-    type Output = Dual3;
+impl<const N: usize> Mul<Dual<N>> for Value {
+    type Output = Dual<N>;
 
     #[inline]
-    fn mul(self, rhs: Dual3) -> Self::Output {
+    fn mul(self, rhs: Dual<N>) -> Self::Output {
         rhs * self
     }
 }
 
-impl Div for Dual3 {
+impl<const N: usize> Div for Dual<N> {
     type Output = Self;
 
     #[inline]
@@ -218,52 +216,42 @@ impl Div for Dual3 {
         let denominator = rhs.value * rhs.value;
         Self {
             value: self.value / rhs.value,
-            derivative: [
-                (self.derivative[0] * rhs.value - self.value * rhs.derivative[0]) / denominator,
-                (self.derivative[1] * rhs.value - self.value * rhs.derivative[1]) / denominator,
-                (self.derivative[2] * rhs.value - self.value * rhs.derivative[2]) / denominator,
-            ],
+            derivative: from_fn(|i| {
+                (self.derivative[i] * rhs.value - self.value * rhs.derivative[i]) / denominator
+            }),
         }
     }
 }
 
-impl Div<Value> for Dual3 {
+impl<const N: usize> Div<Value> for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn div(self, rhs: Value) -> Self::Output {
         Self {
             value: self.value / rhs,
-            derivative: [
-                self.derivative[0] / rhs,
-                self.derivative[1] / rhs,
-                self.derivative[2] / rhs,
-            ],
+            derivative: self.derivative.map(|slope| slope / rhs),
         }
     }
 }
 
-impl Div<Dual3> for Value {
-    type Output = Dual3;
+impl<const N: usize> Div<Dual<N>> for Value {
+    type Output = Dual<N>;
 
     #[inline]
-    fn div(self, rhs: Dual3) -> Self::Output {
-        Dual3::constant(self) / rhs
+    fn div(self, rhs: Dual<N>) -> Self::Output {
+        Dual::constant(self) / rhs
     }
 }
 
-impl Neg for Dual3 {
+impl<const N: usize> Neg for Dual<N> {
     type Output = Self;
 
     #[inline]
     fn neg(self) -> Self::Output {
         Self {
             value: -self.value,
-            derivative: [
-                -self.derivative[0],
-                -self.derivative[1],
-                -self.derivative[2],
-            ],
+            derivative: self.derivative.map(|slope| -slope),
         }
     }
 }

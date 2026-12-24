@@ -1,6 +1,6 @@
 mod meyer;
 use super::*;
-use crate::device::mosfet::dual::Dual3;
+use crate::device::mosfet::dual::{Dual, Dual3};
 
 const EPSSIL: Value = 11.7 * 8.854_214_871e-12;
 
@@ -675,30 +675,33 @@ impl Mosfet {
             fast_surface,
             ..
         } = constants;
+        // The body's terms go without the derivatives they do not have.
+        let bulk = Dual::<1>::variable(lvbs, 0);
+        let bulk_to_drain = bulk.widen() - Dual::<2>::variable(lvds, 0);
         let lvgs = Dual3::variable(lvgs, 0);
         let lvds = Dual3::variable(lvds, 1);
         let lvbs = Dual3::variable(lvbs, 2);
         // Keep the signed Xyce `tPhi-lvbs` term; only the branch-selected
         // square-root arguments below are guarded where a root is required.
-        let phi_min_vbs = Dual3::constant(phi) - lvbs;
+        let phi_min_vbs = phi - bulk;
 
         let sarg = if lvbs.value <= 0.0 {
             phi_min_vbs.sqrt()
         } else {
-            Dual3::constant(sqrt_phi) / (1.0 + 0.5 * lvbs / phi)
+            sqrt_phi / (1.0 + 0.5 * bulk / phi)
         };
         let dsrgdb = if lvbs.value <= 0.0 {
             -0.5 / sarg.value
         } else {
             -0.5 * sarg.value * sarg.value / (phi * sqrt_phi)
         };
-        let barg_input = (phi_min_vbs + lvds).max_const(1.0e-18);
-        let barg = if (lvbs - lvds).value <= 0.0 {
+        let barg_input = (phi_min_vbs.widen() + Dual::variable(lvds.value, 0)).max_const(1.0e-18);
+        let barg = if bulk_to_drain.value <= 0.0 {
             barg_input.sqrt()
         } else {
-            Dual3::constant(sqrt_phi) / (1.0 + 0.5 * (lvbs - lvds) / phi)
+            sqrt_phi / (1.0 + 0.5 * bulk_to_drain / phi)
         };
-        let dbrgdb = if (lvbs - lvds).value <= 0.0 {
+        let dbrgdb = if bulk_to_drain.value <= 0.0 {
             -0.5 / barg.value
         } else {
             -0.5 * barg.value * barg.value / (phi * sqrt_phi)
@@ -707,10 +710,9 @@ impl Mosfet {
         let vbin = flat_onset + factor * phi_min_vbs;
 
         let gamasd = self.level2_short_channel_gamma_dual(sarg, barg, effective_length, xd);
-        let mut von = vbin + gamasd * sarg;
-        let mut vdsat = Dual3::constant(0.0);
+        let mut von = vbin.widen() + gamasd * sarg.widen();
 
-        let mut argg = Dual3::constant(0.0);
+        let mut argg = Dual::<2>::constant(0.0);
         if fast_surface {
             if let Some((delta_von, surface_argg)) = self.level2_fast_surface_state_shift_dual(
                 gamasd,
@@ -734,9 +736,9 @@ impl Mosfet {
             );
         }
 
-        let vgst = lvgs - von;
+        let vgst = lvgs - von.widen();
         let sarg3 = sarg * sarg * sarg;
-        let body = barg * barg * barg - sarg3;
+        let body = barg * barg * barg - sarg3.widen();
 
         let ufact = if vgst.value > critical_gate_overdrive && critical_gate_overdrive > 0.0 {
             (critical_gate_overdrive / vgst).powf(self.mos2_crit_field_exp)
@@ -747,17 +749,24 @@ impl Mosfet {
         // Keep the VDSAT-normalized gamma separate from the physical gamma
         // used by Xyce's VMAX channel-shortening sensitivities below.
         let gammad_vdsat = gamasd / eta;
-        let vgsx = if fast_surface { lvgs.max(von) } else { lvgs };
-        if gammad_vdsat.value > 0.0 {
-            let gammd2 = gammad_vdsat * gammad_vdsat;
-            let argv = (vgsx - vbin) / eta + phi_min_vbs;
+        let vgsx = if fast_surface {
+            lvgs.max(von.widen())
+        } else {
+            lvgs
+        };
+        let drive = (vgsx - vbin.widen()) / eta;
+        let mut vdsat = if gammad_vdsat.value > 0.0 {
+            let gammd2 = (gammad_vdsat * gammad_vdsat).widen();
+            let argv = drive + phi_min_vbs.widen();
             if argv.value > 0.0 {
                 let arg1 = (1.0 + 4.0 * argv / gammd2).sqrt();
-                vdsat = ((vgsx - vbin) / eta + gammd2 * (1.0 - arg1) / 2.0).max_const(0.0);
+                (drive + gammd2 * (1.0 - arg1) / 2.0).max_const(0.0)
+            } else {
+                Dual3::constant(0.0)
             }
         } else {
-            vdsat = ((vgsx - vbin) / eta).max_const(0.0);
-        }
+            drive.max_const(0.0)
+        };
         // Xyce deliberately treats the fast-surface-state `vgsx` clamp as a
         // value clamp only.  Its analytic VDSAT sensitivities still use the
         // canonical Grove--Frohman derivatives below, even when `vgsx` is
@@ -775,7 +784,7 @@ impl Mosfet {
                     let dsdvbs = (gammad_vdsat.value * (1.0 - arg1)
                         + 2.0 * argv / (gammad_vdsat.value * arg1))
                         / eta
-                        * gamasd.derivative[2]
+                        * gamasd.derivative[1]
                         + 1.0 / arg1
                         + factor * dsdvgs;
                     (dsdvgs, dsdvbs)
@@ -829,7 +838,7 @@ impl Mosfet {
                     sarg.value,
                     sarg3.value,
                     dsrgdb,
-                    gamasd.derivative[2],
+                    gamasd.derivative[1],
                     factor,
                     ueff,
                 );
@@ -840,15 +849,15 @@ impl Mosfet {
 
         let mut xlamda = Dual3::constant(self.lambda);
         let mut channel_length_derivatives = None;
-        let mut bodys = body;
+        let mut bodys = body.widen();
         if lvds.value != 0.0 {
-            let bsarg_input = (vdsat + phi_min_vbs).max_const(1.0e-18);
+            let bsarg_input = (vdsat + phi_min_vbs.widen()).max_const(1.0e-18);
             let bsarg = if (lvbs - vdsat).value <= 0.0 {
                 bsarg_input.sqrt()
             } else {
-                Dual3::constant(sqrt_phi) / (1.0 + 0.5 * (lvbs - vdsat) / phi)
+                sqrt_phi / (1.0 + 0.5 * (lvbs - vdsat) / phi)
             };
-            bodys = bsarg * bsarg * bsarg - sarg3;
+            bodys = bsarg * bsarg * bsarg - sarg3.widen();
 
             if self.mos2_substrate_doping > 0.0 && xlamda.value <= 0.0 {
                 if self.mos2_max_drift_vel <= 0.0 {
@@ -916,19 +925,21 @@ impl Mosfet {
         }
 
         let beta1 = beta * ufact / clfact.max_const(1.0e-12);
+        let over_flat = lvgs - vbin.widen();
         if lvds.value <= 1.0e-10 {
+            let charge = (gamasd * sarg.widen()).widen();
             let gds = if fast_surface {
                 if lvgs.value <= von.value {
                     // mos2load.c:918: the weak-inversion conductance decays
                     // below von like the subthreshold current does.
-                    beta1 * (von - vbin - gamasd * sarg) * (argg * (lvgs - von)).exp()
+                    beta1 * ((von - vbin.widen()).widen() - charge) * (argg.widen() * vgst).exp()
                 } else {
-                    beta1 * (lvgs - vbin - gamasd * sarg)
+                    beta1 * (over_flat - charge)
                 }
             } else if lvgs.value <= von.value {
                 Dual3::constant(0.0)
             } else {
-                beta1 * (lvgs - vbin - gamasd * sarg)
+                beta1 * (over_flat - charge)
             };
 
             return (
@@ -949,16 +960,17 @@ impl Mosfet {
                 let body_for_vdson = if lvds.value > vdsat.value {
                     bodys
                 } else {
-                    body
+                    body.widen()
                 };
                 let cdson = beta1
-                    * ((von - vbin - eta * vdson / 2.0) * vdson - gamasd * body_for_vdson / 1.5);
-                cdson * (argg * (lvgs - von)).exp()
+                    * (((von - vbin.widen()).widen() - eta * vdson / 2.0) * vdson
+                        - gamasd.widen() * body_for_vdson / 1.5);
+                cdson * (argg.widen() * vgst).exp()
             }
         } else if lvds.value <= vdsat.value {
-            beta1 * ((lvgs - vbin - eta * lvds / 2.0) * lvds - gamasd * body / 1.5)
+            beta1 * ((over_flat - eta * lvds / 2.0) * lvds - (gamasd * body / 1.5).widen())
         } else {
-            beta1 * ((lvgs - vbin - eta * vdsat / 2.0) * vdsat - gamasd * bodys / 1.5)
+            beta1 * ((over_flat - eta * vdsat / 2.0) * vdsat - gamasd.widen() * bodys / 1.5)
         };
 
         if fast_surface && lvgs.value <= von.value {
@@ -981,8 +993,8 @@ impl Mosfet {
                 body.value,
                 dsrgdb,
                 dbrgdb,
-                gamasd.derivative[2],
                 gamasd.derivative[1],
+                gamasd.derivative[0],
                 channel_length_derivatives,
                 xd,
                 effective_length,
@@ -1215,11 +1227,11 @@ impl Mosfet {
     #[inline]
     fn level2_fast_surface_state_shift_dual(
         &self,
-        gamasd: Dual3,
-        sarg: Dual3,
+        gamasd: Dual<2>,
+        sarg: Dual<1>,
         bias: Level2SurfaceShiftBias,
         constants: &Level2Constants,
-    ) -> Option<(Dual3, Dual3)> {
+    ) -> Option<(Dual<2>, Dual<2>)> {
         let Level2SurfaceShiftBias {
             barg,
             lvbs,
@@ -1290,13 +1302,12 @@ impl Mosfet {
             } else {
                 0.0
             };
-            let dgdvbs = gamasd.derivative[2];
-            let dgdvds = gamasd.derivative[1];
+            let [dgdvds, dgdvbs] = gamasd.derivative;
             let dxndvb = 2.0 * dgdvbs * dsrgdb + gamasd.value * d2sdb2 + dgddb2 * sarg.value;
             let dxndvd = dgdvds * dsrgdb;
-            let slope = Dual3 {
+            let slope = Dual {
                 value: thermal_slope,
-                derivative: [0.0, self.vt * dxndvd, self.vt * dxndvb],
+                derivative: [self.vt * dxndvd, self.vt * dxndvb],
             };
             Some((slope, 1.0 / slope))
         } else {
@@ -1305,19 +1316,19 @@ impl Mosfet {
     }
 
     #[inline]
-    fn level2_short_channel_gamma_dual(
+    fn level2_short_channel_gamma_dual<const S: usize, const N: usize>(
         &self,
-        sarg: Dual3,
-        barg: Dual3,
+        sarg: Dual<S>,
+        barg: Dual<N>,
         effective_length: Value,
         xd: Value,
-    ) -> Dual3 {
+    ) -> Dual<N> {
         if self.gamma <= 0.0 && self.mos2_substrate_doping <= 0.0 {
-            return Dual3::constant(self.gamma);
+            return Dual::constant(self.gamma);
         }
 
-        let mut argss = Dual3::constant(0.0);
-        let mut argsd = Dual3::constant(0.0);
+        let mut argss = Dual::<S>::constant(0.0);
+        let mut argsd = Dual::<N>::constant(0.0);
         if self.mos2_junction_depth > 0.0 && xd > 0.0 {
             let xws = xd * sarg;
             let xwd = xd * barg;
@@ -1329,7 +1340,7 @@ impl Mosfet {
             argsd = length_scale * (argd - 1.0);
         }
 
-        self.gamma * (1.0 - argss - argsd)
+        self.gamma * ((1.0 - argss).widen() - argsd)
     }
 
     #[inline]
