@@ -67,6 +67,23 @@ A separate local probe at `c0ebf1d9ca` set `SimulationConfig::default().numerica
 
 The probe was reverted. Its counts predate the control changes above. The 3,435 tests passing at `4e438acd74` used the defaults in effect before the migration.
 
+## Repeat after the control fixes, 2026-12-24
+
+The [second release matrix](outcomes-after-controls.tsv) used the production sources at `8538a89bb1`, the same script, decks, contracts, time limits, two concurrent children and build profile as the initial trial. The rebuild used `-j 1`. Its runner SHA-256 was `474d17094def5b1622da9de4789e7d87d0fe518554d87aef47d5f0e892877e64`. This snapshot predates the separate transformer and PSS timepoint corrections.
+
+| Requested policy | Passed before | Passed after | Numeric mismatch | Error | Contract | Timeout |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reference | 40 | 40 | 0 | 0 | 0 | 0 |
+| Native matrix | 40 | 40 | 0 | 0 | 0 | 0 |
+| Native nonlinear | 27 | 27 | 5 | 4 | 3 | 1 |
+| Native timestep | 17 | 20 | 15 | 4 | 1 | 0 |
+| Native periodic | 40 | 40 | 0 | 0 | 0 | 0 |
+| All native | 8 | 11 | 18 | 8 | 3 | 0 |
+
+In both tables the 27 native nonlinear passes include two `alignment-change` entries. The runner interpolated `gnd_subckt.cir` and `subckt_a4_ends_warning.cir` where the reference matched the output grid by index. The other 25 passed with the same alignment as the reference.
+
+Six outcomes changed. The BUG_986 parent and both workers passed under the native-timestep and all-native requests. They exercise explicit `ERROPTION=1`, which now selects the compatible timestep controller and its implicit ten-step span limit. These three decks test one family of controls. They provide no evidence of a change in the unconstrained native integrator's accuracy. All other classifications, reported mismatch rows and grid alignment fields were unchanged. Seven upstream exclusion promotion failures still make the script exit nonzero. The mixed-policy `dcSweepNoGminScaling.cir` run again reached its 90 s deadline.
+
 ## Physical check for BUG_518
 
 The original `BUG_518_SON/bug518.cir` drives two center-tapped transformers from a 14 V, 120 Hz sine. The native operating point failed at zero source scale. The ideal primary windings in parallel with a zero-volt source leave the DC current split underdetermined. A separate run with UIC bypassed that failure, then the trapezoidal solve exhausted its retries near a reversal. The two fixes are independent.
