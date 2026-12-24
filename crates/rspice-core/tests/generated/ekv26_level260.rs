@@ -343,32 +343,42 @@ fn ekv26_level260_nmos_idvd_matches_xyce710_selected_rows() {
     }
 }
 
-/// In the Xyce dialect the module's `$vt(T)` reads Xyce's own k/q, as
-/// Xyce's ADMS build of EKV 2.6 reads it, so the current meets XyceNF
-/// 7.10.0's to 3e-12. Under CODATA 2018 it stood 2e-6 off.
+/// Compare at equal thermal voltage. Each column is XyceNF 7.10.0's
+/// I(VDMON) from .dc v1 0.1 1.0 0.3 at precision 15 with TEMP = TNOM.
+/// The first is the original 27 C sweep. The second uses 27.00858064661901 C
+/// in Xyce to match SI kT/q at 27 C. Setting TNOM along with TEMP keeps
+/// the EKV temperature ratio at one and the temperature difference at zero.
 #[test]
-fn ekv26_level260_in_the_xyce_dialect_meets_xyce710_to_1e_10() {
-    // XyceNF 7.10.0 on this deck as a `.dc v1 0.1 1.0 0.3` sweep, printed
-    // at precision 15 as `I(VDMON)`.
-    for (vg, expected_id) in [
-        (0.1, 1.162_100_222_177_459e-4),
-        (0.4, 1.404_324_478_290_137e-4),
-        (0.7, 1.633_932_910_095_631e-4),
-        (1.0, 1.847_307_885_256_343e-4),
+fn ekv26_level260_matches_xyce710_at_equal_thermal_voltage() {
+    let si = 1.380_649e-23 / 1.602_176_634e-19;
+    let xyce = 1.380_622_6e-23 / 1.602_191_8e-19;
+    for (vg, archived, matched) in [
+        (0.1, 1.162_100_222_177_459e-4, 1.162_097_842_494_586e-4),
+        (0.4, 1.404_324_478_290_137e-4, 1.404_321_799_425_978e-4),
+        (0.7, 1.633_932_910_095_631e-4, 1.633_930_026_315_279e-4),
+        (1.0, 1.847_307_885_256_343e-4, 1.847_304_878_258_794e-4),
     ] {
-        let deck = ekv26_nmos_op_deck(vg, 1.0);
-        let netlist = Netlist::parse(&deck).expect("EKV26 Xyce-dialect deck parses");
-        let result =
-            Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
-                .run_dc_op(&netlist)
-                .expect("EKV26 LEVEL=260 NMOS solves in the Xyce dialect");
-        assert_abs_or_rel_close(
-            &format!("Xyce-dialect EKV26 NMOS V(G)={vg:.1} V(D)=1.0 ID(Mfoo)"),
-            branch_current(&result, "vdmon"),
-            expected_id,
-            1.0e-10,
-            0.0,
-        );
+        for (temperature, expected_id) in [(300.15 * xyce / si, archived), (300.15, matched)] {
+            let celsius = temperature - 273.15;
+            let deck = ekv26_nmos_op_deck(vg, 1.0)
+                .replace("TNOM = 27.00", &format!("TNOM = {celsius}"))
+                .replace("temp=27 ", &format!("temp={celsius} "));
+            let netlist = Netlist::parse(&deck).expect("EKV26 Xyce-dialect deck parses");
+            let result = Engine::new(SimulationConfig {
+                temperature,
+                spice_dialect: SpiceDialect::Xyce,
+                ..Default::default()
+            })
+            .run_dc_op(&netlist)
+            .expect("EKV26 LEVEL=260 NMOS solves in the Xyce dialect");
+            assert_abs_or_rel_close(
+                &format!("EKV26 NMOS T={temperature} K V(G)={vg:.1} V(D)=1.0 ID(Mfoo)"),
+                branch_current(&result, "vdmon"),
+                expected_id,
+                1.0e-10,
+                0.0,
+            );
+        }
     }
 }
 

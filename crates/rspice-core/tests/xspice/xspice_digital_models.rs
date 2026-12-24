@@ -5810,8 +5810,13 @@ fn a_transient_operating_point_leaves_no_output_transition_pending() {
     .run_tran(&netlist, 100e-9, 1e-9)
     .expect("JKFF transient runs");
     let series = |node: &str| transient_node_series(&result, node);
+    // Check the load line with SI thermal voltage. The DIG input's
+    // 1 kOhm load is in parallel with the external 10 kOhm resistor.
+    let preb = series("preb_in")[0];
+    let vt = 300.15 * 1.380_649e-23 / 1.602_176_634e-19;
+    let drop = vt * (preb * (1.0 / 1_000.0 + 1.0 / 10_000.0) / 1e-14).ln_1p();
     assert!(
-        (series("preb_in")[0] - 2.320_661_53).abs() < 1e-6,
+        (preb + drop - 3.0).abs() < 1e-6,
         "V(PREB_IN) at the operating point: {}",
         series("preb_in")[0]
     );
