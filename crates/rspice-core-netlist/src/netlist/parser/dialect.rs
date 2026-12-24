@@ -222,6 +222,9 @@ impl Reading {
         };
         let apply = |params: &mut ParamContext| {
             params.set_expression_dialect(expressions);
+            params.set_ltspice_operators(
+                defaults.source == Some(crate::netlist::SourceSimulator::Ltspice),
+            );
             params.set_signed_pwl_times(dialect != SpiceDialect::BestAvailable);
             params.set_function_probe_operands(reading);
             params.set_statistical_mode(statistics);
@@ -407,6 +410,31 @@ mod tests {
                 .unwrap();
             check(&replay);
         }
+    }
+
+    #[test]
+    fn ltspice_source_selects_operators_before_the_first_expression() {
+        let deck = "title\n.param a={3^2}\n.options rspice_source=ltspice\n.end\n";
+        for path in [false, true] {
+            let netlist = parse(deck, None, path);
+            assert_eq!(netlist.params.get("a"), Some(0.0));
+        }
+    }
+
+    #[test]
+    fn functions_keep_the_reading_of_their_source() {
+        let deck =
+            "title\n.inc functions.inc\n.param a={decimal(100)} b={decimal(log(100))}\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[(
+                "functions.inc",
+                ".func decimal(x) {log(x)}\n.options rspice_dialect=xyce\n",
+            )],
+        );
+        assert_eq!(netlist.params.get("a"), Some(2.0));
+        assert!((netlist.params.get("b").unwrap() - 100f64.ln().log10()).abs() < 1e-14);
     }
 
     #[test]

@@ -24,6 +24,7 @@ use crate::Value;
 pub(crate) struct ExpressionReading {
     expressions: crate::config::ExpressionDialect,
     ngspice_suffixes: bool,
+    ltspice_operators: bool,
     signed_pwl_times: bool,
     probes: FunctionProbeOperands,
     statistics: StatisticalParamMode,
@@ -34,6 +35,7 @@ impl ExpressionReading {
         Self {
             expressions: params.expression_dialect(),
             ngspice_suffixes: crate::spice_number::reading_numbers_as_ngspice(),
+            ltspice_operators: params.ltspice_operators(),
             signed_pwl_times: params.signed_pwl_times(),
             probes: params.function_probe_operands(),
             statistics: params.statistical_mode(),
@@ -42,6 +44,7 @@ impl ExpressionReading {
 
     pub(crate) fn install(self, params: &mut ParamContext) {
         params.set_expression_dialect(self.expressions);
+        params.set_ltspice_operators(self.ltspice_operators);
         params.set_signed_pwl_times(self.signed_pwl_times);
         params.set_function_probe_operands(self.probes);
         params.set_statistical_mode(self.statistics);
