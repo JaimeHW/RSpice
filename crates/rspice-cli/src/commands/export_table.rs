@@ -663,18 +663,17 @@ impl ExportTable {
         }
     }
 
-    /// Serialize this table's header and layout around `points` dense real rows read from
-    /// `value(row, variable)`, where variable 0 is the scale, instead of from the table's own
-    /// samples: the table of a run whose rows stream from a results store. Raw and delimited
-    /// formats only, and every column real. The rows are written exactly as the same samples
-    /// held in the table would be.
+    /// Serialize this table's header and layout around `points` dense real rows of `rows`,
+    /// where variable 0 is the scale, instead of from the table's own samples: the table of a
+    /// run whose rows stream from a results store. Raw and delimited formats only, and every
+    /// column real. The rows are written exactly as the same samples held in the table would be.
     pub(crate) fn write_streamed_to(
         &self,
         writer: &mut dyn Write,
         path: &Path,
         format: OutputFormat,
         points: usize,
-        mut value: impl FnMut(usize, usize) -> f64,
+        rows: &mut impl raw_export::RawPoints,
     ) -> Result<(), CliError> {
         if self
             .columns
@@ -688,14 +687,7 @@ impl ExportTable {
         let delimiter = match format {
             OutputFormat::Raw | OutputFormat::RawAscii => {
                 let binary = format == OutputFormat::Raw;
-                return self.write_raw_rows(
-                    writer,
-                    path,
-                    binary,
-                    false,
-                    points,
-                    |row, variable| (value(row, variable), 0.0),
-                );
+                return self.write_raw_rows(writer, path, binary, false, points, rows);
             }
             OutputFormat::Csv => ',',
             OutputFormat::Tsv => '\t',
@@ -709,9 +701,10 @@ impl ExportTable {
         let record = self.write_delimited_header(writer, path, delimiter)?;
         let columns = self.columns.len();
         for row in 0..points {
-            write!(writer, "{:.17e}", value(row, 0)).map_err(io_err)?;
+            write!(writer, "{:.17e}", rows.value(row, 0).0).map_err(io_err)?;
             for column in 1..=columns {
-                write!(writer, "{}{:.17e}", delimiter, value(row, column)).map_err(io_err)?;
+                write!(writer, "{}{:.17e}", delimiter, rows.value(row, column).0)
+                    .map_err(io_err)?;
             }
             writeln!(writer).map_err(io_err)?;
         }
@@ -764,15 +757,15 @@ impl ExportTable {
             binary,
             stepped,
             self.scale.len(),
-            |row, variable| match variable.checked_sub(1) {
+            &mut |row: usize, variable: usize| match variable.checked_sub(1) {
                 None => (self.scale[row], 0.0),
                 Some(column) => Self::value_at(&self.columns[column].data, row),
             },
         )
     }
 
-    /// A rawfile of `points` rows of this table's variables, each value read from `value(row,
-    /// variable)`, where variable 0 is the scale. The table's own samples are not read.
+    /// A rawfile of `points` rows of this table's variables, read from `rows`, where variable 0
+    /// is the scale. The table's own samples are not read.
     fn write_raw_rows<W: Write + ?Sized>(
         &self,
         writer: &mut W,
@@ -780,7 +773,7 @@ impl ExportTable {
         binary: bool,
         stepped: bool,
         points: usize,
-        value: impl FnMut(usize, usize) -> (f64, f64),
+        rows: &mut impl raw_export::RawPoints,
     ) -> Result<(), CliError> {
         let complex = self.is_complex();
         let io_err = |e: std::io::Error| CliError::output_error(path, e);
@@ -860,7 +853,7 @@ impl ExportTable {
             format,
             stepped,
             raw_export::write_raw_exponent,
-            value,
+            rows,
         )
         .map_err(io_err)
     }

@@ -530,15 +530,21 @@ fn write_streamed(
     let output = args.output.as_path();
     let dir = path.to_path_buf();
     crate::commands::publish::artifact(output, |writer| {
-        let mut cursor = RowCursor::over(&dir, reader, &columns, Some(&events), None, first);
+        let mut cursor = RowCursor::over(
+            &dir,
+            reader,
+            &columns,
+            Some(&events),
+            None,
+            first,
+            limits.max_parallel_workers,
+        );
         if args.to == OutputFormat::Hdf5 {
             write_hdf5(writer, output, &table, points, &mut cursor)?;
         } else if args.to == OutputFormat::Json {
             write_json(writer, output, &table, points, &mut cursor)?;
         } else {
-            table.write_streamed_to(writer, output, args.to, points, |row, variable| {
-                cursor.value(row, variable)
-            })?;
+            table.write_streamed_to(writer, output, args.to, points, &mut cursor)?;
         }
         cursor.finish(output)
     })

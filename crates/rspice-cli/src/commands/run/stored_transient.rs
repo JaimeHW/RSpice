@@ -28,6 +28,7 @@ use rspice_core::engine::{
 use rspice_core::execution::{
     EventPoints, EventProjectionError, EventSource, HeldEvents, SignalKind,
 };
+use rspice_core::io::raw_export::{RawPoints, never_decreases};
 use rspice_core::netlist::{
     AnalysisCommand, OutputAnalysisKind, OutputDirectiveKind, OutputScheduleError,
     XyceOutputIntervalSchedule,
@@ -35,17 +36,20 @@ use rspice_core::netlist::{
 use rspice_core::result_sink::{SinkReceipt, SinkStop};
 use rspice_core::xspice::DigitalValue;
 use rspice_results::stored_transient::{
-    SlotTarget, StoreEvents, clear_rows, fill_event_traces, fill_impulses, fill_rows, fill_span,
-    first_non_finite, instance_parameters, slot_name, slot_targets,
+    NonFinite, SlotTarget, StoreEvents, clear_rows, fill_event_traces, fill_impulses, fill_rows,
+    fill_span, instance_parameters, slot_name, slot_targets,
 };
 use rspice_results_store::{
     FileIo, FreeSpace, Manifest, Member, SegmentReader, SegmentState, StoreDir, StoreError,
     StoreLock, StoreSink, WatchedIo, WatchedSink,
 };
 
+use self::row_blocks::RowBlocks;
 use super::context::RunContext;
 use crate::cli::{CliError, OutputFormat};
 use crate::commands::run_signals::ScalarSignal;
+
+mod row_blocks;
 
 /// Store directories this process has opened, so concurrent runs never share one.
 static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
@@ -62,6 +66,8 @@ pub(super) struct StoredRows {
     fft_prefix: Option<rspice_core::engine::TransientFftHistory>,
     store: RunStore,
     reader: SegmentReader<FileIo>,
+    /// How many threads may read the store at once.
+    workers: usize,
     targets: Vec<SlotTarget>,
     /// `(device, parameter)` of each instance-parameter column.
     parameters: Vec<(String, String)>,
@@ -446,6 +452,7 @@ pub(super) fn run_with<T: StoreRunEnd>(
             parameters: instance_parameters(&reader),
             store,
             reader,
+            workers: ctx.engine.config().resource_limits.max_parallel_workers,
             targets,
             receipt,
             stopped,
@@ -2150,7 +2157,13 @@ impl StoredRows {
         shell: &TransientResult,
     ) -> Result<(), CliError> {
         let rows = self.rows();
-        let Some((slot, point, value)) = first_non_finite(&self.reader, &self.targets)
+        let chunks = self.reader.chunk_spans().len();
+        let found = row_blocks::in_ranges(self.workers, chunks, |chunks| {
+            NonFinite::of_chunks(&self.reader, &self.targets, chunks)
+        });
+        let Some((slot, point, value)) = (found.into_iter())
+            .reduce(NonFinite::then)
+            .map_or(Ok(None), NonFinite::verdict)
             .map_err(|error| store_error(&self.store.dir, error))?
         else {
             return Ok(());
@@ -2240,7 +2253,6 @@ impl StoredRows {
         let rows = self.rows();
         let dir = self.store.dir.clone();
         let spans = self.reader.chunk_spans().collect::<Vec<_>>();
-        let mut x = Vec::new();
         let mut previous: Option<f64> = None;
         let (mut output_start, mut first, mut last) = (tstart, 0u64, 0u64);
         if !tstop.is_finite() || tstop < tstart {
@@ -2253,12 +2265,13 @@ impl StoredRows {
                 "transient result has no accepted samples".to_owned(),
             ));
         }
-        for (chunk, &(start, _)) in spans.iter().enumerate() {
-            self.reader
-                .read_chunk_x(chunk, &mut x)
-                .map_err(|error| store_error(&dir, error))?;
-            for (offset, &time) in x.iter().enumerate() {
-                let index = start + offset as u64;
+        let read = |chunk, times: &mut Times| {
+            times.read = self.reader.read_chunk_x(chunk, &mut times.x);
+        };
+        row_blocks::read_ahead(self.workers, 0..spans.len(), read, |chunk, times| {
+            std::mem::replace(&mut times.read, Ok(())).map_err(|error| store_error(&dir, error))?;
+            for (offset, &time) in times.x.iter().enumerate() {
+                let index = spans[chunk].0 + offset as u64;
                 if !time.is_finite() {
                     return Err(invalid(format!(
                         "transient result time[{index}] is not finite"
@@ -2281,7 +2294,8 @@ impl StoredRows {
                     last = index + 1;
                 }
             }
-        }
+            Ok(true)
+        })?;
         if last <= first {
             return Err(invalid(
                 "transient output projection selected no samples".to_owned(),
@@ -2399,9 +2413,14 @@ impl StoredRows {
             events,
             plan.derived.as_ref(),
             view.first,
+            self.workers,
         );
-        if let Some(schedule) = &view.schedule {
-            cursor.scheduled = Some(ScheduledRows::new(schedule, columns.len() + 1));
+        match &view.schedule {
+            Some(schedule) => {
+                cursor.scheduled = Some(ScheduledRows::new(schedule, columns.len() + 1));
+            }
+            // `Self::output_rows` refuses any other grid.
+            None => cursor.times_increase = true,
         }
         cursor
     }
@@ -2447,6 +2466,21 @@ impl StoredRows {
     /// What the store kept and its digest, for the run summary.
     pub(super) fn receipt(&self) -> SinkReceipt {
         self.receipt
+    }
+}
+
+/// A chunk's times, read on another thread.
+struct Times {
+    x: Vec<f64>,
+    read: Result<(), StoreError>,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            x: Vec::new(),
+            read: Ok(()),
+        }
     }
 }
 
@@ -2545,6 +2579,10 @@ pub(crate) struct RowCursor<'r> {
     events: Option<&'r dyn EventSource>,
     spans: Vec<(u64, usize)>,
     first: u64,
+    /// How many threads may read the store at once.
+    workers: usize,
+    /// The rows' times are known to increase from each row to the next.
+    times_increase: bool,
     chunk: Option<usize>,
     x: Option<Vec<f64>>,
     values: Vec<Option<Vec<f64>>>,
@@ -2569,6 +2607,35 @@ impl rspice_core::execution::TransientColumns for RowCursor<'_> {
     }
 }
 
+impl RawPoints for RowCursor<'_> {
+    fn value(&mut self, row: usize, variable: usize) -> (f64, f64) {
+        (RowCursor::value(self, row, variable), 0.0)
+    }
+
+    fn scale_never_decreases(&mut self, rows: usize) -> bool {
+        self.times_increase || never_decreases((0..rows).map(|row| RowCursor::value(self, row, 0)))
+    }
+
+    /// The rows whose values are all the store's own columns, a chunk at a time. A chunk that
+    /// cannot be read ends them, and the values asked for after it find the failure again.
+    fn write_first(
+        &mut self,
+        rows: usize,
+        writer: &mut dyn std::io::Write,
+    ) -> std::io::Result<usize> {
+        if self.scheduled.is_some() {
+            return Ok(0);
+        }
+        let blocks = RowBlocks::new(self.reader, &self.spans, self.columns, (self.first, rows));
+        let Some(blocks) = blocks else {
+            return Ok(0);
+        };
+        let (written, finite) = blocks.write(self.workers, writer)?;
+        self.non_finite |= !finite;
+        Ok(written)
+    }
+}
+
 /// Why [`RowCursor::write_column`] stopped.
 pub(crate) enum ColumnStop {
     /// The value at this output row is not finite.
@@ -2580,7 +2647,7 @@ pub(crate) enum ColumnStop {
 impl<'r> RowCursor<'r> {
     /// A cursor over rows `first..` of the store in `dir` that `reader` reads, whose output
     /// signal `n` (variable `n + 1`) is `columns[n]`, an event trace's read from `events` and a
-    /// derived column's from `derived`.
+    /// derived column's from `derived`. Up to `workers` threads read the store at once.
     pub(crate) fn over(
         dir: &'r Path,
         reader: &'r mut SegmentReader<FileIo>,
@@ -2588,6 +2655,7 @@ impl<'r> RowCursor<'r> {
         events: Option<&'r dyn EventSource>,
         derived: Option<&'r DerivedColumns>,
         first: u64,
+        workers: usize,
     ) -> Self {
         let spans = reader.chunk_spans().collect();
         Self {
@@ -2597,6 +2665,8 @@ impl<'r> RowCursor<'r> {
             events,
             spans,
             first,
+            workers,
+            times_increase: false,
             chunk: None,
             x: None,
             values: vec![None; columns.len()],

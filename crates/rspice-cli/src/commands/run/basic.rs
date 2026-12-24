@@ -1898,7 +1898,7 @@ fn finish_transient_products(
                         &output_path,
                         ctx.format,
                         points,
-                        |row, variable| cursor.value(row, variable),
+                        &mut cursor,
                     )?;
                     cursor.finish(&output_path)?;
                     write_raw_event_plots(writer, &output_path, ctx.format, events)

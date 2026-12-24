@@ -565,7 +565,12 @@ mod threaded {
                 if stopped() {
                     return Err(Box::new(self));
                 }
-                std::thread::sleep(CLOSING_POLL);
+                // The thread drops its end of the channel once it has closed the segment.
+                if let Err(RecvTimeoutError::Disconnected) =
+                    self.free_rows.recv_timeout(CLOSING_POLL)
+                {
+                    break;
+                }
             }
             Ok(self.settle(ends_stopped))
         }

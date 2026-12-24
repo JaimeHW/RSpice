@@ -799,29 +799,82 @@ pub fn first_non_finite<I: SegmentIo>(
     reader: &SegmentReader<I>,
     targets: &[SlotTarget],
 ) -> Result<Option<(usize, u64, f64)>, StoreError> {
-    let mut first: Vec<Option<(u64, f64)>> = vec![None; targets.len()];
-    let spans = reader.chunk_spans().collect::<Vec<_>>();
-    let mut values = Vec::new();
-    for (chunk, &(start, _)) in spans.iter().enumerate() {
-        for (slot, found) in first.iter_mut().enumerate() {
-            if found.is_some()
-                || matches!(
-                    targets[slot],
-                    SlotTarget::StepSize | SlotTarget::Store(_) | SlotTarget::DeviceOp(_)
-                )
-            {
-                continue;
-            }
-            reader.read_chunk_slot(chunk, slot, &mut values)?;
-            if let Some(at) = values.iter().position(|value| !value.is_finite()) {
-                *found = Some((start + at as u64, values[at]));
+    NonFinite::of_chunks(reader, targets, 0..reader.chunk_spans().len()).verdict()
+}
+
+/// What the search of [`first_non_finite`] finds in some of a segment's chunks. Chunks can be
+/// searched apart, on several threads: [`Self::then`] joins what was found into what one search
+/// of them all finds.
+pub struct NonFinite(Vec<Option<Found>>);
+
+/// What a slot's search ended at.
+enum Found {
+    Value { row: u64, value: f64 },
+    Unreadable { chunk: usize, error: StoreError },
+}
+
+impl NonFinite {
+    /// Search `chunks`, each slot to its first value that is not finite.
+    pub fn of_chunks<I: SegmentIo>(
+        reader: &SegmentReader<I>,
+        targets: &[SlotTarget],
+        chunks: std::ops::Range<usize>,
+    ) -> Self {
+        let mut first: Vec<Option<Found>> = targets.iter().map(|_| None).collect();
+        let spans = reader.chunk_spans().map(|(start, _)| start);
+        let mut values = Vec::new();
+        for (chunk, start) in spans.enumerate().take(chunks.end).skip(chunks.start) {
+            for (slot, found) in first.iter_mut().enumerate() {
+                if found.is_some()
+                    || matches!(
+                        targets[slot],
+                        SlotTarget::StepSize | SlotTarget::Store(_) | SlotTarget::DeviceOp(_)
+                    )
+                {
+                    continue;
+                }
+                *found = match reader.read_chunk_slot(chunk, slot, &mut values) {
+                    Err(error) => Some(Found::Unreadable { chunk, error }),
+                    Ok(()) => (values.iter().position(|value| !value.is_finite())).map(|at| {
+                        Found::Value {
+                            row: start + at as u64,
+                            value: values[at],
+                        }
+                    }),
+                };
             }
         }
+        Self(first)
     }
-    Ok(first
-        .iter()
-        .enumerate()
-        .find_map(|(slot, found)| found.map(|(row, value)| (slot, row, value))))
+
+    /// This search carried on through the chunks `later` searched.
+    pub fn then(self, later: Self) -> Self {
+        let slots = self.0.into_iter().zip(later.0);
+        Self(slots.map(|(first, later)| first.or(later)).collect())
+    }
+
+    /// What [`first_non_finite`] answers: an error where a chunk could not be read before its
+    /// slot's search had ended.
+    pub fn verdict(self) -> Result<Option<(usize, u64, f64)>, StoreError> {
+        let (mut first, mut unreadable) = (None, None);
+        for (slot, found) in self.0.into_iter().enumerate() {
+            match found {
+                Some(Found::Value { row, value }) => {
+                    first.get_or_insert((slot, row, value));
+                }
+                Some(Found::Unreadable { chunk, error })
+                    if unreadable.as_ref().is_none_or(|(at, _)| chunk < *at) =>
+                {
+                    unreadable = Some((chunk, error));
+                }
+                _ => {}
+            }
+        }
+        match unreadable {
+            Some((_, error)) => Err(error),
+            None => Ok(first),
+        }
+    }
 }
 
 /// The name a slot's values carry in `shell`, as a refusal names it.

@@ -508,9 +508,34 @@ pub fn write_raw_plot<W: Write + ?Sized>(
     layout: &RawPlotLayout<'_>,
     format: RawFormat,
     number: fn(&mut dyn Write, Value) -> io::Result<()>,
-    value: impl FnMut(usize, usize) -> (Value, Value),
+    mut value: impl FnMut(usize, usize) -> (Value, Value),
 ) -> io::Result<()> {
-    write_raw_plot_with_steps(writer, layout, format, false, number, value)
+    write_raw_plot_with_steps(writer, layout, format, false, number, &mut value)
+}
+
+/// The points of a plot, as a raw writer asks for them.
+pub trait RawPoints {
+    /// Variable `variable` of point `point`, and its imaginary half.
+    fn value(&mut self, point: usize, variable: usize) -> (Value, Value);
+
+    /// Whether variable 0, the scale, never decreases over the plot's
+    /// `points` points.
+    fn scale_never_decreases(&mut self, points: usize) -> bool {
+        never_decreases((0..points).map(|point| self.value(point, 0).0))
+    }
+
+    /// Write the first of a real plot's `points` points as a binary plot
+    /// holds them, for a source that has them at hand as columns. The answer
+    /// is how many it wrote; the rest are asked for one value at a time.
+    fn write_first(&mut self, _points: usize, _writer: &mut dyn Write) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl<F: FnMut(usize, usize) -> (Value, Value)> RawPoints for F {
+    fn value(&mut self, point: usize, variable: usize) -> (Value, Value) {
+        self(point, variable)
+    }
 }
 
 /// Write one plot, retaining LTspice's `stepped` flag when the input
@@ -522,20 +547,24 @@ pub fn write_raw_plot_with_steps<W: Write + ?Sized>(
     format: RawFormat,
     stepped: bool,
     number: fn(&mut dyn Write, Value) -> io::Result<()>,
-    mut value: impl FnMut(usize, usize) -> (Value, Value),
+    points: &mut impl RawPoints,
 ) -> io::Result<()> {
     let mut writer = writer;
     let forward = format == RawFormat::Binary
-        && (layout.variables.is_empty()
-            || never_decreases((0..layout.points).map(|point| value(point, 0).0)));
+        && (layout.variables.is_empty() || points.scale_never_decreases(layout.points));
     write_raw_header(&mut writer, layout, format, forward, stepped)?;
     let variables = layout.variables.len();
     match format {
         RawFormat::Binary => {
             writeln!(writer, "Binary:")?;
-            for point in 0..layout.points {
+            let written = if layout.complex {
+                0
+            } else {
+                points.write_first(layout.points, &mut writer)?
+            };
+            for point in written..layout.points {
                 for variable in 0..variables {
-                    let (re, im) = value(point, variable);
+                    let (re, im) = points.value(point, variable);
                     writer.write_all(&re.to_le_bytes())?;
                     if layout.complex {
                         writer.write_all(&im.to_le_bytes())?;
@@ -548,7 +577,7 @@ pub fn write_raw_plot_with_steps<W: Write + ?Sized>(
             for point in 0..layout.points {
                 write!(writer, "{point}")?;
                 for variable in 0..variables {
-                    let (re, im) = value(point, variable);
+                    let (re, im) = points.value(point, variable);
                     writer.write_all(b"\t")?;
                     number(&mut writer, re)?;
                     if layout.complex {
@@ -600,7 +629,7 @@ fn raw_flags(layout: &RawPlotLayout<'_>, format: RawFormat, forward: bool) -> St
 
 /// Whether a scale never decreases: every sample at least the one before.
 /// A NaN breaks the order, since it compares with nothing.
-fn never_decreases(scale: impl IntoIterator<Item = Value>) -> bool {
+pub fn never_decreases(scale: impl IntoIterator<Item = Value>) -> bool {
     let mut previous = Value::NEG_INFINITY;
     scale.into_iter().all(|sample| {
         let ordered = sample >= previous;
