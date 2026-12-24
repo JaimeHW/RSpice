@@ -245,10 +245,18 @@ D3 b 0 dl3 W=10u L=10u
         (with_m - copies).abs() <= 1e-8 * copies.abs(),
         "M=2 must equal two parallel copies: {with_m:e} vs {copies:e}"
     );
-    let reference = -1.187196291e-3;
+    // The area and perimeter give 10 fA + 40 fA per copy. Match
+    // ngspice's measured current at its k/q, then check the SI run.
+    use rspice_core::constants::PhysicalConstants;
+    let current_at = |constants: PhysicalConstants| {
+        -2.0 * (10e-15 + 40e-15) * (0.6 / constants.thermal_voltage(300.15)).exp_m1()
+    };
+    let measured = -1.187196291e-3_f64;
+    assert!((current_at(PhysicalConstants::NGSPICE_46) - measured).abs() <= 1e-6 * measured.abs());
+    let reference = current_at(PhysicalConstants::CODATA_2018);
     assert!(
         (with_m - reference).abs() <= 1e-6 * reference.abs(),
-        "M=2: ours {with_m:.9e} vs ngspice {reference:.9e}"
+        "M=2: ours {with_m:.9e} vs SI {reference:.9e}"
     );
 }
 

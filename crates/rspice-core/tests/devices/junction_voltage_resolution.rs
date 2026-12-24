@@ -1,6 +1,7 @@
 //! A junction's voltage-step test holds Newton to VNTOL only above the
 //! rounding the linear solve leaves in the junction voltage.
 
+use rspice_core::config::DiodeConstants;
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 
@@ -9,9 +10,9 @@ use rspice_core::netlist::Netlist;
 /// about 1e-12 V from the last, so a diode that demands a step under 1e-15 V
 /// waits for a lucky rounding, and in every dialect the operating point
 /// failed before the step test learnt the solve's rounding (ngspice-46
-/// solves the deck in 11 iterations). Each dialect lands within the deck's
-/// RELTOL of its simulator: QSPICE for the default dialect, ngspice-46 and
-/// Xyce 7.10 for theirs, which sit 3e-7 and 3e-5 from QSPICE.
+/// solves the deck in 11 iterations). Check every profile against the
+/// common SI solution. Reproduce the older ngspice-46 and Xyce 7.10
+/// measurements separately with their archived thermal voltages.
 #[test]
 fn a_diode_settles_when_vntol_asks_for_less_than_the_solve_resolves() {
     let deck = "* junction voltage resolution\n\
@@ -23,14 +24,30 @@ fn a_diode_settles_when_vntol_asks_for_less_than_the_solve_resolves() {
                 .op\n\
                 .end\n";
     let netlist = Netlist::parse(deck).expect("deck parses");
-    for (dialect, expected) in [
-        (SpiceDialect::BestAvailable, 6.236_833_979_614_44e-1),
-        (SpiceDialect::Ngspice, 6.236_832_005_191_907e-1),
-        (SpiceDialect::Xyce, 6.236_667_688_028_713e-1),
+    // Solve I = (1 - V)/2000 = 2 IS expm1((V - 0.005 I)/(1.05 Vt)).
+    // QSPICE reports 0.623683397961444 V at this bias.
+    let si = 0.623_683_397_960_205;
+    for (dialect, diode_constants, expected) in [
+        (SpiceDialect::BestAvailable, DiodeConstants::Si, si),
+        (SpiceDialect::Ngspice, DiodeConstants::Si, si),
+        (SpiceDialect::Xyce, DiodeConstants::Si, si),
+        (
+            SpiceDialect::Ngspice,
+            DiodeConstants::Codata2014,
+            6.236_832_005_191_907e-1,
+        ),
+        (
+            SpiceDialect::Xyce,
+            DiodeConstants::Spice3,
+            6.236_667_688_028_713e-1,
+        ),
     ] {
-        let op = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-            .run_dc_op(&netlist)
-            .unwrap_or_else(|error| panic!("{dialect:?}: operating point failed: {error}"));
+        let op = Engine::new(SimulationConfig {
+            diode_constants,
+            ..SimulationConfig::default().with_spice_dialect(dialect)
+        })
+        .run_dc_op(&netlist)
+        .unwrap_or_else(|error| panic!("{dialect:?}: operating point failed: {error}"));
         let out = op
             .node_names
             .iter()
