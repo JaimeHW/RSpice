@@ -400,11 +400,18 @@ impl SimulationOptions {
         if !self.source_simulator.is_native() {
             lines.push("+ RSPICE_STATISTICS=SAMPLE".to_owned());
         }
-        if self.source_simulator == SourceSimulator::Ltspice {
+        // A deliberate LTspice/QSPICE choice also selects that source's
+        // timing rules. Preserve an imported sampling request independently.
+        let source = match self.compatibility {
+            SimulationCompatibility::Ltspice => SourceSimulator::Ltspice,
+            SimulationCompatibility::Qspice => SourceSimulator::Qspice,
+            _ => self.source_simulator,
+        };
+        if source == SourceSimulator::Ltspice {
             lines.push("+ RSPICE_EXP_REPEAT=LTSPICE".to_owned());
             lines.push("+ RSPICE_SOURCE=LTSPICE".to_owned());
         }
-        if self.source_simulator == SourceSimulator::Qspice {
+        if source == SourceSimulator::Qspice {
             lines.push("+ RSPICE_SOURCE=QSPICE".to_owned());
         }
         if self.reltol != default.reltol {
