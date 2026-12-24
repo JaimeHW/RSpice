@@ -1271,6 +1271,13 @@ pub(in crate::engine) struct VdmosTransientHistory {
     pub(super) accepted_dt_prev_prev: Value,
 }
 
+impl VdmosTransientHistory {
+    /// Move the clock past an accepted step of `dt`.
+    pub(super) fn pass_step(&mut self, dt: Value) {
+        self.accepted_dt_prev_prev = std::mem::replace(&mut self.accepted_dt_prev, dt);
+    }
+}
+
 /// Per-instance B3SOIDD (BSIMSOI level 56) charge-integration history.
 ///
 /// The SOI charge model integrates the coupled node charges (qg/qb/qd/qe) with

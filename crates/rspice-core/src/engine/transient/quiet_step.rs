@@ -15,6 +15,7 @@ use super::truncation::KeptTruncation;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::device::SwitchNonlinearState;
+use crate::device::mosfet::VdmosStand;
 use crate::device::semiconductor::{DiodeNonlinearState, JunctionStand};
 use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
 
@@ -114,10 +115,10 @@ pub(super) struct QuietSteps {
     run: QuietRun,
     /// The solution indices of the nonlinear devices' terminals.
     terminals: Vec<usize>,
-    /// Every diode, bipolar transistor and switch as the last accepted point
-    /// left it.
+    /// Every diode, transistor and switch as the last accepted point left it.
     settled: Vec<DiodeNonlinearState>,
     bipolars: Vec<JunctionStand>,
+    vdmoses: Vec<VdmosStand>,
     switches: Vec<SwitchNonlinearState>,
     /// Where the solver stood before the first solve of the step being tried,
     /// once there is one.
@@ -134,6 +135,7 @@ impl QuietSteps {
             terminals,
             settled: Vec::new(),
             bipolars: Vec::new(),
+            vdmoses: Vec::new(),
             switches: Vec::new(),
             solver: None,
             pivots: None,
@@ -232,6 +234,9 @@ impl QuietSteps {
         circuit.diodes.restore_nonlinear_state(settled);
         for (bjt, stand) in circuit.bjts.devices.iter_mut().zip(&self.bipolars) {
             bjt.return_to(stand);
+        }
+        for (vdmos, stand) in circuit.vdmoses.devices.iter_mut().zip(&self.vdmoses) {
+            vdmos.return_to(stand);
         }
         circuit.restore_switch_states(&self.switches);
         circuit.behavioral_sources.forget_exact_constraints();
@@ -332,6 +337,14 @@ impl QuietSteps {
             .nonlinear_state_snapshot_into(&mut self.settled);
         self.bipolars.clear();
         (self.bipolars).extend(circuit.bjts.devices.iter().map(crate::device::Bjt::stand));
+        self.vdmoses.clear();
+        (self.vdmoses).extend(
+            circuit
+                .vdmoses
+                .devices
+                .iter()
+                .map(crate::device::Vdmos::stand),
+        );
         circuit.switch_states_into(&mut self.switches);
 
         let criteria = engine.transient_device_convergence_criteria();
@@ -339,6 +352,7 @@ impl QuietSteps {
             bjt: &*state.histories.bjt,
             diode: &*state.histories.diode,
             mosfet: &*state.histories.mosfet,
+            vdmos: &*state.histories.vdmos,
         };
         loop {
             if *iterations == engine.transient_newton_iteration_budget(false) {
@@ -475,6 +489,18 @@ impl QuietSteps {
                 .flatten()
                 .filter(usable)
         };
+        let vdmos_limit = if circuit.vdmoses.is_empty() {
+            None
+        } else {
+            let widths = (
+                history.vdmos.accepted_dt_prev,
+                history.vdmos.accepted_dt_prev_prev,
+            );
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            load.vdmos_truncation_limit(candidate, dt, history.vdmos, truncation)
+                .flatten()
+                .filter(usable)
+        };
         // Without it the loop weighs the step by its estimate of the voltages.
         if !Engine::ngspice_device_truncation_covers_transient_lte(
             circuit,
@@ -484,7 +510,7 @@ impl QuietSteps {
             None,
             diode_limit,
             None,
-            None,
+            vdmos_limit,
             None,
         ) {
             return Ok(Attempt::NotQuiet);
@@ -503,7 +529,10 @@ impl QuietSteps {
         let limit = Engine::min_truncation_limit(
             Engine::min_truncation_limit(
                 Engine::min_truncation_limit(capacitor_limit, inductor_limit),
-                Engine::min_truncation_limit(diode_limit, bipolar_limit),
+                Engine::min_truncation_limit(
+                    diode_limit,
+                    Engine::min_truncation_limit(bipolar_limit, vdmos_limit),
+                ),
             ),
             Engine::min_truncation_limit(
                 activity_limit,
@@ -787,6 +816,37 @@ D1 out 0 rect
 .end
 ";
 
+    const CHOPPER: &str = "\
+Synchronous converter
+VIN in 0 12
+VH gh sw PULSE(0 9 20n 10n 10n 180n 500n)
+VL gl 0 PULSE(9 0 0 10n 10n 220n 500n)
+RH gh h 5
+RL gl l 5
+M1 in h sw power
+M2 sw l 0 power
+L1 sw out 2.2u
+C1 out 0 100n
+R1 out 0 5
+.model power VDMOS(VTO=3 KP=20 LAMBDA=.01 RD=10m RS=4m RG=2 RB=8m CGS=.4n CGDMAX=.5n CGDMIN=20p A=.8 IS=1p N=1.1 CJO=.5n M=.4 VJ=.7 TT=8n BV=30)
+.end
+";
+    const FOLLOWERS: &str = "\
+Complementary followers
+VP p 0 15
+VN n 0 -15
+VIN in 0 SIN(0 5 1meg)
+RG1 in g1 100
+VB g1 g2 7
+M1 p g1 out up
+M2 n g2 out down
+R1 out 0 8
+C1 out 0 1n
+.model up VDMOS(VTO=3 KP=5 RD=.1 RS=.05 RG=10 CGS=.3n CGDMAX=.3n CGDMIN=20p IS=1p CJO=.3n TT=50n)
+.model down VDMOS(PCHAN VTO=-3 KP=3 RD=.2 RS=.1 RG=10 CGS=.4n CGDMAX=.4n CGDMIN=30p IS=1p CJO=.4n TT=50n)
+.end
+";
+
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, the step proposal, histories and
     /// controllers its checkpoints hold, and the count of its iterations and
@@ -799,6 +859,7 @@ D1 out 0 rect
         // the loop shortens those and the two take turns.
         let overdriven = MULTIPLIER.replace("SIN(0 20", "SIN(0 50");
         let floating_alone = FLOATING.replace("D1 in 0 small\n", "");
+        let checkpoints = [0.31e-6, 0.77e-6, 1.234e-6, 1.9e-6];
         for (deck, mostly_quiet) in [
             (FOLLOWER, true),
             (LADDER, true),
@@ -813,11 +874,19 @@ D1 out 0 rect
             #[cfg(behavioral_kernels)]
             (TIMED, true),
             (AMPLIFIER, true),
+            (CHOPPER, true),
+            (FOLLOWERS, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),
         ] {
             let title = deck.lines().next().unwrap_or_default();
+            // No checkpoint holds the history of a VDMOS.
+            let kept = if deck.contains("VDMOS") {
+                &[][..]
+            } else {
+                &checkpoints
+            };
             for method in ["trap", "gear"] {
                 for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
                     let deck = deck.replace(".end\n", &format!(".options method={method}\n.end\n"));
@@ -833,7 +902,7 @@ D1 out 0 rect
                                 2.0e-6,
                                 2.0e-9,
                                 TransientStartupMode::OperatingPoint,
-                                &[0.31e-6, 0.77e-6, 1.234e-6, 1.9e-6],
+                                kept,
                                 &NoAbort,
                             )
                             .expect("deck runs");
@@ -861,7 +930,7 @@ D1 out 0 rect
                     {
                         assert_eq!(bits(quiet), bits(plain), "{case}");
                     }
-                    assert_eq!(saved.len(), 4);
+                    assert_eq!(saved.len(), kept.len());
                     // The shortest text that reads back as the same number.
                     assert_eq!(format!("{saved:?}"), format!("{plain_saved:?}"), "{case}");
                 }

@@ -1217,6 +1217,7 @@ mod behavioral_load;
 mod bipolar_load;
 mod bsim4_load;
 mod carried_error;
+mod channel_load;
 #[cfg(feature = "veriloga")]
 mod derivative_chains;
 mod energy_ledger;
@@ -1238,6 +1239,7 @@ mod step_proposal;
 pub(in crate::engine) mod switch_crossing;
 mod transistor_load;
 mod trapezoid_step;
+mod vdmos_load;
 mod wave_out;
 use carried_error::CarriedErrors;
 #[cfg(feature = "veriloga")]
@@ -10985,6 +10987,7 @@ impl Engine {
                             bjt: &bjt_history,
                             diode: &diode_history,
                             mosfet: &mosfet_history,
+                            vdmos: &vdmos_history,
                         },
                         &new_solution,
                         &mut matrix,
@@ -11770,6 +11773,7 @@ impl Engine {
                                             bjt: &bjt_history,
                                             diode: &diode_history,
                                             mosfet: &mosfet_history,
+                                            vdmos: &vdmos_history,
                                         },
                                         enforce_device_convergence
                                             .then(|| self.transient_device_convergence_criteria()),
@@ -12605,18 +12609,35 @@ impl Engine {
                 && !first_accepted_transient_step
                 && !circuit.vdmoses.is_empty()
             {
-                Self::vdmos_ngspice_truncation_limit(
-                    &circuit,
-                    &new_solution,
-                    truncation_step,
-                    &vdmos_history,
-                    NgspiceTruncationTolerances {
-                        reltol: transient_lte_reltol,
-                        current_abstol: self.current_abstol(),
-                        charge_abstol: self.charge_abstol(),
-                        trtol: self.transient_trtol(),
-                    },
-                )
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                let kept = network_load.as_ref().and_then(|load| {
+                    let widths = (
+                        vdmos_history.accepted_dt_prev,
+                        vdmos_history.accepted_dt_prev_prev,
+                    );
+                    let truncation =
+                        NgspiceChargeTruncationContext::of(truncation_step, widths, tolerances);
+                    load.vdmos_truncation_limit(
+                        &new_solution,
+                        truncation_step.dt,
+                        &vdmos_history,
+                        truncation.as_ref(),
+                    )
+                });
+                kept.unwrap_or_else(|| {
+                    Self::vdmos_ngspice_truncation_limit(
+                        &circuit,
+                        &new_solution,
+                        truncation_step,
+                        &vdmos_history,
+                        tolerances,
+                    )
+                })
                 .filter(|limit| limit.is_finite() && *limit > 0.0)
             } else {
                 None

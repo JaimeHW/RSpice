@@ -1,6 +1,6 @@
 //! The transient load of a network of resistors, capacitors, inductors,
-//! sources, behavioral ones among them, diodes, bipolar and classic MOS
-//! transistors and ideal switches.
+//! sources, behavioral ones among them, diodes, bipolar, classic MOS and
+//! power MOS transistors and ideal switches.
 //!
 //! One Newton iterate asks a diode or a transistor for its linearization, the
 //! current it really carries, whether it has settled, and its charges: for
@@ -20,6 +20,7 @@ use rspice_matrix::SharedTeam;
 
 use super::behavioral_load::BehavioralPlaces;
 use super::bipolar_load::{self, BipolarCharges, BipolarPiece, BipolarPlace};
+use super::channel_load::{self, Channels, FamilyPiece, Lead};
 use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
     add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
@@ -33,7 +34,7 @@ use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
 use crate::device::mosfet::Level1Record;
 use crate::device::semiconductor::PreparedDiode;
-use crate::device::{Diode, NonlinearConvergenceCriteria, NonlinearDevice};
+use crate::device::{Diode, NonlinearConvergenceCriteria, NonlinearDevice, Vdmos};
 use crate::solver::StaticMatrix;
 
 /// Diodes evaluated as one piece of work: some microseconds,
@@ -105,6 +106,7 @@ pub(super) struct DeviceHistories<'a> {
     pub(super) bjt: &'a BjtTransientHistory,
     pub(super) diode: &'a DiodeTransientHistory,
     pub(super) mosfet: &'a MosfetTransientHistory,
+    pub(super) vdmos: &'a VdmosTransientHistory,
 }
 
 /// Matrix values with the rounding remainder of each. A 1 mOhm link's 1000 S
@@ -129,11 +131,15 @@ pub(super) struct NetworkLoad {
     layout: Rows<(u32, u32)>,
     /// The currents summed in each row: resistors, then capacitors, then
     /// diodes, then the terminals of the MOS transistors, then the
-    /// [`bipolar_load::CURRENTS`] of each bipolar one, then the values of the
-    /// behavioral sources. Between the capacitors and the diodes are the
-    /// induced voltages, which the rows of the windings sum, and the switches.
+    /// [`bipolar_load::CURRENTS`] of each bipolar one, then the
+    /// [`channel_load::CURRENTS`] of each of the channels, then the values of
+    /// the behavioral sources. Between the capacitors and the diodes are the
+    /// induced voltages, which the rows of the windings sum, the leads and the
+    /// switches.
     terms: Rows<u32>,
     inductions: Vec<Induction>,
+    /// The constant conductances within the transistors that are channels.
+    leads: Vec<Lead>,
     switches: Vec<SwitchPlace>,
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
@@ -144,6 +150,7 @@ pub(super) struct NetworkLoad {
     /// transistor whether they moved.
     terminals: Vec<Terminals>,
     bipolars: Vec<BipolarPlace>,
+    channels: Channels,
     /// See [`TransistorEvaluation::cards`].
     cards: Vec<Option<Level1Record>>,
     /// The transistors whose gates hold charge, in runs of at most
@@ -158,9 +165,11 @@ pub(super) struct NetworkLoad {
     first_junction: usize,
     first_terminal: usize,
     first_bipolar: usize,
+    first_channel: usize,
     first_behavioral: usize,
-    /// Where the slopes of the behavioral sources begin among the
-    /// conductances.
+    /// Where the slopes of the channels and of the behavioral sources begin
+    /// among the conductances.
+    first_channel_slope: usize,
     first_behavioral_slope: usize,
 
     // The attempted step.
@@ -187,12 +196,14 @@ pub(super) struct NetworkLoad {
     currents: Vec<Value>,
     /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each MOS
     /// transistor, then the [`bipolar_load::SLOPES`] of each bipolar one, then
-    /// the slopes of each behavioral source, then [`PER_SWITCH`] of each switch.
+    /// the [`channel_load::SLOPES`] of each of the channels, then the slopes of
+    /// each behavioral source, then [`PER_SWITCH`] of each switch.
     conductances: Vec<Value>,
     junctions: Vec<Junction>,
     charges: Vec<TransistorCharges>,
     bipolar_charges: Vec<BipolarCharges>,
-    /// Of each batch of diodes, then of bipolar, then of MOS transistors.
+    /// Of each batch of diodes, then of bipolar transistors, then of channels,
+    /// then of MOS transistors.
     settled: Vec<Settled>,
     /// Whether no switch changed, where the evaluation was to judge that.
     switches_settled: bool,
@@ -228,6 +239,7 @@ enum Piece<'a> {
     },
     Diodes(DiodePiece<'a>),
     Bipolars(BipolarPiece<'a>),
+    Vdmoses(FamilyPiece<'a, Vdmos>),
     Transistors(TransistorPiece<'a>),
 }
 
@@ -279,20 +291,25 @@ impl NetworkLoad {
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (diodes, mosfets) = (&circuit.diodes.devices, &circuit.mosfets.devices);
         let bipolars = BipolarPlace::all(circuit)?;
+        let channels = Channels::of(circuit)?;
+        let leads: Vec<_> = channels.leads().collect();
         let first_induction = resistors.stamps.len() + capacitors.stamps.len();
-        let first_switch = first_induction
+        let first_lead = first_induction
             + circuit.inductors.branch_indices.len()
             + 2 * circuit.coupled_inductor_pairs.len();
+        let first_switch = first_lead + leads.len();
         let switches = switches(circuit);
         let first_junction = first_switch + switches.len();
         let first_terminal = first_junction + diodes.len();
         let first_bipolar = first_terminal + TERMINALS * mosfets.len();
-        let first_behavioral = first_bipolar + bipolar_load::CURRENTS * bipolars.len();
+        let first_channel = first_bipolar + bipolar_load::CURRENTS * bipolars.len();
+        let first_behavioral = first_channel + channel_load::CURRENTS * channels.len();
         let behavioral = BehavioralPlaces::of(engine, circuit);
         let branches = first_behavioral + behavioral.len();
         let first_slope = PER_JUNCTION * diodes.len();
         let first_bipolar_slope = first_slope + SLOPES * mosfets.len();
-        let first_behavioral_slope = first_bipolar_slope + bipolar_load::SLOPES * bipolars.len();
+        let first_channel_slope = first_bipolar_slope + bipolar_load::SLOPES * bipolars.len();
+        let first_behavioral_slope = first_channel_slope + channel_load::SLOPES * channels.len();
         let first_switched = first_behavioral_slope + behavioral.slopes();
         let conductances = first_switched + PER_SWITCH * switches.len();
         let largest = matrix.values_mut().len().max(branches).max(conductances);
@@ -325,9 +342,21 @@ impl NetworkLoad {
         for (stamp, &conductance) in resistors.stamps.iter().zip(&resistors.conductances) {
             fixed_values.add_two_terminal(stamp, conductance);
         }
+        for &([positive, negative], conductance) in &leads {
+            for (row, column, value) in [
+                (positive, positive, conductance),
+                (positive, negative, -conductance),
+                (negative, positive, -conductance),
+                (negative, negative, conductance),
+            ] {
+                if row > 0 && column > 0 {
+                    fixed_values.add(matrix.get_index(row - 1, column - 1)?.0, value);
+                }
+            }
+        }
 
         let inductions = inductions(circuit, matrix)?;
-        debug_assert_eq!(first_induction + inductions.len(), first_switch);
+        debug_assert_eq!(first_induction + inductions.len(), first_lead);
         let junction_nodes: Vec<_> = (diodes.iter())
             .map(|diode| [diode.node_anode, diode.node_cathode])
             .collect();
@@ -338,6 +367,8 @@ impl NetworkLoad {
         for (index, induction) in (first_induction..).zip(&inductions) {
             row_terms[induction.row].push(index as u32);
         }
+        let through = leads.iter().map(|&(nodes, _)| nodes.into());
+        add_branch_terms(&mut row_terms, first_lead, through);
         for (index, switch) in (first_switch..).zip(&switches) {
             if let Some(current) = switch.current {
                 row_terms[current].push(index as u32 | LEAVES);
@@ -364,7 +395,7 @@ impl NetworkLoad {
                 first_bipolar + bipolar_load::CURRENTS * index,
             );
         }
-
+        channels.add_terms(&mut row_terms, first_channel);
         behavioral.add_terms(&mut row_terms, first_behavioral);
 
         // What falls on each stored value, in the order it is added.
@@ -405,6 +436,7 @@ impl NetworkLoad {
             let first = first_bipolar_slope + bipolar_load::SLOPES * index;
             bipolar.add_entries(matrix, &mut entries, first, NEGATED)?;
         }
+        channels.add_entries(matrix, &mut entries, first_channel_slope, NEGATED)?;
         behavioral.add_entries(matrix, first_behavioral_slope, &mut entries)?;
 
         for (index, switch) in switches.iter().enumerate() {
@@ -434,8 +466,10 @@ impl NetworkLoad {
 
         let batches = diodes.len().div_ceil(DEVICES_PER_BATCH)
             + bipolars.len().div_ceil(DEVICES_PER_BATCH)
+            + channels.batches()
             + mosfets.len().div_ceil(TRANSISTORS_PER_PIECE);
-        let shares = diodes.len() + bipolars.len() + mosfets.len() >= WORTH_SHARING;
+        let devices = diodes.len() + bipolars.len() + channels.len() + mosfets.len();
+        let shares = devices >= WORTH_SHARING;
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
             fixed,
@@ -446,6 +480,7 @@ impl NetworkLoad {
             layout: stored_columns(size, &stored),
             terms: Rows::of(row_terms),
             inductions,
+            leads,
             switches,
             junction_nodes,
             prepared: diodes.iter().map(PreparedDiode::of).collect(),
@@ -456,12 +491,15 @@ impl NetworkLoad {
             transistors,
             bipolar_charges: vec![BipolarCharges::default(); bipolars.len()],
             bipolars,
+            channels,
             first_switch,
             behavioral,
             first_junction,
             first_terminal,
             first_bipolar,
+            first_channel,
             first_behavioral,
+            first_channel_slope,
             first_behavioral_slope,
             coeff: CompanionCoefficients::backward_euler(),
             dt: 0.0,
@@ -623,14 +661,23 @@ impl NetworkLoad {
         };
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
         let (bjts, places) = (&mut circuit.bjts.devices, &self.bipolars);
+        let vdmoses = &mut circuit.vdmoses.devices;
 
         let mut currents = self.currents.as_mut_slice();
         let through_resistors = take(&mut currents, resistors.stamps.len());
         let through_capacitors = take(&mut currents, capacitors.stamps.len());
         let induced = take(&mut currents, inductions.len());
+        for (current, &(nodes, conductance)) in take(&mut currents, self.leads.len())
+            .iter_mut()
+            .zip(&self.leads)
+        {
+            let [positive, negative] = nodes.map(|node| at(solution, node));
+            *current = conductance * (positive - negative);
+        }
         take(&mut currents, self.switches.len());
         let through_junctions = take(&mut currents, diodes.len());
         let through_mosfets = take(&mut currents, TERMINALS * mosfets.len());
+        let through_bipolars = take(&mut currents, bipolar_load::CURRENTS * bjts.len());
         let mut conductances = self.conductances.as_mut_slice();
         let of_junctions = take(&mut conductances, PER_JUNCTION * diodes.len());
         let slopes = take(&mut conductances, SLOPES * mosfets.len());
@@ -638,9 +685,10 @@ impl NetworkLoad {
         let mut settled = self.settled.as_mut_slice();
         let junctions_settled = take(&mut settled, diodes.len().div_ceil(DEVICES_PER_BATCH));
         let bipolars_settled = take(&mut settled, bjts.len().div_ceil(DEVICES_PER_BATCH));
+        let channels_settled = take(&mut settled, self.channels.batches());
         let firsts = |batch: usize| (0..).step_by(batch);
         let (has_diodes, has_bipolars) = (!diodes.is_empty(), !bjts.is_empty());
-        let has_transistors = !mosfets.is_empty();
+        let (has_transistors, has_channels) = (!mosfets.is_empty(), self.channels.len() > 0);
         let diode_pieces = || {
             (diodes.chunks_mut(DEVICES_PER_BATCH))
                 .zip(self.junctions.chunks_mut(DEVICES_PER_BATCH))
@@ -687,7 +735,7 @@ impl NetworkLoad {
             (bjts.chunks_mut(DEVICES_PER_BATCH))
                 .zip(self.bipolar_charges.chunks_mut(DEVICES_PER_BATCH))
                 .zip(bipolar_slopes.chunks_mut(bipolar_load::SLOPES * DEVICES_PER_BATCH))
-                .zip(currents.chunks_mut(bipolar_load::CURRENTS * DEVICES_PER_BATCH))
+                .zip(through_bipolars.chunks_mut(bipolar_load::CURRENTS * DEVICES_PER_BATCH))
                 .zip(bipolars_settled)
                 .zip(firsts(DEVICES_PER_BATCH))
                 .map(
@@ -796,9 +844,12 @@ impl NetworkLoad {
                 .chunks_mut(BRANCHES_PER_BATCH)
                 .zip(firsts(BRANCHES_PER_BATCH))
                 .map(|(voltages, first)| Piece::Inductions { first, voltages });
+            let vdmos_pieces =
+                (self.channels).vdmos_pieces(vdmoses, conductances, currents, channels_settled);
             // The transistors first: theirs are the longest pieces.
             let pieces = (transistor_pieces().map(Piece::Transistors))
                 .chain(bipolar_pieces().map(Piece::Bipolars))
+                .chain(vdmos_pieces.map(Piece::Vdmoses))
                 .chain(diode_pieces().map(Piece::Diodes))
                 .chain(resistor_pieces)
                 .chain(capacitor_pieces)
@@ -809,6 +860,7 @@ impl NetworkLoad {
                 Piece::Inductions { first, voltages } => across_windings(first, voltages),
                 Piece::Diodes(piece) => across_diodes(piece),
                 Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
+                Piece::Vdmoses(piece) => piece.run(step, history.vdmos),
                 Piece::Transistors(piece) => evaluation.run(piece),
             });
         } else {
@@ -821,6 +873,11 @@ impl NetworkLoad {
             }
             if has_bipolars {
                 bipolar_pieces().for_each(|piece| piece.run(places, step, history.bjt));
+            }
+            if has_channels {
+                (self.channels)
+                    .vdmos_pieces(vdmoses, conductances, currents, channels_settled)
+                    .for_each(|piece| piece.run(step, history.vdmos));
             }
             if has_transistors {
                 transistor_pieces().for_each(|piece| evaluation.run(piece));
@@ -1035,6 +1092,11 @@ impl NetworkLoad {
             if let Some(source) = current.checked_sub(self.first_behavioral) {
                 let slopes = &self.conductances[self.first_behavioral_slope..];
                 let (sum, magnitudes) = self.behavioral.products(source, slopes, solution);
+                product += if term & LEAVES == 0 { -sum } else { sum };
+                gross += magnitudes;
+            } else if let Some(current) = current.checked_sub(self.first_channel) {
+                let slopes = &self.conductances[self.first_channel_slope..];
+                let (sum, magnitudes) = self.channels.products(current, slopes, solution);
                 product += if term & LEAVES == 0 { -sum } else { sum };
                 gross += magnitudes;
             } else if let Some(current) = current.checked_sub(self.first_bipolar) {
@@ -1260,6 +1322,29 @@ impl NetworkLoad {
             let charges = &self.bipolar_charges;
             bipolar_load::truncation_limit(&self.bipolars, charges, history, truncation?)
         })
+    }
+
+    /// Have `history` take the charges of every VDMOS at the last evaluation,
+    /// but for its steps.
+    pub(super) fn accept_vdmoses(
+        &self,
+        circuit: &CircuitData,
+        history: &mut VdmosTransientHistory,
+    ) {
+        (self.channels.vdmoses).accept(&circuit.vdmoses.devices, &self.solution, history);
+    }
+
+    /// [`Engine::vdmos_ngspice_truncation_limit`] at `solution`, from the
+    /// charges of the last evaluation; None where they are of another iterate.
+    pub(super) fn vdmos_truncation_limit(
+        &self,
+        solution: &[Value],
+        dt: Value,
+        history: &VdmosTransientHistory,
+        truncation: Option<&NgspiceChargeTruncationContext>,
+    ) -> Option<Option<Value>> {
+        self.is_at(solution, dt)
+            .then(|| (self.channels.vdmoses).truncation_limit(history, truncation?))
     }
 
     /// Have `history`, whose gate generations have been rotated, take the
@@ -1689,11 +1774,55 @@ Rl amp 0 1k
 .end
 ";
 
+    /// Power MOS transistors of either polarity with and without charges,
+    /// series resistances and a shunt, scaled, diode connected and tied, whose
+    /// body diodes block, conduct and break down.
+    const POWER_NETWORK: &str = "\
+Power network
+Vdd supply 0 12
+Vin in 0 PULSE(0 9 20p 30p 30p 300p 700p)
+Vneg neg 0 -2
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+Rg in gate 10
+M1 out gate 0 whole
+M2 out gate supply high
+M3 b b 0 plain
+Rb supply b 1k
+M4 supply out c bare
+Rc c 0 100
+M5 far gate out whole M=2
+Rfar far 0 5k
+M6 d 0 0 plain
+Rd d neg 1k
+M7 z 0 0 whole
+Rz supply z 100k
+M8 0 d far high
+Lout out load 1u
+Cload load 0 1n
+Rload load 0 50
+D1 0 far junction
+.model whole VDMOS(VTO=3 KP=20 LAMBDA=.02 RD=20m RS=10m RG=3 RB=15m RDS=1meg MTRIODE=1.2 KSUBTHRES=.1 THETA=.05 CGS=.8n CGDMAX=1n CGDMIN=20p A=.8 IS=1p N=1.1 CJO=.6n M=.4 VJ=.7 TT=20n BV=11 IBV=1u)
+.model high VDMOS(PCHAN VTO=-3 KP=8 LAMBDA=.03 RS=20m RG=2 CGS=1n CGDMAX=.8n CGDMIN=30p IS=2p CJO=.5n TT=30n)
+.model plain VDMOS(VTO=2 KP=1 CGS=50p CGDMAX=80p CGDMIN=12p IS=.04p CJO=50p)
+.model bare VDMOS(VTO=1 KP=2 CGS=0 CGDMAX=0 CGDMIN=0 IS=1f CJO=0)
+.model junction D IS=1e-14 CJO=.1p
+.end
+";
+
     /// `deck`'s circuit at its operating point, and the load of its
     /// transient.
     fn at_rest(deck: &str) -> (Engine, CircuitData, StaticMatrix, Vec<Value>, NetworkLoad) {
+        at_rest_in(SpiceDialect::BestAvailable, deck)
+    }
+
+    /// [`at_rest`] in `dialect`.
+    fn at_rest_in(
+        dialect: SpiceDialect,
+        deck: &str,
+    ) -> (Engine, CircuitData, StaticMatrix, Vec<Value>, NetworkLoad) {
         let netlist = Netlist::parse(deck).expect("deck parses");
-        let engine = Engine::default().resolved_for_netlist(&netlist);
+        let config = crate::SimulationConfig::default().with_spice_dialect(dialect);
+        let engine = Engine::new(config).resolved_for_netlist(&netlist);
         let mut circuit = engine
             .build_transient_circuit_with_abort(&netlist, 1e-9, &NoAbort)
             .expect("circuit builds");
@@ -1721,26 +1850,33 @@ Rl amp 0 1k
     /// from an iterate too far to follow in one move.
     #[test]
     fn the_load_assembles_the_general_system() {
-        for deck in [
-            DIODE_NETWORK,
-            MAGNETIC_NETWORK,
-            SWITCHED_NETWORK,
-            TRANSISTOR_NETWORK,
-            TRANSISTOR_NETWORK,
+        let best = SpiceDialect::BestAvailable;
+        for (dialect, deck) in [
+            (best, DIODE_NETWORK),
+            (best, MAGNETIC_NETWORK),
+            (best, SWITCHED_NETWORK),
+            (best, TRANSISTOR_NETWORK),
             #[cfg(behavioral_kernels)]
-            BEHAVIORAL_NETWORK,
-            BIPOLAR_NETWORK,
+            (best, BEHAVIORAL_NETWORK),
+            (best, BIPOLAR_NETWORK),
+            (best, POWER_NETWORK),
+            // It loads GMIN across other branches.
+            (SpiceDialect::Ngspice, POWER_NETWORK),
         ] {
-            assembles_the_general_system_of(deck, SourceTimeSide::Published);
+            assembles_the_general_system_of(dialect, deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
-                .map(|side| assembles_the_general_system_of(deck, side));
+                .map(|side| assembles_the_general_system_of(dialect, deck, side));
             assert_ne!(before, after, "a source is meant to jump at the time");
         }
     }
 
     /// Returns what the sources of the load are at the time.
-    fn assembles_the_general_system_of(deck: &str, side: SourceTimeSide) -> Vec<Value> {
-        let (engine, mut circuit, mut matrix, settled, mut load) = at_rest(deck);
+    fn assembles_the_general_system_of(
+        dialect: SpiceDialect,
+        deck: &str,
+        side: SourceTimeSide,
+    ) -> Vec<Value> {
+        let (engine, mut circuit, mut matrix, settled, mut load) = at_rest_in(dialect, deck);
         let mut rhs = vec![0.0; circuit.matrix_size()];
         let gmin = engine.config.convergence_config.gmin_target.max(0.0);
 
@@ -1753,6 +1889,7 @@ Rl amp 0 1k
         let diode_history = Engine::initialize_diode_history(&circuit, &settled, seed);
         let mosfet_history = Engine::initialize_mosfet_history(&circuit, &settled, seed);
         let bjt_history = Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap();
+        let vdmos_history = Engine::initialize_vdmos_history(&circuit, &settled);
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
@@ -1768,7 +1905,7 @@ Rl amp 0 1k
             diode_history: &diode_history,
             mosfet_history: &mosfet_history,
             mosfet_companion_slots: &Engine::link_mosfet_companion_slots(&circuit, &matrix),
-            vdmos_history: &Engine::initialize_vdmos_history(&circuit, &settled),
+            vdmos_history: &vdmos_history,
             vdmos_companion_slots: &Engine::link_vdmos_companion_slots(&circuit, &matrix),
             b3soi_history: &Engine::initialize_b3soi_history(&circuit, &settled),
             b3soi_zero_first_transient_charge_derivative: false,
@@ -1788,6 +1925,7 @@ Rl amp 0 1k
             bjt: &bjt_history,
             diode: &diode_history,
             mosfet: &mosfet_history,
+            vdmos: &vdmos_history,
         };
         let foretell = |circuit: &mut CircuitData, iterate: &[Value]| {
             let (relative, voltage) = (engine.voltage_reltol(), engine.voltage_abstol());
@@ -1934,6 +2072,7 @@ Rl amp 0 1k
             bjt: &BjtTransientHistory::default(),
             diode: &diode,
             mosfet: &mosfet,
+            vdmos: &VdmosTransientHistory::default(),
         };
         let criteria = Some(engine.transient_device_convergence_criteria());
         let coeff = CompanionCoefficients::trapezoidal();
@@ -1995,6 +2134,7 @@ Rl amp 0 1k
                     bjt: &BjtTransientHistory::default(),
                     diode: &diode,
                     mosfet: &history,
+                    vdmos: &VdmosTransientHistory::default(),
                 },
                 None,
                 &solution,
@@ -2067,6 +2207,7 @@ Rl amp 0 1k
                 bjt: &history,
                 diode: &diode,
                 mosfet: &mosfet,
+                vdmos: &VdmosTransientHistory::default(),
             };
             // A limiter lets go of an iterate it has followed.
             for _ in 0..3 {
@@ -2118,16 +2259,94 @@ Rl amp 0 1k
                 }
                 load.accept_bipolars(&circuit, &mut history);
                 history.pass_step(dt);
-                assert_same_history(&history, &general_history);
+                assert_same_history(&history, &general_history, 1e-9);
             }
             history = general_history;
         }
         assert!(kept == 3 && limits > 0, "{kept} {limits}");
     }
 
-    /// Every number of `own` is that of `general`, but for rounding.
+    /// The charges of an evaluation give the truncation limit and the
+    /// accepted history the general path finds, to the last digit.
+    #[test]
+    fn power_transistor_charges_match_the_general_path() {
+        let (_, mut circuit, _, settled, mut load) = at_rest(POWER_NETWORK);
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
+        let mut history = Engine::initialize_vdmos_history(&circuit, &settled);
+        let mut general_history = history.clone();
+        let tolerances = NgspiceTruncationTolerances {
+            reltol: 1e-3,
+            current_abstol: 1e-12,
+            charge_abstol: 1e-14,
+            trtol: 7.0,
+        };
+        let coeff = CompanionCoefficients::trapezoidal();
+        let mut limits = 0;
+        for (dt, reach) in [(2e-10, 0.01), (3e-10, 0.05), (3e-10, -0.1), (1e-10, 4.0)] {
+            let solution = moved(&settled, reach);
+            let side = SourceTimeSide::Published;
+            load.begin_attempt(&circuit, 41e-12, dt, &coeff, side);
+            let histories = DeviceHistories {
+                bjt: &BjtTransientHistory::default(),
+                diode: &diode,
+                mosfet: &MosfetTransientHistory::default(),
+                vdmos: &history,
+            };
+            load.evaluate(&mut circuit, histories, None, &solution)
+                .unwrap();
+            let step = TruncationStep {
+                method: IntegrationMethod::Trapezoidal,
+                trap_order: 2,
+                dt,
+                coeff,
+            };
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = NgspiceChargeTruncationContext::of(step, widths, tolerances);
+            let limit = load.vdmos_truncation_limit(&solution, dt, &history, truncation.as_ref());
+            let general = Engine::vdmos_ngspice_truncation_limit(
+                &circuit,
+                &solution,
+                step,
+                &general_history,
+                tolerances,
+            );
+            assert_eq!(limit, Some(general));
+            limits += usize::from(general.is_some_and(|limit| limit < 2.0 * dt));
+
+            load.accept_vdmoses(&circuit, &mut history);
+            history.pass_step(dt);
+            Engine::accept_vdmos_history(&circuit, &mut general_history, &solution, &coeff, dt);
+            assert_same_history(&history, &general_history, 0.0);
+        }
+        assert!(limits > 0, "a charge is meant to limit a step");
+    }
+
+    /// The load leaves a circuit to the general path whose power transistor
+    /// has more to it than it knows of.
+    #[test]
+    fn an_unusual_power_transistor_is_left_to_the_general_path() {
+        for (card, served) in [
+            ("VTO=3 KP=20 RD=10m RS=5m RG=2 RB=8m CJO=1n TT=10n", true),
+            ("VTO=3 KP=20 RQ=.1 VQ=2", false),
+            ("VTO=3 KP=20 CDS=10p", false),
+            ("LEVEL=18", false),
+        ] {
+            let deck = format!(
+                "Power transistor\nVdd dd 0 12\nVg g 0 5\nM1 dd g s s power\nR1 s 0 10\n\
+                 .model power VDMOS({card})\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let circuit = engine.build_circuit(&netlist).expect("circuit builds");
+            assert_eq!(circuit.has_network_transient_load(), served, "{card}");
+        }
+    }
+
+    /// Every number of `own` is that of `general` to within a part `rounding`
+    /// of it.
     #[track_caller]
-    fn assert_same_history(own: &BjtTransientHistory, general: &BjtTransientHistory) {
+    fn assert_same_history<T: std::fmt::Debug>(own: &T, general: &T, rounding: Value) {
         let (own, general) = (format!("{own:?}"), format!("{general:?}"));
         let words = |text: &str| -> Vec<String> {
             text.split([' ', ',', '[', ']', '(', ')', '{', '}'])
@@ -2138,7 +2357,7 @@ Rl amp 0 1k
             match (own.parse::<Value>(), general.parse::<Value>()) {
                 // A current is the difference of two charges over the step.
                 (Ok(own), Ok(general)) => assert!(
-                    (own - general).abs() <= 1e-9 * general.abs() + 1e-16,
+                    (own - general).abs() <= rounding * (general.abs() + 1e-7),
                     "{own:e} for {general:e}"
                 ),
                 _ => assert_eq!(own, general),
@@ -2159,6 +2378,7 @@ Rl amp 0 1k
             bjt: &BjtTransientHistory::default(),
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
+            vdmos: &VdmosTransientHistory::default(),
         };
         let coeff = CompanionCoefficients::trapezoidal();
         let nodes = circuit.num_nodes();
@@ -2204,6 +2424,7 @@ Rl amp 0 1k
             bjt: &BjtTransientHistory::default(),
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
+            vdmos: &VdmosTransientHistory::default(),
         };
         let coeff = CompanionCoefficients::trapezoidal();
         let criteria = engine.transient_device_convergence_criteria();
@@ -2253,7 +2474,7 @@ Rl amp 0 1k
     }
 
     /// Chains of inverters large enough to be shared among threads: one of MOS
-    /// transistors, one of bipolar.
+    /// transistors, one of bipolar and one of power MOS transistors.
     #[test]
     #[cfg(feature = "parallel")]
     fn the_number_of_threads_changes_nothing() {
@@ -2284,7 +2505,19 @@ Rl amp 0 1k
                  Q{stage} n{next} b{stage} 0 0 q\n"
             );
         }
-        for deck in [complementary, bipolar] {
+        let mut power = String::from(
+            "Power inverter chain\n\
+             Vdd supply 0 10\nVin n0 0 PULSE(0 10 .1n .1n .1n 2n 5n)\n\
+             .model m VDMOS(VTO=3 KP=.2 RS=.1 RG=2 CGS=2p CGDMAX=2p CGDMIN=.1p IS=1p CJO=2p TT=1n)\n",
+        );
+        for stage in 0..WORTH_SHARING + 40 {
+            let next = stage + 1;
+            power += &format!(
+                "Rd{stage} supply n{next} 100\n\
+                 M{stage} n{next} n{stage} 0 m\n"
+            );
+        }
+        for deck in [complementary, bipolar, power] {
             let netlist = Netlist::parse(&(deck + ".end\n")).expect("deck parses");
             let run = |workers| {
                 let mut engine = Engine::default();

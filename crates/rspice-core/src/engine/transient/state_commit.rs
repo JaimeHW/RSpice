@@ -986,6 +986,18 @@ impl Engine {
         coeff: &CompanionCoefficients,
         dt: Value,
     ) {
+        Self::accept_vdmos_charges(circuit, vdmos_history, accepted_solution, coeff, dt);
+        vdmos_history.pass_step(dt);
+    }
+
+    /// [`Self::accept_vdmos_history`] but for the width of the step.
+    fn accept_vdmos_charges(
+        circuit: &crate::circuit::CircuitData,
+        vdmos_history: &mut VdmosTransientHistory,
+        accepted_solution: &[Value],
+        coeff: &CompanionCoefficients,
+        dt: Value,
+    ) {
         for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
             let (vgs, vgd, vgb, vds) = vdmos.transient_charge_branch_voltages_at(accepted_solution);
             let vd1 = vdmos.d1_charge_branch_voltage_at(accepted_solution);
@@ -1130,8 +1142,6 @@ impl Engine {
             vdmos_history.qd1_prev[idx] = qd1_curr;
             vdmos_history.cqd1_prev[idx] = cqd1_curr;
         }
-        vdmos_history.accepted_dt_prev_prev = vdmos_history.accepted_dt_prev;
-        vdmos_history.accepted_dt_prev = dt;
     }
 
     /// Accept the charge of every diode at `solution`, reached by a step of
@@ -1158,9 +1168,10 @@ impl Engine {
 
     /// [`Self::commit_reactive_history`] of a circuit whose only charges are
     /// those of its capacitors, `capacitors`, of its diodes and of its bipolar
-    /// transistors, whose only fluxes are those of its inductors, and which
-    /// holds the state of no other device than a switch. Where none of the
-    /// transistors' is prepared, `load` has it at the accepted solution.
+    /// and VDMOS transistors, whose only fluxes are those of its inductors, and
+    /// which holds the state of no other device than a switch. Where none of
+    /// the bipolar transistors' is prepared, `load` has it at the accepted
+    /// solution.
     pub(super) fn commit_network_history(
         circuit: &mut crate::circuit::CircuitData,
         step: (&[Value], Value, &CompanionCoefficients),
@@ -1185,6 +1196,11 @@ impl Engine {
         match bipolars {
             Some(prepared) => Self::commit_bjt_point(histories.bjt, prepared),
             None => load.accept_bipolars(circuit, histories.bjt),
+        }
+        if load.is_at(step.0, step.1) {
+            load.accept_vdmoses(circuit, histories.vdmos);
+        } else {
+            Self::accept_vdmos_charges(circuit, histories.vdmos, step.0, step.2, step.1);
         }
         histories.finish_step(step.1);
     }
@@ -1858,7 +1874,12 @@ impl Engine {
             mosfet_history.accepted_dt_prev_prev = 0.0;
         }
 
-        Self::accept_vdmos_history(circuit, vdmos_history, accepted_solution, coeff, dt);
+        if let Some(load) = network_load.filter(|load| load.is_at(accepted_solution, dt)) {
+            load.accept_vdmoses(circuit, vdmos_history);
+            vdmos_history.pass_step(dt);
+        } else {
+            Self::accept_vdmos_history(circuit, vdmos_history, accepted_solution, coeff, dt);
+        }
 
         Self::update_b3soi_history(circuit, accepted_solution, coeff, dt, b3soi_history);
         Self::update_bsim3_history(circuit, accepted_solution, coeff, dt, bsim3_history);
