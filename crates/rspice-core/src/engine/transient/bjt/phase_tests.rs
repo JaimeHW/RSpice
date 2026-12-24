@@ -126,7 +126,7 @@ fn gp_phase_rejects_history_from_another_nominal_delay() {
         history: (&history).into(),
         time: delay,
         left_limit: None,
-        incoming_arrival: false,
+        incoming_from: None,
     };
     assert!(
         trial
@@ -262,7 +262,7 @@ fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
                 history: (&history).into(),
                 time,
                 left_limit: None,
-                incoming_arrival: false,
+                incoming_from: None,
             };
             let changed = Engine::assemble_legacy_bjt_transient_linearization(
                 &bjt,
@@ -346,7 +346,7 @@ fn gp_phase_reduced_jacobian_matches_resolved_terminal_currents() {
                     history: (&history).into(),
                     time,
                     left_limit,
-                    incoming_arrival: false,
+                    incoming_from: None,
                 }),
             };
             let solve = |external| {

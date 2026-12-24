@@ -41,7 +41,7 @@ fn gp_record_ceiling_preserves_every_participant_when_the_second_device_fails() 
             &solution,
             time,
             BjtPhaseContext {
-                incoming_arrival: false,
+                incoming_from: None,
                 input_left_limits: sided.then_some(&left),
             },
         )
@@ -192,7 +192,7 @@ fn gp_phase_event_acceptance_preserves_jump_corner_and_incoming_interval_error()
         .unwrap();
     assert!(ordinary.normalized_error > 1.0);
     let context = BjtPhaseContext {
-        incoming_arrival: false,
+        incoming_from: None,
         input_left_limits: Some(&left),
     };
     let mut unphased = history.clone();
@@ -304,23 +304,23 @@ fn gp_phase_event_acceptance_rejects_invalid_context_without_partial_history() {
     unsupported[2] = Some(1.0);
     let contexts = [
         BjtPhaseContext {
-            incoming_arrival: true,
+            incoming_from: Some(1e-9),
             input_left_limits: None,
         },
         BjtPhaseContext {
-            incoming_arrival: true,
+            incoming_from: Some(1e-9),
             input_left_limits: Some(&left),
         },
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&left[..2]),
         },
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&nonfinite),
         },
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&unsupported),
         },
     ];
@@ -355,7 +355,7 @@ fn gp_phase_event_acceptance_rejects_invalid_context_without_partial_history() {
         &solution,
         1e-9,
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&inaccurate),
         },
     )
@@ -387,7 +387,7 @@ fn gp_phase_event_acceptance_rejects_invalid_context_without_partial_history() {
             &solution,
             1e-9,
             BjtPhaseContext {
-                incoming_arrival: false,
+                incoming_from: None,
                 input_left_limits: Some(&left)
             }
         )
@@ -414,7 +414,7 @@ fn gp_phase_event_acceptance_keeps_unselected_devices_smooth_and_survives_restar
         &solution,
         1e-9,
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&left),
         },
     )
@@ -485,7 +485,7 @@ fn gp_event_memory_refusal_preserves_every_accepted_participant() {
         &solution,
         1e-12,
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&left),
         },
     )
@@ -508,7 +508,7 @@ fn gp_event_memory_refusal_preserves_every_accepted_participant() {
         &solution,
         1e-12,
         BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&left),
         },
     )

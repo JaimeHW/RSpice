@@ -22,7 +22,7 @@ fn gp_right_trial_holds_incoming_transport_through_nonlinear_bias_probes() {
                         history: (&history).into(),
                         time: factor * delay,
                         left_limit: Some(left),
-                        incoming_arrival: false,
+                        incoming_from: None,
                     };
                     for base in [0.61, 0.69, 0.75] {
                         let right = bjt.charge_snapshot(polarity * 2.0, polarity * base, 0.0, 0.0);
@@ -77,7 +77,7 @@ fn gp_right_trial_refuses_invalid_left_state_without_changing_history() {
             history: (&history).into(),
             time: 3.0 * delay,
             left_limit: Some(left),
-            incoming_arrival: false,
+            incoming_from: None,
         };
         assert!(
             trial
@@ -90,7 +90,7 @@ fn gp_right_trial_refuses_invalid_left_state_without_changing_history() {
         history: (&history).into(),
         time: 2.0 * delay,
         left_limit: Some(2e-5),
-        incoming_arrival: false,
+        incoming_from: None,
     };
     assert!(
         trial
@@ -122,7 +122,7 @@ fn gp_incoming_trial_uses_the_arriving_left_value_and_physical_gradient() {
                 history: (&history).into(),
                 time,
                 left_limit: None,
-                incoming_arrival: true,
+                incoming_from: Some(time),
             };
             for base in [0.61, 0.69] {
                 let snapshot = bjt.charge_snapshot(polarity * 2.0, polarity * base, 0.0, 0.0);

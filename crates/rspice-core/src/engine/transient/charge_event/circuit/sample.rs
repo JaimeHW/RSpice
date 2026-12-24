@@ -413,10 +413,11 @@ fn stamp_phase(
     let mut branch = model
         .legacy_forward_transport_branch(&model.mna_internal_state_at_solution(state))
         .ok_or_else(|| failure("missing GP forward-current equation".into()))?;
+    let clocks = phase.clocks(time, side).map_err(&failure)?;
     let evaluation = phase
         .history
         .difference_at_discontinuity_on_side(
-            time,
+            clocks.value,
             phase.endpoint,
             branch.current,
             delay,
@@ -432,7 +433,7 @@ fn stamp_phase(
     }
     let rate = phase
         .history
-        .fixed_trajectory_slope(time, phase.endpoint, delay, side)
+        .fixed_trajectory_slope(clocks.slope, phase.endpoint, delay, side)
         .map_err(&failure)?;
     let terminals = [
         model.node_collector,

@@ -18,27 +18,21 @@ pub(super) fn prepare(
         ));
     }
     let startup = matches!(step.phase_events, PhysicalEventOrders::Startup(_));
-    // A source clock less than one floor before the event is processed with it
-    // (see `PhysicalEventOrders::FromCauses`); an earlier one was skipped.
+    // The source clocks of the event's run are processed with it (see
+    // `PhysicalEventOrders::FromCauses`); an earlier one was skipped.
     if let PhysicalEventOrders::FromCauses {
         sources,
         accepted_time,
-        coincidence_floor,
+        landing_from,
     } = &step.phase_events
         && (!accepted_time.is_finite()
             || *accepted_time < 0.0
-            || *accepted_time >= step.time
-            || (*accepted_time + step.dt != step.time && step.time - *accepted_time != step.dt)
+            || *accepted_time >= *landing_from
+            || *landing_from > step.time
+            || !orders::interval_reaches(*accepted_time, step.dt, step.time)
             || sources
                 .next_after(*accepted_time, step.time)?
-                .is_some_and(|time| {
-                    time < step.time
-                        && !crate::numerics::integration::coincides_before(
-                            time,
-                            step.time,
-                            *coincidence_floor,
-                        )
-                }))
+                .is_some_and(|time| time < *landing_from))
     {
         return Err(failure(
             "invalid incoming interval for descriptor transition",

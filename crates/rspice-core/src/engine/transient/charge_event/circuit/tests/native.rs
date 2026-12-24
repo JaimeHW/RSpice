@@ -103,6 +103,7 @@ fn prepared_event_circuit_solves_biased_gp_jump_with_canonical_rbi_ports() {
         let phase = [Some(EventPhase {
             history: &history,
             endpoint: forward,
+            incoming_from: None,
         })];
         let left = sampler
             .sample(
@@ -201,6 +202,7 @@ fn bug805(text: &str) {
     let phase = [Some(EventPhase {
         history: &history,
         endpoint: forward,
+        incoming_from: None,
     })];
     let left = sampler
         .sample(
@@ -331,6 +333,7 @@ fn prepared_event_circuit_gp_uses_held_physical_jacobian_and_both_history_sides(
         let phase = [Some(EventPhase {
             history: &history,
             endpoint,
+            incoming_from: None,
         })];
         let time = 2.0 * delay;
         let mut quasistatic = EventSample::new(state.len(), &options).unwrap();
@@ -402,6 +405,7 @@ fn prepared_event_circuit_gp_uses_held_physical_jacobian_and_both_history_sides(
                 &[Some(EventPhase {
                     history: &wrong,
                     endpoint,
+                    incoming_from: None,
                 })],
                 &options,
                 &NoAbort,

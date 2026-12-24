@@ -821,7 +821,7 @@ impl Engine {
         snapshots: AcceptedReactiveSnapshots<'_>,
         retained_transport_bytes: usize,
     ) -> Result<PreparedReactiveHistory<'engine>, SimulationError> {
-        if snapshots.bjt_phase.incoming_arrival && !snapshots.left_limit_observation {
+        if snapshots.bjt_phase.incoming_from.is_some() && !snapshots.left_limit_observation {
             return Err(SimulationError::Circuit(
                 "an incoming GP phase trial cannot be accepted as the outgoing state".into(),
             ));

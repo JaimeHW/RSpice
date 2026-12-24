@@ -83,6 +83,7 @@ impl Engine {
                 (Some(history), Some(endpoint)) => Ok(Some(EventPhase {
                     history,
                     endpoint: *endpoint,
+                    incoming_from: None,
                 })),
                 (None, None) => Ok(None),
                 _ => Err(SimulationError::Circuit(

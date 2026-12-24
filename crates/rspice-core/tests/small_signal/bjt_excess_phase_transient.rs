@@ -525,3 +525,116 @@ fn gp_unresolvable_transport_arrival_is_not_coalesced_or_silently_removed() {
             .all(|value| value.is_finite())
     );
 }
+
+/// Two transistors whose base steps reach their collectors at one instant,
+/// through delays that differ. Each arrival is the sum of its own corner and
+/// delay, and the two sums round to clocks one or a few units in the last
+/// place apart, closer than any interval the solver can take. Each delayed
+/// current holds the value before its step up to that instant and the value
+/// after its step from it, and a run resumed on either side of it repeats the
+/// uninterrupted one bit for bit.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn gp_different_delays_that_arrive_together_land_on_one_point() {
+    let (stop, step) = (5e-9, 2e-11);
+    for (first, second, corner) in [
+        ((80.0_f64, 1e-9), (45.0_f64, 0.5e-9), 0.7e-9),
+        ((90.0, 1.1e-9), (30.0, 0.7e-9), 0.3e-9),
+        ((33.0, 2e-9), (70.0, 0.123e-9), 1.1e-9),
+        ((60.0, 1.3e-9), (50.0, 0.9e-9), 0.6e-9),
+    ] {
+        let delay = |(phase, tf): (f64, f64)| phase.to_radians() * tf;
+        let arrival = corner + delay(first);
+        let other = arrival - delay(second);
+        let source = Netlist::parse(&format!(
+            "Coincident arrivals\nVC1 c1 0 2\nVC2 c2 0 2\n\
+             VB1 b1 0 PWL(0 .6 {corner:e} .6 {corner:e} .7)\n\
+             VB2 b2 0 PWL(0 .6 {other:e} .6 {other:e} .7)\n\
+             Q1 c1 b1 0 one\nQ2 c2 b2 0 two\n\
+             .model one NPN IS=1e-16 BF=100 PTF={} TF={:e}\n\
+             .model two NPN IS=1e-16 BF=100 PTF={} TF={:e}\n\
+             .options GMIN=0\n.end\n",
+            first.0, first.1, second.0, second.1
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let (full, scheduled) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &source,
+                stop,
+                step,
+                TransientStartupMode::OperatingPoint,
+                &[arrival - 1e-10, arrival + 1e-10],
+                &NoAbort,
+            )
+            .unwrap();
+        let resolved = 8.0 * f64::EPSILON * arrival;
+        let landing = full
+            .time
+            .iter()
+            .position(|time| (time - arrival).abs() <= resolved)
+            .expect("the arrivals have a point");
+        assert!(full.time[landing + 1] - arrival > resolved, "one point");
+        for name in ["vc1", "vc2"] {
+            let current = full.try_branch_current_waveform_named(name).unwrap();
+            let (before, after) = (current[0], *current.last().unwrap());
+            assert!(after < 10.0 * before, "{name} steps");
+            for (row, &value) in current.iter().enumerate() {
+                let expected = if row <= landing { before } else { after };
+                assert!(
+                    (value - expected).abs() <= 1e-3 * expected.abs(),
+                    "{name} at {:e}: {value:e} against {expected:e}",
+                    full.time[row]
+                );
+            }
+        }
+        assert_eq!(scheduled.len(), 2);
+        for point in &scheduled {
+            let (resumed, _) = engine
+                .run_tran_resume_with_abort(&source, &point.checkpoint, stop, step, &NoAbort)
+                .unwrap();
+            let seam = full
+                .time
+                .iter()
+                .position(|time| *time == point.checkpoint.time)
+                .unwrap();
+            assert_eq!(resumed.time, full.time[seam..]);
+            for (actual, expected) in resumed
+                .voltages
+                .iter()
+                .chain(&resumed.branch_currents)
+                .zip(full.voltages.iter().chain(&full.branch_currents))
+            {
+                assert_eq!(actual, &expected[seam..]);
+            }
+        }
+    }
+}
+
+/// Every event a transistor's delayed current causes passes on through the
+/// circuit, so with two delays the clocks `t + d1 + d2` and `t + d2 + d1` are
+/// one instant for every pair that differs. A cascade of two stages runs over
+/// a grid of such pairs.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn gp_cascaded_stages_run_with_any_pair_of_delays() {
+    let engine = Engine::default();
+    for first in [20.0, 45.0, 80.0] {
+        for (second, tf) in [(15.0, 0.123e-9), (45.0, 0.5e-9), (90.0, 0.5e-9)] {
+            let source = Netlist::parse(&format!(
+                "Cascaded delays\nVC v 0 5\nVI i 0 PULSE(0 5 .1n .1n .1n 1n 2n)\n\
+                 RI i b1 1k\nR1 v b2 1k\nQ1 b2 b1 0 one\nR2 v o 1k\nQ2 o b2 0 two\n\
+                 .model one NPN IS=5e-15 BF=200 RB=50 CJC=1p CJE=2p TF=.2n PTF={first}\n\
+                 .model two NPN IS=1e-14 BF=200 RB=20 CJC=1p CJE=2p TF={tf:e} PTF={second}\n\
+                 .end\n"
+            ))
+            .unwrap();
+            let result = engine
+                .run_tran(&source, 2.5e-9, 5e-11)
+                .unwrap_or_else(|error| {
+                    panic!("PTF {first} beside PTF {second} at TF {tf:e}: {error}")
+                });
+            assert_eq!(result.time.last(), Some(&2.5e-9));
+        }
+    }
+}

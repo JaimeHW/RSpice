@@ -172,7 +172,7 @@ impl BjtTransientHistory {
             history,
             time,
             left_limit: None,
-            incoming_arrival: false,
+            incoming_from: None,
         })
     }
 }
@@ -204,8 +204,10 @@ pub(in crate::engine::transient) struct BjtPhaseTrial<'a> {
     /// a value inferred from the current right-side iterate.
     pub left_limit: Option<Value>,
     /// Select the incoming side of delayed events during the left equation
-    /// solve. An incoming solve has no held outgoing input endpoint.
-    pub incoming_arrival: bool,
+    /// solve: the first physical clock the solve's landing serves
+    /// (`arrival::incoming_clocks`). An incoming solve has no held outgoing
+    /// input endpoint.
+    pub incoming_from: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -293,7 +295,7 @@ impl BjtPhaseTrial<'_> {
         bjt: &crate::device::Bjt,
         internal: &[Value; BJT_INTERNAL_STATE_DIM],
     ) -> Result<crate::device::semiconductor::BjtCurrentBranch, String> {
-        if self.incoming_arrival && self.left_limit.is_some() {
+        if self.incoming_from.is_some() && self.left_limit.is_some() {
             return Err("incoming GP phase trial cannot hold an outgoing input endpoint".into());
         }
         let mut branch = bjt
@@ -308,7 +310,7 @@ impl BjtPhaseTrial<'_> {
         let history = match self.history {
             BjtPhaseHistoryRef::Delay(history) => history,
             BjtPhaseHistoryRef::Weil(history) => {
-                if self.incoming_arrival || self.left_limit.is_some() {
+                if self.incoming_from.is_some() || self.left_limit.is_some() {
                     return Err("Weil filter cannot use an exact-delay event context".into());
                 }
                 let evaluation = history.evaluate(self.time, branch.current, delay)?;
@@ -323,8 +325,9 @@ impl BjtPhaseTrial<'_> {
         if retained_delay.to_bits() != delay.to_bits() {
             return Err("GP transport history belongs to a different nominal phase delay".into());
         }
-        let evaluation = if self.incoming_arrival {
-            history.difference_before_arrival(self.time, branch.current, delay, None)?
+        let evaluation = if let Some(from) = self.incoming_from {
+            let clock = arrival::incoming_clocks(history, from, self.time)?.value;
+            history.difference_before_arrival(clock, branch.current, delay, None)?
         } else if let Some(left) = self.left_limit {
             history.difference_at_discontinuity(self.time, left, branch.current, delay, None)?
         } else {

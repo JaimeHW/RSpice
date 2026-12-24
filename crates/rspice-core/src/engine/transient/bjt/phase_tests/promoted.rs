@@ -716,7 +716,7 @@ fn gp_right_trial_promoted_stamp_matches_physical_current_and_tangent() {
                 history: (&history).into(),
                 time: 2.5 * delay,
                 left_limit: Some(left),
-                incoming_arrival: false,
+                incoming_from: None,
             };
             let mut circuit = promoted_circuit(&device);
             let right = device.charge_snapshot(polarity * 2.0, polarity * 0.69, 0.0, 0.0);
@@ -831,7 +831,7 @@ fn gp_phase_event_context_reaches_complete_promoted_companion_assembly() {
                     (
                         arrival,
                         BjtPhaseContext {
-                            incoming_arrival: true,
+                            incoming_from: Some(arrival),
                             input_left_limits: None,
                         },
                         -2.0 * anchor,
@@ -839,7 +839,7 @@ fn gp_phase_event_context_reaches_complete_promoted_companion_assembly() {
                     (
                         4.5 * delay,
                         BjtPhaseContext {
-                            incoming_arrival: false,
+                            incoming_from: None,
                             input_left_limits: Some(&limits),
                         },
                         0.6 * (anchor - current),

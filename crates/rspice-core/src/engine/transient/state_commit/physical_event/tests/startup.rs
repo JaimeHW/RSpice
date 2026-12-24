@@ -602,6 +602,7 @@ fn physical_startup_seed_charge_matches_all_physical_gp_storage_ports() {
             let phases = [Some(EventPhase {
                 history: history.phase[0].as_ref().unwrap(),
                 endpoint: seed.inputs[0].unwrap(),
+                incoming_from: None,
             })];
             let physical = sampler
                 .sample(

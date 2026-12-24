@@ -31,6 +31,7 @@ fn constant_bias_charge_preserves_resistive_current_fanout() {
         let phase = [Some(EventPhase {
             history: &history,
             endpoint: input,
+            incoming_from: None,
         })];
         let left = sampler
             .sample(
@@ -151,6 +152,7 @@ fn current_event_coupling_gp_delay_has_storage_and_algebraic_feedback_cases() {
                 let phase = [Some(EventPhase {
                     history: &history,
                     endpoint: input,
+                    incoming_from: None,
                 })];
                 let time = 2.0 * delay;
                 let left = sampler

@@ -50,7 +50,7 @@ pub(super) fn currents(
                 phase
                     .history
                     .difference_at_discontinuity_on_side(
-                        step.time,
+                        phase.clocks(step.time, side).map_err(failure)?.value,
                         phase.endpoint,
                         0.0,
                         model.legacy_excess_phase_delay(),
@@ -77,7 +77,10 @@ pub(super) fn currents(
         step.time,
         None,
         bjt::BjtPhaseContext {
-            incoming_arrival: true,
+            incoming_from: Some(match &step.phase_events {
+                PhysicalEventOrders::FromCauses { landing_from, .. } => *landing_from,
+                _ => step.time,
+            }),
             input_left_limits: None,
         },
     )?;

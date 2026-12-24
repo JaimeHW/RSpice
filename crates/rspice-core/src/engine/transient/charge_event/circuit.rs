@@ -5,6 +5,7 @@ use super::*;
 use crate::circuit::SourceTimeSide;
 use crate::device::Bjt;
 use crate::engine::periodic_capability::PeriodicDeviceFamily;
+use crate::engine::transient::bjt::arrival::{self, IncomingClocks};
 use crate::engine::transient::source_events::PhysicalSourceOwner;
 use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayTimeSide};
 
@@ -23,6 +24,30 @@ pub(in crate::engine::transient) struct EventPhase<'a> {
     pub history: &'a DelayBuffer,
     /// Forward current from the independently solved incoming state.
     pub endpoint: Value,
+    /// The first physical clock the event serves, where that is before the
+    /// event's own ([`arrival::incoming_clocks`]). `None` reads the incoming
+    /// side of the event's own clock.
+    pub incoming_from: Option<Value>,
+}
+
+impl EventPhase<'_> {
+    /// The clocks this device's delayed current is read at on `side` of an
+    /// event at `time`.
+    pub(in crate::engine::transient) fn clocks(
+        &self,
+        time: Value,
+        side: DelayTimeSide,
+    ) -> std::result::Result<IncomingClocks, String> {
+        match (side, self.incoming_from) {
+            (DelayTimeSide::Incoming, Some(from)) => {
+                arrival::incoming_clocks(self.history, from, time)
+            }
+            _ => Ok(IncomingClocks {
+                value: time,
+                slope: time,
+            }),
+        }
+    }
 }
 
 pub(in crate::engine::transient) struct PreparedEventCircuit<'a> {

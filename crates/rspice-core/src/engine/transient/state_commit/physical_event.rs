@@ -224,19 +224,20 @@ fn phase_anchors(history: &BjtTransientHistory) -> Vec<Option<(usize, Value, Val
         .collect()
 }
 
-/// The source events in an event's incoming interval that land with it at a
-/// later clock (`orders::classify`), each owner's earliest.
+/// The source events of an event's run, from the first clock it serves, that
+/// land with it at a later one (`orders::classify`), each owner's earliest.
 fn incoming_source_clocks(
     sources: &PhysicalSourceEvents,
-    accepted_time: Value,
+    landing_from: Value,
     time: Value,
-    coincidence_floor: Value,
 ) -> Result<Vec<(PhysicalSourceOwner, Value)>, SimulationError> {
     let mut clocks: Vec<(PhysicalSourceOwner, Value)> = Vec::new();
-    let mut clock = accepted_time;
+    if landing_from >= time {
+        return Ok(clocks);
+    }
+    let mut clock = landing_from.next_down();
     while let Some(next) = sources.next_after(clock, time)?
         && next < time
-        && crate::numerics::integration::coincides_before(next, time, coincidence_floor)
     {
         for event in sources.at(next)? {
             if !clocks.iter().any(|(owner, _)| *owner == event.owner) {
@@ -303,7 +304,7 @@ impl PreparedPhysicalEvent {
 
     pub(in crate::engine::transient) fn phase_context(&self) -> bjt::BjtPhaseContext<'_> {
         bjt::BjtPhaseContext {
-            incoming_arrival: false,
+            incoming_from: None,
             input_left_limits: Some(&self.left_limits),
         }
     }
@@ -334,7 +335,7 @@ impl PreparedPhysicalEvent {
             || self.diodes.len() != circuit.diodes.len()
             || self.windings.len() != circuit.inductors.len()
             || self.lines.len() != circuit.tlines.len()
-            || context.incoming_arrival
+            || context.incoming_from.is_some()
             || context.input_left_limits != Some(self.left_limits.as_slice())
             || self.phase_anchors != phase_anchors(history)
         {
@@ -452,17 +453,18 @@ impl Engine {
         if sampler.linear_descriptor().is_some() {
             return linear::prepare(circuit, history, &step, &sampler, options, abort);
         }
+        let mut incoming_from = None;
         if let PhysicalEventOrders::FromCauses {
             sources,
-            accepted_time,
-            coincidence_floor,
+            landing_from,
+            ..
         } = &step.phase_events
         {
+            incoming_from = Some(*landing_from);
             sampler.set_incoming_source_clocks(incoming_source_clocks(
                 sources,
-                *accepted_time,
+                *landing_from,
                 step.time,
-                *coincidence_floor,
             )?);
         }
 
@@ -491,6 +493,7 @@ impl Engine {
                 (Some(history), Some(endpoint)) => Ok(Some(EventPhase {
                     history,
                     endpoint: *endpoint,
+                    incoming_from,
                 })),
                 (None, None) => Ok(None),
                 _ => Err(failure(
@@ -716,7 +719,7 @@ impl Engine {
                     history: (phase.history).into(),
                     time: step.time,
                     left_limit: Some(phase.endpoint),
-                    incoming_arrival: false,
+                    incoming_from: None,
                 }
                 .correction(model, &internal)
                 .map_err(failure)?;

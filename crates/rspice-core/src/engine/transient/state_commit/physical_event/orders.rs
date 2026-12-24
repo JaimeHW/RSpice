@@ -19,13 +19,21 @@ pub(in crate::engine::transient) enum PhysicalEventOrders<'a> {
     FromCauses {
         sources: &'a PhysicalSourceEvents,
         accepted_time: Value,
-        /// The solver's hard minimum step. A source or line clock less than
-        /// one floor before this event is the same instant computed another
-        /// way (`numerics::integration::coincides_before`); the scheduler
-        /// lands it here and it is processed here as a cause. Zero admits
-        /// only the event's own clock.
-        coincidence_floor: Value,
+        /// The first physical clock this event serves, at or before its own
+        /// time. The source, line and transport clocks from it to the event
+        /// are one instant computed several ways
+        /// (`numerics::integration::coincides_before`): the scheduler lands
+        /// them all here and each is processed here as a cause.
+        landing_from: Value,
     },
+}
+
+/// Whether the interval `dt` from `accepted` ends at `time`. A step no shorter
+/// than the solver's floor onto a point of its floor grid can miss the point
+/// by the rounding of the two sums, one unit in the last place.
+pub(super) fn interval_reaches(accepted: Value, dt: Value, time: Value) -> bool {
+    let reached = accepted + dt;
+    time - accepted == dt || (time.next_down()..=time.next_up()).contains(&reached)
 }
 
 pub(super) struct ClassifiedOrders {
@@ -99,17 +107,14 @@ pub(super) fn classify(
     let PhysicalEventOrders::FromCauses {
         sources,
         accepted_time,
-        coincidence_floor,
+        landing_from,
     } = &step.phase_events
     else {
         unreachable!()
     };
-    // A clock at the event, or less than one floor before it, is processed
-    // here; any earlier one in the incoming interval was skipped.
-    let lands_here = |time: Value| {
-        time == step.time
-            || crate::numerics::integration::coincides_before(time, step.time, *coincidence_floor)
-    };
+    // The run of coincident clocks ending at the event is processed here; any
+    // earlier one in the incoming interval was skipped.
+    let lands_here = |time: Value| time >= *landing_from;
     if step.time == 0.0 {
         return Err(failure(
             "startup events require the DC-to-transient transition owner",
@@ -117,8 +122,9 @@ pub(super) fn classify(
     }
     if !accepted_time.is_finite()
         || *accepted_time < 0.0
-        || *accepted_time >= step.time
-        || (*accepted_time + step.dt != step.time && step.time - *accepted_time != step.dt)
+        || *accepted_time >= *landing_from
+        || *landing_from > step.time
+        || !interval_reaches(*accepted_time, step.dt, step.time)
     {
         return Err(failure("invalid accepted clock for physical event causes"));
     }
@@ -171,18 +177,14 @@ pub(super) fn classify(
         }
         clock = time;
     }
-    bjt::arrival::visit_next(
+    bjt::arrival::visit_landed(
         circuit,
         history,
         *accepted_time,
+        *landing_from,
         step.time,
         abort,
         |event| {
-            if event.time != step.time {
-                return Err(failure(
-                    "incoming interval crossed an unprocessed physical delay event",
-                ));
-            }
             has_cause = true;
             has_unknown |= event.order == DelayEventOrder::Unknown;
             let (p, n) = sampler.models()[event.device_index]

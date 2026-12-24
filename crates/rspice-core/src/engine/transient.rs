@@ -699,37 +699,48 @@ fn reconciled_model_bound(
 /// first leaves the second a sliver no interval can reach. So the landing is
 /// carried, by [`crate::numerics::integration::coincides_before`], onto every
 /// later physical clock less than one floor after it, and the events it passes
-/// are processed there with it (`PhysicalEventOrders::FromCauses` judges them
-/// by the same rule).
+/// are processed there with it (`PhysicalEventOrders::FromCauses` takes the
+/// first of them). Two transistors whose excess-phase delays differ, or one
+/// whose delayed event meets a source corner, make such pairs as lines do.
+/// The device reads its own arrival on the side it arrives from
+/// (`bjt::arrival::incoming_clocks`), so what the later landing changes is the
+/// delayed current's move over less than one floor.
 ///
-/// `next_after` yields the earliest source or line clock strictly after its
-/// argument. A GP phase arrival is not carried past: its history is solved at
-/// its own clock and coalescing it is not qualified, so a landing that reaches
-/// one stays there. Any other landing less than one floor before `stop_time`
-/// lands on it ([`coalesced_with_horizon`]), as the breakpoint schedule's own
-/// copy of that clock does (`BreakpointManager::reconcile_onto_stop`).
+/// A clock less than one floor after the accepted point has no interval of its
+/// own either: a transistor whose delay is under the floor receives its event
+/// that close. It lands where a device's own scheduled event does
+/// ([`landed_veriloga_event_time`]), one floor on.
+///
+/// `next_after` yields the earliest physical clock strictly after its
+/// argument. A landing less than one floor before `stop_time` lands on it
+/// ([`coalesced_with_horizon`]), as the breakpoint schedule's own copy of that
+/// clock does (`BreakpointManager::reconcile_onto_stop`).
 fn physical_event_landing(
     earliest: Value,
-    phase_arrival: Option<Value>,
+    accepted_time: Value,
+    floor_grid: &mut FloorLandingGrid,
     hard_min_dt: Value,
     stop_time: Value,
     mut next_after: impl FnMut(Value) -> Result<Option<Value>, SimulationError>,
-) -> Result<Value, SimulationError> {
-    let landing = latest_coincident_instant(
-        earliest,
-        hard_min_dt,
-        |landing| phase_arrival == Some(landing),
-        |after| {
-            Ok(next_after(after)?
-                .into_iter()
-                .chain(phase_arrival.filter(|arrival| *arrival > after))
-                .reduce(Value::min))
-        },
-    )?;
-    if phase_arrival == Some(landing) {
-        return Ok(landing);
+) -> Result<PhysicalLanding, SimulationError> {
+    let mut time = latest_coincident_instant(earliest, hard_min_dt, |_| false, &mut next_after)?;
+    if time - accepted_time < hard_min_dt {
+        let landed =
+            landed_veriloga_event_time(floor_grid, time, accepted_time, hard_min_dt, stop_time)?;
+        time = latest_coincident_instant(landed, hard_min_dt, |_| false, &mut next_after)?;
     }
-    Ok(coalesced_with_horizon(landing, stop_time, hard_min_dt))
+    Ok(PhysicalLanding {
+        from: earliest,
+        time: coalesced_with_horizon(time, stop_time, hard_min_dt),
+    })
+}
+
+/// Where a run of physical clocks lands: the first of them, and the timepoint
+/// that serves them all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PhysicalLanding {
+    from: Value,
+    time: Value,
 }
 
 /// How many consecutive accepted points may advance by no more than the
@@ -9209,23 +9220,25 @@ impl Engine {
                 }
             }
             // Rough or unknown transport arrivals are mandatory clocks. Source
-            // breakpoint tolerances and the Verilog-A floor grid do not own
-            // them; unsupported subminimum gaps must refuse explicitly.
-            let phase_arrival = if has_bjt_delay_history {
-                bjt::arrival::next(
+            // breakpoint tolerances do not own them.
+            let next_phase_arrival = |after: Value| -> Result<Option<Value>, SimulationError> {
+                if !has_bjt_delay_history {
+                    return Ok(None);
+                }
+                let arrival = bjt::arrival::next(
                     &circuit,
                     &bjt_history,
                     t,
+                    after,
                     tstop,
                     self.config.integration_method,
                     abort,
-                )?
-            } else {
-                None
+                )?;
+                if let Some(arrival) = arrival {
+                    arrival.ensure_resolvable(&circuit, t, timestep.hard_min_dt())?;
+                }
+                Ok(arrival.map(|arrival| arrival.time))
             };
-            if let Some(arrival) = phase_arrival {
-                arrival.ensure_reachable(&circuit, t, timestep.hard_min_dt())?;
-            }
             let next_source_event = |after: Value| {
                 physical_sources
                     .as_ref()
@@ -9251,34 +9264,37 @@ impl Engine {
                 }
                 Ok(earliest)
             };
-            let source_event_time = next_source_event(t)?;
-            let line_arrival_time = next_line_arrival(t)?;
-            let physical_event_time = source_event_time
+            let phase_arrival = next_phase_arrival(t)?;
+            let physical_landing = next_source_event(t)?
                 .into_iter()
-                .chain(phase_arrival.map(|arrival| arrival.time))
-                .chain(line_arrival_time)
+                .chain(phase_arrival)
+                .chain(next_line_arrival(t)?)
                 .reduce(Value::min)
                 .map(|earliest| {
                     physical_event_landing(
                         earliest,
-                        phase_arrival.map(|arrival| arrival.time),
+                        t,
+                        &mut veriloga_floor_grid,
                         timestep.hard_min_dt(),
                         tstop,
                         |after| {
                             Ok(next_source_event(after)?
                                 .into_iter()
+                                .chain(next_phase_arrival(after)?)
                                 .chain(next_line_arrival(after)?)
                                 .reduce(Value::min))
                         },
                     )
                 })
                 .transpose()?;
-            if let Some(time) = physical_event_time.filter(|time| time - t < timestep.hard_min_dt())
+            let physical_event_time = physical_landing.map(|landing| landing.time);
+            // A model event inside the run is that instant too. Stopping on it
+            // would leave the clocks before it behind the accepted point.
+            if let Some(landing) = physical_landing
+                && pending_veriloga_event_time
+                    .is_some_and(|event| (landing.from..landing.time).contains(&event))
             {
-                return Err(SimulationError::Circuit(format!(
-                    "physical source/delay event at {time:.17e} s cannot be reached from {t:.17e} s with minimum integration interval {:.17e} s (source={source_event_time:?}, line={line_arrival_time:?})",
-                    timestep.hard_min_dt()
-                )));
+                pending_veriloga_event_time = Some(landing.time);
             }
             let pending_exact_event_time = pending_veriloga_event_time
                 .into_iter()
@@ -9526,11 +9542,9 @@ impl Engine {
             // arrival exactly (3.5000000000000002e-8). Stopped on the
             // breakpoint, every step left the arrival a tail under the floor
             // and the approach fit halved it again, creeping onto the arrival.
-            // A GP phase arrival keeps its own landing.
             let breakpoint_before_activation = |target: Value| {
                 let carried = pending_veriloga_event_time == Some(target)
-                    || (physical_event_time == Some(target)
-                        && phase_arrival.is_none_or(|arrival| arrival.time != target));
+                    || physical_event_time == Some(target);
                 locked_grid.is_none()
                     && carried
                     && breakpoints.next_after(t).is_some_and(|breakpoint| {
@@ -9574,7 +9588,7 @@ impl Engine {
                         t,
                         timestep.dt().min(max_step).min(tstop - t),
                         tstop,
-                    ) < arrival.time
+                    ) < arrival
                 })
                 && (retry_count > 0 || locked_contraction_replay)
                 && let (Some(grid), Some(steps)) =
@@ -9698,13 +9712,6 @@ impl Engine {
                     candidate_maximum,
                     target == tstop && pending_exact_event_time != Some(target),
                 )?;
-                if phase_arrival.is_some_and(|arrival| arrival.time == target)
-                    && fitted > candidate_maximum
-                {
-                    return Err(SimulationError::Circuit(format!(
-                        "GP phase arrival at {target:.17e} s requires step {fitted:.17e} s exceeding the current bound {candidate_maximum:.17e} s"
-                    )));
-                }
                 if fitted != dt {
                     dt = fitted;
                     exact_device_event_time = pending_exact_event_time
@@ -9793,19 +9800,9 @@ impl Engine {
             if let Some(deadline) = physical_event_time
                 && candidate_step_time >= deadline
             {
-                dt = if let Some(arrival) = phase_arrival.filter(|arrival| arrival.time == deadline)
-                {
-                    arrival
-                        .limit_step(&circuit, t, dt, candidate_step_time, timestep.hard_min_dt())?
-                        .expect("proposal reached the physical deadline")
-                } else {
-                    dt.min(deadline - t)
-                };
-                if dt < timestep.hard_min_dt() {
-                    return Err(SimulationError::Circuit(
-                        "physical event proposal is below the minimum step".into(),
-                    ));
-                }
+                // The landing is at least one floor away, or a point of the
+                // floor grid, whose spacing rounds to either side of it.
+                dt = dt.min((deadline - t).max(timestep.hard_min_dt()));
                 exact_device_event_time = Some(deadline);
                 at_breakpoint = true;
                 locked_step_lands_on_grid = locked_grid
@@ -9927,7 +9924,9 @@ impl Engine {
             };
             let physical_event = physical_event_time == Some(step_time);
             let trial_phase_context = bjt::BjtPhaseContext {
-                incoming_arrival: physical_event,
+                incoming_from: physical_landing
+                    .filter(|_| physical_event)
+                    .map(|landing| landing.from),
                 input_left_limits: None,
             };
             let trial_source_side = if physical_event || left_limit_landing {
@@ -9952,8 +9951,7 @@ impl Engine {
                 // clamped back up to the floor, and doubled out of it one
                 // accepted point at a time. `get_or_insert` keeps the first
                 // proposal of a run of landings, which is the one an event
-                // actually interrupted. GP arrivals share restart bookkeeping
-                // but retain their physical clocks and refuse subminimum gaps.
+                // actually interrupted.
                 veriloga_refinement_approach_step.get_or_insert(proposal_before_event_cut);
             }
             let analysis_initial_step = false;
@@ -13458,7 +13456,7 @@ impl Engine {
                                 phase_events: state_commit::physical_event::PhysicalEventOrders::FromCauses {
                                     sources: physical_sources.as_ref().expect("physical source owner"),
                                     accepted_time: step_started_at,
-                                    coincidence_floor: timestep.hard_min_dt(),
+                                    landing_from: physical_landing.map_or(t, |landing| landing.from),
                                 },
                             },
                             &physical_options, physical_flux_tolerance, abort,
@@ -14359,7 +14357,7 @@ impl Engine {
                             state_commit::physical_event::PhysicalEventOrders::FromCauses {
                                 sources: physical_sources.as_ref().expect("physical source owner"),
                                 accepted_time: step_started_at,
-                                coincidence_floor: timestep.hard_min_dt(),
+                                landing_from: physical_landing.map_or(t, |landing| landing.from),
                             },
                     },
                     &physical_options,
@@ -16142,9 +16140,10 @@ mod tests {
     /// BUG 662's pulse corner at 25.1 ns and its line arrival, the corner
     /// launched at 5.1 ns and carried through two 10 ns delays, are one instant
     /// one ulp apart (2.51e-8 against 2.5100000000000003e-8, under a Xyce
-    /// floor of 5.6e-23 s): the landing is the later clock, and a clock clear
-    /// of it, or a GP phase arrival, is not carried past. The stop time is the
-    /// last such clock: a landing less than one floor before it is the stop.
+    /// floor of 5.6e-23 s): the landing is the later clock, and serves both. A
+    /// clock clear of the accepted point and of the next is its own landing,
+    /// one less than a floor after the accepted point lands one floor after
+    /// it, and one less than a floor before the stop time is the stop.
     #[test]
     fn coincident_physical_clocks_land_on_the_later_one() {
         const NO_HORIZON: Value = Value::INFINITY;
@@ -16154,46 +16153,44 @@ mod tests {
         let floor = 5.6e-23;
         let schedule = [corner, arrival, 30.1e-9];
         let next_after = |after: Value| Ok(schedule.iter().copied().find(|time| *time > after));
+        let land = |earliest, accepted, floor, stop| {
+            let mut grid = FloorLandingGrid::default();
+            let landing =
+                physical_event_landing(earliest, accepted, &mut grid, floor, stop, next_after)
+                    .unwrap();
+            assert_eq!(landing.from, earliest, "the run starts at its first clock");
+            landing.time
+        };
 
         assert_eq!(
-            physical_event_landing(corner, None, floor, NO_HORIZON, next_after).unwrap(),
+            land(corner, 0.0, floor, NO_HORIZON),
             arrival,
             "the corner lands with the arrival one ulp after it"
         );
         assert_eq!(
-            physical_event_landing(arrival, None, floor, NO_HORIZON, next_after).unwrap(),
+            land(arrival, 0.0, floor, NO_HORIZON),
             arrival,
             "a clock five nanoseconds on is its own landing"
         );
         assert_eq!(
-            physical_event_landing(corner, None, 0.0, NO_HORIZON, next_after).unwrap(),
+            land(corner, 0.0, 0.0, NO_HORIZON),
             corner,
             "no floor, no coincidence"
         );
+        // The clocks are 3.3e-24 s apart here, so one floor on is a clock of
+        // its own past both of them.
+        let accepted = corner.next_down();
         assert_eq!(
-            physical_event_landing(corner, Some(corner), floor, NO_HORIZON, next_after).unwrap(),
-            corner,
-            "a phase arrival is never carried past"
+            land(corner, accepted, floor, NO_HORIZON),
+            accepted + floor,
+            "no interval reaches a clock less than one floor away"
         );
-        let phase = corner.next_up();
-        assert_eq!(
-            physical_event_landing(corner, Some(phase), floor, NO_HORIZON, |_| {
-                Ok(Some(arrival.next_up()))
-            })
-            .unwrap(),
-            phase,
-            "a landing reaching a phase arrival stops on it"
-        );
+        assert!(accepted + floor > arrival);
         let stop = arrival.next_up();
         assert_eq!(
-            physical_event_landing(corner, None, floor, stop, next_after).unwrap(),
+            land(corner, 0.0, floor, stop),
             stop,
             "the landing one ulp before the stop time is the stop time"
-        );
-        assert_eq!(
-            physical_event_landing(corner, Some(arrival), floor, stop, next_after).unwrap(),
-            arrival,
-            "a phase arrival keeps its own clock before the stop time"
         );
     }
 

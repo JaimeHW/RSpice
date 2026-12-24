@@ -2,13 +2,15 @@
 
 use super::*;
 
-/// An incoming equation trial reads arriving delayed events on their left.
+/// An incoming equation trial reads arriving delayed events on their left:
+/// `incoming_from` is the first physical clock its landing serves
+/// (`arrival::incoming_clocks`).
 /// An outgoing trial may carry separately solved input limits for selected
 /// devices. A `Some` slot declares a jump or continuous corner; an absent slot
 /// does not create an event merely because another circuit device had one.
 #[derive(Clone, Copy, Default)]
 pub(in crate::engine) struct BjtPhaseContext<'a> {
-    pub incoming_arrival: bool,
+    pub incoming_from: Option<Value>,
     pub input_left_limits: Option<&'a [Option<Value>]>,
 }
 
@@ -36,7 +38,7 @@ impl<'a> BjtPhaseContext<'a> {
                 "GP outgoing slopes do not match accepted phase history".into(),
             ));
         }
-        if self.incoming_arrival && self.input_left_limits.is_some() {
+        if self.incoming_from.is_some() && self.input_left_limits.is_some() {
             return Err(SimulationError::Circuit(
                 "incoming GP phase context cannot hold outgoing input limits".into(),
             ));
@@ -82,7 +84,7 @@ impl<'h> BjtPhaseHistoryView<'h, '_> {
         time: Value,
     ) -> Option<BjtPhaseTrial<'h>> {
         self.history.phase_trial(index, time).map(|mut trial| {
-            trial.incoming_arrival = self.context.incoming_arrival;
+            trial.incoming_from = self.context.incoming_from;
             trial.left_limit = self
                 .context
                 .input_left_limits

@@ -189,7 +189,7 @@ fn charge_event_solves_native_coupled_bjt_charge_and_held_transport_history() {
             history: (&history).into(),
             time: delay,
             left_limit: Some(forward),
-            incoming_arrival: false,
+            incoming_from: None,
         };
         let mut outgoing_sources = sources.clone();
         let EventVoltageEquation::Affine { value, .. } = &mut outgoing_sources[1].equation else {
@@ -280,7 +280,7 @@ fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
             history: (&history).into(),
             time,
             left_limit: Some(incoming_forward),
-            incoming_arrival: false,
+            incoming_from: None,
         };
         let inductance = 2.5e-6;
         let resistance = 20.0;
