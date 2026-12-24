@@ -1752,6 +1752,15 @@ fn stamped_system_scale(
     }
 }
 
+/// The least correction that says anything of an answer.
+///
+/// A residual is formed in twice the working precision only while the low
+/// halves of its products are normal numbers. Below this they are not, and
+/// what is left of the residual is the fixed step between the smallest
+/// numbers: an inductor's current that has died away for hundreds of time
+/// constants is corrected by as much as it reads, over and over.
+const LEAST_CORRECTION: Value = Value::MIN_POSITIVE / Value::EPSILON;
+
 /// The corrections successive refinements gave the unknowns of one answer.
 ///
 /// They bound the error only where they shrink, as the terms of a geometric
@@ -1760,13 +1769,13 @@ fn stamped_system_scale(
 /// time, so an unknown whose correction never halved, the first one against
 /// the answer itself, is infinitely far from settled. Comparing a later one
 /// against the answer would not do: a few useless corrections add up to
-/// several times the next.
+/// several times the next. One below [`LEAST_CORRECTION`] counts as shrunk.
 struct CorrectionTrail {
     /// The unrefined answer and every correction since, kept or undone.
     position: Vec<Value>,
     /// The magnitude of the last correction, at first of the answer itself.
     last: Vec<Value>,
-    /// Whether a correction was at most half the one before it.
+    /// Whether a correction was at most half the one before it, or rounding.
     shrank: Vec<bool>,
 }
 
@@ -1790,7 +1799,7 @@ impl CorrectionTrail {
             .zip(&mut self.shrank)
             .zip(correction)
         {
-            if !*shrank && delta.abs() <= 0.5 * *last {
+            if !*shrank && delta.abs() <= (0.5 * *last).max(LEAST_CORRECTION) {
                 *shrank = true;
                 another_shrank = true;
             }
@@ -1843,7 +1852,7 @@ impl CorrectionTrail {
         if unsettled
             .iter()
             .zip(solution)
-            .all(|(moving, value)| *moving <= Value::EPSILON * value.abs())
+            .all(|(moving, value)| *moving <= (Value::EPSILON * value.abs()).max(LEAST_CORRECTION))
         {
             unsettled.clear();
         }
@@ -1946,7 +1955,7 @@ fn refine_cancelled_solution(
         let mut relative: Value = 0.0;
         for (value, &delta) in solution.iter_mut().zip(correction.iter()) {
             *value += delta;
-            if delta != 0.0 && *value != 0.0 {
+            if delta.abs() > LEAST_CORRECTION && *value != 0.0 {
                 relative = relative.max((delta / *value).abs());
             }
         }
@@ -11453,6 +11462,43 @@ mod tests {
             );
         }
         assert!(wrong > 0, "no link left the solve wrong");
+    }
+
+    /// The smallest numbers lie a fixed step apart, so the corrections of an
+    /// answer among them do not shrink. It has settled all the same, and it
+    /// must not end the refinement of an answer beside it that needs one.
+    #[test]
+    fn an_answer_among_the_smallest_numbers_settles() {
+        // Two milliohm links whose loads cancellation hides from the pivots.
+        let (link, load) = (1e3, 1e-10);
+        let mut entries = Vec::new();
+        for first in [0, 2] {
+            for node in 0..2 {
+                entries.push((first + node, first + node, link));
+                entries.push((first + node, first + 1 - node, -link));
+                entries.push((first + node, first + node, load));
+            }
+        }
+        for step in 1..200 {
+            let current = 1e-3 * load;
+            let rhs = [0.0, Value::from(step) * 5e-324, 0.0, current];
+            let mut matrix = StaticMatrix::from_triplets(4, 4, &entries).unwrap();
+            let mut solution = Vec::new();
+            // The first solve that loses digits has the remainders kept.
+            for _ in 0..2 {
+                matrix.clear_values();
+                for &(row, col, value) in &entries {
+                    matrix.add(row, col, value);
+                }
+                matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+            }
+            assert_eq!(matrix.unsettled_correction(), None, "{rhs:?}: {solution:?}");
+            let expected = current / (2.0 * load);
+            assert!(
+                (solution[2] - expected).abs() <= 1e-9 * expected,
+                "{rhs:?}: {solution:?} beside {expected}"
+            );
+        }
     }
 
     /// A checkpoint does not record the partial-pivot factors, so closing the
