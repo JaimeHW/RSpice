@@ -1120,7 +1120,20 @@ impl Engine {
     /// After a refusal the matrix answers such a solve in extended precision,
     /// where the system is small enough for that. An answer refined from
     /// rounded sums is only refused: the next one says whether that settles.
+    #[inline]
     pub(in crate::engine) fn newton_solve_settled(
+        &self,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &[Value],
+    ) -> bool {
+        (!matrix.refined_from_rounded_sums() && matrix.unsettled_correction().is_none())
+            || self.unsettled_solve_serves(circuit, matrix, solution)
+    }
+
+    /// [`Self::newton_solve_settled`] of a solve that may not have.
+    #[cold]
+    fn unsettled_solve_serves(
         &self,
         circuit: &CircuitData,
         matrix: &mut StaticMatrix,
