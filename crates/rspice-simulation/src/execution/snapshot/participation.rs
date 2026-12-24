@@ -91,7 +91,7 @@ fn needs_point_seed(
     .map_err(|error| {
         PreparationError::from_parse(
             PreparationStage::Netlist,
-            "Cannot resolve Run Set sampling options",
+            "Cannot resolve sampling options for this simulation",
             error,
         )
     })?;

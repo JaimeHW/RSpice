@@ -3,7 +3,7 @@
 //! Enter or by moving on, into the deck's options; right-clicking a field
 //! resets it to its default, and the bar's Reset to defaults puts back every
 //! field as one step of Undo. A test drawn from a schematic has no deck
-//! whose policy Behaviour could follow.
+//! whose dialect it could inherit.
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
@@ -153,15 +153,22 @@ fn offered(controls: &[Control]) -> Vec<String> {
         .collect()
 }
 
-/// Behaviour offers RSpice and the two compatible dialects on a test drawn
-/// from a schematic, and not "As the netlist says": such a test has no deck
-/// of its own whose policy it could follow. A netlist test has no Options
-/// page; Simulate lists the deck's own statements in its place.
+/// A schematic has no root netlist declaration to inherit. Netlist-only
+/// tests show the deck setup in place of the schematic options.
 #[test]
-fn behaviour_offers_rspice_and_the_compatible_dialects_on_a_drawn_test() {
+fn netlist_dialect_lists_all_five_profiles_on_a_drawn_test() {
     let mut replay = options_page(RSpiceApp::test_instance());
-    let listed = offered(&replay.click("Behaviour", Role::ComboBox));
-    assert_eq!(listed, ["RSpice", "ngspice compatible", "Xyce compatible"]);
+    let listed = offered(&replay.click("Netlist dialect", Role::ComboBox));
+    assert_eq!(
+        listed,
+        [
+            "RSpice",
+            "ngspice",
+            "Xyce",
+            "LTspice (partial)",
+            "QSPICE (partial)"
+        ]
+    );
 
     let mut app = RSpiceApp::test_instance();
     assert!(app.state.open_test_deck(
@@ -176,7 +183,9 @@ fn behaviour_offers_rspice_and_the_compatible_dialects_on_a_drawn_test() {
         "a netlist test's Simulate lists the deck's own setup"
     );
     assert!(
-        !controls.iter().any(|control| control.label == "Behaviour"),
-        "and has no Options page to choose a behaviour on"
+        !controls
+            .iter()
+            .any(|control| control.label == "Netlist dialect"),
+        "and has no Options page to choose a dialect on"
     );
 }
