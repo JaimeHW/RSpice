@@ -324,26 +324,26 @@ fn same_resolved_rlc_and_solver_give_identical_accepted_points() {
         "Matched RLC\nV1 a 0 SIN(0 1 10k 0 0 0)\nR1 a b 1k\nL1 b c 1m\nC1 c 0 100n\n.tran 1u 100u\n.print tran V(c)\n.end\n",
     ).unwrap();
     let run = |profile: &str, solver: &str, reltol: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
-            .current_dir(&dir)
-            .args([
-                "--isolated",
-                "--quiet",
-                "run",
-                "rlc.cir",
-                "--spice-dialect",
-                profile,
-                "--solver-policy",
-                solver,
-                "--reltol",
-                reltol,
-                "-f",
-                "csv",
-                "-o",
-                "-",
-            ])
-            .output()
-            .unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rspice"));
+        cmd.current_dir(&dir).args([
+            "--isolated",
+            "--quiet",
+            "run",
+            "rlc.cir",
+            "--spice-dialect",
+            profile,
+            "-f",
+            "csv",
+            "-o",
+            "-",
+        ]);
+        if !solver.is_empty() {
+            cmd.args(["--solver-policy", solver]);
+        }
+        if !reltol.is_empty() {
+            cmd.args(["--reltol", reltol]);
+        }
+        let out = cmd.output().unwrap();
         assert!(
             out.status.success(),
             "{profile} {solver}: {}",
@@ -362,6 +362,11 @@ fn same_resolved_rlc_and_solver_give_identical_accepted_points() {
         );
         points
     };
+    // Leave every solver setting, including TMAX and tolerances, unstated.
+    let native = run("rspice", "rspice", "");
+    for profile in ["rspice", "ngspice", "xyce", "ltspice", "qspice"] {
+        assert_eq!(run(profile, "", ""), native, "{profile} default");
+    }
     for solver in ["rspice", "ngspice", "xyce"] {
         let expected = run("rspice", solver, "1e-3");
         for profile in ["ngspice", "xyce", "ltspice", "qspice"] {
@@ -377,6 +382,44 @@ fn same_resolved_rlc_and_solver_give_identical_accepted_points() {
             "{solver} should respond to a tighter RELTOL"
         );
     }
+}
+
+#[test]
+fn native_solver_defaults_preserve_plan_identity_and_requested_policy() {
+    let dir = test_dir("implicit_native_digest");
+    std::fs::write(
+        dir.join("deck.cir"),
+        "Matched controls\nV1 a 0 1\nR1 a 0 1k\n.options timeint erroption=1\n.options nonlin-tran deltaxtol=0.15\n.tran 1u 10u\n.end\n",
+    ).unwrap();
+    let run = |extra: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "--isolated",
+                "run",
+                "deck.cir",
+                "--spice-dialect",
+                "xyce",
+                "--summary",
+                "-",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let implicit = run(&[]);
+    let native = run(&["--solver-policy", "rspice"]);
+    let alternative = run(&["--solver-policy", "xyce"]);
+    assert!(implicit["plan_digest"].is_string());
+    assert_eq!(implicit["plan_digest"], native["plan_digest"]);
+    assert_ne!(implicit["plan_digest"], alternative["plan_digest"]);
+    let implicit = &implicit["reproducibility"];
+    let native = &native["reproducibility"];
+    assert_eq!(implicit["settings"], native["settings"]);
+    assert!(implicit["overrides"]["solver_policy"].is_null());
+    assert_eq!(native["overrides"]["solver_policy"], "Rspice");
 }
 
 #[test]
