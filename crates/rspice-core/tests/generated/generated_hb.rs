@@ -1725,6 +1725,78 @@ fn a_generated_resistors_noise_folds_as_its_native_twins() {
     }
 }
 
+/// On a steady state in which a switch changes, periodic noise adds a
+/// generated model's processes up as it does a native device's: the generated
+/// R2_CMC that a switch charges a capacitor across gives the noise, and its
+/// own part of it, that the native resistor gives. PNOISE halves its steps
+/// until the output's noise in V/√Hz is settled to RELTOL, twice that in V²/Hz,
+/// and each deck settles by itself, so the allowance is four times RELTOL of
+/// the total.
+#[cfg(all(feature = "veriloga-model-r2-cmc", feature = "veriloga-builtins-noise"))]
+#[test]
+fn a_generated_resistors_noise_adds_up_where_switches_change() {
+    use rspice_core::NoAbort;
+    use rspice_core::engine::{PeriodicNoiseRequest, PeriodicNoiseSidebands};
+    const RELTOL: f64 = 1.0e-3;
+    let noise = |resistor: &str, device: &str| {
+        let deck = format!(
+            "* switched divider\nV1 in 0 DC 1\nVC ck 0 PULSE(0 1 0 1n 1n 0.4u 1u)\n\
+             S1 in a ck 0 sm\n{resistor}\nC1 a 0 200p\n\
+             .model sm SW VT=0.5 VH=0.1 RON=100 ROFF=1g\n.end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("parse");
+        let point = engine()
+            .run_pss_operating_point_with_abort(
+                &netlist,
+                PssConfig::new(F0).with_tstab(5.0 / F0),
+                &NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("shooting must run: {error}\n{deck}"));
+        let result = engine()
+            .run_pnoise_from_pss_request_with_abort(
+                &netlist,
+                &PeriodicNoiseRequest {
+                    sampling: None,
+                    offsets: &[0.01 * F0, 0.37 * F0],
+                    output_node: "a",
+                    output_ref: None,
+                    input_source: None,
+                    max_sideband: 4,
+                    sidebands: PeriodicNoiseSidebands::default(),
+                },
+                &point,
+                &NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("pnoise must run: {error}\n{deck}"));
+        let mut part = vec![0.0; 2];
+        for (label, values) in &result.contributors {
+            let label = label.to_ascii_lowercase();
+            if label.split([' ', ':']).next() == Some(device) {
+                for (sum, value) in part.iter_mut().zip(values) {
+                    *sum += value;
+                }
+            }
+        }
+        (result.output_noise, part)
+    };
+    let native = noise("R3 a 0 2k", "r3");
+    let twin = noise("XR3 a 0 r2_cmc r=2k", "xr3");
+    for index in 0..2 {
+        let total = native.0[index];
+        assert!(
+            native.1[index] > 0.1 * total,
+            "R3 must contribute: {:e} of {total:e}",
+            native.1[index]
+        );
+        for (twin, native) in [(twin.0[index], total), (twin.1[index], native.1[index])] {
+            assert!(
+                (twin - native).abs() <= 4.0 * RELTOL * total,
+                "offset {index}: generated {twin:e} against native {native:e}"
+            );
+        }
+    }
+}
+
 /// Periodic AC from `vrf` into sidebands -2..=2 of `V(a)` at three offsets,
 /// and the periodic transfer function into the upper first sideband, on the
 /// deck's shooting carrier.

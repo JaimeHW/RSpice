@@ -74,7 +74,9 @@ use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
 use crate::config::SpiceDialect;
-#[cfg(feature = "veriloga")]
+#[cfg(feature = "veriloga-builtins-base")]
+use crate::engine::transient::device_noise::processes::generated_noise_processes;
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::engine::transient::device_noise::processes::{
     CollectedNoiseProcess, NoiseProcessSpectrum,
 };
@@ -480,6 +482,24 @@ impl NoiseCatalog {
                 },
             ));
         }
+        #[cfg(feature = "veriloga-builtins-base")]
+        for device in circuit.generated_veriloga_devices().iter() {
+            let unread = |instance: &str| {
+                refusal(
+                    EVENT_CARRIER,
+                    format!(
+                        "PNOISE cannot include the noise of '{instance}' in a steady state in \
+                         which switches change: the model sets that noise from the rate of one \
+                         of its charges, which PNOISE does not read there. Use another model for \
+                         '{instance}' to run this PNOISE."
+                    ),
+                    Some(instance),
+                )
+            };
+            for process in generated_noise_processes(circuit, device, solution, unread)? {
+                read.push(process_noise(&process, &[])?);
+            }
+        }
         let mut points = Vec::new();
         self.place(read, &mut points);
         Ok(points)
@@ -543,7 +563,7 @@ impl NoiseCatalog {
 
 /// A Verilog-A noise process as a source of the period, with its label.
 /// `rates` lists the zero-based unknowns that are the output of a `ddt`.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn process_noise(
     process: &CollectedNoiseProcess,
     rates: &[usize],

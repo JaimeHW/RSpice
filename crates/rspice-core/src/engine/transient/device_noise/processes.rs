@@ -416,6 +416,42 @@ pub(in crate::engine) fn collect_runtime_orbit_noise(
     Ok(())
 }
 
+/// The noise processes of one built-in Verilog-A model at an accepted point of
+/// an orbit whose every state is a charge, at 1 Hz. A model whose noise reads
+/// the output of a `ddt` or an `idt` that point does not hold is refused by
+/// `refused`.
+#[cfg(feature = "veriloga-builtins-base")]
+pub(in crate::engine) fn generated_noise_processes(
+    circuit: &CircuitData,
+    device: &crate::device::veriloga_builtins::BuiltinVerilogAInstance,
+    solution: &[Value],
+    refused: impl FnOnce(&str) -> SimulationError,
+) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
+    let mut processes = Vec::new();
+    if !device.has_grouped_noise_processes() {
+        return Ok(processes);
+    }
+    let sites = device.harmonic_balance_periodic_sites().len();
+    collect_generated_device(circuit, device, solution, 1.0, None, &mut processes)?;
+    if sites > 0 {
+        let mut frame = rspice_veriloga_runtime::GeneratedPeriodicFrame::new(sites);
+        frame.prepare(&vec![1.0; sites], &[]);
+        let mut moved = Vec::new();
+        collect_generated_device(circuit, device, solution, 1.0, Some(&frame), &mut moved)?;
+        let same = processes.len() == moved.len()
+            && processes.iter().zip(&moved).all(|(process, moved)| {
+                process.key() == moved.key()
+                    && process.psd == moved.psd
+                    && process.spectrum == moved.spectrum
+                    && process.injections == moved.injections
+            });
+        if !same {
+            return Err(refused(device.instance_name.as_str()));
+        }
+    }
+    Ok(processes)
+}
+
 /// A row or column of a [`ShapingDescriptor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::engine) enum ShapingIndex {
