@@ -171,6 +171,22 @@ impl CircuitData {
         }
     }
 
+    /// Stamp the constant part of every winding's equations: its voltage in
+    /// its own row and its current in the rows of its nodes.
+    pub(crate) fn stamp_winding_incidence(&self, matrix: &mut StaticMatrix) {
+        let inductors = &self.inductors;
+        let nodes = inductors.node_pos.iter().zip(&inductors.node_neg);
+        for ((&positive, &negative), &ordinal) in nodes.zip(&inductors.branch_indices) {
+            let branch = self.num_nodes + ordinal - 1;
+            for (node, sign) in [(positive, 1.0), (negative, -1.0)] {
+                if node > 0 {
+                    matrix.add(branch, node - 1, sign);
+                    matrix.add(node - 1, branch, sign);
+                }
+            }
+        }
+    }
+
     /// Evaluate the prescribed winding currents, if the circuit carries
     /// any, for the step that reaches `time` with its sources on `side`.
     pub(crate) fn prepare_prescribed_winding_currents(
@@ -191,7 +207,7 @@ impl CircuitData {
     }
 
     /// The windings of each coupled pair, by storage index.
-    fn coupled_windings(&self) -> impl Iterator<Item = (usize, usize, Value)> + '_ {
+    pub(crate) fn coupled_windings(&self) -> impl Iterator<Item = (usize, usize, Value)> + '_ {
         let winding = |ordinal| {
             self.inductors
                 .branch_indices

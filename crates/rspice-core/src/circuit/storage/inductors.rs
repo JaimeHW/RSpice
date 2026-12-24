@@ -611,28 +611,18 @@ impl Inductors {
         }
     }
 
-    /// Update inductor state after a successful timestep
-    pub fn update_state(
-        &mut self,
-        solution: &[Value],
-        num_nodes: usize,
-        _dt: Value,
-        _method: IntegrationMethod,
-    ) {
-        for i in 0..self.names.len() {
-            let np = self.node_pos[i];
-            let nn = self.node_neg[i];
-            let br_idx = num_nodes + self.branch_indices[i] - 1;
-
-            let v_curr = if np == 0 { 0.0 } else { solution[np - 1] }
-                - if nn == 0 { 0.0 } else { solution[nn - 1] };
-            let i_curr = solution[br_idx];
-
-            // Advance history
-            self.i_prev_prev_prev[i] = self.i_prev_prev[i];
-            self.i_prev_prev[i] = self.i_prev[i];
-            self.i_prev[i] = i_curr;
-            self.v_prev[i] = v_curr;
+    /// Take the current and voltage every winding has at an accepted
+    /// `solution`, whose first `num_nodes` unknowns are voltages.
+    pub(crate) fn accept_history(&mut self, solution: &[Value], num_nodes: usize) {
+        std::mem::swap(&mut self.i_prev_prev_prev, &mut self.i_prev_prev);
+        std::mem::swap(&mut self.i_prev_prev, &mut self.i_prev);
+        let at = |node: NodeId| if node == 0 { 0.0 } else { solution[node - 1] };
+        for (current, &ordinal) in self.i_prev.iter_mut().zip(&self.branch_indices) {
+            *current = solution[num_nodes + ordinal - 1];
+        }
+        let nodes = self.node_pos.iter().zip(&self.node_neg);
+        for (voltage, (&positive, &negative)) in self.v_prev.iter_mut().zip(nodes) {
+            *voltage = at(positive) - at(negative);
         }
     }
 

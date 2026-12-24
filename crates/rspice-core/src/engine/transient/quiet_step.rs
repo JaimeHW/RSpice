@@ -33,6 +33,10 @@ pub(super) struct QuietRun {
     /// At and below this width the loop watches for a step pinned there.
     pub(super) watched_dt: Value,
     pub(super) linear: bool,
+    /// Whether the first solve of a step is taken for its solution.
+    pub(super) solved_at_once: bool,
+    /// The interpolation tolerance of a winding's current in amperes.
+    pub(super) current_abstol: Value,
     pub(super) enforce_device_convergence: bool,
 }
 
@@ -196,7 +200,7 @@ impl QuietSteps {
         let QuietRun {
             method,
             tolerances,
-            linear,
+            solved_at_once,
             ..
         } = self.run;
         self.solver = None;
@@ -300,7 +304,7 @@ impl QuietSteps {
             if !engine.newton_solve_settled(circuit, state.matrix, solved) {
                 return Ok(None);
             }
-            if linear {
+            if solved_at_once {
                 candidate.copy_from_slice(solved);
                 break;
             }
@@ -335,6 +339,7 @@ impl QuietSteps {
             coeff,
         };
         let crosses_edge = state.breakpoints.crosses_edge_from(from);
+        let interpolation = self.run.interpolation.filter(|_| !crosses_edge);
         let usable = |limit: &Value| limit.is_finite() && *limit > 0.0;
         let capacitor_limit = if circuit.capacitors.is_empty() {
             None
@@ -342,11 +347,24 @@ impl QuietSteps {
             Engine::capacitor_ngspice_truncation_limit(
                 circuit,
                 candidate,
-                self.run.interpolation.filter(|_| !crosses_edge),
+                interpolation,
                 truncation,
                 (previous_dt, before_dt),
                 tolerances,
                 Some(state.capacitor_states),
+            )
+            .filter(usable)
+        };
+        let inductor_limit = if circuit.inductors.is_empty() {
+            None
+        } else {
+            Engine::inductor_ngspice_truncation_limit(
+                circuit,
+                candidate,
+                interpolation.map(|(relative, _)| (relative, self.run.current_abstol)),
+                truncation,
+                (previous_dt, before_dt),
+                tolerances,
             )
             .filter(usable)
         };
@@ -361,7 +379,7 @@ impl QuietSteps {
         if !Engine::ngspice_device_truncation_covers_transient_lte(
             circuit,
             capacitor_limit,
-            None,
+            inductor_limit,
             None,
             None,
             diode_limit,
@@ -383,7 +401,10 @@ impl QuietSteps {
             )
         };
         let limit = Engine::min_truncation_limit(
-            Engine::min_truncation_limit(capacitor_limit, diode_limit),
+            Engine::min_truncation_limit(
+                Engine::min_truncation_limit(capacitor_limit, inductor_limit),
+                diode_limit,
+            ),
             activity_limit,
         );
         let Some(limit) = limit else {
@@ -535,6 +556,28 @@ D1 in 0 small
 .model small D IS=1e-15 CJO=1p
 .end
 ";
+    const FILTER: &str = "\
+Pulsed filter
+V1 in 0 PULSE(0 1 0.1u 20n 20n 0.4u 1u)
+R1 in a 50
+L1 a b 1u
+C1 b 0 100p
+L2 b c 2u
+C2 c 0 100p
+R2 c 0 50
+.end
+";
+    const BOOSTER: &str = "\
+Winding and rectifier
+V1 in 0 SIN(0 20 2meg)
+R1 in a 5
+L1 a b 1u
+D1 b out rect
+C1 out 0 1n
+R2 out 0 1k
+.model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45 TT=1n
+.end
+";
 
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, and the step proposal, histories and
@@ -552,6 +595,8 @@ D1 in 0 small
             (LADDER, true),
             (BRIDGE, true),
             (MULTIPLIER, true),
+            (FILTER, true),
+            (BOOSTER, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),

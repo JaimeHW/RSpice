@@ -9240,6 +9240,7 @@ impl Engine {
                     IntegrationMethod::Trapezoidal | IntegrationMethod::Gear2
                 ) && network_load.is_some()
                     && circuit.mosfets.is_empty()
+                    && circuit.coupled_inductor_pairs.is_empty()
                     && native_predictor_local
                     && locked_grid.is_none()
                     && model_min_dt == 0.0
@@ -9279,6 +9280,8 @@ impl Engine {
                         nonlinear_source_ramp_cap_enabled,
                         watched_dt: livelock_dt_ceiling,
                         linear: is_strictly_linear_transient,
+                        solved_at_once: is_strictly_linear_transient && !uses_inductor_correction,
+                        current_abstol: self.current_abstol(),
                         enforce_device_convergence,
                     },
                     nonlinear_terminal_solution_indices.clone(),
@@ -11737,7 +11740,8 @@ impl Engine {
                         let postsolve_update_start =
                             DiagnosticTimer::start(diagnostic_timing_enabled);
                         let mut fused_device_converged = None;
-                        if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution
+                        if (circuit.has_nonlinear_devices() || loads_network)
+                            && !nonlinear_state_matches_new_solution
                         {
                             if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
                                 load.evaluate(

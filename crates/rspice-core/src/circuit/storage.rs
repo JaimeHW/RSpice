@@ -9,7 +9,7 @@ use crate::device::{
     Bjt, Diode, MatrixStamper, Mosfet, NonlinearConvergenceCriteria, SolutionDependentCapacitor,
     SolutionDependentCapacitorLinearization, Vdmos,
 };
-use crate::numerics::integration::{CompanionCoefficients, IntegrationMethod};
+use crate::numerics::integration::CompanionCoefficients;
 use crate::solver::{CscIndex, StaticMatrix, TripletMatrix};
 use crate::{Complex64, Value};
 use std::sync::{Arc, OnceLock, RwLock};

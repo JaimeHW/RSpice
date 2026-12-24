@@ -1142,7 +1142,8 @@ impl Engine {
     }
 
     /// [`Self::commit_reactive_history`] of a circuit whose only charges are
-    /// those of its capacitors, `capacitors`, and of its diodes.
+    /// those of its capacitors, `capacitors`, and of its diodes, and whose
+    /// only fluxes are those of its inductors.
     pub(super) fn commit_network_history(
         circuit: &mut crate::circuit::CircuitData,
         step: (&[Value], Value, &CompanionCoefficients),
@@ -1154,6 +1155,12 @@ impl Engine {
             .iter()
             .map(|state| (state.voltage, state.current));
         circuit.capacitors.accept_history(states);
+        if !circuit.inductors.is_empty() {
+            circuit
+                .inductors
+                .accept_history(step.0, circuit.num_nodes());
+            circuit.update_coupled_inductor_pair_state(step.0);
+        }
         Self::accept_diode_history(circuit, histories.diode, junctions, step);
         histories.finish_step(step.1);
     }

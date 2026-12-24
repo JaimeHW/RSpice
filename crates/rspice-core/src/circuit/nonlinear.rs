@@ -560,11 +560,16 @@ impl CircuitData {
 
     /// Whether the residual of the transient is the sum of the currents of
     /// resistors, capacitors, sources and any diodes and classic MOS
-    /// transistors: the ordinary RC network of
-    /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
-    /// carrying its own charge current.
+    /// transistors, and of the voltages of linear windings: the ordinary RC
+    /// network of [`Self::has_repeatable_diode_transient_load`] with every
+    /// capacitor carrying its own charge current, and any inductors, coupled
+    /// in pairs or not.
     pub(crate) fn has_network_transient_load(&self) -> bool {
-        self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::DiodeAndClassicMos)
+        let inductors = &self.inductors;
+        self.only_family_on_linear_network(OrdinaryRcLoadFamily::DiodeAndClassicMos)
+            && inductors.prescribed.is_none()
+            && inductors.branch_indices.iter().all(|&ordinal| ordinal > 0)
+            && self.coupled_windings().count() == self.coupled_inductor_pairs.len()
             && self.capacitors.prescribed.is_none()
             && (self.capacitors.ic_branch_indices.iter()).all(Option::is_none)
     }
@@ -587,6 +592,15 @@ impl CircuitData {
     /// dynamic Verilog-A participant. It fails closed around every family
     /// it does not name.
     fn only_family_on_ordinary_rc(&self, family: OrdinaryRcLoadFamily) -> bool {
+        self.inductors.is_empty()
+            && self.couplings.is_empty()
+            && self.coupled_inductor_pairs.is_empty()
+            && self.only_family_on_linear_network(family)
+    }
+
+    /// [`Self::only_family_on_ordinary_rc`] with linear inductors allowed,
+    /// also where they are coupled in pairs.
+    fn only_family_on_linear_network(&self, family: OrdinaryRcLoadFamily) -> bool {
         #[cfg(feature = "veriloga-builtins-base")]
         let has_generated_veriloga = self.has_generated_veriloga_devices();
         #[cfg(not(feature = "veriloga-builtins-base"))]
@@ -624,12 +638,9 @@ impl CircuitData {
             && self.xyce_core_groups.is_empty()
             && self.behavioral_sources.is_empty()
             && self.resistors.thermal.iter().all(Option::is_none)
-            && self.inductors.is_empty()
             && self.tlines.is_empty()
             && self.coupled_tlines.is_empty()
             && self.nports.is_empty()
-            && self.couplings.is_empty()
-            && self.coupled_inductor_pairs.is_empty()
             && self.multi_winding_transformers.is_empty()
             && !self.has_xspice_devices()
             && !has_dynamic_veriloga

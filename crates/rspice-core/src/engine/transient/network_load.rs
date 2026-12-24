@@ -1,5 +1,5 @@
-//! The transient load of a network of resistors, capacitors, sources, diodes
-//! and classic MOS transistors.
+//! The transient load of a network of resistors, capacitors, inductors,
+//! sources, diodes and classic MOS transistors.
 //!
 //! One Newton iterate asks a diode or a transistor for its linearization, the
 //! current it really carries, whether it has settled, and its charges: for
@@ -48,6 +48,23 @@ const LEFT_WHERE_SOLVED: Value = 1.0e-7;
 /// this bit is set.
 const NEGATED: u32 = 1 << 31;
 
+/// The voltage the changing current of one winding induces in a winding: in
+/// itself through its inductance, or in one it is coupled to through their
+/// mutual inductance.
+struct Induction {
+    /// The row of the winding it is induced in.
+    row: usize,
+    /// The winding whose current changes, and that current's unknown.
+    winding: usize,
+    current: usize,
+    inductance: Value,
+    /// Whether the two are the same. The voltage before the step, which the
+    /// rule may ask for, is all of a winding's.
+    own: bool,
+    /// The matrix value of `row` and `current`.
+    offset: usize,
+}
+
 /// A diode at an iterate.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Junction {
@@ -88,8 +105,11 @@ pub(super) struct NetworkLoad {
     /// The stored columns and offsets of each matrix row.
     layout: Rows<(u32, u32)>,
     /// The currents summed in each row: resistors, then capacitors, then
-    /// diodes, then the terminals of the transistors.
+    /// diodes, then the terminals of the transistors. Between the capacitors
+    /// and the diodes are the induced voltages, which the rows of the windings
+    /// sum.
     terms: Rows<u32>,
+    inductions: Vec<Induction>,
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
     /// Of each diode, where its bottom junction is all that conducts.
@@ -156,6 +176,10 @@ enum Piece<'a> {
         first: usize,
         currents: &'a mut [Value],
     },
+    Inductions {
+        first: usize,
+        voltages: &'a mut [Value],
+    },
     Diodes {
         first: usize,
         devices: &'a mut [Diode],
@@ -209,7 +233,10 @@ impl NetworkLoad {
     ) -> Option<Self> {
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (diodes, mosfets) = (&circuit.diodes.devices, &circuit.mosfets.devices);
-        let first_junction = resistors.stamps.len() + capacitors.stamps.len();
+        let first_induction = resistors.stamps.len() + capacitors.stamps.len();
+        let first_junction = first_induction
+            + circuit.inductors.branch_indices.len()
+            + 2 * circuit.coupled_inductor_pairs.len();
         let first_terminal = first_junction + diodes.len();
         let branches = first_terminal + TERMINALS * mosfets.len();
         let first_slope = PER_JUNCTION * diodes.len();
@@ -231,6 +258,7 @@ impl NetworkLoad {
         let (values, remainders) = matrix.stamped_exactly(|matrix| {
             Engine::stamp_nodal_gmin_stage(circuit, matrix, gmin, baseline_diag_gmin);
             circuit.stamp_transient_linear_without_resistors_direct(matrix, rhs);
+            circuit.stamp_winding_incidence(matrix);
         });
         let size = rhs.len();
         let stored: Vec<_> = matrix.stored_entries().collect();
@@ -240,16 +268,22 @@ impl NetworkLoad {
             fixed_values.add_two_terminal(stamp, conductance);
         }
 
+        let inductions = inductions(circuit, matrix)?;
+        debug_assert_eq!(first_induction + inductions.len(), first_junction);
         let junction_nodes: Vec<_> = (diodes.iter())
             .map(|diode| [diode.node_anode, diode.node_cathode])
             .collect();
         let transistors: Vec<_> = mosfets.iter().map(TransistorPlace::of).collect();
         let mut row_terms = vec![Vec::new(); size];
         let linear = resistors.stamps.iter().chain(&capacitors.stamps).map(ends);
+        add_branch_terms(&mut row_terms, 0, linear);
+        for (index, induction) in (first_induction..).zip(&inductions) {
+            row_terms[induction.row].push(index as u32);
+        }
         let through = junction_nodes
             .iter()
             .map(|&[anode, cathode]| (anode, cathode));
-        add_branch_terms(&mut row_terms, 0, linear.chain(through));
+        add_branch_terms(&mut row_terms, first_junction, through);
         let active: Vec<_> = transistors.iter().map(TransistorPlace::active).collect();
         for (index, (transistor, (_, carries))) in transistors.iter().zip(&active).enumerate() {
             for (terminal, &node) in transistor.nodes.iter().enumerate() {
@@ -307,6 +341,7 @@ impl NetworkLoad {
             fixed_rhs: rhs.to_vec(),
             layout: stored_columns(size, &stored),
             terms: Rows::of(row_terms),
+            inductions,
             junction_nodes,
             prepared: diodes.iter().map(PreparedDiode::of).collect(),
             charges: vec![TransistorCharges::default(); transistors.len()],
@@ -392,6 +427,10 @@ impl NetworkLoad {
             self.base
                 .add_two_terminal(stamp, coeff.capacitor_geq(capacitance, dt));
         }
+        for induction in &self.inductions {
+            let resistance = coeff.inductor_req(induction.inductance, dt);
+            self.base.add(induction.offset, -resistance);
+        }
     }
 
     /// The voltage of every independent voltage source at the attempted time.
@@ -443,6 +482,7 @@ impl NetworkLoad {
             solution,
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
+        let (inductors, inductions) = (&circuit.inductors, &self.inductions);
         let (transistors, terminals, moved) = (&self.transistors, &self.terminals, &self.moved);
         let prepared = &self.prepared;
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
@@ -450,6 +490,7 @@ impl NetworkLoad {
         let mut currents = self.currents.as_mut_slice();
         let through_resistors = take(&mut currents, resistors.stamps.len());
         let through_capacitors = take(&mut currents, capacitors.stamps.len());
+        let induced = take(&mut currents, inductions.len());
         let through_junctions = take(&mut currents, diodes.len());
         let (of_junctions, slopes) =
             (self.conductances).split_at_mut(PER_JUNCTION * through_junctions.len());
@@ -464,6 +505,10 @@ impl NetworkLoad {
             .chunks_mut(BRANCHES_PER_BATCH)
             .zip(firsts(BRANCHES_PER_BATCH))
             .map(|(currents, first)| Piece::Capacitors { first, currents });
+        let induction_pieces = induced
+            .chunks_mut(BRANCHES_PER_BATCH)
+            .zip(firsts(BRANCHES_PER_BATCH))
+            .map(|(voltages, first)| Piece::Inductions { first, voltages });
         let diode_pieces = (diodes.chunks_mut(DEVICES_PER_BATCH))
             .zip(self.junctions.chunks_mut(DEVICES_PER_BATCH))
             .zip(of_junctions.chunks_mut(PER_JUNCTION * DEVICES_PER_BATCH))
@@ -505,7 +550,8 @@ impl NetworkLoad {
         // The transistors first: theirs are the longest pieces.
         let pieces = (transistor_pieces.chain(diode_pieces))
             .chain(resistor_pieces)
-            .chain(capacitor_pieces);
+            .chain(capacitor_pieces)
+            .chain(induction_pieces);
         share(self.team.as_ref(), pieces, |piece| match piece {
             Piece::Resistors { first, currents } => {
                 let stamps = resistors.stamps[first..].iter();
@@ -529,6 +575,23 @@ impl NetworkLoad {
                         capacitors.v_prev_prev[index],
                         capacitors.i_prev[index],
                     );
+                }
+            }
+            Piece::Inductions { first, voltages } => {
+                for (voltage, induction) in voltages.iter_mut().zip(&inductions[first..]) {
+                    let winding = induction.winding;
+                    let derivative = step.coeff.inductor_charge_derivative_correction(
+                        induction.inductance,
+                        step.dt,
+                        solution[induction.current],
+                        inductors.i_prev[winding],
+                        inductors.i_prev_prev[winding],
+                    );
+                    *voltage = if induction.own && step.coeff.coeff_i_n != 0.0 {
+                        derivative - step.coeff.coeff_i_n * inductors.v_prev[winding]
+                    } else {
+                        derivative
+                    };
                 }
             }
             Piece::Diodes {
@@ -1013,6 +1076,13 @@ impl ExactValues {
         self.remainders.copy_from_slice(&other.remainders);
     }
 
+    #[inline]
+    fn add(&mut self, offset: usize, value: Value) {
+        let (sum, remainder) = two_sum(self.values[offset], value);
+        self.values[offset] = sum;
+        self.remainders[offset] += remainder;
+    }
+
     /// Add a conductance between the two nodes of `stamp`.
     #[inline]
     fn add_two_terminal(&mut self, stamp: &TwoTerminalStamp, conductance: Value) {
@@ -1026,12 +1096,36 @@ impl ExactValues {
             (stamp.csc_nn, conductance),
         ] {
             if let Some(index) = index {
-                let (sum, remainder) = two_sum(self.values[index.0], value);
-                self.values[index.0] = sum;
-                self.remainders[index.0] += remainder;
+                self.add(index.0, value);
             }
         }
     }
+}
+
+/// What the windings of `circuit` induce, each in itself first; None where
+/// `matrix` has no place for one of them.
+fn inductions(circuit: &CircuitData, matrix: &StaticMatrix) -> Option<Vec<Induction>> {
+    let inductors = &circuit.inductors;
+    let unknown = |ordinal: usize| circuit.num_nodes() + ordinal - 1;
+    let own = (inductors.branch_indices.iter().enumerate())
+        .map(|(winding, &ordinal)| (ordinal, winding, inductors.inductances[winding], true));
+    let coupled = (circuit.coupled_windings())
+        .flat_map(|(first, second, mutual)| [(first, second, mutual), (second, first, mutual)])
+        .map(|(into, winding, mutual)| (inductors.branch_indices[into], winding, mutual, false));
+    own.chain(coupled)
+        .map(|(into, winding, inductance, own)| {
+            let row = unknown(into);
+            let current = unknown(inductors.branch_indices[winding]);
+            Some(Induction {
+                row,
+                winding,
+                current,
+                inductance,
+                own,
+                offset: matrix.get_index(row, current)?.0,
+            })
+        })
+        .collect()
 }
 
 /// The nonzero `stored` entries of each row, by column. An entry with a
@@ -1099,6 +1193,30 @@ Rl amp 0 1k
 G1 0 far in out 1m
 .model junction D IS=1e-14 N=1.05 RS=2 CJO=0.3p M=0.4 VJ=0.8 TT=20p
 .model zener D IS=1e-14 BV=3 CJO=1p
+.end
+";
+
+    /// Windings alone, coupled and grounded, beside a diode they drive and a
+    /// link whose conductance rounds the rest of its row away.
+    const MAGNETIC_NETWORK: &str = "\
+Magnetic network
+Vin in 0 PULSE(0 12 20p 30p 30p 300p 700p)
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+Rin in a 1m
+L1 a sw 22u
+L2 sec 0 5u
+L3 0 far 47n
+L4 far sec 10n
+K1 L1 L2 0.98
+K2 L1 L4 -0.3
+C1 sw 0 100p
+C2 out 0 1n
+D1 sw out junction
+D2 0 sec junction
+R1 out 0 50
+R2 sec 0 1meg
+R3 far 0 1k
+.model junction D IS=1e-12 RS=10m CJO=20p TT=1n
 .end
 ";
 
@@ -1176,7 +1294,7 @@ Rl amp 0 1k
     /// from an iterate too far to follow in one move.
     #[test]
     fn the_load_assembles_the_general_system() {
-        for deck in [DIODE_NETWORK, TRANSISTOR_NETWORK] {
+        for deck in [DIODE_NETWORK, MAGNETIC_NETWORK, TRANSISTOR_NETWORK] {
             assembles_the_general_system_of(deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
                 .map(|side| assembles_the_general_system_of(deck, side));

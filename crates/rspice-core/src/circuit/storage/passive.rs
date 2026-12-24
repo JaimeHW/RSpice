@@ -2372,6 +2372,7 @@ impl Capacitors {
 #[cfg(test)]
 mod capacitor_state_tests {
     use super::*;
+    use crate::numerics::integration::IntegrationMethod;
 
     #[test]
     fn tied_conductance_stamps_preserve_existing_entries_and_relink_clears_slots() {
