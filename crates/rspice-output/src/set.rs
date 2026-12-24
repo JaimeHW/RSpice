@@ -22,8 +22,8 @@ use thiserror::Error;
 
 use crate::{
     AmbientFaults, AtomicArtifactError, AtomicArtifactFile, CommitOperation, DestinationState,
-    FaultHooks, FaultPoint, PREDECESSOR_MARKER, PreparedAtomicArtifact, create_sibling_file,
-    remove_artifact_durably, restore_artifact_durably, sync_parent_directory,
+    FaultHooks, FaultPoint, PREDECESSOR_MARKER, PreparedAtomicArtifact, WRITE_BYTES,
+    create_sibling_file, remove_artifact_durably, restore_artifact_durably, sync_parent_directory,
 };
 
 /// Why a staged artifact could not join a set.
@@ -199,7 +199,7 @@ impl StagedArtifact {
         };
         let artifact =
             AtomicArtifactFile::prepare_impl::<E, _>(destination, hooks).map_err(stage_error)?;
-        let mut writer = BufWriter::new(artifact);
+        let mut writer = BufWriter::with_capacity(WRITE_BYTES, artifact);
         if let Err(source) = hooks
             .check(FaultPoint::SetStage)
             .map_err(AtomicArtifactError::Prepare)

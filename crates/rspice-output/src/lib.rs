@@ -161,6 +161,10 @@ impl AtomicArtifactError<io::Error> {
     }
 }
 
+/// Bytes gathered for one write to an artifact. Each write that lengthens a file is a call into
+/// the system, and waits for its turn while the file is being flushed.
+const WRITE_BYTES: usize = 256 << 10;
+
 /// Seekable, same-directory staging file for a long-running artifact write.
 ///
 /// All writes target a uniquely created sibling of the destination. Calling
@@ -491,7 +495,7 @@ where
     H: FaultHooks,
 {
     let artifact = AtomicArtifactFile::prepare_impl::<E, _>(destination, hooks)?;
-    let mut writer = BufWriter::new(artifact);
+    let mut writer = BufWriter::with_capacity(WRITE_BYTES, artifact);
     if let Err(source) = write(&mut writer) {
         drop(writer);
         return Err(AtomicArtifactError::Write(source));
