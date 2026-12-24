@@ -24,11 +24,19 @@ impl Mosfet {
     #[doc(hidden)]
     pub fn repeat_update(&mut self, voltages: &[Value]) -> Option<bool> {
         let (vgs, vds, vbs) = self.branch_voltages(voltages);
-        let raw = [vgs, vds, vbs].map(Value::to_bits);
-        let last = [self.vgs, self.vds, self.vbs].map(Value::to_bits);
-        if raw != last || !self.linearization_cache_valid || !self.has_branch_history {
+        if same_bias([vgs, vds, vbs], [self.vgs, self.vds, self.vbs]) {
+            self.repeat_iterate()
+        } else {
+            None
+        }
+    }
+
+    /// [`Self::repeat_update`] of a transistor whose voltages have not moved.
+    fn repeat_iterate(&mut self) -> Option<bool> {
+        if !self.linearization_cache_valid || !self.has_branch_history {
             return None;
         }
+        let last = [self.vgs, self.vds, self.vbs];
         // The limiter folds the voltages about the source or the drain, as
         // the iterate before had them, which decides how they round.
         let p = self.polarity();
@@ -41,8 +49,8 @@ impl Mosfet {
         {
             return None;
         }
-        let evaluated = [self.eval_vgs, self.eval_vds, self.eval_vbs].map(Value::to_bits);
-        let same_iterate = std::mem::take(&mut self.update_open) && evaluated != last;
+        let evaluated = [self.eval_vgs, self.eval_vds, self.eval_vbs];
+        let same_iterate = std::mem::take(&mut self.update_open) && !same_bias(evaluated, last);
         if !same_iterate {
             self.advance_iterate_history(None);
         }

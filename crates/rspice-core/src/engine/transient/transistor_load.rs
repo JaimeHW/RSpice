@@ -281,7 +281,7 @@ impl TransistorPlace {
 
     /// The currents out of the terminals' nodes and how they rise with the
     /// terminals' voltages, of what the channel and the branches carry.
-    #[inline]
+    #[inline(always)]
     fn place(
         &self,
         carried: Linearization,

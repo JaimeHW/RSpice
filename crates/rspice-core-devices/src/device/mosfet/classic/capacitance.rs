@@ -401,20 +401,27 @@ impl Mosfet {
         let vgb_m = vgs_m - p * vbs;
         let forward = p * vds >= 0.0;
         let (von, vdsat) = onset();
-        let partition = |gate, drain| {
+        // The source is the end the channel fills from.
+        let (to_source, to_drain) = if forward {
+            (vgs_m, vgd_m)
+        } else {
+            (vgd_m, vgs_m)
+        };
+        let partition =
             if self.body_junction_model == MosBodyJunctionModel::XyceClassicLinearizedReverse {
                 Self::xyce_meyer_intrinsic_capacitances(
-                    gate, drain, vgb_m, von, vdsat, phi, oxide_cap,
+                    to_source, to_drain, vgb_m, von, vdsat, phi, oxide_cap,
                 )
             } else {
-                Self::meyer_intrinsic_capacitances(gate, drain, vgb_m, von, vdsat, phi, oxide_cap)
-            }
-        };
+                Self::meyer_intrinsic_capacitances(
+                    to_source, to_drain, vgb_m, von, vdsat, phi, oxide_cap,
+                )
+            };
+        let (of_source, of_drain, cgb) = partition;
         if forward {
-            partition(vgs_m, vgd_m)
+            (of_source, of_drain, cgb)
         } else {
-            let (cgd, cgs, cgb) = partition(vgd_m, vgs_m);
-            (cgs, cgd, cgb)
+            (of_drain, of_source, cgb)
         }
     }
 
