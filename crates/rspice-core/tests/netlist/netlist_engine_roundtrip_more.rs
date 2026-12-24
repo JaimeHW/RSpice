@@ -166,8 +166,16 @@ fn post_flatten_filter_omits_the_resolved_passive_batch_from_the_circuit() {
 #[test]
 fn instance_argument_expressions_reach_the_circuit() {
     for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
+        // Xyce reads caret as logical XOR. Exercise both truth outcomes
+        // so an argument lost or replaced with zero cannot pass by accident.
+        let (both, one) = match dialect {
+            ExpressionDialect::Ngspice => (8.0, 0.0),
+            ExpressionDialect::Xyce => (0.0, 1.0),
+        };
         for (expression, combined) in [
-            ("2^p", 8.0),
+            ("2^p", both),
+            ("0^p", one),
+            ("2**p", 8.0),
             ("5%p", 2.0),
             ("1<p", 1.0),
             ("3==p", 1.0),
