@@ -2013,11 +2013,18 @@ impl Engine {
         })
     }
 
+    /// Stamp the charges of every VDMOS. A Newton iterate integrates the body
+    /// diode's at the junction voltage the load limited, where the diode's
+    /// current is taken too: past the junction's knee the diffusion charge is
+    /// as exponential as the current, and Newton's method comes down from it by
+    /// no more than a thermal voltage an iteration. A `physical_probe` takes
+    /// every charge where it is.
     #[inline]
     pub(super) fn stamp_vdmos_transient_companions(
         stamp: TransientCompanionStamp<'_, '_>,
         history: &VdmosTransientHistory,
         slots: &[[TwoTerminalStampSlots; 7]],
+        physical_probe: bool,
     ) {
         let TransientCompanionStamp {
             circuit,
@@ -2028,8 +2035,15 @@ impl Engine {
             dt,
         } = stamp;
         for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
-            let terms =
-                Self::vdmos_companion_branch_terms(vdmos, idx, voltages, coeff, dt, history);
+            let terms = Self::vdmos_companion_branch_terms(
+                vdmos,
+                idx,
+                voltages,
+                coeff,
+                dt,
+                history,
+                physical_probe,
+            );
             for (branch, &(geq, ieq)) in terms.iter().enumerate() {
                 if geq > 0.0 {
                     Self::stamp_two_terminal_companion_direct(
@@ -2045,12 +2059,7 @@ impl Engine {
     }
 
     /// [`Self::stamp_vdmos_transient_companions`] on a matrix whose positions
-    /// are found by node, as native shooting's steps stamp them. A Newton
-    /// iterate integrates the body diode's charge at the junction voltage
-    /// the load limited, as a junction diode's does, so an iterate far past
-    /// the junction's knee does not reach its exponential diffusion charge:
-    /// a step on shooting's fixed grid cannot shorten itself to recover from
-    /// one. A `physical_probe` takes every charge where it is.
+    /// are found by node, as native shooting's steps stamp them.
     pub(in crate::engine) fn stamp_vdmos_shooting_companions(
         stamp: TransientCompanionStamp<'_, '_>,
         history: &VdmosTransientHistory,
@@ -2065,25 +2074,15 @@ impl Engine {
             dt,
         } = stamp;
         for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
-            let mut terms =
-                Self::vdmos_companion_branch_terms(vdmos, idx, voltages, coeff, dt, history);
-            if !physical_probe {
-                let vd1 = vdmos.limited_d1_charge_voltage(voltages);
-                let (qd1, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
-                let (geq, ieq, _, _) = nonlinear_charge_companion_terms(
-                    coeff,
-                    dt,
-                    cd1,
-                    vd1,
-                    qd1,
-                    BranchChargeHistory {
-                        q_prev: history.qd1_prev[idx],
-                        q_prev_prev: history.qd1_prev_prev[idx],
-                        cq_prev: history.cqd1_prev[idx],
-                    },
-                );
-                terms[6] = (geq, ieq);
-            }
+            let terms = Self::vdmos_companion_branch_terms(
+                vdmos,
+                idx,
+                voltages,
+                coeff,
+                dt,
+                history,
+                physical_probe,
+            );
             for ((pos, neg), (geq, ieq)) in vdmos.charge_branch_nodes().into_iter().zip(terms) {
                 if geq > 0.0 {
                     Self::stamp_two_terminal_companion(matrix, rhs, pos, neg, geq, ieq);
@@ -2099,10 +2098,15 @@ impl Engine {
         coeff: &CompanionCoefficients,
         dt: Value,
         history: &VdmosTransientHistory,
+        physical_probe: bool,
     ) -> [(Value, Value); 7] {
         let mut terms = [(0.0, 0.0); 7];
         let (vgs, vgd, vgb, vds) = vdmos.transient_charge_branch_voltages_at(voltages);
-        let vd1 = vdmos.d1_charge_branch_voltage_at(voltages);
+        let vd1 = if physical_probe {
+            vdmos.d1_charge_branch_voltage_at(voltages)
+        } else {
+            vdmos.limited_d1_charge_voltage(voltages)
+        };
         let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(voltages);
         let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
         let cgb = vdmos.gate_bulk_capacitance();

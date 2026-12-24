@@ -379,7 +379,8 @@ impl<D: ChannelDevice> FamilyPiece<'_, D> {
                 kept.voltages[branch] = load.voltage;
                 kept.flows[branch] = flow;
                 slopes[2 + 2 * branch..][..2].copy_from_slice(&[load.conductance, of_charge]);
-                currents[1 + branch] = load.current + flow;
+                currents[1 + branch] =
+                    load.current + flow + (load.conductance + of_charge) * load.beyond;
             }
         }
     }

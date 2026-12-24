@@ -1324,6 +1324,16 @@ impl NetworkLoad {
         })
     }
 
+    /// Whether the last evaluation was of `solution` after a step of `dt`, and
+    /// of every transistor that is a channel just there.
+    pub(super) fn holds_channels_at(&self, solution: &[Value], dt: Value) -> bool {
+        let first = self.junctions.len().div_ceil(DEVICES_PER_BATCH)
+            + self.bipolars.len().div_ceil(DEVICES_PER_BATCH);
+        self.is_at(solution, dt)
+            && (self.settled[first..][..self.channels.batches()].iter())
+                .all(|settled| settled.unlimited)
+    }
+
     /// Have `history` take the charges of every VDMOS at the last evaluation,
     /// but for its steps.
     pub(super) fn accept_vdmoses(
@@ -1343,7 +1353,7 @@ impl NetworkLoad {
         history: &VdmosTransientHistory,
         truncation: Option<&NgspiceChargeTruncationContext>,
     ) -> Option<Option<Value>> {
-        self.is_at(solution, dt)
+        self.holds_channels_at(solution, dt)
             .then(|| (self.channels.vdmoses).truncation_limit(history, truncation?))
     }
 
@@ -2274,7 +2284,6 @@ D1 0 far junction
         let seed = ReactiveHistorySeed::SolvedBias;
         let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
         let mut history = Engine::initialize_vdmos_history(&circuit, &settled);
-        let mut general_history = history.clone();
         let tolerances = NgspiceTruncationTolerances {
             reltol: 1e-3,
             current_abstol: 1e-12,
@@ -2282,8 +2291,9 @@ D1 0 far junction
             trtol: 7.0,
         };
         let coeff = CompanionCoefficients::trapezoidal();
-        let mut limits = 0;
-        for (dt, reach) in [(2e-10, 0.01), (3e-10, 0.05), (3e-10, -0.1), (1e-10, 4.0)] {
+        let (mut limits, mut kept) = (0, 0);
+        // The last step is out of the limiters' reach.
+        for (dt, reach) in [(2e-10, 0.01), (3e-10, 0.05), (3e-10, -0.1), (1e-10, -4.0)] {
             let solution = moved(&settled, reach);
             let side = SourceTimeSide::Published;
             load.begin_attempt(&circuit, 41e-12, dt, &coeff, side);
@@ -2293,8 +2303,11 @@ D1 0 far junction
                 mosfet: &MosfetTransientHistory::default(),
                 vdmos: &history,
             };
-            load.evaluate(&mut circuit, histories, None, &solution)
-                .unwrap();
+            // A limiter lets go of an iterate it has followed.
+            for _ in 0..3 {
+                load.evaluate(&mut circuit, histories, None, &solution)
+                    .unwrap();
+            }
             let step = TruncationStep {
                 method: IntegrationMethod::Trapezoidal,
                 trap_order: 2,
@@ -2305,21 +2318,21 @@ D1 0 far junction
             let truncation = NgspiceChargeTruncationContext::of(step, widths, tolerances);
             let limit = load.vdmos_truncation_limit(&solution, dt, &history, truncation.as_ref());
             let general = Engine::vdmos_ngspice_truncation_limit(
-                &circuit,
-                &solution,
-                step,
-                &general_history,
-                tolerances,
+                &circuit, &solution, step, &history, tolerances,
             );
-            assert_eq!(limit, Some(general));
-            limits += usize::from(general.is_some_and(|limit| limit < 2.0 * dt));
-
-            load.accept_vdmoses(&circuit, &mut history);
-            history.pass_step(dt);
+            let mut general_history = history.clone();
             Engine::accept_vdmos_history(&circuit, &mut general_history, &solution, &coeff, dt);
-            assert_same_history(&history, &general_history, 0.0);
+            if let Some(limit) = limit {
+                kept += 1;
+                assert_eq!(limit, general);
+                limits += usize::from(limit.is_some_and(|limit| limit < 2.0 * dt));
+                load.accept_vdmoses(&circuit, &mut history);
+                history.pass_step(dt);
+                assert_same_history(&history, &general_history, 0.0);
+            }
+            history = general_history;
         }
-        assert!(limits > 0, "a charge is meant to limit a step");
+        assert!(kept == 3 && limits > 0, "{kept} {limits}");
     }
 
     /// The load leaves a circuit to the general path whose power transistor

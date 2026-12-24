@@ -27,7 +27,11 @@ pub struct ChannelNodes {
 /// A branch beside the channel at an iterate.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BranchLoad {
+    /// Where the branch was evaluated, and how far beyond that the iterate has
+    /// it. A junction that the limiter holds back leads there along its
+    /// tangents: of its current and of its charge alike.
     pub voltage: Value,
+    pub beyond: Value,
     /// What the branch conducts, and how that rises with its voltage.
     pub current: Value,
     pub conductance: Value,
@@ -47,7 +51,8 @@ pub struct ChannelLoad {
     pub gds: Value,
     pub branches: [BranchLoad; CHANNEL_BRANCHES],
     /// Whether the limiter left the transistor at the iterate itself. The
-    /// currents of one it held back lead to the iterate along its tangents.
+    /// channel's current of one it held back leads to the iterate along its
+    /// tangent.
     pub unlimited: bool,
     /// Whether the transistor has converged, where that was to be judged.
     pub converged: bool,

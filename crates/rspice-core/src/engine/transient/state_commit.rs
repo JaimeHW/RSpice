@@ -1197,7 +1197,7 @@ impl Engine {
             Some(prepared) => Self::commit_bjt_point(histories.bjt, prepared),
             None => load.accept_bipolars(circuit, histories.bjt),
         }
-        if load.is_at(step.0, step.1) {
+        if load.holds_channels_at(step.0, step.1) {
             load.accept_vdmoses(circuit, histories.vdmos);
         } else {
             Self::accept_vdmos_charges(circuit, histories.vdmos, step.0, step.2, step.1);
@@ -1874,7 +1874,9 @@ impl Engine {
             mosfet_history.accepted_dt_prev_prev = 0.0;
         }
 
-        if let Some(load) = network_load.filter(|load| load.is_at(accepted_solution, dt)) {
+        if let Some(load) =
+            network_load.filter(|load| load.holds_channels_at(accepted_solution, dt))
+        {
             load.accept_vdmoses(circuit, vdmos_history);
             vdmos_history.pass_step(dt);
         } else {

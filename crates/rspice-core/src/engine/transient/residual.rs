@@ -555,6 +555,8 @@ impl Engine {
             },
             ctx.vdmos_history,
             ctx.vdmos_companion_slots,
+            evaluation_mode
+                == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
         );
         if !ctx.b3soi_zero_first_transient_charge_derivative {
             Self::stamp_b3soi_transient_companions(

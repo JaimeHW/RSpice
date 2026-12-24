@@ -256,21 +256,12 @@ impl Vdmos {
         );
         self.stand_at_body((body_current, body_slope), external);
 
-        // The charges are those of the iterate, wherever the limiter put the
-        // currents.
-        let (diffused, diffused_slope) =
-            if card.transit_time == 0.0 || junction.to_bits() == raw.junction.to_bits() {
-                (body_current, body_slope)
-            } else {
-                card.conduction.at(raw.junction)
-            };
-        let (depletion, depletion_slope) = card.depletion.at(raw.junction);
+        let (depletion, depletion_slope) = card.depletion.at(junction);
         let p = self.polarity();
         let to_drain = p * (gate - drain);
         let (gate_drain, gate_drain_slope) = self
             .gate_drain_charge_and_capacitance(to_drain)
             .expect("a card with that charge");
-        let body_conductance = body_slope.max(0.0);
 
         let mut load = ChannelLoad {
             current: current + gm * (raw.vgs - vgs) + gds * (raw.vds - vds),
@@ -299,11 +290,12 @@ impl Vdmos {
             ..BranchLoad::default()
         };
         load.branches[BODY] = BranchLoad {
-            voltage: -raw.junction,
-            current: -(body_current + body_conductance * (raw.junction - junction)),
-            conductance: body_conductance,
-            charge: Some(-(card.transit_time * diffused + depletion)),
-            capacitance: card.transit_time * diffused_slope + depletion_slope,
+            voltage: -junction,
+            beyond: junction - raw.junction,
+            current: -body_current,
+            conductance: body_slope.max(0.0),
+            charge: Some(-(card.transit_time * body_current + depletion)),
+            capacitance: card.transit_time * body_slope + depletion_slope,
         };
         load
     }
@@ -394,7 +386,7 @@ mod tests {
                 let (vgs, vgd, _, vds) = updated.transient_charge_branch_voltages_at(&solution);
                 let (cgs, cgd, _) = updated.capacitances(vgs, vds);
                 let gate_drain = updated.gate_drain_charge_at(vgd);
-                let body = updated.d1_charge_branch_voltage_at(&solution);
+                let body = updated.limited_d1_charge_voltage(&solution);
                 let (stored, capacitance) = updated.d1_charge_and_capacitance_at(body);
                 for (branch, voltage, charge, capacitance) in [
                     (GATE_SOURCE, vgs, None, cgs),
