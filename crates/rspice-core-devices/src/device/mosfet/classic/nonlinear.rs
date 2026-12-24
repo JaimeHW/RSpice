@@ -1,5 +1,205 @@
 use super::*;
 
+/// What an update leaves of a transistor.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct Iterate<T> {
+    pub(in crate::device::mosfet::classic) polarity: T,
+    /// The branch voltages vgs, vds and vbs between the terminals, and those
+    /// the transistor was evaluated at.
+    pub(in crate::device::mosfet::classic) raw: [T; 3],
+    pub(in crate::device::mosfet::classic) evaluated: [T; 3],
+    /// The channel's current at the latter, and its slopes gm, gds, gmb and
+    /// gss there.
+    pub(in crate::device::mosfet::classic) channel: T,
+    pub(in crate::device::mosfet::classic) slopes: [T; 4],
+    /// The current and the conductance of each body junction.
+    pub(in crate::device::mosfet::classic) body_source: (T, T),
+    pub(in crate::device::mosfet::classic) body_drain: (T, T),
+}
+
+/// What the convergence test reads of the iterate before.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct IterateBefore<T> {
+    pub(in crate::device::mosfet::classic) evaluated: [T; 3],
+    pub(in crate::device::mosfet::classic) channel: T,
+    /// The channel's slopes: gm, the output conductance and gmb.
+    pub(in crate::device::mosfet::classic) slopes: [T; 3],
+    pub(in crate::device::mosfet::classic) body_source: (T, T),
+    pub(in crate::device::mosfet::classic) body_drain: (T, T),
+}
+
+impl<T: Lanes> IterateBefore<T> {
+    /// The channel's current that the linearization predicts at the voltages
+    /// vgs, vds and vbs, of a transistor of polarity `p`.
+    #[inline(always)]
+    fn channel_at(&self, p: T, [vgs, vds, vbs]: [T; 3]) -> T {
+        let [old_vgs, old_vds, old_vbs] = self.evaluated;
+        let [gm, gout, gmb] = self.slopes;
+        let [dvg, dvb] = Choice::select(
+            (p * old_vds).below(T::all(0.0)),
+            [
+                (vgs - vds) - (old_vgs - old_vds),
+                (vbs - vds) - (old_vbs - old_vds),
+            ],
+            [vgs - old_vgs, vbs - old_vbs],
+        );
+        self.channel + gm * dvg + gout * (vds - old_vds) + gmb * dvb
+    }
+}
+
+/// What two values of a current or a voltage may differ by.
+#[inline(always)]
+fn tolerance<T: Lanes>(a: T, b: T, relative: T, absolute: T) -> T {
+    relative * a.abs().max(b.abs()) + absolute
+}
+
+impl<T: Lanes> Iterate<T> {
+    /// Whether the transistor was evaluated away from its voltages.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn is_limited(&self) -> T::Mask {
+        let ([vgs, vds, vbs], [eval_vgs, eval_vds, eval_vbs]) = (self.raw, self.evaluated);
+        let moved = ((vgs - eval_vgs).abs())
+            .max((vds - eval_vds).abs())
+            .max((vbs - eval_vbs).abs());
+        // The limiter takes the branch voltages apart and adds them up again
+        // even where it leaves them alone, in at most four operations each on
+        // sums of two of them.
+        let rounding = T::all(2.0 * Value::EPSILON) * (vgs.abs() + vds.abs() + vbs.abs());
+        // An infinite or undefined voltage is no iterate to have followed.
+        !(moved.at_most(rounding) & rounding.is_finite())
+    }
+
+    /// The currents and slopes at the terminals' voltages.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn currents(&self) -> ClassicMosCurrents<T> {
+        let p = self.polarity;
+        let zero = T::all(0.0);
+        let ([vgs, vds, vbs], [eval_vgs, eval_vds, eval_vbs]) = (self.raw, self.evaluated);
+        let (dvgs, dvds, dvbs) = (vgs - eval_vgs, vds - eval_vds, vbs - eval_vbs);
+        let [gm, gds, gmb, gss] = self.slopes;
+        let ((ibs, gbs), (ibd, gbd)) = (self.body_source, self.body_drain);
+        let there = dvgs.equals(zero) & dvds.equals(zero) & dvbs.equals(zero);
+        let [channel, body_source, body_drain] = choose!(T: there, [self.channel, ibs, ibd], {
+            let along = choose!(
+                T: (p * eval_vds).below(zero),
+                gm * (dvgs - dvds) + gss * dvds + gmb * (dvbs - dvds),
+                gm * dvgs + gds * dvds + gmb * dvbs,
+            );
+            [
+                self.channel + along,
+                ibs + gbs * (p * vbs - p * eval_vbs),
+                ibd + gbd * (p * (vbs - vds) - p * (eval_vbs - eval_vds)),
+            ]
+        });
+        ClassicMosCurrents {
+            channel,
+            body_source,
+            body_drain,
+            gm,
+            gds,
+            gmb,
+            gss,
+            gbs,
+            gbd,
+            terminal: (vgs, vds, vbs),
+            evaluated: (eval_vgs, eval_vds, eval_vbs),
+            limited: self.is_limited(),
+        }
+    }
+
+    /// Whether the transistor was evaluated within the tolerance of its
+    /// voltages, with finite slopes.
+    ///
+    /// A load whose limiting moved the bias evaluated the device away from
+    /// the iterate, so it cannot end the solve, as in Xyce, where a limited
+    /// load clears the device's origFlag. The checks of the currents miss
+    /// that gap when the current does not depend on the limited voltage:
+    /// with KP=0 the solve ended on fetlim's walk down from the MODEINITJCT
+    /// seed, and the transient started from the charges of that bias.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn is_at_iterate(
+        &self,
+        criteria: NonlinearConvergenceCriteria,
+    ) -> T::Mask {
+        let reltol = T::all(criteria.relative_tolerance());
+        let voltage_tol = T::all(criteria.voltage_tolerance());
+        let ([vgs, vds, vbs], [eval_vgs, eval_vds, eval_vbs]) = (self.raw, self.evaluated);
+        let [_, _, _, gss] = self.slopes;
+        self.body_source.1.is_finite()
+            & self.body_drain.1.is_finite()
+            & gss.is_finite()
+            & (vgs - eval_vgs)
+                .abs()
+                .below(tolerance(vgs, eval_vgs, reltol, voltage_tol))
+            & (vds - eval_vds)
+                .abs()
+                .below(tolerance(vds, eval_vds, reltol, voltage_tol))
+            & (vbs - eval_vbs)
+                .abs()
+                .below(tolerance(vbs, eval_vbs, reltol, voltage_tol))
+    }
+
+    /// Whether the currents are what the linearization of the iterate
+    /// `before` predicts here, and with `steps` whether the step from there is
+    /// itself within the tolerance, as ngspice asks.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn is_as_predicted(
+        &self,
+        before: &IterateBefore<T>,
+        criteria: NonlinearConvergenceCriteria,
+        steps: bool,
+    ) -> T::Mask {
+        let p = self.polarity;
+        let reltol = T::all(criteria.relative_tolerance());
+        let current_tol = T::all(criteria.current_tolerance());
+        let [_, vds, vbs] = self.evaluated;
+        let [_, old_vds, old_vbs] = before.evaluated;
+        let predicted = before.channel_at(p, self.evaluated);
+        let channel_holds = (predicted - self.channel).abs().below(tolerance(
+            self.channel,
+            predicted,
+            reltol,
+            current_tol,
+        ));
+
+        let ((ibs, gbs), (ibd, gbd)) = (before.body_source, before.body_drain);
+        let body_source_delta = p * vbs - p * old_vbs;
+        let body_drain_delta = p * (vbs - vds) - p * (old_vbs - old_vds);
+        let bulk = self.body_source.0 + self.body_drain.0;
+        let bulk_before = ibs + ibd;
+        let bulk_predicted = bulk_before + gbs * body_source_delta + gbd * body_drain_delta;
+        let holds = channel_holds
+            & (bulk_predicted - bulk).abs().below(tolerance(
+                bulk,
+                bulk_predicted,
+                reltol,
+                current_tol,
+            ));
+        if !steps {
+            return holds;
+        }
+
+        // The step the last load predicts, against that load's currents
+        // (mos2conv.c:56-95): cdhat against cd = mode * cdrain - cbd, and
+        // cbhat against cbs + cbd.
+        let drain_before = p * before.channel - ibd;
+        let drain_step = p * (predicted - before.channel) - gbd * body_drain_delta;
+        holds
+            & drain_step.abs().below(tolerance(
+                drain_before,
+                drain_before + drain_step,
+                reltol,
+                current_tol,
+            ))
+            & (bulk_predicted - bulk_before).abs().at_most(tolerance(
+                bulk_before,
+                bulk_predicted,
+                reltol,
+                current_tol,
+            ))
+    }
+}
+
 impl Mosfet {
     /// [`NonlinearDevice::update`] with what a transient knows of the
     /// transistor beforehand. Returns the onset and saturation voltages at the
@@ -63,16 +263,33 @@ impl Mosfet {
     /// voltages.
     #[inline]
     pub(in crate::device::mosfet::classic) fn is_limited(&self) -> bool {
-        let moved = (self.vgs - self.eval_vgs)
-            .abs()
-            .max((self.vds - self.eval_vds).abs())
-            .max((self.vbs - self.eval_vbs).abs());
-        // The limiter takes the branch voltages apart and adds them up again
-        // even where it leaves them alone, in at most four operations each on
-        // sums of two of them.
-        let rounding = 2.0 * Value::EPSILON * (self.vgs.abs() + self.vds.abs() + self.vbs.abs());
-        // An infinite or undefined voltage is no iterate to have followed.
-        !(moved <= rounding && rounding.is_finite())
+        self.iterate().is_limited()
+    }
+
+    /// What the last update left.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn iterate(&self) -> Iterate<Value> {
+        Iterate {
+            polarity: self.polarity(),
+            raw: [self.vgs, self.vds, self.vbs],
+            evaluated: [self.eval_vgs, self.eval_vds, self.eval_vbs],
+            channel: self.id,
+            slopes: [self.gm, self.gds, self.gmb, self.gss],
+            body_source: (self.ibs, self.gbs),
+            body_drain: (self.ibd, self.gbd),
+        }
+    }
+
+    /// What the update before it left.
+    #[inline(always)]
+    fn iterate_before(&self) -> IterateBefore<Value> {
+        IterateBefore {
+            evaluated: [self.eval_vgs_prev, self.eval_vds_prev, self.eval_vbs_prev],
+            channel: self.id_prev,
+            slopes: [self.gm_prev, self.gout_prev, self.gmb_prev],
+            body_source: (self.ibs_prev, self.gbs_prev),
+            body_drain: (self.ibd_prev, self.gbd_prev),
+        }
     }
 
     /// Whether every current and slope of the last update is finite.
@@ -129,7 +346,7 @@ impl Mosfet {
     /// hold lasts the solve, and Xyce's initFixFlag decides each load whether
     /// it applies (see `begin_operating_point_load`).
     #[inline]
-    fn holds_through_initial_fix(&self) -> bool {
+    pub(in crate::device::mosfet::classic) fn holds_through_initial_fix(&self) -> bool {
         self.initial_off
             && self.operating_point_startup().is_some()
             && self.initial_off_seed_pending
@@ -204,27 +421,12 @@ impl Mosfet {
         false
     }
 
-    /// The channel current the previous load's linearization predicts at
-    /// the present bias.
-    fn predicted_drain_current(&self) -> Value {
-        if self.polarity() * self.eval_vds_prev < 0.0 {
-            self.id_prev
-                + self.gm_prev
-                    * ((self.eval_vgs - self.eval_vds) - (self.eval_vgs_prev - self.eval_vds_prev))
-                + self.gout_prev * (self.eval_vds - self.eval_vds_prev)
-                + self.gmb_prev
-                    * ((self.eval_vbs - self.eval_vds) - (self.eval_vbs_prev - self.eval_vds_prev))
-        } else {
-            self.id_prev
-                + self.gm_prev * (self.eval_vgs - self.eval_vgs_prev)
-                + self.gout_prev * (self.eval_vds - self.eval_vds_prev)
-                + self.gmb_prev * (self.eval_vbs - self.eval_vbs_prev)
-        }
-    }
-
     /// Make the present state the previous iterate.
     #[inline]
-    fn advance_iterate_history(&mut self, constants: Option<&ClassicMosTransientConstants>) {
+    pub(in crate::device::mosfet::classic) fn advance_iterate_history(
+        &mut self,
+        constants: Option<&ClassicMosTransientConstants>,
+    ) {
         self.vgs_prev = self.vgs;
         self.vds_prev = self.vds;
         self.vbs_prev = self.vbs;
@@ -475,49 +677,19 @@ impl NonlinearDevice for Mosfet {
         if self.holds_through_initial_fix() && !self.xyce_initial_fix {
             return self.initial_fix_check(criteria);
         }
-        // Every voltage, channel-current, and previous-junction field below
-        // participates in a strict `< tolerance` predicate. IEEE NaN/Inf
-        // therefore fails closed without a separate scan. The current body
-        // conductances, the independent source diagonal and the previous
-        // branch voltages (only the Xyce dialect's step test reads them) do
-        // not participate in those expressions, so validate them explicitly.
-        if ![
-            self.gbs,
-            self.gbd,
-            self.gss,
-            self.vgs_prev,
-            self.vds_prev,
-            self.vbs_prev,
-        ]
-        .iter()
-        .all(|value| value.is_finite())
+        // Every current, voltage and junction field the tests below read is
+        // part of a strict `< tolerance`, which an undefined or infinite one
+        // fails, except the slopes [`Iterate::is_at_iterate`] asks for and the
+        // previous branch voltages: only the Xyce dialect's step test reads
+        // those.
+        if ![self.vgs_prev, self.vds_prev, self.vbs_prev]
+            .iter()
+            .all(|value| value.is_finite())
         {
             return false;
         }
-
-        let reltol = criteria.relative_tolerance();
-        let voltage_tol = criteria.voltage_tolerance();
-        let current_tol = criteria.current_tolerance();
-
-        // A load whose limiting moved the bias evaluated the device away from
-        // the iterate, so it cannot end the solve, as in Xyce, where a limited
-        // load clears the device's origFlag. The current checks below miss
-        // that gap when the current does not depend on the limited voltage:
-        // with KP=0 the solve ended on fetlim's walk down from the MODEINITJCT
-        // seed, and the transient started from the charges of that bias.
-        let limited = [
-            (self.vgs, self.eval_vgs),
-            (self.vds, self.eval_vds),
-            (self.vbs, self.eval_vbs),
-        ]
-        .iter()
-        .any(|&(raw, eval)| {
-            (raw - eval)
-                .abs()
-                .partial_cmp(&(reltol * raw.abs().max(eval.abs()) + voltage_tol))
-                != Some(std::cmp::Ordering::Less)
-        });
-        if limited {
+        let iterate = self.iterate();
+        if !iterate.is_at_iterate(criteria) {
             return false;
         }
         // Past the limited-bias rule, Xyce's MOSFET `isConverged` is
@@ -532,6 +704,8 @@ impl NonlinearDevice for Mosfet {
         // node test never closes on a 5 mV branch whose nodes jitter by tens
         // of microvolts at 5 V. The Xyce dialect keeps its step test.
         if !self.ngspice_dialect {
+            let reltol = criteria.relative_tolerance();
+            let voltage_tol = criteria.voltage_tolerance();
             let vgs_diff = (self.vgs - self.vgs_prev).abs();
             let vds_diff = (self.vds - self.vds_prev).abs();
             let vbs_diff = (self.vbs - self.vbs_prev).abs();
@@ -545,52 +719,7 @@ impl NonlinearDevice for Mosfet {
             }
         }
 
-        let drain_current_hat = self.predicted_drain_current();
-        let drain_current_tol = reltol * self.id.abs().max(drain_current_hat.abs()) + current_tol;
-        if (drain_current_hat - self.id)
-            .abs()
-            .partial_cmp(&drain_current_tol)
-            != Some(std::cmp::Ordering::Less)
-        {
-            return false;
-        }
-
-        let body_source_delta = self.body_source_diode_voltage(self.eval_vbs)
-            - self.body_source_diode_voltage(self.eval_vbs_prev);
-        let body_drain_delta = self.body_drain_diode_voltage(self.eval_vds, self.eval_vbs)
-            - self.body_drain_diode_voltage(self.eval_vds_prev, self.eval_vbs_prev);
-        let bulk_current = self.ibs + self.ibd;
-        let bulk_current_hat = self.ibs_prev
-            + self.ibd_prev
-            + self.gbs_prev * body_source_delta
-            + self.gbd_prev * body_drain_delta;
-        let bulk_current_tol =
-            reltol * bulk_current.abs().max(bulk_current_hat.abs()) + current_tol;
-
-        if self.ngspice_dialect {
-            // The step the last load predicts, against that load's currents
-            // (mos2conv.c:56-95): cdhat against cd = mode * cdrain - cbd, and
-            // cbhat against cbs + cbd.
-            let drain_prev = self.polarity() * self.id_prev - self.ibd_prev;
-            let drain_step = self.polarity() * (drain_current_hat - self.id_prev)
-                - self.gbd_prev * body_drain_delta;
-            let drain_step_tol =
-                reltol * drain_prev.abs().max((drain_prev + drain_step).abs()) + current_tol;
-            if drain_step.abs().partial_cmp(&drain_step_tol) != Some(std::cmp::Ordering::Less) {
-                return false;
-            }
-            let bulk_prev = self.ibs_prev + self.ibd_prev;
-            let bulk_step_tol = reltol * bulk_prev.abs().max(bulk_current_hat.abs()) + current_tol;
-            if (bulk_current_hat - bulk_prev)
-                .abs()
-                .partial_cmp(&bulk_step_tol)
-                .is_none_or(|order| order == std::cmp::Ordering::Greater)
-            {
-                return false;
-            }
-        }
-
-        (bulk_current_hat - bulk_current).abs() < bulk_current_tol
+        iterate.is_as_predicted(&self.iterate_before(), criteria, self.ngspice_dialect)
     }
 }
 
@@ -654,7 +783,8 @@ mod tests {
             // Output current is exactly affine at fixed intrinsic overdrive,
             // so the predictor must match the physical current to
             // floating-point precision.
-            let predicted = mos.predicted_drain_current();
+            let evaluated = [mos.eval_vgs, mos.eval_vds, mos.eval_vbs];
+            let predicted = mos.iterate_before().channel_at(polarity, evaluated);
             assert!(
                 (predicted - mos.id).abs() <= 1e-14 * mos.id.abs() + 1e-14,
                 "predicted={predicted:e} id={:e}",

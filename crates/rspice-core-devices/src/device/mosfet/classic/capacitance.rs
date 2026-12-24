@@ -9,6 +9,46 @@ pub struct LegacyBsimGateCharge {
     pub derivatives: [[Value; 3]; 3],
 }
 
+/// The voltages of a transistor's gate to the end the channel fills from, to
+/// its other end and to the bulk, as the Meyer capacitances read them.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct MeyerBias<T: Lanes> {
+    /// Whether the channel fills from the source.
+    forward: T::Mask,
+    pub(in crate::device::mosfet::classic) to_source: T,
+    pub(in crate::device::mosfet::classic) to_drain: T,
+    pub(in crate::device::mosfet::classic) to_bulk: T,
+}
+
+impl<T: Lanes> MeyerBias<T> {
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn of(p: T, [vgs, vds, vbs]: [T; 3]) -> Self {
+        let vgs_m = p * vgs;
+        let vgd_m = vgs_m - p * vds;
+        let forward = T::all(0.0).at_most(p * vds);
+        Self {
+            forward,
+            to_source: T::select(forward, vgs_m, vgd_m),
+            to_drain: T::select(forward, vgd_m, vgs_m),
+            to_bulk: vgs_m - p * vbs,
+        }
+    }
+
+    /// The capacitances at the source, the drain and the bulk that the ones
+    /// at the ends of the channel are.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn at_terminals(
+        &self,
+        (source, drain, bulk): (T, T, T),
+    ) -> (T, T, T) {
+        (
+            T::select(self.forward, source, drain),
+            T::select(self.forward, drain, source),
+            bulk,
+        )
+    }
+}
+
 impl Mosfet {
     #[doc(hidden)]
     pub fn legacy_gate_charge_at(
@@ -168,54 +208,73 @@ impl Mosfet {
         }
     }
 
-    #[inline]
-    pub(in crate::device::mosfet::classic) fn meyer_intrinsic_capacitances(
-        vgs: Value,
-        vgd: Value,
-        vgb: Value,
-        von: Value,
-        vdsat: Value,
-        phi: Value,
-        oxide_cap: Value,
-    ) -> (Value, Value, Value) {
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn meyer_intrinsic_capacitances<T: Lanes>(
+        vgs: T,
+        vgd: T,
+        vgb: T,
+        von: T,
+        vdsat: T,
+        phi: T,
+        oxide_cap: T,
+    ) -> (T, T, T) {
         let _ = vgb;
         // Berkeley/ngspice DEVqmeyer clamps VDSAT before both the weak-
         // inversion and above-threshold partitions. Xyce deliberately does
         // not; keep its law in `xyce_meyer_intrinsic_capacitances`.
         const MAGIC_VDS: Value = 0.025;
+        let of = T::all;
+        let zero = of(0.0);
 
         let vgst = vgs - von;
         let vds = vgs - vgd;
-        let vdsat = vdsat.max(MAGIC_VDS);
+        let vdsat = vdsat.max(of(MAGIC_VDS));
+        let saturates = vdsat.at_most(vds);
 
-        if vgst <= -phi {
-            (0.0, 0.0, oxide_cap / 2.0)
-        } else if vgst <= -phi / 2.0 {
-            (0.0, 0.0, -vgst * oxide_cap / (2.0 * phi))
-        } else if vgst <= 0.0 {
-            let mut capgs = vgst * oxide_cap / (1.5 * phi) + oxide_cap / 3.0;
-            let capgd = if vds >= vdsat {
-                0.0
-            } else {
-                let vddif = 2.0 * vdsat - vds;
-                let vddif1 = vdsat - vds;
-                let vddif2 = vddif * vddif;
-                let capgd = capgs * (1.0 - vdsat * vdsat / vddif2);
-                capgs *= 1.0 - vddif1 * vddif1 / vddif2;
-                capgd
-            };
-            let capgb = -vgst * oxide_cap / (2.0 * phi);
-            (capgs.max(0.0), capgd.max(0.0), capgb.max(0.0))
-        } else if vdsat <= vds {
-            (oxide_cap / 3.0, 0.0, 0.0)
-        } else {
-            let vddif = 2.0 * vdsat - vds;
+        // What a channel that does not saturate has of a capacitance at the
+        // source's end and at the drain's.
+        #[inline(always)]
+        fn shares<T: Lanes>(vds: T, vdsat: T) -> [T; 2] {
+            let one = T::all(1.0);
+            let vddif = T::all(2.0) * vdsat - vds;
             let vddif1 = vdsat - vds;
             let vddif2 = vddif * vddif;
-            let capgd = oxide_cap * (1.0 - vdsat * vdsat / vddif2) / 3.0;
-            let capgs = oxide_cap * (1.0 - vddif1 * vddif1 / vddif2) / 3.0;
-            (capgs.max(0.0), capgd.max(0.0), 0.0)
+            [one - vddif1 * vddif1 / vddif2, one - vdsat * vdsat / vddif2]
         }
+        let [capgs, capgd, capgb] = choose!(
+            T: vgst.at_most(-phi / of(2.0)),
+            {
+                let capgb = choose!(
+                    T: vgst.at_most(-phi),
+                    oxide_cap / of(2.0),
+                    -vgst * oxide_cap / (of(2.0) * phi),
+                );
+                [zero, zero, capgb]
+            },
+            choose!(
+                T: vgst.at_most(zero),
+                {
+                    let whole = vgst * oxide_cap / (of(1.5) * phi) + oxide_cap / of(3.0);
+                    let [capgs, capgd] = choose!(T: saturates, [whole, zero], {
+                        let [source, drain] = shares(vds, vdsat);
+                        [whole * source, whole * drain]
+                    });
+                    let capgb = -vgst * oxide_cap / (of(2.0) * phi);
+                    [capgs.max(zero), capgd.max(zero), capgb.max(zero)]
+                },
+                {
+                    let [capgs, capgd] = choose!(T: saturates, [oxide_cap / of(3.0), zero], {
+                        let [source, drain] = shares(vds, vdsat);
+                        [
+                            (oxide_cap * source / of(3.0)).max(zero),
+                            (oxide_cap * drain / of(3.0)).max(zero),
+                        ]
+                    });
+                    [capgs, capgd, zero]
+                },
+            ),
+        );
+        (capgs, capgd, capgb)
     }
 
     /// Xyce's classic MOS `qmeyer` charge partition used by native MOS3.
@@ -312,20 +371,7 @@ impl Mosfet {
         vbs: Value,
         sqrt_phi: Value,
     ) -> Value {
-        let p = self.polarity();
-        let body = if p * vds >= 0.0 {
-            p * vbs
-        } else {
-            p * vbs - p * vds
-        };
-        crate::device::semiconductor::mos1_threshold(
-            p * self.vto,
-            self.gamma,
-            self.phi,
-            sqrt_phi,
-            body,
-        )
-        .0
+        self.level1_channel(sqrt_phi, 0.0).onset(vds, vbs)
     }
 
     /// Mode, onset and saturation voltage in the model's effective source frame.
@@ -395,34 +441,19 @@ impl Mosfet {
         } else {
             self.phi.max(1e-12)
         };
-        let p = self.polarity();
-        let vgs_m = p * vgs;
-        let vgd_m = vgs_m - p * vds;
-        let vgb_m = vgs_m - p * vbs;
-        let forward = p * vds >= 0.0;
+        let bias = MeyerBias::of(self.polarity(), [vgs, vds, vbs]);
+        let (to_source, to_drain, to_bulk) = (bias.to_source, bias.to_drain, bias.to_bulk);
         let (von, vdsat) = onset();
-        // The source is the end the channel fills from.
-        let (to_source, to_drain) = if forward {
-            (vgs_m, vgd_m)
+        let xyce = self.body_junction_model == MosBodyJunctionModel::XyceClassicLinearizedReverse;
+        bias.at_terminals(if xyce {
+            Self::xyce_meyer_intrinsic_capacitances(
+                to_source, to_drain, to_bulk, von, vdsat, phi, oxide_cap,
+            )
         } else {
-            (vgd_m, vgs_m)
-        };
-        let partition =
-            if self.body_junction_model == MosBodyJunctionModel::XyceClassicLinearizedReverse {
-                Self::xyce_meyer_intrinsic_capacitances(
-                    to_source, to_drain, vgb_m, von, vdsat, phi, oxide_cap,
-                )
-            } else {
-                Self::meyer_intrinsic_capacitances(
-                    to_source, to_drain, vgb_m, von, vdsat, phi, oxide_cap,
-                )
-            };
-        let (of_source, of_drain, cgb) = partition;
-        if forward {
-            (of_source, of_drain, cgb)
-        } else {
-            (of_drain, of_source, cgb)
-        }
+            Self::meyer_intrinsic_capacitances(
+                to_source, to_drain, to_bulk, von, vdsat, phi, oxide_cap,
+            )
+        })
     }
 
     /// [`Self::transient_capacitance_halves_at`] with the setup-invariant

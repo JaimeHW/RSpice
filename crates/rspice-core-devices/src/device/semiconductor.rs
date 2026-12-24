@@ -6,6 +6,8 @@ mod bjt;
 pub(crate) mod diode;
 mod limiting;
 
+use super::mosfet::Lanes;
+
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use bjt::BJT_ACCEPTED_NONLINEAR_RUNTIME_TAG;
@@ -29,35 +31,28 @@ pub use diode::{Diode, DiodeLevel};
 /// frame. Forward body bias uses the same linear continuation as mos1load.c.
 /// Its derivative follows that continuation (the reference's 1/(2*sarg)
 /// approximation is not the derivative of its forward-bias threshold).
-#[inline]
+#[inline(always)]
 #[doc(hidden)]
-pub fn mos1_threshold(
-    vto: crate::Value,
-    gamma: crate::Value,
-    phi: crate::Value,
-    sqrt_phi: crate::Value,
-    vbs: crate::Value,
-) -> (crate::Value, crate::Value) {
+pub fn mos1_threshold<T: Lanes>(vto: T, gamma: T, phi: T, sqrt_phi: T, vbs: T) -> (T, T) {
+    let zero = T::all(0.0);
     // A disabled body effect must not evaluate an irrelevant barrier whose
     // intermediate phi-Vbs can overflow for finite terminal voltages.
-    if gamma == 0.0 {
-        return (vto, 0.0);
-    }
-    let sarg = if vbs == 0.0 {
-        sqrt_phi
-    } else if vbs < 0.0 {
-        (phi - vbs).max(0.0).sqrt()
-    } else {
-        (sqrt_phi - vbs / (sqrt_phi + sqrt_phi)).max(0.0)
-    };
-    let slope = if sarg <= 0.0 {
-        0.0
-    } else if vbs > 0.0 {
-        gamma / (sqrt_phi + sqrt_phi)
-    } else {
-        gamma / (sarg + sarg)
-    };
-    (vto + gamma * (sarg - sqrt_phi), slope)
+    crate::choose!(T: gamma.equals(zero), (vto, zero), {
+        let sarg = crate::choose!(
+            T: vbs.equals(zero),
+            sqrt_phi,
+            crate::choose!(
+                T: vbs.below(zero),
+                (phi - vbs).max(zero).sqrt(),
+                (sqrt_phi - vbs / (sqrt_phi + sqrt_phi)).max(zero),
+            ),
+        );
+        let slope = crate::choose!(T: sarg.at_most(zero), zero, {
+            let root = T::select(zero.below(vbs), sqrt_phi, sarg);
+            gamma / (root + root)
+        });
+        (vto + gamma * (sarg - sqrt_phi), slope)
+    })
 }
 
 /// Dimensionless NLEV=3 channel-noise shape, to be multiplied by

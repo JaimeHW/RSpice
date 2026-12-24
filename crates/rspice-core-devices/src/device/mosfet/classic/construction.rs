@@ -3,6 +3,135 @@ use super::*;
 const DEFAULT_MOS_CHANNEL_LENGTH: Value = 1.0e-4;
 const DEFAULT_MOS_CHANNEL_WIDTH: Value = 1.0e-4;
 
+/// A step of a transistor's branch voltages as the limiters take it: fetlim
+/// the gate's voltage to the end the channel filled from, limvds the drain's,
+/// and pnjlim the junction at the end it fills from now.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct GateStep<T: Lanes> {
+    /// Whether the channel filled from the source.
+    forward: T::Mask,
+    vgs: T,
+    vgd: T,
+    vbs: T,
+    vbd: T,
+    vold_vds: T,
+    vold_vbs: T,
+    pub(in crate::device::mosfet::classic) vnew: T,
+    pub(in crate::device::mosfet::classic) vold: T,
+}
+
+pub(in crate::device::mosfet::classic) struct JunctionStep<T: Lanes> {
+    /// Whether the channel fills from the source.
+    pub(in crate::device::mosfet::classic) forward: T::Mask,
+    vgs: T,
+    vds: T,
+    pub(in crate::device::mosfet::classic) vnew: T,
+    pub(in crate::device::mosfet::classic) vold: T,
+}
+
+impl<T: Lanes> GateStep<T> {
+    /// From the voltages `old`, at which the transistor of polarity `p` was
+    /// evaluated last.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn of(
+        p: T,
+        [vgs, vds, vbs]: [T; 3],
+        old: [T; 3],
+    ) -> Self {
+        let (vgs, vds, vbs) = (p * vgs, p * vds, p * vbs);
+        let (vold_vgs, vold_vds, vold_vbs) = (p * old[0], p * old[1], p * old[2]);
+        let forward = T::all(0.0).at_most(vold_vds);
+        let vgd = vgs - vds;
+        Self {
+            forward,
+            vgs,
+            vgd,
+            vbs,
+            vbd: vbs - vds,
+            vold_vds,
+            vold_vbs,
+            vnew: T::select(forward, vgs, vgd),
+            vold: T::select(forward, vold_vgs, vold_vgs - vold_vds),
+        }
+    }
+
+    /// With the gate at the voltage `gate` that fetlim gave.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn with_gate(self, gate: T) -> JunctionStep<T> {
+        let vds = T::select(self.forward, gate - self.vgd, self.vgs - gate);
+        let limited = dev_limvds(
+            T::select(self.forward, vds, -vds),
+            T::select(self.forward, self.vold_vds, -self.vold_vds),
+        );
+        let vds = T::select(self.forward, limited, -limited);
+        let vgs = T::select(self.forward, gate, gate + vds);
+        let forward = T::all(0.0).at_most(vds);
+        JunctionStep {
+            forward,
+            vgs,
+            vds,
+            vnew: T::select(forward, self.vbs, self.vbd),
+            vold: T::select(forward, self.vold_vbs, self.vold_vbs - self.vold_vds),
+        }
+    }
+}
+
+impl<T: Lanes> JunctionStep<T> {
+    /// The branch voltages with the junction at the voltage that pnjlim gave.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn with_junction(&self, p: T, junction: T) -> [T; 3] {
+        let vbs = T::select(self.forward, junction, junction + self.vds);
+        [p * self.vgs, p * self.vds, p * vbs]
+    }
+}
+
+/// Whether pnjlim limits a step into forward bias, which sets its `Check`.
+#[inline(always)]
+pub(in crate::device::mosfet::classic) fn forward_limits<T: Lanes>(
+    vnew: T,
+    vold: T,
+    vt: T,
+    vcrit: T,
+) -> T::Mask {
+    vcrit.below(vnew) & (T::all(2.0) * vt).below((vnew - vold).abs())
+}
+
+/// ngspice's `DEVpnjlim` of a junction it does not limit into forward bias.
+#[inline(always)]
+pub(in crate::device::mosfet::classic) fn reverse_limited<T: Lanes>(vnew: T, vold: T) -> T {
+    let (zero, one) = (T::all(0.0), T::all(1.0));
+    let floor = T::select(zero.below(vold), -vold - one, T::all(2.0) * vold - one);
+    T::select(vnew.below(zero) & vnew.below(floor), floor, vnew)
+}
+
+/// A channel's current and slopes gm, gds, gmb and gss at the branch voltages
+/// with a conductance `g` across it, and the current its linearization leaves
+/// at no bias.
+#[inline(always)]
+pub(in crate::device::mosfet::classic) fn shunted_equivalent_current<T: Lanes>(
+    p: T,
+    [vgs, vds, vbs]: [T; 3],
+    id: T,
+    [gm, gds, gmb, gss]: [T; 4],
+    g: T,
+) -> (T, [T; 4], T) {
+    let zero = T::all(0.0);
+    // The channel GMIN carries `g * vds` with slope `g` from the drain and
+    // to the source in either mode, so the equivalent current is the
+    // channel's own.
+    let [id, gds, gss] = Choice::select(
+        zero.below(g),
+        [id + g * vds, gds + g, gss + g],
+        [id, gds, gss],
+    );
+    let id_eq = choose!(
+        T: (p * vds).below(zero),
+        id - gm * (vgs - vds) - gss * vds - gmb * (vbs - vds),
+        id - gm * vgs - gds * vds - gmb * vbs,
+    );
+    (id, [gm, gds, gmb, gss], id_eq)
+}
+
 impl Mosfet {
     /// Create a new NMOS with default parameters
     #[doc(hidden)]
@@ -400,15 +529,8 @@ impl Mosfet {
             } else {
                 vt * (vnew / vt).max(1.0).ln()
             }
-        } else if vnew < 0.0 {
-            let arg = if vold > 0.0 {
-                -vold - 1.0
-            } else {
-                2.0 * vold - 1.0
-            };
-            if vnew < arg { arg } else { vnew }
         } else {
-            vnew
+            reverse_limited(vnew, vold)
         }
     }
 
@@ -447,78 +569,38 @@ impl Mosfet {
             return (vgs, vds, vbs, false);
         }
 
-        let p = self.polarity();
-        let mut vgs_m = p * vgs;
-        let mut vds_m = p * vds;
-        let mut vbs_m = p * vbs;
-        let old_vgs = self.eval_vgs_prev;
-        let old_vds = self.eval_vds_prev;
-        let old_vbs = self.eval_vbs_prev;
-        let vold_vgs = p * old_vgs;
-        let vold_vds = p * old_vds;
-        let vold_vbs = p * old_vbs;
-        let mut vbd_m = vbs_m - vds_m;
-        let vgd_initial_m = vgs_m - vds_m;
-        let vgdo = vold_vgs - vold_vds;
-        let von = if self.level == 1 && self.legacy_bsim_sized.is_none() {
-            if let Some(constants) = constants {
+        let [old_vgs, old_vds, old_vbs] =
+            [self.eval_vgs_prev, self.eval_vds_prev, self.eval_vbs_prev];
+        let von = match constants {
+            Some(constants) if self.level == 1 && self.legacy_bsim_sized.is_none() => {
                 self.level1_onset_with_sqrt_phi(old_vds, old_vbs, constants.sqrt_phi)
-            } else {
-                self.model_space_onset_voltage(old_vgs, old_vds, old_vbs)
             }
-        } else {
-            self.model_space_onset_voltage(old_vgs, old_vds, old_vbs)
+            _ => self.model_space_onset_voltage(old_vgs, old_vds, old_vbs),
         };
-
-        // The Xyce dialect limits with Xyce's own fetlim and pnjlim.
-        let fetlim = |vnew, vold, vto| {
-            if self.ngspice_dialect {
-                dev_fetlim(vnew, vold, vto)
-            } else {
-                xyce_fetlim(vnew, vold, vto)
-            }
-        };
-        if vold_vds >= 0.0 {
-            vgs_m = fetlim(vgs_m, vold_vgs, von);
-            vds_m = vgs_m - vgd_initial_m;
-            vds_m = dev_limvds(vds_m, vold_vds);
-        } else {
-            let mut vgd_m = vgd_initial_m;
-            vgd_m = fetlim(vgd_m, vgdo, von);
-            vds_m = vgs_m - vgd_m;
-            vds_m = -dev_limvds(-vds_m, -vold_vds);
-            vgs_m = vgd_m + vds_m;
-        }
-
         let vt = self.body_junction_thermal_voltage();
-        // pnjlim sets `Check` exactly when its forward arm limits.
-        let forward_limited =
-            |vnew: Value, vold: Value, vcrit: Value| vnew > vcrit && (vnew - vold).abs() > 2.0 * vt;
-        let pnjlim = |vnew, vold, vcrit| {
-            if self.ngspice_dialect {
-                Self::dev_pnjlim(vnew, vold, vt, vcrit)
-            } else {
-                xyce_pnjlim(vnew, vold, vt, vcrit)
-            }
-        };
-        let junction_limited;
-        if vds_m >= 0.0 {
-            let vcrit = constants
-                .map(|constants| constants.source_body_vcrit)
-                .unwrap_or_else(|| self.source_body_vcrit());
-            junction_limited = forward_limited(vbs_m, vold_vbs, vcrit);
-            vbs_m = pnjlim(vbs_m, vold_vbs, vcrit);
+        let polarity = self.polarity();
+        // The Xyce dialect limits with Xyce's own fetlim and pnjlim.
+        let step = GateStep::of(polarity, [vgs, vds, vbs], [old_vgs, old_vds, old_vbs]);
+        let gate = if self.ngspice_dialect {
+            dev_fetlim(step.vnew, step.vold, von)
         } else {
-            let vold_vbd = vold_vbs - vold_vds;
-            let vcrit = constants
-                .map(|constants| constants.drain_body_vcrit)
-                .unwrap_or_else(|| self.drain_body_vcrit());
-            junction_limited = forward_limited(vbd_m, vold_vbd, vcrit);
-            vbd_m = pnjlim(vbd_m, vold_vbd, vcrit);
-            vbs_m = vbd_m + vds_m;
-        }
-
-        (p * vgs_m, p * vds_m, p * vbs_m, junction_limited)
+            xyce_fetlim(step.vnew, step.vold, von)
+        };
+        let step = step.with_gate(gate);
+        let vcrit = match (constants, step.forward) {
+            (Some(constants), true) => constants.source_body_vcrit,
+            (Some(constants), false) => constants.drain_body_vcrit,
+            (None, true) => self.source_body_vcrit(),
+            (None, false) => self.drain_body_vcrit(),
+        };
+        let junction = if self.ngspice_dialect {
+            Self::dev_pnjlim(step.vnew, step.vold, vt, vcrit)
+        } else {
+            xyce_pnjlim(step.vnew, step.vold, vt, vcrit)
+        };
+        let [vgs, vds, vbs] = step.with_junction(polarity, junction);
+        let junction_limited = forward_limits(step.vnew, step.vold, vt, vcrit);
+        (vgs, vds, vbs, junction_limited)
     }
 
     #[inline]
@@ -573,7 +655,7 @@ impl Mosfet {
 
     /// The drain-to-source conductance of [`Self::set_channel_gmin_enabled`].
     #[inline]
-    fn channel_gmin_conductance(&self) -> Value {
+    pub(in crate::device::mosfet::classic) fn channel_gmin_conductance(&self) -> Value {
         if self.channel_gmin && self.legacy_bsim_model.is_none() && matches!(self.level, 1..=3) {
             self.junction_gmin
         } else {
@@ -610,19 +692,13 @@ impl Mosfet {
         (id, region, gm, gds, gmb, gss): (Value, MosRegion, Value, Value, Value, Value),
         g: Value,
     ) -> (Value, MosRegion, Value, Value, Value, Value, Value) {
-        // The channel GMIN carries `g * vds` with slope `g` from the drain and
-        // to the source in either mode, so the equivalent current is the
-        // channel's own.
-        let (id, gds, gss) = if g > 0.0 {
-            (id + g * vds, gds + g, gss + g)
-        } else {
-            (id, gds, gss)
-        };
-        let id_eq = if self.polarity() * vds < 0.0 {
-            id - gm * (vgs - vds) - gss * vds - gmb * (vbs - vds)
-        } else {
-            id - gm * vgs - gds * vds - gmb * vbs
-        };
+        let (id, [gm, gds, gmb, gss], id_eq) = shunted_equivalent_current(
+            self.polarity(),
+            [vgs, vds, vbs],
+            id,
+            [gm, gds, gmb, gss],
+            g,
+        );
         (id, region, gm, gds, gmb, gss, id_eq)
     }
 

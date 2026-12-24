@@ -24,6 +24,42 @@ fn reverse_body_junction_tail(
     }
 }
 
+/// The current and the conductance at `v` of a body junction of saturation
+/// current `isat` and conductance `slope` at no bias, beside `gmin`, and what
+/// the exponential adds to the conductance. A junction that has `left` the
+/// exponential in reverse holds its saturation current.
+#[inline(always)]
+pub(in crate::device::mosfet::classic) fn exponential_junction<T: Lanes>(
+    isat: T,
+    slope: T,
+    v: T,
+    nvt: T,
+    gmin: T,
+    left: T::Mask,
+) -> [T; 3] {
+    let of = T::all;
+    let (zero, one, bound) = (of(0.0), of(1.0), of(80.0));
+    let exponent = v / nvt;
+    // The exponential is below 4.3e-18 here. Beside one that rounds away,
+    // and beside GMIN the conductance does where it is below half a last
+    // place of it.
+    let vanishes = exponent.at_most(of(-40.0)) & (slope * of(4.3e-18)).below(gmin * of(5e-17));
+    let (left, rests) = (left | vanishes, v.equals(zero));
+    let exponent = T::select(exponent.below(-bound), -bound, exponent);
+    let exponent = T::select(bound.below(exponent), bound, exponent);
+    let expv = T::select(rests, one, exponent.exp_where(!(left | rests)));
+    let conductance = slope * expv;
+    Choice::select(
+        left,
+        [-isat + gmin * v, gmin, zero],
+        [
+            isat * (expv - one) + gmin * v,
+            conductance + gmin,
+            conductance,
+        ],
+    )
+}
+
 impl Mosfet {
     /// Evaluate the bulk-junction current and its small-signal conductance
     /// together.  Both quantities use the same normalized voltage and
@@ -102,17 +138,10 @@ impl Mosfet {
         nvt: Value,
         gmin: Value,
     ) -> (Value, Value) {
-        let exponent = v / nvt;
-        // The exponential is below 4.3e-18 here. Beside one that rounds away,
-        // and beside GMIN the conductance does where it is below half a last
-        // place of it.
-        if exponent <= -40.0 && slope * 4.3e-18 < gmin * 5e-17 {
-            return (-isat + gmin * v, gmin);
-        }
-        let expv = exponent.clamp(-80.0, 80.0).exp();
-        let conductance = slope * expv;
+        let [current, conductance, carried] =
+            exponential_junction(isat, slope, v, nvt, gmin, false);
         let limit = self.body_junction_conductance_limit_value();
-        if conductance > limit {
+        if carried > limit {
             let knee = nvt * (limit * nvt / isat).ln();
             if knee > 0.0 && knee < v {
                 return (
@@ -121,14 +150,16 @@ impl Mosfet {
                 );
             }
         }
-        (isat * (expv - 1.0) + gmin * v, conductance + gmin)
+        (current, conductance)
     }
 
     /// 1000·M S, QSPICE's limit on a forward bulk junction's conductance,
     /// when [`MosBodyJunctionModel::Qspice`] applies to this instance, else
     /// infinite. GMIN does not move it.
     #[inline]
-    fn body_junction_conductance_limit_value(&self) -> Value {
+    pub(in crate::device::mosfet::classic) fn body_junction_conductance_limit_value(
+        &self,
+    ) -> Value {
         if self.body_junction_model == MosBodyJunctionModel::Qspice
             && self.legacy_bsim_model.is_none()
             && matches!(self.level, 1..=3)

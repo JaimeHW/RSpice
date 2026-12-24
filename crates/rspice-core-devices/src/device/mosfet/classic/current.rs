@@ -1,5 +1,125 @@
 use super::*;
 
+/// See [`Mosfet::terminal_channel_derivatives`].
+#[inline(always)]
+fn terminal_slopes<T: Lanes>(inverse: T::Mask, gm: T, gds: T, gmb: T) -> [T; 4] {
+    let sum = gm + gds + gmb;
+    Choice::select(inverse, [-gm, sum, -gmb, gds], [gm, gds, gmb, sum])
+}
+
+#[inline(always)]
+fn finite_or_none<T: Lanes>(value: T) -> T {
+    value.kept_where(value.is_finite())
+}
+
+/// What the channel equations of a level 1 transistor read of its card.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct Level1Channel<T> {
+    pub(in crate::device::mosfet::classic) polarity: T,
+    /// The threshold of the card times the polarity.
+    pub(in crate::device::mosfet::classic) threshold: T,
+    pub(in crate::device::mosfet::classic) gamma: T,
+    pub(in crate::device::mosfet::classic) phi: T,
+    pub(in crate::device::mosfet::classic) sqrt_phi: T,
+    pub(in crate::device::mosfet::classic) lambda: T,
+    pub(in crate::device::mosfet::classic) beta: T,
+}
+
+/// A level 1 channel at a bias.
+#[derive(Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct Level1Point<T: Lanes> {
+    pub(in crate::device::mosfet::classic) conducts: T::Mask,
+    pub(in crate::device::mosfet::classic) saturates: T::Mask,
+    pub(in crate::device::mosfet::classic) id: T,
+    /// The slopes gm, gds, gmb and gss at the terminals.
+    pub(in crate::device::mosfet::classic) slopes: [T; 4],
+    /// The onset and saturation voltages.
+    pub(in crate::device::mosfet::classic) onset: (T, T),
+}
+
+impl<T: Lanes> Level1Channel<T> {
+    /// Onset in the effective source frame.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn onset(&self, vds: T, vbs: T) -> T {
+        let p = self.polarity;
+        let (vds, vbs) = (p * vds, p * vbs);
+        let body = T::select(T::all(0.0).at_most(vds), vbs, vbs - vds);
+        self.threshold_at(body).0
+    }
+
+    #[inline(always)]
+    fn threshold_at(&self, body: T) -> (T, T) {
+        crate::device::semiconductor::mos1_threshold(
+            self.threshold,
+            self.gamma,
+            self.phi,
+            self.sqrt_phi,
+            body,
+        )
+    }
+
+    /// The channel at finite branch voltages.
+    #[inline(always)]
+    pub(in crate::device::mosfet::classic) fn at(&self, [vgs, vds, vbs]: [T; 3]) -> Level1Point<T> {
+        let of = T::all;
+        let zero = of(0.0);
+        let (p, beta) = (self.polarity, self.beta);
+        let (vgs_m, vds_m, vbs_m) = (p * vgs, p * vds, p * vbs);
+        let forward = zero.at_most(vds_m);
+        let mode = T::select(forward, of(1.0), of(-1.0));
+        let vdshere = vds_m * mode;
+        // Of the end the channel fills from.
+        let body = T::select(forward, vbs_m, vbs_m - vds_m);
+        let gate = T::select(forward, vgs_m, vgs_m - vds_m);
+
+        let (von, body_slope) = self.threshold_at(body);
+        let vgst = gate - von;
+        let conducts = vgst.is_finite() & zero.below(vgst);
+        let saturates = vgst.at_most(vdshere);
+        let (id, slopes) = choose!(
+            T: conducts,
+            {
+                let betap = beta * (of(1.0) + self.lambda * vdshere);
+                let [cdrain, gm, gds] = choose!(
+                    T: saturates,
+                    [
+                        of(0.5) * betap * vgst * vgst,
+                        betap * vgst,
+                        of(0.5) * self.lambda * beta * vgst * vgst,
+                    ],
+                    {
+                        let mean = vgst - of(0.5) * vdshere;
+                        [
+                            betap * vdshere * mean,
+                            betap * vdshere,
+                            betap * (vgst - vdshere) + self.lambda * beta * vdshere * mean,
+                        ]
+                    },
+                );
+                let gmb = gm * body_slope;
+                let [gm, gds, gmb, gss] = terminal_slopes(!forward, gm, gds, gmb);
+                (
+                    finite_or_none(p * mode * cdrain),
+                    [
+                        finite_or_none(gm),
+                        finite_or_none(gds),
+                        finite_or_none(gmb),
+                        gss,
+                    ],
+                )
+            },
+            (zero, [zero; 4]),
+        );
+        Level1Point {
+            conducts,
+            saturates,
+            id,
+            slopes,
+            onset: (von, vgst.max(zero)),
+        }
+    }
+}
+
 impl Mosfet {
     /// Retain both channel diagonals before changing reference terminals.
     /// In inverse mode the source diagonal is the intrinsic output slope;
@@ -11,12 +131,8 @@ impl Mosfet {
         gds: Value,
         gmb: Value,
     ) -> (Value, Value, Value, Value) {
-        let sum = gm + gds + gmb;
-        if inverse {
-            (-gm, sum, -gmb, gds)
-        } else {
-            (gm, gds, gmb, sum)
-        }
+        let [gm, gds, gmb, gss] = terminal_slopes(inverse, gm, gds, gmb);
+        (gm, gds, gmb, gss)
     }
 
     /// Voltages with intrinsic source/drain swapped.
@@ -177,6 +293,25 @@ impl Mosfet {
             .0
     }
 
+    /// The transistor's card as a level 1 channel reads it.
+    #[inline]
+    pub(in crate::device::mosfet::classic) fn level1_channel(
+        &self,
+        sqrt_phi: Value,
+        beta: Value,
+    ) -> Level1Channel<Value> {
+        let polarity = self.polarity();
+        Level1Channel {
+            polarity,
+            threshold: polarity * self.vto,
+            gamma: self.gamma,
+            phi: self.phi,
+            sqrt_phi,
+            lambda: self.lambda,
+            beta,
+        }
+    }
+
     /// The channel's operating point, and the onset and saturation voltages it
     /// was found with, as [`Self::classic_meyer_state`] gives them. An
     /// undefined bias has none.
@@ -193,63 +328,10 @@ impl Mosfet {
         if !vgs.is_finite() || !vds.is_finite() || !vbs.is_finite() {
             return (CUTOFF, None);
         }
-
-        let p = self.polarity();
-        let vgs_m = p * vgs;
-        let vds_m = p * vds;
-        let vbs_m = p * vbs;
-        let vbd_m = vbs_m - vds_m;
-        let vgd_m = vgs_m - vds_m;
-
-        let mode = if vds_m >= 0.0 { 1.0 } else { -1.0 };
-        let vdshere = vds_m * mode;
-        let vbsvbd = if mode > 0.0 { vbs_m } else { vbd_m };
-        let vg_active = if mode > 0.0 { vgs_m } else { vgd_m };
-
-        let (von, arg) = crate::device::semiconductor::mos1_threshold(
-            p * self.vto,
-            self.gamma,
-            self.phi,
-            sqrt_phi,
-            vbsvbd,
-        );
-        let vgst = vg_active - von;
-        let onset = Some((von, vgst.max(0.0)));
-        if !vgst.is_finite() || vgst <= 0.0 {
-            return (CUTOFF, onset);
-        }
-
-        let betap = beta * (1.0 + self.lambda * vdshere);
-
-        let (cdrain, region, gm_model, gds_model, gmb_model) = if vgst <= vdshere {
-            let cdrain = 0.5 * betap * vgst * vgst;
-            let gm = betap * vgst;
-            let gds = 0.5 * self.lambda * beta * vgst * vgst;
-            let gmb = gm * arg;
-            (cdrain, MosRegion::Saturation, gm, gds, gmb)
-        } else {
-            let cdrain = betap * vdshere * (vgst - 0.5 * vdshere);
-            let gm = betap * vdshere;
-            let gds =
-                betap * (vgst - vdshere) + self.lambda * beta * vdshere * (vgst - 0.5 * vdshere);
-            let gmb = gm * arg;
-            (cdrain, MosRegion::Linear, gm, gds, gmb)
-        };
-
-        let id = p * mode * cdrain;
-        let (gm, gds, gmb, gss) =
-            Self::terminal_channel_derivatives(mode < 0.0, gm_model, gds_model, gmb_model);
-
-        let sanitize = |value: Value| if value.is_finite() { value } else { 0.0 };
-        let channel = (
-            sanitize(id),
-            region,
-            sanitize(gm),
-            sanitize(gds),
-            sanitize(gmb),
-            gss,
-        );
-        (channel, onset)
+        let point = self.level1_channel(sqrt_phi, beta).at([vgs, vds, vbs]);
+        let region = MosRegion::of(point.conducts, point.saturates);
+        let [gm, gds, gmb, gss] = point.slopes;
+        ((point.id, region, gm, gds, gmb, gss), Some(point.onset))
     }
 
     pub(in crate::device::mosfet::classic) fn calculate_id_forward(

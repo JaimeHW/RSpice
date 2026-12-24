@@ -19,28 +19,24 @@ pub struct MosTerminals {
 }
 
 /// ngspice `DEVlimvds`: bounds one Newton step of a drain-source voltage.
-#[inline]
-pub(crate) fn dev_limvds(vnew: Value, vold: Value) -> Value {
-    if vold >= 3.5 {
-        if vnew > vold {
-            vnew.min(3.0 * vold + 2.0)
-        } else if vnew < 3.5 {
-            vnew.max(2.0)
-        } else {
-            vnew
-        }
-    } else if vnew > vold {
-        vnew.min(4.0)
-    } else {
-        vnew.max(-0.5)
-    }
+#[inline(always)]
+pub(crate) fn dev_limvds<T: Lanes>(vnew: T, vold: T) -> T {
+    let of = T::all;
+    let rises = vold.below(vnew);
+    let far = T::select(
+        rises,
+        vnew.min(of(3.0) * vold + of(2.0)),
+        T::select(vnew.below(of(3.5)), vnew.max(of(2.0)), vnew),
+    );
+    let near = T::select(rises, vnew.min(of(4.0)), vnew.max(of(-0.5)));
+    T::select(of(3.5).at_most(vold), far, near)
 }
 
 /// ngspice `DEVfetlim`: bounds one Newton step of a FET gate voltage around
 /// the threshold `vto`.
-#[inline]
-pub(crate) fn dev_fetlim(vnew: Value, vold: Value, vto: Value) -> Value {
-    fetlim(vnew, vold, vto, (vold - vto).abs() + 1.0)
+#[inline(always)]
+pub(crate) fn dev_fetlim<T: Lanes>(vnew: T, vold: T, vto: T) -> T {
+    fetlim(vnew, vold, vto, (vold - vto).abs() + T::all(1.0))
 }
 
 /// Xyce's `DeviceSupport::fetlim`: ngspice's limiter with a turn-on step two
@@ -73,40 +69,39 @@ pub(crate) fn xyce_pnjlim(vnew: Value, vold: Value, vt: Value, vcrit: Value) -> 
 
 /// The FET gate-step limiter both simulators share, given the step it allows
 /// a device turning on (`vtstlo`).
-#[inline]
-fn fetlim(vnew: Value, vold: Value, vto: Value, vtstlo: Value) -> Value {
-    let vtsthi = (2.0 * (vold - vto)).abs() + 2.0;
-    let vtox = vto + 3.5;
+#[inline(always)]
+fn fetlim<T: Lanes>(vnew: T, vold: T, vto: T, vtstlo: T) -> T {
+    let of = T::all;
+    let vtsthi = (of(2.0) * (vold - vto)).abs() + of(2.0);
+    let vtox = vto + of(3.5);
     let delv = vnew - vold;
+    let falls = delv.at_most(of(0.0));
 
-    if vold >= vto {
-        if vold >= vtox {
-            if delv <= 0.0 {
-                if vnew >= vtox {
-                    if -delv > vtstlo { vold - vtstlo } else { vnew }
-                } else {
-                    vnew.max(vto + 2.0)
-                }
-            } else if delv >= vtsthi {
-                vold + vtsthi
-            } else {
-                vnew
-            }
-        } else if delv <= 0.0 {
-            vnew.max(vto - 0.5)
-        } else {
-            vnew.min(vto + 4.0)
-        }
-    } else if delv <= 0.0 {
-        if -delv > vtsthi { vold - vtsthi } else { vnew }
-    } else {
-        let vtemp = vto + 0.5;
-        if vnew <= vtemp {
-            if delv > vtstlo { vold + vtstlo } else { vnew }
-        } else {
-            vtemp
-        }
-    }
+    let far_on = T::select(
+        falls,
+        T::select(
+            vtox.at_most(vnew),
+            T::select(vtstlo.below(-delv), vold - vtstlo, vnew),
+            vnew.max(vto + of(2.0)),
+        ),
+        T::select(vtsthi.at_most(delv), vold + vtsthi, vnew),
+    );
+    let on = T::select(falls, vnew.max(vto - of(0.5)), vnew.min(vto + of(4.0)));
+    let vtemp = vto + of(0.5);
+    let off = T::select(
+        falls,
+        T::select(vtsthi.below(-delv), vold - vtsthi, vnew),
+        T::select(
+            vnew.at_most(vtemp),
+            T::select(vtstlo.below(delv), vold + vtstlo, vnew),
+            vtemp,
+        ),
+    );
+    T::select(
+        vto.at_most(vold),
+        T::select(vtox.at_most(vold), far_on, on),
+        off,
+    )
 }
 
 /// One reverse-biased BSIM junction component (b3ld.c, b4ld.c and the
@@ -134,6 +129,7 @@ pub mod bsim4v8;
 mod classic;
 mod dual;
 mod jfet;
+mod lanes;
 mod legacy_bsim;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -149,10 +145,15 @@ pub use bsim4v8::{Bsim4v8, Bsim4v8Device, Bsim4v8Model};
 #[doc(hidden)]
 pub use classic::{AcceptedMosfetNonlinearCheckpoint, MosBodyJunctionModel};
 #[doc(hidden)]
-pub use classic::{ClassicMosTransientConstants, MosfetNonlinearState};
+pub use classic::{ClassicMosCurrents, ClassicMosTransientConstants, MosfetNonlinearState};
 pub use classic::{MosType, Mosfet};
 #[doc(hidden)]
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};
 pub use jfet::{Jfet, JfetChannelModel, JfetParams, JfetType};
+#[doc(hidden)]
+pub use lanes::{Choice, Lanes};
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub use lanes::{Four, FourMask};
 pub use smooth::{SMOOTH_VOLTAGE, smooth_max, smooth_min, smooth_positive, smooth_step};
 pub use vdmos::{Vdmos, VdmosRegion, VdmosType};

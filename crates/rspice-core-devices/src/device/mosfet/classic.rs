@@ -5,7 +5,8 @@
 
 use super::legacy_bsim::{LegacyBsimModel, LegacyBsimRegion, LegacyBsimSizedModel};
 use super::smooth::{SMOOTH_VOLTAGE, smooth_max, smooth_min, smooth_positive, smooth_step};
-use super::{dev_fetlim, dev_limvds, xyce_fetlim, xyce_pnjlim};
+use super::{Choice, Lanes, dev_fetlim, dev_limvds, xyce_fetlim, xyce_pnjlim};
+use crate::choose;
 use crate::constants::VT_REFERENCE;
 use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::{CscIndex, StaticMatrix};
@@ -59,6 +60,18 @@ pub(crate) enum MosRegion {
     Cutoff,
     Linear,
     Saturation,
+}
+
+impl MosRegion {
+    /// Of a channel at a bias.
+    #[inline(always)]
+    fn of(conducts: bool, saturates: bool) -> Self {
+        match (conducts, saturates) {
+            (false, _) => Self::Cutoff,
+            (true, false) => Self::Linear,
+            (true, true) => Self::Saturation,
+        }
+    }
 }
 
 /// Bulk-junction current law used by native classic MOSFET devices.
@@ -166,28 +179,28 @@ impl ClassicMosTransientConstants {
 /// them, at its terminal voltages: the channel's from drain to source, the
 /// body junctions' from anode to cathode. Where the update linearized away
 /// from those voltages the currents follow its slopes to them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 #[doc(hidden)]
-pub struct ClassicMosCurrents {
-    pub channel: Value,
-    pub body_source: Value,
-    pub body_drain: Value,
+pub struct ClassicMosCurrents<T: Lanes = Value> {
+    pub channel: T,
+    pub body_source: T,
+    pub body_drain: T,
     /// How the channel's current rises with the gate's, the drain's and the
     /// bulk's voltage and falls with the source's.
-    pub gm: Value,
-    pub gds: Value,
-    pub gmb: Value,
-    pub gss: Value,
+    pub gm: T,
+    pub gds: T,
+    pub gmb: T,
+    pub gss: T,
     /// The conductances of the body junctions.
-    pub gbs: Value,
-    pub gbd: Value,
+    pub gbs: T,
+    pub gbd: T,
     /// `(vgs, vds, vbs)` between the terminals, and where the transistor was
     /// evaluated.
-    pub terminal: (Value, Value, Value),
-    pub evaluated: (Value, Value, Value),
+    pub terminal: (T, T, T),
+    pub evaluated: (T, T, T),
     /// Whether limiting moved the evaluation by more than the rounding of its
     /// own arithmetic.
-    pub limited: bool,
+    pub limited: T::Mask,
 }
 
 /// The `IC=VDS,VGS,VBS` vector a MOS instance authored.

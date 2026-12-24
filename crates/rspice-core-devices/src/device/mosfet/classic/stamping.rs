@@ -14,6 +14,15 @@ struct ClassicMosDirectOperatingPoint {
     id_eq: Value,
 }
 
+/// The sum `a + b`, which `c + d` is too. Takes the smaller operands: the
+/// other form may subtract a large control slope from a diagonal that has
+/// already rounded away the remainder.
+#[inline(always)]
+pub(in crate::device::mosfet::classic) fn merged<T: Lanes>(a: T, b: T, c: T, d: T) -> T {
+    let first = (a.abs().max(b.abs())).at_most(c.abs().max(d.abs()));
+    T::select(first, a + b, c + d)
+}
+
 impl Mosfet {
     /// Currents entering individual D/G/S/B pins. Body charge currents use
     /// diode orientation; Meyer currents enter the gate. Only matrix stamping
@@ -121,16 +130,6 @@ impl Mosfet {
         if gate == source && bulk == source {
             return (0.0, gds, 0.0, gds, id_eq);
         }
-        // Each merged column has two algebraically equivalent forms. Use
-        // the smaller operands: the other form may subtract a large control
-        // slope from a diagonal that has already rounded away the remainder.
-        let merged = |a: Value, b: Value, c: Value, d: Value| {
-            if a.abs().max(b.abs()) <= c.abs().max(d.abs()) {
-                a + b
-            } else {
-                c + d
-            }
-        };
         if gate == drain {
             let dg = merged(gds, gm, gss, -gmb);
             if bulk == source {
@@ -162,36 +161,7 @@ impl Mosfet {
     #[doc(hidden)]
     pub fn classic_currents(&self) -> ClassicMosCurrents {
         debug_assert!(self.has_branch_history);
-        let (vgs, vds, vbs) = (self.vgs, self.vds, self.vbs);
-        let (eval_vgs, eval_vds, eval_vbs) = (self.eval_vgs, self.eval_vds, self.eval_vbs);
-        let (dvgs, dvds, dvbs) = (vgs - eval_vgs, vds - eval_vds, vbs - eval_vbs);
-        let (mut channel, mut body_source, mut body_drain) = (self.id, self.ibs, self.ibd);
-        if dvgs != 0.0 || dvds != 0.0 || dvbs != 0.0 {
-            channel += if self.polarity() * eval_vds < 0.0 {
-                self.gm * (dvgs - dvds) + self.gss * dvds + self.gmb * (dvbs - dvds)
-            } else {
-                self.gm * dvgs + self.gds * dvds + self.gmb * dvbs
-            };
-            body_source += self.gbs
-                * (self.body_source_diode_voltage(vbs) - self.body_source_diode_voltage(eval_vbs));
-            body_drain += self.gbd
-                * (self.body_drain_diode_voltage(vds, vbs)
-                    - self.body_drain_diode_voltage(eval_vds, eval_vbs));
-        }
-        ClassicMosCurrents {
-            channel,
-            body_source,
-            body_drain,
-            gm: self.gm,
-            gds: self.gds,
-            gmb: self.gmb,
-            gss: self.gss,
-            gbs: self.gbs,
-            gbd: self.gbd,
-            terminal: (vgs, vds, vbs),
-            evaluated: (eval_vgs, eval_vds, eval_vbs),
-            limited: self.is_limited(),
-        }
+        self.iterate().currents()
     }
 
     /// Link this device to a StaticMatrix for O(1) stamping
