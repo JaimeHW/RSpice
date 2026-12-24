@@ -2870,6 +2870,11 @@ D1 0 far junction
                 newton(&mut load, &mut devices, &mut iterate);
             }
             let exact = iterate.clone();
+            // That step began a source's edge away from its solution, and one
+            // with so large a first correction trusts no factors but its own.
+            // This one begins near by, as most do.
+            load.begin_attempt(&circuit, 25e-12, 5e-12, &coeff, SourceTimeSide::Published);
+            newton(&mut load, &mut devices, &mut iterate);
             iterate = moved(&exact, reach);
             load.evaluate(&mut devices, history, Some(criteria), &iterate)
                 .unwrap();
