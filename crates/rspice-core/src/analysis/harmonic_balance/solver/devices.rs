@@ -1870,7 +1870,7 @@ mod tests {
         assert_eq!(breakdown.to_bits(), 5.0_f64.to_bits());
         let voltages = [0.2, -1.0, -(breakdown + 0.05)];
         let isat = 1.0e-6;
-        let vt = (1.3806226e-23 / 1.6021918e-19) * 300.15;
+        let vt = (1.380649e-23 / 1.602176634e-19) * 300.15;
         let nvt = 1.48 * vt;
 
         for voltage in voltages {

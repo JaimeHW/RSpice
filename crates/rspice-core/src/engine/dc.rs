@@ -4028,11 +4028,12 @@ mod tests {
             .run_dc_sweep_spec_with_report_and_abort(&netlist, "dmod:is", &sweep, &NoAbort)
             .expect("Xyce sweeps a model parameter");
 
-        // Xyce 7.10 prints V(2) for IS = 1e-14 and 2e-14. Its second point
+        // Xyce 7.10, .OPTIONS DEVICE TEMP=27.008580646619 TNOM=27.008580646619
+        // to match the SI kT/q at 27 C. Its second point
         // stops 1.8e-6 V short of the root (the IS it solves is 1.99985e-14),
         // inside its Newton tolerance; RSpice solves the root.
         assert_eq!(points.len(), 2);
-        for (point, expected) in points.iter().zip([6.29424162e-01, 6.12643787e-01]) {
+        for (point, expected) in points.iter().zip([6.294409821228587e-01, 6.126602046208569e-01]) {
             let actual = point
                 .result
                 .try_voltage_named("2")
@@ -4043,9 +4044,7 @@ mod tests {
             );
         }
 
-        // The default dialect sweeps it too; its diode differs from the Xyce
-        // dialect's by tens of microvolts here, not by the 17 mV a step of IS
-        // moves the node.
+        // The default solver must follow the same 17 mV step in IS.
         let best = Engine::default()
             .run_dc_sweep_spec_with_report_and_abort(&netlist, "DMOD:IS", &sweep, &NoAbort)
             .expect("the default dialect sweeps a model parameter");
@@ -5082,6 +5081,9 @@ Q1 2 1 0 NBJT
 
         assert_eq!(results.len(), 13);
         let final_result = &results.last().expect("12 V point exists").1;
+        // Xyce 7.10 with TEMP=15.0082375922814 and TNOM=27.008580646619,
+        // scaling both absolute temperatures by (k/q)_SI / (k/q)_Xyce.
+        // This preserves their ratio and matches both thermal voltages.
         let base_voltage = final_result
             .try_voltage_named("1")
             .expect("base voltage is retained");
@@ -5089,15 +5091,15 @@ Q1 2 1 0 NBJT
             .try_voltage_named("2")
             .expect("collector voltage is retained");
         assert!(
-            (base_voltage - 8.176696841564984e-1).abs() <= 5.0e-10,
+            (base_voltage - 8.176917419390355e-1).abs() <= 5.0e-10,
             "expected Xyce's accepted base-voltage iterate, got {base_voltage:.17e}"
         );
         assert!(
-            (collector_voltage - 6.067728204399628).abs() <= 5.0e-10,
+            (collector_voltage - 6.067739906143141).abs() <= 5.0e-10,
             "expected Xyce's accepted collector-voltage iterate, got {collector_voltage:.17e}"
         );
         assert!(
-            (base_voltage - 8.176694343955253e-1).abs() > 1.0e-7,
+            (base_voltage - 8.176914914916084e-1).abs() > 1.0e-7,
             "Xyce mode must not replace the accepted NOX iterate with RSpice's native polish"
         );
     }
