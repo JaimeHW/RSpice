@@ -511,6 +511,8 @@ pub struct StaticMatrix {
     add_sequences: [AddSequence; 2],
     /// Which of `add_sequences` the assembly in progress follows.
     add_sequence: usize,
+    /// See [`Self::assembly`].
+    assembly: u64,
     /// First attempted stamp outside the frozen sparsity pattern.
     stamping_error: Option<MatrixStampError>,
     /// How often a numeric factorization has left other pivots than the ones
@@ -2893,6 +2895,7 @@ impl StaticMatrix {
             holds_exact_sums: false,
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
+            assembly: 0,
             stamping_error: None,
             pivot_searches: 0,
             newton_certificate_misses: NewtonCertificateMisses::default(),
@@ -3086,6 +3089,7 @@ impl StaticMatrix {
             holds_exact_sums: false,
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
+            assembly: 0,
             stamping_error: None,
             pivot_searches: 0,
             newton_certificate_misses: NewtonCertificateMisses::default(),
@@ -3266,12 +3270,20 @@ impl StaticMatrix {
         Ok(())
     }
 
+    /// The number of the assembly the matrix holds: another one for every time
+    /// its values were cleared or lent for writing.
+    #[inline]
+    pub fn assembly(&self) -> u64 {
+        self.assembly
+    }
+
     /// Zero all values (call before each Newton iteration)
     ///
     /// Slice fill lowers to an optimized bulk clear without coupling this
     /// dependency-neutral matrix crate to the simulator's optional SIMD layer.
     #[inline]
     pub fn clear_values(&mut self) {
+        self.assembly += 1;
         self.add_sequences[self.add_sequence].cursor = 0;
         self.values.fill(0.0);
         self.holds_exact_sums = self.tracks_remainders();
@@ -3575,6 +3587,7 @@ impl StaticMatrix {
             return None;
         }
         self.drop_remainders();
+        self.assembly += 1;
         Some(self.values.as_mut_slice())
     }
 
@@ -3712,6 +3725,7 @@ impl StaticMatrix {
     #[inline]
     pub fn values_mut(&mut self) -> &mut [Value] {
         self.drop_remainders();
+        self.assembly += 1;
         &mut self.values
     }
 
@@ -3740,6 +3754,7 @@ impl StaticMatrix {
     #[inline]
     pub fn values_and_remainders_mut(&mut self) -> (&mut [Value], Option<&mut [Value]>) {
         self.holds_exact_sums = false;
+        self.assembly += 1;
         let remainders = self
             .tracks_remainders()
             .then_some(self.values_lo.as_mut_slice());
@@ -5004,7 +5019,7 @@ impl StaticMatrix {
 
     /// Solve `A*x=b` once over the factors the last solve ended on, without a
     /// certificate or a refinement: an answer to a few digits, for a caller
-    /// that asks only how large it is.
+    /// that asks only how large it is, or measures what it leaves.
     ///
     /// False, with nothing said of `solution`, where the ordinary factors are
     /// not of the values now held or lost digits to cancellation. The answer

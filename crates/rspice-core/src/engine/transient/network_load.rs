@@ -54,6 +54,13 @@ const WORTH_SHARING: usize = 1536;
 /// truncation error is allowed several times that tolerance.
 const LEFT_WHERE_SOLVED: Value = 1.0e-4;
 
+/// By how much of its own size a device's conductance may have changed since
+/// the matrix was factored for those factors to serve another iterate.
+const SERVICEABLE_DRIFT: Value = 0.2;
+/// The part of the distance to the solution a solve over such factors may
+/// leave. A larger one says that they do not suit the circuit.
+const LEFT_BY_KEPT_FACTORS: Value = 0.25;
+
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
 pub(super) const NEGATED: u32 = 1 << 31;
@@ -219,8 +226,56 @@ pub(super) struct NetworkLoad {
     residual_formed: bool,
     /// What the accuracy test of an accepted step says of it, once asked.
     judged: Option<Balance>,
-    /// How far the iterate is from the solution, where that was asked.
+    /// The Newton correction at `solution`, where [`Self::is_solved`] asked for
+    /// it, and its size.
     left: Vec<Value>,
+    left_size: Option<Value>,
+    factors: KeptFactors,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Has every iterate of a run solved over factors of its own.
+    pub(super) static FACTORS_WITHHELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The factors of an earlier iterate's matrix, which a later one may be solved
+/// over: a step hardly changes the conductance of most devices, and an iterate
+/// ends a step by its measured distance from the solution, whatever led to it.
+#[derive(Default)]
+struct KeptFactors {
+    allowed: bool,
+    /// The assembly of the matrix they are of, with the capacitor gain and the
+    /// conductances it holds.
+    assembly: Option<u64>,
+    gain: Value,
+    conductances: Vec<Value>,
+    /// Whether they were found not to suit the step.
+    refused: bool,
+    /// A conductance below this says little: every junction has it beside it.
+    gmin: Value,
+    /// While the system at hand is to be solved over them, how much the
+    /// conductances have changed.
+    drift: Option<Value>,
+    /// The size of the correction such a solve gave.
+    correction: Value,
+}
+
+impl KeptFactors {
+    /// The largest change of one of `conductances` since the factors were
+    /// made, as a part of what it was. None where they cannot serve.
+    fn drift(&self, conductances: &[Value]) -> Option<Value> {
+        let (mut drift, mut changes) = (0.0, 0.0);
+        for (now, before) in conductances.iter().zip(&self.conductances) {
+            let (change, size) = ((now - before).abs(), before.abs() + self.gmin);
+            changes += change;
+            if change > drift * size {
+                drift = change / size;
+            }
+        }
+        // No number compares with one that is none.
+        (drift <= SERVICEABLE_DRIFT && changes.is_finite()).then_some(drift)
+    }
 }
 
 /// One piece of an evaluation, with the part of the arrays it fills.
@@ -522,6 +577,12 @@ impl NetworkLoad {
             junctions_limited: false,
             limiter_shaped_matrix: false,
             left: Vec::with_capacity(size),
+            left_size: None,
+            factors: KeptFactors {
+                gmin: engine
+                    .effective_device_junction_gmin(engine.config.convergence_config.gmin_target),
+                ..KeptFactors::default()
+            },
             judged: None,
             residual: vec![0.0; size],
             balances: vec![Balance::Within; size.div_ceil(ROWS_PER_BATCH)],
@@ -547,6 +608,7 @@ impl NetworkLoad {
         self.evaluated = false;
         self.undisturbed = false;
         self.residual_formed = false;
+        self.factors.refused = false;
         (self.coeff, self.dt, self.time) = (*coeff, dt, time);
 
         let num_nodes = circuit.num_nodes();
@@ -939,8 +1001,30 @@ impl NetworkLoad {
         self.switches_settled && self.settled.iter().all(|settled| settled.converged)
     }
 
+    /// Whether iterates may be solved over the factors of earlier ones, in a
+    /// run whose steps end by [`Self::is_solved`] too.
+    pub(super) fn allow_kept_factors(&mut self, allowed: bool) {
+        self.factors.allowed = allowed;
+        #[cfg(test)]
+        {
+            self.factors.allowed &= !FACTORS_WITHHELD.get();
+        }
+    }
+
+    /// Solve the next iterate over factors of its own, as a run does that
+    /// starts here.
+    pub(super) fn forget_factors(&mut self) {
+        self.factors.assembly = None;
+    }
+
+    /// Whether the last solve was over the factors of an earlier iterate.
+    pub(super) fn solved_over_kept_factors(&self) -> bool {
+        self.factors.drift.is_some()
+    }
+
     /// Assemble the Newton system at `solution`: the Jacobian into `matrix`
-    /// and the residual `b - A*x` into `correction`.
+    /// and the residual `b - A*x` into `correction`. The matrix may stay that
+    /// of an earlier iterate, where [`Self::solve`] can do with its factors.
     pub(super) fn assemble(
         &mut self,
         circuit: &mut CircuitData,
@@ -960,8 +1044,75 @@ impl NetworkLoad {
         }
         correction.clear();
         correction.extend_from_slice(&self.residual);
-        self.form_matrix(matrix);
+        let factors = &self.factors;
+        self.factors.drift = (factors.allowed
+            && !factors.refused
+            && !self.limiter_shaped_matrix
+            && factors.assembly == Some(matrix.assembly())
+            && self.base_gain == Some(factors.gain))
+        .then(|| factors.drift(&self.conductances))
+        .flatten();
+        if self.factors.drift.is_none() {
+            self.form_matrix(matrix);
+        }
         Ok(())
+    }
+
+    /// Solve the system assembled last for its `correction`, of which
+    /// `solution` takes the answer.
+    ///
+    /// Over the factors of an earlier iterate that answer is off by the part of
+    /// it by which the conductances have changed since, or a small multiple of
+    /// that. They serve where so much is within what a solved step may leave,
+    /// and [`Self::is_solved`] then measures what they did leave.
+    pub(super) fn solve(
+        &mut self,
+        engine: &Engine,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        correction: &[Value],
+        solution: &mut Vec<Value>,
+    ) -> Result<(), crate::solver::SolverError> {
+        if let Some(drift) = self.factors.drift {
+            let size = if let (Some(size), true) = (self.left_size, self.residual_formed) {
+                // The correction was found when the iterate was judged.
+                solution.clone_from(&self.left);
+                Some(size)
+            } else {
+                (matrix.estimate_on_factors(correction, solution))
+                    .then(|| self.size(engine, circuit, solution))
+            };
+            if let Some(size) = size.filter(|size| drift * size <= LEFT_WHERE_SOLVED) {
+                self.factors.correction = size;
+                return Ok(());
+            }
+            self.factors.drift = None;
+            self.form_matrix(matrix);
+        }
+        Engine::solve_transient_newton_iteration(matrix, correction, solution, false)
+    }
+
+    /// The largest part of `correction`, each as a multiple of its unknown's
+    /// tolerance at the evaluated iterate; infinite where one is no number.
+    fn size(&self, engine: &Engine, circuit: &CircuitData, correction: &[Value]) -> Value {
+        let nodes = circuit.num_nodes();
+        let (voltage, current) = (engine.voltage_abstol(), engine.current_abstol());
+        let relative = engine.voltage_reltol();
+        let (mut size, mut sum) = (0.0, 0.0);
+        for (row, (correction, value)) in correction.iter().zip(&self.solution).enumerate() {
+            let absolute = if row < nodes { voltage } else { current };
+            let tolerance = absolute + relative * value.abs();
+            let correction = correction.abs();
+            sum += correction;
+            if correction > size * tolerance {
+                size = correction / tolerance;
+            }
+        }
+        if sum.is_finite() {
+            size
+        } else {
+            Value::INFINITY
+        }
     }
 
     /// Take the linearization of every diode, which its limiter may hold away
@@ -1001,7 +1152,7 @@ impl NetworkLoad {
         }
     }
 
-    fn form_matrix(&self, matrix: &mut StaticMatrix) {
+    fn form_matrix(&mut self, matrix: &mut StaticMatrix) {
         let (base, entries, conductances) = (&self.base, &self.entries, &self.conductances);
         let of = |source: u32| {
             let conductance = conductances[(source & !NEGATED) as usize];
@@ -1047,6 +1198,11 @@ impl NetworkLoad {
         if self.transistors.is_empty() {
             matrix.vouch_for_exact_sums();
         }
+        if self.factors.allowed {
+            self.factors.assembly = Some(matrix.assembly());
+            self.factors.gain = self.base_gain.unwrap_or_default();
+            self.factors.conductances.clone_from(&self.conductances);
+        }
     }
 
     /// Sum the residual of every row at the evaluated iterate and judge the
@@ -1077,6 +1233,7 @@ impl NetworkLoad {
         let worst = balances.iter().copied().max().unwrap_or(Balance::Within);
         (self.residual, self.balances) = (residual, balances);
         self.residual_formed = true;
+        self.left_size = None;
         self.judged = None;
         worst
     }
@@ -1178,6 +1335,10 @@ impl NetworkLoad {
     /// the residual of the true currents, solved once more over the factors at
     /// hand. They serve while every device carried what its linearization
     /// said, so that its conductances have hardly changed.
+    ///
+    /// Where those factors are of an earlier iterate, they say how much the
+    /// solve over them left, which is little while they are close to the
+    /// circuit's.
     pub(super) fn is_solved(
         &mut self,
         engine: &Engine,
@@ -1192,22 +1353,22 @@ impl NetworkLoad {
         {
             return false;
         }
-        let nodes = circuit.num_nodes();
-        let (voltage, current) = (engine.voltage_abstol(), engine.current_abstol());
-        let relative = engine.voltage_reltol();
         // A digit of the distance is enough.
-        (matrix.estimate_on_factors(&self.residual, &mut self.left)
-            || Engine::solve_transient_newton_iteration(
-                matrix,
-                &self.residual,
-                &mut self.left,
-                false,
-            )
-            .is_ok())
-            && (self.left.iter().zip(&self.solution).enumerate()).all(|(row, (left, value))| {
-                let absolute = if row < nodes { voltage } else { current };
-                left.abs() <= LEFT_WHERE_SOLVED * (absolute + relative * value.abs())
-            })
+        let mut left = std::mem::take(&mut self.left);
+        let found = matrix.estimate_on_factors(&self.residual, &mut left)
+            || Engine::solve_transient_newton_iteration(matrix, &self.residual, &mut left, false)
+                .is_ok();
+        self.left_size = found.then(|| self.size(engine, circuit, &left));
+        self.left = left;
+        let Some(size) = self.left_size else {
+            return false;
+        };
+        if self.solved_over_kept_factors() {
+            let correction = self.factors.correction;
+            self.factors.refused =
+                size > LEFT_BY_KEPT_FACTORS * correction && correction > LEFT_WHERE_SOLVED;
+        }
+        size <= LEFT_WHERE_SOLVED && !self.factors.refused
     }
 
     /// The accuracy test of an accepted step at `solution`, the evaluated
@@ -2432,11 +2593,13 @@ D1 0 far junction
     #[test]
     fn an_iterate_taken_for_the_solution_is_at_it() {
         for deck in [DIODE_NETWORK, POWER_NETWORK] {
-            takes_what_is_at_the_solution_of(deck);
+            for keeps_factors in [false, true] {
+                takes_what_is_at_the_solution_of(deck, keeps_factors);
+            }
         }
     }
 
-    fn takes_what_is_at_the_solution_of(deck: &str) {
+    fn takes_what_is_at_the_solution_of(deck: &str, keeps_factors: bool) {
         let (engine, circuit, mut matrix, settled, mut load) = at_rest(deck);
         let seed = ReactiveHistorySeed::SolvedBias;
         let history = DeviceHistories {
@@ -2449,6 +2612,8 @@ D1 0 far junction
         let criteria = engine.transient_device_convergence_criteria();
         let nodes = circuit.num_nodes();
         let (mut taken, mut refused) = (Vec::new(), Vec::new());
+        let mut solves_over_kept_factors = 0;
+        load.allow_kept_factors(keeps_factors);
         for step in 0..60 {
             // From a tenth of a microvolt to a tenth of a volt off.
             let reach = 1.0e-7 * (0.3 * Value::from(step)).exp2();
@@ -2456,17 +2621,18 @@ D1 0 far junction
             let mut devices = circuit.clone();
             let (mut correction, mut next) = (Vec::new(), Vec::new());
             let mut iterate = settled.clone();
-            let mut newton = |load: &mut NetworkLoad, devices: &mut _, iterate: &mut Vec<_>| {
-                load.assemble(devices, history, iterate, &mut matrix, &mut correction)
-                    .unwrap();
-                matrix
-                    .solve_newton_into(&correction, &mut next)
-                    .expect("solves");
-                Engine::add_iterate(&mut next, iterate);
-                std::mem::swap(iterate, &mut next);
-                load.evaluate(devices, history, Some(criteria), iterate)
-                    .unwrap();
-            };
+            let mut newton =
+                |load: &mut NetworkLoad, devices: &mut CircuitData, iterate: &mut Vec<_>| {
+                    load.assemble(devices, history, iterate, &mut matrix, &mut correction)
+                        .unwrap();
+                    load.solve(&engine, devices, &mut matrix, &correction, &mut next)
+                        .expect("solves");
+                    solves_over_kept_factors += usize::from(load.solved_over_kept_factors());
+                    Engine::add_iterate(&mut next, iterate);
+                    std::mem::swap(iterate, &mut next);
+                    load.evaluate(devices, history, Some(criteria), iterate)
+                        .unwrap();
+                };
             for _ in 0..12 {
                 newton(&mut load, &mut devices, &mut iterate);
             }
@@ -2482,7 +2648,8 @@ D1 0 far junction
                 refused.push(left);
             }
         }
-        // The distance was measured over the Jacobian of the iterate before,
+        assert_eq!(solves_over_kept_factors > 0, keeps_factors);
+        // The distance was measured over the Jacobian of an iterate before,
         // which is wrong by less than half where Newton's method converges.
         let furthest = taken.iter().copied().fold(0.0, Value::max);
         assert!(furthest <= 2.0 * LEFT_WHERE_SOLVED, "{furthest:e} left");

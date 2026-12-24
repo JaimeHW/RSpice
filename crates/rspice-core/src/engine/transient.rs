@@ -8280,6 +8280,26 @@ impl Engine {
         // must not consume the legacy matrix-probe residual above.
         let mut xyce_direct_static_history: Option<Vec<Value>> = None;
 
+        /// Log how far a run has come, every two seconds of it. `last` is when it did
+        /// so before, where it is to at all.
+        fn log_progress(
+            last: &mut Option<crate::time_compat::Instant>,
+            step_attempts: usize,
+            (time, stop): (Value, Value),
+            dt: Value,
+        ) {
+            if last
+                .as_ref()
+                .is_some_and(|last| last.elapsed().as_secs() >= 2)
+            {
+                log::info!(
+                    "Transient progress: t={time:.12e}s / {stop:.3e}s ({:.1}%), dt={dt:.3e}, {step_attempts} step attempts",
+                    (time / stop) * 100.0,
+                );
+                *last = Some(crate::time_compat::Instant::now());
+            }
+        }
+
         // Main transient loop
         let mut retry_count = 0;
         // A plain Newton attempt that failed retries its step once with the
@@ -9237,6 +9257,16 @@ impl Engine {
                 }
             };
         }
+        if let Some(load) = network_load.as_mut() {
+            load.allow_kept_factors(
+                enforce_device_convergence
+                    && circuit.has_nonlinear_devices()
+                    && circuit.mosfets.is_empty()
+                    && self.config.spice_dialect != SpiceDialect::Xyce
+                    && locked_grid.is_none()
+                    && !prefer_dense_solver,
+            );
+        }
         // What a step's special cases need and this run does not have.
         let mut quiet_steps = fixed_method
             .filter(|method| {
@@ -9361,15 +9391,12 @@ impl Engine {
                             time,
                         )
                     },
-                    // The loop below logs progress.
-                    |step_attempts, time| {
-                        if !step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) {
-                            return Ok(false);
+                    |step_attempts, time, dt| {
+                        if step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) {
+                            log_progress(&mut last_progress_log, step_attempts, (time, tstop), dt);
+                            stop_if_aborted(step_attempts, time, tstop)?;
                         }
-                        stop_if_aborted(step_attempts, time, tstop)?;
-                        Ok(last_progress_log
-                            .as_ref()
-                            .is_some_and(|started| started.elapsed().as_secs() >= 2))
+                        Ok(())
                     },
                     |point: QuietPoint<'_, '_>| {
                         record_accepted_row!(
@@ -9524,23 +9551,12 @@ impl Engine {
                 .into_iter()
                 .chain(physical_event_time)
                 .reduce(Value::min);
-            // Progress logging every 2 seconds
-            if last_progress_log
-                .as_ref()
-                .is_some_and(|started| started.elapsed().as_secs() >= 2)
-            {
-                log::info!(
-                    "Transient progress: t={:.12e}s / {:.3e}s ({:.1}%), dt={:.3e}, retries={}, order={}, {} step attempts",
-                    t,
-                    tstop,
-                    (t / tstop) * 100.0,
-                    timestep.dt(),
-                    retry_count,
-                    trap_order,
-                    total_step_attempts
-                );
-                last_progress_log = Some(crate::time_compat::Instant::now());
-            }
+            log_progress(
+                &mut last_progress_log,
+                total_step_attempts,
+                (t, tstop),
+                timestep.dt(),
+            );
 
             // Abort check every few step attempts for minimal overhead.
             if total_step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) {
@@ -11320,6 +11336,14 @@ impl Engine {
                         matrix.solve_dense(direct_rhs).map(|solution| {
                             linear_solution = solution;
                         })
+                    } else if let Some(load) = network_load.as_mut().filter(|_| loads_network) {
+                        load.solve(
+                            self,
+                            &circuit,
+                            &mut matrix,
+                            direct_rhs,
+                            &mut linear_solution,
+                        )
                     } else {
                         Self::solve_transient_newton_iteration(
                             &mut matrix,
@@ -11783,9 +11807,14 @@ impl Engine {
                                 let rests = load.devices_converged();
                                 // An iterate at the solution ends the step
                                 // before the next one shows that it stands.
+                                // One solved over the factors of another is
+                                // judged by its distance alone.
+                                let kept_factors = load.solved_over_kept_factors();
                                 let solved = enforce_device_convergence
-                                    && !(update_converged_for_acceptance && rests)
+                                    && (kept_factors
+                                        || !(update_converged_for_acceptance && rests))
                                     && load.is_solved(self, &circuit, &mut matrix);
+                                update_converged_for_acceptance &= !kept_factors;
                                 update_converged_for_acceptance |= solved;
                                 fused_device_converged = Some(rests || solved);
                             } else {
@@ -14223,6 +14252,10 @@ impl Engine {
                         scheduled_checkpoint_cursor,
                         t,
                     );
+                    // A run restored here has no factors to go on with.
+                    if checkpoint_due && let Some(load) = &mut network_load {
+                        load.forget_factors();
+                    }
                     if checkpoint_due && let Some(load) = &bsim4_load {
                         load.record_linearizations(&circuit, &mut bsim4_history);
                     }
@@ -15402,6 +15435,10 @@ impl Engine {
                 scheduled_checkpoint_cursor,
                 t,
             );
+            // A run restored here has no factors to go on with.
+            if checkpoint_due && let Some(load) = &mut network_load {
+                load.forget_factors();
+            }
             if checkpoint_due && let Some(load) = &bsim4_load {
                 load.record_linearizations(&circuit, &mut bsim4_history);
             }

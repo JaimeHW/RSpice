@@ -143,9 +143,9 @@ impl QuietSteps {
         }
     }
 
-    /// Take steps from an accepted point until one is not quiet, `interrupted`
-    /// asks for the loop, or `record`, which writes each accepted point's row,
-    /// says the run is over. A step to a time at which a `checkpoint_due` is
+    /// Take steps from an accepted point until one is not quiet, `watch` ends
+    /// the run, or `record`, which writes each accepted point's row, says it is
+    /// over. A step to a time at which a `checkpoint_due` is
     /// the loop's too. The answer is how many were taken.
     pub(super) fn take(
         &mut self,
@@ -153,7 +153,7 @@ impl QuietSteps {
         mut state: QuietState<'_, '_>,
         stop_time: Value,
         checkpoint_due: impl Fn(Value) -> bool,
-        mut interrupted: impl FnMut(usize, Value) -> Result<bool, SimulationError>,
+        mut watch: impl FnMut(usize, Value, Value) -> Result<(), SimulationError>,
         mut record: impl FnMut(QuietPoint<'_, '_>) -> Result<bool, SimulationError>,
     ) -> Result<usize, SimulationError> {
         #[cfg(test)]
@@ -169,9 +169,8 @@ impl QuietSteps {
         };
         let mut taken = 0;
         // Further retries have their Newton updates held back.
-        while *state.retries < CONSERVATIVE_LIMITING_RETRY_THRESHOLD
-            && !interrupted(*state.step_attempts, *state.time)?
-        {
+        while *state.retries < CONSERVATIVE_LIMITING_RETRY_THRESHOLD {
+            watch(*state.step_attempts, *state.time, state.timestep.dt())?;
             let mut solves = 0;
             match self.attempt(
                 engine,
@@ -370,13 +369,9 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
             let solved = &mut *state.solved;
-            if Engine::solve_transient_newton_iteration(
-                state.matrix,
-                state.correction_rhs,
-                solved,
-                false,
-            )
-            .is_err()
+            if load
+                .solve(engine, circuit, state.matrix, state.correction_rhs, solved)
+                .is_err()
             {
                 return Ok(Attempt::NotQuiet);
             }
@@ -387,7 +382,8 @@ impl QuietSteps {
             // Neither a linear step's one solve nor the balance below shows
             // what a solve lost to the rounding of its pivots. The loop knows
             // how to go on from there.
-            if !engine.newton_solve_settled(circuit, state.matrix, solved) {
+            let kept_factors = load.solved_over_kept_factors();
+            if !kept_factors && !engine.newton_solve_settled(circuit, state.matrix, solved) {
                 return Ok(Attempt::NotQuiet);
             }
             if solved_at_once {
@@ -410,7 +406,9 @@ impl QuietSteps {
             if evaluated.is_err() {
                 return Ok(Attempt::NotQuiet);
             }
-            let settled = settled && (!judged || load.devices_converged());
+            // An iterate solved over factors of another is judged by its
+            // distance alone.
+            let settled = settled && !kept_factors && (!judged || load.devices_converged());
             if !load.behavioral_converged()
                 || !(settled || (judged && load.is_solved(engine, circuit, state.matrix)))
             {
@@ -652,6 +650,8 @@ mod tests {
     use super::*;
     use crate::{Netlist, SimulationConfig};
 
+    use super::super::network_load::FACTORS_WITHHELD;
+
     thread_local! {
         pub(super) static WITHHELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -851,6 +851,9 @@ C1 out 0 1n
     /// quiet steps: every accepted point, the step proposal, histories and
     /// controllers its checkpoints hold, and the count of its iterations and
     /// rejected steps.
+    ///
+    /// Factors kept from one step to the next would tell the two apart where
+    /// one hands a step over to the other, which goes on without them.
     #[test]
     fn quiet_steps_are_the_loops_own_steps() {
         let bits =
@@ -895,6 +898,7 @@ C1 out 0 1n
                         let engine =
                             Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
                         WITHHELD.set(withheld);
+                        FACTORS_WITHHELD.set(true);
                         TAKEN.set(0);
                         let run = engine
                             .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
@@ -907,6 +911,7 @@ C1 out 0 1n
                             )
                             .expect("deck runs");
                         WITHHELD.set(false);
+                        FACTORS_WITHHELD.set(false);
                         let quality = format!("{:?}", engine.convergence_quality());
                         (run, TAKEN.get(), quality)
                     };
