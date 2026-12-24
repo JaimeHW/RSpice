@@ -9241,6 +9241,22 @@ impl Engine {
                 )
             });
 
+        let stop_if_aborted = |step_attempts: usize, time: Value, tstop: Value| {
+            if tstop > 0.0 {
+                abort.observe_progress((time / tstop).clamp(0.0, 1.0));
+            }
+            if abort.is_aborted() {
+                log::info!(
+                    "Transient simulation aborted at t={:.3e}s ({:.1}% complete, {} step attempts)",
+                    time,
+                    (time / tstop) * 100.0,
+                    step_attempts
+                );
+                return Err(SimulationError::Aborted);
+            }
+            Ok(())
+        };
+
         // A caller's sink out of disk or memory ends the run at the accepted point whose row it
         // refused, before another step or event is taken.
         while !rows.stopped() && !transient_horizon_reached(self.config.spice_dialect, t, tstop) {
@@ -9291,15 +9307,15 @@ impl Engine {
                             time,
                         )
                     },
-                    // The loop below stops an aborted run and logs progress.
+                    // The loop below logs progress.
                     |step_attempts, time| {
-                        step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) && {
-                            abort.observe_progress((time / tstop).clamp(0.0, 1.0));
-                            abort.is_aborted()
-                                || last_progress_log
-                                    .as_ref()
-                                    .is_some_and(|started| started.elapsed().as_secs() >= 2)
+                        if !step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) {
+                            return Ok(false);
                         }
+                        stop_if_aborted(step_attempts, time, tstop)?;
+                        Ok(last_progress_log
+                            .as_ref()
+                            .is_some_and(|started| started.elapsed().as_secs() >= 2))
                     },
                     |point: QuietPoint<'_, '_>| {
                         record_accepted_row!(
@@ -9473,23 +9489,7 @@ impl Engine {
 
             // Abort check every few step attempts for minimal overhead.
             if total_step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) {
-                if tstop > 0.0 {
-                    abort.observe_progress((t / tstop).clamp(0.0, 1.0));
-                }
-                let is_aborted = abort.is_aborted();
-                if total_step_attempts == 0 {
-                    log::debug!("First abort check, is_aborted={}", is_aborted);
-                }
-                if is_aborted {
-                    log::info!(
-                        "Transient simulation aborted at t={:.3e}s ({:.1}% complete, {} step attempts)",
-                        t,
-                        (t / tstop) * 100.0,
-                        total_step_attempts
-                    );
-                    // Return error indicating abort - partial results are lost
-                    return Err(SimulationError::Aborted);
-                }
+                stop_if_aborted(total_step_attempts, t, tstop)?;
             }
 
             total_step_attempts = total_step_attempts.saturating_add(1);

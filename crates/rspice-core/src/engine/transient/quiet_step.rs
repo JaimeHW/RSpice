@@ -108,7 +108,7 @@ impl QuietSteps {
         mut state: QuietState<'_, '_>,
         stop_time: Value,
         checkpoint_due: impl Fn(Value) -> bool,
-        mut interrupted: impl FnMut(usize, Value) -> bool,
+        mut interrupted: impl FnMut(usize, Value) -> Result<bool, SimulationError>,
         mut record: impl FnMut(QuietPoint<'_, '_>) -> Result<bool, SimulationError>,
     ) -> Result<usize, SimulationError> {
         #[cfg(test)]
@@ -116,7 +116,7 @@ impl QuietSteps {
             return Ok(0);
         }
         let mut taken = 0;
-        while !interrupted(*state.step_attempts, *state.time) {
+        while !interrupted(*state.step_attempts, *state.time)? {
             let step = self.attempt(engine, &mut state, stop_time, &checkpoint_due)?;
             let Some(step) = step else {
                 self.give_up(&mut state)?;
