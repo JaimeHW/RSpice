@@ -805,18 +805,24 @@ endmodule
         &result.time[edge..=landing]
     );
     // Nearly all of the 1.8 mA charges C1, and the current through RD
-    // charges the bulk-drain junction capacitance.
-    let vm = node_series(&result.node_names, &result.voltages, "m")[landing];
+    // charges the bulk-drain junction capacitance. A charge gives the change
+    // over the step: before the edge the nodes hold rounding remainders of
+    // about 1e-19 V, which the landing on the edge keeps at order two.
+    let change = |node: &str| {
+        let series = node_series(&result.node_names, &result.voltages, node);
+        series[landing] - series[edge]
+    };
+    let vm = change("m");
     let expected_vm = 1.8e-3 * dt / 10e-12;
     assert!(
         (vm - expected_vm).abs() <= 1e-3 * expected_vm,
-        "V(m) = {vm:e}, expected {expected_vm:e}"
+        "V(m) moved by {vm:e}, expected {expected_vm:e}"
     );
-    let internal = node_series(&result.node_names, &result.voltages, "m1.__dint")[landing];
+    let internal = change("m1.__dint");
     let expected_internal = vm / 0.1 * dt / 5e-12;
     assert!(
         (internal - expected_internal).abs() <= 1e-3 * expected_internal,
-        "V(M1 internal drain) = {internal:e}, expected {expected_internal:e}"
+        "V(M1 internal drain) moved by {internal:e}, expected {expected_internal:e}"
     );
     let _ = std::fs::remove_file(model);
 }
