@@ -519,8 +519,9 @@ fn queue_unknown_xyce_diode_model_parameter_warnings(
     origin: &NetlistSourceLocation,
     pending: &mut Vec<PendingXyceDiodeModelWarning>,
 ) {
-    if params.expression_dialect() != ExpressionDialect::Xyce
-        || !(is_xyce_diode_model(model) || is_xyce_resistor_model(model))
+    if !(is_jfet_model(model)
+        || (params.expression_dialect() == ExpressionDialect::Xyce
+            && (is_xyce_diode_model(model) || is_xyce_resistor_model(model))))
     {
         return;
     }
@@ -534,6 +535,37 @@ fn queue_unknown_xyce_diode_model_parameter_warnings(
         origin: origin.clone(),
         parameter_order,
     });
+}
+
+fn is_jfet_model(model: &ModelDef) -> bool {
+    model.model_type.eq_ignore_ascii_case("NJF") || model.model_type.eq_ignore_ascii_case("PJF")
+}
+
+/// These JFET parameters change reverse current in imported decks. The
+/// MESFET use of ALPHA is unrelated. Only report cards in active branches.
+fn warn_ignored_jfet_parameters(
+    model: &ModelDef,
+    warning: &PendingXyceDiodeModelWarning,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+) {
+    for (name, effect) in [
+        ("ALPHA", "gate avalanche"),
+        ("VK", "gate avalanche"),
+        ("ISR", "gate recombination current"),
+        ("NR", "gate recombination current"),
+    ] {
+        if model_has_parameter(model, name) {
+            diagnostics.push(ParseDiagnostic::warning_at(
+                warning.origin.clone(),
+                "jfet-ignored-parameter",
+                format!(
+                    "JFET model {} ignores {name}. The native JFET equations omit this {effect} term. \
+                     Use a subcircuit or Verilog-A model that implements it if it matters to this analysis.",
+                    warning.model_name,
+                ),
+            ));
+        }
+    }
 }
 
 fn is_xyce_diode_model(model: &ModelDef) -> bool {
@@ -769,6 +801,10 @@ pub(super) fn emit_pending_xyce_diode_model_parameter_warnings_with_abort(
         let Some(model) = models.get(warning.model_index) else {
             continue;
         };
+        if is_jfet_model(model) {
+            warn_ignored_jfet_parameters(model, &warning, diagnostics);
+            continue;
+        }
         if is_xyce_resistor_model(model) {
             push_unknown_xyce_resistor_model_parameter_warnings(
                 model,
@@ -1057,4 +1093,44 @@ fn strip_leading_directive<'a>(line: &'a str, directive: &str) -> Option<&'a str
     let rest = &line[directive.len()..];
     rest.starts_with(char::is_whitespace)
         .then(|| rest.trim_start())
+}
+
+#[cfg(test)]
+mod jfet_diagnostics {
+    use super::*;
+
+    #[test]
+    fn ignored_gate_terms_name_the_model_and_card_in_every_profile() {
+        for dialect in ["rspice", "xyce", "ngspice"] {
+            let deck = format!(
+                "* JFET warnings\n.options rspice_dialect={dialect}\n\
+                 VD d 0 20\nVG g 0 -0.5\nJ1 d g 0 jm\n\
+                 .model jm NJF(VTO=-2 BETA=1m ALPHA=2m VK=20 ISR=1p NR=2)\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).unwrap();
+            let ignored = netlist
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "jfet-ignored-parameter")
+                .collect::<Vec<_>>();
+            assert_eq!(ignored.len(), 4, "{dialect}: {ignored:?}");
+            for (warning, name) in ignored.iter().zip(["ALPHA", "VK", "ISR", "NR"]) {
+                assert_eq!(warning.line, 6);
+                assert!(warning.message.to_uppercase().contains("JM"));
+                assert!(warning.message.contains(name));
+            }
+        }
+    }
+
+    #[test]
+    fn mesfet_alpha_is_a_supported_channel_parameter() {
+        let netlist =
+            Netlist::parse("* MESFET\nZ1 d g 0 mm\n.model mm NMF(ALPHA=2)\n.end\n").unwrap();
+        assert!(
+            !netlist
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "jfet-ignored-parameter")
+        );
+    }
 }
