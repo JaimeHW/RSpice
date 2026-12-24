@@ -699,3 +699,116 @@ D1 out 0 dm
     assert_eq!(xor.gain, 0.);
     assert_eq!(xor.algorithms, square.algorithms);
 }
+
+#[test]
+fn continuous_crossings_follow_the_signal_on_each_accepted_grid() {
+    // The PRN files report a staircase at vendor-specific sample times.
+    // Check the PWL crossings and slopes independently, then require each
+    // change to become visible at the first accepted point past its event.
+    let dir = test_dir("continuous_grid");
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/xyce/Netlists/MEASURE_CONT");
+    let when = [0.000625, 0.004, 0.00625, 0.00875];
+    for (deck, name, times, values) in [
+        ("FindWhenTestTran.cir", "WHENCROSSCONTTEST2", when, when),
+        (
+            "DerivTestTran.cir",
+            "DERIVCROSSCONTTEST2",
+            [0.000625, 0.004, 0.0062, 0.0087],
+            [160., -200., 0.4 / 0.0024, -0.4 / 0.0026],
+        ),
+    ] {
+        let mut previous_count = None;
+        for (iteration, options) in [vec![], vec!["--max-step", "3.3e-6"]].iter().enumerate() {
+            let receipt = dir.join(format!("{deck}.{iteration}.json"));
+            let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(&dir)
+                .args(["--isolated", "--quiet", "run"])
+                .arg(corpus.join(deck))
+                .args([
+                    "--spice-dialect",
+                    "xyce",
+                    "--no-store",
+                    "-f",
+                    "csv",
+                    "-o",
+                    "-",
+                    "--summary",
+                ])
+                .arg(&receipt)
+                .args(options)
+                .output()
+                .unwrap();
+            // These upstream decks also request impossible events, including
+            // a fifth crossing. Only their negative controls should fail.
+            let summary: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
+            assert!(!output.status.success());
+            assert_eq!(summary["status"], "failed");
+            let measures = summary["runs"][0]["measurements"].as_array().unwrap();
+            let prefix = name.strip_suffix("CROSSCONTTEST2").unwrap();
+            let mut failed: Vec<_> = measures
+                .iter()
+                .filter(|m| m["passed"] == false)
+                .map(|m| {
+                    assert!(m["value"].is_null());
+                    let id = m["name"].as_str().unwrap();
+                    id.strip_prefix(prefix).unwrap_or(id)
+                })
+                .collect();
+            failed.sort_unstable();
+            assert_eq!(
+                failed,
+                [
+                    "ATCONTFAIL",
+                    "CROSSCONTFAIL1",
+                    "CROSSCONTFAIL2",
+                    "CROSSCONTNEG5",
+                    "CROSSNEG5",
+                    "FALLCONTFAIL",
+                    "FALLCONTNEG3",
+                    "FALLNEG3",
+                    "RISECONTFAIL",
+                    "RISECONTNEG3",
+                    "RISENEG3"
+                ]
+            );
+            let events: Vec<_> = measures
+                .iter()
+                .filter(|event| event["name"] == name)
+                .collect();
+            assert_eq!(events.len(), 4);
+            let close =
+                |a: f64, b: f64| assert!((a - b).abs() <= 1e-11 * b.abs(), "{deck}: {a} vs {b}");
+            for (index, event) in events.iter().enumerate() {
+                assert_eq!(event["record_index"], index);
+                close(event["event_axis"].as_f64().unwrap(), times[index]);
+                close(event["value"].as_f64().unwrap(), values[index]);
+            }
+            let data = std::str::from_utf8(&output.stdout).unwrap();
+            let mut lines = data.lines();
+            let column = lines
+                .next()
+                .unwrap()
+                .split(',')
+                .position(|probe| probe.eq_ignore_ascii_case(name))
+                .unwrap();
+            let mut count = 0;
+            let mut seen = [false; 5];
+            for row in lines.take_while(|row| !row.starts_with('#') && !row.is_empty()) {
+                let mut fields = row.split(',');
+                let t: f64 = fields.next().unwrap().parse().unwrap();
+                let actual = fields.nth(column - 1).unwrap().parse().unwrap();
+                let n = times.partition_point(|event| *event <= t);
+                seen[n] = true;
+                close(actual, if n == 0 { 0. } else { values[n - 1] });
+                count += 1;
+            }
+            assert!(seen.iter().all(|value| *value));
+            if let Some(first) = previous_count {
+                assert!(count > first);
+            }
+            previous_count = Some(count);
+        }
+    }
+}
