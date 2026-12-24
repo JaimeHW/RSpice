@@ -501,7 +501,7 @@ define_messages! {
     VerilogAStatusModified => "Edited since the last compile",
     VerilogAStatusFailed => "Compile failed",
     VerilogAModuleSection => "Module",
-    VerilogAModuleRow => "Module",
+    VerilogAModuleRow => "Name",
     VerilogAModuleAuto => "auto",
     VerilogANoBytecode => "The compile produced no bytecode, so the module cannot run.",
     VerilogAParameters => "Parameters",
