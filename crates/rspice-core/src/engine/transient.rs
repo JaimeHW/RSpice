@@ -9130,6 +9130,9 @@ impl Engine {
             events.declare_recorded(&mut rows, &result)?;
         }
         rows.start()?;
+        // The network load serves no circuit with event nets, so its points
+        // have none to publish.
+        let points_publish_events = record_xspice_event_traces && network_load.is_none();
         // The row of an accepted point: its values, then what the run keeps
         // and hands on once they are written.
         macro_rules! record_accepted_row {
@@ -9167,7 +9170,7 @@ impl Engine {
                     TransientEventCapture {
                         changes: &mut event_changes,
                         points: &mut event_trace_points,
-                        record_traces: record_xspice_event_traces,
+                        record_traces: points_publish_events,
                         digital_snapshot: &mut digital_snapshot,
                         digital_event_codes: &mut digital_event_codes,
                         real_snapshot: &mut real_snapshot,
