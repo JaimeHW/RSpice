@@ -3247,6 +3247,59 @@ mod tests {
         assert_eq!(solution, [1.0]);
     }
 
+    /// Factors that follow their last pivots read the last pattern back where
+    /// no pivot moved and search the rest again; either way they are factors
+    /// of the new values.
+    #[test]
+    fn factors_that_follow_their_last_pivots_solve_every_new_matrix() {
+        let mut rng = Rng(0x5eed_0f1e_a57f_00d5);
+        let (mut kept, mut moved) = (0, 0);
+        for n in [5, 17, 60, 140] {
+            let (col_ptr, rows, mut vals, _) = random_system(&mut rng, n);
+            let b: Vec<Value> = (0..n).map(|_| rng.unit() - 0.5).collect();
+            let mut solver = KluSolver::new();
+            solver.analyze_for_any_pivots(n, &col_ptr, &rows).unwrap();
+            let mut x = Vec::new();
+            for round in 0..40 {
+                // Every third matrix only drifts; the others also shrink or
+                // enlarge a few entries enough to move their columns' pivots.
+                for value in vals.iter_mut() {
+                    *value *= 1.0 + 1e-3 * (rng.unit() - 0.5);
+                }
+                if round % 3 != 0 {
+                    for _ in 0..1 + n / 20 {
+                        let entry = rng.next() as usize % vals.len();
+                        vals[entry] *= [0.02, 50.0][rng.next() as usize % 2];
+                    }
+                }
+                solver.factor(&vals).unwrap();
+                if round > 0 {
+                    *(if solver.pivots_confirmed() {
+                        &mut kept
+                    } else {
+                        &mut moved
+                    }) += 1;
+                }
+                solver.solve(&b, &mut x).unwrap();
+                let mut residual = b.clone();
+                let mut magnitude: Vec<Value> = b.iter().map(|value| value.abs()).collect();
+                for col in 0..n {
+                    for entry in col_ptr[col]..col_ptr[col + 1] {
+                        residual[rows[entry]] -= vals[entry] * x[col];
+                        magnitude[rows[entry]] += (vals[entry] * x[col]).abs();
+                    }
+                }
+                for (row, (residual, magnitude)) in residual.iter().zip(&magnitude).enumerate() {
+                    assert!(
+                        residual.abs() <= 1e-9 * magnitude,
+                        "n {n} round {round} row {row}: {residual:e} of {magnitude:e}"
+                    );
+                }
+            }
+        }
+        assert!(kept > 0 && moved > 0, "{kept} kept, {moved} moved");
+    }
+
     #[test]
     fn amd_ordering_keeps_banded_fill_near_minimal() {
         // Tridiagonal pattern: a good ordering factors with (near) zero

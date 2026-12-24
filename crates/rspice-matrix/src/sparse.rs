@@ -10428,6 +10428,168 @@ mod tests {
         assert_eq!(matrix.newton_certificate_misses().count, 0);
     }
 
+    /// Ten chains of twenty amplifiers on a resistive supply grid, each
+    /// driving the next through a three-segment wire: the Jacobian of logic
+    /// in transition, whose stable pivots lie well off the diagonal once the
+    /// stages have gain. `coupling` is the conductance between an amplifier's
+    /// input and output, a capacitor's position: exactly zero at DC.
+    fn amplifier_chains(gain: Value, coupling: Value) -> (Vec<(usize, usize, Value)>, Vec<Value>) {
+        const CHAINS: usize = 10;
+        const STAGES: usize = 20;
+        const WIRE: usize = 3;
+        const OUTPUT_CONDUCTANCE: Value = 1e-6;
+        fn conductance(
+            triplets: &mut Vec<(usize, usize, Value)>,
+            (a, b): (usize, usize),
+            value: Value,
+        ) {
+            triplets.extend([(a, a, value), (b, b, value), (a, b, -value), (b, a, -value)]);
+        }
+        let rail = |chain: usize, stage: usize| (chain * STAGES + stage) * (1 + WIRE);
+        let mut triplets = Vec::new();
+        let mut rhs = vec![0.0; rail(CHAINS, 0)];
+        for chain in 0..CHAINS {
+            for stage in 0..STAGES {
+                let supply = rail(chain, stage);
+                if stage + 1 < STAGES {
+                    conductance(&mut triplets, (supply, rail(chain, stage + 1)), 3.0);
+                }
+                if chain + 1 < CHAINS {
+                    conductance(&mut triplets, (supply, rail(chain + 1, stage)), 5.0);
+                }
+                if stage == 0 {
+                    triplets.push((supply, supply, 10.0));
+                    rhs[supply] = 10.0;
+                }
+                let output = supply + 1;
+                for segment in output..supply + WIRE {
+                    conductance(&mut triplets, (segment, segment + 1), 0.2);
+                }
+                conductance(&mut triplets, (output, supply), OUTPUT_CONDUCTANCE);
+                triplets.push((output, output, OUTPUT_CONDUCTANCE));
+                rhs[output] = 0.3 * OUTPUT_CONDUCTANCE;
+                if stage > 0 {
+                    let input = rail(chain, stage - 1) + WIRE;
+                    let transconductance = gain * OUTPUT_CONDUCTANCE;
+                    triplets.extend([
+                        (output, input, transconductance),
+                        (output, supply, -0.5 * transconductance),
+                        (supply, input, -0.5 * transconductance),
+                        (supply, supply, 0.5 * transconductance),
+                    ]);
+                    conductance(&mut triplets, (input, output), coupling);
+                    conductance(&mut triplets, (input, supply), coupling);
+                }
+            }
+        }
+        (triplets, rhs)
+    }
+
+    /// [`amplifier_chains`] after a Newton iteration on stages without gain,
+    /// whose pivots all lie on the diagonal.
+    fn settled_amplifier_chains() -> StaticMatrix {
+        let (triplets, rhs) = amplifier_chains(1e-3, 0.0);
+        let mut matrix = StaticMatrix::from_triplets_with_options(
+            rhs.len(),
+            rhs.len(),
+            &triplets,
+            SolverOptions::default(),
+        )
+        .unwrap();
+        solve_amplifier_chains(&mut matrix, 1e-3, 0.0);
+        assert!(matrix.partial_pivots.is_none());
+        matrix
+    }
+
+    /// One Newton iteration on the chains: the solution and its backward
+    /// error.
+    fn solve_amplifier_chains(
+        matrix: &mut StaticMatrix,
+        gain: Value,
+        coupling: Value,
+    ) -> (Vec<Value>, BackwardError) {
+        let (triplets, rhs) = amplifier_chains(gain, coupling);
+        matrix.clear_values();
+        for (row, col, value) in triplets {
+            matrix.add(row, col, value);
+        }
+        let mut solution = Vec::new();
+        matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+        let error = real_backward_error(matrix, &solution, &rhs);
+        (solution, error)
+    }
+
+    fn factor_entries(factors: &crate::KluSolver) -> usize {
+        let (lower, upper) = factors.factor_nnz();
+        lower + upper
+    }
+
+    /// Maximum partial pivots chosen in an order made for the diagonal fill
+    /// the factors, so an iterate that needs other pivots is factored in an
+    /// order that bounds the fill for any of them.
+    #[test]
+    fn a_newton_iterate_that_needs_other_pivots_is_certified_without_extra_fill() {
+        let mut matrix = settled_amplifier_chains();
+        let ordered = factor_entries(matrix.klu.as_ref().unwrap());
+
+        let (_, error) = solve_amplifier_chains(&mut matrix, 300.0, 0.0);
+        assert!(error.accepted(), "{error:?}");
+        assert_eq!(matrix.newton_certificate_misses().count, 0);
+        let (free, _) = matrix.partial_pivots.as_mut().unwrap().factors();
+        let free = factor_entries(free);
+        assert!(free <= ordered, "{free} entries against {ordered}");
+
+        let mut repivoted = crate::KluSolver::new();
+        repivoted
+            .analyze(matrix.nrows, matrix.csc.col_ptr(), matrix.csc.row_idx())
+            .unwrap();
+        repivoted.factor(&matrix.values).unwrap();
+        let repivoted = factor_entries(&repivoted);
+        assert!(
+            4 * repivoted > 5 * ordered,
+            "{repivoted} entries: the ordinary order does not fill on this matrix"
+        );
+    }
+
+    /// The partial-pivot factors leave out the positions that hold zeros, and
+    /// must take one in as soon as it holds a value.
+    #[test]
+    fn a_position_that_becomes_nonzero_joins_the_partial_pivot_factors() {
+        let mut matrix = settled_amplifier_chains();
+        solve_amplifier_chains(&mut matrix, 300.0, 0.0);
+        let partial = matrix.partial_pivots.as_mut().unwrap();
+        partial.take_charge();
+        let without = factor_entries(partial.factors().0);
+
+        let (_, error) = solve_amplifier_chains(&mut matrix, 300.0, 1e-9);
+        assert!(error.accepted(), "{error:?}");
+        let with = factor_entries(matrix.partial_pivots.as_mut().unwrap().factors().0);
+        assert!(with > without, "{with} entries against {without}");
+    }
+
+    /// A checkpoint does not record the partial-pivot factors, so closing the
+    /// Newton solve must leave nothing of them behind.
+    #[test]
+    fn a_restored_matrix_solves_like_the_one_that_closed_its_newton_solve() {
+        let mut matrix = settled_amplifier_chains();
+        solve_amplifier_chains(&mut matrix, 300.0, 0.0);
+        assert!(matrix.partial_pivots.is_some());
+        matrix.close_newton_solve();
+        let mut restored = matrix.clone_structure();
+        restored
+            .restore_solver_checkpoint(&matrix.capture_solver_checkpoint().unwrap())
+            .unwrap();
+
+        for gain in [303.0, 270.0, 1e-3] {
+            let (continued, _) = solve_amplifier_chains(&mut matrix, gain, 0.0);
+            let (resumed, _) = solve_amplifier_chains(&mut restored, gain, 0.0);
+            let bits = |solution: &[Value]| -> Vec<u64> {
+                solution.iter().map(|value| value.to_bits()).collect()
+            };
+            assert_eq!(bits(&continued), bits(&resumed), "gain {gain}");
+        }
+    }
+
     /// Identity rows and a trailing block `[[1, 1], [1, 1]]`, whose second
     /// Circuit LU pivot is exactly zero.
     fn numerically_singular_matrix(order: usize) -> StaticMatrix {

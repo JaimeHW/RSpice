@@ -209,3 +209,44 @@ impl PartialPivotLu {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Factor a 2x2 system whose values drift and whose pivots stay, until
+    /// the ordinary factors have the iterations back.
+    fn factorizations_until_release(partial: &mut PartialPivotLu, drift: &mut Value) -> u32 {
+        let csc = SymbolicSparseColMat::new_checked(2, 2, vec![0, 2, 4], None, vec![0, 1, 0, 1]);
+        let mut count = 0;
+        while partial.in_charge() {
+            *drift *= 1.0 + 1e-6;
+            let values = [2.0 * *drift, 1.0, 1.0, 3.0];
+            assert!(
+                partial
+                    .factor(&csc, &values, &[0.0; 4], SolverOptions::default())
+                    .unwrap()
+            );
+            count += 1;
+        }
+        count
+    }
+
+    /// Ordinary factors that fail as soon as they have the iterations back
+    /// wait twice as long for the next trial; one answered solve ends that.
+    #[test]
+    fn each_failed_trial_doubles_the_wait_for_the_next() {
+        let mut partial = PartialPivotLu::default();
+        let mut drift = 1.0;
+        partial.take_charge();
+        // The first factorization has no pivots before it to confirm.
+        assert_eq!(factorizations_until_release(&mut partial, &mut drift), 2);
+        for wait in [2, 4, 8] {
+            partial.take_charge();
+            assert_eq!(factorizations_until_release(&mut partial, &mut drift), wait);
+        }
+        partial.ordinary_factors_answered();
+        partial.take_charge();
+        assert_eq!(factorizations_until_release(&mut partial, &mut drift), 1);
+    }
+}
