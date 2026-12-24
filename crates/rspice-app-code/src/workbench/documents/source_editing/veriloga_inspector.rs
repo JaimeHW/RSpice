@@ -454,6 +454,15 @@ fn module_section(
         .map(|receipt| receipt.compilation.report().abi.module_name.to_string())
         .or_else(|| selected.selected_module().map(str::to_owned))
         .unwrap_or_else(|| messages.text(MessageId::VerilogAModuleAuto));
+    let undeclared = state.undeclared_module.offered(selected).is_some();
+    let module = if undeclared {
+        messages.format(
+            MessageId::VerilogAModuleNotDeclaredRow,
+            &[("module", &module)],
+        )
+    } else {
+        module
+    };
     // Where the source stands with the compiler, in the editor strip's
     // words; a clean compile whose time is not known still says it compiled.
     // Ports that differ from the schematic are a failure of the compile, so
@@ -494,18 +503,21 @@ fn module_section(
             let compile = compile
                 .as_ref()
                 .map(|(status, problem)| Fact::new(&compile_label, status).marked(*problem));
-            let label_width = fact_label_width(
-                ui,
-                [Some(&module_label), compile.map(|_| &compile_label)]
-                    .into_iter()
-                    .flatten()
-                    .map(String::as_str),
-            ) + if compile.is_some_and(|fact| fact.problem.is_some()) {
-                FACT_MARK_ROOM
-            } else {
-                0.0
-            };
-            let _ = fact_rows_on(ui, &[Fact::new(&module_label, &module)], label_width);
+            let label_width =
+                fact_label_width(
+                    ui,
+                    [Some(&module_label), compile.map(|_| &compile_label)]
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                ) + if undeclared || compile.is_some_and(|fact| fact.problem.is_some()) {
+                    FACT_MARK_ROOM
+                } else {
+                    0.0
+                };
+            let declared =
+                Fact::new(&module_label, &module).marked(undeclared.then_some(Problem::Warning));
+            let _ = fact_rows_on(ui, &[declared], label_width);
             if let Some(compile) = &compile {
                 fact_row_wrapped_on(ui, compile, label_width);
             }

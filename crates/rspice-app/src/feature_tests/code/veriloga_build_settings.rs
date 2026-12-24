@@ -183,6 +183,49 @@ fn macro_preview_rebinds_the_sole_replacement_only_after_save() {
     assert_eq!(bound(&app), "gain_fast");
 }
 
+/// The module renamed in its text: the view compiles the name it was bound
+/// to until the strip's offer is pressed, and the new one after it.
+#[test]
+fn a_renamed_module_is_compiled_by_the_strips_offer() {
+    let mut app = veriloga_view_holding(
+        "module gain2(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real g = 1m;\n  analog I(p, n) <+ g * V(p, n);\nendmodule\n",
+    );
+    let ctx = themed_context();
+    let selected = |app: &RSpiceApp| {
+        source_editing::selected_veriloga_source_in(&app.state.model)
+            .unwrap()
+            .selected_module()
+            .map(str::to_owned)
+    };
+    assert_eq!(selected(&app).as_deref(), Some("gain"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while node(
+        &frame_with(&ctx, &mut app, DESKTOP, vec![]),
+        "Compile gain2 instead",
+    )
+    .is_none()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the strip offers the module the source declares"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    click(&ctx, &mut app, "Compile gain2 instead");
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    wait_for_compile(&ctx, &mut app);
+    let output = frame_with(&ctx, &mut app, DESKTOP, vec![]);
+
+    assert_eq!(selected(&app).as_deref(), Some("gain2"));
+    let source = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+    assert!(
+        source_editing::veriloga_receipt(&app.state.code.source_editing.veriloga, &source)
+            .is_some(),
+        "the module compiled"
+    );
+    assert!(node(&output, "Compile gain2 instead").is_none());
+}
+
 #[test]
 fn settings_for_unfinished_sources_can_be_saved_without_compiling() {
     let mut app = veriloga_view_holding("`include \"missing.vh\"\nmodule gain; endmodule\n");

@@ -550,6 +550,22 @@ pub fn save_veriloga_build_settings(
     Ok(changed)
 }
 
+/// Make `module` the module the view in front compiles, in the one step
+/// saving Build settings with it chosen makes.
+pub fn choose_entry_module(
+    model: &mut Model,
+    code: &mut SourceEditingState,
+    module: &str,
+    messages: MessageCatalog,
+) -> Result<(), String> {
+    let mut form = None;
+    open_veriloga_build_settings(model, &mut form)?;
+    if let Some(draft) = form.as_mut() {
+        module.clone_into(&mut draft.entry_module);
+    }
+    save_veriloga_build_settings(model, code, &mut form, messages).map(|_| ())
+}
+
 /// The view's module binding a save moves to the chosen entry module, when
 /// the view binds another.
 struct ModuleRebind {

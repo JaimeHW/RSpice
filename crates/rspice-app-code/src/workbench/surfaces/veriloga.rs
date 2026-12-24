@@ -232,6 +232,31 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         Some(InterfaceAction::Show) => show_changed_instances(cx),
         Some(InterfaceAction::ShowProblems) => cx.wb.show_problem_findings(),
         Some(InterfaceAction::UpdateInstances) => update_symbol_and_instances(cx),
+        Some(InterfaceAction::CompileInstead(module)) => compile_instead(cx, &module),
+        Some(InterfaceAction::BuildSettings) => {
+            cx.wb.outbox.push(SourceRequest::VerilogABuildSettings)
+        }
+    }
+}
+
+/// Compile {module} instead: the view compiles `module` from now on, and it
+/// is compiled.
+fn compile_instead(cx: &mut Cx<'_, SourceFeature>, module: &str) {
+    let messages = cx.wb.messages();
+    let started = crate::workbench::app::dialogs::veriloga_build_settings::choose_entry_module(
+        cx.model,
+        &mut cx.state.source_editing,
+        module,
+        messages,
+    )
+    .and_then(|()| {
+        crate::workbench::documents::source_editing::request_veriloga_compile(
+            &mut SourceFeature::workspace_parts(cx),
+        )
+    });
+    if let Err(error) = started {
+        let title = messages.text(MessageId::VerilogACompileNotStartedTitle);
+        cx.model.report_failure(title, error);
     }
 }
 
@@ -795,11 +820,11 @@ fn source_editor(
     pressed
 }
 
-/// The line under the toolbar that states a finding about the module's
-/// interface: its ports differ from the cell's schematic, they could not be
-/// written, or a hand-edited symbol has drifted from them, with Update symbol
-/// and Open symbol beside the drift. With nothing to say it takes no room at
-/// all. It says what the reader pressed.
+/// The line under the toolbar that states a finding about the module the
+/// view compiles: the source does not declare it, its ports differ from the
+/// cell's schematic, they could not be written, or a hand-edited symbol has
+/// drifted from them, with what puts it right beside it. With nothing to say
+/// it takes no room at all. It says what the reader pressed.
 fn interface_strip(
     ui: &mut Ui,
     cx: &Cx<'_, SourceFeature>,
@@ -816,7 +841,17 @@ fn interface_strip(
     let messages = cx.wb.messages();
     let veriloga = &cx.state.source_editing.veriloga;
     let receipt = veriloga_receipt(veriloga, selected);
-    let (text, tone, detail, action) = match interface_finding(veriloga, receipt, reference) {
+    // What an earlier compile said of a module the text no longer has waits
+    // until there is one to say it of.
+    let undeclared = veriloga
+        .undeclared_module
+        .offered(selected)
+        .zip(selected.selected_module());
+    let finding = match undeclared {
+        Some(_) => None,
+        None => interface_finding(veriloga, receipt, reference),
+    };
+    let (text, tone, detail, action) = match finding {
         Some(VerilogAInterfaceFinding::SchematicMismatch { schematic, module }) => (
             interface_mismatch_text(schematic, module, messages),
             t.color.err,
@@ -854,7 +889,22 @@ fn interface_strip(
                 StripAction::None
             },
         ),
-        None => return None,
+        None => {
+            let (offered, module) = undeclared?;
+            (
+                messages.format(
+                    MessageId::VerilogAModuleNotDeclaredStrip,
+                    &[("module", module)],
+                ),
+                t.color.warn,
+                None,
+                match offered {
+                    [] => StripAction::None,
+                    [_] | [_, _] => StripAction::CompileInstead(offered.to_vec()),
+                    _ => StripAction::BuildSettings,
+                },
+            )
+        }
     };
     let (strip, response) = ui.allocate_exact_size(
         Vec2::new(
@@ -880,8 +930,26 @@ fn interface_strip(
             ))
             .layout(Layout::right_to_left(Align::Center)),
     );
+    actions.spacing_mut().item_spacing.x = 6.0;
+    let mut instead = None;
     let clicked = match &action {
         StripAction::None => false,
+        // Laid from the right, so the first the source declares reads first.
+        StripAction::CompileInstead(modules) => {
+            for module in modules.iter().rev() {
+                let label =
+                    messages.format(MessageId::VerilogACompileInstead, &[("module", module)]);
+                if Button::new(&label).show(&mut actions).clicked() {
+                    instead = Some(module.clone());
+                }
+            }
+            instead.is_some()
+        }
+        StripAction::BuildSettings => {
+            Button::new(&messages.text(MessageId::VerilogABuildSettingsTitle))
+                .show(&mut actions)
+                .clicked()
+        }
         StripAction::UpdateSymbol => Button::new(&messages.text(MessageId::VerilogAUpdateSymbol))
             .show(&mut actions)
             .clicked(),
@@ -905,6 +973,8 @@ fn interface_strip(
     let glyph = match action {
         StripAction::Show => crate::workbench::design_system::WorkbenchIcon::Instance,
         StripAction::None
+        | StripAction::CompileInstead(_)
+        | StripAction::BuildSettings
         | StripAction::UpdateSymbol
         | StripAction::ShowProblems
         | StripAction::UpdateInstances => crate::workbench::design_system::WorkbenchIcon::Warning,
@@ -929,6 +999,8 @@ fn interface_strip(
     }
     match action {
         StripAction::None => None,
+        StripAction::CompileInstead(_) => instead.map(InterfaceAction::CompileInstead),
+        StripAction::BuildSettings => Some(InterfaceAction::BuildSettings),
         StripAction::ShowProblems => Some(InterfaceAction::ShowProblems),
         StripAction::UpdateSymbol => Some(InterfaceAction::UpdateSymbol),
         StripAction::UpdateInstances => Some(InterfaceAction::UpdateInstances),
@@ -946,12 +1018,21 @@ enum InterfaceAction {
     ShowProblems,
     /// Update symbol and instances, beside ports a compile held back.
     UpdateInstances,
+    /// Compile this module instead, beside one the source does not declare.
+    CompileInstead(String),
+    /// Build settings, where the source declares many modules to compile
+    /// instead.
+    BuildSettings,
 }
 
 /// What the interface strip offers.
 enum StripAction {
     /// The strip states a finding with nothing to press.
     None,
+    /// Compile one of these in place of a module the source does not declare.
+    CompileInstead(Vec<String>),
+    /// Choose among many in Build settings.
+    BuildSettings,
     /// Bring a hand-edited symbol up to date and take its author to it.
     UpdateSymbol,
     /// Take the ports the module dropped off the symbol and the placed

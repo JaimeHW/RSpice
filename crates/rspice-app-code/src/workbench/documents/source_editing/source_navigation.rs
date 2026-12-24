@@ -36,6 +36,9 @@ pub(crate) struct SourceOutlineRow {
     /// One-based line of the declaration, ready for the editor's go-to-line
     /// request.
     pub line: usize,
+    /// Whether the row belongs under the module row above it, in the outline
+    /// of a file that declares several modules.
+    pub within_module: bool,
 }
 
 /// Where one `` `include `` of a file resolved.
@@ -135,10 +138,26 @@ fn derive_navigation(
             now,
         )
     });
-    let outline = read
-        .outline_of(file)
+    let mut rows = read.outline_of(file);
+    let declared = rows
+        .iter()
+        .filter(|row| row.group == SourceOutlineGroup::Module)
+        .map(|row| row.module)
+        .collect::<Vec<_>>();
+    // Several modules are told apart by what is under each: a port or a
+    // parameter says nothing beside those of another module.
+    let several = declared.len() > 1;
+    if several {
+        rows.sort_by_key(|row| (declared.contains(&row.module), row.module, row.group));
+    }
+    let outline = rows
         .into_iter()
-        .map(|row| outline_row(read, row, file, shown.as_ref()))
+        .map(|row| {
+            let within_module = several
+                && row.group != SourceOutlineGroup::Module
+                && declared.contains(&row.module);
+            outline_row(read, row, file, shown.as_ref(), within_module)
+        })
         .collect();
     SourceNavigation {
         outline,
@@ -151,6 +170,7 @@ fn outline_row(
     row: &OutlineRow,
     shown_file: u32,
     shown: Option<&FileReading>,
+    within_module: bool,
 ) -> SourceOutlineRow {
     let read_line = row.line as usize;
     let line = if row.place.file == shown_file {
@@ -169,6 +189,7 @@ fn outline_row(
             .map(|file| file.path.clone())
             .unwrap_or_default(),
         line,
+        within_module,
     }
 }
 

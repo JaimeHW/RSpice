@@ -80,7 +80,7 @@ pub use veriloga_interface::VerilogASymbolDrift;
 pub use veriloga_interface::{
     VerilogACellSymbol, VerilogAInterfaceFinding, interface_change_text, interface_check_finding,
     interface_finding, interface_held_text, reconciled_symbol, refresh_symbol_standing,
-    sentence_names, symbol_drift_text, symbol_standing,
+    refresh_undeclared_module, sentence_names, symbol_drift_text, symbol_standing,
 };
 pub(crate) use veriloga_live_check::drive_veriloga_live_check;
 pub(crate) use veriloga_reading::{

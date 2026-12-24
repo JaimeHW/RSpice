@@ -38,6 +38,7 @@ use crate::workbench::documents::netlist_document::cross_probe;
 use crate::workbench::documents::source_editing::{
     ProblemStep, SourceEditingParts, cancel_veriloga_compile, consume_veriloga_compile_request,
     poll_veriloga_compile, poll_veriloga_import, refresh_symbol_standing,
+    refresh_undeclared_module,
 };
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
 use crate::workbench::framework::dialogs::DialogKey;
@@ -1083,6 +1084,7 @@ impl SourceFeature {
             &cx.model.workspace.content.active_view,
             cx.model.workspace.content.active_view_type(),
         );
+        refresh_undeclared_module(&mut cx.state.source_editing.veriloga, cx.model);
         crate::workbench::menu_bar::netlist_actions::land_export_model_checks(
             cx.model,
             &mut cx.state.export_checks,

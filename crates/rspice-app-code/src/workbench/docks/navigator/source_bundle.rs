@@ -660,7 +660,7 @@ fn missing_row(ui: &mut Ui, row: &FileRow) -> Response {
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
     }
-    let indent = 14.0 * row.depth as f32;
+    let indent = ROW_INDENT * row.depth as f32;
     WorkbenchIcon::Code.paint(
         ui.painter(),
         egui::Rect::from_center_size(
@@ -703,6 +703,8 @@ fn missing_row(ui: &mut Ui, row: &FileRow) -> Response {
 }
 
 /// What the file declares, a row per name, grouped by kind under a caption.
+/// In a file of several modules each module's groups are under its row, which
+/// needs no caption then: a row it heads says it is a module.
 fn outline_section(
     ui: &mut Ui,
     navigation: &SourceNavigation,
@@ -714,10 +716,16 @@ fn outline_section(
         &messages.text(MessageId::SourceNavigatorOutline),
         Some(&navigation.outline.len().to_string()),
     );
+    let several = navigation.outline.iter().any(|row| row.within_module);
     let mut group = None;
     for row in &navigation.outline {
+        // Two steps in: a caption starts left of its rows' icons, and on one
+        // step it would start left of the module's icon as well.
+        let level = if row.within_module { 2 } else { 0 };
         if group != Some(row.group) {
-            group_caption(ui, &messages.text(outline_group_title(row.group)));
+            if !(several && row.group == SourceOutlineGroup::Module) {
+                group_caption(ui, &messages.text(outline_group_title(row.group)), level);
+            }
             group = Some(row.group);
         }
         let clicked = {
@@ -737,7 +745,7 @@ fn outline_section(
                 ui,
                 &row.detail,
                 &theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-                ui.available_width() * 0.75 - name_width,
+                ui.available_width() * 0.75 - name_width - ROW_INDENT * level as f32,
             );
             let response = design_row(
                 ui,
@@ -745,6 +753,7 @@ fn outline_section(
                 &row.name,
                 false,
                 (!detail.is_empty()).then_some(detail.as_str()),
+                level,
             );
             let response = if detail == row.detail {
                 response
@@ -771,21 +780,25 @@ fn design_row(
     label: &str,
     selected: bool,
     meta: Option<&str>,
+    level: usize,
 ) -> Response {
-    schematic_nav_row_indented_response(ui, icon, label, selected, meta, 0, false, false, false)
+    schematic_nav_row_indented_response(ui, icon, label, selected, meta, level, false, false, false)
 }
 
 /// A group's caption in the faint caption tone, on a row shorter than the
 /// rows it heads: on a whole row it stood as far from its own rows as from the
 /// group above, and the gap above it read as a hole in the list.
-fn group_caption(ui: &mut Ui, text: &str) {
+fn group_caption(ui: &mut Ui, text: &str, level: usize) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().max(1.0), GROUP_CAPTION_HEIGHT),
         egui::Sense::hover(),
     );
     ui.painter().text(
-        egui::pos2(rect.left() + GROUP_CAPTION_LEFT, rect.center().y),
+        egui::pos2(
+            rect.left() + GROUP_CAPTION_LEFT + ROW_INDENT * level as f32,
+            rect.center().y,
+        ),
         egui::Align2::LEFT_CENTER,
         text,
         theme::sans(tokens::FS_0, FontWeight::Regular),
@@ -794,6 +807,10 @@ fn group_caption(ui: &mut Ui, text: &str) {
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
 }
+
+/// How far a row stands in from the one it belongs under, as the navigator's
+/// own rows step.
+const ROW_INDENT: f32 = 14.0;
 
 /// Where a group caption's text starts: the inset a navigator's message row
 /// keeps, left of the rows' icon column, so a caption heads its group.
@@ -858,6 +875,7 @@ fn used_in_section(
             &format!("{} / {}", usage.schematic.cell, usage.instance),
             false,
             None,
+            0,
         )
         .on_hover_text(usage.schematic.display_path());
         if response.clicked() {

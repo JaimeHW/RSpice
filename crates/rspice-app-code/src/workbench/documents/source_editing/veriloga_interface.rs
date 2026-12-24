@@ -15,11 +15,14 @@ use rspice_design::library::metadata::{
 };
 use rspice_design::symbol::generated::{GENERATED_SYMBOL_VIEW, is_generated_symbol};
 
+use crate::product::ObjectRevision;
 use crate::state::{
-    CellViewRef, LibraryManager, PortSpec, ProjectSourceBundle, ProjectSourceRegistry,
-    SymbolDocument, ViewType,
+    CellViewRef, LibraryManager, PortSpec, ProjectSourceBundle, ProjectSourceId,
+    ProjectSourceRegistry, SymbolDocument, ViewType,
 };
+use crate::workbench::app_state::Model;
 
+use super::SelectedVerilogASource;
 use super::page::VerilogAWorkbenchState;
 use crate::state::{VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInterfaceOutcome};
 use crate::workbench::{MessageCatalog, MessageId};
@@ -134,6 +137,89 @@ pub fn refresh_symbol_standing(
     state.symbol_standing = VerilogASymbolStanding {
         standing: symbol_standing(libraries, active),
         measured: Some((active.clone(), revision)),
+    };
+}
+
+/// The module the open view compiles, where its source, as last read,
+/// declares none of that name: it was renamed in the text, or taken out. Read
+/// once per reading of the source rather than once per frame.
+#[derive(Debug, Clone, Default)]
+pub struct VerilogAUndeclaredModule {
+    read: Option<(CellViewRef, ProjectSourceId, ObjectRevision, String)>,
+    offered: Option<Vec<String>>,
+}
+
+impl VerilogAUndeclaredModule {
+    /// The modules `selected` can compile instead of the one it names, where
+    /// its source as it stands does not declare that one.
+    #[must_use]
+    pub fn offered(&self, selected: &SelectedVerilogASource) -> Option<&[String]> {
+        let (view, bundle, revision, module) = self.read.as_ref()?;
+        (view == selected.view()
+            && *bundle == selected.bundle().id()
+            && *revision == selected.bundle().revision()
+            && Some(module.as_str()) == selected.selected_module())
+        .then_some(self.offered.as_deref())
+        .flatten()
+    }
+}
+
+/// Look again whether the source in front declares the module its view
+/// compiles, once it has been read as it stands. The modules offered in its
+/// place are the source's top modules no other view of the source compiles.
+pub fn refresh_undeclared_module(state: &mut VerilogAWorkbenchState, model: &Model) {
+    let Ok(selected) = super::selected_veriloga_source_in(model) else {
+        state.undeclared_module = VerilogAUndeclaredModule::default();
+        return;
+    };
+    let bundle = selected.bundle();
+    let Some(module) = selected.selected_module() else {
+        state.undeclared_module = VerilogAUndeclaredModule::default();
+        return;
+    };
+    // Text on its way to being read keeps nothing said about older text.
+    let Some(reading) = state
+        .reading
+        .as_ref()
+        .filter(|reading| reading.reads(bundle))
+    else {
+        return;
+    };
+    let read = (
+        selected.view().clone(),
+        bundle.id(),
+        bundle.revision(),
+        module.to_owned(),
+    );
+    if state.undeclared_module.read.as_ref() == Some(&read) {
+        return;
+    }
+    let declared = reading
+        .reading()
+        .modules
+        .iter()
+        .any(|declared| declared.name == module);
+    // A source that does not parse declares its modules once it does.
+    let offered = (!declared)
+        .then(|| crate::state::workspace::survey_veriloga_bundle(bundle).ok())
+        .flatten()
+        .filter(|survey| survey.tops.iter().all(|top| top.name != module))
+        .map(|survey| {
+            survey
+                .tops
+                .into_iter()
+                .map(|top| top.name)
+                .filter(|name| {
+                    !bundle.cell_views().any(|view| {
+                        view != selected.view()
+                            && view_selects_module(&model.library_manager, view, name)
+                    })
+                })
+                .collect()
+        });
+    state.undeclared_module = VerilogAUndeclaredModule {
+        read: Some(read),
+        offered,
     };
 }
 
@@ -378,23 +464,25 @@ pub(crate) fn view_selecting_module<'a>(
     bundle: &'a ProjectSourceBundle,
     module: &str,
 ) -> Option<&'a CellViewRef> {
-    let selects = |reference: &&CellViewRef| {
-        libraries
-            .get_library(&reference.library)
-            .and_then(|library| library.get_cell(&reference.cell))
-            .and_then(|cell| Some((cell, cell.get_view(&reference.view)?)))
-            .and_then(|(cell, view)| {
-                crate::state::workspace::metadata_value(
-                    [&view.metadata, &cell.metadata],
-                    &["veriloga.module", "netlist.module"],
-                )
-            })
-            .is_some_and(|selected| selected.trim().eq_ignore_ascii_case(module))
-    };
     bundle
         .cell_views()
-        .find(selects)
+        .find(|reference| view_selects_module(libraries, reference, module))
         .or_else(|| bundle.cell_views().next())
+}
+
+/// Whether the view at `reference` names `module` as the one it compiles.
+fn view_selects_module(libraries: &LibraryManager, reference: &CellViewRef, module: &str) -> bool {
+    libraries
+        .get_library(&reference.library)
+        .and_then(|library| library.get_cell(&reference.cell))
+        .and_then(|cell| Some((cell, cell.get_view(&reference.view)?)))
+        .and_then(|(cell, view)| {
+            crate::state::workspace::metadata_value(
+                [&view.metadata, &cell.metadata],
+                &["veriloga.module", "netlist.module"],
+            )
+        })
+        .is_some_and(|selected| selected.trim().eq_ignore_ascii_case(module))
 }
 
 /// The design check's finding for a compile kept this session whose module

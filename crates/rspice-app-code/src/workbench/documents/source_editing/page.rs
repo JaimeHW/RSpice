@@ -110,6 +110,9 @@ pub struct VerilogAWorkbenchState {
     pub compiles: super::VerilogACompiles,
     /// Where the open view's cell symbol stands against its interface.
     pub symbol_standing: super::veriloga_interface::VerilogASymbolStanding,
+    /// The module the open view compiles, where its source declares none of
+    /// that name.
+    pub undeclared_module: super::veriloga_interface::VerilogAUndeclaredModule,
     /// Devices New Verilog-A device… created this session, each with the
     /// schematic Place in <schematic> offers it to first.
     pub placement_handoffs: Vec<VerilogAPlacementHandoff>,

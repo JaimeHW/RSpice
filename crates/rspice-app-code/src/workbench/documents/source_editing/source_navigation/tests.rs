@@ -89,6 +89,33 @@ fn a_port_is_one_row_stating_its_direction_and_discipline() {
     assert_eq!(groups, ordered, "rows come grouped, in the groups' order");
 }
 
+/// A file of two modules is outlined a module at a time: each module's ports
+/// and parameters follow its own row, though both declare the same names.
+#[test]
+fn each_modules_ports_and_parameters_are_listed_under_it() {
+    let source = "module amp(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real gain = 10;\nendmodule\nmodule buf(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real rout = 50;\nendmodule\n";
+    let bundle = bundle("two.va", source, &[]);
+    let outline = navigation(&bundle, "two.va").outline;
+
+    let rows = outline
+        .iter()
+        .map(|row| (row.name.as_str(), row.line, row.within_module))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("amp", 1, false),
+            ("p", 2, true),
+            ("n", 2, true),
+            ("gain", 4, true),
+            ("buf", 6, false),
+            ("p", 7, true),
+            ("n", 7, true),
+            ("rout", 9, true),
+        ]
+    );
+}
+
 /// A variable port states the type and range written on it, and no range
 /// the type only implies.
 #[test]
