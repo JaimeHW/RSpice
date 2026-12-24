@@ -246,3 +246,38 @@ fn xyce_dialect_coupled_lines_run_through_a_diode_reverse_recovery_snap() {
         }
     }
 }
+
+#[test]
+fn memoryless_diode_clamps_follow_reflections_without_pinching_the_step() {
+    // Active portion of Xyce LTRA/ltra2.cir. The returning edge at 2.33 ns
+    // exposed repeated voltage-error rejection down to the timestep floor.
+    let input = Netlist::parse(
+        "Line with static clamps
+Vsrc vcc 0 5
+V1 1 0 PULSE(0 5 0.1ns 0.1ns 0.1ns 1ns 100ns)
+Rs 1 2 10
+D1 3 vcc diod
+D2 0 3 diod
+O1 2 0 3 0 lline
+.model diod d
+.model lline ltra rel=1.8 r=12.45 g=0 l=8.792e-9 c=0.468e-12 len=16 steplimit
+.tran 0.001ns 10ns 0 0.1ns
+.end
+",
+    )
+    .unwrap();
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+    let result = engine.run_tran(&input, 10e-9, 0.1e-9).unwrap();
+    assert_eq!(result.time.last().copied(), Some(10e-9));
+    let near = result.try_voltage_waveform_named("2").unwrap();
+    assert!(near.iter().all(|v| v.is_finite()));
+    // Before the first reflection the line sees the source divider.
+    let z0 = (8.792e-9_f64 / 0.468e-12).sqrt();
+    let initial = 5.0 * z0 / (z0 + 10.0);
+    let first = result.time.partition_point(|&t| t < 0.2e-9);
+    assert!(
+        (near[first] - initial).abs() < 0.1,
+        "launch voltage {}",
+        near[first]
+    );
+}
