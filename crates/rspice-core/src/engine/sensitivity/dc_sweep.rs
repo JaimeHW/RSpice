@@ -693,9 +693,13 @@ mod tests {
 
     /// A biased NPN stage swept by its supply. Xyce 7.10 prints its
     /// `.SENS.prn` with `_dir` and `_dir_scaled` columns per parameter. Its
-    /// default Newton tolerances stop short of the converged tangent by up to
-    /// 0.3% (dV(3)/dVCC = 2.92330360e-02 at VCC = 4); with `.options nonlin
-    /// deltaxtol=1e-7 reltol=1e-7` it prints the values asserted here. `QN:NF`
+    /// thermal voltage matches the SI value at 27 C with the following cards
+    /// added before .end, scaling both kelvin temperatures by (k/q)_SI / (k/q)_Xyce:
+    /// `.options device temp=27.008580646619 tnom=27.008580646619` and
+    /// `.options nonlin deltaxtol=1e-7 reltol=1e-7`. Reproduce the table with
+    /// `.print sens precision=17 v(3)` in place of the shorter print card.
+    /// With default Newton tolerances dV(3)/dVCC at VCC = 4 is 2.92455599e-2,
+    /// about 0.18% below the converged tangent. `QN:NF`
     /// is a default the model does not author, which Xyce differentiates
     /// (N_DEV_BJT.C) but RSpice has no target for, so its column is omitted.
     #[test]
@@ -733,32 +737,32 @@ mod tests {
         let expected: [(Value, Value, [Value; 4]); 3] = [
             (
                 4.0,
-                2.94942660,
+                2.94951102646321e+00,
                 [
-                    7.78325069e-05,
-                    2.92863074e-02,
-                    -7.47183246e-04,
-                    4.23571814e-05,
+                    7.78314751598782e-05,
+                    2.92988651217385e-02,
+                    -7.47112943086267e-04,
+                    4.23577056497843e-05,
                 ],
             ),
             (
                 5.0,
-                2.94299588,
+                2.94308802496481e+00,
                 [
-                    1.03465607e-04,
-                    -3.05744488e-02,
-                    -1.55502193e-03,
-                    5.57304913e-05,
+                    1.03465095721942e-04,
+                    -3.05696363772830e-02,
+                    -1.55494367455442e-03,
+                    5.57321171560389e-05,
                 ],
             ),
             (
                 6.0,
-                2.89970892,
+                2.89980463010147e+00,
                 [
-                    1.26996924e-04,
-                    -5.31171967e-02,
-                    -2.39858881e-03,
-                    6.42604393e-05,
+                    1.26996574830813e-04,
+                    -5.31145389587150e-02,
+                    -2.39850658098508e-03,
+                    6.42630653339382e-05,
                 ],
             ),
         ];
