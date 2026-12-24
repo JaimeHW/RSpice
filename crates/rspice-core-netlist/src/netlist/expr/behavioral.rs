@@ -1466,14 +1466,7 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                             let [base, exponent]: [NetExpr; 2] =
                                 expanded_args.try_into().expect("checked arity");
                             values.push(
-                                NetExpr::BinOp {
-                                    op: BinOpKind::Pow,
-                                    left: Box::new(NetExpr::FnCall {
-                                        name: "ABS".into(),
-                                        args: vec![base],
-                                    }),
-                                    right: Box::new(exponent),
-                                },
+                                magnitude_power(base, exponent),
                                 (arg_depths[0] + 2).max(arg_depths[1] + 1),
                             )?;
                             continue;
@@ -2338,11 +2331,27 @@ fn folds_left_into(inner: BinOpKind, outer: BinOpKind) -> bool {
     )
 }
 
+fn magnitude_power(base: NetExpr, exponent: NetExpr) -> NetExpr {
+    NetExpr::BinOp {
+        op: BinOpKind::Pow,
+        left: Box::new(NetExpr::FnCall {
+            name: "ABS".into(),
+            args: vec![base],
+        }),
+        right: Box::new(exponent),
+    }
+}
+
 /// Preserve the operator grouping and the base of LOG when a function
 /// crosses a source boundary. Arguments and free parameter leaves remain
 /// symbolic. Never expand calls, sample a function or evaluate a branch
 /// while recording its definition. Invalid unused bodies stay lazy.
-pub(super) fn definition_body(name: &str, body: &str, params: &ParamContext) -> Option<String> {
+pub(super) fn definition_body(
+    name: &str,
+    body: &str,
+    params: &ParamContext,
+    bind_pwr: bool,
+) -> Option<String> {
     let operators = body.contains(['^', '&', '|', '~'])
         || (params.ltspice_operators() && body.contains('!'))
         || body.contains("**");
@@ -2352,25 +2361,55 @@ pub(super) fn definition_body(name: &str, body: &str, params: &ParamContext) -> 
         .any(|part| part.eq_ignore_ascii_case(b"log"))
         && !name.eq_ignore_ascii_case("log")
         && !params.has_function("LOG");
-    if !operators && !logarithm {
+    // A behavioral source is compiled in the root's VM. Freeze PWR at a
+    // QSPICE boundary so a child never adopts its parent's sign convention.
+    let bind_pwr = bind_pwr
+        && body
+            .as_bytes()
+            .windows(3)
+            .any(|part| part.eq_ignore_ascii_case(b"pwr"))
+        && !params.has_function("PWR");
+    if !operators && !logarithm && !bind_pwr {
         return None;
     }
     let mut protector = ProbeProtector::default();
     let protected = protector.protect_with_abort(body, &NoAbort).ok()?;
     let mut tree = params.parse_expression(&protected).ok()?;
     let mut changed = operators;
-    if logarithm {
+    if logarithm || bind_pwr {
         let builtin = match params.expression_dialect() {
             crate::config::ExpressionDialect::Xyce => "LOG10",
             crate::config::ExpressionDialect::Ngspice => "LN",
         };
         let mut stack = vec![&mut tree];
         while let Some(node) = stack.pop() {
+            if bind_pwr
+                && (params.qspice_operators || params.ltspice_operators())
+                && let NetExpr::FnCall { name, args } = node
+                && name == "PWR"
+                && args.len() == 2
+            {
+                let [base, exponent]: [NetExpr; 2] =
+                    std::mem::take(args).try_into().expect("checked arity");
+                *node = magnitude_power(base, exponent);
+                changed = true;
+            }
             match node {
                 NetExpr::FnCall { name, args } => {
-                    if name == "LOG" {
+                    if logarithm && name == "LOG" {
                         *name = builtin.to_owned();
                         changed = true;
+                    }
+                    if bind_pwr && name == "PWR" && args.len() == 2 {
+                        changed = true;
+                        *name = if params.expression_dialect()
+                            == crate::config::ExpressionDialect::Xyce
+                        {
+                            "POW"
+                        } else {
+                            "PWRS"
+                        }
+                        .to_owned();
                     }
                     stack.extend(args);
                 }

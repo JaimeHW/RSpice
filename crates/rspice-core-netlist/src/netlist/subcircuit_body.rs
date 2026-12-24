@@ -55,7 +55,10 @@ impl ExpressionReading {
                 || self.ltspice_operators != params.ltspice_operators()
                 || self.qspice_operators != params.qspice_operators)
         {
-            params.capture_source_expression(expression);
+            params.capture_source_expression(
+                expression,
+                self.qspice_operators != params.qspice_operators,
+            );
         }
     }
 

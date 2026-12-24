@@ -1564,15 +1564,16 @@ impl ParamContext {
 
     /// Preserve the operators and built-in logarithm of a source that will
     /// later be compiled under a different file's expression reading.
-    pub(crate) fn capture_source_expression(&self, expression: &mut String) {
-        if let Some(canonical) = super::behavioral::definition_body("", expression, self) {
+    pub(crate) fn capture_source_expression(&self, expression: &mut String, bind_pwr: bool) {
+        if let Some(canonical) = super::behavioral::definition_body("", expression, self, bind_pwr)
+        {
             *expression = canonical;
         }
     }
 
     /// Define a user function
     pub fn define_function(&mut self, name: &str, args: Vec<String>, body: &str) {
-        let canonical = super::behavioral::definition_body(name, body, self);
+        let canonical = super::behavioral::definition_body(name, body, self, false);
         self.import_function(FunctionDef::new(
             name,
             args,

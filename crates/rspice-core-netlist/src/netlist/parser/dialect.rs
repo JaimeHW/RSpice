@@ -1033,6 +1033,45 @@ mod tests {
     }
 
     #[test]
+    fn qspice_power_rules_follow_the_declaring_file_in_both_directions() {
+        use crate::netlist::expr::prepare_behavioral_expression;
+        for (root, child, local, inside, restored) in [
+            ("rspice", "qspice", 8.0, 4.0, -4.0),
+            ("ngspice", "qspice", 8.0, 4.0, -4.0),
+            ("xyce", "qspice", 8.0, 4.0, -4.0),
+            ("ltspice", "qspice", 8.0, 4.0, 4.0),
+            ("qspice", "ngspice", -8.0, -4.0, 4.0),
+            ("qspice", "rspice", -8.0, -4.0, 4.0),
+            ("qspice", "xyce", 0.0, -4.0, 4.0),
+            ("qspice", "ltspice", 8.0, 4.0, 4.0),
+        ] {
+            let deck = format!(
+                "title\n.options rspice_dialect={root}\n.inc local.inc\n.param outside={{-2**2}}\n.end\n"
+            );
+            let source = format!(
+                ".options rspice_dialect={child}\n.param inside={{-2**2}}\nB1 out 0 V={{pwr(V(in),2)+(-V(in)**2)}}\n"
+            );
+            let netlist = with_sources(&deck, None, &[("local.inc", &source)]);
+            assert_eq!(netlist.params.get("outside"), Some(restored));
+            assert_eq!(netlist.params.get("inside"), Some(inside));
+            let ElementKind::BehavioralVoltage { expression, .. } = &netlist.elements[0].kind
+            else {
+                panic!("missing behavioral source");
+            };
+            let prepared = prepare_behavioral_expression(expression, &netlist.params).unwrap();
+            let ast = crate::expr::parse_expression_strict(&prepared).unwrap();
+            let program = crate::expr::compile(&ast);
+            let mut point = crate::expr::Context::dc(&[-2.0], &[]);
+            point.expression_dialect = netlist.params.expression_dialect();
+            assert_eq!(
+                crate::expr::Vm::new().execute(&program, &point),
+                local,
+                "{root}/{child}: {prepared}"
+            );
+        }
+    }
+
+    #[test]
     fn functions_keep_the_reading_of_their_source() {
         let deck =
             "title\n.inc functions.inc\n.param a={decimal(100)} b={decimal(log(100))}\n.end\n";
