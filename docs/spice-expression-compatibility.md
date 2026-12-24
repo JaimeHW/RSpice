@@ -30,8 +30,8 @@ approximately 4.605170186.
 | QSPICE64 build Oct 27 2026 09:06:44 | 512 | 9 | ln(100) |
 
 The tool version for QSPICE64 comes from the `Command` field of its
-ASCII raw file. These observations alone do not establish support for a
-QSPICE profile.
+ASCII raw file. The LTspice and QSPICE profiles have partial support.
+The results below cover specific input expressions.
 
 ## Reproduce the DC probe
 
@@ -99,11 +99,11 @@ rspice --isolated run operators.cir --no-store --spice-dialect ngspice -f csv -o
 rspice --isolated run operators.cir --no-store --spice-dialect xyce -f csv -o xy.csv
 ```
 
-For the LTspice source rules, insert `.options rspice_source=ltspice`
-after the title in a copy named `lt.cir` and run the following command.
+Use the same file to check the two partial profiles.
 
 ```text
-rspice --isolated run lt.cir --no-store -f csv -o lt.csv
+rspice --isolated run operators.cir --no-store --spice-dialect ltspice -f csv -o lt.csv
+rspice --isolated run operators.cir --no-store --spice-dialect qspice -f csv -o qs.csv
 ```
 
 * Native and ngspice expressions retain caret power. In ngspice,
@@ -122,8 +122,33 @@ rspice --isolated run lt.cir --no-store -f csv -o lt.csv
   0.5. The binary Boolean operators share a level. The measured
   `1|0^1` gives 0 in LTspice and 1 in Xyce. E/G VALUE uses power.
   LTspice behavioral `pwr(-2,3)` gave 8 and `pwr(-4,0.5)` gave 2.
+* QSPICE reads both `^` and `**` as right-associative powers. A unary
+  minus binds first. Both `2^-3^2` and `2**-3**2` gave 512. In parameters
+  and B sources, `pwr(-2,3)` gave 8 and `pwr(-2,0.5)` gave the square
+  root of 2. Use `.options rspice_dialect=qspice` to select this grammar
+  inside a file. A legacy `rspice_source=qspice` setting alone keeps
+  the surrounding expression grammar.
 * For portable powers, write `**` and parenthesize the operands and
   groups. Use `ln` or `log10` to specify the base.
+
+## QSPICE signed inputs
+
+The following operating-point deck checks a negative input and two
+dynamic spellings of a square. The reference gave 9 V at both square
+outputs, 27 V at `mag`, −27 V at `cube`, and approximately 1.73205 V
+at `root`. Changing `Vx` to +3 V keeps both squares at 9 V.
+
+```spice
+* QSPICE power probe
+Vx in 0 -3
+B1 square 0 V={-V(in)**2}
+B2 caret 0 V={-V(in)^2}
+B3 mag 0 V={pwr(V(in),3)}
+B4 cube 0 V={V(in)^3}
+B5 root 0 V={pwr(V(in),0.5)}
+.op
+.end
+```
 
 ## Regression checks and limits
 
