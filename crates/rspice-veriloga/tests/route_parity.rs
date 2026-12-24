@@ -1054,6 +1054,51 @@ endmodule
     }
 }
 
+/// The critical voltage of a junction with a large saturation current is
+/// negative. An iterate between it and zero is not limited; ngspice takes the
+/// logarithm of a negative voltage there.
+#[test]
+fn a_junction_limiter_below_zero_critical_voltage_stays_finite_across_lowerings() {
+    let biases = [-5.0, -0.01, -5.0, -0.05, 1.0];
+    let trace = compare_routes_traced(
+        r#"
+`include "disciplines.vams"
+module route_negative_vcrit(p, n);
+    inout p, n;
+    electrical p, n;
+    real vd;
+    analog begin
+        vd = $limit(V(p, n), "pnjlim", 0.025, -0.06);
+        I(p, n) <+ 0.2 * (exp(vd / 0.025) - 1.0);
+    end
+endmodule
+"#,
+        &[1, 0],
+        0,
+        |probe: &mut Probe| {
+            probe.dc("seed", &[0.0]);
+            for (index, bias) in biases.into_iter().enumerate() {
+                probe.dc(&format!("dc{index}"), &[bias]);
+                probe.observe(&format!("dc{index}"), &["vd"]);
+            }
+        },
+    );
+    let observed = trace
+        .iter()
+        .filter(|entry| entry.key.ends_with(".var.vd"))
+        .map(|entry| entry.value)
+        .collect::<Vec<_>>();
+    let mut iterate = 0.0;
+    let expected = biases.map(|bias| {
+        for _ in 0..2 {
+            iterate = dev_pnjlim(bias, iterate, 0.025, 0.0);
+        }
+        iterate
+    });
+    assert_eq!(observed, expected);
+    assert!(dev_pnjlim(-0.01, -5.0, 0.025, -0.06).is_nan());
+}
+
 // ---------------------------------------------------------------------------
 // Environment and analysis queries
 // ---------------------------------------------------------------------------

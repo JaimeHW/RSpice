@@ -215,15 +215,19 @@ impl Body {
         self.call("exp", vec![limited])
     }
 
-    /// `DEVpnjlim(vnew, vold, vt, vcrit)`.
+    /// `DEVpnjlim(vnew, vold, vt, vcrit)`, with a critical voltage no lower
+    /// than zero. `vt ln(vt / (sqrt(2) Is))` is negative for a junction whose
+    /// saturation current exceeds `vt / sqrt(2)`, and ngspice then takes the
+    /// logarithm of a negative voltage between it and zero. Below zero there
+    /// is no exponential to limit.
     fn pnjlim(&self) -> Expression {
         let (vnew, vold) = (|| self.name(VNEW), || self.name(VOLD));
         let (vt, vcrit) = (|| self.name(ARGUMENTS[0]), || self.name(ARGUMENTS[1]));
         let arg = || self.div(self.sub(vnew(), vold()), vt());
         // `arg > 0` with |vnew - vold| > 2 vt makes arg - 2 positive, `arg <=
-        // 0` makes 2 - arg positive, and vnew > vcrit makes vnew / vt
-        // positive for any physical vcrit; the floor only keeps a branch the
-        // condition rejects finite on a route that evaluates both.
+        // 0` makes 2 - arg positive, and vnew > 0 makes vnew / vt positive;
+        // the floor only keeps a branch the condition rejects finite on a
+        // route that evaluates both.
         let rising = self.add(
             vold(),
             self.mul(
@@ -257,9 +261,13 @@ impl Body {
         let limited = self.binary(
             BinaryOp::And,
             self.gt(vnew(), vcrit()),
-            self.gt(
-                self.call("abs", vec![self.sub(vnew(), vold())]),
-                self.add(vt(), vt()),
+            self.binary(
+                BinaryOp::And,
+                self.gt(vnew(), self.num(0.0)),
+                self.gt(
+                    self.call("abs", vec![self.sub(vnew(), vold())]),
+                    self.add(vt(), vt()),
+                ),
             ),
         );
         self.cond(limited, large_step, reverse)
