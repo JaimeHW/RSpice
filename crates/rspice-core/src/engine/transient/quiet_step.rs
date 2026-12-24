@@ -1,0 +1,564 @@
+//! Steps at which nothing happens but the passage of time.
+//!
+//! The step loop asks at every step which of its many special cases the step
+//! meets: a breakpoint, a restart, a model's event, a prescribed grid, a
+//! recovery. A small circuit spends more time on those questions than on its
+//! equations, and for most of its steps every answer is no. [`QuietSteps`]
+//! takes such steps one after another with the functions the loop itself
+//! uses. A step that turns out not to be quiet, because a breakpoint shapes
+//! it, it does not converge or its truncation error is too large, is left to
+//! the loop, which finds everything as that step's start left it.
+
+use super::bsim4_load::Balance;
+use super::*;
+use crate::circuit::{CircuitData, SourceTimeSide};
+use crate::device::semiconductor::DiodeNonlinearState;
+use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
+
+/// What a run settled before its first step.
+#[derive(Clone, Copy)]
+pub(super) struct QuietRun {
+    /// The integration method of every step, at its second order.
+    pub(super) method: IntegrationMethod,
+    pub(super) trapezoidal: CompanionCoefficients,
+    pub(super) tolerances: NgspiceTruncationTolerances,
+    /// The interpolation tolerances of a stored trapezoidal waveform.
+    pub(super) interpolation: Option<(Value, Value)>,
+    pub(super) hinted_max_step: Value,
+    pub(super) dialect_min_dt: Value,
+    pub(super) practical_min_dt: Value,
+    /// How far a source may move in one step while its cap is on.
+    pub(super) source_ramp_tracking_delta: Value,
+    pub(super) nonlinear_source_ramp_cap_enabled: bool,
+    /// At and below this width the loop watches for a step pinned there.
+    pub(super) watched_dt: Value,
+    pub(super) linear: bool,
+    pub(super) enforce_device_convergence: bool,
+}
+
+/// The loop's own state, which quiet steps advance.
+pub(super) struct QuietState<'a, 'h> {
+    pub(super) circuit: &'a mut CircuitData,
+    pub(super) matrix: &'a mut crate::solver::StaticMatrix,
+    pub(super) load: &'a mut NetworkLoad,
+    pub(super) histories: TransientDeviceHistories<'h>,
+    pub(super) breakpoints: &'a mut BreakpointManager,
+    pub(super) timestep: &'a mut TimestepController,
+    pub(super) lte_estimator: &'a mut LteEstimator,
+    pub(super) time: &'a mut Value,
+    pub(super) solution: &'a mut Vec<Value>,
+    pub(super) candidate: &'a mut Vec<Value>,
+    pub(super) solved: &'a mut Vec<Value>,
+    pub(super) correction_rhs: &'a mut Vec<Value>,
+    pub(super) capacitor_states: &'a mut Vec<CapacitorAcceptedState>,
+    pub(super) step_attempts: &'a mut usize,
+    pub(super) accepted_intervals: &'a mut usize,
+}
+
+/// An accepted point, for its row of the result.
+pub(super) struct QuietPoint<'a, 'h> {
+    pub(super) circuit: &'a mut CircuitData,
+    pub(super) histories: &'a TransientDeviceHistories<'h>,
+    pub(super) solution: &'a [Value],
+    pub(super) time: Value,
+    pub(super) dt: Value,
+}
+
+/// A step found quiet and not yet accepted.
+struct Candidate {
+    dt: Value,
+    time: Value,
+    coeff: CompanionCoefficients,
+    iterations: usize,
+    /// The widest step the truncation error and the diodes' movement allow.
+    limit: Value,
+}
+
+pub(super) struct QuietSteps {
+    run: QuietRun,
+    /// The solution indices of the nonlinear devices' terminals.
+    terminals: Vec<usize>,
+    /// Every diode as the last accepted point left it.
+    settled: Vec<DiodeNonlinearState>,
+    /// Where the solver stood before the first solve of the step being tried,
+    /// once there is one.
+    solver: Option<SolverMark>,
+    /// The solver with the pivots it now has, and where it stood then.
+    pivots: Option<(SolverMark, StaticMatrixSolverCheckpoint)>,
+}
+
+impl QuietSteps {
+    pub(super) fn new(run: QuietRun, terminals: Vec<usize>) -> Self {
+        Self {
+            run,
+            terminals,
+            settled: Vec::new(),
+            solver: None,
+            pivots: None,
+        }
+    }
+
+    /// Take steps from an accepted point until one is not quiet, `interrupted`
+    /// asks for the loop, or `record`, which writes each accepted point's row,
+    /// says the run is over. A step to a time at which a `checkpoint_due` is
+    /// the loop's too. The answer is how many were taken.
+    pub(super) fn take(
+        &mut self,
+        engine: &Engine,
+        mut state: QuietState<'_, '_>,
+        stop_time: Value,
+        checkpoint_due: impl Fn(Value) -> bool,
+        mut interrupted: impl FnMut(usize, Value) -> bool,
+        mut record: impl FnMut(QuietPoint<'_, '_>) -> Result<bool, SimulationError>,
+    ) -> Result<usize, SimulationError> {
+        #[cfg(test)]
+        if tests::WITHHELD.get() {
+            return Ok(0);
+        }
+        let mut taken = 0;
+        while !interrupted(*state.step_attempts, *state.time) {
+            let step = self.attempt(engine, &mut state, stop_time, &checkpoint_due)?;
+            let Some(step) = step else {
+                self.give_up(&mut state)?;
+                break;
+            };
+            self.accept(engine, &mut state, &step)?;
+            taken += 1;
+            let goes_on = record(QuietPoint {
+                circuit: state.circuit,
+                histories: &state.histories,
+                solution: state.solution,
+                time: step.time,
+                dt: step.dt,
+            })?;
+            self.propose_next(engine, &mut state, &step);
+            if !goes_on {
+                break;
+            }
+        }
+        #[cfg(test)]
+        tests::TAKEN.set(tests::TAKEN.get() + taken);
+        Ok(taken)
+    }
+
+    /// Leave the diodes and the solver as they were before the step that is
+    /// the loop's to take. Everything else a step's solves write, the loop's
+    /// own start of the step writes anew.
+    fn give_up(&mut self, state: &mut QuietState<'_, '_>) -> Result<(), SimulationError> {
+        let Some(mark) = self.solver.take() else {
+            return Ok(());
+        };
+        let settled = std::mem::take(&mut self.settled);
+        state.circuit.diodes.restore_nonlinear_state(settled);
+        state.matrix.close_newton_solve();
+        if let Some((_, pivots)) = &self.pivots
+            && state.matrix.solver_mark() != mark
+        {
+            state.matrix.return_solver_to(mark, pivots)?;
+        }
+        Ok(())
+    }
+
+    /// Solve the next step, or None where it is the loop's to take.
+    fn attempt(
+        &mut self,
+        engine: &Engine,
+        state: &mut QuietState<'_, '_>,
+        stop_time: Value,
+        checkpoint_due: &impl Fn(Value) -> bool,
+    ) -> Result<Option<Candidate>, SimulationError> {
+        let QuietRun {
+            method,
+            tolerances,
+            linear,
+            ..
+        } = self.run;
+        self.solver = None;
+        let circuit = &mut *state.circuit;
+        let (from, dt) = (*state.time, state.timestep.dt());
+        let time = canonical_transient_step_time(from, dt, stop_time);
+        if time >= stop_time
+            || dt >= stop_time - from
+            || dt <= self.run.watched_dt
+            || checkpoint_due(time)
+            || !state.breakpoints.leaves_step_alone(from, dt)
+        {
+            return Ok(None);
+        }
+        let biased = Engine::source_biased_step(
+            circuit,
+            (from, time),
+            dt,
+            stop_time - from,
+            false,
+            self.run.source_ramp_tracking_delta,
+            StepBiasFloors {
+                practical_min_dt: self.run.practical_min_dt,
+                preferred_min_dt: state.timestep.preferred_min_dt(),
+                recovery_cap_enabled: false,
+                nonlinear_source_ramp_cap_enabled: self.run.nonlinear_source_ramp_cap_enabled,
+            },
+        );
+        if biased != dt {
+            return Ok(None);
+        }
+        let (previous_dt, before_dt) = (
+            state.histories.mosfet.accepted_dt_prev,
+            state.histories.mosfet.accepted_dt_prev_prev,
+        );
+        let coeff = if method == IntegrationMethod::Trapezoidal {
+            self.run.trapezoidal
+        } else {
+            CompanionCoefficients::for_method_with_previous_step(method, dt, previous_dt)
+        };
+
+        let load = &mut *state.load;
+        load.begin_attempt(circuit, time, dt, &coeff, SourceTimeSide::Published);
+        let candidate = &mut *state.candidate;
+        if !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate) {
+            return Ok(None);
+        }
+        circuit.enforce_ideal_voltage_constraint_values(candidate, load.source_voltages())?;
+        if candidate.iter().any(|value| !value.is_finite()) {
+            return Ok(None);
+        }
+
+        let mark = state.matrix.solver_mark();
+        if !(self.pivots.as_ref()).is_some_and(|(at, _)| at.same_pivots(mark)) {
+            let Ok(pivots) = state.matrix.capture_solver_checkpoint() else {
+                return Ok(None);
+            };
+            self.pivots = Some((mark, pivots));
+        }
+        self.solver = Some(mark);
+        circuit
+            .diodes
+            .nonlinear_state_snapshot_into(&mut self.settled);
+
+        let criteria = engine.transient_device_convergence_criteria();
+        let history = &*state.histories.diode;
+        let mut iterations = 0;
+        loop {
+            if iterations == engine.transient_newton_iteration_budget(false) {
+                return Ok(None);
+            }
+            iterations += 1;
+            load.assemble(
+                circuit,
+                history,
+                criteria,
+                candidate,
+                state.matrix,
+                state.correction_rhs,
+            );
+            let solved = &mut *state.solved;
+            if Engine::solve_transient_newton_iteration(
+                state.matrix,
+                state.correction_rhs,
+                solved,
+                false,
+            )
+            .is_err()
+            {
+                return Ok(None);
+            }
+            Engine::add_iterate(solved, candidate);
+            if solved.iter().any(|value| !value.is_finite()) {
+                return Ok(None);
+            }
+            if linear {
+                candidate.copy_from_slice(solved);
+                break;
+            }
+            let settled = engine.transient_newton_update_convergence_met(
+                candidate,
+                solved,
+                circuit.num_nodes(),
+                None,
+                iterations,
+            );
+            candidate.copy_from_slice(solved);
+            load.evaluate(circuit, history, criteria, candidate);
+            if !settled || (self.run.enforce_device_convergence && !load.devices_converged()) {
+                continue;
+            }
+            match load.balance(engine, circuit) {
+                Balance::Within => break,
+                Balance::Open => return Ok(None),
+                Balance::Outside => {}
+            }
+        }
+
+        let step = TruncationStep {
+            method,
+            trap_order: 2,
+            dt,
+            coeff,
+        };
+        let crosses_edge = state.breakpoints.crosses_edge_from(from);
+        let usable = |limit: &Value| limit.is_finite() && *limit > 0.0;
+        let capacitor_limit = if circuit.capacitors.is_empty() {
+            None
+        } else {
+            Engine::capacitor_ngspice_truncation_limit(
+                circuit,
+                candidate,
+                self.run.interpolation.filter(|_| !crosses_edge),
+                step,
+                (previous_dt, before_dt),
+                tolerances,
+                Some(state.capacitor_states),
+            )
+            .filter(usable)
+        };
+        let diode_limit = if circuit.diodes.is_empty() {
+            None
+        } else {
+            load.diode_truncation_limit(candidate, step, history, tolerances)
+                .flatten()
+                .filter(usable)
+        };
+        // Without it the loop weighs the step by its estimate of the voltages.
+        if !Engine::ngspice_device_truncation_covers_transient_lte(
+            circuit,
+            capacitor_limit,
+            None,
+            None,
+            None,
+            diode_limit,
+            None,
+            None,
+            None,
+        ) {
+            return Ok(None);
+        }
+        let activity_limit = if crosses_edge {
+            None
+        } else {
+            Engine::nonlinear_terminal_activity_limit(
+                &self.terminals,
+                state.solution,
+                candidate,
+                dt,
+                engine.config.transient_node_activity_bound,
+            )
+        };
+        let limit = Engine::min_truncation_limit(
+            Engine::min_truncation_limit(capacitor_limit, diode_limit),
+            activity_limit,
+        );
+        let Some(limit) = limit else {
+            return Ok(None);
+        };
+        if Engine::should_retry_ngspice_charge_truncation(limit, dt) {
+            return Ok(None);
+        }
+        Ok(Some(Candidate {
+            dt,
+            time,
+            coeff,
+            iterations,
+            limit,
+        }))
+    }
+
+    /// Make the solved step the run's last accepted point.
+    fn accept(
+        &mut self,
+        engine: &Engine,
+        state: &mut QuietState<'_, '_>,
+        step: &Candidate,
+    ) -> Result<(), SimulationError> {
+        state.matrix.close_newton_solve();
+        let circuit = &mut *state.circuit;
+        *state.step_attempts = state.step_attempts.saturating_add(1);
+        engine.record_convergence(|quality| {
+            quality.total_iterations = quality.total_iterations.saturating_add(step.iterations);
+        });
+        let projected = circuit
+            .voltage_sources
+            .enforce_voltage_constraint_values(state.candidate, state.load.source_voltages())?;
+        if projected && circuit.has_nonlinear_devices() {
+            engine.update_transient_nonlinear_devices(
+                circuit,
+                state.matrix.team(),
+                state.candidate,
+            )?;
+        }
+        *state.time = step.time;
+        raise_floor_to_accepted_clock(
+            self.run.dialect_min_dt,
+            step.time,
+            state.timestep,
+            circuit,
+            state.breakpoints,
+        );
+        Engine::commit_network_history(
+            circuit,
+            (state.candidate, step.dt, &step.coeff),
+            &mut state.histories,
+            state.capacitor_states,
+            state.load.junctions_at(state.candidate, step.dt),
+        );
+        state.lte_estimator.record(state.candidate, step.dt);
+        state.solution.clone_from(state.candidate);
+        *state.accepted_intervals = state.accepted_intervals.checked_add(1).ok_or_else(|| {
+            SimulationError::Circuit("transient accepted-interval count overflowed".to_string())
+        })?;
+        Ok(())
+    }
+
+    /// Propose the width of the step after an accepted one.
+    fn propose_next(&self, engine: &Engine, state: &mut QuietState<'_, '_>, step: &Candidate) {
+        let QuietRun { method, linear, .. } = self.run;
+        let timestep = &mut *state.timestep;
+        let max_step = engine.transient_device_max_timestep(
+            state.circuit,
+            step.time,
+            self.run.hinted_max_step,
+        );
+        timestep.set_max_dt(max_step);
+        Engine::recover_timestep_after_accepted_step(
+            timestep,
+            state.lte_estimator,
+            state.solution,
+            TruncationStep {
+                method,
+                trap_order: 2,
+                dt: step.dt,
+                coeff: step.coeff,
+            },
+            max_step,
+            SourceActivityRecovery {
+                is_strictly_linear_transient: linear,
+                expected_source_delta: 0.0,
+                source_activity_growth_cap_enabled: false,
+                // The truncation limits answer for the step's error.
+                accepted_scale: Some(state.lte_estimator.recommend_scale(0.0)),
+            },
+        );
+        Engine::hold_next_step_to(timestep, step.limit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Netlist, SimulationConfig};
+
+    thread_local! {
+        pub(super) static WITHHELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    const FOLLOWER: &str = "\
+Driven RC
+V1 in 0 SIN(0 1 1meg)
+R1 in out 1k
+C1 out 0 0.1n
+.end
+";
+    const LADDER: &str = "\
+Pulsed ladder
+V1 in 0 PULSE(0 1 0.1u 20n 20n 0.4u 1u)
+R1 in a 1k
+C1 a 0 30p
+R2 a b 2k
+C2 b 0 20p
+.end
+";
+    const BRIDGE: &str = "\
+Diode bridge
+V1 p n SIN(0 20 1meg)
+D1 p out rect
+D2 low p rect
+D3 n out rect
+D4 low n rect
+C1 out low 5n
+R1 out low 1k
+R2 n 0 1meg
+R3 low 0 1meg
+.model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45
+.end
+";
+    const MULTIPLIER: &str = "\
+Voltage multiplier
+V1 a 0 SIN(0 20 1meg)
+R1 a in 0.1
+C1 in c 10n
+D1 0 c rect
+C2 0 d 10n
+D2 c d rect
+C3 c e 10n
+D3 d e rect
+.model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45 TT=1n
+.end
+";
+
+    /// A run is the same to the last bit whichever of the two loops takes its
+    /// quiet steps: every accepted point, and the step proposal, histories and
+    /// controllers its checkpoints hold.
+    #[test]
+    fn quiet_steps_are_the_loops_own_steps() {
+        let bits =
+            |values: &[Value]| -> Vec<u64> { values.iter().map(|value| value.to_bits()).collect() };
+        // Its source moves further in most steps than one step may follow, so
+        // the loop shortens those and the two take turns.
+        let overdriven = MULTIPLIER.replace("SIN(0 20", "SIN(0 50");
+        for (deck, mostly_quiet) in [
+            (FOLLOWER, true),
+            (LADDER, true),
+            (BRIDGE, true),
+            (MULTIPLIER, true),
+            (&overdriven, false),
+        ] {
+            let title = deck.lines().next().unwrap_or_default();
+            for method in ["trap", "gear"] {
+                for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+                    let deck = deck.replace(".end\n", &format!(".options method={method}\n.end\n"));
+                    let netlist = Netlist::parse(&deck).expect("deck parses");
+                    let engine =
+                        Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+                    let run = |withheld| {
+                        WITHHELD.set(withheld);
+                        TAKEN.set(0);
+                        let run = engine
+                            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                                &netlist,
+                                2.0e-6,
+                                2.0e-9,
+                                TransientStartupMode::OperatingPoint,
+                                &[0.31e-6, 0.77e-6, 1.234e-6, 1.9e-6],
+                                &NoAbort,
+                            )
+                            .expect("deck runs");
+                        WITHHELD.set(false);
+                        (run, TAKEN.get())
+                    };
+                    let ((quiet, saved), taken) = run(false);
+                    let ((plain, plain_saved), none) = run(true);
+                    let case = format!("{title}, {method}, {dialect:?}, {mostly_quiet}");
+                    assert_eq!(none, 0);
+                    let points = quiet.time.len();
+                    assert_eq!(
+                        2 * taken > points,
+                        mostly_quiet,
+                        "{case}: {taken} of {points}"
+                    );
+                    assert!(taken > 0, "{case}");
+                    assert_eq!(bits(&quiet.time), bits(&plain.time), "{case}");
+                    assert_eq!(bits(&quiet.step_sizes), bits(&plain.step_sizes), "{case}");
+                    for (quiet, plain) in (quiet.voltages.iter())
+                        .chain(&quiet.branch_currents)
+                        .zip(plain.voltages.iter().chain(&plain.branch_currents))
+                    {
+                        assert_eq!(bits(quiet), bits(plain), "{case}");
+                    }
+                    assert_eq!(saved.len(), 4);
+                    // The shortest text that reads back as the same number.
+                    assert_eq!(format!("{saved:?}"), format!("{plain_saved:?}"), "{case}");
+                }
+            }
+        }
+    }
+}

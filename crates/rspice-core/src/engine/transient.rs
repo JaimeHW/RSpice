@@ -1220,9 +1220,11 @@ mod derivative_chains;
 mod energy_ledger;
 mod interpolant;
 mod network_load;
+mod quiet_step;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
 use network_load::{Junction, NetworkLoad};
+use quiet_step::{QuietPoint, QuietRun, QuietState, QuietSteps};
 pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
@@ -8333,6 +8335,7 @@ impl Engine {
         // broader recovery budget used by the native/ngspice paths.
         let mut xyce_step_failure_count = 0_usize;
         let mut total_step_attempts = 0_usize;
+        let mut total_quiet_steps = 0_usize;
         let mut stale_accept_count = 0;
         // Recovery events left before the force-accept caps disarm; see
         // `FORCE_ACCEPT_COOLDOWN_RETRIES`.
@@ -9243,9 +9246,144 @@ impl Engine {
                 }
             };
         }
+        // What a step's special cases need and this run does not have.
+        let mut quiet_steps = fixed_method
+            .filter(|method| {
+                matches!(
+                    method,
+                    IntegrationMethod::Trapezoidal | IntegrationMethod::Gear2
+                ) && network_load.is_some()
+                    && native_predictor_local
+                    && locked_grid.is_none()
+                    && model_min_dt == 0.0
+                    && initial_solution_mode != startup::InitialSolutionMode::LinearizedSeed
+                    && !prefer_dense_solver
+                    && !mixed_crossings_hold_estimator
+                    && !has_exact_transient_history
+                    && physical_sources.is_none()
+                    && conduction_changes.is_none()
+                    && transient_noise.is_none()
+                    && circuit.transient_device_noise().is_none()
+                    && current_limits.is_empty()
+                    && energy.is_none()
+                    && steady.is_none()
+                    && fft_recorder.is_none()
+                    && state_capture.is_none()
+            })
+            .map(|method| {
+                let trapezoidal = method == IntegrationMethod::Trapezoidal;
+                QuietSteps::new(
+                    QuietRun {
+                        method,
+                        trapezoidal: modified_trapezoidal_coefficients,
+                        tolerances: NgspiceTruncationTolerances {
+                            reltol: transient_lte_reltol,
+                            current_abstol: self.current_abstol(),
+                            charge_abstol: self.charge_abstol(),
+                            trtol: self.transient_trtol(),
+                        },
+                        interpolation: storage_interpolation_relative
+                            .filter(|_| trapezoidal)
+                            .map(|relative| (relative, transient_lte_abstol)),
+                        hinted_max_step,
+                        dialect_min_dt,
+                        practical_min_dt: practical_min,
+                        source_ramp_tracking_delta,
+                        nonlinear_source_ramp_cap_enabled,
+                        watched_dt: livelock_dt_ceiling,
+                        linear: is_strictly_linear_transient,
+                        enforce_device_convergence,
+                    },
+                    nonlinear_terminal_solution_indices.clone(),
+                )
+            });
+
         // A caller's sink out of disk or memory ends the run at the accepted point whose row it
         // refused, before another step or event is taken.
         while !rows.stopped() && !transient_horizon_reached(self.config.spice_dialect, t, tstop) {
+            if let (Some(quiet), Some(load)) = (quiet_steps.as_mut(), network_load.as_mut())
+                && trap_order == 2
+                && retry_count == 0
+                && !analysis_first_step_pending
+                && !(resume_is_restart_normalized && rows.points() == 1)
+                && lte_warmup_skips == 0
+                && !restart_pending
+                && !merit_retry_pending
+                && force_accept_cooldown == 0
+                && next_trapezoid_step == TrapezoidStep::Plain
+            {
+                let taken = quiet.take(
+                    self,
+                    QuietState {
+                        circuit: &mut circuit,
+                        matrix: &mut matrix,
+                        load,
+                        histories: TransientDeviceHistories {
+                            bjt: &mut bjt_history,
+                            jfet: &mut jfet_history,
+                            diode: &mut diode_history,
+                            mosfet: &mut mosfet_history,
+                            vdmos: &mut vdmos_history,
+                            b3soi: &mut b3soi_history,
+                            bsim3: &mut bsim3_history,
+                            bsim4: &mut bsim4_history,
+                        },
+                        breakpoints: &mut breakpoints,
+                        timestep: &mut timestep,
+                        lte_estimator: &mut lte_estimator,
+                        time: &mut t,
+                        solution: &mut solution,
+                        candidate: &mut new_solution,
+                        solved: &mut linear_solution,
+                        correction_rhs: &mut correction_rhs,
+                        capacitor_states: &mut capacitor_accepted_states_scratch,
+                        step_attempts: &mut total_step_attempts,
+                        accepted_intervals: &mut accepted_interval_count,
+                    },
+                    tstop,
+                    |time| {
+                        Self::scheduled_checkpoint_is_due(
+                            scheduled_checkpoint_times,
+                            scheduled_checkpoint_cursor,
+                            time,
+                        )
+                    },
+                    // The loop below stops an aborted run and logs progress.
+                    |step_attempts, time| {
+                        step_attempts.is_multiple_of(ABORT_CHECK_INTERVAL) && {
+                            abort.observe_progress((time / tstop).clamp(0.0, 1.0));
+                            abort.is_aborted()
+                                || last_progress_log
+                                    .as_ref()
+                                    .is_some_and(|started| started.elapsed().as_secs() >= 2)
+                        }
+                    },
+                    |point: QuietPoint<'_, '_>| {
+                        record_accepted_row!(
+                            point.circuit,
+                            point.solution,
+                            point.time,
+                            point.dt,
+                            point.histories.sample_sources(
+                                SourceTimeSide::Published,
+                                &derived_branch_currents
+                            )
+                        );
+                        commit_accepted_row!(point.circuit, point.time);
+                        Ok(!rows.stopped())
+                    },
+                )?;
+                if taken > 0 {
+                    published_row_is_not_restart_state = false;
+                    stale_accept_count = 0;
+                    livelock_streak = 0;
+                    sub_minimum_activation_streak = 0;
+                    total_quiet_steps += taken;
+                }
+                if rows.stopped() {
+                    break;
+                }
+            }
             let attempt_top_start = DiagnosticTimer::start(diagnostic_timing_enabled);
             mosfet_caps_valid = false;
             capacitor_accepted_states_valid = false;
@@ -15448,8 +15586,9 @@ impl Engine {
         }
         let transient_wall = transient_wall_start.elapsed();
         log::debug!(
-            "Transient Newton phases: {} step attempts, {} Newton iterations, {} merit trials, {} merit retries, {} failed attempts (v={} d={} r={}), top {:.3}s, setup {:.3}s, stamp {:.3}s, solve {:.3}s, merit {:.3}s, postsolve {:.3}s, postloop {:.3}s, trunc {:.3}s, trap-trial {:.3}s, acceptance {:.3}s, tail {:.3}s, middle {:.3}s, other {:.3}s (wall {:.3}s)",
+            "Transient Newton phases: {} step attempts ({} quiet), {} Newton iterations, {} merit trials, {} merit retries, {} failed attempts (v={} d={} r={}), top {:.3}s, setup {:.3}s, stamp {:.3}s, solve {:.3}s, merit {:.3}s, postsolve {:.3}s, postloop {:.3}s, trunc {:.3}s, trap-trial {:.3}s, acceptance {:.3}s, tail {:.3}s, middle {:.3}s, other {:.3}s (wall {:.3}s)",
             total_step_attempts,
+            total_quiet_steps,
             self.convergence_quality()
                 .total_iterations
                 .saturating_sub(newton_iterations_at_start),
