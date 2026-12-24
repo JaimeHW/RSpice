@@ -178,7 +178,7 @@ pub(super) fn compatibility_refusal(
     use NumericOverrideOption as O;
     match (options.compatibility, option) {
         (
-            C::BestAvailable | C::Ngspice,
+            C::BestAvailable | C::Ngspice | C::Ltspice | C::Qspice,
             O::TransientNewtonReltol
             | O::TransientNewtonAbstol
             | O::TransientNewtonUpdateBound

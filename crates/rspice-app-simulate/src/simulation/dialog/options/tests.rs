@@ -63,6 +63,14 @@ fn simulation_compatibility_survives_draft_persistence_and_execution_routes() {
             &restored.to_spice_options(27.0),
         );
         let parsed = rspice_core::Netlist::parse(&deck).unwrap();
+        assert_eq!(
+            parsed
+                .ast_overlay()
+                .input_profile
+                .name()
+                .to_ascii_uppercase(),
+            compatibility.option_value().unwrap_or("XYCE")
+        );
         let engine = rspice_simulation::netlist_preparation::build_engine_config(&parsed);
         let expected = compatibility
             .core_override()
@@ -722,5 +730,35 @@ fn solver_options_preserve_changes_adjacent_to_defaults() {
             authored.to_bits(),
             "{name} lost the authored change"
         );
+    }
+}
+
+#[test]
+fn explicit_source_profile_preserves_imported_sampling_and_overrides_source_defaults() {
+    use rspice_simulation_contract::options::SourceSimulator;
+    for (compatibility, imported, expected) in [
+        (
+            SimulationCompatibility::Ltspice,
+            SourceSimulator::Qspice,
+            "ltspice",
+        ),
+        (
+            SimulationCompatibility::Qspice,
+            SourceSimulator::Ltspice,
+            "qspice",
+        ),
+    ] {
+        let options = SimulationOptions {
+            compatibility,
+            source_simulator: imported,
+            ..Default::default()
+        };
+        let source = format!(
+            "* imported\n{}\n.op\n.end\n",
+            options.to_spice_options(27.0)
+        );
+        let parsed = rspice_core::Netlist::parse(&source).unwrap();
+        assert_eq!(parsed.ast_overlay().input_profile.name(), expected);
+        assert!(source.contains("RSPICE_STATISTICS=SAMPLE"));
     }
 }

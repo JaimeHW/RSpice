@@ -359,7 +359,7 @@ impl Choice {
             Self::Bypass => "Device bypass",
             Self::Method => "Default method",
             Self::Solver => "Solver",
-            Self::Behaviour => "Behaviour",
+            Self::Behaviour => "Netlist dialect",
         }
     }
 
@@ -447,6 +447,9 @@ impl Choice {
     }
 
     fn hover(self, netlist_test: bool) -> String {
+        if matches!(self, Self::Behaviour) {
+            return "How to read the root netlist. Libraries can declare their own dialect. LTspice and QSPICE support covers selected expressions and source defaults.".to_owned();
+        }
         format!(
             "{}, default {}",
             self.option(),
@@ -682,7 +685,7 @@ const RIGHT: [Section; 3] = [
         ],
     ),
     (
-        "Temperature and compatibility",
+        "Temperature and netlist",
         &[
             Row::Typed(Field::Tnom),
             Row::Chosen(Choice::Behaviour),
@@ -948,12 +951,18 @@ mod tests {
 
     /// Behaviour offers "As the netlist says" only on a netlist test, whose
     /// deck may state a policy of its own; a test drawn from a schematic has
-    /// none, and offers RSpice and the two compatible dialects.
+    /// none and starts with RSpice.
     #[test]
     fn as_the_netlist_says_is_offered_only_on_a_netlist_test() {
         assert_eq!(
             Choice::Behaviour.offered(false),
-            ["RSpice", "ngspice compatible", "Xyce compatible"]
+            [
+                "RSpice",
+                "ngspice",
+                "Xyce",
+                "LTspice (partial)",
+                "QSPICE (partial)"
+            ]
         );
         let netlist = Choice::Behaviour.offered(true);
         assert!(
