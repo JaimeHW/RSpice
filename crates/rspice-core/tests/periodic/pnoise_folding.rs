@@ -137,7 +137,7 @@ r1 out 0 1e12
 }
 
 #[test]
-fn pnoise_rshunt_is_one_physical_source_per_electrical_node_and_uses_dialect_constants() {
+fn pnoise_rshunt_is_one_physical_source_per_electrical_node_and_uses_si_constants() {
     let resistance = 1.0e3;
     let netlist = Netlist::parse(
         "physical RSHUNT pnoise\n\
@@ -146,13 +146,11 @@ fn pnoise_rshunt_is_one_physical_source_per_electrical_node_and_uses_dialect_con
          .end\n",
     )
     .expect("RSHUNT deck parses");
-    for (dialect, boltzmann) in [
-        (SpiceDialect::BestAvailable, 1.380649e-23),
-        (SpiceDialect::Ngspice, 1.38064852e-23),
-        (
-            SpiceDialect::Xyce,
-            rspice_core::constants::PhysicalConstants::XYCE_7_10.boltzmann,
-        ),
+    let boltzmann = 1.380_649e-23;
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
     ] {
         let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
             .run_pnoise(&netlist, 1.0e6, &[0.0], "out", None, None, 0)

@@ -5,6 +5,7 @@
 //! bare diode at the bias given. LTspice's and RSpice's thermal voltages
 //! differ by 1.4e-6, which bounds the agreement.
 
+use rspice_core::config::DiodeConstants;
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 
@@ -26,9 +27,19 @@ fn diode_current_at(
          .temp {temperature}\n.op\n.end\n"
     );
     let netlist = Netlist::parse(&deck).expect("deck parses");
-    let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-        .run_dc_op(&netlist)
-        .unwrap_or_else(|error| panic!("op failed: {error}\n{deck}"));
+    // Match the k/q of the recorded instrument. The geometric LEVEL=3
+    // reference is also ngspice-46, even when exercising the native parser.
+    let diode_constants = if dialect == SpiceDialect::Ngspice || model.starts_with("level=3 ") {
+        DiodeConstants::Codata2014
+    } else {
+        DiodeConstants::Si
+    };
+    let result = Engine::new(SimulationConfig {
+        diode_constants,
+        ..SimulationConfig::default().with_spice_dialect(dialect)
+    })
+    .run_dc_op(&netlist)
+    .unwrap_or_else(|error| panic!("op failed: {error}\n{deck}"));
     -result
         .branch_current_named("v1")
         .unwrap_or_else(|| panic!("missing v1 branch in {:?}", result.branch_names))
