@@ -58,6 +58,7 @@ mod card_binding;
 mod chebyshev_synthesis;
 mod command_parsers;
 mod commands;
+pub(crate) mod dialect;
 mod forward_params;
 mod option_names;
 mod root_redefinitions;
@@ -950,6 +951,17 @@ fn parse_netlist_impl(
         return Ok((netlist, ParserTemperatures::default()));
     }
     let body_start = usize::from(implicit_title.is_none());
+    let caller_dialect = options.spice_dialect;
+    let caller_expressions = options.expression_dialect;
+    let mut options = options;
+    let dialect_warning = dialect::resolve(
+        input,
+        &original_lines,
+        body_start,
+        source_schedule.as_ref(),
+        &mut options,
+        abort,
+    )?;
     let xyce_syntax = options.expression_dialect == ExpressionDialect::Xyce;
     let allow_non_semicolon_comments = !xyce_syntax;
     // A source that never spells `.PREPROCESS` selects no root policy and
@@ -992,6 +1004,7 @@ fn parse_netlist_impl(
     // an out-of-band title and parsing begins at physical line one.
     let title = implicit_title.map_or_else(|| lines[0].to_string(), str::to_owned);
     let mut state = ParseState::new();
+    state.diagnostics.extend(dialect_warning);
     if let Some(redefinitions) = replay.redefinitions.as_deref() {
         state.root_redefinitions = redefinitions.begin_pass();
     }
@@ -1107,14 +1120,7 @@ fn parse_netlist_impl(
         state.params.set_random_seed(seed);
         log::info!("statistical expression functions seeded with {seed} (.options seed)");
     }
-    // The dialect governs readings anywhere in the deck, so a deck's own
-    // `.options rspice_dialect=` counts wherever it appears; an explicit
-    // option (`--spice-dialect`) wins, as it does for the simulation.
-    state.spice_dialect = match options.spice_dialect {
-        Some(dialect) => dialect,
-        None => prescan_deck_word_option(scanned_options, "RSPICE_DIALECT", spice_dialect_named)?
-            .unwrap_or_default(),
-    };
+    state.spice_dialect = options.spice_dialect.unwrap_or_default();
     state.params.set_exp_train_dialect(
         prescan_deck_word_option(
             scanned_options,
@@ -1180,6 +1186,9 @@ fn parse_netlist_impl(
         state.startup_cards.prefer_error(&state, error, abort)
     })?;
 
+    // Child declarations and losing root declarations have no authority
+    // over consumers of the effective deck options.
+    state.options.spice_dialect = options.spice_dialect;
     if let Some(seed) = options.statistical_seed {
         state.options.seed = Some(seed);
     }
@@ -1334,6 +1343,8 @@ fn parse_netlist_impl(
         root_eof.unwrap_or_else(|| NetlistSourceLocation::in_memory(lines.len() + 1)),
         abort,
     )?;
+    netlist.ast_overlay.caller_dialect = caller_dialect;
+    netlist.ast_overlay.caller_expressions = caller_expressions;
     netlist.skip_unreferenced_models = options.skip_unreferenced_models;
     // Every card is read now, so a Xyce `YADC` can take its width from its card.
     elements::lower_xyce_adcs(&mut netlist)?;
@@ -3199,7 +3210,7 @@ fn apply_deferred_source_boundaries(
     let mut root_eof = None;
     for event in deferred_source_boundaries.drain(..) {
         match event {
-            ExpandedSourceItem::EnterSource { path } => {
+            ExpandedSourceItem::EnterSource { path, .. } => {
                 active_sources.push(ActiveSourceFrame {
                     path,
                     entry_subckt_depth: state.open_subcircuits().count(),

@@ -39,6 +39,7 @@ pub use expanded_lines::ExpandedLineMap;
 pub(crate) enum ExpandedSourceItem {
     EnterSource {
         path: PathBuf,
+        declaration: Option<super::parser::dialect::Declaration>,
     },
     Line {
         text: String,
@@ -411,6 +412,8 @@ pub struct IncludeProcessor {
     /// does: Xyce stops reading that source there, ngspice comments the card
     /// out and reads on.
     expression_dialect: ExpressionDialect,
+    caller_dialect: Option<crate::config::SpiceDialect>,
+    read_as_include: bool,
     /// Top-level Spectre names read so far in this expansion. An included
     /// Spectre source shares the deck's top level, so two of its files that
     /// spell one name in two cases are refused as one file would be.
@@ -928,6 +931,8 @@ impl IncludeProcessor {
             current_depth: 0,
             resolved_dependencies: Vec::new(),
             expression_dialect: ExpressionDialect::default(),
+            caller_dialect: None,
+            read_as_include: false,
             spectre_names: super::spectre_adapter::SpectreDeckNames::default(),
             source_text_filter: None,
             prepared_sources: HashMap::new(),
@@ -999,6 +1004,11 @@ impl IncludeProcessor {
         self.prepared_sources
             .insert(path.to_path_buf(), Arc::clone(&source));
         Ok(source)
+    }
+
+    pub(crate) fn set_root_reading(&mut self, options: &super::NetlistParseOptions) {
+        self.caller_dialect = options.spice_dialect;
+        self.read_as_include = options.read_as_include;
     }
 
     /// Read included sources under `dialect`'s rules.
@@ -1982,9 +1992,42 @@ impl IncludeProcessor {
         strip_end_cards: bool,
         abort: &dyn AbortSignal,
     ) -> Result<ExpandedSource, ParseWithAbortError> {
+        use super::parser::dialect;
+        let declaration = if dialect::may_declare(&source.text) {
+            let (selected, _) = read_library_sections(&source.text, selected_section.as_slice())?;
+            let body_start = usize::from(
+                !strip_end_cards && !self.read_as_include && source.spectre_names.is_none(),
+            );
+            dialect::declaration(&selected.lines().collect::<Vec<_>>(), body_start, abort).map_err(
+                |error| {
+                    map_abort_parse_error(error, |error| match error {
+                        ParseError::Syntax { line, message } => ParseError::Syntax {
+                            line,
+                            message: format!(
+                                "{}:{line}: {message}",
+                                display_source_path(current_path)
+                            ),
+                        },
+                        other => other,
+                    })
+                },
+            )?
+        } else {
+            None
+        };
+        let previous = self.expression_dialect;
+        let override_dialect = if strip_end_cards {
+            None
+        } else {
+            self.caller_dialect
+        };
+        if let Some(dialect) = override_dialect.or(declaration.map(|d| d.dialect)) {
+            self.expression_dialect = dialect::expression_dialect(dialect);
+        }
         let mut missing = Vec::new();
         let expanded = self.expand_lines_noting_missing(
             source,
+            declaration,
             current_path,
             selected_section,
             require_selected_section,
@@ -1992,6 +2035,7 @@ impl IncludeProcessor {
             &mut missing,
             abort,
         );
+        self.expression_dialect = previous;
         if missing.is_empty() || matches!(expanded, Err(ParseWithAbortError::Aborted)) {
             return expanded;
         }
@@ -2007,6 +2051,7 @@ impl IncludeProcessor {
     fn expand_lines_noting_missing(
         &mut self,
         source: &PreparedSource,
+        declaration: Option<super::parser::dialect::Declaration>,
         current_path: &Path,
         selected_section: Option<&str>,
         require_selected_section: bool,
@@ -2029,6 +2074,7 @@ impl IncludeProcessor {
         .map_err(ParseError::from)?;
         let mut result = ExpandedSource::default();
         result.items.push(ExpandedSourceItem::EnterSource {
+            declaration,
             path: current_path.to_path_buf(),
         });
         let mut inline_sections = InlineLibrarySections::default();
@@ -2990,6 +3036,7 @@ mod tests {
             mapped.items,
             vec![
                 ExpandedSourceItem::EnterSource {
+                    declaration: None,
                     path: deck_path.clone(),
                 },
                 ExpandedSourceItem::Line {
@@ -2997,6 +3044,7 @@ mod tests {
                     origin: NetlistSourceLocation::in_file(&deck_path, 1),
                 },
                 ExpandedSourceItem::EnterSource {
+                    declaration: None,
                     path: child_canonical.clone(),
                 },
                 ExpandedSourceItem::Line {
@@ -3004,6 +3052,7 @@ mod tests {
                     origin: NetlistSourceLocation::in_file(&child_canonical, 1),
                 },
                 ExpandedSourceItem::EnterSource {
+                    declaration: None,
                     path: leaf_canonical.clone(),
                 },
                 ExpandedSourceItem::Line {

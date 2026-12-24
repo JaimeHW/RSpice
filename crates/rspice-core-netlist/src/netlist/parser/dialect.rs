@@ -1,0 +1,272 @@
+//! A source declares its reading before includes or even inline comments are
+//! interpreted. Scan only literal, unconditional .OPTIONS assignments in the
+//! selected source. Never derive a parent's reading from the expanded text.
+use super::*;
+use crate::config::SpiceDialect;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Declaration {
+    pub(crate) dialect: SpiceDialect,
+    pub(crate) line: usize,
+}
+
+pub(crate) fn expression_dialect(dialect: SpiceDialect) -> ExpressionDialect {
+    match dialect {
+        SpiceDialect::Xyce => ExpressionDialect::Xyce,
+        SpiceDialect::BestAvailable | SpiceDialect::Ngspice => ExpressionDialect::Ngspice,
+    }
+}
+
+fn name(dialect: SpiceDialect) -> &'static str {
+    match dialect {
+        SpiceDialect::BestAvailable => "rspice",
+        SpiceDialect::Xyce => "xyce",
+        SpiceDialect::Ngspice => "ngspice",
+    }
+}
+
+/// A byte search keeps the normal case free of additional tokenization.
+pub(crate) fn may_declare(input: &str) -> bool {
+    input.match_indices('_').any(|(i, _)| {
+        i >= 6
+            && input
+                .as_bytes()
+                .get(i - 6..i + 8)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"rspice_dialect"))
+    })
+}
+
+pub(crate) fn declaration(
+    lines: &[&str],
+    body_start: usize,
+    abort: &dyn AbortSignal,
+) -> Result<Option<Declaration>, ParseWithAbortError> {
+    let mut declared = None::<Declaration>;
+    let mut in_control = false;
+    let mut ended = false;
+    let mut conditional_depth = 0usize;
+    // Use the shared comment subset. The marker must be visible without
+    // depending on the reading it is meant to select.
+    for_each_card_line_with_abort(
+        lines,
+        body_start,
+        true,
+        false,
+        |head| head.starts_with('.'),
+        abort,
+        |text, line| {
+            if ended {
+                return Ok(());
+            }
+            let head = text.split_whitespace().next().unwrap_or("");
+            if in_control {
+                in_control = !head.eq_ignore_ascii_case(".endc");
+                return Ok(());
+            }
+            in_control = head.eq_ignore_ascii_case(".control");
+            if let Some(directive) = conditionals::parse_conditional_directive(text) {
+                use conditionals::ConditionalDirective;
+                match directive {
+                    ConditionalDirective::If(_) => conditional_depth += 1,
+                    ConditionalDirective::EndIf => {
+                        conditional_depth = conditional_depth.saturating_sub(1)
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            }
+            if head.eq_ignore_ascii_case(".end") && conditional_depth == 0 {
+                ended = true;
+                return Ok(());
+            }
+            if !is_options_head(head) || !may_declare(text) {
+                return Ok(());
+            }
+            let tokens = tokenize(text).map_err(|error| lex_to_parse_error(error, line))?;
+            let mut stream = TokenStream::new(tokens);
+            while !stream.is_eof() {
+                if !matches!(stream.peek().kind, TokenKind::Ident(_)) {
+                    stream.advance();
+                    continue;
+                }
+                let (key, _) = expect_option_key(&mut stream, line)?;
+                let has_equals = stream.consume(&TokenKind::Equals);
+                if !has_equals && option_package_key_is_known(&key.to_ascii_uppercase()) {
+                    // RSPICE_DIALECT is a global option only.
+                    break;
+                }
+                if !key.eq_ignore_ascii_case("RSPICE_DIALECT") {
+                    if has_equals && !stream.is_eof() {
+                        stream.advance();
+                    }
+                    continue;
+                }
+                if conditional_depth != 0 {
+                    return Err(ParseError::Syntax {
+                        line,
+                        message: "RSPICE_DIALECT cannot be conditional. Declare it outside .IF"
+                            .into(),
+                    });
+                }
+                let TokenKind::Ident(value) = &stream.peek().kind else {
+                    break; // The ordinary option reader reports an invalid value.
+                };
+                let Some(dialect) = spice_dialect_named(value) else {
+                    break;
+                };
+                if dialect == SpiceDialect::Xyce && xyce_physical_line_is_comment(lines[line - 1]) {
+                    return Err(ParseError::Syntax { line, message:
+                        "An indented RSPICE_DIALECT=XYCE would be a comment. Start .OPTIONS in column one".into() });
+                }
+                if let Some(first) = declared {
+                    if first.dialect != dialect {
+                        return Err(ParseError::Syntax {
+                            line,
+                            message: format!(
+                                "RSPICE_DIALECT={} conflicts with {} on line {}",
+                                name(dialect),
+                                name(first.dialect),
+                                first.line
+                            ),
+                        });
+                    }
+                } else {
+                    declared = Some(Declaration { dialect, line });
+                }
+                stream.advance();
+            }
+            Ok(())
+        },
+    )?;
+    Ok(declared)
+}
+
+pub(super) fn resolve(
+    input: &str,
+    lines: &[&str],
+    body_start: usize,
+    schedule: Option<&SourceEventSchedule>,
+    options: &mut NetlistParseOptions,
+    abort: &dyn AbortSignal,
+) -> Result<Option<ParseDiagnostic>, ParseWithAbortError> {
+    let (declared, path) = match schedule {
+        Some(schedule) => match schedule.events.get(&0).and_then(|events| events.first()) {
+            Some(ExpandedSourceItem::EnterSource { path, declaration }) => {
+                (*declaration, Some(path))
+            }
+            _ => (None, None),
+        },
+        None if may_declare(input) => (declaration(lines, body_start, abort)?, None),
+        None => (None, None),
+    };
+    let mut warning = None;
+    if let Some(declared) = declared {
+        if let Some(explicit) = options.spice_dialect
+            && explicit != declared.dialect
+        {
+            let origin = path.map_or_else(
+                || NetlistSourceLocation::in_memory(declared.line),
+                |path| NetlistSourceLocation::in_file(path, declared.line),
+            );
+            warning = Some(ParseDiagnostic::warning_at(
+                origin,
+                "spice-dialect-overridden",
+                format!(
+                    "Caller override --spice-dialect {} takes precedence over RSPICE_DIALECT={}",
+                    name(explicit),
+                    name(declared.dialect)
+                ),
+            ));
+        }
+        options.spice_dialect.get_or_insert(declared.dialect);
+    }
+    if let Some(dialect) = options.spice_dialect {
+        options.expression_dialect = expression_dialect(dialect);
+    }
+    Ok(warning)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn parse(deck: &str, caller: Option<SpiceDialect>, path: bool) -> Netlist {
+        let options = NetlistParseOptions {
+            spice_dialect: caller,
+            ..Default::default()
+        };
+        if path {
+            Netlist::parse_with_path_and_options(deck, Path::new("root.cir"), options).unwrap()
+        } else {
+            Netlist::parse_with_options(deck, options).unwrap()
+        }
+    }
+
+    #[test]
+    fn root_dialect_precedes_comments_and_expressions_even_on_late_continuations() {
+        for path in [false, true] {
+            let source = "title\n.param p={log(100)}\n .param q=3\n.opts reltol=.001\n+ rspice_dialect=xyce\n.end\n";
+            let xyce = parse(source, None, path);
+            assert_eq!(xyce.parse_dialect(), SpiceDialect::Xyce);
+            assert_eq!(xyce.params.get("p"), Some(2.0));
+            assert_eq!(xyce.params.get("q"), None);
+            let native = parse(source, Some(SpiceDialect::BestAvailable), path);
+            assert_eq!(native.parse_dialect(), SpiceDialect::BestAvailable);
+            assert_eq!(
+                native.options.spice_dialect,
+                Some(SpiceDialect::BestAvailable)
+            );
+            assert_eq!(native.params.get("p"), Some(100f64.ln()));
+            assert_eq!(native.params.get("q"), Some(3.0));
+            let warning = native
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "spice-dialect-overridden")
+                .unwrap();
+            assert_eq!(warning.line, 4);
+            assert!(warning.message.contains("rspice") && warning.message.contains("xyce"));
+            let replay = native
+                .replay_root_source_with_parameter_overrides_and_abort(
+                    source,
+                    NetlistParseOptions::default(),
+                    &[],
+                    &NoAbort,
+                )
+                .unwrap();
+            assert_eq!(replay.params.get("p"), Some(100f64.ln()));
+        }
+    }
+
+    #[test]
+    fn root_dialect_ignores_titles_comments_controls_and_trailing_text() {
+        let source = ".options rspice_dialect=xyce\n* .options rspice_dialect=xyce\n.param p={log(100)} ; rspice_dialect=xyce\n.end\n.options rspice_dialect=xyce\n";
+        for path in [false, true] {
+            let netlist = parse(source, None, path);
+            assert_eq!(netlist.options.spice_dialect, None);
+            assert_eq!(netlist.params.get("p"), Some(100f64.ln()));
+        }
+    }
+
+    #[test]
+    fn ambiguous_dialect_declarations_are_errors() {
+        for (cards, why) in [
+            (
+                ".if (0)\n.options rspice_dialect=xyce\n.endif",
+                "conditional",
+            ),
+            (
+                ".options rspice_dialect=ngspice\n.options rspice_dialect=xyce",
+                "conflicts",
+            ),
+            (
+                ".options rspice_dialect=xyce rspice_dialect=best",
+                "conflicts",
+            ),
+            (" .options rspice_dialect=xyce", "column one"),
+        ] {
+            let error = Netlist::parse(&format!("title\n{cards}\n.end\n")).unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+    }
+}

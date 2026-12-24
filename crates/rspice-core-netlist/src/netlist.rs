@@ -1274,6 +1274,10 @@ pub enum ElementParameterDirection {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct NetlistAstOverlay {
+    /// The explicit root override, distinct from a declaration read from the deck.
+    pub caller_dialect: Option<crate::config::SpiceDialect>,
+    /// An expression-only compatibility setting supplied through the parser API.
+    pub caller_expressions: crate::config::ExpressionDialect,
     /// Replaying an isolated parse must never reintroduce ambient directories.
     pub explicit_search_paths_only: bool,
     /// True when the resolved temperature came from the host's default.
@@ -2912,7 +2916,10 @@ impl Netlist {
             .ast_overlay
             .default_temperature
             .or(options.default_temperature);
-        options.spice_dialect.get_or_insert(self.parse_dialect);
+        options.spice_dialect = options.spice_dialect.or(self.ast_overlay.caller_dialect);
+        if options.spice_dialect.is_none() && options.expression_dialect == Default::default() {
+            options.expression_dialect = self.ast_overlay.caller_expressions;
+        }
         match (&self.replay_context, self.source_path.as_deref()) {
             (Some(NetlistReplayContext::InMemory), _) | (None, None) => {
                 Self::parse_with_parameter_overrides_and_abort(input, options, overrides, abort)

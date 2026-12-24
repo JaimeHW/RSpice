@@ -29,6 +29,8 @@ pub(crate) struct ReplaySource {
     /// The directory the reading resolved the root's includes from.
     base_dir: PathBuf,
     expression_dialect: ExpressionDialect,
+    caller_dialect: Option<crate::config::SpiceDialect>,
+    read_as_include: bool,
     explicit_search_paths_only: bool,
     retain_control_script: bool,
     resource_limits: ResourceLimits,
@@ -61,6 +63,7 @@ impl ReplaySource {
             processor.adopt_resolved_dependencies(earlier.dependencies.clone());
             return Ok(earlier);
         }
+        processor.set_root_reading(options);
         let expanded = processor.expand_content_mapped_with_abort(input, file_path, abort)?;
         let (expanded, (control_script, preload)) =
             control_source::prepare_expanded(expanded, options.retain_control_script, abort)?;
@@ -71,6 +74,8 @@ impl ReplaySource {
             file_path: file_path.to_path_buf(),
             base_dir: processor.base_dir().to_path_buf(),
             expression_dialect: options.expression_dialect,
+            caller_dialect: options.spice_dialect,
+            read_as_include: options.read_as_include,
             explicit_search_paths_only: options.explicit_search_paths_only,
             retain_control_script: options.retain_control_script,
             resource_limits: options.resource_limits,
@@ -106,6 +111,8 @@ impl ReplaySource {
         control
             && self.explicit_search_paths_only == options.explicit_search_paths_only
             && self.expression_dialect == options.expression_dialect
+            && self.caller_dialect == options.spice_dialect
+            && self.read_as_include == options.read_as_include
             && self.resource_limits == options.resource_limits
             && self.file_path == file_path
             && *self.input == *input
