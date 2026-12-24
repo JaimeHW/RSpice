@@ -2145,10 +2145,11 @@ impl StoredRows {
         Ok(voltages)
     }
 
-    /// Where an output reads `shell`'s event histories: the shell's traces once they are held,
-    /// and until then the store, through a reader of its own so that the rows' reader stays free.
+    /// Where an output reads `shell`'s event histories: the shell's traces once they are held, or
+    /// when it has none, and until then the store, through a reader of its own so that the rows'
+    /// reader stays free.
     pub(super) fn events<'r>(&self, shell: &'r TransientResult) -> Result<RunEvents<'r>, CliError> {
-        if self.events_held {
+        if self.events_held || (shell.digital_traces.is_empty() && shell.real_traces.is_empty()) {
             return Ok(RunEvents::Held(HeldEvents {
                 digital: &shell.digital_traces,
                 real: &shell.real_traces,
