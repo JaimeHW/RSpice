@@ -167,7 +167,8 @@ pub struct VerilogADevices {
 ///
 /// A solver holds several at a time, one inside the span of another, and puts
 /// back only some of them. Each is taken from here before a new one is made,
-/// so there are never more than it held at once. A copy in the buffers of an
+/// and only what was taken from here comes back, so there are never more than
+/// it held at once. A copy in the buffers of an
 /// earlier image writes the few values that changed since, where a new one
 /// allocates and writes every vector of every instance.
 #[derive(Debug, Default, Clone)]
@@ -783,6 +784,10 @@ impl VerilogADevices {
     }
 
     /// Return every instance to `image`.
+    ///
+    /// What it replaces goes to the spare images in the place of `image`, if
+    /// `image` came from there. For a copy of one it does not: a transient
+    /// rolls back to a copy at every rejected step, and would keep them all.
     pub(crate) fn roll_back(&mut self, mut image: Self) {
         if let Some(held) = image.held.take() {
             self.give_up_attempt(image, &held);
@@ -797,10 +802,10 @@ impl VerilogADevices {
         for &index in &self.rate_limited {
             image.devices.devices[index].continue_newton_solve_of(&self.devices[index]);
         }
+        let returns_to = image.returns_to.take();
         std::mem::swap(self, &mut image);
         std::mem::swap(&mut self.spare, &mut image.spare);
-        self.returns_to = None;
-        image.returns_to = Some(self.spare.clone());
+        image.returns_to = returns_to;
     }
 
     /// Add a device to the collection
@@ -1764,6 +1769,22 @@ mod repeated_evaluation_tests {
         assert!(devices.devices.evaluated.stands_at(&[-2.0]));
         close(current(&mut devices, 8.0), 1.0);
         close(current(&mut devices, -8.0), -1.0);
+    }
+
+    /// A step that is tried again rolls back to copies of one image. What each
+    /// replaced was kept, 400 MB a second with four PSP transistors.
+    #[test]
+    fn rolling_back_to_a_copy_keeps_nothing() {
+        let mut devices = VerilogADevices::new();
+        devices.add(instance("x1", "idt(1.0e-3 * V(p, n), 0.0)"));
+        let image = devices.rollback_image();
+        for _ in 0..5 {
+            devices.evaluate_at(&[1.0]).unwrap();
+            devices.roll_back(image.clone());
+        }
+        assert_eq!(devices.spare.images().len(), 0);
+        devices.roll_back(image);
+        assert_eq!(devices.spare.images().len(), 1);
     }
 
     /// The image after a rollback takes over the buffers of what the rollback
