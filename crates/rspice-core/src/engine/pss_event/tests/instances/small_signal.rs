@@ -1,19 +1,22 @@
-//! PAC and PXF through runtime Verilog-A instances on event-shot orbits.
+//! PAC, PXF and the loop gain through runtime Verilog-A instances on
+//! event-shot orbits.
 
 use super::*;
 use crate::analysis::{PacConfig, PacSweepType};
 use crate::engine::{PssOperatingPoint, SimulationError};
 
-/// What PAC is certified to: it halves its steps until what is left of their
-/// error is within a relative 1e-3, or a microvolt for a unit input.
+/// What PAC and the loop gain are certified to: each analysis halves its
+/// steps until what is left of their error is within a relative 1e-3, or a
+/// microvolt for a unit input.
 const RELTOL: Value = 1.0e-3;
 const VNTOL: Value = 1.0e-6;
 
 /// What the closed-loop buck `deck` answers: V(out) from Vin at 1 kHz and
-/// 40 kHz by PAC, and the same by PXF.
+/// 40 kHz by PAC, the same by PXF, and the loop gain at `Vprobe`.
 struct Answers {
     line: [Complex64; 2],
     transfer: [Complex64; 2],
+    loop_gain: crate::engine::StbAnalysisResult,
 }
 
 impl Answers {
@@ -28,6 +31,9 @@ impl Answers {
         Self {
             line: converter_pac(&engine, &netlist, &point, "Vin"),
             transfer: [pxf.points[0].transfer, pxf.points[1].transfer],
+            loop_gain: engine
+                .run_stb_from_pss_with_abort(&netlist, loop_gain_config(), &point, &NoAbort)
+                .expect("the loop gain is measured on the converter's orbit"),
         }
     }
 
@@ -47,6 +53,15 @@ impl Answers {
                 native.transfer[index],
             ));
         }
+        let (own, other) = (&self.loop_gain, &native.loop_gain);
+        for ((frequency, own), other) in own
+            .frequencies
+            .iter()
+            .zip(&own.loop_gains)
+            .zip(&other.loop_gains)
+        {
+            pairs.push((format!("loop gain at {frequency} Hz"), *own, *other));
+        }
         for (what, own, native) in pairs {
             let apart = (own - native).norm();
             let allowed = 2.0 * (RELTOL * native.norm() + VNTOL);
@@ -64,12 +79,12 @@ impl Answers {
     }
 }
 
-/// The closed-loop buck with its reactive parts as modules answers PAC and PXF
-/// as the circuit's own parts do, and as QSPICE measured them: its output and
-/// compensation capacitors, each whole or as two parallel halves; its inductor
-/// and its error amplifier as integrals, whose outputs are unknowns of the
-/// period; and a resistor of its divider as a conductance an `@(initial_step)`
-/// sets.
+/// The closed-loop buck with its reactive parts as modules answers PAC, PXF
+/// and the loop gain as the circuit's own parts do, and as QSPICE measured
+/// them: its output and compensation capacitors, each whole or as two
+/// parallel halves; its inductor and its error amplifier as integrals, whose
+/// outputs are unknowns of the period; and a resistor of its divider as a
+/// conductance an `@(initial_step)` sets.
 #[test]
 fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
     let capacitor = module("va_cap_loop", CAPACITOR);
@@ -140,6 +155,7 @@ fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
         for got in [answers.line, answers.transfer] {
             assert_transfers(label, got, CLOSED_LOOP_LINE, (0.03, 0.4));
         }
+        assert_loop_gains(&answers.loop_gain);
         answers.assert_meet(label, &native);
     }
 }
@@ -197,6 +213,21 @@ impl Solved {
                 })
             })
             .collect())
+    }
+
+    fn loop_gains(
+        &self,
+        probe: &str,
+        (start, stop, points): (Value, Value, usize),
+    ) -> Result<Vec<Complex64>, SimulationError> {
+        let mut config = crate::analysis::stb::StbConfig::new()
+            .with_sweep(start, stop, points)
+            .with_sweep_type(crate::analysis::stb::StbSweepType::Linear)
+            .with_probe(probe);
+        config.carrier = crate::netlist::StbCarrier::Shooting;
+        self.engine
+            .run_stb_from_pss_with_abort(&self.netlist, config, &self.point, &NoAbort)
+            .map(|result| result.loop_gains)
     }
 }
 
@@ -476,8 +507,8 @@ fn an_open_loop_idtmod_vco_answers_its_control_as_its_closed_form() {
     }
 }
 
-/// What a Verilog-A instance does that no period carries is what PAC and PXF
-/// say of it. An `idt` that restarts keeps the time it did, which
+/// What a Verilog-A instance does that no period carries is what PAC, PXF and
+/// the loop gain say of it. An `idt` that restarts keeps the time it did, which
 /// no period brings back, so the PSS finds no orbit with one, and what the
 /// analyses would say is asked of the period itself; so it is of a nested `ddt`
 /// that Gear's rule takes on, in a circuit without a switch.
@@ -506,10 +537,13 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
         PssConfig::new(1.0e6).with_tstab(2.0e-6),
         &["'x1'", "nested ddt()", "to t = ", "Gear"],
     ));
-    let check = |case: &str, refusal: SimulationError, words: &[&str]| {
+    let [pac, stb] = [
+        "PAC cannot linearize this steady state: Verilog-A instance",
+        "The loop gain cannot be measured around this steady state: Verilog-A instance",
+    ];
+    let check = |case: &str, refusal: SimulationError, says: &str, words: &[&str]| {
         let refusal = refusal.to_string();
         eprintln!("{case}: {refusal}");
-        let says = "PAC cannot linearize this steady state: Verilog-A instance";
         for word in words.iter().chain([&says]) {
             assert!(refusal.contains(word), "{case}: {word:?} is in {refusal:?}");
         }
@@ -517,14 +551,17 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
     for (name, deck, config, words) in cases {
         if name.starts_with("va_reset") || name == "nested" {
             on_orbit(&deck, &config, |orbit, image, z, mesh| {
-                let refusal = orbit
-                    .forced_period(AnalysisKind::Pac, image, z, mesh, None)
-                    .err()
-                    .expect("the instance is not carried");
-                check(name, refusal, words);
+                for (analysis, says) in [(AnalysisKind::Pac, pac), (AnalysisKind::Stb, stb)] {
+                    let refusal = orbit
+                        .forced_period(analysis, image, z, mesh, None)
+                        .err()
+                        .expect("the instance is not carried");
+                    check(name, refusal, says, words);
+                }
             });
             continue;
         }
+        let deck = deck.replace("r2 x 0 2k\n", "vprobe x y 0\nr2 y 0 2k\n");
         let solved = Solved::of(&deck, &config);
         let sweep = (1.0e4, 2.0e4, 2);
         let mut card = transfer_card("vb");
@@ -533,12 +570,13 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
             .engine
             .run_pxf_card_from_pss_with_abort(&solved.netlist, &card, &solved.point, &NoAbort)
             .map(drop);
-        for (analysis, answer) in [
-            ("PAC", solved.pac("vb", "x", sweep).map(drop)),
-            ("PXF", pxf),
+        for (analysis, says, answer) in [
+            ("PAC", pac, solved.pac("vb", "x", sweep).map(drop)),
+            ("PXF", pac, pxf),
+            ("STB", stb, solved.loop_gains("vprobe", sweep).map(drop)),
         ] {
             let refusal = answer.expect_err("the instance is not carried");
-            check(&format!("{name}, {analysis}"), refusal, words);
+            check(&format!("{name}, {analysis}"), refusal, says, words);
         }
     }
 }
@@ -748,7 +786,7 @@ mod pump {
 /// [`pump::transient`] takes no such limit. Its rule misses the filter's
 /// fastest relaxation, 3.7 us, by `(50 ns/3.7 us)⁵/120` = 4e-12 a step, and
 /// the loop's slowest, 37 us, has died out by `e⁻²⁶` when it measures, so the
-/// difference is what PAC is certified to.
+/// difference is what PAC and the loop gain are certified to.
 #[test]
 fn a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient() {
     use pump::{C1, C2, F0, GAIN, LEAK, PUMP, R1};
@@ -760,6 +798,9 @@ fn a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient() {
     let answers = solved
         .pac("vinj", "f", sweep)
         .expect("PAC runs on the loop");
+    let gains = solved
+        .loop_gains("vinj", sweep)
+        .expect("the loop gain is measured on the loop");
 
     let one = Complex64::new(1.0, 0.0);
     let forward = |s: Complex64| {
@@ -777,7 +818,7 @@ fn a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient() {
             "{what}: {got} against {expected}, {miss:e} off, beyond {allowed:e}"
         );
     };
-    for (offset, answer) in offsets.into_iter().zip(answers) {
+    for ((offset, answer), loop_gain) in offsets.into_iter().zip(answers).zip(gains) {
         let s = Complex64::new(0.0, std::f64::consts::TAU * offset);
         // The terms fall as 1/m², and those left out move 1 + S by 5e-6 of it.
         let aliases: Complex64 = (1..=20_000)
@@ -789,6 +830,12 @@ fn a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient() {
         let turned = (one + sampled).norm_sqr();
         let v = answer[1];
         check(
+            format!("T at {offset} Hz, sampled"),
+            loop_gain,
+            sampled,
+            moved,
+        );
+        check(
             format!("V(f) at {offset} Hz, sampled"),
             v,
             -sampled / (one + sampled),
@@ -796,5 +843,11 @@ fn a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient() {
         );
         let run = pump::transient(offset);
         check(format!("V(f) at {offset} Hz, transient"), v, run, 0.0);
+        check(
+            format!("T at {offset} Hz, transient"),
+            loop_gain,
+            -run / (one + run),
+            0.0,
+        );
     }
 }

@@ -23,7 +23,11 @@
 //!   every swept point valid.
 
 use super::forced::ForcedPeriod;
-use super::pac::{Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, probe_frequencies, small_signal_refusal};
+use super::instances::Declined;
+use super::pac::{
+    Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, instance_refusal, probe_frequencies,
+    small_signal_refusal,
+};
 use super::{EVENT_CARRIER, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::stb::StbConfig;
@@ -52,9 +56,9 @@ struct EventLoop {
 
 impl Engine {
     /// `.STB FROM=PSS` around an orbit event shooting solved. Refused where
-    /// the period's recurrence is not the period map's derivative (the Xyce
-    /// dialect, a device whose state a step does not take from its start) and
-    /// where a Verilog-A instance's operator around its events is not formed.
+    /// the period's recurrence is not the period map's derivative: the Xyce
+    /// dialect, a device whose state a step does not take from its start, or
+    /// what a Verilog-A instance does, which the refusal says.
     pub(in crate::engine) fn run_event_stb(
         &self,
         netlist: &Netlist,
@@ -96,20 +100,6 @@ impl Engine {
         if circuit.has_mixed_signal_hosts() {
             Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pstb)?;
         }
-        #[cfg(feature = "veriloga")]
-        if let Some(device) = circuit.veriloga_devices().iter().next() {
-            let instance = device.name.to_string();
-            return Err(small_signal_refusal(
-                AnalysisKind::Stb,
-                EVENT_CARRIER,
-                format!(
-                    "The loop gain cannot yet be measured through Verilog-A instance \
-                     '{instance}' around a steady state in which switches change. Put a \
-                     built-in device model in its place to measure it."
-                ),
-                Some(&instance),
-            ));
-        }
         let system = EventLoop::new(
             circuit,
             resolve_stb_probe(circuit, &probe_name)?,
@@ -120,7 +110,10 @@ impl Engine {
         let z = operating_point.shooting_state();
         let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::Stb)?;
         let start = &rebuilt.start;
-        if orbit.admits_variational(start).is_err() {
+        if let Err(Declined(obstacle)) = orbit.admits_variational(start) {
+            if let Some(obstacle) = obstacle {
+                return Err(instance_refusal(AnalysisKind::Stb, &obstacle));
+            }
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
                 EVENT_CARRIER,
@@ -141,19 +134,22 @@ impl Engine {
         }
         let retained = Some(operating_point.analysis());
         let period_on = |mesh: &[Value]| -> Result<ForcedPeriod, SimulationError> {
-            orbit
-                .forced_period(AnalysisKind::Stb, start, z, mesh, retained)?
-                .ok_or_else(|| {
-                    small_signal_refusal(
-                        AnalysisKind::Stb,
-                        SMALL_SIGNAL_MESH_UNCERTIFIED,
-                        "The loop gain could not be followed through this period's switch \
-                         changes on the PSS's time steps. Tighten the relative tolerance \
-                         (reltol), then run the PSS and the loop-gain analysis again."
-                            .to_owned(),
-                        None,
-                    )
-                })
+            if let Some(period) =
+                orbit.forced_period(AnalysisKind::Stb, start, z, mesh, retained)?
+            {
+                return Ok(period);
+            }
+            // Where a Verilog-A instance is why, it is refused for that.
+            orbit.held(AnalysisKind::Stb, start, z, mesh)?;
+            Err(small_signal_refusal(
+                AnalysisKind::Stb,
+                SMALL_SIGNAL_MESH_UNCERTIFIED,
+                "The loop gain could not be followed through this period's switch changes on the \
+                 PSS's time steps. Tighten the relative tolerance (reltol), then run the PSS and \
+                 the loop-gain analysis again."
+                    .to_owned(),
+                None,
+            ))
         };
 
         // The loop gain on the orbit's mesh halved until two agree.
