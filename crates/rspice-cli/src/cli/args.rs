@@ -82,6 +82,26 @@ pub enum RedefinedParamsMode {
     Error,
 }
 
+/// Numerical algorithms selected independently of the input grammar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SolverPolicyArg {
+    #[value(name = "rspice", alias = "native")]
+    Rspice,
+    Ngspice,
+    Xyce,
+}
+
+impl SolverPolicyArg {
+    pub const fn policy(self) -> rspice_core::config::NumericalPolicy {
+        use rspice_core::config::NumericalPolicy;
+        match self {
+            Self::Rspice => NumericalPolicy::NATIVE,
+            Self::Ngspice => NumericalPolicy::NGSPICE,
+            Self::Xyce => NumericalPolicy::XYCE,
+        }
+    }
+}
+
 /// Source interpretation requested for the root deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SpiceDialectArg {
@@ -646,6 +666,10 @@ pub struct RunArgs {
     #[arg(help_heading = "Execution")]
     pub jobs: usize,
 
+    /// Choose numerical algorithms independently of the netlist dialect
+    #[arg(long, value_enum, help_heading = "Solver")]
+    pub solver_policy: Option<SolverPolicyArg>,
+
     /// Maximum Newton-Raphson iterations
     #[arg(long, value_name = "N")]
     #[arg(help_heading = "Solver")]
@@ -690,8 +714,7 @@ pub struct RunArgs {
     #[arg(help_heading = "Solver")]
     pub integration_method: Option<String>,
 
-    /// Transient truncation-error tolerance (TRTOL; default: 2, or 7 with
-    /// --spice-dialect ngspice)
+    /// Transient truncation-error tolerance (TRTOL) for SPICE step controllers
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
     #[arg(help_heading = "Solver")]
     pub trtol: Option<f64>,

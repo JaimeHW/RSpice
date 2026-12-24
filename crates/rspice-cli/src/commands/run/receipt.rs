@@ -547,6 +547,7 @@ fn overrides(args: &RunArgs, root: &Root) -> Value {
     json!({
         "parameters":args.netlist_options.defines,
         "spice_dialect":args.netlist_options.spice_dialect.map(|v|format!("{v:?}")),
+        "solver_policy":args.solver_policy.map(|v|format!("{v:?}")),
         "redefined_params":args.netlist_options.redefined_params.map(|v|format!("{v:?}")),
         "includes":args.netlist_options.includes.iter().map(|p|root.name(p)).collect::<Vec<_>>(),
         "saves":args.saves,"simulation":simulation,"analysis":analysis

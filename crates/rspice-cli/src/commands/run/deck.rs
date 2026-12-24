@@ -698,6 +698,9 @@ pub(super) fn build_sim_config(
     netlist: &Netlist,
 ) -> SimulationConfig {
     let mut base = config.core_simulation_config();
+    if let Some(selection) = args.solver_policy {
+        base = base.with_numerical_policy(selection.policy());
+    }
     // CLI plusargs precede the deck's. Explicit timing settings are applied
     // after the deck, even when the caller requests the built-in value.
     base.hdl = rspice_core::config::HdlRunConfig {
@@ -804,6 +807,33 @@ mod tests {
             panic!("expected run command");
         };
         args
+    }
+
+    #[test]
+    fn run_solver_policy_and_source_profile_are_orthogonal() {
+        use rspice_core::config::NumericalPolicy;
+        let config = Config::default();
+        for dialect in ["rspice", "ngspice", "xyce", "ltspice", "qspice"] {
+            for (name, policy) in [
+                ("rspice", NumericalPolicy::NATIVE),
+                ("ngspice", NumericalPolicy::NGSPICE),
+                ("xyce", NumericalPolicy::XYCE),
+            ] {
+                let args = run_args(&["--spice-dialect", dialect, "--solver-policy", name]);
+                let netlist = load_netlist_from_source(
+                    "policy\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n",
+                    &args,
+                    &config,
+                )
+                .unwrap();
+                let effective = build_sim_config(&args, &config, &netlist);
+                assert_eq!(effective.resolved_numerical_policy(), policy);
+                assert_eq!(
+                    netlist.ast_overlay().input_profile,
+                    args.netlist_options.spice_dialect.unwrap().input_profile(),
+                );
+            }
+        }
     }
 
     #[test]
