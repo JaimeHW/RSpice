@@ -1511,6 +1511,12 @@ impl Engine {
                 | "ON"
                 | "SELECT"
                 | "METHOD"
+                | "TLEV"
+                | "TLEVC"
+                | "ACM"
+                | "NLEV"
+                | "CAPOP"
+                | "SUBS"
         ) || upper.ends_with("MOD")
             || upper.ends_with("MODE")
             || upper.ends_with("FLAG")
@@ -4509,6 +4515,42 @@ R1 in out 1k
 R2 out 0 1k
 .end
 ";
+
+    /// `TLEVC` picks one of two temperature laws and nothing lies between
+    /// them. Taken for a number, it was varied and refused, and one transistor
+    /// carrying it left the whole circuit without a sensitivity.
+    #[test]
+    fn a_setting_that_picks_an_equation_is_not_differentiated() {
+        let rows = |switches: &str| {
+            let netlist = Netlist::parse(&format!(
+                "switch\nVCC p 0 5\nRE p e 1k\nRB b 0 100k\nQ1 0 b e qp\n\
+                 .model qp pnp(is=4.7f bf=212 vaf=30 cjc=9.9p {switches})\n.sens v(e)\n.end\n"
+            ))
+            .unwrap();
+            let solved = Engine::default().run_sensitivity_from_card_with_abort(
+                &netlist,
+                &netlist.analyses[0],
+                &crate::abort_signal::NoAbort,
+            );
+            match solved.unwrap() {
+                super::SensitivityCardResult::Dc(result) => result
+                    .sensitivities
+                    .iter()
+                    .map(|row| (row.parameter.clone(), row.absolute))
+                    .collect::<Vec<_>>(),
+                super::SensitivityCardResult::Ac(_) => panic!("the card asks for DC rows"),
+            }
+        };
+        let (with, without) = (rows("tlev=0 tlevc=1 subs=1"), rows(""));
+        assert_eq!(with.len(), without.len(), "{with:?}");
+        for ((name, value), (expected_name, expected)) in with.iter().zip(&without) {
+            assert_eq!(name, expected_name);
+            assert!(
+                (value - expected).abs() <= 1e-6 * expected.abs(),
+                "{name}: {value:e} != {expected:e}"
+            );
+        }
+    }
 
     #[test]
     fn complete_dc_sensitivity_reports_device_and_source_derivatives() {
