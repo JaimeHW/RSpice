@@ -1310,11 +1310,25 @@ fn noise_contributions_below_the_binary64_range_round_and_the_total_is_their_sum
             ".noise total at {frequency:e} Hz is its contributions' sum: {total:e} vs {sum:e}"
         );
         assert!(point.input_referred_density.is_finite());
-        let expected = oracle * oracle;
+        // At zero bias the diode has no shot noise. Its small-signal
+        // conductance is IS/Vt + GMIN. Earlier stages and the 100-ohm
+        // series resistor each enter through that conductance twice,
+        // below 1e-15 of the last load's power. Check the published
+        // spectrum with ngspice's constants and the native result with SI.
+        let last_load = |k: f64, q: f64| {
+            let g = 1e-4 + 1e-12 + 1e-14 * q / (k * T_REF);
+            let b = std::f64::consts::TAU * frequency * 10e-12;
+            4.0 * k * T_REF * 1e-4 / (g * g + b * b)
+        };
+        let ngspice = last_load(1.380_648_52e-23, 1.602_176_620_8e-19);
+        let si = last_load(1.380_649e-23, 1.602_176_634e-19);
         // The oracle's thirteen printed digits fix its square to 8e-13.
+        assert!((ngspice / (oracle * oracle) - 1.0).abs() <= 2.0e-12);
+        assert!((total / si - 1.0).abs() <= 2.0e-12);
+        let expected = oracle * oracle * (si / ngspice);
         assert!(
             (total / expected - 1.0).abs() <= 2.0e-12,
-            ".noise total at {frequency:e} Hz matches ngspice-46: {total:.12e} vs {expected:.12e} V^2/Hz"
+            ".noise total at {frequency:e} Hz matches SI-adjusted ngspice-46: {total:.12e} vs {expected:.12e} V^2/Hz"
         );
     }
 }
