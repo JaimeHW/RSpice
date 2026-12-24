@@ -612,6 +612,16 @@ struct SwitchRuntime {
     curve: Option<XyceSwitchCurve>,
 }
 
+/// What a switch's Newton iterations change in it, for a step that is to
+/// start again.
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct SwitchNonlinearState {
+    runtime: SwitchRuntime,
+    accepted: Option<SwitchState>,
+    witness: BandWitness,
+}
+
 fn encode_switch_state(state: SwitchState) -> u8 {
     match state {
         SwitchState::Off => 0,
@@ -1593,6 +1603,52 @@ impl VoltageSwitch {
         (0.5 * self.ron.ln() + 0.5 * self.roff.ln()).exp()
     }
 
+    /// What the Newton iterations of a step change.
+    #[doc(hidden)]
+    pub fn nonlinear_state(&self) -> SwitchNonlinearState {
+        SwitchNonlinearState {
+            runtime: self.runtime(),
+            accepted: self.accepted_state,
+            witness: self.witness,
+        }
+    }
+
+    /// Return to `state`, as [`Self::nonlinear_state`] found it.
+    #[doc(hidden)]
+    pub fn restore_nonlinear_state(&mut self, state: SwitchNonlinearState) {
+        let runtime = state.runtime;
+        self.accepted_state = state.accepted;
+        self.witness = state.witness;
+        self.state = runtime.state;
+        self.prev_state = runtime.prev_state;
+        self.in_hysteresis_band = runtime.in_hysteresis_band;
+        self.current_resistance = runtime.current_resistance;
+        self.prev_resistance = runtime.prev_resistance;
+        self.current_dg_dcontrol = runtime.control_derivative;
+        self.initial_load_started = runtime.initial_load_started;
+        self.initial_load_pending = runtime.initial_load_pending;
+        self.xyce_curve = runtime.curve;
+    }
+
+    /// Whether the switch is a resistor and nothing else, of `RON` or `ROFF`
+    /// by the state its control puts it in.
+    #[doc(hidden)]
+    pub fn is_switched_resistor(&self) -> bool {
+        self.is_ideal()
+            && self.current_limit.is_none()
+            && self.series_voltage == 0.0
+            && self.one_way.is_none()
+            && self.parameter_check().error.is_none()
+    }
+
+    /// The conductance of a [switched resistor](Self::is_switched_resistor)
+    /// in its present state.
+    #[doc(hidden)]
+    #[inline]
+    pub fn state_conductance(&self) -> Value {
+        ideal_conductance(self.state, self.ron, self.roff)
+    }
+
     /// Commit hysteresis-side state after an accepted transient timestep.
     pub fn commit_transient_hysteresis(&mut self) {
         self.accepted_state = Some(self.state);
@@ -2265,6 +2321,48 @@ impl CurrentSwitch {
         self.initial_load_pending = runtime.initial_load_pending;
         self.xyce_curve = runtime.curve;
         Ok(())
+    }
+
+    /// What the Newton iterations of a step change.
+    #[doc(hidden)]
+    pub fn nonlinear_state(&self) -> SwitchNonlinearState {
+        SwitchNonlinearState {
+            runtime: self.runtime(),
+            accepted: self.accepted_state,
+            witness: self.witness,
+        }
+    }
+
+    /// Return to `state`, as [`Self::nonlinear_state`] found it.
+    #[doc(hidden)]
+    pub fn restore_nonlinear_state(&mut self, state: SwitchNonlinearState) {
+        let runtime = state.runtime;
+        self.accepted_state = state.accepted;
+        self.witness = state.witness;
+        self.state = runtime.state;
+        self.prev_state = runtime.prev_state;
+        self.in_hysteresis_band = runtime.in_hysteresis_band;
+        self.current_resistance = runtime.current_resistance;
+        self.prev_resistance = runtime.prev_resistance;
+        self.current_dg_dictrl = runtime.control_derivative;
+        self.initial_load_started = runtime.initial_load_started;
+        self.initial_load_pending = runtime.initial_load_pending;
+        self.xyce_curve = runtime.curve;
+    }
+
+    /// Whether the switch is a resistor and nothing else, of `RON` or `ROFF`
+    /// by the state its control puts it in.
+    #[doc(hidden)]
+    pub fn is_switched_resistor(&self) -> bool {
+        self.is_ideal() && self.physical_parameter_error().is_none()
+    }
+
+    /// The conductance of a [switched resistor](Self::is_switched_resistor)
+    /// in its present state.
+    #[doc(hidden)]
+    #[inline]
+    pub fn state_conductance(&self) -> Value {
+        ideal_conductance(self.state, self.ron, self.roff)
     }
 
     /// Commit hysteresis-side state after an accepted transient timestep.

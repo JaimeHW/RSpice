@@ -125,6 +125,21 @@ pub(super) fn crossing(
     }
 }
 
+/// Whether every ideal switch keeps its state on the way from the accepted
+/// point `accepted` to `candidate`, to which the circuit's devices have moved.
+pub(super) fn switches_hold(
+    circuit: &CircuitData,
+    accepted: &[Value],
+    candidate: &[Value],
+) -> bool {
+    !circuit.ideal_switch_stepped_since_accepted()
+        && (0..switch_count(circuit)).all(|index| {
+            let from = switch_control(circuit, accepted, index, false);
+            let to = switch_control(circuit, candidate, index, true);
+            crossing(circuit, index, from, to).is_none()
+        })
+}
+
 /// A logic input level whose crossing changes a code model's decision:
 /// the nodes whose difference is the input, the level and the way it must
 /// cross.

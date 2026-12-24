@@ -12,6 +12,7 @@
 use super::load_rows::Balance;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
+use crate::device::SwitchNonlinearState;
 use crate::device::semiconductor::DiodeNonlinearState;
 use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
 
@@ -56,6 +57,7 @@ pub(super) struct QuietState<'a, 'h> {
     pub(super) solved: &'a mut Vec<Value>,
     pub(super) correction_rhs: &'a mut Vec<Value>,
     pub(super) capacitor_states: &'a mut Vec<CapacitorAcceptedState>,
+    pub(super) conduction_changes: Option<&'a mut conduction_change::ConductionChanges>,
     pub(super) step_attempts: &'a mut usize,
     pub(super) accepted_intervals: &'a mut usize,
 }
@@ -98,8 +100,9 @@ pub(super) struct QuietSteps {
     run: QuietRun,
     /// The solution indices of the nonlinear devices' terminals.
     terminals: Vec<usize>,
-    /// Every diode as the last accepted point left it.
+    /// Every diode and switch as the last accepted point left it.
     settled: Vec<DiodeNonlinearState>,
+    switches: Vec<SwitchNonlinearState>,
     /// Where the solver stood before the first solve of the step being tried,
     /// once there is one.
     solver: Option<SolverMark>,
@@ -113,6 +116,7 @@ impl QuietSteps {
             run,
             terminals,
             settled: Vec::new(),
+            switches: Vec::new(),
             solver: None,
             pivots: None,
         }
@@ -169,7 +173,7 @@ impl QuietSteps {
         Ok(taken)
     }
 
-    /// Leave the diodes and the solver as they were before the step that is
+    /// Leave the devices and the solver as they were before the step that is
     /// the loop's to take. Everything else a step's solves write, the loop's
     /// own start of the step writes anew.
     fn give_up(&mut self, state: &mut QuietState<'_, '_>) -> Result<(), SimulationError> {
@@ -178,6 +182,7 @@ impl QuietSteps {
         };
         let settled = std::mem::take(&mut self.settled);
         state.circuit.diodes.restore_nonlinear_state(settled);
+        state.circuit.restore_switch_states(&self.switches);
         state.matrix.close_newton_solve();
         if let Some((_, pivots)) = &self.pivots
             && state.matrix.solver_mark() != mark
@@ -264,6 +269,7 @@ impl QuietSteps {
         circuit
             .diodes
             .nonlinear_state_snapshot_into(&mut self.settled);
+        circuit.switch_states_into(&mut self.switches);
 
         let criteria = engine.transient_device_convergence_criteria();
         let history = DeviceHistories {
@@ -330,6 +336,14 @@ impl QuietSteps {
                 Balance::Open => return Ok(None),
                 Balance::Outside => {}
             }
+        }
+
+        // Where a device changes conduction, the loop has the step end there.
+        let holds = state.conduction_changes.as_mut().is_none_or(|changes| {
+            changes.junctions_hold(circuit, (from, state.solution), candidate)
+        });
+        if !holds || !switch_crossing::switches_hold(circuit, state.solution, candidate) {
+            return Ok(None);
         }
 
         let truncation = TruncationStep {
@@ -405,7 +419,10 @@ impl QuietSteps {
                 Engine::min_truncation_limit(capacitor_limit, inductor_limit),
                 diode_limit,
             ),
-            activity_limit,
+            Engine::min_truncation_limit(
+                activity_limit,
+                Engine::switch_threshold_truncation_limit(circuit, state.solution, candidate, dt),
+            ),
         );
         let Some(limit) = limit else {
             return Ok(None);
@@ -579,6 +596,38 @@ R2 out 0 1k
 .end
 ";
 
+    const RECTIFIER: &str = "\
+Chargeless bridge
+V1 p n SIN(0 20 1meg)
+D1 p out rect
+D2 low p rect
+D3 n out rect
+D4 low n rect
+C1 out low 5n
+R1 out low 1k
+R2 n 0 1meg
+R3 low 0 1meg
+.model rect D IS=1e-14 RS=10m
+.end
+";
+    const BUCK: &str = "\
+Buck converter
+VIN in 0 12
+VG g 0 PULSE(0 5 0 10n 10n 0.2u 0.5u)
+S1 in sw g 0 SW1
+D1 0 sw rect
+L1 sw out 2.2u
+VS out load 0
+C1 load 0 1u
+R1 load 0 10
+W1 load dump VS SW2
+R2 dump 0 100
+.model SW1 SW(RON=0.05 ROFF=1meg VT=2.5 VH=0.5)
+.model SW2 CSW(RON=1 ROFF=1meg IT=0.4 IH=0.05)
+.model rect D IS=1e-9 RS=0.02
+.end
+";
+
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, and the step proposal, histories and
     /// controllers its checkpoints hold.
@@ -597,6 +646,8 @@ R2 out 0 1k
             (MULTIPLIER, true),
             (FILTER, true),
             (BOOSTER, true),
+            (RECTIFIER, true),
+            (BUCK, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),

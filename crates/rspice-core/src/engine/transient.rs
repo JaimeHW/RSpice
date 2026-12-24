@@ -9249,7 +9249,6 @@ impl Engine {
                     && !keep_voltage_estimator
                     && !has_exact_transient_history
                     && physical_sources.is_none()
-                    && conduction_changes.is_none()
                     && transient_noise.is_none()
                     && circuit.transient_device_noise().is_none()
                     && current_limits.is_empty()
@@ -9344,6 +9343,7 @@ impl Engine {
                         solved: &mut linear_solution,
                         correction_rhs: &mut correction_rhs,
                         capacitor_states: &mut capacitor_accepted_states_scratch,
+                        conduction_changes: conduction_changes.as_mut(),
                         step_attempts: &mut total_step_attempts,
                         accepted_intervals: &mut accepted_interval_count,
                     },

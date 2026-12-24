@@ -1142,8 +1142,9 @@ impl Engine {
     }
 
     /// [`Self::commit_reactive_history`] of a circuit whose only charges are
-    /// those of its capacitors, `capacitors`, and of its diodes, and whose
-    /// only fluxes are those of its inductors.
+    /// those of its capacitors, `capacitors`, and of its diodes, whose only
+    /// fluxes are those of its inductors, and which holds the state of no other
+    /// device than a switch.
     pub(super) fn commit_network_history(
         circuit: &mut crate::circuit::CircuitData,
         step: (&[Value], Value, &CompanionCoefficients),
@@ -1161,6 +1162,7 @@ impl Engine {
                 .accept_history(step.0, circuit.num_nodes());
             circuit.update_coupled_inductor_pair_state(step.0);
         }
+        circuit.commit_accepted_nonlinear_state();
         Self::accept_diode_history(circuit, histories.diode, junctions, step);
         histories.finish_step(step.1);
     }

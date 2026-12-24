@@ -1,5 +1,5 @@
 //! The transient load of a network of resistors, capacitors, inductors,
-//! sources, diodes and classic MOS transistors.
+//! sources, diodes, classic MOS transistors and ideal switches.
 //!
 //! One Newton iterate asks a diode or a transistor for its linearization, the
 //! current it really carries, whether it has settled, and its charges: for
@@ -65,6 +65,19 @@ struct Induction {
     offset: usize,
 }
 
+/// Where a switch between two resistances is.
+struct SwitchPlace {
+    nodes: [NodeId; 2],
+    /// The unknown that is its current, where its conductance is so far from
+    /// those beside it that the two cannot be added.
+    current: Option<usize>,
+}
+
+/// The conductances kept of each switch: its own, and the resistance beside
+/// it in the row of its current, that row scaled by the larger of one and the
+/// conductance.
+const PER_SWITCH: usize = 2;
+
 /// A diode at an iterate.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Junction {
@@ -107,9 +120,10 @@ pub(super) struct NetworkLoad {
     /// The currents summed in each row: resistors, then capacitors, then
     /// diodes, then the terminals of the transistors. Between the capacitors
     /// and the diodes are the induced voltages, which the rows of the windings
-    /// sum.
+    /// sum, and the switches.
     terms: Rows<u32>,
     inductions: Vec<Induction>,
+    switches: Vec<SwitchPlace>,
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
     /// Of each diode, where its bottom junction is all that conducts.
@@ -122,7 +136,9 @@ pub(super) struct NetworkLoad {
     charged: Vec<u32>,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
-    /// Where the currents of the diodes and those of the transistors begin.
+    /// Where the currents of the switches, the diodes and the transistors
+    /// begin.
+    first_switch: usize,
     first_junction: usize,
     first_terminal: usize,
 
@@ -146,12 +162,15 @@ pub(super) struct NetworkLoad {
     /// Of each transistor.
     kept: Vec<Kept>,
     currents: Vec<Value>,
-    /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each transistor.
+    /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each transistor,
+    /// then [`PER_SWITCH`] of each switch.
     conductances: Vec<Value>,
     junctions: Vec<Junction>,
     charges: Vec<TransistorCharges>,
     /// Of each batch of diodes, then of transistors.
     settled: Vec<Settled>,
+    /// Whether no switch changed, where the evaluation was to judge that.
+    switches_settled: bool,
     /// Whether the diodes' conductances and currents are the limiter's.
     junctions_limited: bool,
     /// Whether that was so of the last assembled system.
@@ -234,13 +253,16 @@ impl NetworkLoad {
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (diodes, mosfets) = (&circuit.diodes.devices, &circuit.mosfets.devices);
         let first_induction = resistors.stamps.len() + capacitors.stamps.len();
-        let first_junction = first_induction
+        let first_switch = first_induction
             + circuit.inductors.branch_indices.len()
             + 2 * circuit.coupled_inductor_pairs.len();
+        let switches = switches(circuit);
+        let first_junction = first_switch + switches.len();
         let first_terminal = first_junction + diodes.len();
         let branches = first_terminal + TERMINALS * mosfets.len();
         let first_slope = PER_JUNCTION * diodes.len();
-        let conductances = first_slope + SLOPES * mosfets.len();
+        let first_switched = first_slope + SLOPES * mosfets.len();
+        let conductances = first_switched + PER_SWITCH * switches.len();
         let largest = matrix.values_mut().len().max(branches).max(conductances);
         if engine
             .config
@@ -259,6 +281,16 @@ impl NetworkLoad {
             Engine::stamp_nodal_gmin_stage(circuit, matrix, gmin, baseline_diag_gmin);
             circuit.stamp_transient_linear_without_resistors_direct(matrix, rhs);
             circuit.stamp_winding_incidence(matrix);
+            for switch in &switches {
+                let Some(current) = switch.current else {
+                    continue;
+                };
+                for (node, sign) in switch.nodes.into_iter().zip([1.0, -1.0]) {
+                    if node > 0 {
+                        matrix.add(node - 1, current, sign);
+                    }
+                }
+            }
         });
         let size = rhs.len();
         let stored: Vec<_> = matrix.stored_entries().collect();
@@ -269,7 +301,7 @@ impl NetworkLoad {
         }
 
         let inductions = inductions(circuit, matrix)?;
-        debug_assert_eq!(first_induction + inductions.len(), first_junction);
+        debug_assert_eq!(first_induction + inductions.len(), first_switch);
         let junction_nodes: Vec<_> = (diodes.iter())
             .map(|diode| [diode.node_anode, diode.node_cathode])
             .collect();
@@ -279,6 +311,13 @@ impl NetworkLoad {
         add_branch_terms(&mut row_terms, 0, linear);
         for (index, induction) in (first_induction..).zip(&inductions) {
             row_terms[induction.row].push(index as u32);
+        }
+        for (index, switch) in (first_switch..).zip(&switches) {
+            if let Some(current) = switch.current {
+                row_terms[current].push(index as u32 | LEAVES);
+            } else {
+                add_branch_terms(&mut row_terms, index, [switch.nodes.into()]);
+            }
         }
         let through = junction_nodes
             .iter()
@@ -329,6 +368,31 @@ impl NetworkLoad {
             }
         }
 
+        for (index, switch) in switches.iter().enumerate() {
+            let own = (first_switched + PER_SWITCH * index) as u32;
+            let [positive, negative] = switch.nodes;
+            if positive == negative && switch.current.is_none() {
+                continue;
+            }
+            let rows = if let Some(current) = switch.current {
+                entries.push((
+                    matrix.get_index(current, current)?.0 as u32,
+                    (own + 1) | NEGATED,
+                ));
+                [(current + 1, 0), (0, 0)]
+            } else {
+                [(positive, 0), (negative, NEGATED)]
+            };
+            for (row, turned) in rows {
+                for (column, sign) in [(positive, turned), (negative, turned ^ NEGATED)] {
+                    if row > 0 && column > 0 {
+                        let offset = matrix.get_index(row - 1, column - 1)?.0 as u32;
+                        entries.push((offset, own | sign));
+                    }
+                }
+            }
+        }
+
         let batches =
             diodes.len().div_ceil(DEVICES_PER_BATCH) + mosfets.len().div_ceil(DEVICES_PER_BATCH);
         let shares = diodes.len() + mosfets.len() >= WORTH_SHARING;
@@ -342,6 +406,7 @@ impl NetworkLoad {
             layout: stored_columns(size, &stored),
             terms: Rows::of(row_terms),
             inductions,
+            switches,
             junction_nodes,
             prepared: diodes.iter().map(PreparedDiode::of).collect(),
             charges: vec![TransistorCharges::default(); transistors.len()],
@@ -351,6 +416,7 @@ impl NetworkLoad {
                 .collect(),
             terminals: transistors.iter().map(Terminals::of).collect(),
             transistors,
+            first_switch,
             first_junction,
             first_terminal,
             coeff: CompanionCoefficients::backward_euler(),
@@ -367,6 +433,7 @@ impl NetworkLoad {
             conductances: vec![0.0; conductances],
             junctions: vec![Junction::default(); diodes.len()],
             settled: vec![Settled::NOT; batches],
+            switches_settled: false,
             junctions_limited: false,
             limiter_shaped_matrix: false,
             left: Vec::with_capacity(size),
@@ -474,6 +541,7 @@ impl NetworkLoad {
         self.residual_formed = false;
         self.junctions_limited = false;
         self.evaluated = true;
+        self.evaluate_switches(circuit, criteria, solution);
 
         let step = EvaluationStep {
             coeff: &self.coeff,
@@ -491,6 +559,7 @@ impl NetworkLoad {
         let through_resistors = take(&mut currents, resistors.stamps.len());
         let through_capacitors = take(&mut currents, capacitors.stamps.len());
         let induced = take(&mut currents, inductions.len());
+        take(&mut currents, self.switches.len());
         let through_junctions = take(&mut currents, diodes.len());
         let (of_junctions, slopes) =
             (self.conductances).split_at_mut(PER_JUNCTION * through_junctions.len());
@@ -683,10 +752,50 @@ impl NetworkLoad {
         circuit.add_device_evaluation(clock);
     }
 
+    /// Move every switch to `solution`.
+    fn evaluate_switches(
+        &mut self,
+        circuit: &mut CircuitData,
+        criteria: Option<NonlinearConvergenceCriteria>,
+        solution: &[Value],
+    ) {
+        self.switches_settled = criteria.is_some();
+        if self.switches.is_empty() {
+            return;
+        }
+        let first = self.conductances.len() - PER_SWITCH * self.switches.len();
+        let kept = self.conductances[first..].as_chunks_mut::<PER_SWITCH>().0;
+        let currents = &mut self.currents[self.first_switch..self.first_junction];
+        let mut places = self.switches.iter().zip(kept).zip(currents);
+        let mut switched = |conductance: Value| {
+            let ((place, kept), through) = places.next().expect("every switch has a place");
+            let [positive, negative] = place.nodes.map(|node| at(solution, node));
+            let across = positive - negative;
+            let (scale, own) = match place.current {
+                Some(current) => (1.0 / conductance.max(1.0), solution[current]),
+                None => (1.0, 0.0),
+            };
+            *kept = [conductance * scale, scale];
+            *through = (conductance * across - own) * scale;
+        };
+        let mut settled = true;
+        for switch in &mut circuit.vswitches {
+            switch.update(solution);
+            settled &= criteria.is_none_or(|criteria| switch.is_converged(criteria));
+            switched(switch.state_conductance());
+        }
+        for switch in &mut circuit.iswitches {
+            switch.update(solution);
+            settled &= criteria.is_none_or(|criteria| switch.is_converged(criteria));
+            switched(switch.state_conductance());
+        }
+        self.switches_settled &= settled;
+    }
+
     /// Whether every device had converged at the last evaluated iterate, which
     /// was to be judged.
     pub(super) fn devices_converged(&self) -> bool {
-        self.settled.iter().all(|settled| settled.converged)
+        self.switches_settled && self.settled.iter().all(|settled| settled.converged)
     }
 
     /// Assemble the Newton system at `solution`: the Jacobian into `matrix`
@@ -845,6 +954,20 @@ impl NetworkLoad {
                     anode - cathode
                 };
                 gross += anode.abs() + cathode.abs();
+            } else if let Some(index) = current.checked_sub(self.first_switch) {
+                let place = &self.switches[index];
+                let first = self.conductances.len() - PER_SWITCH * (self.switches.len() - index);
+                let conductance = self.conductances[first];
+                let [positive, negative] = place.nodes.map(|node| conductance * at(solution, node));
+                let own = place.current.map_or(0.0, |current| {
+                    self.conductances[first + 1] * solution[current]
+                });
+                product += if term & LEAVES == 0 {
+                    negative - positive
+                } else {
+                    positive - negative - own
+                };
+                gross += positive.abs() + negative.abs() + own.abs();
             }
         }
         (product, gross)
@@ -878,7 +1001,8 @@ impl NetworkLoad {
         circuit: &CircuitData,
         matrix: &mut StaticMatrix,
     ) -> bool {
-        if !self.settled.iter().all(|settled| settled.foretold)
+        if !self.switches_settled
+            || !self.settled.iter().all(|settled| settled.foretold)
             || self.limiter_shaped_matrix
             || !self.transistors.is_empty()
             || self.balance(engine, circuit) != Balance::Within
@@ -1102,6 +1226,21 @@ impl ExactValues {
     }
 }
 
+/// The switches of `circuit`, those with a controlling voltage first.
+fn switches(circuit: &CircuitData) -> Vec<SwitchPlace> {
+    let by_voltage = (circuit.vswitches.iter())
+        .map(|switch| ([switch.node_pos, switch.node_neg], switch.current_row));
+    let by_current = (circuit.iswitches.iter())
+        .map(|switch| ([switch.node_pos, switch.node_neg], switch.current_row));
+    by_voltage
+        .chain(by_current)
+        .map(|(nodes, row)| SwitchPlace {
+            nodes,
+            current: row.map(|row| row - 1),
+        })
+        .collect()
+}
+
 /// What the windings of `circuit` induce, each in itself first; None where
 /// `matrix` has no place for one of them.
 fn inductions(circuit: &CircuitData, matrix: &StaticMatrix) -> Option<Vec<Induction>> {
@@ -1220,6 +1359,31 @@ R3 far 0 1k
 .end
 ";
 
+    /// Switches of either kind, open and closed, one of them so conductive
+    /// that its current is an unknown, beside a chargeless diode.
+    const SWITCHED_NETWORK: &str = "\
+Switched network
+Vin in 0 PULSE(0 12 20p 30p 30p 300p 700p)
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+Vgate gate 0 PWL(0 0 30p 5 1 5)
+Vsense far mid 0
+Rgate gate 0 1k
+S1 in sw gate 0 strong
+S2 sw 0 gate in weak
+S3 0 far 0 gate weak
+W1 mid out Vsense sensed
+L1 sw out 22u
+C1 out 0 47n
+D1 0 sw plain
+D2 far 0 plain
+Rload out 0 10
+.model strong SW(RON=1u ROFF=1meg VT=2.5 VH=0.5)
+.model weak SW(RON=3 ROFF=10k VT=1 VH=0)
+.model sensed CSW(RON=5 ROFF=1meg IT=1u IH=0.1u)
+.model plain D IS=1e-9 RS=0.02
+.end
+";
+
     /// Transistors of every level with and without charged junctions, tied
     /// terminals, a floating bulk and a source above its drain, beside a
     /// diode.
@@ -1294,7 +1458,12 @@ Rl amp 0 1k
     /// from an iterate too far to follow in one move.
     #[test]
     fn the_load_assembles_the_general_system() {
-        for deck in [DIODE_NETWORK, MAGNETIC_NETWORK, TRANSISTOR_NETWORK] {
+        for deck in [
+            DIODE_NETWORK,
+            MAGNETIC_NETWORK,
+            SWITCHED_NETWORK,
+            TRANSISTOR_NETWORK,
+        ] {
             assembles_the_general_system_of(deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
                 .map(|side| assembles_the_general_system_of(deck, side));

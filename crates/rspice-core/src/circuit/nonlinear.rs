@@ -9,7 +9,7 @@
 //! deliberately excluded from rollback.
 
 use super::*;
-use crate::device::StampError;
+use crate::device::{CurrentSwitch, StampError, SwitchNonlinearState, VoltageSwitch};
 use crate::xspice::{SharedXspiceEventQueue, SharedXspiceEventValues};
 
 /// Classify a behavioral source's stamping failure.
@@ -559,11 +559,12 @@ impl CircuitData {
     }
 
     /// Whether the residual of the transient is the sum of the currents of
-    /// resistors, capacitors, sources and any diodes and classic MOS
-    /// transistors, and of the voltages of linear windings: the ordinary RC
-    /// network of [`Self::has_repeatable_diode_transient_load`] with every
-    /// capacitor carrying its own charge current, and any inductors, coupled
-    /// in pairs or not.
+    /// resistors, capacitors, sources and any diodes, classic MOS transistors
+    /// and switches between two resistances, and of the voltages of linear
+    /// windings: the ordinary RC network of
+    /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
+    /// carrying its own charge current, and any inductors, coupled in pairs or
+    /// not.
     pub(crate) fn has_network_transient_load(&self) -> bool {
         let inductors = &self.inductors;
         self.only_family_on_linear_network(OrdinaryRcLoadFamily::DiodeAndClassicMos)
@@ -617,6 +618,15 @@ impl CircuitData {
         // Legacy BSIM's coupled charges are not branches between terminals.
         let classic_mos = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
             && !(self.mosfets.devices.iter()).any(crate::device::Mosfet::uses_legacy_bsim);
+        let switched_resistors = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
+            && self
+                .vswitches
+                .iter()
+                .all(VoltageSwitch::is_switched_resistor)
+            && self
+                .iswitches
+                .iter()
+                .all(CurrentSwitch::is_switched_resistor);
 
         (diodes || self.diodes.is_empty())
             && (family == OrdinaryRcLoadFamily::GummelPoon || self.bjts.is_empty())
@@ -631,8 +641,7 @@ impl CircuitData {
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
-            && self.vswitches.is_empty()
-            && self.iswitches.is_empty()
+            && (switched_resistors || (self.vswitches.is_empty() && self.iswitches.is_empty()))
             && self.generic_switches.is_empty()
             && self.jiles_atherton_inductors.is_empty()
             && self.xyce_core_groups.is_empty()
@@ -1661,6 +1670,25 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             self.veriloga_devices_mut().update_all_voltages(voltages);
+        }
+    }
+
+    /// What the Newton iterations of a step change in every ideal switch.
+    pub(crate) fn switch_states_into(&self, states: &mut Vec<SwitchNonlinearState>) {
+        states.clear();
+        states.extend(self.vswitches.iter().map(VoltageSwitch::nonlinear_state));
+        states.extend(self.iswitches.iter().map(CurrentSwitch::nonlinear_state));
+    }
+
+    /// Return every ideal switch to `states`, which
+    /// [`Self::switch_states_into`] read.
+    pub(crate) fn restore_switch_states(&mut self, states: &[SwitchNonlinearState]) {
+        let (voltage, current) = states.split_at(self.vswitches.len());
+        for (switch, &state) in self.vswitches.iter_mut().zip(voltage) {
+            switch.restore_nonlinear_state(state);
+        }
+        for (switch, &state) in self.iswitches.iter_mut().zip(current) {
+            switch.restore_nonlinear_state(state);
         }
     }
 

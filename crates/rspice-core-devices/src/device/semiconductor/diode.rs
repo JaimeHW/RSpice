@@ -1609,6 +1609,13 @@ impl Diode {
         }
     }
 
+    /// Whether the card asks for LTspice's idealized diode, of straight lines
+    /// between its knees, in place of a junction.
+    #[doc(hidden)]
+    pub fn is_idealized(&self) -> bool {
+        self.idealized.is_some()
+    }
+
     /// Whether the card's `NOISELESS` flag silences this diode's noise.
     #[doc(hidden)]
     pub fn is_noiseless(&self) -> bool {

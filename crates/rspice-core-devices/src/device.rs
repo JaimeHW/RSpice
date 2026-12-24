@@ -73,7 +73,7 @@ pub use memristor_team::{XyceTeamResistanceNoiseCheckpoint, XyceTeamResistanceNo
 pub use stamp_error::{NonFiniteTrialError, StampError};
 #[doc(hidden)]
 pub use switch::{AcceptedSwitchCheckpoint, SwitchCheckpointKind, VoltageSwitchBranch};
-pub use switch::{CurrentSwitch, GenericSwitch, SwitchState, VoltageSwitch};
+pub use switch::{CurrentSwitch, GenericSwitch, SwitchNonlinearState, SwitchState, VoltageSwitch};
 pub use traits::*;
 pub use transmission_line::TransmissionLine;
 #[doc(hidden)]
