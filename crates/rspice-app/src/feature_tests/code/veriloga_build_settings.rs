@@ -16,6 +16,7 @@ use rspice_app_code::workbench::app::dialogs::veriloga_build_settings::{
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::source_editing;
+use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::localization::{MessageId, UiTextLocale};
 use rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile;
@@ -184,7 +185,8 @@ fn macro_preview_rebinds_the_sole_replacement_only_after_save() {
 }
 
 /// The module renamed in its text: the view compiles the name it was bound
-/// to until the strip's offer is pressed, and the new one after it.
+/// to, and fails, until the strip's offer is pressed. The new one compiles,
+/// and Problems lists nothing of the old one.
 #[test]
 fn a_renamed_module_is_compiled_by_the_strips_offer() {
     let mut app = veriloga_view_holding(
@@ -197,7 +199,20 @@ fn a_renamed_module_is_compiled_by_the_strips_offer() {
             .selected_module()
             .map(str::to_owned)
     };
+    let errors = |app: &RSpiceApp| {
+        let listed = listing(&app.state);
+        (0..listed.len())
+            .filter_map(|row| listed.row(row))
+            .map(|row| row.code.to_owned())
+            .filter(|code| code.starts_with("VA-"))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(selected(&app).as_deref(), Some("gain"));
+    app.execute_command_key(SourceCommand::CompileVerilogA.key());
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    wait_for_compile(&ctx, &mut app);
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert_eq!(errors(&app), ["VA-MODULE-SELECTION"]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     while node(
         &frame_with(&ctx, &mut app, DESKTOP, vec![]),
@@ -224,6 +239,7 @@ fn a_renamed_module_is_compiled_by_the_strips_offer() {
         "the module compiled"
     );
     assert!(node(&output, "Compile gain2 instead").is_none());
+    assert_eq!(errors(&app), [""; 0]);
 }
 
 #[test]

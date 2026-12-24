@@ -470,8 +470,31 @@ pub(crate) fn view_selecting_module<'a>(
         .or_else(|| bundle.cell_views().next())
 }
 
+/// Whether the views of `bundle` all compile other modules than `module`: it
+/// was renamed or replaced, or the cell that compiled it is gone. A view that
+/// names no module leaves the choice to the compiler, so nothing is known of
+/// a source with one.
+pub(super) fn no_view_compiles(
+    libraries: &LibraryManager,
+    bundle: &ProjectSourceBundle,
+    module: &str,
+) -> bool {
+    let mut views = bundle.cell_views().peekable();
+    views.peek().is_some()
+        && views.all(|reference| {
+            module_of_view(libraries, reference)
+                .is_some_and(|selected| !selected.eq_ignore_ascii_case(module))
+        })
+}
+
 /// Whether the view at `reference` names `module` as the one it compiles.
 fn view_selects_module(libraries: &LibraryManager, reference: &CellViewRef, module: &str) -> bool {
+    module_of_view(libraries, reference)
+        .is_some_and(|selected| selected.eq_ignore_ascii_case(module))
+}
+
+/// The module the view at `reference` names as the one it compiles.
+fn module_of_view(libraries: &LibraryManager, reference: &CellViewRef) -> Option<String> {
     libraries
         .get_library(&reference.library)
         .and_then(|library| library.get_cell(&reference.cell))
@@ -482,7 +505,6 @@ fn view_selects_module(libraries: &LibraryManager, reference: &CellViewRef, modu
                 &["veriloga.module", "netlist.module"],
             )
         })
-        .is_some_and(|selected| selected.trim().eq_ignore_ascii_case(module))
 }
 
 /// The design check's finding for a compile kept this session whose module

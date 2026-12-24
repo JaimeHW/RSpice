@@ -780,9 +780,10 @@ pub fn poll_veriloga_compile(
     code: &mut SourceEditingState,
     wb: &mut WorkbenchSession,
 ) {
-    code.veriloga
-        .compiles
-        .sync(&model.workspace.content.project_sources);
+    code.veriloga.compiles.sync(
+        &model.workspace.content.project_sources,
+        &model.library_manager,
+    );
     model.refresh_veriloga_compile_log();
     if let Some(module) = code.veriloga.compiles.discarded_unannounced.take() {
         let discarded = wb.messages().format(

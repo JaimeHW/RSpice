@@ -530,12 +530,10 @@ fn a_clean_compile_reads_as_no_findings() {
         .replace_bundle_file_content(bundle_id, &root, format!("{root_content}\n"))
         .expect("the root accepts an added line");
     // The next frame reads the source as it stands.
-    state
-        .code
-        .source_editing
-        .veriloga
-        .compiles
-        .sync(&state.model.workspace.content.project_sources);
+    state.code.source_editing.veriloga.compiles.sync(
+        &state.model.workspace.content.project_sources,
+        &state.model.library_manager,
+    );
     assert_eq!(*listing(&state).empty_reason(), EmptyReason::OutOfDate);
 }
 

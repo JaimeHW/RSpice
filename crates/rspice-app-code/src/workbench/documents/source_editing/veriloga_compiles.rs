@@ -22,8 +22,8 @@ use super::page::PendingVerilogACompile;
 use crate::product::ContentDigest;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::state::{
-    CellViewRef, ProjectSourceBundle, ProjectSourceId, ProjectSourceQualificationDisposition,
-    ProjectSourceRegistry, VerilogACompileReceipt,
+    CellViewRef, LibraryManager, ProjectSourceBundle, ProjectSourceId,
+    ProjectSourceQualificationDisposition, ProjectSourceRegistry, VerilogACompileReceipt,
 };
 use crate::workbench::app_state::diagnostic_store::VerilogACollection;
 
@@ -193,6 +193,10 @@ pub struct VerilogACompiles {
     digests: BTreeMap<ProjectSourceId, (u64, ContentDigest, u64)>,
     /// Sources edited since their digest was last taken.
     edited: Vec<ProjectSourceId>,
+    /// Modules no view compiles any more, whose records a history step may
+    /// bring back, and the library revision they were found at.
+    left: Vec<VerilogAModuleKey>,
+    left_at: u64,
     /// What stands for each module, as Problems lists it.
     listed: Vec<VerilogACollection>,
     /// A compile whose result was thrown away because its source changed
@@ -388,10 +392,11 @@ impl VerilogACompiles {
     }
 
     /// Take in what the project holds now, once a frame: the digest of each
-    /// source whose text moved, and the findings its compile history keeps
-    /// of the compile of that text. Only a source whose revision or history
-    /// moved is read again.
-    pub fn sync(&mut self, sources: &ProjectSourceRegistry) {
+    /// source whose text moved, the findings its compile history keeps of the
+    /// compile of that text, and the modules its views have left. Only a
+    /// source whose revision or history moved is read again, and the views
+    /// only once the library has changed.
+    pub fn sync(&mut self, sources: &ProjectSourceRegistry, libraries: &LibraryManager) {
         let mut changed = !self.edited.is_empty();
         let mut seen = Vec::new();
         for bundle in sources.iter_bundles() {
@@ -421,7 +426,24 @@ impl VerilogACompiles {
         self.digests.retain(|id, _| seen.contains(id));
         self.records.retain(|key, _| seen.contains(&key.bundle_id));
         self.edited.clear();
-        if changed || held != (self.digests.len(), self.records.len()) {
+        changed |= self.left_at != libraries.revision()
+            || held != (self.digests.len(), self.records.len());
+        if changed {
+            self.left_at = libraries.revision();
+            self.left = self
+                .records
+                .keys()
+                .filter(|key| {
+                    let bundle = sources.get_bundle(key.bundle_id);
+                    key.module
+                        .as_deref()
+                        .zip(bundle)
+                        .is_some_and(|(module, bundle)| {
+                            super::veriloga_interface::no_view_compiles(libraries, bundle, module)
+                        })
+                })
+                .cloned()
+                .collect();
             self.refresh_listed();
         }
     }
@@ -435,12 +457,14 @@ impl VerilogACompiles {
     /// Take again what stands for each module, from the digests as last
     /// taken. A source edited since stands as out of date until the next
     /// frame takes its digest again. What the modules of one source share,
-    /// such as an error in a file each of them reads, is listed once.
+    /// such as an error in a file each of them reads, is listed once, and a
+    /// module no view compiles any more has nothing left to correct.
     fn refresh_listed(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.listed = self
             .records
             .keys()
+            .filter(|key| !self.left.contains(key))
             .filter_map(|key| {
                 let (_, digest, _) = self.digests.get(&key.bundle_id)?;
                 let found = self.findings_at(key, *digest)?;
