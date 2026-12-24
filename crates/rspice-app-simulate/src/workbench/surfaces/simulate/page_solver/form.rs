@@ -250,19 +250,14 @@ impl Field {
     /// while the plan states no value, read from the engine, not a default
     /// of the page's own. A field an untouched plan states shows that value.
     fn stand_in(self, options: &SimulationOptions) -> String {
-        // The engine bounds the step error by the voltage tolerances, and
-        // under Xyce compatibility by Xyce's own TIMEINT defaults.
-        let xyce = options.compatibility == SimulationCompatibility::Xyce;
         match self {
             // Each transient steps at up to its own step time.
             Self::MaxTimestep => "Transient step".to_owned(),
             Self::Trtol => crate::simulation::plan::option_text(options.applied_trtol()),
-            Self::LteReltol if xyce => "1e-3".to_owned(),
             Self::LteReltol => format!(
                 "{} (relative tolerance)",
                 crate::simulation::plan::option_text(options.reltol)
             ),
-            Self::LteAbstol if xyce => "1e-6".to_owned(),
             Self::LteAbstol => format!(
                 "{} (voltage tolerance)",
                 crate::simulation::plan::option_text(options.vntol)
@@ -333,9 +328,6 @@ impl Field {
         match self {
             Self::BypassReltol | Self::BypassAbstol if !options.bypass_enabled => {
                 Some("Applies only while Device bypass is On.")
-            }
-            Self::Itl4 | Self::Trtol if options.compatibility == SimulationCompatibility::Xyce => {
-                Some("Xyce reads each analysis's own NONLIN-TRAN and TIMEINT settings instead.")
             }
             _ => None,
         }
@@ -900,7 +892,7 @@ mod tests {
     /// An empty field says what the engine does while the plan states no
     /// value: a transient steps at up to its own step, the truncation factor
     /// is the compatibility's, the step error is bounded by the voltage
-    /// tolerances (Xyce's own under Xyce compatibility), no node is shunted,
+    /// tolerances, no node is shunted,
     /// and the statistical functions draw from the engine's fixed stream.
     #[test]
     fn an_empty_field_says_what_applies() {
@@ -929,19 +921,21 @@ mod tests {
                 "1",
             ]
         );
-        let ngspice = SimulationOptions {
-            compatibility: SimulationCompatibility::Ngspice,
-            ..options.clone()
-        };
-        assert_eq!(Field::Trtol.stand_in(&ngspice), "7");
-        let xyce = SimulationOptions {
-            compatibility: SimulationCompatibility::Xyce,
-            ..options.clone()
-        };
-        assert_eq!(
-            [Field::LteReltol, Field::LteAbstol].map(|field| field.stand_in(&xyce)),
-            ["1e-3", "1e-6"]
-        );
+        for compatibility in SimulationCompatibility::ALL {
+            let selected = SimulationOptions {
+                compatibility,
+                ..options.clone()
+            };
+            for field in [
+                Field::Trtol,
+                Field::LteReltol,
+                Field::LteAbstol,
+                Field::Itl4,
+            ] {
+                assert_eq!(field.stand_in(&selected), field.stand_in(&options));
+                assert_eq!(field.idle(&selected), None);
+            }
+        }
         assert_eq!(
             Field::Reltol.stand_in(&options),
             "1e-3",

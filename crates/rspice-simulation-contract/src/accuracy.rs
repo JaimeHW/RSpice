@@ -242,8 +242,7 @@ impl TransientAccuracy {
     }
 
     /// The LTE ratio: how far the estimated truncation error may exceed the
-    /// relative bound before a step is refused. Xyce compatibility holds it
-    /// at one, so the preset states none there.
+    /// relative bound before a step is refused.
     pub const fn lte_ratio(self) -> f64 {
         match self {
             Self::Liberal => 7.0,
@@ -269,20 +268,17 @@ impl TransientAccuracy {
 
     /// `record` with this preset's two tolerances wherever it states neither.
     ///
-    /// The LTE ratio is left out under Xyce compatibility, whose truncation
-    /// control has no ratio to set.
     pub fn fill(
         self,
         record: Option<&crate::numeric_override::AnalysisNumericOverride>,
-        compatibility: crate::options::SimulationCompatibility,
+        _compatibility: crate::options::SimulationCompatibility,
     ) -> crate::numeric_override::AnalysisNumericOverride {
         use crate::numeric_override::{NumericOverrideOption as O, SolverOwnership};
         let mut filled = record.cloned().unwrap_or_default();
-        let ratio = (compatibility != crate::options::SimulationCompatibility::Xyce)
-            .then_some((O::Trtol, self.lte_ratio()));
-        for (option, value) in
-            std::iter::once((O::LteReltol, self.relative_tolerance())).chain(ratio)
-        {
+        for (option, value) in [
+            (O::LteReltol, self.relative_tolerance()),
+            (O::Trtol, self.lte_ratio()),
+        ] {
             if filled.stated(option).is_none() {
                 filled
                     .set_for_instance(

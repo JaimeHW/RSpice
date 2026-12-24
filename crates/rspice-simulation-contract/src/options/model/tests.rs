@@ -59,7 +59,7 @@ fn an_unset_truncation_bound_leaves_the_engines_own_in_force() {
 }
 
 #[test]
-fn a_plan_that_states_no_trtol_takes_its_compatibilitys_own() {
+fn an_omitted_trtol_uses_the_native_default_in_every_dialect() {
     let mut persisted = serde_json::to_value(SimulationOptions::default()).expect("options encode");
     let object = persisted.as_object_mut().expect("options are an object");
     object.remove("trtol");
@@ -70,16 +70,12 @@ fn a_plan_that_states_no_trtol_takes_its_compatibilitys_own() {
 
     assert_eq!(restored.trtol, None);
     assert_eq!(restored.transient_lte_reltol, None);
-    for (compatibility, applied) in [
-        (SimulationCompatibility::Inherit, 2.0),
-        (SimulationCompatibility::BestAvailable, 2.0),
-        (SimulationCompatibility::Ngspice, 7.0),
-    ] {
+    for compatibility in SimulationCompatibility::ALL {
         let options = SimulationOptions {
             compatibility,
             ..restored.clone()
         };
-        assert_eq!(options.applied_trtol(), applied);
+        assert_eq!(options.applied_trtol(), 2.0);
         assert!(!options.to_spice_options(27.0).contains("TRTOL"));
         // A stated factor reaches the deck even where it is another
         // compatibility's own.

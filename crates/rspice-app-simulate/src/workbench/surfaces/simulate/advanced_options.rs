@@ -167,35 +167,6 @@ fn owned_solver_value(option: NumericOverrideOption, ownership: SolverOwnership)
     })
 }
 
-/// An explicit numerical policy can make a valid package inapplicable.
-/// Inherited policy remains source-owned, so keep its conditional controls
-/// available and identify Xyce-specific fields by their labels.
-pub(super) fn compatibility_refusal(
-    option: NumericOverrideOption,
-    options: &SimulationOptions,
-) -> Option<&'static str> {
-    use crate::simulation::dialog::SimulationCompatibility as C;
-    use NumericOverrideOption as O;
-    match (options.compatibility, option) {
-        (
-            C::BestAvailable | C::Ngspice | C::Ltspice | C::Qspice,
-            O::TransientNewtonReltol
-            | O::TransientNewtonAbstol
-            | O::TransientNewtonUpdateBound
-            | O::TransientNewtonResidualBound
-            | O::TransientNewtonBudget
-            | O::TransientNoxSolver,
-        ) => Some("Xyce-specific control; select Xyce compatibility on the Solver page to use it"),
-        (C::Xyce, O::Itl4) => {
-            Some("Xyce uses the analysis's NONLIN-TRAN MAXSTEP Newton iteration limit")
-        }
-        (C::Xyce, O::Trtol) => {
-            Some("Xyce uses the TIMEINT truncation tolerances without the ngspice TRTOL multiplier")
-        }
-        _ => None,
-    }
-}
-
 fn row(
     option: NumericOverrideOption,
     kind: AnalysisKind,
@@ -210,10 +181,7 @@ fn row(
     // A refusal outranks an authored value on purpose. A record restored from
     // an older project can hold an option this instance stopped accepting, and
     // the honest report is that the solve ignores it — not the number it holds.
-    if let Some(reason) = option
-        .refusal_for_instance(kind, ownership)
-        .or_else(|| compatibility_refusal(option, options))
-    {
+    if let Some(reason) = option.refusal_for_instance(kind, ownership) {
         return AdvancedOptionRow {
             option,
             effective: refused_effective(option, draft, ownership, options),
@@ -231,7 +199,7 @@ fn row(
     // A transient's accuracy preset states its two tolerance bounds where
     // the analysis states neither, so the run uses the preset's value.
     if record.and_then(|record| record.value(option)).is_none()
-        && let Some(effective) = accuracy_preset_value(option, draft, options)
+        && let Some(effective) = accuracy_preset_value(option, draft)
     {
         return AdvancedOptionRow {
             option,
@@ -281,26 +249,15 @@ fn row(
     }
 }
 
-/// The value a transient's accuracy preset gives `option`, where the preset
-/// states it: the truncation relative bound always, the truncation bound
-/// except under Xyce compatibility, which has no ratio to set.
-fn accuracy_preset_value(
-    option: NumericOverrideOption,
-    draft: &AnalysisDraft,
-    options: &SimulationOptions,
-) -> Option<String> {
+/// The native step controller uses both bounds for every input dialect.
+fn accuracy_preset_value(option: NumericOverrideOption, draft: &AnalysisDraft) -> Option<String> {
     let AnalysisDraft::Transient(setup) = draft else {
         return None;
     };
     let accuracy = setup.accuracy?;
     let value = match option {
         NumericOverrideOption::LteReltol => accuracy.relative_tolerance(),
-        NumericOverrideOption::Trtol
-            if options.compatibility
-                != crate::simulation::dialog::SimulationCompatibility::Xyce =>
-        {
-            accuracy.lte_ratio()
-        }
+        NumericOverrideOption::Trtol => accuracy.lte_ratio(),
         _ => return None,
     };
     Some(crate::simulation::dialog::format_si_value(value))
@@ -504,7 +461,6 @@ pub(super) fn form_rows_with_ownership(
         .map(|mut section| {
             section.rows.retain(|row| {
                 authorable.contains(&row.option)
-                    && compatibility_refusal(row.option, options).is_none()
                     && offered_on_the_form(row.option, kind, row.authored.is_some())
             });
             for row in &mut section.rows {

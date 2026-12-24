@@ -549,9 +549,9 @@ fn pss_retention_is_reported_as_required_while_reporting_times_remain_configurab
 }
 
 #[test]
-fn explicit_simulation_compatibility_offers_only_consumed_step_controls() {
+fn input_dialects_offer_the_same_step_controls() {
     use crate::simulation::dialog::SimulationCompatibility as C;
-    let xyce_only = [
+    let newton_controls = [
         O::TransientNewtonReltol,
         O::TransientNewtonAbstol,
         O::TransientNewtonUpdateBound,
@@ -579,26 +579,19 @@ fn explicit_simulation_compatibility_offers_only_consumed_step_controls() {
                 .flat_map(|section| section.rows)
                 .map(|row| row.option)
                 .collect();
-            let uses_xyce = matches!(compatibility, C::Xyce | C::Inherit);
-            for option in xyce_only {
-                assert_eq!(
+            for option in newton_controls.into_iter().chain([
+                O::Itl4,
+                O::Trtol,
+                O::TransientDeviceConvergence,
+                O::LteReltol,
+            ]) {
+                assert!(
                     offered.contains(&option),
-                    uses_xyce,
                     "{kind:?} {compatibility:?} {option:?}"
                 );
             }
-            assert_eq!(offered.contains(&O::Itl4), compatibility != C::Xyce);
-            assert_eq!(offered.contains(&O::Trtol), compatibility != C::Xyce);
-            assert!(offered.contains(&O::TransientDeviceConvergence));
-            assert!(offered.contains(&O::LteReltol));
             let rows = rows_with(kind, &draft, Some(&record), &options);
-            if !uses_xyce {
-                assert!(origin_of(&rows, O::TransientNewtonBudget).contains("Xyce-specific"));
-            }
-            if compatibility == C::Xyce {
-                assert!(origin_of(&rows, O::Itl4).contains("MAXSTEP"));
-                assert_eq!(effective_of(&rows, O::TransientNewtonBudget), "47");
-            }
+            assert_eq!(effective_of(&rows, O::TransientNewtonBudget), "47");
             assert_eq!(
                 serde_json::to_value(&record).unwrap(),
                 before,
