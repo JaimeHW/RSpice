@@ -13,10 +13,14 @@ use intrinsic::BjtNodeVoltages;
 mod dynamic;
 mod event_regularity;
 mod intrinsic;
+mod load;
 mod mna;
 mod params;
 pub(super) mod rollback;
 mod solve;
+
+#[doc(hidden)]
+pub use load::{GUMMEL_POON_CHARGES, GummelPoonCard, JunctionLoad, JunctionStand};
 
 /// BJT transistor type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1338,6 +1342,9 @@ pub struct Bjt {
     /// current) under the junction GMIN in force: an evaluation of that bias
     /// would reproduce it bit for bit.
     mna_eval_at_state: bool,
+    /// Whether [`Self::load_junctions`] moved the device last. It stands at
+    /// an iterate then, though `mna_eval` holds none of its branches.
+    mna_loaded: bool,
     /// Whether a promoted instance still owes vbicload.c's MODEINITJCT load.
     /// Set until the first limited evaluation, which is the only one with no
     /// previous iterate to limit against.
@@ -2255,6 +2262,7 @@ impl Bjt {
             mna_rbi_current: 0.0,
             mna_limited_from: Cell::new(None),
             mna_eval_at_state: false,
+            mna_loaded: false,
             vbic_startup_load_pending: true,
             mna_dissipation_drops: None,
             mna_delay_branches: [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT],
@@ -2272,7 +2280,7 @@ impl Bjt {
     #[inline]
     fn cache_matches_external_biases(&self, vc: Value, vb: Value, ve: Value, vs: Value) -> bool {
         (self.reduced_linearization_cache_valid.get()
-            || (self.mna_promoted && self.mna_eval.is_some()))
+            || (self.mna_promoted && self.has_mna_iterate()))
             && Self::same_cached_bias(vc, self.vc_ext)
             && Self::same_cached_bias(vb, self.vb_ext)
             && Self::same_cached_bias(ve, self.ve_ext)
@@ -2830,6 +2838,7 @@ impl Bjt {
         self.legacy_initial_junction_pending = true;
         if self.mna_promoted {
             self.mna_eval = None;
+            self.mna_loaded = false;
             self.mna_terminal_rows = MnaTerminalRows(None);
             self.mna_limited_from.set(None);
             self.mna_charge_cache_valid.set(false);

@@ -253,7 +253,10 @@ impl Bjt {
 
     /// I / (I + ITF * AREA * M), with I already in instance current units.
     /// Normalize the sum instead of imposing an absolute current floor.
-    fn legacy_transit_current_fraction(&self, current: Value) -> Value {
+    pub(in crate::device::semiconductor::bjt) fn legacy_transit_current_fraction(
+        &self,
+        current: Value,
+    ) -> Value {
         let scale = self.instance_scale();
         let knee = self.itf * scale;
         if knee.is_normal() {

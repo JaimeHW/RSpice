@@ -334,6 +334,9 @@ impl Bjt {
     }
 
     pub(super) fn capture_mna_checkpoint(&self) -> Result<AcceptedBjtNonlinearCheckpoint, String> {
+        if self.mna_loaded {
+            return self.with_mna_evaluation().capture_mna_checkpoint();
+        }
         let mut values = Vec::with_capacity(VBIC_ACCEPTED_NONLINEAR_STATE_VALUE_COUNT);
         self.checkpoint_push_evaluation_state(&mut values);
         values.push(self.junction_gmin);
@@ -546,6 +549,7 @@ impl Bjt {
         self.junction_gmin = values[cursor];
         self.clear_thermal_variant_cache();
         self.mna_eval_at_state = false;
+        self.mna_loaded = false;
         cursor += 1;
         let flags = Self::checkpoint_take_array::<4>(values, &mut cursor);
         let limited_from = Self::checkpoint_take_array(values, &mut cursor);
@@ -1088,7 +1092,7 @@ impl Bjt {
         // legacy Gummel-Poon path holds the same invariant through its
         // reduced-linearization cache; the promoted path returns before that
         // guard and needs its own.
-        let previous_iteration_available = self.mna_eval.is_some();
+        let previous_iteration_available = self.has_mna_iterate();
         let candidate = self.mna_solution_bias(voltages);
         let rbi_current = Self::node_voltage(voltages, self.mna_rbi_matrix_node);
         if apply_limiting
@@ -1207,7 +1211,7 @@ impl Bjt {
 
     /// Evaluate the model at a resolved bias, terminal anchor `[vc, vb, ve,
     /// vs]` and internal `state`, and cache that evaluation for the stamps.
-    fn evaluate_mna_bias(
+    pub(super) fn evaluate_mna_bias(
         &mut self,
         [vc, vb, ve, vs]: [Value; EXTERNAL_DIM],
         state: [Value; INTERNAL_DIM],
@@ -1283,6 +1287,7 @@ impl Bjt {
         self.isub = terminal_currents[EXT_S].current;
         self.intrinsic_linearization = eval.linearized;
         self.mna_eval = Some(eval);
+        self.mna_loaded = false;
         self.mna_terminal_rows = MnaTerminalRows(Some(terminal_currents));
         // A parasitic-drop anchor expands the evaluation about drops that
         // are not the state's own.
@@ -1348,9 +1353,9 @@ impl Bjt {
         self.update_mna_from_solution(voltages, true);
     }
 
-    fn remember_mna_iteration(&mut self) {
+    pub(super) fn remember_mna_iteration(&mut self) {
         if self.uses_legacy_gummel_poon() {
-            self.previous_reduced_linearization_valid = self.mna_eval.is_some();
+            self.previous_reduced_linearization_valid = self.has_mna_iterate();
         }
         self.vbe_prev = self.vbe;
         self.vbc_prev = self.vbc;
@@ -2213,6 +2218,11 @@ impl Bjt {
     }
 
     fn stamp_mna_unprojected<T: MnaLoadTargets>(&self, targets: &mut T, exact: bool) {
+        if self.mna_loaded {
+            return self
+                .with_mna_evaluation()
+                .stamp_mna_unprojected(targets, exact);
+        }
         let Some(eval) = self.mna_eval.as_ref() else {
             return;
         };

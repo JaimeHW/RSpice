@@ -166,7 +166,10 @@ impl Bjt {
     /// current takes 1/BF and 1/BR of it. LTspice 17.2.4 limits transport
     /// alone at M/GMIN; ngspice and Xyce run the exponentials on, and the
     /// substrate junction runs on in every dialect.
-    fn qspice_junction_conductance_limit(&self, kind: LegacyCurrent) -> Option<Value> {
+    pub(in crate::device::semiconductor::bjt) fn qspice_junction_conductance_limit(
+        &self,
+        kind: LegacyCurrent,
+    ) -> Option<Value> {
         if self.ngspice_compatibility
             || self.xyce_compatibility
             || self.charge_model != BjtChargeModel::LegacyGummelPoon

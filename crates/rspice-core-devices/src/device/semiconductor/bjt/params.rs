@@ -850,6 +850,7 @@ impl Bjt {
         self.charge_snapshot_cache_valid.set(false);
         self.mna_limited_from.set(None);
         self.mna_eval = None;
+        self.mna_loaded = false;
         self.mna_charge_cache_valid.set(false);
         let tnom = self.tnom.max(1.0);
         let vt = self.thermal_voltage_at(temp);
