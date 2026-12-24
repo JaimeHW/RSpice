@@ -2635,7 +2635,6 @@ fn cryogenic_bjt_coefficients_reach_terminal_currents_and_diffusion_charge() {
         let temperature = 10.0;
         let vt = gp_thermal_voltage(temperature);
         let ratio = temperature / 300.15;
-        let thermal = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
         let beta = ratio.powf(-0.7);
         let bf = 100.0 * beta;
         let br = 2.0 * beta;
@@ -2646,7 +2645,8 @@ fn cryogenic_bjt_coefficients_reach_terminal_currents_and_diffusion_charge() {
         };
         // Direct log-domain equations, independently anchored by 65-digit
         // Decimal evaluations below; no stored f64 saturation coefficient.
-        let branches = |vb: f64| {
+        let branches = |vb: f64, vt: f64| {
+            let thermal = (ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln();
             [
                 (if split { 2e-14 } else { 1e-14 }, 2.0, 1.0, vb, false),
                 (
@@ -2696,8 +2696,37 @@ fn cryogenic_bjt_coefficients_reach_terminal_currents_and_diffusion_charge() {
                     4.3973698802087215e-5,
                 ]
             };
-            for ((current, _), expected) in branches(1.1).into_iter().zip(golden) {
-                assert!((current / expected - 1.0).abs() < 2e-12);
+            // Decimal precision 65, rounding only the six final currents.
+            // Evaluate IS*area*3*exp(thermal/n)*expm1(V/(n*Vt)), dividing
+            // leakage by beta, at both ngspice-46 and SI k/q.
+            let si = if split {
+                [
+                    0.00017589292587624807,
+                    2.8410195418056978e-05,
+                    2.4121464932853505e-09,
+                    7.503594100408108e-10,
+                    7.319227689842334e-11,
+                    0.00010993307867265505,
+                ]
+            } else {
+                [
+                    8.794646293812403e-05,
+                    8.117198690873422e-06,
+                    2.4121464932853505e-09,
+                    7.503594100408108e-10,
+                    7.319227689842334e-11,
+                    4.397323146906202e-05,
+                ]
+            };
+            for (thermal_voltage, values) in [
+                (temperature * reference_k_over_q(dialect), golden),
+                (vt, si),
+            ] {
+                for ((current, _), expected) in
+                    branches(1.1, thermal_voltage).into_iter().zip(values)
+                {
+                    assert!((current / expected - 1.0).abs() < 2e-12);
+                }
             }
         }
         let engine = Engine::new(SimulationConfig {
@@ -2727,7 +2756,7 @@ fn cryogenic_bjt_coefficients_reach_terminal_currents_and_diffusion_charge() {
                     (bci, gbci),
                     (bcn, gbcn),
                     (sub, _),
-                ] = branches(vb);
+                ] = branches(vb, vt);
                 let sub = if ng { sub } else { 0.0 };
                 let dc = [
                     p * (-f + r * (1.0 + 1.0 / br) + bci + bcn + sub),
