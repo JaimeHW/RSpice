@@ -1526,16 +1526,22 @@ impl Engine {
         let sites: Vec<(String, Vec<Complex64>)> = Vec::new();
         // The orbit was solved with each N-port's rational model, whose own
         // states, delayed waves and launching currents are nodes this
-        // circuit, which reads the block's file, does not have: they alone
-        // are left out.
+        // circuit, which reads the block's file, does not have, and with the
+        // two states of each Gummel-Poon excess phase, which this circuit
+        // applies as a delay: they alone are left out.
         let left_out = result
             .node_names
             .iter()
             .filter(|name| {
-                circuit
+                (circuit
                     .nports
                     .iter()
                     .any(|port| port.owns_realisation_unknown(name))
+                    || circuit
+                        .bjts
+                        .devices
+                        .iter()
+                        .any(|bjt| bjt.owns_excess_phase_state(name)))
                     && !node_names
                         .iter()
                         .any(|target| target.eq_ignore_ascii_case(name))

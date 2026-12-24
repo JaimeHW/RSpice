@@ -505,7 +505,7 @@ pub(crate) const fn periodic_capability_descriptor(
                  complete VBIC physical states; the legacy GP thermal extension is not represented",
             ),
             dynamic_state: Restricted(
-                "legacy GP PTF delay is not a finite rational G+sC descriptor",
+                "a negative PTF asks for a collector current before the voltage that causes it",
             ),
             small_signal: Complete,
             noise: Complete,
@@ -1497,14 +1497,29 @@ fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> 
                             "legacy Gummel-Poon BJT intrinsic charge-state constraints",
                         ));
                     }
-                    if circuit.bjts.devices.iter().any(|bjt| {
-                        bjt.uses_legacy_gummel_poon()
-                            && (bjt.node_rth != 0 || bjt.legacy_excess_phase_delay() != 0.0)
-                    }) {
+                    if circuit
+                        .bjts
+                        .devices
+                        .iter()
+                        .any(|bjt| bjt.uses_legacy_gummel_poon() && bjt.node_rth != 0)
+                    {
                         gaps.push(CapabilityGap::new(
                             family,
-                            "legacy Gummel-Poon thermal and PTF excess-phase model states",
+                            "legacy Gummel-Poon thermal model states",
                         ));
+                    }
+                    // A positive PTF is two states of a time-domain circuit.
+                    for bjt in &circuit.bjts.devices {
+                        if bjt.legacy_excess_phase_delay() != 0.0 {
+                            gaps.push(CapabilityGap::new(
+                                family,
+                                format!(
+                                    "BJT '{}', whose negative PTF asks for a collector current \
+                                     before the voltage that causes it",
+                                    bjt.name
+                                ),
+                            ));
+                        }
                     }
                 }
                 F::CoupledInductorPair if !circuit.has_positive_definite_mutual_inductance() => {
@@ -2220,33 +2235,37 @@ mod tests {
             ("PNP RB=100 RBM=20 CJE=1n", true),
             ("NPN TD=1n", true),
             ("NPN LEVEL=1 TD=1n", true),
-            ("NPN LEVEL=1 TF=1n PTF=21", false),
+            ("NPN LEVEL=1 TF=1n PTF=21", true),
+            ("NPN LEVEL=1 TF=1n PTF=-21", false),
             ("NPN LEVEL=4 TD=1n", true),
             ("NPN LEVEL=4 SELFT=1 RTH=100 CTH=1n", true),
         ] {
             let netlist = crate::Netlist::parse(&format!("BJT periodic admission\nV1 c 0 1\nV2 b 0 0.7\nQ1 c b 0 vm\n.model vm {model}\n.end\n")).unwrap();
             let circuit = crate::engine::Engine::default()
-                .build_circuit(&netlist)
+                .build_time_domain_circuit_with_abort(&netlist, &crate::NoAbort)
                 .unwrap();
             assert_eq!(pss_state_gaps(&circuit).is_empty(), supported, "{model}");
         }
     }
 
-    /// A nonzero PTF delay has no finite descriptor and no PSS state, while
-    /// HB carries it exactly; HB refuses a negative delay when it runs.
+    /// PSS and PZ hold a PTF delay as two states of the circuit they build,
+    /// which a negative one does not have. HB carries the delay itself on the
+    /// ordinary circuit, and refuses a negative one when it runs.
     #[test]
-    fn gp_ptf_descriptor_and_pss_admission_requires_zero_delay_and_hb_admits_it() {
-        for (parameters, supported) in [
-            ("TF=1n PTF=0", true),
-            ("TF=0 PTF=21", true),
-            ("TF=1n PTF=21", false),
-            ("TF=1n PTF=-21", false),
+    fn gp_ptf_is_two_states_of_a_time_domain_circuit_and_hb_keeps_the_delay() {
+        for (parameters, supported, states) in [
+            ("TF=1n PTF=0", true, 0),
+            ("TF=0 PTF=21", true, 0),
+            ("TF=1n PTF=21", true, 2),
+            ("TF=1n PTF=-21", false, 0),
         ] {
             let deck = crate::Netlist::parse(&format!(
                 "GP phase admission\nV1 c 0 2\nV2 b 0 .7\nQ1 c b 0 mm\n.model mm NPN(LEVEL=1 {parameters})\n.end"
             )).unwrap();
-            let circuit = crate::engine::Engine::default()
-                .build_circuit(&deck)
+            let engine = crate::engine::Engine::default();
+            let ordinary = engine.build_circuit(&deck).unwrap();
+            let circuit = engine
+                .build_time_domain_circuit_with_abort(&deck, &crate::NoAbort)
                 .unwrap();
             for (name, gaps) in [
                 (
@@ -2260,8 +2279,13 @@ mod tests {
             ] {
                 assert_eq!(gaps.is_empty(), supported, "{name}: {parameters}");
             }
+            let excess_phase_nodes = [&ordinary, &circuit].map(|circuit| {
+                let transistor = &circuit.bjts.devices[0];
+                usize::from(transistor.node_xf1 != 0) + usize::from(transistor.node_xf2 != 0)
+            });
+            assert_eq!(excess_phase_nodes, [0, states], "{parameters}");
             assert!(
-                periodic_residual_gaps(&circuit).is_empty(),
+                periodic_residual_gaps(&ordinary).is_empty(),
                 "HB: {parameters}"
             );
         }
@@ -2322,7 +2346,6 @@ mod tests {
             .build_circuit(&netlist)
             .unwrap();
         assert!(periodic_residual_gaps(&circuit).is_empty());
-        assert!(!pss_state_gaps(&circuit).is_empty());
         assert!(!envelope_gaps(&circuit).is_empty());
         circuit.bjts.devices[0].node_rth = 1;
         let gaps = periodic_residual_gaps(&circuit);

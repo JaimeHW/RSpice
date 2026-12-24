@@ -65,6 +65,74 @@ impl Bjt {
         Some(branch)
     }
 
+    /// Whether this Gummel-Poon transistor's circuit holds its PTF as the
+    /// two-state network VBIC's TD has (Weil and McNamee), with the forward
+    /// transport's transfer function `1 / (1 + s*t + (s*t)^2 / 3)`. A
+    /// circuit that integrates or takes poles has it; an analysis at a given
+    /// frequency applies the delay itself.
+    #[inline]
+    #[doc(hidden)]
+    pub fn carries_legacy_excess_phase_network(&self) -> bool {
+        self.node_xf2 != 0 && self.uses_legacy_gummel_poon()
+    }
+
+    /// The static branches of a Gummel-Poon excess-phase network at
+    /// `internal`: the collector-to-emitter current the delayed transport
+    /// `xf2` adds to the undelayed one, and the two state rows. The states
+    /// are physical collector-to-emitter currents in amperes.
+    pub(super) fn legacy_excess_phase_network_branches(
+        &self,
+        internal: &[Value; BJT_INTERNAL_STATE_DIM],
+    ) -> [BjtCurrentBranch; VBIC_DELAY_BRANCH_COUNT] {
+        let Some(forward) = self
+            .carries_legacy_excess_phase_network()
+            .then(|| self.legacy_forward_transport_branch(internal))
+            .flatten()
+        else {
+            return Default::default();
+        };
+        let [vxf1, vxf2] = [internal[IDX_VXF1], internal[IDX_VXF2]];
+        let mut transport = BjtCurrentBranch {
+            current: vxf2 - forward.current,
+            d_internal: forward.d_internal.map(|derivative| -derivative),
+            d_external: forward.d_external.map(|derivative| -derivative),
+            ..forward
+        };
+        transport.d_internal[IDX_VXF2] = 1.0;
+        let first = BjtCurrentBranch {
+            pos_internal: Some(IDX_VXF1),
+            current: transport.current,
+            d_internal: transport.d_internal,
+            d_external: transport.d_external,
+            ..Default::default()
+        };
+        let mut second = BjtCurrentBranch {
+            pos_internal: Some(IDX_VXF2),
+            current: vxf2 - vxf1,
+            ..Default::default()
+        };
+        second.d_internal[IDX_VXF1] = -1.0;
+        second.d_internal[IDX_VXF2] = 1.0;
+        [transport, first, second]
+    }
+
+    /// What the two excess-phase states store at time constant `delay`.
+    fn excess_phase_charge_branches(delay: Value, states: [Value; 2]) -> [BjtChargeBranch; 2] {
+        let branch = |state: usize, time: Value, value: Value| {
+            let mut branch = BjtChargeBranch {
+                pos_internal: Some(state),
+                charge: value,
+                ..Default::default()
+            };
+            branch.d_internal[state] = time;
+            branch
+        };
+        [
+            branch(IDX_VXF1, delay, delay * states[0]),
+            branch(IDX_VXF2, delay / 3.0, delay * states[1] / 3.0),
+        ]
+    }
+
     /// The base-emitter sensitivity of a [`Self::legacy_forward_transport_branch`]
     /// and the base-emitter voltage it was evaluated at, both as magnitudes.
     ///
@@ -555,21 +623,8 @@ impl Bjt {
         }
 
         if self.td > 0.0 {
-            let mut qxf1 = BjtChargeBranch {
-                pos_internal: Some(IDX_VXF1),
-                ..Default::default()
-            };
-            qxf1.charge = self.td * vxf1;
-            qxf1.d_internal[IDX_VXF1] = self.td;
-            branches[IDX_QXF1] = qxf1;
-
-            let mut qxf2 = BjtChargeBranch {
-                pos_internal: Some(IDX_VXF2),
-                ..Default::default()
-            };
-            qxf2.charge = self.td * vxf2 / 3.0;
-            qxf2.d_internal[IDX_VXF2] = self.td / 3.0;
-            branches[IDX_QXF2] = qxf2;
+            [branches[IDX_QXF1], branches[IDX_QXF2]] =
+                Self::excess_phase_charge_branches(self.td, [vxf1, vxf2]);
         }
 
         branches
@@ -940,6 +995,13 @@ impl Bjt {
                 branch.d_external[idx] -= charges.capcs;
             }
             branches[7] = branch;
+        }
+
+        if self.carries_legacy_excess_phase_network() {
+            [branches[IDX_QXF1], branches[IDX_QXF2]] = Self::excess_phase_charge_branches(
+                self.nominal_excess_phase_delay(),
+                [internal[IDX_VXF1], internal[IDX_VXF2]],
+            );
         }
 
         let nodes = self.external_terminal_nodes();

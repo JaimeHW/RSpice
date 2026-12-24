@@ -211,6 +211,21 @@ fn ensure_same_elaboration(
     analysis: CapabilityAnalysis,
 ) -> Result<(), SimulationError> {
     let held = &state.circuit;
+    if let Some(bjt) = analysis_circuit
+        .bjts
+        .devices
+        .iter()
+        .find(|bjt| bjt.carries_legacy_excess_phase_network())
+    {
+        return Err(SimulationError::Circuit(format!(
+            "{} cannot linearize around the transient state at t={:e} s: the PTF of BJT '{}' is \
+             nonzero, and a transient does not keep its excess phase in the circuit's \
+             unknowns. Around the operating point it can",
+            analysis.label(),
+            state.time,
+            bjt.name
+        )));
+    }
     if analysis_circuit.matrix_size() == held.matrix_size()
         && analysis_circuit.node_names_sorted() == held.node_names_sorted()
         && analysis_circuit.branch_names_sorted() == held.branch_names_sorted()

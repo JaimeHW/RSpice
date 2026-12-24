@@ -9536,9 +9536,17 @@ impl Engine {
                         }
                     }
 
+                    // The shooting orbit and the pole-zero descriptor need a
+                    // PTF as finite states, which this build's circuit holds.
+                    let excess_phase_network =
+                        nport::TimeDomainBuild::active() && bjt.nominal_excess_phase_delay() > 0.0;
+                    if excess_phase_network {
+                        bjt.carry_legacy_excess_phase_network();
+                    }
                     // Transient collapsed GP states alias existing terminals;
                     // direct charge currents need no extra matrix unknowns.
                     if transient_stop_time.is_some()
+                        || excess_phase_network
                         || bjt.uses_vbic_dynamic_charges()
                         || bjt.has_intrinsic_state_unknowns()
                     {

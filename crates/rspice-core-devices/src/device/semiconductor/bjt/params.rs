@@ -11,8 +11,21 @@ fn model_parameter_alias(
 }
 
 impl Bjt {
+    /// The transport delay of a Gummel-Poon PTF that the analysis applies to
+    /// the forward current. Zero for a transistor whose circuit carries the
+    /// excess-phase network: its own equations hold the delay.
     #[doc(hidden)]
     pub fn legacy_excess_phase_delay(&self) -> Value {
+        if self.carries_legacy_excess_phase_network() {
+            return 0.0;
+        }
+        self.nominal_excess_phase_delay()
+    }
+
+    /// PTF at the frequency 1/(2*pi*TF), as a time: PTF*pi/180*TF of the
+    /// authored card.
+    #[doc(hidden)]
+    pub fn nominal_excess_phase_delay(&self) -> Value {
         if !self.uses_legacy_gummel_poon() {
             return 0.0;
         }
@@ -26,7 +39,7 @@ impl Bjt {
 
     #[doc(hidden)]
     pub fn validate_legacy_excess_phase(&self) -> Result<(), String> {
-        if !self.legacy_excess_phase_delay().is_finite() {
+        if !self.nominal_excess_phase_delay().is_finite() {
             return Err(format!(
                 "BJT '{}': PTF and nominal TF must define a finite excess-phase delay",
                 self.name

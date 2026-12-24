@@ -846,7 +846,8 @@ pub struct Bjt {
     // collector when RCX is zero, `ci` onto `cx` when RCI is zero, and so on)
     // so every state keeps exactly one matrix column. `node_rth` and the
     // excess-phase pair stay zero (ground, dropped by stampers) when
-    // self-heating or TD is disabled.
+    // self-heating is off and without a VBIC TD or a Gummel-Poon PTF whose
+    // circuit carries the network.
     pub node_cx: NodeId,
     pub node_ci: NodeId,
     pub node_bx: NodeId,
@@ -857,6 +858,8 @@ pub struct Bjt {
     pub node_rth: NodeId,
     pub node_xf1: NodeId,
     pub node_xf2: NodeId,
+    /// This transistor's circuit holds a Gummel-Poon PTF as two unknowns.
+    legacy_excess_phase_network: bool,
     /// Explicit RBI current avoids subtracting nearly equal base voltages
     /// and assembling a very large qb/RBI conductance into nodal KCL.
     mna_rbi_branch: Option<NodeId>,
@@ -2021,6 +2024,7 @@ impl Bjt {
             node_rth: 0,
             node_xf1: 0,
             node_xf2: 0,
+            legacy_excess_phase_network: false,
             mna_rbi_branch: None,
             mna_rbi_matrix_node: 0,
             vbic_external_thermal_node: false,

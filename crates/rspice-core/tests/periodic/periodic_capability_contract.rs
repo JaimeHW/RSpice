@@ -330,10 +330,10 @@ m1 x g 0 0 vmod
 }
 
 /// TD is VBIC's excess-phase delay and does nothing in a Gummel-Poon card, so
-/// PSS runs such a card to the bit of the card without it. PTF has no
-/// period-map state, and PSS still refuses it.
+/// PSS runs such a card to the bit of the card without it. A negative PTF
+/// asks for a current before its cause, and PSS refuses it by name.
 #[test]
-fn pss_runs_a_gummel_poon_card_whose_td_is_inert_and_refuses_ptf() {
+fn pss_runs_a_gummel_poon_card_whose_td_is_inert_and_refuses_a_negative_ptf() {
     let deck = |extra: &str| {
         parse(&format!(
             "GP amplifier\nvin in 0 sin(0.76 0.01 1meg)\nrb in b 1k\nq1 c b 0 qmod\n\
@@ -356,12 +356,12 @@ fn pss_runs_a_gummel_poon_card_whose_td_is_inert_and_refuses_ptf() {
         assert_eq!(with_td.values, without.values);
     }
     let message = engine()
-        .run_pss(&deck(" ptf=21"), config)
-        .expect_err("PSS has no PTF excess-phase state")
+        .run_pss(&deck(" ptf=-21"), config)
+        .expect_err("a negative PTF has no periodic states")
         .to_string();
     assert!(
         message.contains("PSS state evolution is unavailable")
-            && message.contains("PTF excess-phase model states"),
+            && message.contains("BJT 'q1', whose negative PTF"),
         "{message}"
     );
 }

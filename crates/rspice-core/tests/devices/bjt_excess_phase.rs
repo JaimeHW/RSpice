@@ -416,11 +416,16 @@ fn gp_authored_phase_is_preserved_by_each_evaluator_preference() {
     }
 }
 
+/// Without collector capacitance or base-width modulation nothing the
+/// collector does reaches the base, so the excess-phase network
+/// `1/(1 + sT + (sT)^2/3)`, `T = TF*PTF*pi/180`, keeps its own two poles
+/// `(-3 +- j sqrt 3)/(2T)` beside the circuit's one, whatever the bias. An
+/// inert PTF adds none, and a negative one is refused by name.
 #[test]
-fn gp_pole_zero_requires_a_qualified_delay_descriptor() {
+fn gp_pole_zero_has_the_two_poles_of_the_excess_phase_network() {
     for (tf, phase) in [(1e-9, 21.0), (1e-9, -21.0), (1e-9, 0.0), (0.0, 21.0)] {
         let source = Netlist::parse(&format!(
-            "GP PZ descriptor\nVCC supply 0 3\nRL supply c 1k\nVB b 0 .6\nQ1 c b 0 mm\n.model mm NPN(LEVEL=1 IS=1e-16 BF=100 RB=100 RBM=20 TF={tf} PTF={phase} CJE=2p CJC=2p)\n.end"
+            "GP PZ descriptor\nVCC supply 0 3\nRL supply c 1k\nVB b 0 .6\nQ1 c b 0 mm\n.model mm NPN(LEVEL=1 IS=1e-16 BF=100 RB=100 RBM=20 TF={tf} PTF={phase} CJE=2p)\n.end"
         )).unwrap();
         let engine = engine(300.15);
         let collector = engine
@@ -429,13 +434,28 @@ fn gp_pole_zero_requires_a_qualified_delay_descriptor() {
             .get_node_by_name("c")
             .unwrap();
         let result = engine.run_pz(&source, collector, collector);
-        if tf * phase == 0.0 {
-            result.unwrap();
-        } else {
+        let delay = tf * phase * PI / 180.0;
+        if delay < 0.0 {
             let error = result
-                .expect_err("a pure PTF delay is not a finite G+sC descriptor")
+                .expect_err("a negative delay has no poles")
                 .to_string();
             assert!(error.contains("PTF") && error.contains("Q1"), "{error}");
+            continue;
+        }
+        let poles = result.unwrap().poles;
+        assert_eq!(poles.len(), if delay > 0.0 { 3 } else { 1 }, "{poles:?}");
+        if delay > 0.0 {
+            // The poles are roots of a 2x2 block of the pencil with entries
+            // of order one after scaling by T: rounding alone separates them.
+            for sign in [-1.0, 1.0] {
+                let expected = Complex64::new(-1.5, sign * 0.75f64.sqrt()) / delay;
+                assert!(
+                    poles
+                        .iter()
+                        .any(|pole| (pole - expected).norm() <= 1e-10 * expected.norm()),
+                    "no pole at {expected} in {poles:?}"
+                );
+            }
         }
     }
 }

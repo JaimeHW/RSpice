@@ -55,6 +55,7 @@ mod pnoise_oscillator;
 mod psp_conversion;
 mod psp_noise;
 mod pss_behavioral;
+mod pss_bjt_excess_phase;
 mod pss_boundary_events;
 mod pss_bsim3;
 mod pss_bsim4;

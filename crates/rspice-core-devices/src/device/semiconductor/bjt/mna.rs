@@ -313,14 +313,16 @@ impl Bjt {
     pub fn charge_storage_nodes(&self) -> [Option<(NodeId, NodeId)>; BJT_DYNAMIC_CHARGE_COUNT] {
         let electrical = self.electrical_charge_storage_nodes();
         let mut storage = std::array::from_fn(|index| electrical.get(index).copied().flatten());
-        if self.uses_vbic_dynamic_charges() && self.mna_promoted() {
-            if self.node_rth != 0 && self.thermal_capacitance() > 0.0 {
-                storage[IDX_QCTH] = Some((self.node_rth, 0));
-            }
-            if self.td > 0.0 {
-                storage[IDX_QXF1] = (self.node_xf1 != 0).then_some((self.node_xf1, 0));
-                storage[IDX_QXF2] = (self.node_xf2 != 0).then_some((self.node_xf2, 0));
-            }
+        if self.uses_vbic_dynamic_charges()
+            && self.mna_promoted()
+            && self.node_rth != 0
+            && self.thermal_capacitance() > 0.0
+        {
+            storage[IDX_QCTH] = Some((self.node_rth, 0));
+        }
+        if self.mna_promoted() {
+            storage[IDX_QXF1] = (self.node_xf1 != 0).then_some((self.node_xf1, 0));
+            storage[IDX_QXF2] = (self.node_xf2 != 0).then_some((self.node_xf2, 0));
         }
         storage
     }
@@ -463,7 +465,11 @@ impl Bjt {
         // Derive endpoint incidence from the same branch builders as the
         // runtime, without solving or replacing the captured numerical cache.
         let template = BjtDynamicReduction::default();
-        let expected_delay = self.vbic_delay_static_branches(&template);
+        let expected_delay = if self.uses_legacy_gummel_poon() {
+            self.legacy_excess_phase_network_branches(&template.internal_voltages)
+        } else {
+            self.vbic_delay_static_branches(&template)
+        };
         let expected_charge = if self.uses_legacy_gummel_poon() {
             self.legacy_dynamic_charge_branches(
                 template.external_voltages,
@@ -819,6 +825,26 @@ impl Bjt {
         self.assign_mna_internal_nodes(alloc);
     }
 
+    /// Have [`Self::assign_mna_internal_nodes`] give a Gummel-Poon transistor
+    /// with a positive PTF delay the excess-phase network's two unknowns, for
+    /// a circuit that is integrated in time or whose poles are taken. A
+    /// circuit solved at a given frequency applies the exact delay instead
+    /// and has no use for them.
+    #[doc(hidden)]
+    pub fn carry_legacy_excess_phase_network(&mut self) {
+        self.legacy_excess_phase_network = true;
+    }
+
+    /// Whether `name` is a node that holds a state of this transistor's
+    /// Gummel-Poon excess phase in a circuit that carries it as a network.
+    pub fn owns_excess_phase_state(&self, name: &str) -> bool {
+        self.uses_legacy_gummel_poon()
+            && self.nominal_excess_phase_delay() > 0.0
+            && ["xf1", "xf2"].iter().any(|state| {
+                name.eq_ignore_ascii_case(&format!("{}.__{state}.internal", self.name))
+            })
+    }
+
     #[doc(hidden)]
     pub fn assign_mna_internal_nodes(&mut self, mut alloc: impl FnMut(&str) -> NodeId) {
         self.node_cx = if Self::series_active(self.rcx) {
@@ -868,8 +894,12 @@ impl Bjt {
         } else {
             0
         };
-        // The excess-phase network belongs to the VBIC charge model.
-        if self.uses_vbic_dynamic_charges() && self.td > 0.0 {
+        let excess_phase_network = if self.uses_vbic_dynamic_charges() {
+            self.td > 0.0
+        } else {
+            self.legacy_excess_phase_network && self.nominal_excess_phase_delay() > 0.0
+        };
+        if excess_phase_network {
             self.node_xf1 = alloc("xf1");
             self.node_xf2 = alloc("xf2");
         } else {
@@ -977,6 +1007,17 @@ impl Bjt {
     #[inline]
     fn vbic_residual_row_sign(idx: usize) -> Value {
         if idx < IDX_VRTH { -1.0 } else { 1.0 }
+    }
+
+    /// [`Self::vbic_residual_row_sign`] for an excess-phase branch: a
+    /// Gummel-Poon one is written as a current leaving its positive end.
+    #[inline]
+    fn delay_row_sign(&self, idx: usize) -> Value {
+        if self.uses_legacy_gummel_poon() {
+            1.0
+        } else {
+            Self::vbic_residual_row_sign(idx)
+        }
     }
 
     /// All matrix nodes this device couples once promoted, for sparsity
@@ -1416,7 +1457,7 @@ impl Bjt {
             self.mna_charge_cache =
                 self.legacy_dynamic_charge_branches_from(external, internal, false, transport);
             self.mna_charge_cache_valid.set(true);
-            self.mna_delay_branches = [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT];
+            self.mna_delay_branches = self.legacy_excess_phase_network_branches(&internal);
             return;
         }
         let (branches, inputs, d_itzf_d_vrth) =
@@ -1579,7 +1620,8 @@ impl Bjt {
     #[doc(hidden)]
     pub fn mna_terminal_currents_at_solution(&self, solution: &[Value]) -> [Value; EXTERNAL_DIM] {
         let v = self.mna_solution_bias(solution);
-        let delayed = self.uses_vbic_dynamic_charges() && self.td > 0.0;
+        let network = self.carries_legacy_excess_phase_network();
+        let delayed = network || (self.uses_vbic_dynamic_charges() && self.td > 0.0);
         let rbi_current = Self::node_voltage(solution, self.mna_rbi_matrix_node);
         if !delayed && let Some(eval) = self.mna_eval_at(&v, rbi_current) {
             // The last evaluation was of this very bias, and the update that
@@ -1611,27 +1653,31 @@ impl Bjt {
         let mut terminal = self
             .external_terminal_branches(&eval)
             .map(|branch| branch.current);
-        if self.uses_vbic_dynamic_charges() && self.td > 0.0 {
+        if delayed {
             // The accepted solution owns the delay coordinates. Cached Newton
             // branches may still refer to a limited iterate.
             let external = self.external_terminal_voltages(solution);
             let internal = self.mna_internal_state_at_solution(solution);
-            let (_, inputs, d_itzf_d_vrth) =
-                self.vbic_dynamic_charge_state_at_bias(external, internal, None);
-            let reduction = BjtDynamicReduction {
-                internal_voltages: internal,
-                external_voltages: external,
-                vbic_transport: inputs.transport,
-                vbic_d_itzf_d_vrth: d_itzf_d_vrth,
-                ..Default::default()
+            let branches = if network {
+                self.legacy_excess_phase_network_branches(&internal)
+            } else {
+                let (_, inputs, d_itzf_d_vrth) =
+                    self.vbic_dynamic_charge_state_at_bias(external, internal, None);
+                self.vbic_delay_static_branches(&BjtDynamicReduction {
+                    internal_voltages: internal,
+                    external_voltages: external,
+                    vbic_transport: inputs.transport,
+                    vbic_d_itzf_d_vrth: d_itzf_d_vrth,
+                    ..Default::default()
+                })
             };
-            for branch in self.vbic_delay_static_branches(&reduction) {
+            for branch in branches {
                 if let Some(index) =
                     self.mna_external_lead(branch.pos_internal, branch.pos_external)
                 {
                     terminal[index] += branch
                         .pos_internal
-                        .map_or(1.0, Self::vbic_residual_row_sign)
+                        .map_or(1.0, |row| self.delay_row_sign(row))
                         * branch.current;
                 }
                 if let Some(index) =
@@ -1639,7 +1685,7 @@ impl Bjt {
                 {
                     terminal[index] -= branch
                         .neg_internal
-                        .map_or(1.0, Self::vbic_residual_row_sign)
+                        .map_or(1.0, |row| self.delay_row_sign(row))
                         * branch.current;
                 }
             }
@@ -2337,7 +2383,7 @@ impl Bjt {
 
         // Excess-phase network: algebraic xf rows plus the xf2-controlled
         // transport replacement (and its thermal power correction).
-        if self.td > 0.0 {
+        if self.td > 0.0 || self.node_xf2 != 0 {
             for branch in &self.mna_delay_branches {
                 self.stamp_vbic_residual_branch(targets, branch, &internal, &external);
             }
@@ -2571,16 +2617,10 @@ impl Bjt {
     ) {
         let external_nodes = self.external_terminal_nodes();
         if let Some(idx) = branch.pos_internal {
-            visit(
-                self.mna_internal_node(idx),
-                Self::vbic_residual_row_sign(idx),
-            );
+            visit(self.mna_internal_node(idx), self.delay_row_sign(idx));
         }
         if let Some(idx) = branch.neg_internal {
-            visit(
-                self.mna_internal_node(idx),
-                -Self::vbic_residual_row_sign(idx),
-            );
+            visit(self.mna_internal_node(idx), -self.delay_row_sign(idx));
         }
         if let Some(idx) = branch.pos_external {
             visit(external_nodes[idx], 1.0);

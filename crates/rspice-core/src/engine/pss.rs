@@ -2302,13 +2302,31 @@ impl Engine {
         let authenticated_fingerprint = super::transient::netlist_fingerprint(netlist);
         let continuation_config = config.clone();
         let frozen_source_set = Self::validate_pss_frozen_source_names(frozen_source_names)?;
+        let built = self.build_time_domain_circuit_with_abort(netlist, abort)?;
+        // The transient holds an excess phase beside its unknowns, and has no
+        // place for the orbit's two.
+        if let Some(bjt) = built
+            .bjts
+            .devices
+            .iter()
+            .find(|bjt| bjt.carries_legacy_excess_phase_network())
+        {
+            return Err(SimulationError::unsupported_capability(
+                "analysis.pss.continuation.excess_phase",
+                format!(
+                    "a transient cannot start from a periodic steady state of BJT '{}', whose \
+                     PTF is nonzero",
+                    bjt.name
+                ),
+            ));
+        }
         let (analysis, mut circuit, mut matrix, shooting_state) = self
             .run_pss_with_state_and_frozen_sources_abort(
                 netlist,
                 config,
                 &frozen_source_set,
                 None,
-                None,
+                Some(built),
                 abort,
             )?;
         Self::ensure_pss_continuation_netlist_identity(

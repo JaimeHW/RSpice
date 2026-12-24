@@ -331,7 +331,7 @@ impl Bjt {
             || self.xyce_compatibility
             || self.mna_has_private_internal_nodes()
             || self.thermal_model_enabled()
-            || self.legacy_excess_phase_delay() != 0.0
+            || self.nominal_excess_phase_delay() != 0.0
             || self.td > 0.0
             || self.avc1 > 0.0
             || self.isp > 0.0
@@ -1258,6 +1258,21 @@ mod tests {
             });
             assert!(bjt.gummel_poon_card().is_none(), "{part:?}");
         }
+        // A delay the circuit holds as two unknowns is one all the same.
+        let mut delayed = PLAIN.to_vec();
+        delayed.push(("PTF", 30.0));
+        let params = (delayed.iter())
+            .map(|&(name, value)| (name.to_owned(), value))
+            .collect();
+        let mut network = Bjt::new_npn("q".into(), 1, 2, 3).with_params(&params);
+        network.carry_legacy_excess_phase_network();
+        let mut last = NODES;
+        network.assign_mna_internal_nodes(|_| {
+            last += 1;
+            last
+        });
+        assert!(network.carries_legacy_excess_phase_network());
+        assert!(network.gummel_poon_card().is_none());
         let params = PLAIN
             .iter()
             .map(|&(name, value)| (name.to_owned(), value))
