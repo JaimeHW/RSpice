@@ -1045,18 +1045,16 @@ impl Engine {
         // MNA branch convention above — the canonical name with `_BRANCH` —
         // even though this route carries them in the nodal prefix.
         #[cfg(feature = "veriloga")]
-        for device in circuit.veriloga_devices.iter() {
-            for (internal_name, node) in device.internal_nodes() {
-                result.push_dc_observable(
-                    format!("N({}_{internal_name})", device.name),
-                    node_voltage(node),
-                );
+        match saved {
+            Some(layout) => {
+                for (name, node) in &layout.module_unknowns {
+                    result.push_dc_observable(name.clone(), node_voltage(*node));
+                }
             }
-            for (branch_name, node) in device.named_branch_unknowns() {
-                result.push_dc_observable(
-                    format!("N({}_{branch_name}_BRANCH)", device.name),
-                    node_voltage(node),
-                );
+            None => {
+                for (name, node) in saved::module_unknowns(circuit) {
+                    result.push_dc_observable(name, node_voltage(node));
+                }
             }
         }
 
@@ -1259,7 +1257,9 @@ impl Engine {
         // A module's quantities whose names differ only in case (`gm`, `GM`)
         // are each published.
         let report = circuit
-            .device_op_report_for_solution(solution)
+            .device_op_report_for_solution(solution, &|instance| {
+                saved.is_none_or(|layout| layout.reads_module(instance))
+            })
             .map_err(SimulationError::Circuit)?;
         for entry in &report.entries {
             let module_quantities: Vec<(&str, Value)> = entry

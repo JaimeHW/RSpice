@@ -9,6 +9,12 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct SavedLayout<'a> {
     pub nodal: ResistorFields,
     pub branch: ResistorFields,
+    /// The saved ones of [`module_unknowns`].
+    #[cfg(feature = "veriloga")]
+    pub module_unknowns: Vec<(String, usize)>,
+    /// The instances whose module reported values of which none is kept, by
+    /// what the first point kept. A module reports the same ones everywhere.
+    unread_modules: Option<HashSet<String>>,
     device_ops: SavedDeviceOps<'a>,
     saves: &'a SaveSet,
     selected: HashMap<String, bool>,
@@ -55,13 +61,30 @@ impl<'a> SavedLayout<'a> {
         Self {
             nodal: resolve(&circuit.resistors.names),
             branch: resolve(&circuit.resistor_branches.names),
+            #[cfg(feature = "veriloga")]
+            module_unknowns: module_unknowns(circuit)
+                .filter(|(name, _)| saves.selects(name))
+                .collect(),
+            unread_modules: None,
             device_ops: SavedDeviceOps::new(saves),
             saves,
             selected: HashMap::new(),
         }
     }
 
+    /// Whether some value of what `instance`'s module reports is kept, as far
+    /// as the points so far tell.
+    pub fn reads_module(&self, instance: &str) -> bool {
+        (self.unread_modules.as_ref()).is_none_or(|unread| !unread.contains(instance))
+    }
+
     pub fn keep(&mut self, point: &mut DcSweepPointResult) {
+        let modules = self.unread_modules.is_none().then(|| {
+            (point.device_op_report.entries.iter())
+                .filter(|entry| entry.module.is_some())
+                .map(|entry| entry.name.clone())
+                .collect::<HashSet<_>>()
+        });
         point.result.retain_dc_observables(|name| {
             if let Some(&selected) = self.selected.get(name) {
                 return selected;
@@ -74,7 +97,33 @@ impl<'a> SavedLayout<'a> {
             Some(&self.device_ops),
             std::mem::take(&mut point.device_op_report),
         );
+        if let Some(mut unread) = modules {
+            for entry in &point.device_op_report.entries {
+                unread.remove(&entry.name);
+            }
+            for (name, _) in &point.result.dc_observables {
+                if let Some((instance, _)) = name.rsplit_once(':') {
+                    unread.remove(instance);
+                }
+            }
+            self.unread_modules = Some(unread);
+        }
     }
+}
+
+/// The unknowns the runtime-compiled modules of `circuit` own, each with the
+/// name its observable has.
+#[cfg(feature = "veriloga")]
+pub(super) fn module_unknowns(circuit: &CircuitData) -> impl Iterator<Item = (String, usize)> {
+    circuit.veriloga_devices.iter().flat_map(|device| {
+        let nodes = device
+            .internal_nodes()
+            .map(|(name, node)| (format!("N({}_{name})", device.name), node));
+        let branches = device
+            .named_branch_unknowns()
+            .map(|(name, node)| (format!("N({}_{name}_BRANCH)", device.name), node));
+        nodes.chain(branches)
+    })
 }
 
 fn key(name: &str) -> String {

@@ -1200,9 +1200,14 @@ impl CircuitData {
     /// Report the authored JFET leads from the solved series resistors when
     /// present, and the four MOSFET leads from one device evaluation at the
     /// solution. The public cache-only report remains usable without a solution.
+    ///
+    /// A runtime Verilog-A instance is evaluated once more for its entry,
+    /// which `reads_module` can say nobody reads.
     pub(crate) fn device_op_report_for_solution(
         &self,
         solution: &[Value],
+        #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))]
+        reads_module: &dyn Fn(&str) -> bool,
     ) -> Result<DeviceOpReport, String> {
         let mut report = self.device_op_report();
         self.add_electronic_load_entries(&mut report, solution)?;
@@ -1215,7 +1220,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga-builtins-base")]
         self.add_generated_veriloga_outputs(&mut report, solution);
         #[cfg(feature = "veriloga")]
-        self.add_runtime_veriloga_operating_points(&mut report, solution)?;
+        self.add_runtime_veriloga_operating_points(&mut report, solution, reads_module)?;
         Ok(report)
     }
 

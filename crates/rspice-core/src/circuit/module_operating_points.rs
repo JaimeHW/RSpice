@@ -40,13 +40,18 @@ impl CircuitData {
         units
     }
 
-    /// Append an entry for every runtime Verilog-A instance to `report`.
+    /// Append an entry for every runtime Verilog-A instance `reads_module`
+    /// names to `report`.
     pub(super) fn add_runtime_veriloga_operating_points(
         &self,
         report: &mut DeviceOpReport,
         solution: &[Value],
+        reads_module: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         for device in self.veriloga_devices.iter() {
+            if !reads_module(&device.name) {
+                continue;
+            }
             let artifact = self
                 .veriloga_instance_modules
                 .get(&device.name.to_ascii_lowercase())
