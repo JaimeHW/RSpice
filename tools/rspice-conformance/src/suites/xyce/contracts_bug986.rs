@@ -488,6 +488,25 @@ mod tests {
     }
 
     #[test]
+    fn bug986_explicit_erroption_survives_a_native_timestep_request() {
+        use crate::suites::comparison_policy;
+        use rspice_core::config::NumericalPolicy;
+        for request in ["native-timestep", "native"] {
+            let policy = comparison_policy(request, NumericalPolicy::XYCE).unwrap();
+            let runner = XyceTestRunner::new(
+                corpus_root(),
+                XyceRunnerConfig {
+                    numerical_policy: policy,
+                    ..Default::default()
+                },
+            );
+            runner
+                .validate_bug986_oracle(Instant::now())
+                .unwrap_or_else(|error| panic!("{request}: {error}"));
+        }
+    }
+
+    #[test]
     fn bug986_explicit_breakpoint_counterfactuals_fail_closed() {
         let temporary = tempfile::tempdir().expect("create BUG986 worker fixture");
         let path = temporary.path().join(XYCE_BUG986_BREAKPOINT_PATH);
