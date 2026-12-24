@@ -7,7 +7,7 @@ use std::io::Write;
 use std::ops::Range;
 
 use rayon::prelude::*;
-use rspice_results_store::{SegmentIo, SegmentReader};
+use rspice_results_store::{HeldChunk, SegmentIo, SegmentReader};
 
 use super::Column;
 
@@ -90,6 +90,7 @@ pub(super) struct RowBlocks<'a, I: SegmentIo> {
 /// The rows of one chunk as a binary table holds them.
 #[derive(Default)]
 struct Block {
+    held: HeldChunk,
     bytes: Vec<u8>,
     values: Vec<f64>,
     rows: usize,
@@ -161,14 +162,21 @@ impl<'a, I: SegmentIo + Sync> RowBlocks<'a, I> {
         let row_len = width * (1 + self.slots.len());
         block.rows = to - from;
         block.bytes.resize(block.rows * row_len, 0);
-        (block.finite, block.readable) = (true, true);
+        block.finite = true;
+        // A chunk most of whose columns are wanted is read from the file at once.
+        let whole = 2 * self.slots.len() >= self.reader.slots();
+        block.readable = !whole || self.reader.hold_chunk(chunk, &mut block.held).is_ok();
+        if !block.readable {
+            return;
+        }
         for variable in 0..=self.slots.len() {
-            let read = match variable.checked_sub(1) {
-                None => self.reader.read_chunk_x(chunk, &mut block.values),
-                Some(column) => {
-                    let slot = self.slots[column];
-                    self.reader.read_chunk_slot(chunk, slot, &mut block.values)
-                }
+            let slot = variable.checked_sub(1).map(|column| self.slots[column]);
+            let (reader, held, values) = (self.reader, &block.held, &mut block.values);
+            let read = match slot {
+                None if whole => reader.held_x(held, values),
+                None => reader.read_chunk_x(chunk, values),
+                Some(slot) if whole => reader.held_slot(held, slot, values),
+                Some(slot) => reader.read_chunk_slot(chunk, slot, values),
             };
             if read.is_err() {
                 block.readable = false;

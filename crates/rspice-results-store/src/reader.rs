@@ -222,6 +222,15 @@ pub struct SegmentReader<I: SegmentIo> {
     end_damage: Option<StoreError>,
 }
 
+/// One chunk's bytes, read from the segment together by [`SegmentReader::hold_chunk`].
+#[derive(Debug, Default)]
+pub struct HeldChunk {
+    chunk: usize,
+    /// Where in the segment `bytes` begin.
+    at: u64,
+    bytes: Vec<u8>,
+}
+
 thread_local! {
     /// Each thread's room to read a block's bytes into and decode its planes in: a segment is
     /// read through `&self`, so threads that read one segment at once share only its bytes.
@@ -441,6 +450,24 @@ impl<I: SegmentIo> SegmentReader<I> {
 
     /// Read and check the frame at `offset`.
     pub(crate) fn read_frame(&self, offset: u64) -> Result<(FrameHeader, Vec<u8>), StoreError> {
+        let (header_bytes, header) = self.read_frame_header(offset)?;
+        let mut payload = vec![0u8; header.payload_len as usize];
+        self.io
+            .read_at(offset + FRAME_HEADER_LEN as u64, &mut payload)?;
+        if frame_crc(&header_bytes, &payload) != header.crc {
+            return Err(StoreError::corrupt(
+                offset,
+                "the frame's checksum does not match",
+            ));
+        }
+        Ok((header, payload))
+    }
+
+    /// The header of the frame at `offset`, whose payload the segment holds whole.
+    fn read_frame_header(
+        &self,
+        offset: u64,
+    ) -> Result<([u8; FRAME_HEADER_LEN], FrameHeader), StoreError> {
         let mut header_bytes = [0u8; FRAME_HEADER_LEN];
         if !offset.is_multiple_of(8) || offset + FRAME_HEADER_LEN as u64 > self.size {
             return Err(StoreError::corrupt(offset, "no frame header here"));
@@ -455,15 +482,7 @@ impl<I: SegmentIo> SegmentReader<I> {
                 "the frame runs past the end of the segment",
             ));
         }
-        let mut payload = vec![0u8; header.payload_len as usize];
-        self.io.read_at(payload_at, &mut payload)?;
-        if frame_crc(&header_bytes, &payload) != header.crc {
-            return Err(StoreError::corrupt(
-                offset,
-                "the frame's checksum does not match",
-            ));
-        }
-        Ok((header, payload))
+        Ok((header_bytes, header))
     }
 
     fn open_complete(&mut self, end_at: u64, body: u64) -> Result<(), StoreError> {
@@ -996,10 +1015,21 @@ impl<I: SegmentIo> SegmentReader<I> {
         block: usize,
         out: &mut [f64],
     ) -> Result<(), StoreError> {
+        self.decode_block_from(&|at, bytes| self.io.read_at(at, bytes), chunk, block, out)
+    }
+
+    /// [`Self::decode_block`] with `read` in place of the segment's own reads.
+    fn decode_block_from(
+        &self,
+        read: &dyn Fn(u64, &mut [u8]) -> std::io::Result<()>,
+        chunk: &ChunkRef,
+        block: usize,
+        out: &mut [f64],
+    ) -> Result<(), StoreError> {
         let payload = chunk.offset + FRAME_HEADER_LEN as u64;
         let entry_at = payload + (CHUNK_HEADER_LEN + BLOCK_ENTRY_LEN * block) as u64;
         let mut entry = [0u8; BLOCK_ENTRY_LEN];
-        self.io.read_at(entry_at, &mut entry)?;
+        read(entry_at, &mut entry)?;
         let at = u32::from_le_bytes(entry[..4].try_into().unwrap_or_default());
         let len = u32::from_le_bytes(entry[4..8].try_into().unwrap_or_default()) as usize;
         let codec = Codec::from_u8(entry[8])
@@ -1015,7 +1045,7 @@ impl<I: SegmentIo> SegmentReader<I> {
         DECODING.with(|room| {
             let (bytes, planes) = &mut *room.borrow_mut();
             bytes.resize(len, 0);
-            self.io.read_at(block_at, bytes)?;
+            read(block_at, bytes)?;
             if crc32fast::hash(bytes) != crc {
                 return Err(StoreError::corrupt(
                     block_at,
@@ -1071,12 +1101,7 @@ impl<I: SegmentIo> SegmentReader<I> {
 
     /// One value slot of rows `first .. first + count`.
     pub fn read_slot(&self, slot: usize, first: u64, count: usize) -> Result<Vec<f64>, StoreError> {
-        if slot >= self.slots {
-            return Err(StoreError::OutOfRange(format!(
-                "slot {slot} of a {}-slot schema",
-                self.slots
-            )));
-        }
+        self.check_slot(slot)?;
         self.read_block_range(slot + 1, first, count)
     }
 
@@ -1113,12 +1138,7 @@ impl<I: SegmentIo> SegmentReader<I> {
         slot: usize,
         out: &mut Vec<f64>,
     ) -> Result<(), StoreError> {
-        if slot >= self.slots {
-            return Err(StoreError::OutOfRange(format!(
-                "slot {slot} of a {}-slot schema",
-                self.slots
-            )));
-        }
+        self.check_slot(slot)?;
         self.read_chunk_block(chunk, slot + 1, out)
     }
 
@@ -1128,14 +1148,74 @@ impl<I: SegmentIo> SegmentReader<I> {
         block: usize,
         out: &mut Vec<f64>,
     ) -> Result<(), StoreError> {
-        let Some(&chunk_ref) = self.catalogue.chunks.get(chunk) else {
-            return Err(StoreError::OutOfRange(format!(
+        let chunk = self.chunk_ref(chunk)?;
+        out.resize(chunk.rows as usize, 0.0);
+        self.decode_block(&chunk, block, out)
+    }
+
+    fn chunk_ref(&self, chunk: usize) -> Result<ChunkRef, StoreError> {
+        self.catalogue.chunks.get(chunk).copied().ok_or_else(|| {
+            StoreError::OutOfRange(format!(
                 "chunk {chunk} of a segment with {} chunks",
                 self.catalogue.chunks.len()
-            )));
+            ))
+        })
+    }
+
+    /// Read all of chunk `chunk` into `held`. Whoever wants most of a chunk's columns decodes
+    /// them from there with [`Self::held_x`] and [`Self::held_slot`], and is spared two reads of
+    /// the segment for each.
+    pub fn hold_chunk(&self, chunk: usize, held: &mut HeldChunk) -> Result<(), StoreError> {
+        let offset = self.chunk_ref(chunk)?.offset;
+        let header = self.read_frame_header(offset)?.1;
+        (held.chunk, held.at) = (chunk, offset + FRAME_HEADER_LEN as u64);
+        held.bytes.resize(header.payload_len as usize, 0);
+        Ok(self.io.read_at(held.at, &mut held.bytes)?)
+    }
+
+    /// x of every row of the chunk in `held`, into `out`, resized to the chunk's rows.
+    pub fn held_x(&self, held: &HeldChunk, out: &mut Vec<f64>) -> Result<(), StoreError> {
+        self.held_block(held, 0, out)
+    }
+
+    /// Value slot `slot` of every row of the chunk in `held`, into `out`, resized to the chunk's
+    /// rows.
+    pub fn held_slot(
+        &self,
+        held: &HeldChunk,
+        slot: usize,
+        out: &mut Vec<f64>,
+    ) -> Result<(), StoreError> {
+        self.check_slot(slot)?;
+        self.held_block(held, slot + 1, out)
+    }
+
+    fn held_block(
+        &self,
+        held: &HeldChunk,
+        block: usize,
+        out: &mut Vec<f64>,
+    ) -> Result<(), StoreError> {
+        let read = |at: u64, out: &mut [u8]| {
+            let bytes = (at.checked_sub(held.at))
+                .and_then(|from| held.bytes.get(from as usize..)?.get(..out.len()))
+                .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            out.copy_from_slice(bytes);
+            Ok(())
         };
-        out.resize(chunk_ref.rows as usize, 0.0);
-        self.decode_block(&chunk_ref, block, out)
+        let chunk = self.chunk_ref(held.chunk)?;
+        out.resize(chunk.rows as usize, 0.0);
+        self.decode_block_from(&read, &chunk, block, out)
+    }
+
+    fn check_slot(&self, slot: usize) -> Result<(), StoreError> {
+        if slot < self.slots {
+            return Ok(());
+        }
+        Err(StoreError::OutOfRange(format!(
+            "slot {slot} of a {}-slot schema",
+            self.slots
+        )))
     }
 
     /// Recompute the logical digest from the readable data, reading every block and summary

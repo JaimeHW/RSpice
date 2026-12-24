@@ -53,7 +53,7 @@ pub use manifest::{Manifest, Member};
 pub use opfs::{OpfsIo, OpfsStoreDir, SyncAccessHandle};
 #[cfg(any(unix, windows))]
 pub use place::{PlaceError, PlaceWays, Placed, place_segment, remove_unkept_segments};
-pub use reader::{EventSpan, SegmentReader, SegmentState};
+pub use reader::{EventSpan, HeldChunk, SegmentReader, SegmentState};
 pub use run_writer::{RunIo, RunWriter};
 pub use schema::{Axis, RunMeta, Schema, Signal, SignalKind};
 pub use sink::{StoreSink, sink_stop};

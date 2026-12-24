@@ -8,8 +8,8 @@ use crate::format::{
     SUMMARY_HEADER_LEN, chunk_crcs_at, chunk_summaries_at, frame_crc, summary_buckets_at,
 };
 use crate::{
-    Axis, MemoryIo, RunMeta, RunStatus, Schema, SegmentReader, SegmentState, SegmentWriter, Signal,
-    SignalKind, StoreError, Tile,
+    Axis, HeldChunk, MemoryIo, RunMeta, RunStatus, Schema, SegmentReader, SegmentState,
+    SegmentWriter, Signal, SignalKind, StoreError, Tile,
 };
 
 const ROWS: usize = 20_000;
@@ -104,6 +104,24 @@ fn a_flipped_block_byte_is_refused_at_its_block_and_never_read_as_numbers() {
             assert_eq!(damaged_at(refused.unwrap_err()), block_at as u64);
         } else {
             assert_eq!(refused, Ok(()), "the x block is not the value block");
+        }
+        // A chunk read at once is refused at the same block, and gives the rest.
+        let mut held = HeldChunk::default();
+        reader.hold_chunk(3, &mut held).unwrap();
+        let columns = [
+            (reader.read_chunk_x(3, &mut out), out.clone()),
+            (reader.read_chunk_slot(3, 0, &mut out), out.clone()),
+        ];
+        let of_held = [
+            (reader.held_x(&held, &mut out), out.clone()),
+            (reader.held_slot(&held, 0, &mut out), out.clone()),
+        ];
+        for (at, ((read, values), (of_held, held_values))) in
+            columns.into_iter().zip(of_held).enumerate()
+        {
+            assert_eq!(read, of_held);
+            assert_eq!(read.is_err(), at == block);
+            assert!(read.is_err() || (values == held_values && values.len() == CHUNK_ROWS));
         }
         assert_eq!(damaged_at(reader.digest().unwrap_err()), block_at as u64);
         // Every other chunk still reads.
