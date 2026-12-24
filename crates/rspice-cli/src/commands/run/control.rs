@@ -418,11 +418,23 @@ pub(super) fn run(
         ctx.record_unevaluated_measurements()?;
         report_budget.admit_measurements(&ctx.measurements.borrow())?;
         measurements.extend(ctx.measurements.into_inner());
-        outputs.extend(control_files.publish(args)?);
         Ok(())
     })();
     checks.capture_hdl(&hdl_console);
     checks.finish_hdl(&hdl_console);
+    // A caller can inspect the analysis results of a failed check. The
+    // script may publish its own files only after its checks succeed.
+    let execution = execution.and_then(|()| {
+        if session.quit_status().unwrap_or(0) == 0
+            && checks.required_passed()
+            && measurements
+                .iter()
+                .all(|row| !row.unevaluated() && (row.passed || args.allow_failed_meas))
+        {
+            outputs.extend(control_files.publish(args)?);
+        }
+        Ok(())
+    });
     let mut error = None;
     let mut error_details = None;
     match execution {
@@ -432,7 +444,7 @@ pub(super) fn run(
             }
             // ngspice -b exits with the status `quit` names; the suites use a
             // nonzero status as the deck's own failed check. The run itself
-            // completed, so its outputs stay published.
+            // completed, so caller-requested analysis results stay published.
             if let Some(status) = session.quit_status().filter(|status| *status != 0) {
                 let failure = CliError::VerificationFailed {
                     message: format!("the control script quit with status {status}"),

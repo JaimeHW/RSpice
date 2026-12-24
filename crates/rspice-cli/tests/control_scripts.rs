@@ -183,6 +183,33 @@ fn appendwrite_requires_replacement_and_overwrite_discards_the_prefix() {
 }
 
 #[test]
+fn a_failed_control_check_cannot_publish_deck_named_files() {
+    let dir = test_dir("control-rejection");
+    let deck = dir.join("rejected.cir");
+    let output = dir.join("existing.txt");
+    std::fs::write(&output, b"untouched").unwrap();
+    std::fs::write(
+        &deck,
+        "rejection\nV1 in 0 1\nR1 in 0 1k\n.control\nop\necho first > new.txt\n\
+         echo more >> existing.txt\nquit 1\n.endc\n.end\n",
+    )
+    .unwrap();
+    let rejected = run(
+        &deck,
+        &dir.join("requested.csv"),
+        &[
+            "--deck-output-dir",
+            dir.to_str().unwrap(),
+            "--replace-deck-files",
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(3), "{rejected:?}");
+    assert!(dir.join("requested.op-001.csv").is_file());
+    assert_eq!(std::fs::read(output).unwrap(), b"untouched");
+    assert!(!dir.join("new.txt").exists());
+}
+
+#[test]
 fn redirected_print_and_wrdata_share_control_export_policy() {
     let dir = test_dir("control-print");
     for command in ["print v(in) > print.txt", "wrdata print.txt v(in)"] {
