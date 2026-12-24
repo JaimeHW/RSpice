@@ -317,6 +317,7 @@ fn xyce_nox_uses_the_candidate_time_for_behavioral_convergence() {
         )).unwrap();
         let engine = Engine::new(SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
             transient_nonlinear_nox: Some(nox),
             ..SimulationConfig::default()
         });
@@ -392,6 +393,7 @@ fn gmin_rescue_fixture() -> (Engine, Netlist) {
     .expect("cubic continuation fixture parses");
     let engine = Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         transient_nonlinear_max_iterations: Some(8),
         convergence_config: ConvergenceConfig {
             gmin_initial: 10.0,
@@ -549,6 +551,7 @@ fn xyce_nlnearconv_accepts_the_mos2_nand_near_converged_edge() {
     let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
         &SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
             ..SimulationConfig::default()
         },
         Some(&netlist.options),
@@ -590,7 +593,11 @@ mstrike vdd g q vdd pch w=100u l=2u as=0.01p ad=0.01p
 #[test]
 fn the_xyce_zero_start_settles_a_latch_where_xyce_does_and_crosses_its_strike() {
     let netlist = Netlist::parse(STRUCK_LATCH).unwrap();
-    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+    let engine = Engine::new(
+        SimulationConfig::default()
+            .with_spice_dialect(SpiceDialect::Xyce)
+            .with_numerical_policy(rspice_core::config::NumericalPolicy::XYCE),
+    );
     // Xyce 7.10, `Xyce latch.cir` with `.print tran precision=12 v(qb) v(q) v(fb)`.
     let xyce_start = [("qb", 4.999997925822), ("q", 3.637040550404e-4)];
     let xyce_end = [
@@ -631,7 +638,7 @@ fn the_xyce_zero_start_settles_a_latch_where_xyce_does_and_crosses_its_strike() 
     }
 }
 
-/// Run a Xyce regression deck in the Xyce dialect under its own options, at
+/// Run a Xyce regression deck with its own solver and options, at
 /// Xyce's default ceiling of a tenth of the window.
 fn run_xyce_regression_deck(
     relative: &str,
@@ -644,6 +651,7 @@ fn run_xyce_regression_deck(
     let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
         &SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
             ..SimulationConfig::default()
         },
         Some(&netlist.options),
@@ -732,7 +740,7 @@ fn a_xyce_vbic_history_carries_no_companion_rounding_into_a_floating_supply() {
 /// below its threshold, but in floating point its large terms leave their
 /// rounding, about 1e-8 A, in the row of the LAPLACE integrator it drives,
 /// where the matrix's own rounding floor counts none of it. The ngspice
-/// dialect's residual test refused candidates over that noise that the update
+/// controller's residual test refused candidates over that noise that the update
 /// test had accepted, and a dozen such cells cut the step hundreds of times
 /// in their first 0.1 ms, each refused attempt running Newton to its limit.
 /// With each behavioral row allowed the rounding of its values, Newton
@@ -766,6 +774,7 @@ fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
         let timings = Arc::new(PhaseTimings::default());
         let engine = Engine::new(SimulationConfig {
             phase_timings: Some(Arc::clone(&timings)),
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::NGSPICE),
             ..SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice)
         });
         engine

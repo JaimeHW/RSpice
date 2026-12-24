@@ -66,6 +66,7 @@ fn third_stage_delay(max_step: &str) -> f64 {
     let engine = Engine::new(SimulationConfig {
         integration_method: IntegrationMethod::Trapezoidal,
         spice_dialect: SpiceDialect::Ngspice,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::NGSPICE),
         ..SimulationConfig::default()
     });
     let result = engine

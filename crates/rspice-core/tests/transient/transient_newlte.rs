@@ -24,6 +24,7 @@ c1 out 0 1u ic=1
 fn xyce_engine() -> Engine {
     Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         integration_method: IntegrationMethod::Trapezoidal,
         ..Default::default()
     })
@@ -230,6 +231,7 @@ fn locked_grid_times_are_invariant_to_newlte_mode_and_tolerances() {
         let netlist = Netlist::parse(&rc_deck(options)).expect("locked-grid deck parses");
         Engine::new(SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
             integration_method: IntegrationMethod::Trapezoidal,
             locked_time_grid: Some(Arc::clone(&grid)),
             ..Default::default()
@@ -289,7 +291,11 @@ fn signal_global_history_relaxes_late_decay_relative_to_point_global() {
 #[test]
 fn native_omitted_mode_matches_explicit_predictor_local_policy() {
     let netlist = Netlist::parse(&rc_deck("")).expect("native RC deck parses");
-    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
         let implicit = Engine::new(SimulationConfig {
             spice_dialect: dialect,
             ..Default::default()
@@ -352,6 +358,7 @@ fn xyce_uic_gear12_promotes_on_the_third_locked_step() {
     let grid = Arc::new(vec![0.0, step, 2.0 * step, 3.0 * step]);
     let result = Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         integration_method: IntegrationMethod::Gear2,
         transient_initial_timestep: Some(step),
         locked_time_grid: Some(grid),
@@ -376,11 +383,12 @@ fn xyce_uic_gear12_promotes_on_the_third_locked_step() {
 }
 
 #[test]
-fn locked_xyce_dialect_predictor_local_gear2_remains_native_bdf2() {
+fn locked_xyce_policy_predictor_local_gear2_remains_native_bdf2() {
     let netlist = Netlist::parse(&rc_deck("")).expect("mixed-policy Gear2 deck parses");
     let step = 1.0e-3;
     let result = Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         transient_lte_reference: Some(TransientLteReference::PredictorLocal),
         integration_method: IntegrationMethod::Gear2,
         transient_initial_timestep: Some(step),
