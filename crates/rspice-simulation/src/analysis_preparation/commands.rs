@@ -790,14 +790,22 @@ mod tests {
                 crate::netlist_preparation::build_engine_config(&parsed).spice_dialect,
                 expected
             );
-            assert_eq!(
-                parsed.params.get("p"),
-                Some(if expected == rspice_core::SpiceDialect::Xyce {
-                    0.0
-                } else {
-                    9.0
-                })
+            let profile = compatibility.option_value().unwrap_or("XYCE");
+            assert!(
+                parsed
+                    .ast_overlay()
+                    .input_profile
+                    .name()
+                    .eq_ignore_ascii_case(profile)
             );
+            // LTspice and Xyce read parameter caret as logical XOR even
+            // though LTspice shares the native simulation defaults.
+            let value = if matches!(profile, "XYCE" | "LTSPICE") {
+                0.0
+            } else {
+                9.0
+            };
+            assert_eq!(parsed.params.get("p"), Some(value), "{profile}");
             assert_eq!(parsed.options.reltol, Some(0.01));
             assert_eq!(parsed.options.vntol, Some(1e-6));
             assert!(deck.starts_with("title RSPICE_DIALECT=XYCE\r\n"));
