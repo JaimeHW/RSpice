@@ -200,7 +200,7 @@ impl AtomicArtifactFile {
     /// [`DestinationState::PublishedDurabilityUncertain`] because replacement
     /// has already occurred at that point.
     pub fn commit(self) -> Result<(), AtomicArtifactError<io::Error>> {
-        self.commit_impl::<io::Error, _>(&mut AmbientFaults)
+        self.commit_impl::<io::Error, _, _>(|| Ok(()), &mut AmbientFaults)
     }
 
     /// Finish all fallible data flushing and synchronization without
@@ -278,9 +278,10 @@ impl AtomicArtifactFile {
         Ok(artifact)
     }
 
-    fn commit_impl<E, H>(mut self, hooks: &mut H) -> Result<(), AtomicArtifactError<E>>
+    fn commit_impl<E, R, H>(mut self, ready: R, hooks: &mut H) -> Result<(), AtomicArtifactError<E>>
     where
         E: std::error::Error + 'static,
+        R: FnOnce() -> Result<(), E>,
         H: FaultHooks,
     {
         hooks
@@ -306,6 +307,7 @@ impl AtomicArtifactFile {
             .check(FaultPoint::AfterFlush)
             .map_err(precommit_error)?;
         self.file.take();
+        ready().map_err(AtomicArtifactError::Write)?;
 
         let cleanup = std::mem::replace(&mut self.cleanup, StagingCleanup { path: None });
         PreparedAtomicArtifact {
@@ -417,7 +419,24 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
-    write_atomic_impl(destination, write, &mut AmbientFaults)
+    write_atomic_when(destination, write, || Ok(()))
+}
+
+/// [`write_atomic`], replacing the destination only once `ready` allows it.
+///
+/// `ready` is asked when the staged artifact is durable. Its error, reported as a failed write,
+/// leaves the destination unchanged and removes the stage.
+pub fn write_atomic_when<E, F, R>(
+    destination: &Path,
+    write: F,
+    ready: R,
+) -> Result<(), AtomicArtifactError<E>>
+where
+    E: std::error::Error + 'static,
+    F: FnOnce(&mut dyn Write) -> Result<(), E>,
+    R: FnOnce() -> Result<(), E>,
+{
+    write_atomic_impl(destination, write, ready, &mut AmbientFaults)
 }
 
 /// List crash-left staging files associated with `destination`.
@@ -445,14 +464,16 @@ pub fn stale_artifacts(destination: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(artifacts)
 }
 
-fn write_atomic_impl<E, F, H>(
+fn write_atomic_impl<E, F, R, H>(
     destination: &Path,
     write: F,
+    ready: R,
     hooks: &mut H,
 ) -> Result<(), AtomicArtifactError<E>>
 where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
+    R: FnOnce() -> Result<(), E>,
     H: FaultHooks,
 {
     let artifact = AtomicArtifactFile::prepare_impl::<E, _>(destination, hooks)?;
@@ -468,7 +489,7 @@ where
             operation: FlushOperation::FlushBuffer,
             source: error.into_error(),
         })?;
-    artifact.commit_impl::<E, _>(hooks)
+    artifact.commit_impl::<E, _, _>(ready, hooks)
 }
 
 fn precommit_error<E>(source: io::Error) -> AtomicArtifactError<E>
@@ -1011,7 +1032,7 @@ mod tests {
                     .expect("write staged bytes");
 
                 artifact
-                    .commit_impl::<io::Error, _>(&mut InjectFault(fault))
+                    .commit_impl::<io::Error, _, _>(|| Ok(()), &mut InjectFault(fault))
                     .expect_err("injected pre-publication fault must propagate");
 
                 assert_old_or_absent(&destination, preexisting);
@@ -1048,9 +1069,10 @@ mod tests {
             let directory = TestDirectory::new("after-prepare");
             let destination = directory.destination();
             seed(&destination, preexisting);
-            let error = write_atomic_impl::<io::Error, _, _>(
+            let error = write_atomic_impl::<io::Error, _, _, _>(
                 &destination,
                 |_| Ok(()),
+                || Ok(()),
                 &mut InjectFault(FaultPoint::AfterPrepare),
             )
             .expect_err("post-prepare failure must propagate");
@@ -1091,6 +1113,7 @@ mod tests {
                 let error = write_atomic_impl(
                     &destination,
                     |writer| writer.write_all(b"new complete artifact"),
+                    || Ok(()),
                     &mut InjectFault(fault),
                 )
                 .expect_err("publication fault must propagate");
@@ -1133,6 +1156,27 @@ mod tests {
     }
 
     #[test]
+    fn an_artifact_that_is_not_allowed_to_replace_leaves_its_predecessor() {
+        for preexisting in [false, true] {
+            let directory = TestDirectory::new("not-ready");
+            let destination = directory.destination();
+            seed(&destination, preexisting);
+            let error = write_atomic_when(
+                &destination,
+                |writer| writer.write_all(b"new complete artifact"),
+                || {
+                    assert_old_or_absent(&destination, preexisting);
+                    Err(io::Error::other("what it depends on failed"))
+                },
+            )
+            .expect_err("the refusal must propagate");
+            assert!(matches!(error, AtomicArtifactError::Write(_)));
+            assert_old_or_absent(&destination, preexisting);
+            assert_no_stages(&destination);
+        }
+    }
+
+    #[test]
     fn replace_failure_removes_the_successor_and_keeps_the_predecessor() {
         for preexisting in [false, true] {
             let directory = TestDirectory::new("replace-failure");
@@ -1141,6 +1185,7 @@ mod tests {
             let error = write_atomic_impl(
                 &destination,
                 |writer| writer.write_all(b"new complete artifact"),
+                || Ok(()),
                 &mut InjectFault(FaultPoint::Replace),
             )
             .expect_err("replace failure must propagate");
