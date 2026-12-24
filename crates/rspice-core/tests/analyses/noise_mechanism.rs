@@ -13,6 +13,7 @@
 
 use rspice_core::NoAbort;
 use rspice_core::analysis::{IntegratedNoise, is_persistable_noise_mechanism};
+use rspice_core::config::MosNoiseModel;
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
 
@@ -247,17 +248,17 @@ fn the_mosfet_and_bipolar_mechanisms_are_the_model_s_own() {
 fn classic_mos_signed_noise_reaches_output_and_port_analyses() {
     use rspice_core::analysis::{NoiseContributionProbe, noise::PhysicalConstants};
     use rspice_core::engine::SpiceDialect;
-    for dialect in [
-        SpiceDialect::BestAvailable,
-        SpiceDialect::Ngspice,
-        SpiceDialect::Xyce,
+    for (dialect, law) in [
+        (SpiceDialect::BestAvailable, MosNoiseModel::Nlev),
+        (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
     ] {
-        let constants = match dialect {
-            SpiceDialect::Xyce => PhysicalConstants::XYCE_7_10,
-            SpiceDialect::Ngspice => PhysicalConstants::NGSPICE_46,
-            _ => PhysicalConstants::CODATA_2018,
-        };
-        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let constants = PhysicalConstants::CODATA_2018;
+        let engine = Engine::new(SimulationConfig {
+            mos_noise_model: law,
+            ..SimulationConfig::default().with_spice_dialect(dialect)
+        });
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for nlev in 0..=3 {
                 for (af, ef) in [(-0.5, -0.25), (0.0, 0.0), (1.3, 1.2)] {
@@ -304,7 +305,7 @@ fn classic_mos_signed_noise_reaches_output_and_port_analyses() {
                     for (i, &f) in frequencies.iter().enumerate() {
                         // Independent square-law saturation: Id=16 uA,
                         // gm=80 uS per instance; five independent instances.
-                        let expected = if dialect == SpiceDialect::Xyce {
+                        let expected = if law == MosNoiseModel::FixedCurrent {
                             5e-24 * (16e-6_f64).powf(af) / (f * 2e-12 * cox * cox)
                         } else {
                             match nlev {
@@ -325,7 +326,7 @@ fn classic_mos_signed_noise_reaches_output_and_port_analyses() {
                         for actual in [measured, port_measured] {
                             assert!(
                                 (actual - expected).abs() < expected * 2e-7,
-                                "{dialect:?} {kind} NLEV={nlev} AF={af} EF={ef} f={f}: {actual:e} vs {expected:e}"
+                                "{dialect:?} {law:?} {kind} NLEV={nlev} AF={af} EF={ef} f={f}: {actual:e} vs {expected:e}"
                             );
                         }
                     }
@@ -399,20 +400,20 @@ fn extreme_mos_flicker_power_reaches_output_and_port_analyses() {
 fn mos1_nlev3_channel_noise_matches_charge_in_triode_and_saturation() {
     use rspice_core::analysis::noise::PhysicalConstants;
     use rspice_core::engine::SpiceDialect;
-    for dialect in [
-        SpiceDialect::BestAvailable,
-        SpiceDialect::Ngspice,
-        SpiceDialect::Xyce,
+    for (dialect, law) in [
+        (SpiceDialect::BestAvailable, MosNoiseModel::Nlev),
+        (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
     ] {
-        let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+        let mut config = SimulationConfig {
+            mos_noise_model: law,
+            ..SimulationConfig::default().with_spice_dialect(dialect)
+        };
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config);
-        let kb = match dialect {
-            SpiceDialect::Xyce => PhysicalConstants::XYCE_7_10.boltzmann,
-            SpiceDialect::Ngspice => PhysicalConstants::NGSPICE_46.boltzmann,
-            _ => PhysicalConstants::CODATA_2018.boltzmann,
-        };
+        let kb = PhysicalConstants::CODATA_2018.boltzmann;
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for inverse in [false, true] {
                 for body in [-0.5_f64, 0.0, 0.2] {
@@ -441,7 +442,8 @@ fn mos1_nlev3_channel_noise_matches_charge_in_triode_and_saturation() {
                                 };
                                 let overdrive = 1.4 - vth;
                                 let beta = 100e-6 * 2e-6 / 0.8e-6 * 5.0;
-                                let conductance = if nlev == 3 && dialect != SpiceDialect::Xyce {
+                                let conductance = if nlev == 3 && law != MosNoiseModel::FixedCurrent
+                                {
                                     let alpha = if vds >= overdrive {
                                         0.0
                                     } else {
@@ -459,7 +461,7 @@ fn mos1_nlev3_channel_noise_matches_charge_in_triode_and_saturation() {
                                 let expected = 4.0 * kb * 300.15 * conductance;
                                 assert!(
                                     (value - expected).abs() <= expected * 2e-10,
-                                    "{dialect:?} {kind} inverse={inverse} body={body} Vds={vds} NLEV={nlev} GDSNOI={gdsnoi}: {value:e} vs {expected:e}"
+                                    "{dialect:?} {law:?} {kind} inverse={inverse} body={body} Vds={vds} NLEV={nlev} GDSNOI={gdsnoi}: {value:e} vs {expected:e}"
                                 );
                             }
                         }
@@ -510,19 +512,26 @@ fn mos_flicker_coefficients_outside_f64_range_preserve_in_band_noise() {
     use rspice_core::analysis::NoiseContributionProbe;
     use rspice_core::engine::SpiceDialect;
     let cox = 3.9 * 8.854_214_871e-12 / 20e-9;
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-        let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    for (dialect, law) in [
+        (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
+    ] {
+        let mut config = SimulationConfig {
+            mos_noise_model: law,
+            ..SimulationConfig::default().with_spice_dialect(dialect)
+        };
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config);
         for nlev in 0..=3 {
-            if dialect == SpiceDialect::Xyce && nlev != 0 {
+            if law == MosNoiseModel::FixedCurrent && nlev != 0 {
                 continue;
             }
             for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
                 for (kf, m, exponent) in [(1e308, 5.0, 10), (f64::from_bits(1), 1e-20, -10)] {
-                    let current_law = nlev < 2 || dialect == SpiceDialect::Xyce;
-                    let af = if !current_law || dialect == SpiceDialect::Xyce {
+                    let current_law = nlev < 2 || law == MosNoiseModel::FixedCurrent;
+                    let af = if !current_law || law == MosNoiseModel::FixedCurrent {
                         exponent
                     } else {
                         0
@@ -560,7 +569,7 @@ fn mos_flicker_coefficients_outside_f64_range_preserve_in_band_noise() {
                     for (i, &frequency) in frequencies.iter().enumerate() {
                         // Reorder the independent square-law formula so the
                         // reference never materializes the unrepresentable 1-Hz coefficient.
-                        let expected = if dialect == SpiceDialect::Xyce {
+                        let expected = if law == MosNoiseModel::FixedCurrent {
                             (kf * (16e-6_f64).powi(af)) / frequency * m / (2e-12 * cox * cox)
                         } else {
                             let frequency_scaled = kf / frequency.powi(exponent);
@@ -577,7 +586,7 @@ fn mos_flicker_coefficients_outside_f64_range_preserve_in_band_noise() {
                             assert!(expected.is_normal());
                             assert!(
                                 (actual - expected).abs() < expected * 3e-11,
-                                "{dialect:?} {kind} NLEV={nlev} KF={kf:e} M={m} f={frequency}: {actual:e} vs {expected:e}"
+                                "{dialect:?} {law:?} {kind} NLEV={nlev} KF={kf:e} M={m} f={frequency}: {actual:e} vs {expected:e}"
                             );
                         }
                     }
