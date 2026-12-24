@@ -227,6 +227,7 @@ fn a_rational_network_is_recovered_exactly() {
         enforce_passivity: false,
         relative_tolerance: 1e-9,
         absolute_tolerance: 1e-12,
+        threads: 1,
     };
     let samples = Samples {
         ports: 2,
@@ -767,6 +768,39 @@ fn coupled_lines_are_made_passive_within_their_tolerance() {
     );
     let gain = largest_gain(&model, 4e9);
     assert!(gain <= 1.0 + 1e-9, "{gain}");
+}
+
+/// Threads share the entries out as they come free, and the model is the same
+/// to the last bit for any number of them.
+#[test]
+fn any_number_of_threads_gives_the_same_bits() {
+    let (parts, nodes, ports) = coupled_lines(3, 4);
+    let frequencies = linear_grid(1e7, 1e10, 500);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, nodes, &ports, 50.0, f))
+        .collect();
+    let samples = Samples {
+        ports: ports.len(),
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: None,
+    };
+    let with = |threads| {
+        let options = FitOptions {
+            order: Some(40),
+            enforce_passivity: false,
+            threads,
+            ..FitOptions::default()
+        };
+        fit(&samples, &options, &NoAbort).unwrap()
+    };
+    // The entries that are not another's mirror, 21 of 36 at least, have 1000
+    // rows by 41 columns each: work enough to wake a team for.
+    const { assert!(21 * 1000 * 41 * 41 > LEAST_SHARED) };
+    let alone = with(1);
+    assert_eq!(with(2), alone);
+    assert_eq!(with(8), alone);
 }
 
 /// A model of a network that passes DC whole, whose DC value leaves no room

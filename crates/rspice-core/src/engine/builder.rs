@@ -10450,6 +10450,7 @@ impl Engine {
                             element,
                             &self.config.resource_limits,
                             time_domain,
+                            self.team_size(),
                             abort,
                         )?;
                     }

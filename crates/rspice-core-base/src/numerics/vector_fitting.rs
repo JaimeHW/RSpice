@@ -42,8 +42,8 @@ use self::arrivals::{Arrivals, Found};
 use self::passivity::Standing;
 use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
-use rspice_matrix::HouseholderQr;
-use std::cell::Cell;
+use rspice_matrix::{HouseholderQr, SharedTeam};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use basis::Pole;
 use dense::Matrix;
@@ -77,11 +77,14 @@ pub struct FitOptions {
     /// tolerance, and otherwise only when the change keeps the model within
     /// its tolerance of the fit.
     pub enforce_passivity: bool,
+    /// The most threads at work at once, the calling one among them. The
+    /// model is the same to the last bit for any number.
+    pub threads: usize,
 }
 
 impl Default for FitOptions {
     /// Spectre's `relerr` and `abserr`, the automatic order, delay
-    /// extraction, and passivity enforced.
+    /// extraction, passivity enforced, and one thread.
     fn default() -> Self {
         Self {
             relative_tolerance: 0.01,
@@ -89,6 +92,7 @@ impl Default for FitOptions {
             order: None,
             extract_delay: true,
             enforce_passivity: true,
+            threads: 1,
         }
     }
 }
@@ -337,6 +341,12 @@ const RESIDUE_DAMPING: f64 = 1e-8;
 /// but of a network of many ports with many samples, whose others are factored
 /// again.
 const NUMERATORS_KEPT: usize = 1 << 25;
+
+/// The least work worth waking a team of threads for, as rows times the square
+/// of the columns of the matrices it factors: about four milliseconds of it.
+/// The threads that help each watch half a millisecond for more before they
+/// sleep, so that eight would spend longer on less by waiting than by working.
+const LEAST_SHARED: u64 = 1 << 25;
 
 /// The most poles tried, with the data's delays and without, before a search
 /// for more. A line takes four or five for each turn its phase makes across
@@ -929,7 +939,7 @@ fn attempt_at(
         }
     }
     let fitted = outcome.is_ok();
-    let limited = problem.limited.get();
+    let limited = problem.limited.load(Ordering::Relaxed);
     if limit.is_some() && matches!(outcome, Err(FitError::NotReached { .. })) {
         return Ok(Tried::Further { limited });
     }
@@ -994,9 +1004,12 @@ struct Problem {
     order_limit: Option<usize>,
     /// Whether [`Self::order_limit`] kept a search from an order it would
     /// have tried.
-    limited: Cell<bool>,
+    limited: AtomicBool,
     /// The poles the search for the order starts from; none for its own.
     start: Vec<Pole>,
+    /// The threads that share the entries. They start with the first work that
+    /// is worth it, and end with the problem.
+    team: SharedTeam,
     /// How far under 1 passivity enforcement brings a singular value: a
     /// tenth of the tolerance of a unit response, so the room it leaves
     /// above rounding costs a tenth of the accuracy at most.
@@ -1222,7 +1235,8 @@ impl Problem {
             passive_data,
             fixed_constant: None,
             order_limit,
-            limited: Cell::new(false),
+            limited: AtomicBool::new(false),
+            team: SharedTeam::new(options.threads.min(entries)),
             start: match extraction {
                 Extraction::Each(_, poles) => poles.to_vec(),
                 _ => Vec::new(),
@@ -1486,7 +1500,7 @@ impl Problem {
         let turns = if self.has_arrivals() { 2 } else { self.turns() };
         let first = turns.clamp(2, largest.max(2)).min(largest);
         if largest < supported && turns > largest {
-            self.limited.set(true);
+            self.limited.store(true, Ordering::Relaxed);
         }
         let known = met
             .as_ref()
@@ -1524,7 +1538,7 @@ impl Problem {
             }
             if best.1.worst_error <= 1.0 {
                 let (model, report, most) = self.back_off(search.best, search.short, abort)?;
-                if !self.limited.get() {
+                if !self.limited.load(Ordering::Relaxed) {
                     *met = Some(Met {
                         delays: self.delays.clone(),
                         first,
@@ -1551,7 +1565,7 @@ impl Problem {
                 worst > 0.9 * worst_before && rms > 0.9 * rms_before
             };
             if largest < supported && !stalled && order + 2 * (order / 4).max(1) > largest {
-                self.limited.set(true);
+                self.limited.store(true, Ordering::Relaxed);
             }
             if order >= largest || stalled {
                 return Err(missed(search.best));
@@ -1785,15 +1799,20 @@ impl Problem {
         let rows = self.responses.len() * width + 1;
         let basis_rows = &numerators.basis_rows;
         let mut stacked = Matrix::zeros(rows, width);
+        let given = self.fixed_constant.as_deref();
         let mut energy = 0.0;
         for (entry, weights) in self.weights.iter().enumerate() {
-            poll(abort)?;
-            let given = self.fixed_constant.as_deref();
-            let targets = self.targets(entry, given);
-            for (f, w) in targets.iter().zip(weights) {
+            for (f, w) in self.targets(entry, given).iter().zip(weights) {
                 energy += (f * w).norm_sqr();
             }
-            if let Some(other) = self.solved_as(entry, given) {
+        }
+        let triangles = self.each_apart(given, &numerators, |entry| {
+            poll(abort)?;
+            self.scaling_triangle(entry, &numerators, abort)
+        })?;
+        for (entry, triangle) in triangles.iter().enumerate() {
+            let Some(qr) = triangle else {
+                let other = self.alike[entry];
                 for r in 0..width {
                     for c in r..width {
                         let value = stacked.at(other * width + r, c);
@@ -1801,34 +1820,8 @@ impl Problem {
                     }
                 }
                 continue;
-            }
-            let made;
-            let numerator = match &numerators.factors[entry] {
-                Some(numerator) => numerator,
-                None => {
-                    made = self.numerator(entry, &numerators, abort)?;
-                    &made
-                }
             };
-            // The scaling function's columns, brought to where the
-            // numerator's leave them: what is under the numerator's rows is
-            // the scaling function's alone.
-            let mut scaling = Matrix::zeros(numerator.rows(), width);
-            for (i, (f, w)) in targets.iter().zip(weights).enumerate() {
-                for n in 0..width {
-                    let g = match basis_rows[i].get(n) {
-                        Some(phi) => -(f * (phi * w)),
-                        None => -(f * w),
-                    };
-                    scaling.set(i, n, g.re);
-                    scaling.set(samples + i, n, g.im);
-                }
-            }
-            dense::turn(numerator, &mut scaling, abort)?;
-            let left = scaling.rows_from(numerator.cols());
-            let height = left.rows.min(width);
-            let qr = dense::factor(left, abort)?;
-            for r in 0..height {
+            for r in 0..qr.rows().min(width) {
                 for c in r..width {
                     stacked.set(entry * width + r, c, qr.r(r, c));
                 }
@@ -1886,6 +1879,93 @@ impl Problem {
                 }
             })
             .collect())
+    }
+
+    /// What entry `entry` asks of the scaling function that moves the poles,
+    /// factored: its columns, with what the entry's own numerator can make of
+    /// them taken out.
+    fn scaling_triangle(
+        &self,
+        entry: usize,
+        numerators: &Numerators,
+        abort: &dyn AbortSignal,
+    ) -> Result<HouseholderQr, FitError> {
+        let basis_rows = &numerators.basis_rows;
+        let samples = self.sample_count();
+        let width = basis_rows.first().map_or(0, Vec::len) + 1;
+        let targets = self.targets(entry, self.fixed_constant.as_deref());
+        let made;
+        let numerator = match &numerators.factors[entry] {
+            Some(numerator) => numerator,
+            None => {
+                made = self.numerator(entry, numerators, abort)?;
+                &made
+            }
+        };
+        // The scaling function's columns, brought to where the numerator's
+        // leave them: what is under the numerator's rows is the scaling
+        // function's alone.
+        let mut scaling = Matrix::zeros(numerator.rows(), width);
+        for (i, (f, w)) in targets.iter().zip(&self.weights[entry]).enumerate() {
+            for n in 0..width {
+                let g = match basis_rows[i].get(n) {
+                    Some(phi) => -(f * (phi * w)),
+                    None => -(f * w),
+                };
+                scaling.set(i, n, g.re);
+                scaling.set(samples + i, n, g.im);
+            }
+        }
+        dense::turn(numerator, &mut scaling, abort)?;
+        dense::factor(scaling.rows_from(numerator.cols()), abort)
+    }
+
+    /// `work` for each entry not solved as another ([`Self::solved_as`]) with
+    /// the constant terms `given`, and nothing for one that is. The team shares
+    /// the entries where their factors, of the size of `numerators`, are work
+    /// enough; what comes of an entry depends on that entry alone, so a team of
+    /// any size gives the same.
+    fn each_apart<T: Send>(
+        &self,
+        given: Option<&[Vec<f64>]>,
+        numerators: &Numerators,
+        work: impl Fn(usize) -> Result<T, FitError> + Sync,
+    ) -> Result<Vec<Option<T>>, FitError> {
+        let entries: Vec<usize> = (0..self.responses.len())
+            .filter(|&entry| self.solved_as(entry, given).is_none())
+            .collect();
+        let cost: u64 = entries
+            .iter()
+            .map(|&entry| {
+                let (rows, columns) = self.numerator_size(entry, numerators);
+                (rows * columns) as u64 * columns as u64
+            })
+            .sum();
+        let mut all: Vec<Option<T>> = self.responses.iter().map(|_| None).collect();
+        let mut done: Vec<Option<Result<T, FitError>>> = entries.iter().map(|_| None).collect();
+        let team = if cost < LEAST_SHARED {
+            SharedTeam::default()
+        } else {
+            self.team.clone()
+        };
+        team.lock()
+            .for_each_mut(&mut done, |at, done| *done = Some(work(entries[at])));
+        for (&entry, done) in entries.iter().zip(done) {
+            all[entry] = done.transpose()?;
+        }
+        Ok(all)
+    }
+
+    /// The rows and columns of entry `entry`'s numerator.
+    fn numerator_size(&self, entry: usize, numerators: &Numerators) -> (usize, usize) {
+        let order = numerators.basis_rows.first().map_or(0, Vec::len);
+        let arrivals = self.later[entry].len() + 1;
+        let above = match numerators.held {
+            Some(_) => arrivals * (order + 1),
+            None => 0,
+        };
+        let terms = order + usize::from(!numerators.constants_given);
+        (2 * self.sample_count() + above, arrivals * terms)
     }
 
     /// Whether an entry has more than one arrival.
@@ -1959,11 +2039,8 @@ impl Problem {
             numerators.eliminated,
         );
         let (later, weights) = (&self.later[entry], &self.weights[entry]);
-        let above = match held {
-            Some(_) => (later.len() + 1) * (order + 1),
-            None => 0,
-        };
-        let mut a = Matrix::zeros(2 * samples + above, unknowns.len());
+        let (rows, columns) = self.numerator_size(entry, numerators);
+        let mut a = Matrix::zeros(rows, columns);
         for (column, unknown) in unknowns.iter().enumerate() {
             let values = a.column_mut(column);
             for (i, w) in weights.iter().enumerate() {
@@ -2009,7 +2086,6 @@ impl Problem {
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport, Numerators), FitError> {
         let order = basis::order(poles);
-        let samples = self.sample_count();
         // The constant's basis function is 1, and the poles' are real at DC.
         let mut at_dc = Vec::new();
         basis::evaluate(poles, Complex64::new(0.0, 0.0), &mut at_dc);
@@ -2033,64 +2109,33 @@ impl Problem {
             eliminated,
             factors: Vec::with_capacity(self.responses.len()),
         };
+        // The factors kept are the first entries' that fit, however many
+        // threads make them.
         let mut room = NUMERATORS_KEPT;
+        let keeps: Vec<bool> = (0..self.responses.len())
+            .map(|entry| {
+                let (rows, columns) = self.numerator_size(entry, &numerators);
+                let rest = match self.solved_as(entry, given) {
+                    Some(_) => None,
+                    None => room.checked_sub(rows * columns),
+                };
+                room = rest.unwrap_or(room);
+                rest.is_some()
+            })
+            .collect();
+        let solved = self.each_apart(given, &numerators, |entry| {
+            poll(abort)?;
+            let (row, terms, numerator) =
+                self.residues(entry, &at_dc, given, &numerators, abort)?;
+            Ok((row, terms, numerator.filter(|_| keeps[entry])))
+        })?;
         let mut coefficients: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
         let mut constants: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
-        for (entry, weights) in self.weights.iter().enumerate() {
-            poll(abort)?;
-            if let Some(other) = self.solved_as(entry, given) {
-                coefficients.push(coefficients[other].clone());
-                constants.push(constants[other].clone());
-                numerators.factors.push(None);
-                continue;
-            }
-            let arrivals = self.later[entry].len() + 1;
-            let unknowns = self.unknowns(entry, order, given.is_some(), eliminated);
-            let gradient: Vec<f64> = unknowns.iter().map(|unknown| at_dc[unknown.term]).collect();
-            // What the terms given leave of the DC value for the unknowns.
-            let left = self.dc.as_ref().map(|dc| {
-                let given = given.map_or(0.0, |given| given[entry].iter().sum::<f64>());
-                dc[entry] - given
+        for (entry, solved) in solved.into_iter().enumerate() {
+            let (row, terms, kept) = solved.unwrap_or_else(|| {
+                let other = self.alike[entry];
+                (coefficients[other].clone(), constants[other].clone(), None)
             });
-            let equality = left
-                .filter(|_| eliminated.is_some())
-                .map(|left| (&gradient[..], left));
-            let mut kept = None;
-            let solution = if unknowns.len() == usize::from(equality.is_some()) {
-                equality
-                    .iter()
-                    .map(|(gradient, left)| left / gradient[0])
-                    .collect()
-            } else {
-                let numerator = self.numerator(entry, &numerators, abort)?;
-                let mut target = Matrix::zeros(numerator.rows(), 1);
-                for (i, (f, w)) in self.targets(entry, given).iter().zip(weights).enumerate() {
-                    let f = f * w;
-                    target.set(i, 0, f.re);
-                    target.set(samples + i, 0, f.im);
-                }
-                if let (Some(held), Some(given)) = (&numerators.held, given) {
-                    for (arrival, d) in given[entry].iter().enumerate() {
-                        let row = 2 * samples + arrival * (order + 1);
-                        target.set(row, 0, -d * held.r(0, 0));
-                    }
-                }
-                let solution =
-                    dense::damped_solution(&numerator, target, equality, RESIDUE_DAMPING, abort)?;
-                if let Some(rest) = room.checked_sub(numerator.rows() * numerator.cols()) {
-                    room = rest;
-                    kept = Some(numerator);
-                }
-                solution
-            };
-            let mut row = vec![0.0; arrivals * order];
-            let mut terms = given.map_or_else(|| vec![0.0; arrivals], |given| given[entry].clone());
-            for (unknown, value) in unknowns.iter().zip(solution) {
-                match unknown.term.checked_sub(1) {
-                    Some(n) => row[unknown.arrival * order + n] = value,
-                    None => terms[unknown.arrival] = value,
-                }
-            }
             coefficients.push(row);
             constants.push(terms);
             numerators.factors.push(kept);
@@ -2098,6 +2143,67 @@ impl Problem {
         let model = self.model(poles.to_vec(), coefficients, constants);
         let report = self.assess(&model, &numerators.basis_rows);
         Ok((model, report, numerators))
+    }
+
+    /// Entry `entry`'s residues, its constant terms, and its numerator's
+    /// factors where solving for them took any. `at_dc` is what each basis
+    /// function is at DC, the constant's first.
+    fn residues(
+        &self,
+        entry: usize,
+        at_dc: &[f64],
+        given: Option<&[Vec<f64>]>,
+        numerators: &Numerators,
+        abort: &dyn AbortSignal,
+    ) -> Result<(Vec<f64>, Vec<f64>, Option<HouseholderQr>), FitError> {
+        let (samples, order) = (self.sample_count(), at_dc.len() - 1);
+        let eliminated = numerators.eliminated;
+        let arrivals = self.later[entry].len() + 1;
+        let unknowns = self.unknowns(entry, order, given.is_some(), eliminated);
+        let gradient: Vec<f64> = unknowns.iter().map(|unknown| at_dc[unknown.term]).collect();
+        // What the terms given leave of the DC value for the unknowns.
+        let left = self.dc.as_ref().map(|dc| {
+            let given = given.map_or(0.0, |given| given[entry].iter().sum::<f64>());
+            dc[entry] - given
+        });
+        let equality = left
+            .filter(|_| eliminated.is_some())
+            .map(|left| (&gradient[..], left));
+        let mut factors = None;
+        let solution = if unknowns.len() == usize::from(equality.is_some()) {
+            equality
+                .iter()
+                .map(|(gradient, left)| left / gradient[0])
+                .collect()
+        } else {
+            let numerator = self.numerator(entry, numerators, abort)?;
+            let mut target = Matrix::zeros(numerator.rows(), 1);
+            let targets = self.targets(entry, given);
+            for (i, (f, w)) in targets.iter().zip(&self.weights[entry]).enumerate() {
+                let f = f * w;
+                target.set(i, 0, f.re);
+                target.set(samples + i, 0, f.im);
+            }
+            if let (Some(held), Some(given)) = (&numerators.held, given) {
+                for (arrival, d) in given[entry].iter().enumerate() {
+                    let row = 2 * samples + arrival * (order + 1);
+                    target.set(row, 0, -d * held.r(0, 0));
+                }
+            }
+            let solution =
+                dense::damped_solution(&numerator, target, equality, RESIDUE_DAMPING, abort)?;
+            factors = Some(numerator);
+            solution
+        };
+        let mut row = vec![0.0; arrivals * order];
+        let mut terms = given.map_or_else(|| vec![0.0; arrivals], |given| given[entry].clone());
+        for (unknown, value) in unknowns.iter().zip(solution) {
+            match unknown.term.checked_sub(1) {
+                Some(n) => row[unknown.arrival * order + n] = value,
+                None => terms[unknown.arrival] = value,
+            }
+        }
+        Ok((row, terms, factors))
     }
 
     /// How far `model` is from the data, as a share of each sample's

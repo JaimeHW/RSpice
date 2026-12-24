@@ -207,13 +207,14 @@ impl NPortSettings {
 /// A circuit built for a time-domain analysis (`time_domain`) takes the
 /// file's rational model and its realisation; so does any circuit whose
 /// frequency-domain analyses read the model (`interp=rational` or
-/// `acmodel=timedomain`).
+/// `acmodel=timedomain`), fitted by at most `threads` threads.
 pub(crate) fn build_nport(
     circuit: &mut CircuitData,
     netlist: &Netlist,
     element: &Element,
     limits: &ResourceLimits,
     time_domain: bool,
+    threads: usize,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     let ElementKind::NPort { terminals, .. } = &element.kind else {
@@ -397,7 +398,7 @@ pub(crate) fn build_nport(
     let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
     let model = if frequency_model || time_domain {
         Some(fitted_model(
-            name, &shown, &data, &settings, has_gain, abort,
+            name, &shown, &data, &settings, has_gain, threads, abort,
         )?)
     } else {
         None
@@ -570,7 +571,8 @@ fn fits() -> &'static Mutex<HashMap<[u8; 32], Arc<Fit>>> {
     FITS.get_or_init(Default::default)
 }
 
-/// What a fit of `data` under `options` is keyed by.
+/// What a fit of `data` under `options` is keyed by: all of them but the
+/// number of threads, which changes no model.
 fn fit_key(data: &NetworkData, options: &FitOptions) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     let mut number = |value: f64| {
@@ -603,12 +605,14 @@ fn fitted_model(
     data: &NetworkData,
     settings: &NPortSettings,
     has_gain: bool,
+    threads: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Arc<RationalModel>, SimulationError> {
     let options = FitOptions {
         relative_tolerance: settings.relerr,
         absolute_tolerance: settings.abserr,
         order: settings.ratorder,
+        threads,
         ..FitOptions::default()
     };
     let key = fit_key(data, &options);

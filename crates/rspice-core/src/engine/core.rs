@@ -682,16 +682,22 @@ impl Engine {
             .clamp(1, work_items.max(1))
     }
 
-    /// Threads for the solves of one matrix and what is assembled into it. A
-    /// run that is itself one of several on a worker pool keeps to its own.
+    /// Threads for the solves of one matrix and what is assembled into it.
     pub(crate) fn solve_team(&self) -> rspice_matrix::SharedTeam {
+        rspice_matrix::SharedTeam::new(self.team_size())
+    }
+
+    /// The most threads, the calling one among them, that share the work of one
+    /// matrix or of one Touchstone file's fit. A run that is itself one of
+    /// several on a worker pool keeps to its own.
+    pub(crate) fn team_size(&self) -> usize {
         #[cfg(feature = "parallel")]
         if rayon::current_thread_index().is_none() {
-            // More share too little work each, on circuits of any size.
+            // More share too little work each, on circuits and files of any size.
             const MOST_USEFUL: usize = 8;
-            return rspice_matrix::SharedTeam::new(self.parallel_worker_count(MOST_USEFUL));
+            return self.parallel_worker_count(MOST_USEFUL);
         }
-        rspice_matrix::SharedTeam::default()
+        1
     }
 
     /// Worker count for a frequency sweep whose workers each copy the circuit
