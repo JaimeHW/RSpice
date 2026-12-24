@@ -1122,6 +1122,31 @@ fn ltspice_2611_parameters_and_b_sources_share_boolean_and_power_precedence() {
 }
 
 #[test]
+fn function_operators_and_logarithm_belong_to_the_definition_source() {
+    let mut library = ParamContext::new();
+    library.set_expression_dialect(ExpressionDialect::Xyce);
+    library.define_function("from_xyce", vec!["x".into()], "log(x)+(x^1)");
+    library.define_function("imaginary", vec!["x".into()], "log(x)+2j");
+    let mut root = ParamContext::new();
+    root.define_function("from_native", vec!["x".into()], "log(x)+x^2");
+    library.import_function(root.get_function("from_native").unwrap().clone());
+    for function in library.all_functions() {
+        root.import_function(function);
+    }
+    assert_eq!(eval_with(&root, "from_xyce(10^2)"), 2.0);
+    assert_eq!(eval_with(&library, "from_native(1^0)"), 1.0);
+    assert_eq!(
+        eval_expression_complex("imaginary(100)", &root).unwrap(),
+        ComplexValue::new(2.0, 2.0)
+    );
+    check_behavioral_value_and_slope(
+        "from_xyce(V(in))",
+        &root,
+        &[(100.0, 2.0, 1.0 / (100.0 * std::f64::consts::LN_10))],
+    );
+}
+
+#[test]
 fn xyce_i0_user_function_is_not_a_current_probe_accessor() {
     let options = crate::netlist::NetlistParseOptions {
         expression_dialect: ExpressionDialect::Xyce,

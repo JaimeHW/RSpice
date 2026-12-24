@@ -1560,7 +1560,12 @@ impl ParamContext {
 
     /// Define a user function
     pub fn define_function(&mut self, name: &str, args: Vec<String>, body: &str) {
-        self.import_function(FunctionDef::new(name, args, body));
+        let canonical = super::behavioral::definition_body(name, body, self);
+        self.import_function(FunctionDef::new(
+            name,
+            args,
+            canonical.as_deref().unwrap_or(body),
+        ));
     }
 
     /// Import an already parsed user-defined function.

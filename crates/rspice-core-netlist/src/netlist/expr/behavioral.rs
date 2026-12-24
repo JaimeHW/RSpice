@@ -2305,7 +2305,62 @@ fn folds_left_into(inner: BinOpKind, outer: BinOpKind) -> bool {
     )
 }
 
+/// Preserve the operator grouping and the base of LOG when a function
+/// crosses a source boundary. Arguments and free parameter leaves remain
+/// symbolic. Never expand calls, sample a function or evaluate a branch
+/// while recording its definition. Invalid unused bodies stay lazy.
+pub(super) fn definition_body(name: &str, body: &str, params: &ParamContext) -> Option<String> {
+    let operators = body.contains(['^', '&', '|']) || body.contains("**");
+    let logarithm = body
+        .as_bytes()
+        .windows(3)
+        .any(|part| part.eq_ignore_ascii_case(b"log"))
+        && !name.eq_ignore_ascii_case("log")
+        && !params.has_function("LOG");
+    if !operators && !logarithm {
+        return None;
+    }
+    let mut protector = ProbeProtector::default();
+    let protected = protector.protect_with_abort(body, &NoAbort).ok()?;
+    let mut tree = params.parse_expression(&protected).ok()?;
+    let mut changed = operators;
+    if logarithm {
+        let builtin = match params.expression_dialect() {
+            crate::config::ExpressionDialect::Xyce => "LOG10",
+            crate::config::ExpressionDialect::Ngspice => "LN",
+        };
+        let mut stack = vec![&mut tree];
+        while let Some(node) = stack.pop() {
+            match node {
+                NetExpr::FnCall { name, args } => {
+                    if name == "LOG" {
+                        *name = builtin.to_owned();
+                        changed = true;
+                    }
+                    stack.extend(args);
+                }
+                NetExpr::BinOp { left, right, .. } => {
+                    stack.push(left);
+                    stack.push(right);
+                }
+                NetExpr::UnaryOp { operand, .. } => stack.push(operand),
+                _ => {}
+            }
+        }
+    }
+    if !changed {
+        return None;
+    }
+    protector
+        .restore_with_abort(&serialize_tree(&tree, true), &NoAbort)
+        .ok()
+}
+
 pub(super) fn serialize_expr(expr: &NetExpr) -> String {
+    serialize_tree(expr, false)
+}
+
+fn serialize_tree(expr: &NetExpr, preserve_complex: bool) -> String {
     enum Task<'a> {
         Expr(&'a NetExpr),
         /// A binary operation without its enclosing parentheses.
@@ -2328,6 +2383,13 @@ pub(super) fn serialize_expr(expr: &NetExpr) -> String {
                 } else {
                     output.push_str(&value.to_string());
                 }
+            }
+            Task::Expr(NetExpr::ComplexNumber(value)) if preserve_complex => {
+                // Literal imaginary terms are the only complex leaves in
+                // an unexpanded function body.
+                debug_assert_eq!(value.re, 0.0);
+                output.push_str(&value.im.to_string());
+                output.push('j');
             }
             Task::Expr(NetExpr::ComplexNumber(value)) => {
                 let projection = value.re;
