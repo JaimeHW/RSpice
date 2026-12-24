@@ -1454,6 +1454,15 @@ impl BreakpointManager {
         }
     }
 
+    /// Whether no breakpoint has a say in a step of `dt` from `time`: none is
+    /// near either end, none lies between, and [`Self::limit_step`] would
+    /// neither cut the step nor halve it.
+    #[doc(hidden)]
+    pub fn leaves_step_alone(&self, time: Value, dt: Value) -> bool {
+        self.next_out_of_reach(time + dt)
+            .is_some_and(|next| time + BREAKPOINT_EQUALIZATION_FACTOR * dt <= next)
+    }
+
     /// Remember `proposed` as the step to resume with when `breakpoint`, the
     /// completion of the edge being crossed, cut it.
     fn cut_for_edge_completion(&mut self, breakpoint: Value, proposed: Value) {
@@ -2211,6 +2220,25 @@ mod breakpoint_manager_tests {
     #[test]
     fn limit_step_equalizes_last_two_steps_without_marking_breakpoint_hit() {
         assert_eq!(limit_toward_ten(0.0, 6.0), (5.0, false, false));
+    }
+
+    #[test]
+    fn a_step_left_alone_is_neither_cut_nor_near_a_breakpoint() {
+        let mut manager = BreakpointManager::new_with_tolerance(1.0e-12);
+        manager.add(1.0);
+        manager.add(2.0);
+        for step in 1..400 {
+            let dt = 0.01 * Value::from(step);
+            for time in [0.0, 0.5, 0.999, 1.0, 1.001, 1.5, 2.5] {
+                if manager.leaves_step_alone(time, dt) {
+                    assert_eq!(manager.limit_step(time, dt), (dt, false));
+                    assert!(!manager.at_breakpoint(time + dt));
+                }
+            }
+        }
+        assert!(manager.leaves_step_alone(0.0, 0.5));
+        assert!(!manager.leaves_step_alone(0.0, 0.6));
+        assert!(!manager.leaves_step_alone(0.0, 1.0));
     }
 
     #[test]
