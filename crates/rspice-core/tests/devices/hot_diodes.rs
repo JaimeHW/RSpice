@@ -110,17 +110,28 @@ fn no_dialect_or_backend_accepts_a_wrong_divider() {
     assert!(solved > 0, "no run solved");
 }
 
-/// A transient starts from the same operating point and keeps to it.
+/// A transient starts from the same operating point and keeps to it, also
+/// where the diodes store charge and its quiet steps are tried apart.
 #[test]
 fn hot_diodes_follow_a_ramped_supply() {
-    for temp in [65.0, 71.0, 80.0] {
-        let deck = deck(
+    let cases = [65.0, 71.0, 72.0, 80.0]
+        .into_iter()
+        .flat_map(|temp| [(temp, false), (temp, true)]);
+    for (temp, charged) in cases {
+        let mut deck = deck(
             temp,
             1e3,
-            "RL c 0 2.2k",
+            if charged {
+                "RL c 0 2.2k\nC1 c 0 50p"
+            } else {
+                "RL c 0 2.2k"
+            },
             "PWL(0 0.5 1u 0.5 2u 1)",
             ".tran 0.1u 3u",
         );
+        if charged {
+            deck = deck.replace("N=0.1)", "N=0.1 CJO=2p)");
+        }
         let netlist = Netlist::parse(&deck).expect("deck parses");
         let result = Engine::new(SimulationConfig::default())
             .run_tran(&netlist, 3e-6, 1e-7)

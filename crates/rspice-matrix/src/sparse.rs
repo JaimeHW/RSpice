@@ -5416,6 +5416,9 @@ impl StaticMatrix {
         solution.clear();
         solution.extend_from_slice(ws.rhs.col_as_slice(0));
         if solution.iter().any(|value| !value.is_finite()) {
+            // Factors that answer nothing are no state for a checkpoint to
+            // rebuild.
+            ws.factored_values.clear();
             return Err(SolverError::SingularMatrix);
         }
 
@@ -9405,6 +9408,30 @@ mod tests {
         assert!(!matrix.found_singular_system());
         assert!(!matrix.extends_unsettled_solves());
         assert!(matrix.unsettled_correction().is_none());
+    }
+
+    /// Circuit LU leaves a system it cannot factor to faer, whose factors of a
+    /// singular one answer nothing. They are no part of the solver's state: to
+    /// restore them is to solve that system again.
+    #[test]
+    fn a_solver_that_met_a_singular_system_restores() {
+        let entries = [(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)];
+        let mut matrix = StaticMatrix::from_triplets(2, 2, &entries).unwrap();
+        let mut solution = Vec::new();
+        let regular = matrix.values_mut().to_vec();
+        matrix.values_mut().fill(1.0);
+        assert!(matches!(
+            matrix.solve_newton_into(&[1.0, 0.0], &mut solution),
+            Err(SolverError::SingularMatrix)
+        ));
+        let singular = matrix.capture_solver_checkpoint().unwrap();
+        matrix.restore_solver_checkpoint(&singular).unwrap();
+        matrix.values_mut().copy_from_slice(&regular);
+        matrix
+            .solve_newton_into(&[5.0, 4.0], &mut solution)
+            .unwrap();
+        let regular = matrix.capture_solver_checkpoint().unwrap();
+        matrix.restore_solver_checkpoint(&regular).unwrap();
     }
 
     #[test]
