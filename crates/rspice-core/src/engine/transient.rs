@@ -8398,6 +8398,7 @@ impl Engine {
         let mut bsim4_load = Bsim4TransientLoad::new(
             self,
             &circuit,
+            &bsim4_history,
             &mut matrix,
             &mut rhs,
             transient_baseline_diag_gmin,
@@ -12481,32 +12482,20 @@ impl Engine {
                 && !first_accepted_transient_step
                 && circuit.has_bsim4v8_devices()
             {
-                let tolerances = NgspiceTruncationTolerances {
-                    reltol: transient_lte_reltol,
-                    current_abstol: self.current_abstol(),
-                    charge_abstol: self.charge_abstol(),
-                    trtol: self.transient_trtol(),
-                };
-                bsim4_load
-                    .as_mut()
-                    .and_then(|load| {
-                        load.truncation_limit(
-                            &new_solution,
-                            truncation_step,
-                            &bsim4_history,
-                            tolerances,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        Self::bsim4_ngspice_truncation_limit(
-                            &circuit,
-                            &new_solution,
-                            truncation_step,
-                            &bsim4_history,
-                            tolerances,
-                        )
-                    })
-                    .filter(|limit| limit.is_finite() && *limit > 0.0)
+                Self::bsim4_ngspice_truncation_limit(
+                    &circuit,
+                    bsim4_load.as_mut(),
+                    &new_solution,
+                    truncation_step,
+                    &bsim4_history,
+                    NgspiceTruncationTolerances {
+                        reltol: transient_lte_reltol,
+                        current_abstol: self.current_abstol(),
+                        charge_abstol: self.charge_abstol(),
+                        trtol: self.transient_trtol(),
+                    },
+                )
+                .filter(|limit| limit.is_finite() && *limit > 0.0)
             } else {
                 None
             };
@@ -13407,6 +13396,7 @@ impl Engine {
                     let force_accept_bsim4_truncation_limit = if circuit.has_bsim4v8_devices() {
                         Self::bsim4_ngspice_truncation_limit(
                             &circuit,
+                            bsim4_load.as_mut(),
                             &new_solution,
                             truncation_step,
                             &bsim4_history,
@@ -14047,6 +14037,9 @@ impl Engine {
                         scheduled_checkpoint_cursor,
                         t,
                     );
+                    if checkpoint_due && let Some(load) = &bsim4_load {
+                        load.record_linearizations(&circuit, &mut bsim4_history);
+                    }
                     let runtime_resume_blockers = if checkpoint_due {
                         Self::exact_integration_runtime_resume_blockers(
                             &circuit,
@@ -14331,6 +14324,7 @@ impl Engine {
                 } else {
                     Self::trapezoidal_order_trial_timestep_limit(
                         &circuit,
+                        bsim4_load.as_mut(),
                         &new_solution,
                         step_time,
                         TruncationStep {
@@ -15227,6 +15221,9 @@ impl Engine {
                 scheduled_checkpoint_cursor,
                 t,
             );
+            if checkpoint_due && let Some(load) = &bsim4_load {
+                load.record_linearizations(&circuit, &mut bsim4_history);
+            }
             let runtime_resume_blockers = if checkpoint_due {
                 Self::exact_integration_runtime_resume_blockers(&circuit, accepted_interval_count)
             } else {
@@ -15552,6 +15549,9 @@ impl Engine {
         let final_checkpoint = if final_checkpoint_retention.is_retained()
             && design_finish.is_none()
         {
+            if let Some(load) = &bsim4_load {
+                load.record_linearizations(&circuit, &mut bsim4_history);
+            }
             self.ensure_transport_history_copy(&bjt_history, retained_scheduled_transport_bytes)?;
             let final_runtime_resume_blockers =
                 Self::exact_integration_runtime_resume_blockers(&circuit, accepted_interval_count);

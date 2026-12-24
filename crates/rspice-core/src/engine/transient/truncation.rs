@@ -2262,14 +2262,24 @@ impl Engine {
     /// and ngspice also runs `CKTterr` for separate `qbs`/`qbd` junction
     /// states (b4trunc.c). Returns the tightest per-charge step bound, or
     /// `None` when no charge is active.
+    ///
+    /// The charges are those of `load` where its last evaluation was of the
+    /// candidate.
     pub(super) fn bsim4_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
+        load: Option<&mut Bsim4TransientLoad>,
         candidate_solution: &[Value],
         step: TruncationStep,
         history: &Bsim4TransientHistory,
         tolerances: NgspiceTruncationTolerances,
     ) -> Option<Value> {
         let truncation = Self::bsim4_truncation_context(step, history, tolerances)?;
+        if let Some(load) = load
+            && let Some(limit) =
+                load.truncation_limit(candidate_solution, step, history, &truncation)
+        {
+            return limit;
+        }
         (circuit.bsim4v8.devices.iter().enumerate())
             .filter_map(|(idx, dev)| {
                 let (c, _mode) = dev.charge_at(candidate_solution);
@@ -3456,6 +3466,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn trapezoidal_order_trial_timestep_limit(
         circuit: &crate::circuit::CircuitData,
+        bsim4_load: Option<&mut Bsim4TransientLoad>,
         accepted_solution: &[Value],
         time: Value,
         order_two: TruncationStep,
@@ -3563,6 +3574,7 @@ impl Engine {
                 .then(|| {
                     Self::bsim4_ngspice_truncation_limit(
                         circuit,
+                        bsim4_load,
                         accepted_solution,
                         order_two,
                         bsim4_history,

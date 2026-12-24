@@ -2,6 +2,9 @@
 use super::*;
 use crate::device::mosfet::bsim4v8::device::checkpoint::AcceptedBsim4NonlinearCheckpoint;
 
+/// A transistor reaches no more matrix rows than it has nodes.
+const MAX_DEVICE_UNKNOWNS: usize = 12;
+
 pub(super) fn read(
     lines: &mut CheckpointLines<'_>,
     budget: &mut CheckpointParseBudget,
@@ -18,6 +21,8 @@ pub(super) fn read(
     for (name, values) in checkpoint.bsim4_history.columns_mut() {
         *values = allocate_checkpoint_capacity(count, name, budget)?;
     }
+    checkpoint.bsim4_history.linearized_at =
+        allocate_checkpoint_capacity(count, "BSIM4 linearizations", budget)?;
     for row in 0..count {
         let mut fields = lines
             .next()
@@ -64,6 +69,24 @@ pub(super) fn read(
         for (name, values) in checkpoint.bsim4_history.columns_mut() {
             values.push(read_finite_history_value(&mut fields, "BSIM4", row, name)?);
         }
+        let unknowns = fields
+            .next()
+            .ok_or("missing BSIM4 linearization")?
+            .parse::<usize>()
+            .ok()
+            .filter(|&unknowns| unknowns <= MAX_DEVICE_UNKNOWNS)
+            .ok_or("invalid BSIM4 linearization")?;
+        let mut linearized_at =
+            allocate_checkpoint_capacity(unknowns, "BSIM4 linearization", budget)?;
+        for _ in 0..unknowns {
+            linearized_at.push(read_finite_history_value(
+                &mut fields,
+                "BSIM4",
+                row,
+                "linearized_at",
+            )?);
+        }
+        checkpoint.bsim4_history.linearized_at.push(linearized_at);
         if fields.next().is_some() {
             return Err("extra field in accepted BSIM4 state".to_string());
         }
@@ -79,6 +102,8 @@ pub(super) fn read(
         read_finite_history_value(&mut fields, "BSIM4", count, "accepted_dt_prev")?;
     checkpoint.bsim4_history.accepted_dt_prev_prev =
         read_finite_history_value(&mut fields, "BSIM4", count, "accepted_dt_prev_prev")?;
+    checkpoint.bsim4_history.newton_curvature =
+        read_finite_history_value(&mut fields, "BSIM4", count, "newton_curvature")?;
     if fields.next().is_some() {
         return Err("extra field in BSIM4 transient timestep history".to_string());
     }
@@ -143,11 +168,19 @@ pub(super) fn write(
             out.push(' ');
             out.push_str(&values[row].to_string());
         }
+        let linearized_at = checkpoint.bsim4_history.linearized_at.get(row);
+        let linearized_at = linearized_at.map_or(&[][..], Vec::as_slice);
+        out.push_str(&format!(" {}", linearized_at.len()));
+        for value in linearized_at {
+            out.push_str(&format!(" {value}"));
+        }
         out.push('\n');
     }
     out.push_str(&format!(
-        "accepted_bsim4_transient_dt {} {}\n",
-        checkpoint.bsim4_history.accepted_dt_prev, checkpoint.bsim4_history.accepted_dt_prev_prev
+        "accepted_bsim4_transient_dt {} {} {}\n",
+        checkpoint.bsim4_history.accepted_dt_prev,
+        checkpoint.bsim4_history.accepted_dt_prev_prev,
+        checkpoint.bsim4_history.newton_curvature
     ));
     Ok(())
 }

@@ -20,6 +20,7 @@ use rspice_matrix::SharedTeam;
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
+use crate::device::mosfet::bsim4v8::{Bsim4v8Bias, Bsim4v8JunctionBias};
 use crate::device::{Bsim4v8Device, MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
@@ -43,8 +44,20 @@ const WORTH_SHARING: usize = 64;
 /// not accept the row either.
 const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
 
+/// The charge states of a transistor that carries its linearization: gate,
+/// bulk, drain, and the source and drain junctions.
+const CARRIED_CHARGES: [usize; 5] = [0, 2, 3, 4, 5];
+
 /// How far past the expected position a load may resume its stamp order.
 const RESYNC_WINDOW: usize = 4;
+
+/// The part of the residual's relative tolerance a transistor's currents may
+/// be off by where its linearization is carried from one iterate to another.
+const CARRIED_ERROR: Value = 1e-4;
+
+/// The largest part of the Newton update's tolerance that may be left to go
+/// where the last update was taken over the Jacobian of the iterate before.
+const LEFT_BY_HELD_JACOBIAN: Value = 1e-3;
 
 /// The currents of a row's terms leave the node where this bit is set.
 const LEAVES: u32 = 1 << 31;
@@ -75,6 +88,77 @@ struct Position {
     offset: u32,
 }
 
+/// A linearization its transistor may carry on.
+#[derive(Clone, Copy)]
+struct Anchor {
+    /// Where it was taken, and the charge states there.
+    point: (Bsim4v8Bias, Bsim4v8JunctionBias, Value),
+    charges: [Value; 8],
+    /// The integration gain the transistor's positions hold.
+    gain: Value,
+}
+
+/// The linearizations kept, in parts that serve every integration gain: each
+/// position's conductance and capacitance, and each device row's constant
+/// current and charge beside them and the unknown it was taken at.
+struct Kept {
+    anchors: Vec<Option<Anchor>>,
+    at: Vec<Value>,
+    conductances: Vec<Value>,
+    capacitances: Vec<Value>,
+    currents: Vec<Value>,
+    charges: Vec<Value>,
+}
+
+/// Those of a run of transistors.
+struct KeptPart<'a> {
+    anchors: &'a mut [Option<Anchor>],
+    at: &'a mut [Value],
+    conductances: &'a mut [Value],
+    capacitances: &'a mut [Value],
+    currents: &'a mut [Value],
+    charges: &'a mut [Value],
+}
+
+impl Kept {
+    fn new(end: Placement, devices: usize) -> Self {
+        Self {
+            anchors: vec![None; devices],
+            at: vec![0.0; end.rows],
+            conductances: vec![0.0; end.positions],
+            capacitances: vec![0.0; end.positions],
+            currents: vec![0.0; end.rows],
+            charges: vec![0.0; end.rows],
+        }
+    }
+
+    fn all(&mut self) -> KeptPart<'_> {
+        KeptPart {
+            anchors: &mut self.anchors,
+            at: &mut self.at,
+            conductances: &mut self.conductances,
+            capacitances: &mut self.capacitances,
+            currents: &mut self.currents,
+            charges: &mut self.charges,
+        }
+    }
+}
+
+impl<'a> KeptPart<'a> {
+    /// Split off those of the next `devices` transistors.
+    fn take(&mut self, devices: usize, rows: usize, positions: usize) -> KeptPart<'a> {
+        KeptPart {
+            anchors: take(&mut self.anchors, devices),
+            at: take(&mut self.at, rows),
+            conductances: take(&mut self.conductances, positions),
+            capacitances: take(&mut self.capacitances, positions),
+            currents: take(&mut self.currents, rows),
+            charges: take(&mut self.charges, rows),
+        }
+    }
+}
+
+/// Where one transistor's rows and positions begin.
 /// Where one transistor's rows and positions begin.
 #[derive(Clone, Copy, Default)]
 struct Placement {
@@ -119,6 +203,73 @@ struct SparseRows {
     entries: Vec<(u32, Value)>,
 }
 
+/// The Jacobian in the matrix, whose factors the solver keeps, as a stand-in
+/// for the next iterate's.
+///
+/// Newton's second update of a step is small, and over the first iterate's
+/// Jacobian it comes out nearly the same. Curvature turns a first update `u`
+/// into a second one of about `c*u*u`; a third over the same Jacobian would be
+/// `2*c*u` times the second, twice the ratio just measured, and so on. That
+/// series bounds what the updates still to come would add. Where it is no
+/// small part of the update's tolerance, the iteration goes on over a Jacobian
+/// of its own.
+#[derive(Default)]
+struct HeldJacobian {
+    /// The first update's largest share of its tolerance, once taken over the
+    /// Jacobian in the matrix.
+    first_update: Option<Value>,
+    /// The system in hand was assembled over it.
+    in_use: bool,
+    /// The last `c` measured. It only foretells whether the next use is worth
+    /// trying.
+    curvature: Value,
+}
+
+impl HeldJacobian {
+    /// Decide whether the system about to be assembled takes it.
+    fn take(&mut self) -> bool {
+        self.in_use = self.first_update.is_some_and(|first| {
+            let ratio = self.curvature * first;
+            left_to_go(ratio, ratio * first) <= LEFT_BY_HELD_JACOBIAN
+        });
+        if !self.in_use && self.first_update.take().is_some() {
+            // A single hard step says little about the steps to come.
+            self.curvature *= 0.5;
+        }
+        self.in_use
+    }
+
+    /// Judge an update that is `converged` by its own test and reaches
+    /// `share` of its tolerance.
+    fn judge(&mut self, converged: bool, share: impl FnOnce() -> Value) -> bool {
+        let first = self.first_update.take();
+        let Some(first) = first.filter(|_| self.in_use) else {
+            self.first_update = (!converged).then(share);
+            return converged;
+        };
+        self.in_use = false;
+        let share = share();
+        let ratio = share / first;
+        self.curvature = if ratio.is_finite() {
+            ratio / first
+        } else {
+            1.0
+        };
+        converged && left_to_go(ratio, share) <= LEFT_BY_HELD_JACOBIAN
+    }
+}
+
+/// What the updates after one of `share` would add over the same Jacobian,
+/// where that one was `ratio` times the first. See [`HeldJacobian`].
+fn left_to_go(ratio: Value, share: Value) -> Value {
+    let contraction = 2.0 * ratio;
+    if contraction < 1.0 {
+        share * contraction / (1.0 - contraction)
+    } else {
+        Value::INFINITY
+    }
+}
+
 /// The load of one transient. See the module's documentation.
 pub(super) struct Bsim4TransientLoad {
     team: SharedTeam,
@@ -133,6 +284,10 @@ pub(super) struct Bsim4TransientLoad {
     orders: Vec<StampOrder>,
     /// The charge states each transistor's truncation error is tested on.
     tested_charges: Vec<[bool; 8]>,
+    /// The transistors whose linearization may be carried between iterates,
+    /// and how far off its currents may be, relative to their scale.
+    carries: Vec<bool>,
+    carried_error: Value,
     /// The offsets devices write to, ascending, and the positions of each.
     touched: Vec<u32>,
     touched_start: Vec<u32>,
@@ -164,6 +319,8 @@ pub(super) struct Bsim4TransientLoad {
     base: Vec<Value>,
     base_gain: Option<Value>,
 
+    held: HeldJacobian,
+
     // The last evaluation.
     solution: Vec<Value>,
     evaluated: bool,
@@ -173,6 +330,7 @@ pub(super) struct Bsim4TransientLoad {
     products: Vec<Value>,
     currents: Vec<Value>,
     states: Vec<Bsim4ChargeState>,
+    kept: Kept,
     /// The residual `b - A*x` at `solution`, once formed.
     residual: Vec<Value>,
     residual_formed: bool,
@@ -180,31 +338,59 @@ pub(super) struct Bsim4TransientLoad {
 
 /// Stamps one transistor into its own rows and positions.
 struct DeviceStamper<'a> {
+    site: Site<'a>,
+    cursor: usize,
+    values: &'a mut [Value],
+    affine: &'a mut [Value],
+}
+
+/// Where one transistor's stamps go: its unknowns and positions, and the order
+/// it stamps them in.
+struct Site<'a> {
     first_row: usize,
     rows: &'a [u32],
     positions: &'a [Position],
     order: &'a mut StampOrder,
-    cursor: usize,
-    values: &'a mut [Value],
-    affine: &'a mut [Value],
+    /// Set where a stamp falls outside the positions.
     outside: &'a mut Option<(usize, usize)>,
+}
+
+impl<'a> Site<'a> {
+    fn again(&mut self) -> Site<'_> {
+        Site {
+            order: &mut *self.order,
+            outside: &mut *self.outside,
+            ..*self
+        }
+    }
+
+    fn stamper(self, values: &'a mut [Value], affine: &'a mut [Value]) -> DeviceStamper<'a> {
+        DeviceStamper {
+            site: self,
+            cursor: 0,
+            values,
+            affine,
+        }
+    }
 }
 
 impl DeviceStamper<'_> {
     fn position(&mut self, row: usize, column: usize) -> Option<usize> {
         let (row, column) = (row as u32, column as u32);
-        let end = self.order.len().min(self.cursor + RESYNC_WINDOW);
+        let end = self.site.order.len().min(self.cursor + RESYNC_WINDOW);
         for next in self.cursor..end {
-            let (r, c, position) = self.order[next];
+            let (r, c, position) = self.site.order[next];
             if r == row && c == column {
                 self.cursor = next + 1;
                 return Some(position as usize);
             }
         }
-        let position = self.positions.iter().position(|position| {
-            position.column == column && self.rows[position.row as usize - self.first_row] == row
+        let position = self.site.positions.iter().position(|position| {
+            position.column == column
+                && self.site.rows[position.row as usize - self.site.first_row] == row
         })?;
-        self.order
+        self.site
+            .order
             .insert(self.cursor, (row, column, position as u32));
         self.cursor += 1;
         Some(position)
@@ -217,7 +403,7 @@ impl MatrixStamper for DeviceStamper<'_> {
         if row > 0 && col > 0 {
             match self.position(row - 1, col - 1) {
                 Some(position) => self.values[position] += value,
-                None => *self.outside = Some((row - 1, col - 1)),
+                None => *self.site.outside = Some((row - 1, col - 1)),
             }
         }
     }
@@ -225,10 +411,70 @@ impl MatrixStamper for DeviceStamper<'_> {
     #[inline]
     fn stamp_rhs(&mut self, index: NodeId, value: Value) {
         if index > 0
-            && let Some(row) = self.rows.iter().position(|&row| row as usize == index - 1)
+            && let Some(row) = self
+                .site
+                .rows
+                .iter()
+                .position(|&row| row as usize == index - 1)
         {
             self.affine[row] += value;
         }
+    }
+}
+
+impl KeptPart<'_> {
+    /// Those of transistor `index` alone, with its `rows` and `positions`.
+    fn of(&mut self, index: usize, rows: Range<usize>, positions: Range<usize>) -> KeptPart<'_> {
+        KeptPart {
+            anchors: &mut self.anchors[index..=index],
+            at: &mut self.at[rows.clone()],
+            conductances: &mut self.conductances[positions.clone()],
+            capacitances: &mut self.capacitances[positions],
+            currents: &mut self.currents[rows.clone()],
+            charges: &mut self.charges[rows],
+        }
+    }
+
+    /// Take the linearization of `device` at `solution`: the one it holds, or
+    /// for a `probe` the one it would have there without limiting.
+    fn linearize(
+        &mut self,
+        device: &Bsim4v8Device,
+        solution: &[Value],
+        probe: bool,
+        site: Site<'_>,
+    ) -> Anchor {
+        for (at, &row) in self.at.iter_mut().zip(site.rows) {
+            *at = solution[row as usize];
+        }
+        for part in [
+            &mut *self.conductances,
+            &mut *self.capacitances,
+            &mut *self.currents,
+            &mut *self.charges,
+        ] {
+            part.fill(0.0);
+        }
+        let mut stamper = site.stamper(self.conductances, self.currents);
+        if probe {
+            device.stamp_static_probe(solution, &mut stamper);
+        } else {
+            device.stamp_nonlinear(solution, &mut stamper, &mut []);
+        }
+        // The stamp order goes on where the static stamps left it.
+        (stamper.values, stamper.affine) = (&mut *self.capacitances, &mut *self.charges);
+        Anchor {
+            charges: device.stamp_charge_slopes(solution, 1.0, &mut stamper, probe),
+            point: device.linearization_point(),
+            gain: Value::NAN,
+        }
+    }
+}
+
+/// `sum = constant + gain * rate`, entry by entry.
+fn join(sum: &mut [Value], constant: &[Value], gain: Value, rate: &[Value]) {
+    for ((sum, constant), rate) in sum.iter_mut().zip(constant).zip(rate) {
+        *sum = constant + gain * rate;
     }
 }
 
@@ -239,6 +485,7 @@ enum Piece<'a> {
         devices: &'a mut [Bsim4v8Device],
         orders: &'a mut [StampOrder],
         states: &'a mut [Bsim4ChargeState],
+        kept: KeptPart<'a>,
         values: &'a mut [Value],
         affine: &'a mut [Value],
         products: &'a mut [Value],
@@ -278,6 +525,7 @@ impl Bsim4TransientLoad {
     pub(super) fn new(
         engine: &Engine,
         circuit: &CircuitData,
+        history: &Bsim4TransientHistory,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         baseline_diag_gmin: Value,
@@ -397,7 +645,7 @@ impl Bsim4TransientLoad {
             charged: false,
             outside: None,
         };
-        Some(Self {
+        let mut load = Self {
             team: if devices.len() < WORTH_SHARING {
                 SharedTeam::default()
             } else {
@@ -411,6 +659,11 @@ impl Bsim4TransientLoad {
             products: vec![0.0; rows.len()],
             currents: vec![0.0; branch],
             tested_charges: devices.iter().map(Engine::bsim4_tested_charges).collect(),
+            carries: (devices.iter())
+                .map(Bsim4v8Device::carries_linearization)
+                .collect(),
+            carried_error: CARRIED_ERROR * engine.residual_reltol(),
+            kept: Kept::new(placements[devices.len()], devices.len()),
             placements,
             rows,
             positions,
@@ -434,11 +687,66 @@ impl Bsim4TransientLoad {
             dt: 0.0,
             sources: vec![0.0; size],
             base_gain: None,
+            held: HeldJacobian {
+                curvature: history.newton_curvature,
+                ..Default::default()
+            },
             solution: Vec::with_capacity(size),
             evaluated: false,
             residual: vec![0.0; size],
             residual_formed: false,
-        })
+        };
+        load.resume_linearizations(circuit, history);
+        Some(load)
+    }
+
+    /// Take up the linearizations a checkpoint kept, as the run that wrote it
+    /// had them.
+    fn resume_linearizations(&mut self, circuit: &CircuitData, history: &Bsim4TransientHistory) {
+        let mut solution = vec![0.0; self.residual.len()];
+        let mut kept = self.kept.all();
+        let devices = &circuit.bsim4v8.devices;
+        for (index, device) in devices.iter().enumerate() {
+            let (from, to) = (self.placements[index], self.placements[index + 1]);
+            let (rows, positions) = (from.rows..to.rows, from.positions..to.positions);
+            let mut own = kept.take(1, rows.len(), positions.len());
+            let unknowns = &self.rows[rows];
+            let Some(at) = (history.linearized_at.get(index))
+                .filter(|at| at.len() == unknowns.len() && self.carries[index])
+            else {
+                continue;
+            };
+            for (&row, &value) in unknowns.iter().zip(at) {
+                solution[row as usize] = value;
+            }
+            let site = Site {
+                first_row: from.rows,
+                rows: unknowns,
+                positions: &self.positions[positions],
+                order: &mut self.orders[index],
+                outside: &mut None,
+            };
+            own.anchors[0] = Some(own.linearize(device, &solution, true, site));
+        }
+    }
+
+    /// Have `history`, the accepted step's, carry what a run resumed from it
+    /// needs to go on as this one does.
+    pub(super) fn record_linearizations(
+        &self,
+        circuit: &CircuitData,
+        history: &mut Bsim4TransientHistory,
+    ) {
+        history.newton_curvature = self.held.curvature;
+        history.linearized_at = (circuit.bsim4v8.devices.iter().zip(&self.kept.anchors))
+            .zip(self.placements.windows(2))
+            .map(|((device, anchor), placement)| match anchor {
+                Some(anchor) if anchor.point == device.linearization_point() => {
+                    self.kept.at[placement[0].rows..placement[1].rows].to_vec()
+                }
+                _ => Vec::new(),
+            })
+            .collect();
     }
 
     /// Take up an attempted step of `dt` to `time`.
@@ -454,6 +762,7 @@ impl Bsim4TransientLoad {
     ) {
         self.evaluated = false;
         self.residual_formed = false;
+        self.held.first_update = None;
         (self.coeff, self.trnqs_coeff, self.dt) = (*coeff, *trnqs_coeff, dt);
 
         let num_nodes = circuit.num_nodes();
@@ -502,6 +811,11 @@ impl Bsim4TransientLoad {
 
     /// Move every transistor to `solution` and take its linearization,
     /// currents and charges there.
+    ///
+    /// A transistor whose terminals hardly moved since it was last evaluated
+    /// is not evaluated again. Its currents and charges follow from the
+    /// linearization it has, which leaves out no more than [`CARRIED_ERROR`] of
+    /// what the residual's own test allows.
     pub(super) fn evaluate(
         &mut self,
         circuit: &mut CircuitData,
@@ -516,10 +830,15 @@ impl Bsim4TransientLoad {
         self.evaluated = true;
 
         let (placements, rows, positions) = (&self.placements, &self.rows, &self.positions);
+        let (carries, carried_error) = (&self.carries, self.carried_error);
         let step = Bsim4CompanionStep {
             coeff: &self.coeff,
             trnqs_coeff: &self.trnqs_coeff,
             dt: self.dt,
+        };
+        let gain = Engine::jfet_companion_geq(step.coeff, 1.0, step.dt);
+        let integrate = |index, charges| {
+            Engine::integrate_bsim4_charge_states(index, charges, step.coeff, step.dt, history)
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (resistor_nodes, capacitor_nodes) = (&self.resistor_nodes, &self.capacitor_nodes);
@@ -528,6 +847,7 @@ impl Bsim4TransientLoad {
         let mut devices = circuit.bsim4v8.devices.as_mut_slice();
         let mut orders = self.orders.as_mut_slice();
         let mut states = self.states.as_mut_slice();
+        let mut kept = self.kept.all();
         let mut values = self.values.as_mut_slice();
         let mut affine = self.affine.as_mut_slice();
         let mut products = self.products.as_mut_slice();
@@ -537,12 +857,14 @@ impl Bsim4TransientLoad {
             let count = devices.len().min(DEVICES_PER_BATCH);
             let (from, to) = (placements[first], placements[first + count]);
             let row_count = to.rows - from.rows;
+            let position_count = to.positions - from.positions;
             pieces.push(Piece::Devices {
                 first,
                 devices: take(&mut devices, count),
                 orders: take(&mut orders, count),
                 states: take(&mut states, count),
-                values: take(&mut values, to.positions - from.positions),
+                kept: kept.take(count, row_count, position_count),
+                values: take(&mut values, position_count),
                 affine: take(&mut affine, row_count),
                 products: take(&mut products, row_count),
                 currents: take(&mut currents, row_count),
@@ -568,6 +890,7 @@ impl Bsim4TransientLoad {
                     devices,
                     orders,
                     states,
+                    kept,
                     values,
                     affine,
                     products,
@@ -580,8 +903,6 @@ impl Bsim4TransientLoad {
                         charged: true,
                         outside: None,
                     };
-                    values.fill(0.0);
-                    affine.fill(0.0);
                     products.fill(0.0);
                     let origin = placements[*first];
                     for (local, device) in devices.iter_mut().enumerate() {
@@ -590,33 +911,80 @@ impl Bsim4TransientLoad {
                         let own_rows = from.rows - origin.rows..to.rows - origin.rows;
                         let own_values =
                             from.positions - origin.positions..to.positions - origin.positions;
-                        device.update(solution);
-                        outcome.converged &= device.is_converged(criteria);
-                        outcome.unlimited &= device.is_linearized_at(solution);
                         let own_positions = &positions[from.positions..to.positions];
-                        let mut stamper = DeviceStamper {
+                        let unknowns = &rows[from.rows..to.rows];
+                        let mut kept = kept.of(local, own_rows.clone(), own_values.clone());
+                        let own_values = &mut values[own_values];
+                        let own_affine = &mut affine[own_rows];
+                        let mut site = Site {
                             first_row: from.rows,
-                            rows: &rows[from.rows..to.rows],
+                            rows: unknowns,
                             positions: own_positions,
                             order: &mut orders[local],
-                            cursor: 0,
-                            values: &mut values[own_values.clone()],
-                            affine: &mut affine[own_rows],
                             outside: &mut outcome.outside,
                         };
-                        device.stamp_nonlinear(solution, &mut stamper, &mut []);
-                        let state = Engine::stamp_bsim4_companion(
-                            device,
-                            index,
-                            solution,
-                            step,
-                            history,
-                            false,
-                            &mut stamper,
-                        );
-                        outcome.charged &= state.is_some();
-                        states[local] = state.unwrap_or_default();
-                        for (position, value) in own_positions.iter().zip(&values[own_values]) {
+
+                        let anchor = kept.anchors[0].take().filter(|anchor| {
+                            let moved = (unknowns.iter().zip(&*kept.at))
+                                .map(|(&row, was)| (solution[row as usize] - was).abs())
+                                .fold(0.0, Value::max);
+                            anchor.point == device.linearization_point()
+                                && device.linearization_reaches(
+                                    solution,
+                                    moved,
+                                    carried_error,
+                                    criteria,
+                                )
+                        });
+                        let mut unlimited = true;
+                        if anchor.is_none() {
+                            device.update(solution);
+                            unlimited = device.is_linearized_at(solution);
+                            outcome.converged &= device.is_converged(criteria);
+                            outcome.unlimited &= unlimited;
+                        }
+                        if carries[index] && gain > 0.0 {
+                            let mut linearization = anchor.unwrap_or_else(|| {
+                                kept.linearize(device, solution, false, site.again())
+                            });
+                            if linearization.gain != gain {
+                                linearization.gain = gain;
+                                join(own_values, kept.conductances, gain, kept.capacitances);
+                            }
+                            join(own_affine, kept.currents, gain, kept.charges);
+                            let mut state = integrate(index, linearization.charges);
+                            device.stamp_charge_currents(
+                                CARRIED_CHARGES.map(|index| state.currents[index]),
+                                &mut site.stamper(&mut [], own_affine),
+                            );
+                            if anchor.is_some() {
+                                let mut charges = linearization.charges;
+                                let changes = device.charge_changes(solution);
+                                for (index, change) in CARRIED_CHARGES.into_iter().zip(changes) {
+                                    charges[index] += change;
+                                }
+                                state = integrate(index, charges);
+                            }
+                            states[local] = state;
+                            kept.anchors[0] = unlimited.then_some(linearization);
+                        } else {
+                            own_values.fill(0.0);
+                            own_affine.fill(0.0);
+                            let mut stamper = site.stamper(own_values, own_affine);
+                            device.stamp_nonlinear(solution, &mut stamper, &mut []);
+                            let state = Engine::stamp_bsim4_companion(
+                                device,
+                                index,
+                                solution,
+                                step,
+                                history,
+                                false,
+                                &mut stamper,
+                            );
+                            outcome.charged &= state.is_some();
+                            states[local] = state.unwrap_or_default();
+                        }
+                        for (position, value) in own_positions.iter().zip(&*own_values) {
                             products[position.row as usize - origin.rows] +=
                                 value * solution[position.column as usize];
                         }
@@ -657,8 +1025,9 @@ impl Bsim4TransientLoad {
         self.outcomes.iter().all(|outcome| outcome.converged)
     }
 
-    /// Assemble the Newton system at `solution`: the Jacobian into `matrix`
-    /// and the residual `b - A*x` into `correction`.
+    /// Assemble the Newton system at `solution`: the Jacobian into `matrix`,
+    /// unless the one it holds serves, and the residual `b - A*x` into
+    /// `correction`.
     pub(super) fn assemble(
         &mut self,
         circuit: &mut CircuitData,
@@ -676,7 +1045,20 @@ impl Bsim4TransientLoad {
         }
         correction.clear();
         correction.extend_from_slice(&self.residual);
-        self.form_matrix(matrix);
+        if !self.held.take() {
+            self.form_matrix(matrix);
+        }
+    }
+
+    /// Whether an update of the last assembled system that is `converged` by
+    /// the Newton test, and reaches `share` of that test's tolerance, ends
+    /// the iteration.
+    pub(super) fn update_ends_iteration(
+        &mut self,
+        converged: bool,
+        share: impl FnOnce() -> Value,
+    ) -> bool {
+        self.held.judge(converged, share)
     }
 
     fn form_matrix(&mut self, matrix: &mut StaticMatrix) {
@@ -814,6 +1196,7 @@ impl Bsim4TransientLoad {
                 Balance::Open => {}
             }
         }
+        self.held.first_update = None;
         engine.stamp_transient_system_with_generated_mode(
             circuit,
             matrix,
@@ -851,12 +1234,9 @@ impl Bsim4TransientLoad {
         solution: &[Value],
         step: TruncationStep,
         history: &Bsim4TransientHistory,
-        tolerances: NgspiceTruncationTolerances,
+        context: &NgspiceChargeTruncationContext,
     ) -> Option<Option<Value>> {
         self.charges()?.at(solution, step.dt)?;
-        let Some(context) = Engine::bsim4_truncation_context(step, history, tolerances) else {
-            return Some(None);
-        };
         let (states, tested) = (&self.states, &self.tested_charges);
         let mut limits = vec![None; states.len().div_ceil(DEVICES_PER_LIMIT)];
         self.team.lock().for_each_mut(&mut limits, |batch, limit| {
@@ -865,7 +1245,7 @@ impl Bsim4TransientLoad {
                 .filter_map(|index| {
                     let charges = &states[index].charges;
                     let tested = tested[index];
-                    Engine::bsim4_charge_limit(tested, index, charges, step, history, &context)
+                    Engine::bsim4_charge_limit(tested, index, charges, step, history, context)
                 })
                 .reduce(Value::min);
         });
@@ -931,12 +1311,17 @@ mod tests {
         deck + ".end\n"
     }
 
-    /// The load's matrix and residual are the general assembly's to within
-    /// the rounding of their sums, also where a transistor is linearized
-    /// away from an iterate too far to follow in one move.
-    #[test]
-    fn the_load_assembles_the_general_system() {
-        let netlist = Netlist::parse(&inverter_chain(4)).expect("deck parses");
+    /// A chain at its operating point and the load of its transient.
+    fn at_rest(
+        stages: usize,
+    ) -> (
+        Engine,
+        CircuitData,
+        StaticMatrix,
+        Vec<Value>,
+        Bsim4TransientLoad,
+    ) {
+        let netlist = Netlist::parse(&inverter_chain(stages)).expect("deck parses");
         let engine = Engine::default().resolved_for_netlist(&netlist);
         let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
         let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
@@ -946,8 +1331,29 @@ mod tests {
             .expect("operating point converges");
         let mut rhs = vec![0.0; circuit.matrix_size()];
         let gmin = engine.config.convergence_config.gmin_target.max(0.0);
-        let mut load =
-            Bsim4TransientLoad::new(&engine, &circuit, &mut matrix, &mut rhs, gmin).unwrap();
+        let history = Engine::initialize_bsim4_history(&circuit, &settled);
+        let load =
+            Bsim4TransientLoad::new(&engine, &circuit, &history, &mut matrix, &mut rhs, gmin)
+                .unwrap();
+        (engine, circuit, matrix, settled, load)
+    }
+
+    /// `solution` with its unknowns moved by up to `reach`, unevenly.
+    fn moved(solution: &[Value], reach: Value) -> Vec<Value> {
+        let shares = [1.0, -0.5, 0.25].into_iter().cycle();
+        (solution.iter().zip(shares))
+            .map(|(value, share)| value + reach * share)
+            .collect()
+    }
+
+    /// The load's matrix and residual are the general assembly's to within
+    /// the rounding of their sums, also where a transistor is linearized
+    /// away from an iterate too far to follow in one move.
+    #[test]
+    fn the_load_assembles_the_general_system() {
+        let (engine, mut circuit, mut matrix, settled, mut load) = at_rest(4);
+        let mut rhs = vec![0.0; circuit.matrix_size()];
+        let gmin = engine.config.convergence_config.gmin_target.max(0.0);
 
         let tline_dc_refs = Engine::initialize_tline_history(&mut circuit, &settled, 0.0);
         let coupled_tline_refs =
@@ -990,10 +1396,7 @@ mod tests {
 
         let mut limited = false;
         for reach in [0.0, 1e-3, 1.5] {
-            let mut iterate = settled.clone();
-            for (index, value) in iterate.iter_mut().enumerate() {
-                *value += reach * [1.0, -0.5, 0.25][index % 3];
-            }
+            let iterate = moved(&settled, reach);
             let mut general = circuit.clone();
             let mut expected = Vec::new();
             engine
@@ -1018,6 +1421,7 @@ mod tests {
             let criteria = engine.transient_device_convergence_criteria();
             let mut residual = Vec::new();
             load.evaluated = false;
+            load.kept.anchors.fill(None);
             load.assemble(
                 &mut fused,
                 &bsim4_history,
@@ -1033,13 +1437,16 @@ mod tests {
             limited |= load.outcomes.iter().any(|outcome| !outcome.unlimited);
 
             // Neither sum has a hundred terms, and none is larger than the
-            // row's own scale.
+            // row's largest entry: a coefficient may be a small difference of
+            // others. The residual takes each entry with that rounding.
             let rounding = 128.0 * Value::EPSILON;
             let mut largest = vec![0.0; rhs.len()];
-            let mut gross: Vec<Value> = rhs.iter().map(|value| value.abs()).collect();
-            for &(row, column, value) in &entries {
+            for &(row, _, value) in &entries {
                 largest[row] = Value::max(largest[row], value.abs());
-                gross[row] += (value * iterate[column]).abs();
+            }
+            let mut gross: Vec<Value> = rhs.iter().map(|value| value.abs()).collect();
+            for &(row, column, _) in &entries {
+                gross[row] += (largest[row] * iterate[column]).abs();
             }
             for ((row, column, value), (_, _, own)) in
                 entries.into_iter().zip(matrix.stored_entries())
@@ -1060,6 +1467,127 @@ mod tests {
         assert!(
             limited,
             "one iterate is meant to be out of a transistor's reach"
+        );
+    }
+
+    /// A transistor that is not evaluated again has the currents and charges
+    /// an evaluation would give it, to second order in the move.
+    #[test]
+    fn a_carried_linearization_follows_the_transistor() {
+        for next_step in [2e-12, 3e-12] {
+            a_carried_linearization_follows_into_a_step_of(next_step);
+        }
+    }
+
+    fn a_carried_linearization_follows_into_a_step_of(next_step: Value) {
+        let (engine, mut circuit, _, settled, mut load) = at_rest(4);
+        let history = Engine::initialize_bsim4_history(&circuit, &settled);
+        let criteria = engine.transient_device_convergence_criteria();
+        let coeff = CompanionCoefficients::trapezoidal();
+        let side = SourceTimeSide::Published;
+        let mut evaluate = |load: &mut Bsim4TransientLoad, dt: Value, solution: &[Value]| {
+            load.begin_attempt(&circuit, 41e-12, dt, &coeff, &coeff, side);
+            load.evaluate(&mut circuit, &history, criteria, solution);
+            assert!(load.outcomes.iter().all(|outcome| outcome.unlimited));
+            (load.currents.clone(), load.states.clone())
+        };
+
+        let step = 1e-5;
+        let (here, near) = (moved(&settled, 0.02), moved(&settled, 0.02 + step));
+        evaluate(&mut load, 2e-12, &settled);
+        evaluate(&mut load, 2e-12, &here);
+        let (carried_currents, carried_states) = evaluate(&mut load, next_step, &near);
+        let at_near = |load: &Bsim4TransientLoad, device: usize| {
+            let own = load.placements[device].rows..load.placements[device + 1].rows;
+            own.into_iter()
+                .all(|row| load.kept.at[row] == near[load.rows[row] as usize])
+        };
+        let carried: Vec<_> = (0..load.states.len())
+            .filter(|&device| load.carries[device] && !at_near(&load, device))
+            .collect();
+        let late = load.carries.iter().filter(|carries| !**carries).count();
+        assert_eq!((carried.len(), late), (7, 1));
+
+        load.kept.anchors.fill(None);
+        let (currents_before, states_before) = evaluate(&mut load, next_step, &here);
+        load.kept.anchors.fill(None);
+        let (currents, states) = evaluate(&mut load, next_step, &near);
+        let distance = |from: &[Value], to: &[Value]| -> Value {
+            from.iter()
+                .zip(to)
+                .map(|(from, to)| (from - to).abs())
+                .sum()
+        };
+        for device in carried {
+            let own = load.placements[device].rows..load.placements[device + 1].rows;
+            let own = |currents: &[Value]| currents[own.clone()].to_vec();
+            let charges = |states: &[Bsim4ChargeState]| states[device].charges[..6].to_vec();
+            let charging = |states: &[Bsim4ChargeState]| states[device].currents[..6].to_vec();
+            for (kind, before, carried, evaluated) in [
+                (
+                    "currents",
+                    own(&currents_before),
+                    own(&carried_currents),
+                    own(&currents),
+                ),
+                (
+                    "charges",
+                    charges(&states_before),
+                    charges(&carried_states),
+                    charges(&states),
+                ),
+                (
+                    "charging currents",
+                    charging(&states_before),
+                    charging(&carried_states),
+                    charging(&states),
+                ),
+            ] {
+                let change = distance(&before, &evaluated);
+                let error = distance(&carried, &evaluated);
+                assert!(
+                    change > 0.0 && error <= 2.0 * step / 0.02 * change,
+                    "{kind} of transistor {device}: off by {error:e} after a change of {change:e}"
+                );
+            }
+        }
+    }
+
+    /// An iteration that ends on the Jacobian of the iterate before is as
+    /// near the solution as it promises, however curved the equation.
+    #[test]
+    fn a_held_jacobian_ends_an_iteration_only_at_the_solution() {
+        let mut ended_on_held = 0;
+        // Distances count in tolerances: `x + c*x*x = 0` from `start`.
+        for curvature in [0.0, 1e-6, 1e-4, -1e-4, 1e-3, -3e-3, 1e-2, 0.05] {
+            let mut held = HeldJacobian::default();
+            for start in [0.3, 2.0, 40.0, 5.0, -5.0, 11.0, 1.5] {
+                let (mut x, mut slope) = (start, 0.0);
+                held.first_update = None;
+                for _ in 0..50 {
+                    let over_held = held.take();
+                    if !over_held {
+                        slope = 1.0 + 2.0 * curvature * x;
+                    }
+                    let update: Value = (x + curvature * x * x) / slope;
+                    x -= update;
+                    if held.judge(update.abs() < 1.0, || update.abs()) {
+                        if over_held {
+                            ended_on_held += 1;
+                            assert!(
+                                x.abs() <= LEFT_BY_HELD_JACOBIAN,
+                                "curvature {curvature} from {start}: {x:e} left"
+                            );
+                        }
+                        break;
+                    }
+                }
+                assert!(x.abs() < 1.0, "curvature {curvature} from {start}: {x:e}");
+            }
+        }
+        assert!(
+            ended_on_held >= 10,
+            "only {ended_on_held} iterations used it"
         );
     }
 

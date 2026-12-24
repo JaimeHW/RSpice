@@ -1435,6 +1435,11 @@ pub(in crate::engine) struct Bsim4TransientHistory {
     pub(super) cqcdump_prev: Vec<Value>,
     pub(super) accepted_dt_prev: Value,
     pub(super) accepted_dt_prev_prev: Value,
+    /// What the load keeps from the steps before, written for a checkpoint
+    /// alone: how strongly the last Newton iterations curved, and the unknowns
+    /// each linearization that may be carried on was taken at.
+    pub(super) newton_curvature: Value,
+    pub(super) linearized_at: Vec<Vec<Value>>,
 }
 
 impl Bsim4TransientHistory {
@@ -1640,7 +1645,18 @@ impl Bsim4TransientHistory {
             validate_history_finite_values(name, values.iter().copied())?;
         }
         validate_history_dt("bsim4.accepted_dt_prev", self.accepted_dt_prev)?;
-        validate_history_dt("bsim4.accepted_dt_prev_prev", self.accepted_dt_prev_prev)
+        validate_history_dt("bsim4.accepted_dt_prev_prev", self.accepted_dt_prev_prev)?;
+        validate_history_dt("bsim4.newton_curvature", self.newton_curvature)?;
+        if !self.linearized_at.is_empty() && self.linearized_at.len() != count {
+            return Err(format!(
+                "BSIM4 history holds {} linearizations for {count} instances",
+                self.linearized_at.len()
+            ));
+        }
+        validate_history_finite_values(
+            "bsim4.linearized_at",
+            self.linearized_at.iter().flatten().copied(),
+        )
     }
 
     pub(super) fn normalize_for_order_one(&mut self, dt: Value) {

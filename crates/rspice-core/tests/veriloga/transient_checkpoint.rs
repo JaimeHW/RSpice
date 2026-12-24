@@ -590,6 +590,42 @@ fn bsim4_checkpoints_preserve_qs_and_nqs_accepted_trajectories() {
     }
 }
 
+/// The same for a circuit whose transistors all keep their linearization
+/// while their terminals hardly move.
+#[test]
+fn bsim4_logic_checkpoints_preserve_accepted_trajectories() {
+    let mut deck = String::from(
+        "BSIM4 inverter chain continuation\nVDD supply 0 1.2\nVIN n0 0 PULSE(0 1.2 50p 40p 40p 400p 1n)\n.model mn NMOS(LEVEL=54 VERSION=4.8 RBODYMOD=1)\n.model mp PMOS(LEVEL=54 VERSION=4.8)\n",
+    );
+    for stage in 0..4 {
+        let next = stage + 1;
+        deck += &format!(
+            "MN{stage} n{next} n{stage} 0 0 mn L=.1u W=1u\nMP{stage} n{next} n{stage} supply supply mp L=.1u W=2u\nC{stage} n{next} 0 5f\n"
+        );
+    }
+    deck += ".end\n";
+    for method in [IntegrationMethod::Trapezoidal, IntegrationMethod::Gear2] {
+        let full = assert_scheduled_deck_resumes_exactly(
+            &format!("BSIM4 inverter chain {method:?}"),
+            &deck,
+            1e-9,
+            0.313e-9,
+            10e-12,
+            SimulationConfig {
+                integration_method: method,
+                ..Default::default()
+            },
+        );
+        let out = full.try_voltage_waveform_named("n4").unwrap();
+        let swing = out.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - out.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            swing > 1.0,
+            "{method:?}: the chain must switch, not {swing} V"
+        );
+    }
+}
+
 #[test]
 fn jfet_charge_and_trap_checkpoints_resume_every_accepted_point_exactly() {
     use rspice_core::numerics::integration::IntegrationMethod;

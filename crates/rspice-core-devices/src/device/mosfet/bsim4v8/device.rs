@@ -37,6 +37,27 @@ use std::sync::Arc;
 
 const TRNQS_SCALING: Value = 1.0e-9;
 
+/// The least branch voltage, in volts, over which a slope of the device
+/// changes by its own size: about the thermal voltage, which bounds how fast
+/// its exponentials, its junctions and its smoothed transitions bend.
+const SHORTEST_BEND: Value = 0.02;
+
+/// What [`Bsim4v8Device::op_values`] reports: `(id, vgs, vds, vbs, vth, vdsat,
+/// output vdsat, gm, gds, gmbs, region)`.
+pub type Bsim4v8OpValues = (
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    Value,
+    crate::op_label::OpLabel,
+);
+
 mod ac_response;
 #[doc(hidden)]
 pub mod checkpoint;
@@ -571,6 +592,146 @@ impl Bsim4v8Device {
                 || self.raw_junction_bias(voltages) == Some(self.junction_bias))
     }
 
+    /// Whether the linearization of an `update` may stand for the device
+    /// near the iterate it was taken at. It cannot where a branch has charges
+    /// or conductances of its own beside those of the branch voltages, or
+    /// where a startup state holds the device.
+    pub fn carries_linearization(&self) -> bool {
+        !self.uses_trnqs() && self.core.model.rgate_mod != 3 && !self.initial_off
+    }
+
+    /// Whether the linearization of the last `update` still gives every
+    /// current and charge at `voltages` to within `relative` of the scale its
+    /// slopes give it, and the device has settled there by `criteria`. No
+    /// terminal has moved by more than `moved` since.
+    pub fn linearization_reaches(
+        &self,
+        voltages: &[Value],
+        moved: Value,
+        relative: Value,
+        criteria: NonlinearConvergenceCriteria,
+    ) -> bool {
+        let Bsim4v8Bias { vds, vgs, vbs } = self.bias;
+        let drive = vds.abs().max(vgs.abs()).max(vbs.abs());
+        // A branch moves by no more than its two terminals together, and a
+        // slope `g` that changes over `SHORTEST_BEND` leaves out no more than
+        // `g * branch^2 / (2 * SHORTEST_BEND)` of a current near `g * drive`.
+        let branch = 2.0 * moved;
+        branch * branch <= 2.0 * SHORTEST_BEND * relative * drive
+            && self.has_history
+            && !self.last_limited.get()
+            && self.settled(
+                criteria,
+                (
+                    self.raw_branch_voltages(voltages),
+                    self.raw_junction_bias(voltages),
+                ),
+                (self.bias, Some(self.junction_bias)),
+            )
+    }
+
+    /// What the last `update` linearized the device at: its bias and the
+    /// junction GMIN.
+    pub fn linearization_point(&self) -> (Bsim4v8Bias, Bsim4v8JunctionBias, Value) {
+        (self.bias, self.junction_bias, self.gmin)
+    }
+
+    /// Stamp the charge companion of a device that
+    /// [carries its linearization](Self::carries_linearization) without the
+    /// currents that integrate its charges, which
+    /// [`Self::stamp_charge_currents`] adds, and return the charge states: gate,
+    /// mid-gate, bulk, drain, source junction, drain junction, `qcheq` and
+    /// `qcdump`.
+    pub fn stamp_charge_slopes(
+        &self,
+        voltages: &[Value],
+        ag0: Value,
+        matrix: &mut impl MatrixStamper,
+        physical_probe: bool,
+    ) -> [Value; 8] {
+        self.read_charge_at(voltages, physical_probe, |charge, mode| {
+            self.stamp_charge_companion_with_probe(
+                charge,
+                mode,
+                ag0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                voltages,
+                matrix,
+                physical_probe,
+            );
+            [
+                charge.qg_state(),
+                charge.qgmid_state(),
+                charge.qb_state_for_rbody(self.rbody_enabled()),
+                charge.qd_state(),
+                charge.qbs,
+                charge.qbd,
+                charge.qchqs,
+                0.0,
+            ]
+        })
+    }
+
+    /// Stamp the currents that integrate the gate, bulk, drain,
+    /// source-junction and drain-junction charge states.
+    pub fn stamp_charge_currents(&self, currents: [Value; 5], matrix: &mut impl MatrixStamper) {
+        let m = if self.core.mtype < 0.0 {
+            -self.multiplier
+        } else {
+            self.multiplier
+        };
+        let [gate, bulk, drain, source_junction, drain_junction] = currents;
+        let mut source = gate + bulk + drain;
+        stamp_rhs(matrix, self.node_gate, -m * gate);
+        stamp_rhs(matrix, self.node_drain, -m * drain);
+        stamp_rhs(matrix, self.node_bulk, -m * bulk);
+        if self.rbody_enabled() {
+            stamp_rhs(matrix, self.node_drain_body, -m * drain_junction);
+            stamp_rhs(matrix, self.node_source_body, -m * source_junction);
+            source += drain_junction + source_junction;
+        }
+        stamp_rhs(matrix, self.node_source, m * source);
+    }
+
+    /// How far the gate, bulk, drain, source-junction and drain-junction
+    /// charge states move from the last `update` to `voltages` along the
+    /// slopes the charge companion stamps.
+    pub fn charge_changes(&self, voltages: &[Value]) -> [Value; 5] {
+        let at = self.bias;
+        let to = self.raw_branch_voltages(voltages);
+        let vbs = to.vbs - at.vbs;
+        let vgb = to.vgs - at.vgs - vbs;
+        let vbd = vbs - (to.vds - at.vds);
+        let junctions = self.rbody_enabled().then_some(self.junction_bias);
+        let junction_moves = self.raw_junction_bias(voltages).map(|to| {
+            let at = self.junction_bias;
+            (to.vbs - at.vbs, to.vbd - at.vbd)
+        });
+        self.read_charge_at_bias((at, junctions), None, |charge, mode| {
+            let gc = Self::charge_matrix_for_rgate(charge, mode, self.core.model.rgate_mod);
+            let gate = gc.gcggb * vgb - gc.gcgdb * vbd - gc.gcgsb * vbs;
+            let mut bulk = gc.gcbgb * vgb - gc.gcbdb * vbd - gc.gcbsb * vbs;
+            let mut drain = gc.gcdgb * vgb - gc.gcddb * vbd - gc.gcdsb * vbs;
+            let (source_junction, drain_junction) = junction_moves.unwrap_or((vbs, vbd));
+            if junction_moves.is_some() {
+                bulk -= charge.capbd * vbd + charge.capbs * vbs;
+                drain -= charge.capbd * (drain_junction - vbd);
+            }
+            [
+                gate,
+                bulk,
+                drain,
+                charge.capbs * source_junction,
+                charge.capbd * drain_junction,
+            ]
+        })
+    }
+
     /// Every matrix row the instance's stamps can reach, one-based and with
     /// repeats; zero is ground.
     pub fn stamp_nodes(&self) -> [NodeId; 12] {
@@ -599,6 +760,25 @@ impl Bsim4v8Device {
         self.charge_at_with_probe(v, false)
     }
 
+    /// Whether every branch voltage agrees between two iterates.
+    fn settled(
+        &self,
+        criteria: NonlinearConvergenceCriteria,
+        (new, new_junctions): (Bsim4v8Bias, Option<Bsim4v8JunctionBias>),
+        (old, old_junctions): (Bsim4v8Bias, Option<Bsim4v8JunctionBias>),
+    ) -> bool {
+        let reltol = criteria.relative_tolerance();
+        let vtol = criteria.voltage_tolerance();
+        let agree =
+            |new: Value, old: Value| (new - old).abs() < reltol * new.abs().max(old.abs()) + vtol;
+        agree(new.vds, old.vds)
+            && agree(new.vgs, old.vgs)
+            && agree(new.vbs, old.vbs)
+            && (!self.rbody_enabled()
+                || (new_junctions.zip(old_junctions))
+                    .is_some_and(|(new, old)| agree(new.vbs, old.vbs) && agree(new.vbd, old.vbd)))
+    }
+
     fn evaluation_bias(
         &self,
         v: &[Value],
@@ -625,12 +805,21 @@ impl Bsim4v8Device {
         physical_probe: bool,
         read: impl FnOnce(&Bsim4v8Charge, i32) -> T,
     ) -> T {
-        let (bias, junction_bias) = self.evaluation_bias(v, physical_probe);
         let gate_mid_vgs = (self.core.model.rgate_mod == 3).then(|| {
             self.core.mtype
                 * (Self::node_voltage(v, self.node_gate_mid)
                     - Self::node_voltage(v, self.node_source))
         });
+        let bias = self.evaluation_bias(v, physical_probe);
+        self.read_charge_at_bias(bias, gate_mid_vgs, read)
+    }
+
+    fn read_charge_at_bias<T>(
+        &self,
+        (bias, junction_bias): (Bsim4v8Bias, Option<Bsim4v8JunctionBias>),
+        gate_mid_vgs: Option<Value>,
+        read: impl FnOnce(&Bsim4v8Charge, i32) -> T,
+    ) -> T {
         self.eval_memo.request_charges();
         let inputs = Bsim4v8EvalInputs::new(bias, junction_bias, gate_mid_vgs, self.gmin);
         if !self.eval_memo.has_charge(&inputs) {
@@ -698,23 +887,22 @@ impl Bsim4v8Device {
     /// Operating-point snapshot for the OP report: `(id, vgs, vds, vbs, vth,
     /// vdsat, gm, gds, gmbs, region)` — currents/derivatives in device
     /// polarity exactly as ngspice's `@m[id]`/`@m[gm]` report them.
-    pub fn op_values(
-        &self,
-    ) -> (
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        Value,
-        crate::op_label::OpLabel,
-    ) {
-        let op = &self.op;
-        let bias = self.bias;
+    pub fn op_values(&self) -> Bsim4v8OpValues {
+        self.op_values_of(&self.op, self.bias)
+    }
+
+    /// [`Self::op_values`] at a solution the last `update` may have stopped
+    /// short of.
+    pub fn op_values_at(&self, voltages: &[Value]) -> Bsim4v8OpValues {
+        if self.is_linearized_at(voltages) || (self.initial_off && self.initial_off_seed_pending) {
+            return self.op_values();
+        }
+        let bias = self.raw_branch_voltages(voltages);
+        let op = self.eval_dc(bias, self.raw_junction_bias(voltages));
+        self.op_values_of(&op, bias)
+    }
+
+    fn op_values_of(&self, op: &Bsim4v8Op, bias: Bsim4v8Bias) -> Bsim4v8OpValues {
         // Mode-frame gate overdrive: vgs in normal mode, vgd in inverse.
         let (vgs_mode, vds_mode) = if op.mode >= 0 {
             (bias.vgs, bias.vds)
@@ -2257,16 +2445,11 @@ impl NonlinearDevice for Bsim4v8Device {
             // (b4ld.c:4070-4072 via the Check flag).
             return false;
         }
-        let reltol = criteria.relative_tolerance();
-        let vtol = criteria.voltage_tolerance();
-        let cmp =
-            |new: Value, old: Value| (new - old).abs() < reltol * new.abs().max(old.abs()) + vtol;
-        cmp(self.bias.vds, self.converged_ref.vds)
-            && cmp(self.bias.vgs, self.converged_ref.vgs)
-            && cmp(self.bias.vbs, self.converged_ref.vbs)
-            && (!self.rbody_enabled()
-                || (cmp(self.junction_bias.vbs, self.converged_junction_ref.vbs)
-                    && cmp(self.junction_bias.vbd, self.converged_junction_ref.vbd)))
+        self.settled(
+            criteria,
+            (self.bias, Some(self.junction_bias)),
+            (self.converged_ref, Some(self.converged_junction_ref)),
+        )
     }
 }
 

@@ -892,6 +892,8 @@ impl Engine {
             cqcdump_prev: Vec::with_capacity(n),
             accepted_dt_prev: 0.0,
             accepted_dt_prev_prev: 0.0,
+            newton_curvature: 0.0,
+            linearized_at: Vec::new(),
         };
         // Flat seed at the accepted point with zeroed charge currents, the
         // MODEINITTRAN state copy of b4ld.c:4611-4628. States stay
@@ -1035,13 +1037,26 @@ impl Engine {
             0.0
         };
         let charges = [qg, qgmid, qb, qd, qbs, qbd, charge.qchqs, qcdump];
+        Self::integrate_bsim4_charge_states(idx, charges, coeff, step.dt, history)
+    }
+
+    /// The currents that integrate instance `idx`'s `charges` over a step of
+    /// `dt`.
+    #[inline]
+    pub(super) fn integrate_bsim4_charge_states(
+        idx: usize,
+        charges: [Value; 8],
+        coeff: &CompanionCoefficients,
+        dt: Value,
+        history: &Bsim4TransientHistory,
+    ) -> Bsim4ChargeState {
         let mut currents = [0.0; 8];
         for ((current, &charge), [prev, prev_prev, _, current_prev]) in
             currents.iter_mut().zip(&charges).zip(history.states())
         {
             *current = Self::jfet_companion_ccap(
                 coeff,
-                step.dt,
+                dt,
                 charge,
                 BranchChargeHistory {
                     q_prev: prev[idx],

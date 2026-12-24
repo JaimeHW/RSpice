@@ -685,6 +685,12 @@ impl CircuitData {
     /// cached by the last accepted Newton solution. Call after a DC
     /// operating point (or any analysis that leaves devices at a solution).
     pub fn device_op_report(&self) -> DeviceOpReport {
+        self.device_op_report_at(None)
+    }
+
+    /// [`Self::device_op_report`], with the devices whose last load may have
+    /// stopped short of `solution` reported there.
+    fn device_op_report_at(&self, solution: Option<&[Value]>) -> DeviceOpReport {
         let mut entries = Vec::new();
 
         for mosfet in &self.mosfets.devices {
@@ -743,7 +749,7 @@ impl CircuitData {
 
         for dev in &self.bsim4v8.devices {
             let (id, vgs, vds, vbs, vth, vdsat, output_vdsat, gm, gds, gmbs, region) =
-                dev.op_values();
+                solution.map_or_else(|| dev.op_values(), |solution| dev.op_values_at(solution));
             entries.push(DeviceOpEntry::new(
                 dev.name.clone(),
                 OpLabel::BSIM4,
@@ -1356,7 +1362,7 @@ impl CircuitData {
                 self.diodes.devices.len()
             ));
         }
-        let mut report = self.device_op_report();
+        let mut report = self.device_op_report_at(Some(solution));
         self.add_electronic_load_entries(&mut report, solution)?;
         self.add_nport_entries(&mut report, solution)?;
         self.add_conductive_power_observations(&mut report, solution)?;
