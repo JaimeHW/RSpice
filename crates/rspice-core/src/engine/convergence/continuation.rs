@@ -1621,37 +1621,37 @@ mod source_continuation_policy_tests {
 #[cfg(test)]
 mod gmin_walk_schedule_tests {
     use super::{Engine, GminStage, GminWalk, MAX_GMIN_STEP_DECADES};
+    use crate::config::NumericalPolicy;
     use crate::config::SimulationConfig;
-    use crate::engine::SpiceDialect;
 
-    /// The ngspice dialect runs ngspice's `dynamic_gmin`, which steps the
+    /// The ngspice policy runs ngspice's `dynamic_gmin`, which steps the
     /// conductance from every node to ground and holds the device GMIN where
-    /// the deck sets it (cktop.c). The other dialects step the junctions with
+    /// the deck sets it (cktop.c). The other policies step the junctions with
     /// the nodes. `new_gmin` holds the nodes on their floor and steps the
     /// device GMIN.
     #[test]
-    fn the_ngspice_dialect_holds_the_device_gmin_through_dynamic_gmin_stepping() {
-        for dialect in [
-            SpiceDialect::BestAvailable,
-            SpiceDialect::Ngspice,
-            SpiceDialect::Xyce,
+    fn the_ngspice_policy_holds_the_device_gmin_through_dynamic_gmin_stepping() {
+        for policy in [
+            NumericalPolicy::NATIVE,
+            NumericalPolicy::NGSPICE,
+            NumericalPolicy::XYCE,
         ] {
-            let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+            let engine = Engine::new(SimulationConfig::default().with_numerical_policy(policy));
             let device = engine.config.convergence_config.junction_gmin_target;
             assert!(device > 0.0 && device < 1.0e-6);
-            let (walk, junction) = if dialect == SpiceDialect::Ngspice {
+            let (walk, junction) = if policy == NumericalPolicy::NGSPICE {
                 (GminWalk::Dynamic, device)
             } else {
                 (GminWalk::Nodal, 1.0e-6)
             };
-            assert_eq!(engine.nodal_gmin_walk(), walk, "{dialect:?}");
+            assert_eq!(engine.nodal_gmin_walk(), walk, "{policy:?}");
             assert_eq!(
                 engine.gmin_walk_stage(walk, 1.0e-6, 1.0e-15),
                 GminStage {
                     nodal: 1.0e-6,
                     junction,
                 },
-                "{dialect:?}"
+                "{policy:?}"
             );
             assert_eq!(
                 engine.gmin_walk_stage(GminWalk::Device, 1.0e-6, 1.0e-15),
@@ -1659,7 +1659,7 @@ mod gmin_walk_schedule_tests {
                     nodal: 1.0e-15,
                     junction: 1.0e-6,
                 },
-                "{dialect:?}"
+                "{policy:?}"
             );
         }
     }

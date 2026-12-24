@@ -1142,7 +1142,7 @@ mod tests {
     #[test]
     fn xyce_transient_residual_honors_nonlin_tran_rhstol() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
         engine.config.transient_nonlinear_rhstol = Some(0.25);
         let circuit = crate::circuit::CircuitData::default();
         let mut matrix = crate::solver::StaticMatrix::from_triplets(1, 1, &[(0, 0, 1.0)])
@@ -1271,7 +1271,7 @@ mod tests {
         )
         .expect("shared core deck parses");
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
         engine.config.transient_nonlinear_rhstol = Some(1e-7);
         let circuit = engine.build_circuit(&netlist).expect("shared core builds");
         assert!(circuit.has_xyce_core_shared_level2());

@@ -4427,14 +4427,16 @@ mod correction_constraint_tests {
     const DRIVEN_BJT_DECK: &str = "driven bjt\nV1 a 0 5\nR1 a b 220\nQ1 c b 0 qm\nR2 c 0 50\nR3 c d 1e11\nR4 d 0 1e11\n\
          .model qm NPN(IS=1.3e-14 BF=150 NF=0.9 NR=0.99 RB=6.848 IRB=0.004878 ISE=5e-15 NE=1.3 BR=8.5 ISC=3e-13 NC=1.484 VAF=80 VAR=14 IKF=0.9 IKR=0.11)\n.end\n";
 
-    /// The transient operating point of [`DRIVEN_BJT_DECK`] in `dialect`:
+    /// The transient operating point of [`DRIVEN_BJT_DECK`] under the selected policy:
     /// V(b) and V(c), and the Newton iterations the solve took.
-    fn driven_bjt_transient_operating_point(dialect: SpiceDialect) -> ([Value; 2], usize) {
+    fn driven_bjt_transient_operating_point(
+        policy: crate::config::NumericalPolicy,
+    ) -> ([Value; 2], usize) {
         use crate::engine::SimulationConfig;
         use crate::netlist::Netlist;
         let netlist = Netlist::parse(DRIVEN_BJT_DECK).unwrap();
         let engine = Engine::new(SimulationConfig {
-            spice_dialect: dialect,
+            numerical_policy: Some(policy),
             ..Default::default()
         })
         .resolved_for_netlist(&netlist);
@@ -4453,7 +4455,7 @@ mod correction_constraint_tests {
                 &[],
                 &crate::NoAbort,
             )
-            .unwrap_or_else(|error| panic!("{dialect:?} transient operating point: {error}"));
+            .unwrap_or_else(|error| panic!("{policy:?} transient operating point: {error}"));
         let voltage = |node| point.values[circuit.get_node_by_name(node).unwrap() - 1];
         (
             [voltage("b"), voltage("c")],
@@ -4465,8 +4467,9 @@ mod correction_constraint_tests {
     /// singular beside the divider. Xyce 7.10 starts its tran OP from zero:
     /// V(b) = 0.834811494, V(c) = -0.0647992803.
     #[test]
-    fn a_xyce_dialect_transient_operating_point_starts_from_zero() {
-        let (values, _) = driven_bjt_transient_operating_point(SpiceDialect::Xyce);
+    fn xyce_transient_operating_point_policy_starts_from_zero() {
+        let (values, _) =
+            driven_bjt_transient_operating_point(crate::config::NumericalPolicy::XYCE);
         for (value, xyce) in values.into_iter().zip([0.834811494, -0.0647992803]) {
             assert!(
                 (value - xyce).abs() <= 1e-3 * xyce.abs() + 1e-6,
@@ -4482,7 +4485,8 @@ mod correction_constraint_tests {
     /// V(c) = -0.0648011 in 11 iterations.
     #[test]
     fn a_transient_operating_point_opens_a_bjt_on_its_initial_junction_bias() {
-        let (values, iterations) = driven_bjt_transient_operating_point(SpiceDialect::Ngspice);
+        let (values, iterations) =
+            driven_bjt_transient_operating_point(crate::config::NumericalPolicy::NGSPICE);
         for (value, ngspice) in values.into_iter().zip([0.8348307, -0.0648011]) {
             assert!(
                 (value - ngspice).abs() <= 1e-3 * ngspice.abs() + 1e-6,

@@ -3162,42 +3162,43 @@ mod tests {
     }
 
     #[test]
-    fn omitted_tahb_is_the_transient_assisted_start_in_the_xyce_dialect_only() {
+    fn omitted_tahb_is_the_transient_assisted_start_in_the_xyce_periodic_policy_only() {
+        use crate::config::NumericalPolicy;
         let netlist =
             Netlist::parse("omitted TAHB\nV1 out 0 SIN(0 1 1k)\nR1 out 0 1k\n.hb 1k\n.end\n")
                 .expect("HB deck without an HBINT package parses");
-        for (dialect, strategy, policy) in [
+        for (algorithms, strategy, policy) in [
             (
-                SpiceDialect::Xyce,
+                NumericalPolicy::XYCE,
                 HbInitialStateStrategy::TransientAssisted,
                 HbDcSeedPolicy::Disabled,
             ),
             (
-                SpiceDialect::Ngspice,
+                NumericalPolicy::NGSPICE,
                 HbInitialStateStrategy::DefaultDcSeed,
                 HbDcSeedPolicy::Enabled,
             ),
             (
-                SpiceDialect::BestAvailable,
+                NumericalPolicy::NATIVE,
                 HbInitialStateStrategy::DefaultDcSeed,
                 HbDcSeedPolicy::Enabled,
             ),
         ] {
             let engine = Engine::new(SimulationConfig {
-                spice_dialect: dialect,
+                numerical_policy: Some(algorithms),
                 ..Default::default()
             });
             assert_eq!(
                 engine.hb_initial_state_strategy(&netlist),
                 strategy,
-                "{dialect:?}"
+                "{algorithms:?}"
             );
             assert_eq!(
                 engine
                     .hb_dc_seed_policy(&netlist)
                     .expect("omitted TAHB policy resolves"),
                 policy,
-                "{dialect:?}"
+                "{algorithms:?}"
             );
         }
     }

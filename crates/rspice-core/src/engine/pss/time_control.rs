@@ -49,7 +49,11 @@ mod tests {
             let netlist = Netlist::parse(&format!(
                 "PSS Newton selection\nI1 0 out 1e16\nR1 out 0 3\n.options RSPICE_DIALECT=XYCE ABSTOL=10 VNTOL=10\n.options NONLIN-TRAN RELTOL=1e-30 ABSTOL=1e-30 DELTAXTOL=1 RHSTOL=10 MAXSTEP=3 NOX={}\n.end\n", usize::from(nox)
             )).unwrap();
-            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let engine = Engine::new(
+                crate::SimulationConfig::default()
+                    .with_numerical_policy(crate::config::NumericalPolicy::XYCE),
+            )
+            .resolved_for_netlist(&netlist);
             let mut circuit = PssCircuit::new(engine.build_circuit(&netlist).unwrap()).unwrap();
             let mut matrix = engine.build_matrix(&circuit).unwrap();
             circuit.link_indices(&matrix);
@@ -79,7 +83,11 @@ mod tests {
             let netlist = Netlist::parse(&format!(
                 "PSS Newton tolerances\nB1 out 0 I={{V(out)**2-2}}\nR1 out 0 1e12\n.options RSPICE_DIALECT=XYCE RELTOL=0.01 VNTOL=1m ABSTOL=0.01\n.options NONLIN-TRAN MAXSTEP=20 ENFORCEDEVICECONV=0 {controls}\n.end\n"
             )).unwrap();
-            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let engine = Engine::new(
+                crate::SimulationConfig::default()
+                    .with_numerical_policy(crate::config::NumericalPolicy::XYCE),
+            )
+            .resolved_for_netlist(&netlist);
             let mut circuit = PssCircuit::new(engine.build_circuit(&netlist).unwrap()).unwrap();
             let mut matrix = engine.build_matrix(&circuit).unwrap();
             circuit.link_indices(&matrix);
@@ -176,26 +184,22 @@ mod tests {
     }
 
     #[test]
-    fn pss_timepoint_budget_uses_transient_options_in_each_dialect() {
+    fn pss_timepoint_budget_uses_transient_options_in_each_policy() {
+        use crate::config::NumericalPolicy;
         // A staircase control requires successive Newton updates; its local
         // derivative is zero. The DC limit deliberately permits every case,
         // so borrowing that limit for a timepoint would hide both failures.
-        for (dialect, options, target, converges) in [
+        for (policy, options, target, converges) in [
+            (NumericalPolicy::NGSPICE, ".options ITL4=100", 150, false),
+            (NumericalPolicy::NGSPICE, ".options ITL4=200", 150, true),
             (
-                crate::SpiceDialect::Ngspice,
-                ".options ITL4=100",
-                150,
-                false,
-            ),
-            (crate::SpiceDialect::Ngspice, ".options ITL4=200", 150, true),
-            (
-                crate::SpiceDialect::Xyce,
+                NumericalPolicy::XYCE,
                 ".options NONLIN-TRAN MAXSTEP=2",
                 5,
                 false,
             ),
             (
-                crate::SpiceDialect::Xyce,
+                NumericalPolicy::XYCE,
                 ".options NONLIN-TRAN MAXSTEP=10",
                 5,
                 true,
@@ -205,7 +209,7 @@ mod tests {
                 "PSS timestep budget\nB1 out 0 V={{min(floor(V(out))+1,{target})}}\nR1 out 0 1k\n.options ITL1=500\n{options}\n.end\n"
             )).unwrap();
             let engine = Engine::new(crate::SimulationConfig {
-                spice_dialect: dialect,
+                numerical_policy: Some(policy),
                 ..Default::default()
             })
             .resolved_for_netlist(&netlist);
@@ -228,7 +232,7 @@ mod tests {
                     &NoAbort,
                 )
                 .unwrap();
-            assert_eq!(result.is_some(), converges, "{dialect:?}: {options}");
+            assert_eq!(result.is_some(), converges, "{policy:?}: {options}");
             if let Some(solution) = result {
                 assert!((solution[0] - target as Value).abs() < 1e-10);
             }

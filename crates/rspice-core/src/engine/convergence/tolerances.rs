@@ -1,9 +1,9 @@
 //! Convergence tolerances, iteration budgets, and voltage-step checks.
 
 use super::*;
-#[cfg(test)]
-use crate::SpiceDialect;
 use crate::config::NonlinearPolicy;
+#[cfg(test)]
+use crate::{SpiceDialect, config::NumericalPolicy};
 
 /// ngspice's `NIiter` floors every Newton call's iteration limit to 100
 /// (`niiter.c`: "some convergence issues that get resolved by increasing max
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn xyce_dc_update_uses_fixed_accepted_reference_and_full_mna_vector() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
 
         assert!(!engine.dc_newton_update_convergence_met(
             &[0.0, 0.0],
@@ -631,7 +631,7 @@ mod tests {
     #[test]
     fn xyce_timeint_defaults_are_independent_from_newton_tolerances() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
         engine.config.convergence_config.voltage_reltol = 0.25;
         engine.config.convergence_config.voltage_abstol = 0.5;
 
@@ -658,14 +658,14 @@ mod tests {
     }
 
     #[test]
-    fn transient_nonlinear_tolerance_fallbacks_are_dialect_specific() {
+    fn transient_nonlinear_tolerance_fallbacks_are_policy_specific() {
         let mut engine = Engine::default();
         engine.config.convergence_config.voltage_reltol = 0.25;
         engine.config.convergence_config.voltage_abstol = 0.5;
         engine.config.convergence_config.current_abstol = 0.75;
 
-        for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
-            engine.config.spice_dialect = dialect;
+        for policy in [NumericalPolicy::NATIVE, NumericalPolicy::NGSPICE] {
+            engine.config.numerical_policy = Some(policy);
             assert_eq!(engine.transient_nonlinear_reltol(), 0.25);
             assert_eq!(engine.transient_nonlinear_abstol(), 0.5);
             assert_eq!(engine.transient_nonlinear_deltaxtol(), 1.0);
@@ -673,7 +673,7 @@ mod tests {
             assert!(engine.transient_enforce_device_convergence());
         }
 
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
         assert_eq!(engine.transient_nonlinear_reltol(), 1.0e-2);
         assert_eq!(engine.transient_nonlinear_abstol(), 1.0e-6);
         assert_eq!(engine.transient_nonlinear_deltaxtol(), 0.33);
@@ -682,16 +682,16 @@ mod tests {
 
         // Unstated, TRTOL is LTspice's 2 and ngspice's 7, and Xyce, which has
         // none, steps by the bound itself whatever is stated.
-        for (dialect, unstated, stated) in [
-            (SpiceDialect::BestAvailable, 2.0, 3.0),
-            (SpiceDialect::Ngspice, 7.0, 3.0),
-            (SpiceDialect::Xyce, 1.0, 1.0),
+        for (policy, unstated, stated) in [
+            (NumericalPolicy::NATIVE, 2.0, 3.0),
+            (NumericalPolicy::NGSPICE, 7.0, 3.0),
+            (NumericalPolicy::XYCE, 1.0, 1.0),
         ] {
-            engine.config.spice_dialect = dialect;
+            engine.config.numerical_policy = Some(policy);
             engine.config.transient_trtol = None;
-            assert_eq!(engine.transient_trtol(), unstated, "{dialect:?}");
+            assert_eq!(engine.transient_trtol(), unstated, "{policy:?}");
             engine.config.transient_trtol = Some(3.0);
-            assert_eq!(engine.transient_trtol(), stated, "{dialect:?}");
+            assert_eq!(engine.transient_trtol(), stated, "{policy:?}");
         }
 
         engine.config.transient_enforce_device_convergence = Some(false);
@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn xyce_transient_newton_update_honors_nonlin_tran_options() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
         engine.config.transient_nonlinear_reltol = Some(0.5);
         engine.config.transient_nonlinear_abstol = Some(0.25);
         engine.config.transient_nonlinear_deltaxtol = Some(0.2);
@@ -733,7 +733,7 @@ mod tests {
     #[test]
     fn xyce_transient_newton_update_uses_frozen_full_vector_weights() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
         engine.config.convergence_config.voltage_reltol = 1.0e-4;
         engine.config.convergence_config.voltage_abstol = 1.0e-6;
 
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn xyce_transient_norm_preserves_raw_dense_and_sparse_solver_corrections() {
         let mut engine = Engine::default();
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(NumericalPolicy::XYCE);
         let weights = [1.0];
         let mut matrix = crate::solver::StaticMatrix::from_triplets(1, 1, &[(0, 0, 1.0)])
             .expect("build correction probe matrix");

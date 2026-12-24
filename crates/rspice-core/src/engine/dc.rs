@@ -5075,7 +5075,9 @@ Q1 2 1 0 NBJT
 .END
 ";
         let netlist = Netlist::parse(deck).expect("Xyce BJT sweep parses");
-        let results = xyce_engine()
+        let mut engine = xyce_engine();
+        engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
+        let results = engine
             .run_dc_sweep(&netlist, "VCC", 0.0, 12.0, 1.0)
             .expect("Xyce BJT DC sweep solves");
 

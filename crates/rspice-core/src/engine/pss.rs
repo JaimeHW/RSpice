@@ -7022,6 +7022,7 @@ mod tests {
             for cancelled in [false, true] {
                 let limited = Engine::new(SimulationConfig {
                     spice_dialect: crate::SpiceDialect::Xyce,
+                    numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
                     transient_nonlinear_max_iterations: Some(1),
                     ..SimulationConfig::default()
                 });
@@ -7313,6 +7314,7 @@ mod tests {
                 .unwrap();
         let engine = Engine::new(SimulationConfig {
             spice_dialect: crate::SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             transient_nonlinear_max_iterations: Some(1),
             min_timestep: 1e-12,
             ..SimulationConfig::default()
