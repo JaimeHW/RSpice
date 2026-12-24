@@ -26,7 +26,18 @@ The two conformance case runners accept `--numerical-policy`. The default `refer
 | `native-timestep` | Point-global LTE at 1e-3 relative and 1e-6 absolute, TRTOL 1, OneStep breakpoint and startup logic. A TrapGear request uses trapezoidal integration. | Predictor-local LTE with voltage tolerances, TRTOL 2, native step controller and breakpoint landing. TrapGear may switch methods. |
 | `native-periodic` | Xyce harmonic-balance initialization and periodic residual checks. | Native periodic initialization, residual and variational policy. |
 
-Both arms use the same Xyce source rules, model equations, constants, measurement requests, branch retention, transmission line interpolation and reference contracts. The runner requests 300.15 K, robust continuation, at least 1,200 DC iterations and 1e-4 voltage relative tolerance. Static transient helpers may select trapezoidal integration, authored methods or a reference grid. These are base settings. Individual deck options and analysis-specific controls still apply, including explicit backend requests. Controller-specific controls such as Xyce order limits apply only to compatible methods.
+Both arms use the same Xyce source rules, model equations, constants, measurement requests, branch retention, transmission line interpolation and reference contracts. The runner requests 300.15 K, robust continuation, at least 1,200 DC iterations and 1e-4 voltage relative tolerance. Static transient helpers may select trapezoidal integration, authored methods or a reference grid. These are base settings. Individual deck options and analysis-specific controls still apply, including explicit backend requests. The switch names describe the requested algorithms. A deck may constrain the effective transient algorithms.
+
+### Effective controls after the initial trial
+
+Call `SimulationConfig::resolved_numerical_policy()` for the general policy and `resolved_transient_numerical_policy()` after resolving the deck for transient work. With an independent policy selected, the following controls take precedence over the relevant transient algorithm.
+
+- Iteration-based error control (`ERROPTION=1`), a positive `MINTIMESTEPSBP`, non-default order or iteration limits, timestep reversal or disabling new breakpoint stepping select the OneStep controller. With `ERROPTION=1`, an omitted span limit means ten steps and an explicit zero disables that limit. The OneStep controller uses TRTOL 1.
+- Explicit NONLIN-TRAN tolerances, NOX selection and near-convergence or small-update options select weighted transient convergence. This leaves the operating point and DC sweep algorithms unchanged.
+- NONLIN-TRAN MAXSTEP is a hard iteration cap across algorithms. TIMEINT DELMAX and USEDEVICEMAX apply across controllers. An explicit USEDEVICEMAX=1 requests Xyce voltage-source ceilings.
+- General RELTOL fills unspecified relative tolerances for local truncation error, Newton convergence and residuals. The Xyce runner pins its reference relative tolerances for TIMEINT and NONLIN-TRAN. Explicit analysis options take precedence. ABSTOL is a current limit in amperes. VNTOL, CHGTOL and the two weighted absolute tolerances remain separate.
+
+An unchanged result in a single-axis trial can therefore mean that a deck requested the same algorithm in both runs. Check the resolved policy before using a pass as evidence that two algorithms agree.
 
 A selected profile does not identify the backend ultimately used by a factorization, prove identical internal states in nonunique circuits, or report accepted and rejected step counts. The 40-deck sample is biased toward historical failures and cannot qualify a new default. It also cannot establish HB or PSS fidelity without periodic workloads.
 
@@ -49,3 +60,9 @@ All eleven contract flags were `upstream_exclusion_promotion_mismatch`. The harn
 - Native timestep lost the implicit ten steps between breakpoints requested by ERROPTION=1 in all three BUG_986 cases. Those are control resolution failures. Standalone timestep changes also exposed differences in the two continuous measurements and magnetic histories.
 - With the voltage-source current retention rule unchanged, `TIA/GEAR/circuit3.cir` passed every trial. The periodic-only pass count is a negative control here. These decks do not directly exercise HB or PSS.
 - Matrix policy alone retained all 40 contracts. Given the failures in combination, this sample cannot justify replacing the legacy defaults.
+
+### RSpice library tests with the candidate default
+
+A separate local probe at `c0ebf1d9ca` set `SimulationConfig::default().numerical_policy` to `Some(NumericalPolicy::NATIVE)` and changed the absent-policy fallback to `NumericalPolicy::NATIVE`. The debug `rspice-core --lib` suite passed 3,399 tests and failed 31 with zero skipped. Failures covered 13 transient tests, eight nonlinear solver tests, five PSS tests, three settings tests, one DC test and one HB test. One transient test checks whether the old profiles produce different RC grids. Several other tests check a particular solver's behavior. Those require explicit reference settings before interpreting the remaining failures as accuracy regressions.
+
+The probe was reverted. Its counts predate the control changes above. The 3,435 tests passing at `4e438acd74` used the existing production defaults.
