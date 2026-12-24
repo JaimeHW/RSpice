@@ -17,7 +17,7 @@ The script launches a fresh child for each deck and policy. It keeps one executa
 
 ## Controlled settings
 
-The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Omitting this policy still selects the legacy profile pending qualification.
+The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`.
 
 | Switch value | Xyce reference | RSpice candidate |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Both arms use the same Xyce source rules, model equations, constants, measuremen
 
 ### Effective controls after the initial trial
 
-Call `SimulationConfig::resolved_numerical_policy()` for the general policy and `resolved_transient_numerical_policy()` after resolving the deck for transient work. With an independent policy selected, the following controls take precedence over the relevant transient algorithm.
+Call `SimulationConfig::resolved_numerical_policy()` for the general policy and `resolved_transient_numerical_policy()` after resolving the deck for transient work. The following explicit controls take precedence over the relevant transient algorithm.
 
 - Iteration-based error control (`ERROPTION=1`), a positive `MINTIMESTEPSBP`, non-default order or iteration limits, timestep reversal or disabling new breakpoint stepping select the OneStep controller. With `ERROPTION=1`, an omitted span limit means ten steps and an explicit zero disables that limit. The OneStep controller uses TRTOL 1.
 - Explicit NONLIN-TRAN tolerances, NOX selection and near-convergence or small-update options select weighted transient convergence. This leaves the operating point and DC sweep algorithms unchanged.
@@ -59,7 +59,7 @@ All eleven contract flags were `upstream_exclusion_promotion_mismatch`. The harn
 - Native nonlinear alone timed out on `dcSweepNoGminScaling.cir` at 90 s. All-native passed that deck. The interaction with matrix policy merits a sweep-point trace. Native nonlinear alone also changed all five precision cases, including a 16.7 nV difference on BUG_159.
 - Native timestep lost the implicit ten steps between breakpoints requested by ERROPTION=1 in all three BUG_986 cases. Those are control resolution failures. Standalone timestep changes also exposed differences in the two continuous measurements and magnetic histories.
 - With the voltage-source current retention rule unchanged, `TIA/GEAR/circuit3.cir` passed every trial. The periodic-only pass count is a negative control here. These decks do not directly exercise HB or PSS.
-- Matrix policy alone retained all 40 contracts. Given the failures in combination, this sample cannot justify replacing the legacy defaults.
+- Matrix policy alone retained all 40 contracts. The combined trial measures vendor agreement. It cannot establish the accuracy of the native solver on its own.
 
 ### RSpice library tests with the candidate default
 

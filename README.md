@@ -227,8 +227,8 @@ measurement and device semantics to match. Choose `ngspice`, `xyce` or
 and independent source defaults. The native `rspice` profile also accepts the spellings
 `best` and `BEST_AVAILABLE`.
 
-Use `--solver-policy rspice` to hold the numerical algorithms fixed while
-comparing input profiles. The [dialect and solver guide](docs/spice-dialects.md)
+All input profiles use the native solver by default. Use `--solver-policy`
+to select numerical algorithms separately. The [dialect and solver guide](docs/spice-dialects.md)
 covers scoped declarations, solver qualification, tolerances and HDL event timing.
 
 A file name in a deck or included library needs your permission to write.

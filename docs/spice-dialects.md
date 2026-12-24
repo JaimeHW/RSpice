@@ -22,7 +22,7 @@ declarations within one source are errors.
 | `ngspice` | Includes context-dependent `pwr` and numeric suffix handling |
 | `xyce` | Includes caret XOR, base-ten `log`, analysis cards and measurement rules |
 | `ltspice` | Partial. Selected operators, functions and independent source defaults |
-| `qspice` | Partial. Independent source defaults and selected expression behavior |
+| `qspice` | Partial. Independent source defaults, power grouping and magnitude `pwr` |
 
 Support is specific to the card and analysis. In particular the QSPICE
 column in the measured table records external observations. It does
@@ -53,19 +53,31 @@ under LTspice rules and 9 V under QSPICE rules.
 
 ## Keeping the numerical experiment fixed
 
-Choose `--solver-policy rspice`, `ngspice` or `xyce` independently of
-`--spice-dialect`. This selects matrix arithmetic, nonlinear solution,
-transient control and periodic algorithms. The engine equivalent is
-`SimulationConfig::with_numerical_policy`. A run without an explicit
-policy still uses the compatibility defaults during [solver
-qualification](../tools/rspice-conformance/testdata/solver-policies/README.md).
-Pin the same policy when comparing equivalent decks.
+RSpice uses its native solver for every input profile by default.
+`--solver-policy rspice` makes this explicit. Use `--solver-policy ngspice`
+or `--solver-policy xyce` to study an alternative set of algorithms.
+The engine equivalent is `SimulationConfig::with_numerical_policy`.
+These settings cover matrix arithmetic, nonlinear solution, transient
+control and periodic algorithms. They do not change the SPICE grammar.
 
+The same resolved experiment on the same build and deterministic backend
+should give identical samples under any input profile. A different
+simulator may take other steps, approximate different device laws or
+stop Newton iterations at a different residual. Check physical quantities,
+convergence with tighter controls and known analytical results. The
+[comparison cases](../tools/rspice-conformance/testdata/solver-policies/README.md)
+track vendor agreement separately. A convergence failure still requires
+investigation.
+
+* If `.tran` omits its maximum step, the native controller uses
+  `TSTOP / 1024` for all input profiles. An explicit positive ceiling
+  within the run duration wins. The selected controller can impose
+  additional limits.
 * General `--reltol` overrides the deck's general RELTOL. Specific
   `TIMEINT RELTOL` and `NONLIN-TRAN RELTOL` retain precedence for the
   local error and nonlinear iteration respectively. `--abstol` is a
   branch current in amperes. Use `--voltage-abstol` for volts.
-* With an explicit policy, iteration-based step control or minimum
+* Iteration-based step control or minimum
   breakpoint spans can select the OneStep controller. Weighted
   nonlinear tests can select the Xyce transient Newton algorithm.
   A general tolerance change leaves these choices alone.
