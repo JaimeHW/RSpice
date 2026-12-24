@@ -74,6 +74,7 @@ jobs:
         run: |
           python3 tools/ci/test_app_crate_dependencies.py
           python3 tools/ci/check_app_crate_dependencies.py
+          python3 tools/ci/check_dialect_boundary.py
       - name: Engine crate family manifests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
