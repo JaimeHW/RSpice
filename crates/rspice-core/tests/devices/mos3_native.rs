@@ -7,6 +7,7 @@
 use super::waveform;
 
 use rspice_core::circuit::DeviceOpEntry;
+use rspice_core::config::ClassicMosModel;
 use rspice_core::engine::{DcSweepRange, Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::{AnalysisCommand, Netlist};
 use waveform::interpolate;
@@ -857,10 +858,19 @@ fn nsub_preprocessing_deck(temperature: &str, card_tail: &str) -> String {
 
 /// The drain currents of the NSUB decks at TNOM=80 C and at the default
 /// TNOM, in `dialect`, against `expected` to `rel`.
-fn assert_nsub_preprocessing(dialect: SpiceDialect, expected: [[f64; 4]; 2], rel: f64) {
+fn assert_nsub_preprocessing(
+    dialect: SpiceDialect,
+    classic_mos_model: ClassicMosModel,
+    expected: [[f64; 4]; 2],
+    rel: f64,
+) {
     let at_tnom_80 = nsub_preprocessing_deck("80", "tnom=80");
     let at_default_tnom = nsub_preprocessing_deck("27", "");
-    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: dialect,
+        classic_mos_model,
+        ..Default::default()
+    });
     for ((deck, label), expected) in [(&at_tnom_80, "TNOM=80"), (&at_default_tnom, "default TNOM")]
         .into_iter()
         .zip(expected)
@@ -894,6 +904,7 @@ fn classic_mos_nsub_preprocessing_runs_at_model_tnom_like_ngspice46() {
     // default TNOM the rounded 25.85 mV thermal voltage was off by 4e-4.
     assert_nsub_preprocessing(
         SpiceDialect::Ngspice,
+        ClassicMosModel::Spice3,
         [
             [
                 -3.673_330_797_16e-4,
@@ -920,6 +931,7 @@ fn classic_mos_nsub_preprocessing_runs_at_model_tnom_like_ngspice46() {
 fn classic_mos_nsub_preprocessing_follows_qspice_in_the_default_dialect() {
     assert_nsub_preprocessing(
         SpiceDialect::BestAvailable,
+        ClassicMosModel::Native,
         [
             [
                 -3.673_329_737_188e-4,

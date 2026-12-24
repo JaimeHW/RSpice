@@ -14,6 +14,7 @@
 //! build does not carry them.
 
 use rspice_core::circuit::DeviceOpReport;
+use rspice_core::config::ClassicMosModel;
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
 
@@ -669,9 +670,12 @@ fn native_mos_body_area_selection_matches_junction_equations() {
     use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
     use rspice_core::netlist::Netlist;
     use rspice_core::numerics::integration::IntegrationMethod;
-    // Shockley current and its derivative, with the dialect's reverse law.
+    // Shockley current and its derivative, with the selected reverse law.
     // ngspice46 independently gives 2.280257 uA for IS=1n at VBS=0.2.
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+    for (dialect, classic_mos_model) in [
+        (SpiceDialect::Ngspice, ClassicMosModel::Spice3),
+        (SpiceDialect::Xyce, ClassicMosModel::Xyce),
+    ] {
         // Compare the reference equations at the same thermal voltage.
         // The published ngspice-46 and Xyce 7.10 values use older k/q pairs.
         let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
@@ -681,6 +685,7 @@ fn native_mos_body_area_selection_matches_junction_equations() {
             }
             let engine = Engine::new(SimulationConfig {
                 spice_dialect: dialect,
+                classic_mos_model,
                 integration_method: IntegrationMethod::BackwardEuler,
                 locked_time_grid: Some(std::sync::Arc::new(vec![0.0, 0.5e-6, 1e-6])),
                 ..Default::default()
@@ -714,7 +719,7 @@ fn native_mos_body_area_selection_matches_junction_equations() {
                             // and 0 S.
                             let law = |v: f64| {
                                 if v < 0.0 {
-                                    if dialect == SpiceDialect::Xyce {
+                                    if classic_mos_model == ClassicMosModel::Xyce {
                                         (isat * v / vt, isat / vt)
                                     } else if matches!(level, 3 | 9) {
                                         let arg = (3.0 * vt / (v * std::f64::consts::E)).powi(3);
@@ -765,7 +770,6 @@ fn native_mos_body_area_selection_matches_junction_equations() {
 /// linear -2.8997625861835384e-7 A; the floor added 3e-15 A in each.
 #[test]
 fn a_reverse_mos_junction_loads_no_gmin_under_gmin_zero() {
-    use rspice_core::engine::SpiceDialect;
     let netlist = Netlist::parse(
         "MOS junction under gmin=0\nVD d 0 0\nVS s 0 0\nVG g 0 -1\nVB b 0 DC -3\n\
          M1 d g s b mm L=1u W=1u M=2.5 AD=0 AS=0\n\
@@ -778,19 +782,22 @@ fn a_reverse_mos_junction_loads_no_gmin_under_gmin_zero() {
     let xyce_vt = 300.15 * 1.3806226e-23 / 1.6021918e-19;
     let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
     let xyce = -2.899_762_586_183_538_4e-7 * xyce_vt / vt;
-    for (dialect, oracle) in [
-        (SpiceDialect::BestAvailable, -2.5e-9),
-        (SpiceDialect::Ngspice, -2.5e-9),
-        (SpiceDialect::Xyce, xyce),
+    for (classic_mos_model, oracle) in [
+        (ClassicMosModel::Native, -2.5e-9),
+        (ClassicMosModel::Spice3, -2.5e-9),
+        (ClassicMosModel::Xyce, xyce),
     ] {
-        let current = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-            .run_dc_op(&netlist)
-            .expect("operating point")
-            .branch_current_named("vd")
-            .expect("VD");
+        let current = Engine::new(SimulationConfig {
+            classic_mos_model,
+            ..Default::default()
+        })
+        .run_dc_op(&netlist)
+        .expect("operating point")
+        .branch_current_named("vd")
+        .expect("VD");
         assert!(
             (current - oracle).abs() <= 1e-18,
-            "{dialect:?}: I(VD) {current:e}, oracle {oracle:e}"
+            "{classic_mos_model:?}: I(VD) {current:e}, oracle {oracle:e}"
         );
     }
 }
@@ -1595,10 +1602,15 @@ M1 d g s 0 NENH L=2u W=3u
 ",
     )
     .unwrap();
-    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Xyce,
+        classic_mos_model: ClassicMosModel::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
+        ..Default::default()
+    });
     let op = engine
         .run_dc_op(&netlist)
-        .expect("the Xyce-dialect operating point converges");
+        .expect("the Xyce MOS2 operating point converges");
     let drain = op.branch_current_named("VD").expect("drain source current");
     let source = op
         .branch_current_named("VS")
@@ -1621,7 +1633,7 @@ M1 d g s 0 NENH L=2u W=3u
 }
 
 #[test]
-fn a_level2_channel_cuts_off_at_von_outside_the_ngspice_dialect() {
+fn level2_channel_cutoff_is_native_unless_the_spice3_model_is_requested() {
     use rspice_core::config::SpiceDialect;
     // A CircuitSim90 voter enhancement device at 125 C with NFS=0, at
     // VGS = 0.2 V: above VBIN (0.13 V), below VON (0.41 V). QSPICE and
@@ -1644,19 +1656,28 @@ M1 a g 0 0 NENH L=2u W=7u
 ",
     )
     .unwrap();
-    let drain = |dialect: SpiceDialect| {
-        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+    let drain = |config: SimulationConfig| {
+        let dialect = config.spice_dialect;
+        Engine::new(config)
             .run_dc_op(&netlist)
             .unwrap_or_else(|err| panic!("{dialect:?}: {err}"))
             .branch_current_named("VA")
             .expect("drain source current")
     };
-    let default = drain(SpiceDialect::BestAvailable);
+    let default = drain(SimulationConfig::default());
     assert!(
         (default + 8.936e-10).abs() <= 1.0e-3 * 8.936e-10,
         "I(VA) = {default:e}, QSPICE and LTspice -8.936e-10"
     );
-    let ngspice = drain(SpiceDialect::Ngspice);
+    // All dimensions are explicit and the deck uses no sheet resistance.
+    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let current = drain(SimulationConfig::default().with_spice_dialect(dialect));
+        assert_eq!(current.to_bits(), default.to_bits(), "{dialect:?}");
+    }
+    let ngspice = drain(SimulationConfig {
+        classic_mos_model: ClassicMosModel::Spice3,
+        ..Default::default()
+    });
     assert!(
         (ngspice + 1.81008e-6).abs() <= 1.0e-4 * 1.81008e-6,
         "I(VA) = {ngspice:e}, ngspice-46 -1.81008e-6"
@@ -2420,8 +2441,8 @@ fn mos6_and_bsim2_default_their_diffusion_squares_as_ltspice_and_ngspice() {
 /// source on the drain: 1.0005e-9 S across the channel (LTspice 1e-9 S).
 /// LTspice carries no channel shunt at level 6, and QSPICE has no level 6.
 #[test]
-fn a_classic_channel_carries_gmin_outside_the_ngspice_and_xyce_dialects() {
-    use rspice_core::engine::SpiceDialect;
+fn only_the_native_classic_channel_carries_gmin() {
+    use rspice_core::config::SpiceDialect;
     const GMIN: f64 = 1.0e-9;
     const FEED: f64 = 1.0e12;
     for (level, card) in [
@@ -2430,10 +2451,12 @@ fn a_classic_channel_carries_gmin_outside_the_ngspice_and_xyce_dialects() {
         (3, "level=3 vto=0.7 kp=1e-4 tox=2.4e-8"),
         (6, "level=6 vto=0.7"),
     ] {
-        for dialect in [
-            SpiceDialect::BestAvailable,
-            SpiceDialect::Ngspice,
-            SpiceDialect::Xyce,
+        // Keep LEVEL=6 coverage under all three input profiles. The model
+        // override only applies to the classic LEVEL=1..3 devices.
+        for (dialect, classic_mos_model) in [
+            (SpiceDialect::BestAvailable, ClassicMosModel::Native),
+            (SpiceDialect::Ngspice, ClassicMosModel::Spice3),
+            (SpiceDialect::Xyce, ClassicMosModel::Xyce),
         ] {
             // The conductance from m to ground, fed through FEED.
             let conductance = |element: &str| {
@@ -2442,25 +2465,31 @@ fn a_classic_channel_carries_gmin_outside_the_ngspice_and_xyce_dialects() {
                      .model n nmos {card}\n.options gmin={GMIN:e}\n.op\n.end\n"
                 );
                 let netlist = Netlist::parse(&deck).expect("channel GMIN deck parses");
-                let v = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-                    .run_dc_op(&netlist)
-                    .unwrap_or_else(|err| panic!("LEVEL={level} {dialect:?} {element}: {err}"))
-                    .try_voltage_named("m")
-                    .expect("V(m)");
+                let v = Engine::new(SimulationConfig {
+                    spice_dialect: dialect,
+                    classic_mos_model,
+                    ..Default::default()
+                })
+                .run_dc_op(&netlist)
+                .unwrap_or_else(|err| {
+                    panic!("LEVEL={level} {classic_mos_model:?} {element}: {err}")
+                })
+                .try_voltage_named("m")
+                .expect("V(m)");
                 (5.0 - v) / (FEED * v)
             };
             let open = conductance("C1 m 0 1p");
             let channel_and_junction = conductance("M1 m 0 0 0 n w=10u l=1u") - open;
             let two_junctions = conductance("M1 m 0 m 0 n w=10u l=1u") - open;
             let channel = channel_and_junction - two_junctions / 2.0;
-            let expected = if level <= 3 && dialect == SpiceDialect::BestAvailable {
+            let expected = if level <= 3 && classic_mos_model == ClassicMosModel::Native {
                 GMIN
             } else {
                 0.0
             };
             assert!(
                 (channel - expected).abs() <= 1.0e-2 * GMIN,
-                "LEVEL={level} {dialect:?}: drain-source conductance {channel:e}, \
+                "LEVEL={level} {classic_mos_model:?}: drain-source conductance {channel:e}, \
                  expected {expected:e}"
             );
         }
