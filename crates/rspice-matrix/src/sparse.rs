@@ -1522,6 +1522,73 @@ fn stamped_system_residual(
     residual: &mut Vec<Value>,
     operation: RealSolveOp,
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: the processor has FMA, the one requirement of the call.
+        return unsafe {
+            stamped_system_residual_fma(
+                csc,
+                residual_layout,
+                values,
+                values_lo,
+                solution,
+                rhs,
+                residual,
+                operation,
+            )
+        };
+    }
+    stamped_system_residual_impl(
+        csc,
+        residual_layout,
+        values,
+        values_lo,
+        solution,
+        rhs,
+        residual,
+        operation,
+    )
+}
+
+/// [`stamped_system_residual_impl`] compiled with fused multiply-add instructions. Without them
+/// each `mul_add` calls the C library, which rounds the same.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+#[allow(clippy::too_many_arguments)]
+fn stamped_system_residual_fma(
+    csc: &SymbolicSparseColMat<usize>,
+    residual_layout: &ResidualLayout,
+    values: &[Value],
+    values_lo: &[Value],
+    solution: &[Value],
+    rhs: &[Value],
+    residual: &mut Vec<Value>,
+    operation: RealSolveOp,
+) -> bool {
+    stamped_system_residual_impl(
+        csc,
+        residual_layout,
+        values,
+        values_lo,
+        solution,
+        rhs,
+        residual,
+        operation,
+    )
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn stamped_system_residual_impl(
+    csc: &SymbolicSparseColMat<usize>,
+    residual_layout: &ResidualLayout,
+    values: &[Value],
+    values_lo: &[Value],
+    solution: &[Value],
+    rhs: &[Value],
+    residual: &mut Vec<Value>,
+    operation: RealSolveOp,
+) -> bool {
     #[inline]
     fn subtract_term(sum: &mut Value, tail: &mut Value, value: Value, lo: Value, x: Value) {
         let product = -(value * x);
@@ -2158,6 +2225,88 @@ fn fast_componentwise_acceptance_block(
 
 #[allow(clippy::too_many_arguments)]
 fn compensated_componentwise_backward_error(
+    csc: &SymbolicSparseColMat<usize>,
+    residual_layout: Option<&ResidualLayout>,
+    values: &[Value],
+    solution: &[Value],
+    rhs: &[Value],
+    denominator_floor: Option<&[Value]>,
+    residual: &mut Vec<Value>,
+    denominator: &mut Vec<Value>,
+    compensation: &mut Vec<Value>,
+    row_nnz: &mut Vec<usize>,
+    operation: RealSolveOp,
+) -> Result<BackwardError, SolverError> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: the processor has FMA, the one requirement of the call.
+        return unsafe {
+            compensated_componentwise_backward_error_fma(
+                csc,
+                residual_layout,
+                values,
+                solution,
+                rhs,
+                denominator_floor,
+                residual,
+                denominator,
+                compensation,
+                row_nnz,
+                operation,
+            )
+        };
+    }
+    compensated_componentwise_backward_error_impl(
+        csc,
+        residual_layout,
+        values,
+        solution,
+        rhs,
+        denominator_floor,
+        residual,
+        denominator,
+        compensation,
+        row_nnz,
+        operation,
+    )
+}
+
+/// [`compensated_componentwise_backward_error_impl`] compiled with fused multiply-add instructions. Without them
+/// each `mul_add` calls the C library, which rounds the same.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+#[allow(clippy::too_many_arguments)]
+fn compensated_componentwise_backward_error_fma(
+    csc: &SymbolicSparseColMat<usize>,
+    residual_layout: Option<&ResidualLayout>,
+    values: &[Value],
+    solution: &[Value],
+    rhs: &[Value],
+    denominator_floor: Option<&[Value]>,
+    residual: &mut Vec<Value>,
+    denominator: &mut Vec<Value>,
+    compensation: &mut Vec<Value>,
+    row_nnz: &mut Vec<usize>,
+    operation: RealSolveOp,
+) -> Result<BackwardError, SolverError> {
+    compensated_componentwise_backward_error_impl(
+        csc,
+        residual_layout,
+        values,
+        solution,
+        rhs,
+        denominator_floor,
+        residual,
+        denominator,
+        compensation,
+        row_nnz,
+        operation,
+    )
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn compensated_componentwise_backward_error_impl(
     csc: &SymbolicSparseColMat<usize>,
     residual_layout: Option<&ResidualLayout>,
     values: &[Value],
