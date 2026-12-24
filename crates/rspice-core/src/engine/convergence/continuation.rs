@@ -788,7 +788,9 @@ impl Engine {
                         )
                     },
                 );
-                circuit.enforce_dc_ideal_voltage_constraints(&mut new_solution)?;
+                if new_solution != raw_solution {
+                    circuit.enforce_dc_ideal_voltage_constraints(&mut new_solution)?;
+                }
                 Self::reset_nonfinite_values(&mut new_solution);
 
                 let converged = self.node_voltage_convergence_met(
@@ -1528,7 +1530,9 @@ impl Engine {
                     || self.b3soi_limiter_owns_global_damping(circuit),
                 |trial| self.nonlinear_merit_at_gmin_stage(circuit, matrix, trial, stage),
             );
-            circuit.enforce_dc_ideal_voltage_constraints(&mut new_solution)?;
+            if new_solution != raw_solution {
+                circuit.enforce_dc_ideal_voltage_constraints(&mut new_solution)?;
+            }
             Self::reset_nonfinite_values(&mut new_solution);
 
             let voltage_converged =

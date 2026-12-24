@@ -2231,11 +2231,10 @@ impl Engine {
             // semiconductor nonlinearities, but it can unnecessarily throttle
             // behavioral-only fixed-point updates (e.g., B-source macros that
             // legitimately require kilovolt-level solution jumps).
-            let should_project_damped_constraints =
-                requires_conservative_nonlinear_limiting && !junction_owns_steps;
+            let damps_steps = requires_conservative_nonlinear_limiting && !junction_owns_steps;
             let mut damped_solution;
-            let mut blends_step = should_project_damped_constraints;
-            let new_solution = if should_project_damped_constraints {
+            let mut blends_step = false;
+            let new_solution = if damps_steps {
                 damped_solution = self.apply_damping_strategy_for_circuit(
                     circuit.has_b3soi_devices(),
                     &circuit.non_electrical_state_mask(),
@@ -2247,6 +2246,7 @@ impl Engine {
                     junction_owns_steps,
                     |trial| self.nonlinear_merit(circuit, matrix, trial),
                 );
+                blends_step = damped_solution != raw_solution;
                 &mut damped_solution
             } else if line_searches_veriloga_steps {
                 damped_solution =
@@ -3881,6 +3881,7 @@ impl Engine {
                 self.refine_newton_solution(circuit, matrix, &rhs, &mut raw_solution);
             }
             let mut damped_solution;
+            let mut blends_step = false;
             let new_solution = if !node_constraints.is_empty() && junction_owns_steps {
                 // Hard clamps can produce enormous updates in the remaining
                 // compact-model internal nodes. Bound the electrical step,
@@ -3892,6 +3893,7 @@ impl Engine {
                     &raw_solution,
                     Self::MAX_DELTA_VOLTAGE_LIMIT,
                 );
+                blends_step = damped_solution != raw_solution;
                 &mut damped_solution
             } else if requires_conservative_nonlinear_limiting && !junction_owns_steps
                 || line_searches_veriloga_steps
@@ -3938,11 +3940,14 @@ impl Engine {
                         merit,
                     )
                 };
+                blends_step = damped_solution != raw_solution;
                 &mut damped_solution
             } else {
                 &mut raw_solution
             };
-            circuit.enforce_ideal_voltage_constraints(new_solution, time)?;
+            if blends_step {
+                circuit.enforce_ideal_voltage_constraints(new_solution, time)?;
+            }
             Self::reset_nonfinite_values(new_solution);
             if let Some(voltage_box) = &voltage_box {
                 voltage_box.project(new_solution);
@@ -4304,6 +4309,63 @@ mod correction_constraint_tests {
             .find(|(name, _)| name.eq_ignore_ascii_case(node))
             .map(|&(_, value)| value)
             .unwrap()
+    }
+
+    /// A loop of gain 1e4 holds the drain of a power MOSFET at 10 V. Its
+    /// output is 1e4 times a drain voltage rounded at 2 fV: recomputed after
+    /// a solve, it left 20 pV across the gate resistor and a gate current
+    /// above ABSTOL, so no walk could finish below a few ohms.
+    #[test]
+    fn a_high_gain_loop_solves_through_any_gate_resistance() {
+        let mut failed = Vec::new();
+        for resistance in [0.1, 0.5, 1.0, 1.58, 2.0, 10.0] {
+            for temperature in [-55, 25, 150] {
+                let deck = format!(
+                    "* loop\n.model power VDMOS(VTO=2.364 KP=344.1m LAMBDA=2m THETA=215.1m\n\
+                     + MTRIODE=1.583 KSUBTHRES=197.4m RD=273.3m TRD1=15.94m TRD2=69u RS=287.3m\n\
+                     + VTOTC=-3.621m IS=1.14p N=1.147 RB=137.5m BV=65.8 IBV=10u RG={resistance})\n\
+                     ID 0 d 0.2\nVR r 0 10\nEG g 0 d r 1e4\nM1 d g 0 0 power\n\
+                     .temp {temperature}\n.op\n.end\n"
+                );
+                let netlist = crate::netlist::Netlist::parse(&deck).unwrap();
+                let engine = Engine::default().resolved_for_netlist(&netlist);
+                let mut circuit = engine.build_circuit(&netlist).unwrap();
+                let mut matrix = engine.build_matrix(&circuit).unwrap();
+                circuit.link_indices(&matrix);
+                let drain = circuit.get_node_by_name("d").unwrap() - 1;
+                let transient = engine.solve_nonlinear_transient_op_with_node_hints_and_abort(
+                    &mut circuit,
+                    &mut matrix,
+                    0.0,
+                    &StartupVoltageHints {
+                        constraints: Vec::new(),
+                        has_nodesets: false,
+                    },
+                    &[],
+                    &crate::NoAbort,
+                );
+                let direct = engine.run_dc_op(&netlist).map(|result| {
+                    let names = result.node_names.iter();
+                    voltage(
+                        &names.cloned().zip(result.node_voltages).collect::<Vec<_>>(),
+                        "d",
+                    )
+                });
+                let solved = [
+                    ("DC", direct),
+                    ("transient", transient.map(|point| point.values[drain])),
+                ];
+                for (analysis, drain) in solved {
+                    match drain {
+                        Ok(drain) if (drain - 10.0).abs() < 1e-3 => {}
+                        other => failed.push(format!(
+                            "{analysis}, {resistance} ohm, {temperature} C: {other:?}"
+                        )),
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     /// ngspice solves its operating point at CKTdiagGmin = 0, so a current

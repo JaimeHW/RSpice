@@ -385,7 +385,9 @@ impl Engine {
                     )
                 },
             );
-            if (source_scale - 1.0).abs() <= 1.0e-12 {
+            if new_solution == raw_solution {
+                // The step was taken whole and satisfies its source rows.
+            } else if (source_scale - 1.0).abs() <= 1.0e-12 {
                 circuit.enforce_dc_ideal_voltage_constraints(&mut new_solution)?;
             } else {
                 circuit
