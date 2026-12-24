@@ -363,13 +363,15 @@ pub fn fit(
     // other, one for each arrival. Other data takes many poles either way,
     // and is given them.
     let few = Some(TRIAL_ORDER);
-    let whole = |extraction| {
-        attempt(samples, options, extraction, None, abort)
-            .map(|attempt| attempt.expect("a fit without an order limit gives a model"))
+    let tried = |extraction| {
+        let tries = Tries::default();
+        attempt(samples, options, extraction, few, tries, abort)
     };
-    let served = |extraction| -> Result<Option<Attempt>, FitError> {
-        Ok(attempt(samples, options, extraction, few, abort)?
-            .filter(|outcome| outcome.serves(options)))
+    let whole = |extraction, tries: Tries| -> Result<Attempt, FitError> {
+        let tries = tries.without_limit();
+        let tries = attempt(samples, options, extraction, None, tries, abort)?;
+        let best = tries.best;
+        Ok(best.expect("a fit without an order limit gives a model"))
     };
     let has_delay = options.extract_delay
         && Problem::new(samples, options, Extraction::One, None)?
@@ -377,21 +379,27 @@ pub fn fit(
             .iter()
             .flatten()
             .any(|&tau| tau > 0.0);
+    let serves = |outcome: &mut Attempt| outcome.serves(options);
     let mut outcome = None;
-    // The search without a delay or a limit, where it has been made.
-    let mut plain = None;
+    // The fits without a delay and with one.
+    let (mut plain, mut delayed) = (Tries::default(), Tries::default());
+    // The best of the first, where no limit held them.
+    let mut free = None;
     if has_delay {
-        outcome = served(Extraction::None)?;
+        plain = tried(Extraction::None)?;
+        outcome = plain.best.take_if(serves);
         if outcome.is_none() {
-            outcome = served(Extraction::One)?;
+            delayed = tried(Extraction::One)?;
+            outcome = delayed.best.take_if(serves);
         }
     } else if options.extract_delay && options.order.is_none() {
-        plain = match attempt(samples, options, Extraction::None, few, abort)? {
-            Some(outcome) if !outcome.limited => Some(outcome),
-            Some(outcome) if outcome.serves(options) => Some(whole(Extraction::None)?),
-            _ => None,
-        };
-        outcome = plain.take_if(|outcome| outcome.serves(options));
+        plain = tried(Extraction::None)?;
+        if !plain.limited {
+            free = plain.best.take();
+        } else if plain.best.as_ref().is_some_and(|best| best.serves(options)) {
+            free = Some(whole(Extraction::None, std::mem::take(&mut plain))?);
+        }
+        outcome = free.take_if(serves);
     }
     if outcome.is_none() && options.extract_delay && options.order.is_none() {
         outcome = arriving(samples, options, abort)?;
@@ -399,12 +407,12 @@ pub fn fit(
     let outcome = match outcome {
         Some(outcome) => outcome,
         None => {
-            let mut outcome = match plain {
+            let mut outcome = match free {
                 Some(outcome) => outcome,
-                None => whole(Extraction::None)?,
+                None => whole(Extraction::None, plain)?,
             };
             if has_delay && !outcome.serves(options) {
-                let delayed = whole(Extraction::One)?;
+                let delayed = whole(Extraction::One, delayed)?;
                 if delayed.better_than(&outcome) {
                     outcome = delayed;
                 }
@@ -496,7 +504,8 @@ fn arriving(
             let any = f64::INFINITY;
             let extraction = Extraction::Each(&arrivals, &poles);
             let limit = Some(TRIAL_ORDER);
-            let tried = attempt_at(samples, (&fitted, options), extraction, limit, any, abort)?;
+            let asked = (&fitted, options);
+            let tried = attempt_at(samples, asked, extraction, &mut None, limit, any, abort)?;
             let Tried::Model(candidate) = tried else {
                 continue;
             };
@@ -538,7 +547,7 @@ fn follow(
     let problem = Problem::new(samples, options, extraction, Some(TRIAL_ORDER))?;
     let fitted = match near {
         Some(poles) => problem.settle_poles(&mut poles.to_vec(), 5, abort),
-        None => problem.fit_order(options, abort),
+        None => problem.fit_order(options, &mut None, abort),
     };
     match fitted {
         Ok((model, report)) if report.worst_error <= 1.0 => Ok(Ok(model)),
@@ -719,34 +728,117 @@ enum Tried {
     },
 }
 
+/// The fits [`attempt`] has made of the samples, each at half the tolerance of
+/// the one before.
+struct Tries {
+    /// The best of their models.
+    best: Option<Attempt>,
+    /// The share of the tolerance the next is fitted within.
+    scale: f64,
+    /// The last one's search for the order, against that share.
+    met: Option<Met>,
+    /// Whether the limit on the order kept one from an order it would have
+    /// tried. Where it did not, these are what fits without one come to.
+    limited: bool,
+    /// Whether it did so to one that still met its tolerance.
+    cut_short: bool,
+}
+
+impl Default for Tries {
+    fn default() -> Self {
+        Self {
+            best: None,
+            scale: 1.0,
+            met: None,
+            limited: false,
+            cut_short: false,
+        }
+    }
+}
+
+impl Tries {
+    /// Those of these that fits without a limit on the order come to.
+    fn without_limit(self) -> Self {
+        if self.cut_short {
+            return Self::default();
+        }
+        Self {
+            limited: false,
+            ..self
+        }
+    }
+}
+
+/// A search for the order that met its tolerance, no limit on the order in
+/// its way.
+///
+/// Another within half of it, on the same data from the same poles, makes the
+/// same models to the last bit until one of them misses: half the tolerance
+/// doubles every weight, which scales both sides of every least-squares
+/// problem alike, and the errors with them. It goes on from the first that
+/// does.
+struct Met {
+    /// The delays the data was fitted with.
+    delays: Vec<Vec<f64>>,
+    /// How many poles the search started with.
+    first: usize,
+    /// The search where the round began that met the tolerance.
+    last: Search,
+    model: RationalModel,
+    report: FitReport,
+    /// The largest error of the models that met it, those between that round's
+    /// and the final one among them.
+    most: f64,
+}
+
+impl Met {
+    /// This, against half the tolerance.
+    fn at_half(mut self) -> Self {
+        for report in [&mut self.report, &mut self.last.best.1] {
+            report.worst_error *= 2.0;
+            report.rms_error *= 2.0;
+        }
+        for (worst, rms) in &mut self.last.history {
+            *worst *= 2.0;
+            *rms *= 2.0;
+        }
+        self.most *= 2.0;
+        self
+    }
+}
+
+/// A search for the order between two of its rounds.
+#[derive(Clone)]
+struct Search {
+    /// The poles the next round starts from.
+    poles: Vec<Pole>,
+    /// The closest model so far, and how close it comes.
+    best: (RationalModel, FitReport),
+    /// Each round's worst and root-mean-square errors.
+    history: Vec<(f64, f64)>,
+    /// The largest order known to miss the tolerance.
+    short: usize,
+}
+
 /// Fit the samples as `options` asks and settle the model's passivity. A
 /// model of passive data that enforcement moves past the tolerance is fitted
 /// again at half the tolerance, which leaves enforcement more room and
 /// usually less to do, for as long as the data can be followed more closely;
 /// one within it that enforcement moves off the data's DC value, for as long
-/// as the tighter fit gains less to begin with.
+/// as the tighter fit gains less to begin with. It goes on from what `tries`
+/// have come to.
 ///
 /// With a `limit` the automatic order stops there as well as at the data's
-/// own, and a fit that misses the tolerance by then is `None`: another model
+/// own, and a fit that misses the tolerance by then gives no model: another
 /// takes its place, and making this one passive could take minutes.
 fn attempt(
     samples: &Samples<'_>,
     options: &FitOptions,
     extraction: Extraction<'_>,
     limit: Option<usize>,
+    mut tries: Tries,
     abort: &dyn AbortSignal,
-) -> Result<Option<Attempt>, FitError> {
-    let at = |fitted: &FitOptions, below| {
-        attempt_at(samples, (fitted, options), extraction, limit, below, abort)
-    };
-    let any = f64::INFINITY;
-    let Tried::Model(best) = at(options, any)? else {
-        return Ok(None);
-    };
-    let mut best = *best;
-    if options.order.is_some() || best.needs_no_other(options) {
-        return Ok(Some(best));
-    }
+) -> Result<Tries, FitError> {
     // A model made passive only beyond the tolerance is fitted again more
     // tightly. The data hold more of the network than the looser fit
     // needed, often resonances just past the band whose poles the looser
@@ -755,40 +847,48 @@ fn attempt(
     // be followed more closely; once a fit cannot meet its tolerance, a
     // tighter one cannot either. For a DC value alone, a tighter fit further
     // from passive than the one at hand is not worth its enforcement.
-    let mut scale = 1.0;
-    let mut limited = best.limited;
-    while !best.sound() {
-        scale *= 0.5;
-        let tighter = options.tighter(scale);
-        let below = if best.within() { best.gain } else { any };
-        let candidate = match at(&tighter, below)? {
-            Tried::Model(candidate) => candidate,
-            Tried::Further { limited: held } => {
-                limited |= held;
+    let done = |best: &Attempt| options.order.is_some() || best.needs_no_other(options);
+    while !tries.best.as_ref().is_some_and(done) {
+        let tighter = options.tighter(tries.scale);
+        let below = match &tries.best {
+            Some(best) if best.within() => best.gain,
+            _ => f64::INFINITY,
+        };
+        let asked = (&tighter, options);
+        let met = &mut tries.met;
+        let candidate = match attempt_at(samples, asked, extraction, met, limit, below, abort)? {
+            Tried::Model(candidate) => *candidate,
+            Tried::Further { limited } => {
+                tries.limited |= limited;
                 break;
             }
         };
-        limited |= candidate.limited;
+        tries.limited |= candidate.limited;
+        tries.cut_short |= candidate.limited;
+        tries.scale *= 0.5;
+        tries.met = tries.met.map(Met::at_half);
         let fitted = candidate.fitted;
-        if candidate.better_than(&best) {
-            best = *candidate;
-        }
+        let last = tries.best.take();
+        tries.best = last
+            .filter(|last| !candidate.better_than(last))
+            .or(Some(candidate));
         if !fitted {
             break;
         }
     }
-    best.limited = limited;
-    Ok(Some(best))
+    Ok(tries)
 }
 
 /// Fit the samples within `fitted`'s tolerance, settle the model's
-/// passivity, and measure the final model against `measured`'s. `None` when
-/// the fit misses its tolerance at an order `limit`, or gains `below` or more
-/// before it is made passive.
+/// passivity, and measure the final model against `measured`'s. The search for
+/// the order goes on from the one `met`, which it then takes the place of. No
+/// model when the fit misses its tolerance at an order `limit`, or gains
+/// `below` or more before it is made passive.
 fn attempt_at(
     samples: &Samples<'_>,
     (fitted, measured): (&FitOptions, &FitOptions),
     extraction: Extraction<'_>,
+    met: &mut Option<Met>,
     limit: Option<usize>,
     below: f64,
     abort: &dyn AbortSignal,
@@ -811,7 +911,7 @@ fn attempt_at(
     };
     let mut problem = Problem::new(samples, options, extraction, limit)?;
     problem.room = room;
-    let mut outcome = problem.fit_order(options, abort);
+    let mut outcome = problem.fit_order(options, met, abort);
     // Far above the band a model is its constant term. A model of passive
     // data whose constant could gain there is fitted again around one that
     // cannot.
@@ -825,7 +925,7 @@ fn attempt_at(
             model.and_then(|model| passivity::bounded_constant(model, problem.margin))
         {
             problem.fixed_constant = Some(constant);
-            outcome = problem.fit_order(options, abort);
+            outcome = problem.fit_order(options, &mut None, abort);
         }
     }
     let fitted = outcome.is_ok();
@@ -1346,10 +1446,14 @@ impl Problem {
         }
     }
 
-    /// The smallest model within tolerance, or the fixed order's model.
+    /// The smallest model within tolerance, or the fixed order's model. The
+    /// automatic order's search goes on from the one `met` where that made the
+    /// same models up to there, and takes its place unless the limit on the
+    /// order changed it.
     fn fit_order(
         &self,
         options: &FitOptions,
+        met: &mut Option<Met>,
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
         let supported = self.largest_order();
@@ -1364,48 +1468,77 @@ impl Problem {
             return self.settle_poles(&mut poles, 10, abort);
         }
         // A constant first: an attenuator or a thru needs no poles.
-        let (mut best_model, mut best_report, _) = self.identify(&[], abort)?;
-        if best_report.worst_error <= 1.0 {
-            return Ok((best_model, best_report));
+        let (model, report, _) = self.identify(&[], abort)?;
+        if report.worst_error <= 1.0 {
+            return Ok((model, report));
         }
+        let missed = |(model, report)| FitError::NotReached {
+            model: Box::new(model),
+            report: Box::new(report),
+        };
         if largest == 0 {
-            return Err(FitError::NotReached {
-                model: Box::new(best_model),
-                report: Box::new(best_report),
-            });
+            return Err(missed((model, report)));
         }
         // The search starts with a pole for each turn the data makes: a
         // response that ripples across the band gains little from fewer. Where
         // the ripple is one arrival against another their delays make it, and
         // the search starts with a pair.
         let turns = if self.has_arrivals() { 2 } else { self.turns() };
-        let mut poles = self.starting_poles(turns.clamp(2, largest.max(2)).min(largest));
+        let first = turns.clamp(2, largest.max(2)).min(largest);
         if largest < supported && turns > largest {
             self.limited.set(true);
         }
-        // Each round's worst and root-mean-square errors.
-        let mut history: Vec<(f64, f64)> = Vec::new();
-        // The largest order known to miss the tolerance.
-        let mut short = 0;
+        let known = met
+            .as_ref()
+            .filter(|met| met.first == first && self.start.is_empty() && self.has_delays(met));
+        let mut search = match known {
+            Some(known) if known.most <= 1.0 => {
+                return Ok((known.model.clone(), known.report.clone()));
+            }
+            Some(known) => known.last.clone(),
+            None => Search {
+                poles: self.starting_poles(first),
+                best: (model, report),
+                history: Vec::new(),
+                short: 0,
+            },
+        };
         if !self.start.is_empty() {
             // No fewer were enough where these come from.
-            poles = self.start.clone();
-            short = basis::order(&poles) - 1;
+            search.poles = self.start.clone();
+            search.short = basis::order(&search.poles) - 1;
         }
         loop {
+            let last = search.clone();
+            let Search {
+                poles,
+                best,
+                history,
+                short,
+            } = &mut search;
             let iterations = if history.is_empty() { 10 } else { 5 };
-            let (model, report) = self.settle_poles(&mut poles, iterations, abort)?;
+            let (model, report) = self.settle_poles(poles, iterations, abort)?;
             let rms = report.rms_error;
-            if report.worst_error < best_report.worst_error {
-                best_model = model;
-                best_report = report;
+            if report.worst_error < best.1.worst_error {
+                *best = (model, report);
             }
-            if best_report.worst_error <= 1.0 {
-                return self.back_off(best_model, best_report, short, abort);
+            if best.1.worst_error <= 1.0 {
+                let (model, report, most) = self.back_off(search.best, search.short, abort)?;
+                if !self.limited.get() {
+                    *met = Some(Met {
+                        delays: self.delays.clone(),
+                        first,
+                        last,
+                        model: model.clone(),
+                        report: report.clone(),
+                        most,
+                    });
+                }
+                return Ok((model, report));
             }
-            history.push((best_report.worst_error, rms));
-            let order = basis::order(&poles);
-            short = short.max(order);
+            history.push((best.1.worst_error, rms));
+            let order = basis::order(poles);
+            *short = order.max(*short);
             // Stop when the order is the data's limit, or when four more
             // rounds of poles improved neither the worst error nor the
             // overall one by a tenth. A response that ripples over the whole
@@ -1421,10 +1554,7 @@ impl Problem {
                 self.limited.set(true);
             }
             if order >= largest || stalled {
-                return Err(FitError::NotReached {
-                    model: Box::new(best_model),
-                    report: Box::new(best_report),
-                });
+                return Err(missed(search.best));
             }
             // The order grows by half again each round, so a response that
             // needs many poles reaches them in a few rounds.
@@ -1433,13 +1563,14 @@ impl Problem {
             if more == 0 {
                 poles.push(Pole::Real(-self.lowest_omega()));
             } else {
-                self.add_poles(&mut poles, &best_model, more);
+                self.add_poles(poles, &best.0, more);
             }
         }
     }
 
     /// The smallest model within tolerance between `short`, an order known
-    /// to miss it, and `model`'s: the order grows by half again each round,
+    /// to miss it, and that of `best`, and the largest error of any that was
+    /// within it on the way: the order grows by half again each round,
     /// so the round that reaches the tolerance can overshoot it by many
     /// poles, which the data then barely determines. The poles whose terms
     /// weigh least over the samples go, and the rest are relocated, while
@@ -1447,12 +1578,11 @@ impl Problem {
     /// time, then half as many where that is too many, down to one.
     fn back_off(
         &self,
-        model: RationalModel,
-        report: FitReport,
+        mut best: (RationalModel, FitReport),
         short: usize,
         abort: &dyn AbortSignal,
-    ) -> Result<(RationalModel, FitReport), FitError> {
-        let mut best = (model, report);
+    ) -> Result<(RationalModel, FitReport, f64), FitError> {
+        let mut within = best.1.worst_error;
         // The most poles to take away at once, by their states.
         let mut most = usize::MAX;
         loop {
@@ -1509,6 +1639,7 @@ impl Problem {
             let single = poles.len() - fewer.len() == 1;
             let (model, report) = self.settle_poles(&mut fewer, 5, abort)?;
             if report.worst_error <= 1.0 {
+                within = report.worst_error.max(within);
                 best = (model, report);
             } else if single {
                 break;
@@ -1516,7 +1647,14 @@ impl Problem {
                 most = states / 2;
             }
         }
-        Ok(best)
+        Ok((best.0, best.1, within))
+    }
+
+    /// Whether `met` was a search of this data: the samples are the same, and
+    /// so are the delays taken out of them.
+    fn has_delays(&self, met: &Met) -> bool {
+        let same = |(a, b): (&Vec<f64>, &Vec<f64>)| same_bits(a, b);
+        self.delays.iter().zip(&met.delays).all(same)
     }
 
     /// Relocate `poles` up to `iterations` times, keeping the best model seen.

@@ -599,6 +599,37 @@ fn a_gain_between_two_turns_of_a_delay_is_found() {
     );
 }
 
+/// A search for the order that goes on from one within twice its tolerance
+/// comes to the same model, to the last bit, as one from the start: where the
+/// models of the last are close enough for it too, and where they are not.
+#[test]
+fn a_tighter_search_goes_on_from_the_last_with_the_same_bits() {
+    let frequencies = linear_grid(1e6, 1e9, 100);
+    let matrices: Vec<_> = frequencies.iter().map(|&f| line(5.0, 1e-4, f)).collect();
+    let samples = Samples {
+        ports: 2,
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: None,
+    };
+    let mut met: Option<Met> = None;
+    let (mut same, mut further) = (0, 0);
+    for halvings in 0..8 {
+        let options = FitOptions::default().tighter(0.5_f64.powi(halvings));
+        let problem = Problem::new(&samples, &options, Extraction::None, None).unwrap();
+        met = met.map(Met::at_half);
+        match &met {
+            Some(met) if met.most <= 1.0 => same += 1,
+            Some(_) => further += 1,
+            None => {}
+        }
+        let on = problem.fit_order(&options, &mut met, &NoAbort).unwrap();
+        let anew = problem.fit_order(&options, &mut None, &NoAbort).unwrap();
+        assert_eq!(on, anew, "{halvings}");
+    }
+    assert!(same > 0 && further > 0, "{same} {further}");
+}
+
 #[test]
 fn an_abort_stops_the_fit() {
     let frequencies = linear_grid(1e6, 1e9, 50);
