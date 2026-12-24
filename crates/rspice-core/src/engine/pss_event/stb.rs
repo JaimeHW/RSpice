@@ -117,9 +117,9 @@ impl Engine {
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
                 EVENT_CARRIER,
-                if self.config.spice_dialect == crate::SpiceDialect::Xyce {
-                    "The loop gain cannot be measured under the Xyce dialect around a steady \
-                     state in which switches change. Run the deck in the default dialect to \
+                if self.config.resolved_numerical_policy().periodic == crate::config::PeriodicPolicy::Xyce {
+                    "The loop gain cannot be measured with the Xyce periodic solver around a steady \
+                     state in which switches change. Run the deck with the native periodic solver to \
                      measure it."
                 } else {
                     "The loop gain cannot yet be measured around this steady state: a device \

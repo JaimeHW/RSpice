@@ -2,7 +2,9 @@
 
 use super::continuation::SourceContinuationPolicy;
 use super::*;
+#[cfg(test)]
 use crate::SpiceDialect;
+use crate::config::NonlinearPolicy;
 use crate::engine::core::{StartupVoltageConstraint, StartupVoltageHints};
 
 /// How many deficient rows the prose names before it summarizes the rest.
@@ -270,7 +272,7 @@ impl Engine {
     pub(in crate::engine) fn generated_rows_are_physical(&self, circuit: &CircuitData) -> bool {
         #[cfg(feature = "veriloga-builtins-base")]
         {
-            self.config.spice_dialect == SpiceDialect::Xyce
+            self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
                 && circuit.has_generated_veriloga_devices()
         }
         #[cfg(not(feature = "veriloga-builtins-base"))]
@@ -589,7 +591,8 @@ impl Engine {
     ) -> Result<Vec<Value>, SimulationError> {
         let node_hints = &hints.constraints;
         let size = circuit.matrix_size();
-        let xyce_zero_start = self.config.spice_dialect == crate::engine::SpiceDialect::Xyce;
+        let xyce_zero_start =
+            self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce;
         let entry_state = xyce_zero_start.then(|| circuit.nonlinear_state_snapshot());
         // Xyce's DCOP Newton solve starts from the zero global solution,
         // takes its full limited step (`NoGainProjection::Unprojected`) and
@@ -2338,7 +2341,7 @@ impl Engine {
                     });
             std::mem::swap(&mut solution, new_solution);
             if voltage_converged && device_converged && nonlinear_residual_converged {
-                if self.config.spice_dialect != crate::engine::SpiceDialect::Xyce
+                if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
                     && let Some(refined) =
                         self.refine_fallback_candidate(circuit, matrix, &solution, abort)?
                 {
@@ -2655,7 +2658,9 @@ impl Engine {
                 abort,
             ) {
                 Err(dynamic)
-                    if self.config.spice_dialect != SpiceDialect::Xyce && !abort.is_aborted() =>
+                    if self.config.resolved_numerical_policy().nonlinear
+                        != NonlinearPolicy::Xyce
+                        && !abort.is_aborted() =>
                 {
                     circuit.restore_nonlinear_state(gmin_state.clone());
                     log::info!(
@@ -3234,12 +3239,14 @@ impl Engine {
         node_constraints: &[StartupVoltageConstraint],
         abort: &dyn AbortSignal,
     ) -> Result<TransientOperatingPointSolution, SimulationError> {
-        let nodal_gmin =
-            if self.config.spice_dialect == SpiceDialect::Xyce && !node_constraints.is_empty() {
-                0.0
-            } else {
-                self.transient_operating_point_nodal_gmin_floor(circuit)
-            };
+        let nodal_gmin = if self.config.resolved_numerical_policy().nonlinear
+            == NonlinearPolicy::Xyce
+            && !node_constraints.is_empty()
+        {
+            0.0
+        } else {
+            self.transient_operating_point_nodal_gmin_floor(circuit)
+        };
         let primary = self.solve_linear_transient_constraint_system(
             circuit,
             matrix,
@@ -3404,7 +3411,8 @@ impl Engine {
         // conducting channels instead. Levels that rest on an assumption wait
         // until the linear start has failed; a requested initial state is
         // never replaced.
-        let mut rails = (self.config.spice_dialect != SpiceDialect::Xyce
+        let mut rails = (self.config.resolved_numerical_policy().nonlinear
+            != NonlinearPolicy::Xyce
             && !circuit.dc_nodal_floor_retained
             && !hints.has_nodesets
             && hints.constraints.is_empty()
@@ -3460,7 +3468,7 @@ impl Engine {
             },
         ) {
             Some(solution) => solution,
-            None if self.config.spice_dialect == SpiceDialect::Xyce
+            None if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
                 && circuit.has_xyce_core_inductors() =>
             {
                 // Xyce permits a zero-valued transient source in parallel with
@@ -3498,7 +3506,7 @@ impl Engine {
         // voltage per iteration, and its exponential conductance leaves the
         // matrix singular before the walk arrives. A failed zero start
         // retries from the linear seed.
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             let entry_state = circuit.nonlinear_state_snapshot();
             let zero_start = TransientOpStart {
                 time,
@@ -3697,12 +3705,14 @@ impl Engine {
         } = start;
         let node_hints = &hints.constraints;
         let size = circuit.matrix_size();
-        let gmin_floor =
-            if self.config.spice_dialect == SpiceDialect::Xyce && !node_hints.is_empty() {
-                0.0
-            } else {
-                self.transient_operating_point_nodal_gmin_floor(circuit)
-            };
+        let gmin_floor = if self.config.resolved_numerical_policy().nonlinear
+            == NonlinearPolicy::Xyce
+            && !node_hints.is_empty()
+        {
+            0.0
+        } else {
+            self.transient_operating_point_nodal_gmin_floor(circuit)
+        };
         let junction_gmin = self.effective_device_junction_gmin(gmin_floor);
 
         Self::seed_node_voltage_hints(circuit, &mut solution, node_hints);
@@ -3839,7 +3849,8 @@ impl Engine {
                 Ok(()) => {}
                 Err(err)
                     if !use_transient_current_seed
-                        && self.config.spice_dialect == SpiceDialect::Xyce
+                        && self.config.resolved_numerical_policy().nonlinear
+                            == NonlinearPolicy::Xyce
                         && circuit.has_xyce_core_inductors() =>
                 {
                     // The regular transient operating-point equations retain

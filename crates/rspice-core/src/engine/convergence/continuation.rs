@@ -1183,7 +1183,9 @@ impl Engine {
     /// operating points QSPICE finds: CircuitSim90 chip2, whose walk crept
     /// between 3e-12 and 1.5e-12 S for 55 s, and Xyce's gstep2.
     fn nodal_gmin_walk(&self) -> GminWalk {
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Ngspice {
+        if self.config.resolved_numerical_policy().nonlinear
+            == crate::config::NonlinearPolicy::Ngspice
+        {
             GminWalk::Dynamic
         } else {
             GminWalk::Nodal

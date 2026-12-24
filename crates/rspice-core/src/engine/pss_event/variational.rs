@@ -704,7 +704,8 @@ impl Orbit<'_> {
         // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
         // derivative no charge at either end carries; its law joins the
         // operators of a forced period instead.
-        let admitted = self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
+        let admitted = self.engine.config.resolved_numerical_policy().periodic
+            != crate::config::PeriodicPolicy::Xyce
             && self.basis.dimension() == image.solution.len() + coordinates
             && charges
             && !circuit.capacitors.has_solution_controlled_values();

@@ -1,7 +1,9 @@
 //! Convergence tolerances, iteration budgets, and voltage-step checks.
 
 use super::*;
+#[cfg(test)]
 use crate::SpiceDialect;
+use crate::config::{NonlinearPolicy, TimestepPolicy};
 
 /// ngspice's `NIiter` floors every Newton call's iteration limit to 100
 /// (`niiter.c`: "some convergence issues that get resolved by increasing max
@@ -118,7 +120,10 @@ impl Engine {
         // every dialect's path, so the multiplier is the dialect's own.
         Self::sanitize_positive_tolerance(
             self.config.resolved_transient_trtol(),
-            self.config.spice_dialect.default_trtol(),
+            self.config
+                .resolved_numerical_policy()
+                .timestep
+                .default_trtol(),
         )
     }
 
@@ -127,13 +132,13 @@ impl Engine {
         self.config
             .transient_lte_reltol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.spice_dialect {
+            .unwrap_or_else(|| match self.config.resolved_numerical_policy().timestep {
                 // Xyce's TIAParams constructor defaults TIMEINT RELTOL to
                 // 1e-3 when the netlist does not provide an explicit option.
                 // This is independent of the nonlinear-solver RELTOL and
                 // controls only local-truncation-error acceptance.
-                SpiceDialect::Xyce => 1.0e-3,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self.voltage_reltol(),
+                TimestepPolicy::Xyce => 1.0e-3,
+                TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_reltol(),
             })
     }
 
@@ -142,9 +147,9 @@ impl Engine {
         self.config
             .transient_lte_abstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.spice_dialect {
-                SpiceDialect::Xyce => 1.0e-6,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self.voltage_abstol(),
+            .unwrap_or_else(|| match self.config.resolved_numerical_policy().timestep {
+                TimestepPolicy::Xyce => 1.0e-6,
+                TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_abstol(),
             })
     }
 
@@ -167,9 +172,9 @@ impl Engine {
         self.config
             .transient_nonlinear_reltol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.spice_dialect {
-                SpiceDialect::Xyce => 1.0e-2,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self.voltage_reltol(),
+            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
+                NonlinearPolicy::Xyce => 1.0e-2,
+                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_reltol(),
             })
     }
 
@@ -178,9 +183,9 @@ impl Engine {
         self.config
             .transient_nonlinear_abstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.spice_dialect {
-                SpiceDialect::Xyce => 1.0e-6,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self.voltage_abstol(),
+            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
+                NonlinearPolicy::Xyce => 1.0e-6,
+                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_abstol(),
             })
     }
 
@@ -189,9 +194,9 @@ impl Engine {
         self.config
             .transient_nonlinear_deltaxtol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(match self.config.spice_dialect {
-                SpiceDialect::Xyce => 0.33,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => 1.0,
+            .unwrap_or(match self.config.resolved_numerical_policy().nonlinear {
+                NonlinearPolicy::Xyce => 0.33,
+                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => 1.0,
             })
     }
 
@@ -200,9 +205,9 @@ impl Engine {
         self.config
             .transient_nonlinear_rhstol
             .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(|| match self.config.spice_dialect {
-                SpiceDialect::Xyce => 1.0e-2,
-                SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self.current_abstol(),
+            .unwrap_or_else(|| match self.config.resolved_numerical_policy().nonlinear {
+                NonlinearPolicy::Xyce => 1.0e-2,
+                NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.current_abstol(),
             })
     }
 
@@ -230,7 +235,9 @@ impl Engine {
         initial: &[Value],
         accepted: &[Value],
     ) -> Option<Vec<Value>> {
-        if self.config.spice_dialect != SpiceDialect::Xyce || initial.len() != accepted.len() {
+        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
+            || initial.len() != accepted.len()
+        {
             return None;
         }
 
@@ -262,7 +269,7 @@ impl Engine {
             return false;
         }
 
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             if iteration == 0 {
                 return false;
             }
@@ -292,7 +299,7 @@ impl Engine {
         node_count: usize,
         xyce_weights: Option<&[Value]>,
     ) -> Value {
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             return self
                 .transient_newton_weighted_update_norm(old, new, xyce_weights)
                 .unwrap_or(Value::INFINITY);
@@ -323,7 +330,7 @@ impl Engine {
         new: &[Value],
         xyce_weights: Option<&[Value]>,
     ) -> Option<Value> {
-        if self.config.spice_dialect != SpiceDialect::Xyce
+        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
             || old.len() != new.len()
             || old.iter().chain(new.iter()).any(|value| !value.is_finite())
         {
@@ -354,7 +361,7 @@ impl Engine {
         correction: &[Value],
         xyce_weights: Option<&[Value]>,
     ) -> Option<Value> {
-        if self.config.spice_dialect != SpiceDialect::Xyce
+        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce
             || correction.iter().any(|value| !value.is_finite())
         {
             return None;
@@ -492,7 +499,7 @@ impl Engine {
     #[inline]
     pub(crate) fn transient_device_convergence_criteria(&self) -> NonlinearConvergenceCriteria {
         let criteria = self.device_convergence_criteria();
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce {
             criteria.with_internal_nodes_in_update_test()
         } else {
             criteria
@@ -533,7 +540,7 @@ impl Engine {
         node_count: usize,
         iteration: usize,
     ) -> bool {
-        if self.config.spice_dialect != SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear != NonlinearPolicy::Xyce {
             return self.node_voltage_convergence_met(old, new, node_count);
         }
         if iteration == 0

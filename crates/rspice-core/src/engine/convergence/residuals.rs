@@ -423,7 +423,8 @@ impl Engine {
         solution: &[Value],
         rhs: &[Value],
     ) -> bool {
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
+        {
             // Xyce 7.10's DC NOX status test accepts the candidate when
             // the unscaled infinity norm of F=A*x-b is below RHSTOL
             // (1e-6 by default). It deliberately does not require the
@@ -591,7 +592,8 @@ impl Engine {
         solution: &[Value],
         correction_rhs: &[Value],
     ) -> bool {
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
+        {
             return correction_rhs
                 .iter()
                 .all(|value| value.is_finite() && value.abs() < 1e-6)
@@ -643,7 +645,8 @@ impl Engine {
         matrix: &mut StaticMatrix,
         solution: &[Value],
     ) -> Option<Vec<Value>> {
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+        if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
+        {
             // The Xyce NOX contract returns the iterate accepted by its
             // weighted-update and RHSTOL status tests.  Advancing that iterate
             // through RSpice's native fixed-point polish changes observable DC
@@ -1034,7 +1037,7 @@ impl Engine {
     ) {
         const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
         // Xyce's tests hold the raw residual to its RHSTOL, never to a row.
-        if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce
+        if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
             || matrix.unsettled_correction().is_some()
             || matrix.refined_from_rounded_sums()
         {
@@ -1376,7 +1379,9 @@ impl Engine {
             )
             .ok()?;
             if self.requires_operating_point_correction_form(circuit) {
-                return if self.config.spice_dialect == crate::engine::SpiceDialect::Xyce {
+                return if self.config.resolved_numerical_policy().nonlinear
+                    == crate::config::NonlinearPolicy::Xyce
+                {
                     let norm = rhs.iter().fold(0.0_f64, |sum, value| sum.hypot(*value));
                     norm.is_finite().then_some(norm)
                 } else {

@@ -2360,10 +2360,7 @@ impl Engine {
                 "PSS continuation state could not capture the converged orbit endpoint".to_string(),
             )
         })?;
-        let lte_reference = self
-            .config
-            .transient_lte_reference
-            .unwrap_or_else(|| self.config.spice_dialect.default_transient_lte_reference());
+        let lte_reference = self.config.resolved_transient_lte_reference();
         let mut lte_estimator = LteEstimator::with_tolerances_and_reference(
             self.transient_lte_reltol(),
             self.transient_lte_abstol(),
@@ -5054,8 +5051,9 @@ impl Engine {
             return Ok(false);
         }
         let check_winding_residual = correction_form && !circuit.inductors.is_empty();
-        let check_transient_residual =
-            !step.initialization && self.config.spice_dialect == crate::SpiceDialect::Xyce;
+        let check_transient_residual = !step.initialization
+            && self.config.resolved_numerical_policy().periodic
+                == crate::config::PeriodicPolicy::Xyce;
         if check_winding_residual || check_transient_residual {
             matrix.correction_rhs_into(rhs, solution, scratch)?;
             if check_winding_residual {
@@ -5732,9 +5730,7 @@ impl Engine {
         let mut lte_estimator = LteEstimator::with_tolerances_and_reference(
             self.transient_lte_reltol(),
             self.transient_lte_abstol(),
-            self.config
-                .transient_lte_reference
-                .unwrap_or_else(|| self.config.spice_dialect.default_transient_lte_reference()),
+            self.config.resolved_transient_lte_reference(),
         );
         // Control independent dynamic states, not algebraic reactions. An
         // ideal source's companion current can ring under trapezoidal even

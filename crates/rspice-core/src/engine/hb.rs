@@ -19,6 +19,8 @@
 //! 4. **Result construction**: Build HbResult with spectral voltages and harmonics
 
 use super::{Engine, SimulationError};
+#[cfg(test)]
+use crate::SpiceDialect;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::harmonic_balance::{ExactPeriodicNetwork, HbDcSeedPolicy, HbFft};
 use crate::analysis::{HbConfig, HbResult, HbSolver, HbSolverState};
@@ -26,7 +28,7 @@ use crate::circuit::CircuitData;
 use crate::engine::periodic_capability;
 use crate::engine::transient::netlist_checkpoint_identity;
 use crate::netlist::SourceSpec;
-use crate::{Netlist, SpiceDialect, Value};
+use crate::{Netlist, Value};
 use num_complex::Complex64;
 use std::collections::BTreeSet;
 
@@ -1904,7 +1906,9 @@ impl Engine {
         let Some(mode) = netlist.options.hb_time_domain_mode else {
             // Xyce's HB constructs with taHB_(1) (N_ANP_HB.C:134), so an
             // omitted TAHB is the transient-assisted start in its dialect.
-            return if self.config.spice_dialect == SpiceDialect::Xyce {
+            return if self.config.resolved_numerical_policy().periodic
+                == crate::config::PeriodicPolicy::Xyce
+            {
                 HbInitialStateStrategy::TransientAssisted
             } else {
                 HbInitialStateStrategy::DefaultDcSeed

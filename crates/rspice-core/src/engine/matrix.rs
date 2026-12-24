@@ -4,7 +4,8 @@
 //! This is done once during setup and the structure is reused
 //! throughout simulation.
 
-use super::{Engine, SimulationError, SpiceDialect};
+use super::{Engine, SimulationError};
+use crate::config::MatrixPolicy;
 use crate::device::mosfet::b3soi::common::B3SoiInstanceIc;
 use crate::solver::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy,
@@ -12,13 +13,13 @@ use crate::solver::{
 };
 use crate::{CircuitData, Value};
 
-fn apply_dialect_solver_profile(
-    dialect: SpiceDialect,
+fn apply_matrix_policy(
+    policy: MatrixPolicy,
     system_size: usize,
     backend_selection_is_explicit: bool,
     options: &mut SolverOptions,
 ) {
-    if dialect != SpiceDialect::Xyce {
+    if policy != MatrixPolicy::AmesosKlu {
         return;
     }
 
@@ -1734,8 +1735,8 @@ impl Engine {
         }
         solver_options.pivot_tolerance = self.config.matrix_pivot_tolerance;
         solver_options.absolute_pivot_tolerance = self.config.matrix_absolute_pivot_tolerance;
-        apply_dialect_solver_profile(
-            self.config.spice_dialect,
+        apply_matrix_policy(
+            self.config.resolved_numerical_policy().matrix,
             size,
             configured_backend_is_explicit || environment_backend_is_explicit,
             &mut solver_options,
@@ -2007,7 +2008,7 @@ mod tests {
     fn xyce_profile_configures_the_serial_amesos_klu_compatibility_policy() {
         let mut options = SolverOptions::default();
 
-        apply_dialect_solver_profile(SpiceDialect::Xyce, 2, false, &mut options);
+        apply_matrix_policy(MatrixPolicy::AmesosKlu, 2, false, &mut options);
 
         assert_eq!(options.real_backend, RealSolverBackend::Klu);
         assert_eq!(
@@ -2038,7 +2039,7 @@ mod tests {
         let mut options = SolverOptions::default();
         let expected = options;
 
-        apply_dialect_solver_profile(SpiceDialect::BestAvailable, 2, false, &mut options);
+        apply_matrix_policy(MatrixPolicy::Native, 2, false, &mut options);
 
         assert_eq!(options, expected);
     }
@@ -2051,7 +2052,7 @@ mod tests {
                 ..SolverOptions::default()
             };
 
-            apply_dialect_solver_profile(SpiceDialect::Xyce, 2, true, &mut options);
+            apply_matrix_policy(MatrixPolicy::AmesosKlu, 2, true, &mut options);
 
             assert_eq!(options.real_backend, backend);
             assert_eq!(
@@ -2082,7 +2083,7 @@ mod tests {
     fn xyce_profile_matches_simple_solver_arithmetic_for_one_unknown() {
         let mut options = SolverOptions::default();
 
-        apply_dialect_solver_profile(SpiceDialect::Xyce, 1, false, &mut options);
+        apply_matrix_policy(MatrixPolicy::AmesosKlu, 1, false, &mut options);
 
         assert_eq!(options.real_backend, RealSolverBackend::Klu);
         assert_eq!(

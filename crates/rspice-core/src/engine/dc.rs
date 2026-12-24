@@ -1935,7 +1935,9 @@ impl Engine {
         solution: &mut Vec<Value>,
         abort: &dyn AbortSignal,
     ) -> Result<bool, SimulationError> {
-        if self.config.spice_dialect != super::SpiceDialect::BestAvailable {
+        if self.config.resolved_numerical_policy().nonlinear
+            != crate::config::NonlinearPolicy::Native
+        {
             return Ok(false);
         }
         let Some(audit) = circuit.recondition_dc_loads(
