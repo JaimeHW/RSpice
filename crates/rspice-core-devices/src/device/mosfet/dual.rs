@@ -58,7 +58,14 @@ impl<const N: usize> Dual<N> {
     pub(super) fn powf(self, exponent: Value) -> Self {
         let value = self.value.powf(exponent);
         if self.value > 0.0 && value.is_finite() {
-            self.map_unary(value, exponent * self.value.powf(exponent - 1.0))
+            // The power below is this one over its argument, unless rounding
+            // to a subnormal number took digits off it.
+            let below = if value.is_normal() {
+                value / self.value
+            } else {
+                self.value.powf(exponent - 1.0)
+            };
+            self.map_unary(value, exponent * below)
         } else {
             Self::constant(value)
         }
