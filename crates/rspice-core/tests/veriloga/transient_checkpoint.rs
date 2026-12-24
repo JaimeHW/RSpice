@@ -1466,6 +1466,7 @@ fn xyce_source_breakpoint_checkpoint_restores_the_global_controller_phase() {
     let engine = Engine::new(SimulationConfig {
         max_iterations: 1200,
         convergence_config,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         spice_dialect: SpiceDialect::Xyce,
         integration_method: IntegrationMethod::TrapGear,
         transient_error_control: TransientErrorControl::LocalTruncation,

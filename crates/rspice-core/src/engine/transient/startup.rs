@@ -1232,7 +1232,7 @@ mod tests {
 
     /// `stacks` copies of a 1 mA source into twenty diode-connected level-1
     /// NMOS in series, whose direct Newton fails from cut-off devices in the
-    /// ngspice dialect and whose GMIN walk finds the operating point
+    /// ngspice solver policy and whose GMIN walk finds the operating point
     /// (`dc_operating_point_aids`).
     fn nmos_stacks(stacks: usize) -> Netlist {
         let mut deck = String::from(
@@ -1263,7 +1263,14 @@ mod tests {
     fn a_failing_transient_startup_runs_the_direct_dc_newton_once() {
         for (stacks, standalone) in [(60, 0), (1, 1)] {
             STANDALONE_DIRECT_DC_SOLVES.with(|solves| solves.set(0));
-            let ngspice = SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice);
+            // The native MOS1 channel shunt makes the cold stack solvable
+            // directly. The Spice3 model exercises the intended recovery path.
+            let ngspice = SimulationConfig {
+                spice_dialect: SpiceDialect::Ngspice,
+                classic_mos_model: crate::config::ClassicMosModel::Spice3,
+                numerical_policy: Some(crate::config::NumericalPolicy::NGSPICE),
+                ..Default::default()
+            };
             let result = Engine::new(ngspice)
                 .run_tran(&nmos_stacks(stacks), 1e-9, 1e-9)
                 .expect("the startup aids find the operating point");
