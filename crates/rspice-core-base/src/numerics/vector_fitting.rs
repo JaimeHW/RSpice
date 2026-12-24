@@ -1079,6 +1079,16 @@ struct Numerators {
     factors: Vec<Option<HouseholderQr>>,
 }
 
+/// What one entry is solved for.
+struct Residues {
+    /// Its residues, one arrival after another.
+    coefficients: Vec<f64>,
+    /// Each arrival's constant term.
+    constants: Vec<f64>,
+    /// Its numerator's factors, where solving took any.
+    numerator: Option<HouseholderQr>,
+}
+
 impl Problem {
     fn new(
         samples: &Samples<'_>,
@@ -2168,34 +2178,38 @@ impl Problem {
             .collect();
         let solved = self.each_apart(given, &numerators, |entry| {
             poll(abort)?;
-            let (row, terms, numerator) = self.residues(entry, given, &numerators, abort)?;
-            Ok((row, terms, numerator.filter(|_| keeps[entry])))
+            let mut solved = self.residues(entry, given, &numerators, abort)?;
+            solved.numerator = solved.numerator.filter(|_| keeps[entry]);
+            Ok(solved)
         })?;
         let mut coefficients: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
         let mut constants: Vec<Vec<f64>> = Vec::with_capacity(self.responses.len());
         for (entry, solved) in solved.into_iter().enumerate() {
-            let (row, terms, kept) = solved.unwrap_or_else(|| {
+            let solved = solved.unwrap_or_else(|| {
                 let other = self.alike[entry];
-                (coefficients[other].clone(), constants[other].clone(), None)
+                Residues {
+                    coefficients: coefficients[other].clone(),
+                    constants: constants[other].clone(),
+                    numerator: None,
+                }
             });
-            coefficients.push(row);
-            constants.push(terms);
-            numerators.factors.push(kept);
+            coefficients.push(solved.coefficients);
+            constants.push(solved.constants);
+            numerators.factors.push(solved.numerator);
         }
         let model = self.model(poles.to_vec(), coefficients, constants);
         let report = self.assess(&model, &numerators.basis_rows);
         Ok((model, report, numerators))
     }
 
-    /// Entry `entry`'s residues, its constant terms, and its numerator's
-    /// factors where solving for them took any.
+    /// Entry `entry`'s residues and constant terms.
     fn residues(
         &self,
         entry: usize,
         given: Option<&[Vec<f64>]>,
         numerators: &Numerators,
         abort: &dyn AbortSignal,
-    ) -> Result<(Vec<f64>, Vec<f64>, Option<HouseholderQr>), FitError> {
+    ) -> Result<Residues, FitError> {
         let Numerators {
             at_dc, eliminated, ..
         } = numerators;
@@ -2236,15 +2250,19 @@ impl Problem {
             factors = Some(numerator);
             solution
         };
-        let mut row = vec![0.0; arrivals * order];
-        let mut terms = given.map_or_else(|| vec![0.0; arrivals], |given| given[entry].clone());
+        let mut coefficients = vec![0.0; arrivals * order];
+        let mut constants = given.map_or_else(|| vec![0.0; arrivals], |given| given[entry].clone());
         for (unknown, value) in unknowns.iter().zip(solution) {
             match unknown.term.checked_sub(1) {
-                Some(n) => row[unknown.arrival * order + n] = value,
-                None => terms[unknown.arrival] = value,
+                Some(n) => coefficients[unknown.arrival * order + n] = value,
+                None => constants[unknown.arrival] = value,
             }
         }
-        Ok((row, terms, factors))
+        Ok(Residues {
+            coefficients,
+            constants,
+            numerator: factors,
+        })
     }
 
     /// How far `model` is from the data, as a share of each sample's

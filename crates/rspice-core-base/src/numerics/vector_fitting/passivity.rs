@@ -327,12 +327,12 @@ fn find_every(
         let last = by_points.is_none();
         (by_points, last)
     };
-    let (points, gaining) = match by_points {
-        Some(searched) => searched,
+    let Looked { points, gaining } = match by_points {
+        Some(looked) => looked,
         None => {
             let points = crossing_points(problem, model, abort)?;
             let gaining = gaining_at(model, &points, abort)?;
-            (points, gaining)
+            Looked { points, gaining }
         }
     };
     let violations = peaks(model, &points, &gaining, abort)?;
@@ -342,6 +342,12 @@ fn find_every(
         Found::Gain(violations)
     };
     Ok(Search { points, found })
+}
+
+/// The points a model was looked at, ascending, and whether it gains at each.
+struct Looked {
+    points: Vec<f64>,
+    gaining: Vec<bool>,
 }
 
 /// How many points `model` can be searched at for the time its Hamiltonian
@@ -705,7 +711,7 @@ fn close_points(
     margin: f64,
     limit: usize,
     abort: &dyn AbortSignal,
-) -> Result<Option<(Vec<f64>, Vec<bool>)>, FitError> {
+) -> Result<Option<Looked>, FitError> {
     let ports = model.ports;
     let searched = Searched::new(model);
     let longest = searched
@@ -779,7 +785,7 @@ fn close_points(
     let far = searched.at(FAR.max(2.0 * from.omega));
     points.push(far.omega);
     gaining.push(far.gains);
-    Ok(Some((points, gaining)))
+    Ok(Some(Looked { points, gaining }))
 }
 
 /// The bands to cut of those in `violations`, ascending. Delays make a model
@@ -2314,7 +2320,7 @@ mod tests {
         let gains = |points: &[f64]| gaining_at(&model, points, &NoAbort).unwrap();
         assert!(!gains(&grid_points(&problem, &model)).contains(&true));
         let by_points = close_points(&model, problem.margin, usize::MAX, &NoAbort).unwrap();
-        let (points, gaining) = by_points.expect("no limit on the points");
+        let Looked { points, gaining } = by_points.expect("no limit on the points");
         let crossings = crossing_points(&problem, &model, &NoAbort).unwrap();
         for (points, gaining) in [(points, gaining), (crossings.clone(), gains(&crossings))] {
             let found = peaks(&model, &points, &gaining, &NoAbort).unwrap();
