@@ -346,6 +346,7 @@ impl ExecutionRunner {
             integration_method: rspice_core::numerics::integration::IntegrationMethod::Trapezoidal,
             locked_time_grid,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::NGSPICE),
             ..SimulationConfig::default()
         }
     }

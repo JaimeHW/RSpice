@@ -119,6 +119,7 @@ fn xyce_pem_whitespace_table_trajectory_matches_the_legacy_parser_contract() {
         max_iterations: defaults.max_iterations.max(1200),
         convergence_config,
         spice_dialect: SpiceDialect::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         temperature: 300.15,
         transient_initial_timestep: Some(1.0e-10),
         integration_method: IntegrationMethod::Trapezoidal,
