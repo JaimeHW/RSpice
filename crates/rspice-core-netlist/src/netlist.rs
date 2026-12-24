@@ -1638,6 +1638,7 @@ pub struct Netlist {
     /// [`element_origin_key`], so an error found while expanding the
     /// hierarchy can name the card behind it. Not part of electrical identity.
     pub(crate) element_origins: ElementOrigins,
+    pub(crate) call_readings: subcircuit_body::CallReadings,
     /// Authored PSpice E/G CHEBYSHEV card count retained independently from
     /// the variable-size synthesized element realization.
     pub(crate) pspice_chebyshev_source_count: usize,
@@ -4778,6 +4779,7 @@ impl Default for Netlist {
             control_script: None,
             unread_source: Vec::new(),
             element_origins: ElementOrigins::default(),
+            call_readings: Default::default(),
             pspice_chebyshev_source_count: 0,
             source_text: None,
             monte_carlo_source_cards: Vec::new(),

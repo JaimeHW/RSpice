@@ -214,7 +214,11 @@ impl ParseState {
                 name: owner.name.clone(),
                 ports: owner.ports.clone(),
                 optional_ports: owner.optional_ports.clone(),
-                body: Default::default(),
+                body: {
+                    let mut body = crate::netlist::SubcircuitBody::default();
+                    body.reading = owner.body.reading;
+                    body
+                },
                 params: owner.params.clone(),
                 expr_params: owner.expr_params.clone(),
                 string_params: owner.string_params.clone(),

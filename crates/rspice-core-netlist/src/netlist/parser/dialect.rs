@@ -410,6 +410,29 @@ mod tests {
     }
 
     #[test]
+    fn subcircuit_defaults_and_body_use_definition_but_actuals_use_call_site() {
+        let deck = "title\n.inc cells.inc\n.subckt native a b r={log(100)}\nR1 a b {r}\n.ends\nX1 p 0 local\nX2 q 0 local r={log(100)}\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[(
+                "cells.inc",
+                ".options rspice_dialect=xyce\n.subckt local a b r={log(100)}\n.param gain={log(100)}\nR1 a b {r*gain}\n.ends\nX3 n 0 native r={log(100)}\nX4 m 0 native\n",
+            )],
+        );
+        let flat = crate::netlist::flatten_netlist(&netlist).unwrap();
+        let mut resistances: Vec<_> = flat
+            .iter()
+            .filter_map(|e| match e.kind {
+                ElementKind::Resistor { value, .. } => Some(value),
+                _ => None,
+            })
+            .collect();
+        resistances.sort_by(f64::total_cmp);
+        assert_eq!(resistances, [2.0, 4.0, 100f64.ln(), 2.0 * 100f64.ln()]);
+    }
+
+    #[test]
     fn extrema_bind_to_each_measurement_source() {
         let netlist = with_sources(
             "title\n.inc x.inc\n.meas dc parent max v(1) to=1.5\n.end\n",

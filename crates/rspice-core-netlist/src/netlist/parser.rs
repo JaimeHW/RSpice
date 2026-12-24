@@ -1151,6 +1151,7 @@ fn parse_netlist_impl(
     let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
         state.spice_dialect == crate::config::SpiceDialect::Ngspice,
     );
+    state.root_reading = crate::netlist::subcircuit_body::ExpressionReading::capture(&state.params);
     let mut temperatures = match replay.temperatures {
         Some(temperatures) => temperatures,
         None => prescan_temperature_options(scanned_options),

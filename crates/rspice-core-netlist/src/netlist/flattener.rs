@@ -440,6 +440,7 @@ pub struct Flattener<'a> {
     /// ngspice dialect: an X-line parameter the subcircuit does not declare
     /// is refused rather than bound.
     refuse_undeclared_instance_params: bool,
+    call_readings: super::subcircuit_body::CallReadings,
     /// See [`crate::netlist::SimulationOptions::undeclared_subcircuit_m_is_ignored`].
     undeclared_subcircuit_m_is_ignored: bool,
     /// Xyce's explicit ground-synonym preprocessing policy.
@@ -588,6 +589,7 @@ impl<'a> Flattener<'a> {
             global_nodes: HashSet::new(),
             ngspice_global_ports: false,
             refuse_undeclared_instance_params: false,
+            call_readings: Default::default(),
             undeclared_subcircuit_m_is_ignored: false,
             ground_policy: super::GroundPolicy::OnlyZero,
             expansion_stack: Vec::new(),
@@ -762,6 +764,7 @@ impl<'a> Flattener<'a> {
             .collect();
         self.ngspice_global_ports = netlist.parse_dialect == crate::config::SpiceDialect::Ngspice;
         self.refuse_undeclared_instance_params = self.ngspice_global_ports;
+        self.call_readings = netlist.call_readings.clone();
         self.undeclared_subcircuit_m_is_ignored =
             netlist.options.undeclared_subcircuit_m_is_ignored;
         self.ground_policy = netlist.ground_policy();
@@ -1094,6 +1097,17 @@ impl<'a> Flattener<'a> {
                 subckt_name,
                 params,
             } => {
+                let reading = self.call_readings.get(holder, &element.name);
+                let _suffixes = reading.and_then(|reading| reading.suffixes());
+                let local;
+                let scope = if let Some(reading) = reading {
+                    let mut caller = scope.clone();
+                    reading.install(&mut caller);
+                    local = caller;
+                    &local
+                } else {
+                    scope
+                };
                 if self.find_subcircuit(subckt_name).is_some() {
                     self.expand_subcircuit(
                         element,
@@ -1848,18 +1862,19 @@ impl<'a> Flattener<'a> {
             path: &new_prefix,
             params: &scoped_instance_params,
         };
-        let chosen = InstanceScope::new(subckt, first, line, caller_scope, &self.random, abort)
-            .and_then(|scope| {
-                BranchChooser {
-                    instance: &new_prefix,
-                    abort,
-                    scope,
-                    cards: vec![(&subckt.name, first)],
-                    taken: Vec::new(),
-                    unread: &mut unread,
-                }
-                .choose(blocks, &subckt.name)
-            });
+        let scope = InstanceScope::new(subckt, first, line, caller_scope, &self.random, abort);
+        let _suffixes = subckt.body.reading.and_then(|reading| reading.suffixes());
+        let chosen = scope.and_then(|scope| {
+            BranchChooser {
+                instance: &new_prefix,
+                abort,
+                scope,
+                cards: vec![(&subckt.name, first)],
+                taken: Vec::new(),
+                unread: &mut unread,
+            }
+            .choose(blocks, &subckt.name)
+        });
         if let (Some(choices), Some(card)) = (&mut self.instance_choices, unread) {
             choices
                 .unreadable

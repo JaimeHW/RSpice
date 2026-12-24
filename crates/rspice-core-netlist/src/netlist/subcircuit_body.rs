@@ -8,7 +8,7 @@
 //! hands out the cards of every branch and has no way to ask for the body
 //! without them.
 
-use super::expr::FunctionDef;
+use super::expr::{FunctionDef, FunctionProbeOperands, ParamContext, StatisticalParamMode};
 use super::local_names::{
     BranchPath, ConditionalNames, LocalNames, model_family, name_without_branches,
 };
@@ -17,6 +17,73 @@ use super::{
     UnreadSourceReason, UnreadSourceRegion,
 };
 use crate::Value;
+
+/// The interpretation needed when a deferred expression is read during
+/// hierarchy expansion. No parameter values or random state are captured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ExpressionReading {
+    expressions: crate::config::ExpressionDialect,
+    ngspice_suffixes: bool,
+    signed_pwl_times: bool,
+    probes: FunctionProbeOperands,
+    statistics: StatisticalParamMode,
+}
+
+impl ExpressionReading {
+    pub(crate) fn capture(params: &ParamContext) -> Self {
+        Self {
+            expressions: params.expression_dialect(),
+            ngspice_suffixes: crate::spice_number::reading_numbers_as_ngspice(),
+            signed_pwl_times: params.signed_pwl_times(),
+            probes: params.function_probe_operands(),
+            statistics: params.statistical_mode(),
+        }
+    }
+
+    pub(crate) fn install(self, params: &mut ParamContext) {
+        params.set_expression_dialect(self.expressions);
+        params.set_signed_pwl_times(self.signed_pwl_times);
+        params.set_function_probe_operands(self.probes);
+        params.set_statistical_mode(self.statistics);
+    }
+
+    pub(crate) fn suffixes(self) -> Option<crate::spice_number::SuffixReading> {
+        (self.ngspice_suffixes != crate::spice_number::reading_numbers_as_ngspice())
+            .then(|| crate::spice_number::read_suffixes_as_ngspice(self.ngspice_suffixes))
+    }
+}
+
+/// Only X cards whose reading differs from their enclosing body need an
+/// entry. Ordinary decks neither allocate the map nor form keys at expansion.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CallReadings(
+    Option<std::sync::Arc<rustc_hash::FxHashMap<String, ExpressionReading>>>,
+);
+
+impl CallReadings {
+    pub(crate) fn record(
+        &mut self,
+        key: &str,
+        element: &Element,
+        scope: &ParamContext,
+        enclosing: ExpressionReading,
+    ) {
+        if matches!(element.kind, super::ElementKind::Subcircuit { .. }) {
+            let actual = ExpressionReading::capture(scope);
+            if actual != enclosing {
+                std::sync::Arc::make_mut(self.0.get_or_insert_with(Default::default))
+                    .insert(key.to_owned(), actual);
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, holder: Option<&str>, name: &str) -> Option<ExpressionReading> {
+        self.0
+            .as_ref()?
+            .get(&super::element_origin_key(holder, name))
+            .copied()
+    }
+}
 
 /// The cards of one stretch of a body: the whole of it, one branch of an
 /// `.if` block, or what stands between two blocks.
@@ -185,9 +252,15 @@ impl std::fmt::Debug for BodyIdentity<'_> {
             first,
             rest,
             conditional_names,
+            reading,
         } = self.0;
         let mut body = f.debug_struct("SubcircuitBody");
         body.field("first", &CardsIdentity(first));
+        if let Some(reading) = reading
+            && *reading != ExpressionReading::default()
+        {
+            body.field("reading", reading);
+        }
         if !rest.is_empty() {
             let blocks = rest.iter().map(|(block, after)| {
                 let branches = block.branches.iter().map(BranchIdentity);
@@ -251,6 +324,8 @@ impl std::fmt::Debug for BranchIdentity<'_> {
 /// The body of a subcircuit definition.
 #[derive(Debug, Clone, Default)]
 pub struct SubcircuitBody {
+    /// The declaration, defaults and cards share the definition's reading.
+    pub(crate) reading: Option<ExpressionReading>,
     first: BodyCards,
     /// Each block, and the cards between it and the next.
     rest: Vec<(ConditionalBlock, BodyCards)>,

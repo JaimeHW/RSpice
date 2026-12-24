@@ -127,7 +127,13 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
             random,
             abort,
         )?;
+        // The X-line arguments above belong to the caller. Only after
+        // binding them do we enter the definition for defaults and body.
         let mut scope = caller.clone();
+        let _suffixes = subckt.body.reading.and_then(|reading| {
+            reading.install(&mut scope);
+            reading.suffixes()
+        });
         scope.adopt_random(random);
 
         let upper = |name: &str| name.to_ascii_uppercase();

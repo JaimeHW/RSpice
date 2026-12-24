@@ -412,8 +412,11 @@ pub(super) fn process_line_with_abort(
 
     // Check for .SUBCKT start
     if head.eq_ignore_ascii_case(".subckt") {
-        let (subckt, provisional_error) =
+        let (mut subckt, provisional_error) =
             parse_subckt_def(line, line_num, state.condition_scope(), abort)?;
+        subckt.body.reading = Some(crate::netlist::subcircuit_body::ExpressionReading::capture(
+            state.condition_scope(),
+        ));
         if let Some(error) = provisional_error
             && let Err(error) = state.leave_to_instances(error, line_num, origin, true)
         {
@@ -691,10 +694,15 @@ pub(super) fn process_line_with_abort(
                 crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
             }
             for element in &subckt_elements {
-                state.element_origins.insert(
-                    crate::netlist::element_origin_key(Some(&frame.qualified_name), &element.name),
-                    origin.clone(),
+                let key =
+                    crate::netlist::element_origin_key(Some(&frame.qualified_name), &element.name);
+                state.call_readings.record(
+                    &key,
+                    element,
+                    &frame.local_params,
+                    frame.def.body.reading.unwrap_or(state.root_reading),
                 );
+                state.element_origins.insert(key, origin.clone());
             }
             MutualInductorSemanticRecord::append_parsed_elements(
                 &mut state.mutual_inductor_records,
@@ -776,10 +784,11 @@ pub(super) fn process_line_with_abort(
         crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
     }
     for element in &state.elements[first_new_element..] {
-        state.element_origins.insert(
-            crate::netlist::element_origin_key(None, &element.name),
-            origin.clone(),
-        );
+        let key = crate::netlist::element_origin_key(None, &element.name);
+        state
+            .call_readings
+            .record(&key, element, &state.params, state.root_reading);
+        state.element_origins.insert(key, origin.clone());
         if matches!(
             element.kind,
             ElementKind::VoltageSourceDeferred(_)
