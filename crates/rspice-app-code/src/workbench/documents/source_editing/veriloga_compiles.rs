@@ -115,6 +115,23 @@ struct RecordedVerilogACompile {
     refused_a_run: bool,
 }
 
+/// Those of `findings` that `seen` does not hold yet, which then does.
+fn not_yet_listed(
+    findings: Arc<SourceDiagnosticCollection>,
+    seen: &mut std::collections::HashSet<uuid::Uuid>,
+) -> Arc<SourceDiagnosticCollection> {
+    let new = findings
+        .iter()
+        .filter(|finding| seen.insert(finding.canonical.diagnostic_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if new.len() == findings.len() {
+        return findings;
+    }
+    // Part of a collection within its limits is within them.
+    SourceDiagnosticCollection::try_new(new).map_or(findings, Arc::new)
+}
+
 /// Whether `entry` is of a run the module stopped: the compiler refused the
 /// text for the deck the run built, whatever it made of the text before.
 fn refused_a_run(entry: &crate::state::ProjectSourceQualificationRecord) -> bool {
@@ -417,8 +434,10 @@ impl VerilogACompiles {
 
     /// Take again what stands for each module, from the digests as last
     /// taken. A source edited since stands as out of date until the next
-    /// frame takes its digest again.
+    /// frame takes its digest again. What the modules of one source share,
+    /// such as an error in a file each of them reads, is listed once.
     fn refresh_listed(&mut self) {
+        let mut seen = std::collections::HashSet::new();
         self.listed = self
             .records
             .keys()
@@ -427,7 +446,7 @@ impl VerilogACompiles {
                 let found = self.findings_at(key, *digest)?;
                 Some(VerilogACollection {
                     bundle: key.bundle_id,
-                    findings: found.findings,
+                    findings: not_yet_listed(found.findings, &mut seen),
                     current: found.current && !self.edited.contains(&key.bundle_id),
                 })
             })

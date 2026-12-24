@@ -883,3 +883,52 @@ fn an_import_compiles_every_module_it_makes_a_cell_for() {
         );
     }
 }
+
+/// An error that stops two modules of one source, each a cell of its own, is
+/// one row in Problems.
+#[test]
+fn an_error_two_modules_of_a_file_share_is_listed_once() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+
+    let mut app = open_project_app();
+    let two = "`include \"disciplines.vams\"\nmodule first_gain(a, b);\n  inout a, b;\n  electrical a, b;\n  analog I(a, b) <+ gg * V(a, b);\nendmodule\nmodule second_gain(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real k = 3;\n  analog I(p, n) <+ k * V(p, n);\nendmodule\n";
+    source_editing::import_dropped_veriloga_sources(
+        &app.state.model,
+        &mut app.state.code.source_editing.veriloga,
+        vec![source_editing::PickedSource {
+            name: "two.va".to_owned(),
+            contents: two.to_owned(),
+            folder: None,
+        }],
+    )
+    .expect("the drop is read");
+    app.state
+        .code
+        .source_editing
+        .veriloga
+        .import_form
+        .as_mut()
+        .expect("the import form opens")
+        .chosen = vec!["first_gain".to_owned(), "second_gain".to_owned()];
+    app.commit_veriloga_import().expect("the cells are created");
+    let ctx = themed_context();
+    crate::feature_tests::code::veriloga_design::wait_for_compile(&ctx, &mut app);
+    assert_eq!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .listed()
+            .len(),
+        2,
+        "both modules have been compiled"
+    );
+
+    let listed = listing(&app.state);
+    let errors = (0..listed.len())
+        .filter_map(|row| listed.row(row))
+        .map(|row| (row.subject, row.location, row.message.to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+}
