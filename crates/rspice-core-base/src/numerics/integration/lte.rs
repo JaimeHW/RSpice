@@ -952,6 +952,38 @@ impl LteEstimator {
         true
     }
 
+    /// The solution `dt` after the last accepted point, on the parabola
+    /// through that point, the one before it and `beyond`, a solution found
+    /// `farther` after it than `dt`; on the line through the first and the
+    /// last where the history begins with the accepted point. Without a
+    /// history this returns false.
+    pub fn interpolate_solution_into(
+        &self,
+        dt: Value,
+        (beyond, farther): (&[Value], Value),
+        interpolated: &mut Vec<Value>,
+    ) -> bool {
+        if self.history_count == 0 || self.prev_solution.len() != beyond.len() {
+            return false;
+        }
+        let part = dt / farther;
+        let ends = self.prev_solution.iter().zip(beyond);
+        interpolated.clear();
+        if self.history_count == 1 || self.prev_dt <= 0.0 {
+            interpolated.extend(ends.map(|(last, next)| last + part * (next - last)));
+        } else {
+            let back = dt / self.prev_dt;
+            let bend = (dt - farther) / (farther + self.prev_dt);
+            interpolated.extend(ends.zip(&self.prev_prev_solution).map(
+                |((last, next), before)| {
+                    let ahead = part * (next - last);
+                    last + ahead + bend * (ahead - back * (last - before))
+                },
+            ));
+        }
+        true
+    }
+
     /// Set the integration method order for accurate timestep scaling
     /// - BackwardEuler: order 1
     /// - Trapezoidal, Gear2: order 2
@@ -1544,6 +1576,26 @@ mod lte_estimator_tests {
             let mut predicted = Vec::new();
             self.predict_solution_into(dt, method, trap_order, &mut predicted)
                 .then_some(predicted)
+        }
+    }
+
+    #[test]
+    fn interpolation_follows_a_parabola_and_begins_with_a_line() {
+        let parabola = |time: Value| vec![3.0 - 2.0 * time + 0.5 * time * time, 7.0 * time];
+        let mut estimator = LteEstimator::with_tolerances(1.0e-3, 1.0e-6);
+        let mut found = Vec::new();
+        assert!(!estimator.interpolate_solution_into(0.5, (&parabola(4.0), 1.0), &mut found));
+
+        estimator.restart_history_from(&parabola(2.0));
+        assert!(estimator.interpolate_solution_into(0.5, (&parabola(4.0), 2.0), &mut found));
+        for ((found, from), to) in found.iter().zip(parabola(2.0)).zip(parabola(4.0)) {
+            assert!((found - (from + 0.25 * (to - from))).abs() < 1.0e-12);
+        }
+
+        estimator.record(&parabola(3.0), 1.0);
+        assert!(estimator.interpolate_solution_into(0.5, (&parabola(5.0), 2.0), &mut found));
+        for (found, exact) in found.iter().zip(parabola(3.5)) {
+            assert!((found - exact).abs() < 1.0e-12, "{found} {exact}");
         }
     }
 

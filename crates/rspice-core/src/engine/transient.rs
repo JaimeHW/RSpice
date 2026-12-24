@@ -8443,6 +8443,9 @@ impl Engine {
             && circuit.has_repeatable_classic_mos_transient_load();
         let mut new_solution = solution.clone();
         let mut predicted_solution = Vec::with_capacity(size);
+        // Where the network load serves a circuit whose solution takes more
+        // than one iterate.
+        let mut overshot = quiet_step::Overshot::default();
         let mut linear_solution = Vec::with_capacity(size);
         let mut correction_rhs = Vec::with_capacity(size);
         let mut bsim4_load = Bsim4TransientLoad::new(
@@ -9386,6 +9389,7 @@ impl Engine {
                         conduction_changes: conduction_changes.as_mut(),
                         step_attempts: &mut total_step_attempts,
                         retries: &mut retry_count,
+                        overshot: &mut overshot,
                         accepted_intervals: &mut accepted_interval_count,
                     },
                     tstop,
@@ -10740,10 +10744,13 @@ impl Engine {
                 step_trap_order,
                 &mut predicted_solution,
             );
-            if predicted {
-                new_solution.clone_from(&predicted_solution);
-            } else {
-                new_solution.clone_from(&solution);
+            // A wider step just rejected tells more than what came before it.
+            if !overshot.guess((t, dt), &lte_estimator, &mut new_solution) {
+                new_solution.clone_from(if predicted {
+                    &predicted_solution
+                } else {
+                    &solution
+                });
             }
             if let Some(load) = network_load.as_ref() {
                 circuit.enforce_ideal_voltage_constraint_values(
@@ -13044,6 +13051,9 @@ impl Engine {
                     trap_order =
                         Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
                     timestep.force_step(retry_dt);
+                    if network_load.is_some() && !is_strictly_linear_transient {
+                        overshot.keep(t, dt, &new_solution);
+                    }
                     restore_rejected_transient_nonlinear_state!();
                     total_middle_nanos += middle_phase_start.elapsed().as_nanos();
                     continue;

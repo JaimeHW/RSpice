@@ -64,7 +64,40 @@ pub(super) struct QuietState<'a, 'h> {
     pub(super) step_attempts: &'a mut usize,
     /// How often the step from the last accepted point was rejected.
     pub(super) retries: &'a mut usize,
+    pub(super) overshot: &'a mut Overshot,
     pub(super) accepted_intervals: &'a mut usize,
+}
+
+/// The solution of the last step whose truncation error had it tried again
+/// narrower: the narrower step ends between the last accepted point and it.
+#[derive(Default)]
+pub(super) struct Overshot {
+    from: Value,
+    dt: Value,
+    solution: Vec<Value>,
+}
+
+impl Overshot {
+    /// Keep `solution`, found a step of `dt` after the accepted point at
+    /// `from`.
+    pub(super) fn keep(&mut self, from: Value, dt: Value, solution: &[Value]) {
+        (self.from, self.dt) = (from, dt);
+        self.solution.clear();
+        self.solution.extend_from_slice(solution);
+    }
+
+    /// Have `guess` be where a step of `dt` from the accepted point at `from`
+    /// is to be looked for, if this is of a wider step from there.
+    pub(super) fn guess(
+        &self,
+        (from, dt): (Value, Value),
+        accepted: &LteEstimator,
+        guess: &mut Vec<Value>,
+    ) -> bool {
+        self.from == from
+            && self.dt > dt
+            && accepted.interpolate_solution_into(dt, (&self.solution, self.dt), guess)
+    }
 }
 
 /// An accepted point, for its row of the result.
@@ -258,6 +291,9 @@ impl QuietSteps {
         *state.retries += 1;
         engine.record_convergence(|quality| quality.record_lte_rejection());
         self.return_devices(state.circuit);
+        if !self.run.linear {
+            (state.overshot).keep(*state.time, state.timestep.dt(), state.candidate);
+        }
         state.timestep.force_step(limit);
     }
 
@@ -320,7 +356,9 @@ impl QuietSteps {
         let load = &mut *state.load;
         load.begin_attempt(circuit, time, dt, &coeff, SourceTimeSide::Published);
         let candidate = &mut *state.candidate;
-        if !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate) {
+        if !(state.overshot).guess((from, dt), state.lte_estimator, candidate)
+            && !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate)
+        {
             return Ok(Attempt::NotQuiet);
         }
         circuit.enforce_ideal_voltage_constraint_values(candidate, load.source_voltages(), time)?;
