@@ -38,7 +38,6 @@ pub(super) struct AcceptedReactiveSnapshots<'a> {
     pub vbic_snapshots: Option<&'a [Option<BjtChargeSnapshot>]>,
     pub capacitor_accepted_states: Option<&'a [CapacitorAcceptedState]>,
     pub mosfet_caps: Option<&'a [(Value, Value, Value)]>,
-    pub mosfet_gate_companion_charges: Option<&'a [MosfetGateCompanionCharges]>,
     pub bsim4_charges: Option<Bsim4Charges<'a>>,
     /// The load that evaluated the diodes, if one did.
     pub network_load: Option<&'a NetworkLoad>,
@@ -758,7 +757,7 @@ impl Engine {
     }
 
     #[inline]
-    pub(super) fn install_cached_mosfet_gate_companion_charges(
+    pub(super) fn install_mosfet_gate_charges(
         charges: &MosfetGateCompanionCharges,
         qgs: &mut Value,
         cqgs: &mut Value,
@@ -842,9 +841,6 @@ impl Engine {
             let instance_count = circuit.mosfets.devices.len();
             let mosfet_history = &*histories.mosfet;
             let mosfet_caps = snapshots.mosfet_caps;
-            let mosfet_gate_companion_charges = snapshots
-                .mosfet_gate_companion_charges
-                .filter(|charges| charges.len() == instance_count);
             let history_shapes_match = [
                 &mosfet_history.vgs_prev,
                 &mosfet_history.vgs_prev_prev,
@@ -882,11 +878,8 @@ impl Engine {
             .all(|history| history.len() == instance_count);
             let caps_shape_matches =
                 mosfet_caps.is_none_or(|capacitances| capacitances.len() == instance_count);
-            let gate_charges_shape_matches =
-                mosfet_gate_companion_charges.is_none_or(|charges| charges.len() == instance_count);
             if !history_shapes_match
                 || !caps_shape_matches
-                || !gate_charges_shape_matches
                 || mosfet_history.accepted_displacement_currents.len() != instance_count
             {
                 return Err(SimulationError::Circuit(
@@ -1195,7 +1188,6 @@ impl Engine {
             vbic_snapshots: _,
             capacitor_accepted_states,
             mosfet_caps,
-            mosfet_gate_companion_charges,
             bsim4_charges,
             network_load,
             suppress_gate_charge_history,
@@ -1509,8 +1501,6 @@ impl Engine {
                 .qbd_prev_prev_prev
                 .clone_from(&mosfet_history.qbd_prev_prev);
         }
-        let mosfet_gate_companion_charges = mosfet_gate_companion_charges
-            .filter(|charges| charges.len() == circuit.mosfets.devices.len());
         let loaded = network_load.filter(|load| load.is_at(accepted_solution, dt));
         if let Some(load) = loaded {
             load.accept_transistors(mosfet_history);
@@ -1652,10 +1642,8 @@ impl Engine {
                                                 ],
                                             )
                                         });
-                                    if let Some(charges) = exact_charges.as_ref().or_else(|| {
-                                        mosfet_gate_companion_charges.map(|charges| &charges[idx])
-                                    }) {
-                                        Self::install_cached_mosfet_gate_companion_charges(
+                                    if let Some(charges) = &exact_charges {
+                                        Self::install_mosfet_gate_charges(
                                             charges, qgs_out, cqgs_out, qgd_out, cqgd_out, qgb_out,
                                             cqgb_out,
                                         );
@@ -1813,7 +1801,6 @@ impl Engine {
                 dt,
                 suppress_gate_charge: suppress_gate_charge_history,
                 capacitances: mosfet_caps,
-                charges: mosfet_gate_companion_charges,
             },
         );
         mosfet_history.accepted_dt_prev_prev = mosfet_history.accepted_dt_prev;
@@ -1856,37 +1843,6 @@ mod phase_event_tests;
 mod tests {
     use super::*;
 
-    #[test]
-    fn cached_mosfet_gate_companion_charges_install_bit_exactly() {
-        let charges = [
-            (1.25e-15, -2.5e-6),
-            (-3.75e-15, 4.5e-6),
-            (5.5e-15, -6.25e-6),
-        ];
-        let mut qgs = Value::NAN;
-        let mut cqgs = Value::NAN;
-        let mut qgd = Value::NAN;
-        let mut cqgd = Value::NAN;
-        let mut qgb = Value::NAN;
-        let mut cqgb = Value::NAN;
-
-        Engine::install_cached_mosfet_gate_companion_charges(
-            &charges, &mut qgs, &mut cqgs, &mut qgd, &mut cqgd, &mut qgb, &mut cqgb,
-        );
-
-        assert_eq!(
-            [qgs, cqgs, qgd, cqgd, qgb, cqgb].map(Value::to_bits),
-            [
-                charges[0].0,
-                charges[0].1,
-                charges[1].0,
-                charges[1].1,
-                charges[2].0,
-                charges[2].1,
-            ]
-            .map(Value::to_bits)
-        );
-    }
     fn native_candidate(
         engine: &Engine,
         circuit: &mut crate::CircuitData,
@@ -1922,7 +1878,6 @@ mod tests {
                 vbic_snapshots: None,
                 capacitor_accepted_states: None,
                 mosfet_caps: None,
-                mosfet_gate_companion_charges: None,
                 bsim4_charges: None,
                 network_load: None,
                 suppress_gate_charge_history: false,

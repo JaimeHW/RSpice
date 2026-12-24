@@ -480,14 +480,14 @@ impl CircuitData {
             && !has_dynamic_veriloga
     }
 
-    /// Whether a transient attempt can reuse one solution-independent base
-    /// matrix for every classic-MOS Newton and residual assembly.
+    /// Whether the transient's nonlinear devices are all classic MOS
+    /// transistors, over an ordinary RC network. A second Newton load at a
+    /// candidate then assembles exactly the first.
     ///
-    /// This deliberately fails closed around every stateful linear companion
-    /// other than an ordinary capacitor. The excluded families are legal in a
-    /// classic-MOS-only nonlinear circuit, but some refresh trial state from
-    /// the candidate solution or carry analysis-specific stamping rules.
-    pub(crate) fn has_cacheable_classic_mos_transient_base(&self) -> bool {
+    /// The capability is intentionally fail-closed around every stateful
+    /// linear companion other than an ordinary capacitor: some refresh trial
+    /// state from the candidate or carry analysis-specific stamping rules.
+    pub(crate) fn has_repeatable_classic_mos_transient_load(&self) -> bool {
         self.has_classic_mos_only_transient_nonlinearity()
             && self.resistors.thermal.iter().all(Option::is_none)
             && self.inductors.is_empty()
@@ -2555,13 +2555,13 @@ mod tests {
             0,
         ));
         assert!(circuit.has_classic_mos_only_transient_nonlinearity());
-        assert!(circuit.has_cacheable_classic_mos_transient_base());
+        assert!(circuit.has_repeatable_classic_mos_transient_load());
 
         circuit
             .diodes
             .add(crate::device::Diode::new("d1".to_string(), 1, 0));
         assert!(!circuit.has_classic_mos_only_transient_nonlinearity());
-        assert!(!circuit.has_cacheable_classic_mos_transient_base());
+        assert!(!circuit.has_repeatable_classic_mos_transient_load());
 
         let mut with_inductor = CircuitData::new();
         with_inductor.mosfets.add(crate::device::Mosfet::new_nmos(
@@ -2575,7 +2575,7 @@ mod tests {
             .inductors
             .add("l1".to_string(), 1, 0, 1, 1.0e-3);
         assert!(with_inductor.has_classic_mos_only_transient_nonlinearity());
-        assert!(!with_inductor.has_cacheable_classic_mos_transient_base());
+        assert!(!with_inductor.has_repeatable_classic_mos_transient_load());
     }
 
     #[test]

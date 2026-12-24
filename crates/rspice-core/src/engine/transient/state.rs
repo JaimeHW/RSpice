@@ -119,18 +119,6 @@ pub(super) enum AcceptedJunctionHistoryRestart {
     Reinitialize,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MosfetCompanionBiasSource {
-    /// Physical residual probes bypass all Newton voltage limiting.
-    Physical,
-    /// Derive both gate and evaluated branches from the supplied solution.
-    Solution,
-    /// Reuse a verified update cache and form gate branches at physical bias.
-    VerifiedPhysicalGate,
-    /// Reuse a verified update cache and form gate branches at evaluated bias.
-    VerifiedEvaluatedGate,
-}
-
 impl Engine {
     /// The node voltages one device's `UIC` history seed reads.
     ///
@@ -1817,28 +1805,6 @@ impl Engine {
             .collect()
     }
 
-    pub(super) fn link_compact_mosfet_companion_slots(
-        circuit: &crate::circuit::CircuitData,
-        matrix: &crate::solver::StaticMatrix,
-    ) -> Vec<[CompactTwoTerminalStampSlots; 5]> {
-        circuit
-            .mosfets
-            .devices
-            .iter()
-            .map(|mos| {
-                let (bs_pos, bs_neg) = mos.body_source_charge_nodes();
-                let (bd_pos, bd_neg) = mos.body_drain_charge_nodes();
-                [
-                    CompactTwoTerminalStampSlots::link(matrix, mos.node_gate, mos.node_source),
-                    CompactTwoTerminalStampSlots::link(matrix, mos.node_gate, mos.node_drain),
-                    CompactTwoTerminalStampSlots::link(matrix, mos.node_gate, mos.node_bulk),
-                    CompactTwoTerminalStampSlots::link(matrix, bs_pos, bs_neg),
-                    CompactTwoTerminalStampSlots::link(matrix, bd_pos, bd_neg),
-                ]
-            })
-            .collect()
-    }
-
     pub(super) fn link_vdmos_companion_slots(
         circuit: &crate::circuit::CircuitData,
         matrix: &crate::solver::StaticMatrix,
@@ -1873,9 +1839,7 @@ impl Engine {
         stamp: TransientCompanionStamp<'_, '_>,
         history: &MosfetTransientHistory,
         suppress_gate_charge: bool,
-        use_verified_cached_bias: bool,
         slots: &[[TwoTerminalStampSlots; 5]],
-        caps_cache_out: Option<&mut Vec<(Value, Value, Value)>>,
     ) {
         let TransientCompanionStamp {
             circuit,
@@ -1885,26 +1849,10 @@ impl Engine {
             coeff,
             dt,
         } = stamp;
-        // NOTE (M3.2, measured 2026-06-12 on mos_array_4096): evaluating
-        // these per-device terms on the rayon pool — par_chunks(256) with a
-        // serial in-order apply, bit-identical to this loop at any thread
-        // count — was 29% SLOWER than this serial walk (stamp 0.52s → 0.67s
-        // over the run). Per-iteration term buffers plus fork/join overhead
-        // exceed what ~100 ns level-1 evaluations can save even at 4096
-        // devices. Parallel device evaluation only pays once a section
-        // carries microsecond-scale models (VBIC/BSIM tiers) or the whole
-        // iteration (companions + conduction + update) is fused into one
-        // pool pass over persistent scratch. The terms helper below stays
-        // pure precisely so that fused pass can be built when the model
-        // tiers justify it.
-        let mut caps_cache = caps_cache_out;
-        if let Some(cache) = caps_cache.as_deref_mut() {
-            cache.clear();
-            cache.reserve(circuit.mosfets.devices.len());
-        }
         for (idx, mos) in circuit.mosfets.devices.iter().enumerate() {
+            let bias = mos.eval_branch_voltages_at(voltages);
             if !suppress_gate_charge && mos.uses_legacy_bsim() {
-                let (vgs, vds, vbs) = mos.eval_branch_voltages_at(voltages);
+                let (vgs, vds, vbs) = bias;
                 if let Some(charge) = mos.legacy_gate_charge_at(vgs, vds, vbs) {
                     let charges = Self::integrate_mosfet_gate_charges(
                         charge.charges,
@@ -1937,184 +1885,28 @@ impl Engine {
                     );
                 }
             }
-            let (device_terms, _charges, caps) = Self::mosfet_companion_branch_terms::<false>(
+            let mut branches = [MosfetChargeBranch::default(); 5];
+            Self::mosfet_charge_branches(
                 mos,
                 idx,
-                voltages,
+                bias,
+                None,
                 coeff,
                 dt,
                 history,
-                suppress_gate_charge,
-                if use_verified_cached_bias {
-                    MosfetCompanionBiasSource::VerifiedPhysicalGate
-                } else {
-                    MosfetCompanionBiasSource::Solution
-                },
                 None,
+                &mut branches,
             );
-            if let Some(cache) = caps_cache.as_deref_mut() {
-                cache.push(caps);
-            }
-            for (branch, &(geq, ieq)) in device_terms.iter().enumerate() {
-                if geq > 0.0 {
+            // The first three are the gate's.
+            let first = if suppress_gate_charge { 3 } else { 0 };
+            for (branch, slots) in branches.iter().zip(&slots[idx]).skip(first) {
+                if branch.conductance > 0.0 {
                     Self::stamp_two_terminal_companion_direct(
                         matrix,
                         rhs,
-                        &slots[idx][branch],
-                        geq,
-                        ieq,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Apply companion terms evaluated alongside the candidate's nonlinear
-    /// update. Sparse writes remain serial and deterministic; only the pure
-    /// per-device arithmetic is moved onto the bounded MOS worker pool.
-    #[inline]
-    pub(super) fn stamp_cached_mosfet_transient_companions(
-        matrix: &mut crate::solver::StaticMatrix,
-        rhs: &mut [Value],
-        slots: &[[TwoTerminalStampSlots; 5]],
-        terms: &[MosfetCompanionBranchTerms],
-    ) {
-        debug_assert_eq!(slots.len(), terms.len());
-        for (device_slots, device_terms) in slots.iter().zip(terms) {
-            for (branch, &(geq, ieq)) in device_terms.iter().enumerate() {
-                if geq > 0.0 {
-                    Self::stamp_two_terminal_companion_direct(
-                        matrix,
-                        rhs,
-                        &device_slots[branch],
-                        geq,
-                        ieq,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Apply cached MOS companion terms to a once-validated CSC value slice.
-    #[inline]
-    pub(super) fn stamp_cached_mosfet_transient_companion_values(
-        values: &mut [Value],
-        rhs: &mut [Value],
-        slots: &[[TwoTerminalStampSlots; 5]],
-        terms: &[MosfetCompanionBranchTerms],
-    ) {
-        debug_assert_eq!(slots.len(), terms.len());
-        for (device_slots, device_terms) in slots.iter().zip(terms) {
-            for (branch, &(geq, ieq)) in device_terms.iter().enumerate() {
-                if geq > 0.0 {
-                    Self::stamp_two_terminal_companion_values(
-                        values,
-                        rhs,
-                        &device_slots[branch],
-                        geq,
-                        ieq,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Compact-offset twin of [`Self::stamp_mosfet_transient_companions`].
-    /// The caller supplies the one frozen-pattern token for the whole device
-    /// batch. A mismatch leaves the matrix, RHS, and optional capacitance
-    /// cache untouched so the caller can relink and use the checked path.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn stamp_mosfet_transient_compact_companions_for_pattern(
-        stamp: TransientCompanionStamp<'_, '_>,
-        history: &MosfetTransientHistory,
-        suppress_gate_charge: bool,
-        use_verified_cached_bias: bool,
-        pattern: Option<crate::solver::CscPatternToken>,
-        slots: &[[CompactTwoTerminalStampSlots; 5]],
-        caps_cache_out: Option<&mut Vec<(Value, Value, Value)>>,
-    ) -> bool {
-        let TransientCompanionStamp {
-            circuit,
-            matrix,
-            rhs,
-            voltages,
-            coeff,
-            dt,
-        } = stamp;
-        if circuit
-            .mosfets
-            .devices
-            .iter()
-            .any(|mos| mos.uses_legacy_bsim())
-        {
-            return false;
-        }
-        if slots.len() != circuit.mosfets.devices.len() {
-            return false;
-        }
-        let Some(values) = pattern.and_then(|pattern| matrix.values_mut_for_pattern(pattern))
-        else {
-            return false;
-        };
-        let mut caps_cache = caps_cache_out;
-        if let Some(cache) = caps_cache.as_deref_mut() {
-            cache.clear();
-            cache.reserve(circuit.mosfets.devices.len());
-        }
-        for (idx, mos) in circuit.mosfets.devices.iter().enumerate() {
-            let (device_terms, _charges, caps) = Self::mosfet_companion_branch_terms::<false>(
-                mos,
-                idx,
-                voltages,
-                coeff,
-                dt,
-                history,
-                suppress_gate_charge,
-                if use_verified_cached_bias {
-                    MosfetCompanionBiasSource::VerifiedPhysicalGate
-                } else {
-                    MosfetCompanionBiasSource::Solution
-                },
-                None,
-            );
-            if let Some(cache) = caps_cache.as_deref_mut() {
-                cache.push(caps);
-            }
-            for (branch, &(geq, ieq)) in device_terms.iter().enumerate() {
-                if geq > 0.0 {
-                    Self::stamp_compact_two_terminal_companion_values(
-                        values,
-                        rhs,
-                        &slots[idx][branch],
-                        geq,
-                        ieq,
-                    );
-                }
-            }
-        }
-        true
-    }
-
-    /// Compact-offset twin used only after the enclosing classic-MOS cache
-    /// validates its frozen CSC pattern once for the complete batch.
-    #[inline]
-    pub(super) fn stamp_cached_mosfet_transient_compact_companion_values(
-        values: &mut [Value],
-        rhs: &mut [Value],
-        slots: &[[CompactTwoTerminalStampSlots; 5]],
-        terms: &[MosfetCompanionBranchTerms],
-    ) {
-        debug_assert_eq!(slots.len(), terms.len());
-        for (device_slots, device_terms) in slots.iter().zip(terms) {
-            for (branch, &(geq, ieq)) in device_terms.iter().enumerate() {
-                if geq > 0.0 {
-                    Self::stamp_compact_two_terminal_companion_values(
-                        values,
-                        rhs,
-                        &device_slots[branch],
-                        geq,
-                        ieq,
+                        slots,
+                        branch.conductance,
+                        branch.equivalent_current(),
                     );
                 }
             }
@@ -2206,7 +1998,7 @@ impl Engine {
 
         let stores = constants.map_or_else(
             || mos.body_junction_charge_mask(),
-            |constants| mos.body_junction_charge_mask_with_constants(constants),
+            crate::device::mosfet::ClassicMosTransientConstants::body_junction_charge_mask,
         );
         let mut take_junction = |branch: usize, voltage, (exact, capacitance), history| {
             let (conductance, _, charge, current) =
@@ -2243,163 +2035,6 @@ impl Engine {
             );
         }
         halves
-    }
-
-    /// Charge-companion `(geq, ieq)` for one MOSFET's five reactive branches
-    /// (gate-source, gate-drain, gate-bulk, body-source, body-drain) at the
-    /// given iterate. Pure: no engine or device state is touched, which is
-    /// what lets the transient assembly evaluate devices on the thread pool.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn mosfet_companion_branch_terms<const CAPTURE_CHARGES: bool>(
-        mos: &crate::device::Mosfet,
-        idx: usize,
-        voltages: &[Value],
-        coeff: &CompanionCoefficients,
-        dt: Value,
-        history: &MosfetTransientHistory,
-        suppress_gate_charge: bool,
-        bias_source: MosfetCompanionBiasSource,
-        constants: Option<&crate::device::mosfet::ClassicMosTransientConstants>,
-    ) -> (
-        MosfetCompanionBranchTerms,
-        MosfetGateCompanionCharges,
-        (Value, Value, Value),
-    ) {
-        let mut terms = [(0.0, 0.0); 5];
-        let mut charges = [(0.0, 0.0); 3];
-        let mut caps = (0.0, 0.0, 0.0);
-        let ((vgs, vgd, vgb), (vgs_eval, vds_eval, vbs_eval)) = match bias_source {
-            MosfetCompanionBiasSource::Physical => {
-                let (vgs, vds, vbs) = mos.unlimited_branch_voltages_at(voltages);
-                ((vgs, vgs - vds, vgs - vbs), (vgs, vds, vbs))
-            }
-            MosfetCompanionBiasSource::Solution => (
-                mos.gate_charge_branch_voltages_at(voltages),
-                mos.eval_branch_voltages_at(voltages),
-            ),
-            MosfetCompanionBiasSource::VerifiedPhysicalGate => {
-                let ((vgs, vds, vbs), evaluated) = mos.verified_cached_transient_branch_voltages();
-                ((vgs, vgs - vds, vgs - vbs), evaluated)
-            }
-            MosfetCompanionBiasSource::VerifiedEvaluatedGate => {
-                let (_, evaluated) = mos.verified_cached_transient_branch_voltages();
-                let (vgs, vds, vbs) = evaluated;
-                ((vgs, vgs - vds, vgs - vbs), evaluated)
-            }
-        };
-
-        if !suppress_gate_charge && !mos.uses_legacy_bsim() {
-            let (cgs_half, cgd_half, cgb_half) = if let Some(constants) = constants {
-                mos.transient_capacitance_halves_with_constants(
-                    vgs_eval, vds_eval, vbs_eval, constants, None,
-                )
-            } else {
-                mos.transient_capacitance_halves_at(vgs_eval, vds_eval, vbs_eval)
-            };
-            caps = (cgs_half, cgd_half, cgb_half);
-            let (cgs_ov, cgd_ov, cgb_ov) = if let Some(constants) = constants {
-                mos.overlap_capacitances_with_constants(constants)
-            } else {
-                mos.overlap_capacitances()
-            };
-            let cgs = cgs_half + history.capgs_prev_half[idx] + cgs_ov;
-            let cgd = cgd_half + history.capgd_prev_half[idx] + cgd_ov;
-            let cgb = cgb_half + history.capgb_prev_half[idx] + cgb_ov;
-
-            let (geq_gs, ieq_gs, qgs, cqgs) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgs,
-                vgs,
-                history.vgs_prev[idx],
-                BranchChargeHistory {
-                    q_prev: history.qgs_prev[idx],
-                    q_prev_prev: history.qgs_prev_prev[idx],
-                    cq_prev: history.cqgs_prev[idx],
-                },
-            );
-            terms[0] = (geq_gs, ieq_gs);
-            if CAPTURE_CHARGES {
-                charges[0] = (qgs, cqgs);
-            }
-
-            let (geq_gd, ieq_gd, qgd, cqgd) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgd,
-                vgd,
-                history.vgd_prev[idx],
-                BranchChargeHistory {
-                    q_prev: history.qgd_prev[idx],
-                    q_prev_prev: history.qgd_prev_prev[idx],
-                    cq_prev: history.cqgd_prev[idx],
-                },
-            );
-            terms[1] = (geq_gd, ieq_gd);
-            if CAPTURE_CHARGES {
-                charges[1] = (qgd, cqgd);
-            }
-
-            let (geq_gb, ieq_gb, qgb, cqgb) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgb,
-                vgb,
-                history.vgb_prev[idx],
-                BranchChargeHistory {
-                    q_prev: history.qgb_prev[idx],
-                    q_prev_prev: history.qgb_prev_prev[idx],
-                    cq_prev: history.cqgb_prev[idx],
-                },
-            );
-            terms[2] = (geq_gb, ieq_gb);
-            if CAPTURE_CHARGES {
-                charges[2] = (qgb, cqgb);
-            }
-        }
-
-        let body_charge_mask = constants.map_or_else(
-            || mos.body_junction_charge_mask(),
-            |constants| mos.body_junction_charge_mask_with_constants(constants),
-        );
-        if body_charge_mask & 1 != 0 {
-            let vbs_j = mos.body_source_charge_branch_voltage(vbs_eval);
-            let (qbs_curr, cbs) = mos.body_source_junction_charge_and_capacitance_at(vbs_eval);
-            let (geq_bs, ieq_bs, _q, _cq) = nonlinear_charge_companion_terms(
-                coeff,
-                dt,
-                cbs,
-                vbs_j,
-                qbs_curr,
-                BranchChargeHistory {
-                    q_prev: history.qbs_prev[idx],
-                    q_prev_prev: history.qbs_prev_prev[idx],
-                    cq_prev: history.cqbs_prev[idx],
-                },
-            );
-            terms[3] = (geq_bs, ieq_bs);
-        }
-
-        if body_charge_mask & 2 != 0 {
-            let vbd_j = mos.body_drain_charge_branch_voltage(vds_eval, vbs_eval);
-            let (qbd_curr, cbd) =
-                mos.body_drain_junction_charge_and_capacitance_at(vds_eval, vbs_eval);
-            let (geq_bd, ieq_bd, _q, _cq) = nonlinear_charge_companion_terms(
-                coeff,
-                dt,
-                cbd,
-                vbd_j,
-                qbd_curr,
-                BranchChargeHistory {
-                    q_prev: history.qbd_prev[idx],
-                    q_prev_prev: history.qbd_prev_prev[idx],
-                    cq_prev: history.cqbd_prev[idx],
-                },
-            );
-            terms[4] = (geq_bd, ieq_bd);
-        }
-
-        (terms, charges, caps)
     }
 
     pub(super) fn integrate_mosfet_gate_charges(
@@ -2626,7 +2261,14 @@ pub(super) struct MosfetChargeBranch {
     pub(super) current: Value,
 }
 
-pub(super) type MosfetCompanionBranchTerms = [(Value, Value); 5];
+impl MosfetChargeBranch {
+    /// What the branch's conductance times its voltage exceeds its current by.
+    #[inline]
+    pub(super) fn equivalent_current(&self) -> Value {
+        self.conductance * self.voltage - self.current
+    }
+}
+
 pub(super) type MosfetGateCompanionCharges = [(Value, Value); 3];
 
 #[cfg(test)]
@@ -2647,7 +2289,7 @@ mod tests {
                 );
                 let circuit = engine.build_circuit(&netlist).unwrap();
                 assert!(
-                    !circuit.has_cacheable_classic_mos_transient_base(),
+                    !circuit.has_repeatable_classic_mos_transient_load(),
                     "a reciprocal-capacitor cache cannot stamp BSIM terminal charge"
                 );
                 let mos = &circuit.mosfets.devices[0];

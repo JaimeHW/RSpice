@@ -399,9 +399,6 @@ pub(crate) type Vdmoses = NewtonFamily<Vdmos>;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Mosfets {
     pub devices: Vec<Mosfet>,
-    /// True only when every device's latest collection-wide update evaluated
-    /// its raw candidate without voltage limiting.
-    last_update_all_is_physical: bool,
     /// The iterate of the last operating-point load, while an `OFF` instance
     /// follows Xyce's initFixFlag (see [`Mosfet::begin_operating_point_load`]).
     initial_fix_iterate: Vec<Value>,
@@ -414,7 +411,6 @@ impl Mosfets {
 
     pub(crate) fn add(&mut self, mosfet: Mosfet) {
         self.devices.push(mosfet);
-        self.last_update_all_is_physical = false;
     }
 
     /// Select Xyce's native transient convergence status for every classic
@@ -485,22 +481,15 @@ impl Mosfets {
         for (device, state) in self.devices.iter_mut().zip(states) {
             device.restore_nonlinear_state(state);
         }
-        self.last_update_all_is_physical = self
-            .devices
-            .iter()
-            .all(Mosfet::cached_linearization_is_physical);
     }
 
     /// Update all MOSFETs with current solution
     pub(crate) fn update_all(&mut self, voltages: &[Value]) {
         use crate::device::NonlinearDevice;
         Mosfet::begin_operating_point_load(&self.devices, voltages, &mut self.initial_fix_iterate);
-        let mut all_physical = true;
         for d in &mut self.devices {
             d.update(voltages);
-            all_physical &= d.cached_linearization_is_physical();
         }
-        self.last_update_all_is_physical = all_physical;
     }
 
     /// Evaluate independent classic MOS instances on the active bounded
@@ -518,32 +507,11 @@ impl Mosfets {
         // caps active workers without constructing another nested pool and
         // retains contiguous device traversal inside each task.
         let chunk_size = self.devices.len().div_ceil(worker_count.max(1)).max(1);
-        self.last_update_all_is_physical = self
-            .devices
-            .par_chunks_mut(chunk_size)
-            .map(|chunk| {
-                let mut all_physical = true;
-                for device in chunk {
-                    device.update(voltages);
-                    all_physical &= device.cached_linearization_is_physical();
-                }
-                all_physical
-            })
-            .reduce(|| true, |left, right| left && right);
-    }
-
-    /// Whether the latest collection-wide update is also an exact physical
-    /// static-probe evaluation for every classic MOS instance.
-    #[inline]
-    pub(crate) fn last_update_all_is_physical(&self) -> bool {
-        self.last_update_all_is_physical
-    }
-
-    /// Record the aggregate result of a collection-wide update performed by
-    /// a fused transient kernel.
-    #[inline]
-    pub(crate) fn record_last_update_all_is_physical(&mut self, physical: bool) {
-        self.last_update_all_is_physical = physical;
+        self.devices.par_chunks_mut(chunk_size).for_each(|chunk| {
+            for device in chunk {
+                device.update(voltages);
+            }
+        });
     }
 
     /// Stamp all MOSFETs into matrix for Newton iteration
@@ -581,14 +549,6 @@ impl Mosfets {
     ) {
         for d in &self.devices {
             d.stamp_direct(matrix, rhs, voltages);
-        }
-    }
-
-    /// Stamp device linearizations whose cached biases are already known to
-    /// match the active Newton iterate.
-    pub(crate) fn stamp_all_cached_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value]) {
-        for device in &self.devices {
-            device.stamp_cached_direct(matrix, rhs);
         }
     }
 

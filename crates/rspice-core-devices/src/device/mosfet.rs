@@ -146,16 +146,10 @@ pub use b3soi::{B3SoiDd, B3SoiDdModel, B3SoiFd, B3SoiFdModel, B3SoiPd, B3SoiPdMo
 pub use b3soi::{B3SoiDdNodes, B3SoiPdNodes};
 pub use bsim3v3::{Bsim3v3, Bsim3v3Device, Bsim3v3EquationSet, Bsim3v3Model};
 pub use bsim4v8::{Bsim4v8, Bsim4v8Device, Bsim4v8Model};
-#[cfg(feature = "parallel")]
-#[doc(hidden)]
-pub use classic::ClassicMosResidualRowPlan;
 #[doc(hidden)]
 pub use classic::{AcceptedMosfetNonlinearCheckpoint, MosBodyJunctionModel};
 #[doc(hidden)]
-pub use classic::{
-    ClassicMosCachedStaticTerms, ClassicMosStaticStampPlan, ClassicMosTransientConstants,
-    MosfetNonlinearState,
-};
+pub use classic::{ClassicMosTransientConstants, MosfetNonlinearState};
 pub use classic::{MosType, Mosfet};
 #[doc(hidden)]
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};

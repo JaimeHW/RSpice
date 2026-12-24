@@ -351,7 +351,7 @@ impl TransistorPlace {
         context: &NgspiceChargeTruncationContext,
     ) -> Option<Value> {
         let [gs, gd, gb, ..] = charges.branches;
-        context.mosfet_gate_limit_from_cached_charges_and_overlap(
+        context.mosfet_gate_limit(
             index,
             &[gs, gd, gb].map(|branch| (branch.charge, branch.current)),
             charges.halves,

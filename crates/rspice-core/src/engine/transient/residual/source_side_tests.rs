@@ -100,12 +100,7 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
                         1.0,
                         0.25,
                         &ctx,
-                        None,
                         &mut [],
-                        None,
-                        None,
-                        None,
-                        None,
                         &mut Vec::new(),
                     )
                     .unwrap()
@@ -137,12 +132,7 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
                         1.0,
                         0.25,
                         &ctx,
-                        None,
                         &mut [],
-                        None,
-                        None,
-                        None,
-                        None,
                         &mut Vec::new(),
                     )
                     .unwrap(),

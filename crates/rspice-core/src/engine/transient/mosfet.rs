@@ -1,5 +1,5 @@
 //! Shared serial accepted classic-MOS integration history.
-use super::state::MosfetCompanionBiasSource;
+use super::state::MosfetChargeBranch;
 use super::*;
 
 mod periodic;
@@ -10,7 +10,6 @@ pub(super) struct MosfetHistoryStep<'a> {
     pub dt: Value,
     pub suppress_gate_charge: bool,
     pub capacitances: Option<&'a [(Value, Value, Value)]>,
-    pub charges: Option<&'a [MosfetGateCompanionCharges]>,
 }
 
 impl Engine {
@@ -64,20 +63,17 @@ impl Engine {
                     &mut StaticMatrixChargeStamper { matrix, rhs },
                 );
             }
-            let (terms, _, _) = Self::mosfet_companion_branch_terms::<false>(
+            let mut branches = [MosfetChargeBranch::default(); 5];
+            Self::mosfet_charge_branches(
                 mos,
                 index,
-                voltages,
+                bias,
+                None,
                 coeff,
                 dt,
                 history,
-                false,
-                if physical_probe {
-                    MosfetCompanionBiasSource::Physical
-                } else {
-                    MosfetCompanionBiasSource::Solution
-                },
                 None,
+                &mut branches,
             );
             let ports = [
                 (mos.node_gate, mos.node_source),
@@ -86,14 +82,14 @@ impl Engine {
                 mos.body_source_charge_nodes(),
                 mos.body_drain_charge_nodes(),
             ];
-            for ((pos, neg), (geq, ieq)) in ports.into_iter().zip(terms) {
-                if geq > 0.0 {
+            for ((pos, neg), branch) in ports.into_iter().zip(branches) {
+                if branch.conductance > 0.0 {
                     Self::stamp_two_terminal_companion_direct(
                         matrix,
                         rhs,
                         &TwoTerminalStampSlots::link(matrix, pos, neg),
-                        geq,
-                        ieq,
+                        branch.conductance,
+                        branch.equivalent_current(),
                     );
                 }
             }
@@ -111,7 +107,6 @@ impl Engine {
             dt,
             suppress_gate_charge: suppress_gate_charge_history,
             capacitances: mosfet_caps,
-            charges: mosfet_gate_companion_charges,
         } = step;
         for (idx, mos) in devices.iter().enumerate() {
             let displacement = &mut mosfet_history.accepted_displacement_currents[idx];
@@ -162,11 +157,8 @@ impl Engine {
                         ],
                     )
                 });
-                if let Some(charges) = exact_charges
-                    .as_ref()
-                    .or_else(|| mosfet_gate_companion_charges.map(|charges| &charges[idx]))
-                {
-                    Self::install_cached_mosfet_gate_companion_charges(
+                if let Some(charges) = &exact_charges {
+                    Self::install_mosfet_gate_charges(
                         charges,
                         &mut mosfet_history.qgs_prev[idx],
                         &mut mosfet_history.cqgs_prev[idx],
@@ -318,7 +310,6 @@ impl Engine {
                 dt,
                 suppress_gate_charge: false,
                 capacitances: None,
-                charges: None,
             },
         );
         history.accepted_dt_prev_prev = history.accepted_dt_prev;

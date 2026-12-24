@@ -94,134 +94,7 @@ impl TwoTerminalStampSlots {
     }
 }
 
-/// Pattern-local twin of [`TwoTerminalStampSlots`] for batched sparse writes.
-///
-/// One enclosing transient context owns and validates the frozen pattern
-/// token. Keeping only numeric offsets here halves the per-branch topology
-/// footprint while direct and small-device paths retain fully checked
-/// [`CscIndex`] values.
-#[derive(Clone, Copy)]
-pub(super) struct CompactTwoTerminalStampSlots {
-    pub(super) pos: usize,
-    pub(super) neg: usize,
-    pp: usize,
-    pn: usize,
-    np: usize,
-    nn: usize,
-}
-
-impl CompactTwoTerminalStampSlots {
-    const ABSENT: usize = usize::MAX;
-
-    #[inline]
-    fn linked_offset(index: Option<crate::solver::CscIndex>) -> usize {
-        index.map_or(Self::ABSENT, crate::solver::CscIndex::offset)
-    }
-
-    #[inline]
-    fn offset(slot: usize) -> Option<usize> {
-        (slot != Self::ABSENT).then_some(slot)
-    }
-
-    pub(super) fn link(
-        matrix: &crate::solver::StaticMatrix,
-        node_pos: usize,
-        node_neg: usize,
-    ) -> Self {
-        let mut slots = Self {
-            pos: node_pos,
-            neg: node_neg,
-            pp: Self::ABSENT,
-            pn: Self::ABSENT,
-            np: Self::ABSENT,
-            nn: Self::ABSENT,
-        };
-        if node_pos > 0 {
-            slots.pp = Self::linked_offset(matrix.get_index(node_pos - 1, node_pos - 1));
-            if node_neg > 0 {
-                slots.pn = Self::linked_offset(matrix.get_index(node_pos - 1, node_neg - 1));
-            }
-        }
-        if node_neg > 0 {
-            if node_pos > 0 {
-                slots.np = Self::linked_offset(matrix.get_index(node_neg - 1, node_pos - 1));
-            }
-            slots.nn = Self::linked_offset(matrix.get_index(node_neg - 1, node_neg - 1));
-        }
-        slots
-    }
-}
-
 impl Engine {
-    /// Batched-stamp twin of [`Engine::stamp_two_terminal_companion_direct`].
-    ///
-    /// `values` has already been matched to the frozen pattern that produced
-    /// `slots`, so the enclosing batch pays that identity check only once.
-    #[inline]
-    pub(super) fn stamp_two_terminal_companion_values(
-        values: &mut [Value],
-        rhs: &mut [Value],
-        slots: &TwoTerminalStampSlots,
-        geq: Value,
-        i_eq: Value,
-    ) {
-        if slots.pos == slots.neg {
-            return;
-        }
-        if let Some(idx) = slots.pp {
-            values[idx.offset()] += geq;
-        }
-        if let Some(idx) = slots.pn {
-            values[idx.offset()] += -geq;
-        }
-        if let Some(idx) = slots.np {
-            values[idx.offset()] += -geq;
-        }
-        if let Some(idx) = slots.nn {
-            values[idx.offset()] += geq;
-        }
-        if slots.pos > 0 {
-            rhs[slots.pos - 1] += i_eq;
-        }
-        if slots.neg > 0 {
-            rhs[slots.neg - 1] -= i_eq;
-        }
-    }
-
-    /// Pattern-local batched stamp using compact numeric offsets. The caller
-    /// must first validate the enclosing cache's frozen pattern token against
-    /// the matrix that owns `values`.
-    #[inline]
-    pub(super) fn stamp_compact_two_terminal_companion_values(
-        values: &mut [Value],
-        rhs: &mut [Value],
-        slots: &CompactTwoTerminalStampSlots,
-        geq: Value,
-        i_eq: Value,
-    ) {
-        if slots.pos == slots.neg {
-            return;
-        }
-        if let Some(offset) = CompactTwoTerminalStampSlots::offset(slots.pp) {
-            values[offset] += geq;
-        }
-        if let Some(offset) = CompactTwoTerminalStampSlots::offset(slots.pn) {
-            values[offset] += -geq;
-        }
-        if let Some(offset) = CompactTwoTerminalStampSlots::offset(slots.np) {
-            values[offset] += -geq;
-        }
-        if let Some(offset) = CompactTwoTerminalStampSlots::offset(slots.nn) {
-            values[offset] += geq;
-        }
-        if slots.pos > 0 {
-            rhs[slots.pos - 1] += i_eq;
-        }
-        if slots.neg > 0 {
-            rhs[slots.neg - 1] -= i_eq;
-        }
-    }
-
     /// Index-resolved twin of [`Engine::stamp_two_terminal_companion`].
     #[inline]
     pub(super) fn stamp_two_terminal_companion_direct(
@@ -960,7 +833,7 @@ mod tests {
     #[test]
     fn tied_companion_ports_preserve_existing_matrix_and_rhs() {
         for node in [0, 1, 2] {
-            for mode in 0..5 {
+            for mode in 0..3 {
                 let mut matrix = crate::solver::StaticMatrix::from_triplets(
                     2,
                     2,
@@ -970,7 +843,6 @@ mod tests {
                 let original = matrix.values_mut().to_vec();
                 let mut rhs = [3.0, -4.0];
                 let slots = TwoTerminalStampSlots::link(&matrix, node, node);
-                let compact = CompactTwoTerminalStampSlots::link(&matrix, node, node);
                 match mode {
                     0 => Engine::stamp_two_terminal_companion(
                         &mut matrix,
@@ -984,20 +856,6 @@ mod tests {
                         &mut matrix,
                         &mut rhs,
                         &slots,
-                        1e100,
-                        1e100,
-                    ),
-                    2 => Engine::stamp_two_terminal_companion_values(
-                        matrix.values_mut(),
-                        &mut rhs,
-                        &slots,
-                        1e100,
-                        1e100,
-                    ),
-                    3 => Engine::stamp_compact_two_terminal_companion_values(
-                        matrix.values_mut(),
-                        &mut rhs,
-                        &compact,
                         1e100,
                         1e100,
                     ),
@@ -1034,52 +892,5 @@ mod tests {
             [charge.0.to_bits(), charge.1.to_bits()],
             [limited_vgs.to_bits(), limited_vgd.to_bits()]
         );
-    }
-
-    #[test]
-    fn batched_companion_stamp_matches_validated_stamp_exactly() {
-        let linked_matrix = crate::solver::StaticMatrix::from_triplets(
-            2,
-            2,
-            &[(0, 0, 0.0), (0, 1, 0.0), (1, 0, 0.0), (1, 1, 0.0)],
-        )
-        .expect("full two-node matrix");
-        let slots = TwoTerminalStampSlots::link(&linked_matrix, 1, 2);
-        let compact_slots = CompactTwoTerminalStampSlots::link(&linked_matrix, 1, 2);
-
-        let mut validated_matrix = linked_matrix.clone_structure();
-        let mut validated_rhs = vec![0.0; 2];
-        Engine::stamp_two_terminal_companion_direct(
-            &mut validated_matrix,
-            &mut validated_rhs,
-            &slots,
-            1.25,
-            -0.75,
-        );
-
-        let mut batched_matrix = linked_matrix.clone_structure();
-        let mut batched_rhs = vec![0.0; 2];
-        let values = batched_matrix
-            .values_mut_for_pattern(linked_matrix.pattern_token())
-            .expect("clone retains the linked pattern");
-        Engine::stamp_two_terminal_companion_values(values, &mut batched_rhs, &slots, 1.25, -0.75);
-
-        assert_eq!(batched_rhs, validated_rhs);
-        assert_eq!(batched_matrix.values_mut(), validated_matrix.values_mut());
-
-        let mut compact_matrix = linked_matrix.clone_structure();
-        let mut compact_rhs = vec![0.0; 2];
-        let values = compact_matrix
-            .values_mut_for_pattern(linked_matrix.pattern_token())
-            .expect("clone retains the linked pattern");
-        Engine::stamp_compact_two_terminal_companion_values(
-            values,
-            &mut compact_rhs,
-            &compact_slots,
-            1.25,
-            -0.75,
-        );
-        assert_eq!(compact_rhs, validated_rhs);
-        assert_eq!(compact_matrix.values_mut(), validated_matrix.values_mut());
     }
 }

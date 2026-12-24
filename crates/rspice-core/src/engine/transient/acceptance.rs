@@ -110,7 +110,6 @@ impl Engine {
                     native.snapshots.vbic_snapshots = None;
                     native.snapshots.capacitor_accepted_states = None;
                     native.snapshots.mosfet_caps = None;
-                    native.snapshots.mosfet_gate_companion_charges = None;
                 }
                 // Refresh before final analog evaluation: updating device voltages
                 // invalidates numerical candidates, while static observation must
@@ -1039,7 +1038,6 @@ mod tests {
                     vbic_snapshots: None,
                     capacitor_accepted_states: Some(&capacitor_candidate),
                     mosfet_caps: None,
-                    mosfet_gate_companion_charges: None,
                     bsim4_charges: None,
                     network_load: None,
                     suppress_gate_charge_history: false,

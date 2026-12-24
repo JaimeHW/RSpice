@@ -1,7 +1,5 @@
 //! Charge truncation and transient LTE control helpers.
 
-#[cfg(test)]
-use super::state::MosfetCompanionBiasSource;
 use super::*;
 #[cfg(feature = "veriloga")]
 use crate::device::veriloga::RuntimeDynamicCharge;
@@ -408,30 +406,12 @@ impl NgspiceChargeTruncationContext {
         Some(limit)
     }
 
-    /// Apply the MOS1 gate-charge CKTterr walk to q/cq values already
-    /// evaluated by the accepted candidate's companion kernel. Capacitance
-    /// eligibility is reconstructed exactly so even subnormal/underflow edge
-    /// cases retain the canonical branch-selection semantics.
+    /// The step the gate charges of transistor `idx` allow, from the `charges`
+    /// and currents an evaluation found, as
+    /// `Engine::mosfet_ngspice_truncation_limit` finds it from the solution.
+    /// `caps` are the halves of its Meyer capacitances there.
     #[inline]
-    pub(super) fn mosfet_gate_limit_from_cached_charges(
-        &self,
-        mos: &crate::device::Mosfet,
-        idx: usize,
-        charges: &MosfetGateCompanionCharges,
-        caps: (Value, Value, Value),
-        history: &MosfetTransientHistory,
-    ) -> Option<Value> {
-        self.mosfet_gate_limit_from_cached_charges_and_overlap(
-            idx,
-            charges,
-            caps,
-            mos.overlap_capacitances(),
-            history,
-        )
-    }
-
-    #[inline]
-    pub(super) fn mosfet_gate_limit_from_cached_charges_and_overlap(
+    pub(super) fn mosfet_gate_limit(
         &self,
         idx: usize,
         charges: &MosfetGateCompanionCharges,
@@ -470,10 +450,8 @@ impl NgspiceChargeTruncationContext {
         let mut found_branch = false;
         for branch in 0..3 {
             let capacitance = capacitances[branch];
-            // Zero-capacitance branches are reduced too, matching the direct
-            // walk in `Engine::mosfet_ngspice_truncation_limit`: the candidate
-            // kernel populates all three cached charges whenever it runs, so a
-            // chargeless gate has a real (identically zero) stream to walk.
+            // A branch without capacitance has a charge that stays zero, which
+            // `Engine::mosfet_ngspice_truncation_limit` walks as well.
             if !capacitance.is_finite() || capacitance < 0.0 {
                 continue;
             }
@@ -492,98 +470,6 @@ impl NgspiceChargeTruncationContext {
             found_branch = true;
             limit = limit.min(branch_limit);
         }
-        found_branch.then_some(limit)
-    }
-
-    /// Reduce the device-local CKTterr limits already captured by an accepted
-    /// classic-MOS candidate. Keeping this separate from candidate evaluation
-    /// lets sequential workloads avoid proving LTE for candidates that the
-    /// exact nonlinear residual subsequently rejects.
-    #[inline]
-    pub(super) fn classic_mos_gate_limit_from_cached_charges(
-        &self,
-        constants: &[crate::device::mosfet::ClassicMosTransientConstants],
-        charges: &[MosfetGateCompanionCharges],
-        caps: &[(Value, Value, Value)],
-        history: &MosfetTransientHistory,
-    ) -> Option<Value> {
-        debug_assert_eq!(constants.len(), charges.len());
-        debug_assert_eq!(constants.len(), caps.len());
-
-        let mut limit = 2.0 * self.dt;
-        let mut found_branch = false;
-
-        // History is stored branch-major. Traverse it in that same order so
-        // each CKTterr stream is contiguous and the accepted-state proof does
-        // not rebuild three temporary branch arrays for every device.
-        //
-        // Branch eligibility matches the direct walk in
-        // `Engine::mosfet_ngspice_truncation_limit`: only a negative or
-        // non-finite capacitance is skipped, so a chargeless gate reduces its
-        // identically zero cached stream instead of reporting nothing.
-        for idx in 0..constants.len() {
-            let (cgs_ov, _, _) = constants[idx].overlap_capacitances();
-            let capacitance = caps[idx].0 + history.capgs_prev_half[idx] + cgs_ov;
-            if !capacitance.is_finite() || capacitance < 0.0 {
-                continue;
-            }
-            let (q_curr, cq_curr) = charges[idx][0];
-            let Some(branch_limit) = self.limit(ChargeSamples {
-                q_curr,
-                q_prev: history.qgs_prev[idx],
-                q_prev_prev: history.qgs_prev_prev[idx],
-                q_prev_prev_prev: history.qgs_prev_prev_prev[idx],
-                cq_curr,
-                cq_prev: history.cqgs_prev[idx],
-            }) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
-        }
-
-        for idx in 0..constants.len() {
-            let (_, cgd_ov, _) = constants[idx].overlap_capacitances();
-            let capacitance = caps[idx].1 + history.capgd_prev_half[idx] + cgd_ov;
-            if !capacitance.is_finite() || capacitance < 0.0 {
-                continue;
-            }
-            let (q_curr, cq_curr) = charges[idx][1];
-            let Some(branch_limit) = self.limit(ChargeSamples {
-                q_curr,
-                q_prev: history.qgd_prev[idx],
-                q_prev_prev: history.qgd_prev_prev[idx],
-                q_prev_prev_prev: history.qgd_prev_prev_prev[idx],
-                cq_curr,
-                cq_prev: history.cqgd_prev[idx],
-            }) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
-        }
-
-        for idx in 0..constants.len() {
-            let (_, _, cgb_ov) = constants[idx].overlap_capacitances();
-            let capacitance = caps[idx].2 + history.capgb_prev_half[idx] + cgb_ov;
-            if !capacitance.is_finite() || capacitance < 0.0 {
-                continue;
-            }
-            let (q_curr, cq_curr) = charges[idx][2];
-            let Some(branch_limit) = self.limit(ChargeSamples {
-                q_curr,
-                q_prev: history.qgb_prev[idx],
-                q_prev_prev: history.qgb_prev_prev[idx],
-                q_prev_prev_prev: history.qgb_prev_prev_prev[idx],
-                cq_curr,
-                cq_prev: history.cqgb_prev[idx],
-            }) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
-        }
-
         found_branch.then_some(limit)
     }
 }
@@ -1591,8 +1477,13 @@ impl Engine {
         step: TruncationStep,
         history: &MosfetTransientHistory,
         tolerances: NgspiceTruncationTolerances,
-        caps_cache: Option<(&mut Vec<MeyerCapacitanceTriple>, bool)>,
+        mut caps: Option<&mut Vec<MeyerCapacitanceTriple>>,
     ) -> Option<Value> {
+        // The accepted history takes the capacitances of this walk.
+        if let Some(caps) = caps.as_deref_mut() {
+            caps.clear();
+            caps.reserve(circuit.mosfets.devices.len());
+        }
         let TruncationStep {
             method,
             trap_order,
@@ -1609,18 +1500,6 @@ impl Engine {
             return None;
         }
         let lte_debug = lte_debug_enabled();
-
-        // Exact-residual assembly may already have evaluated the Meyer halves
-        // on this candidate. Reuse them when available; otherwise capture the
-        // truncation walk for the accepted-history rotation.
-        let mut caps_cache = caps_cache.map(|(cache, valid)| {
-            let reuse = valid && cache.len() == circuit.mosfets.devices.len();
-            if !reuse {
-                cache.clear();
-                cache.reserve(circuit.mosfets.devices.len());
-            }
-            (cache, reuse)
-        });
 
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
@@ -1645,8 +1524,8 @@ impl Engine {
                 let charge = mos
                     .legacy_gate_charge_at(vgs_eval, vds_eval, vbs_eval)
                     .expect("legacy BSIM charge");
-                if let Some((cache, false)) = caps_cache.as_mut() {
-                    cache.push((0.0, 0.0, 0.0));
+                if let Some(caps) = caps.as_deref_mut() {
+                    caps.push((0.0, 0.0, 0.0));
                 }
                 let (qbs, _) = mos.body_source_junction_charge_and_capacitance_at(vbs_eval);
                 let (qbd, _) =
@@ -1727,16 +1606,11 @@ impl Engine {
                 }
                 continue;
             }
-            let (cgs_half, cgd_half, cgb_half) = match caps_cache.as_ref() {
-                Some((cache, true)) => cache[idx],
-                _ => {
-                    let (vgs_eval, vds_eval, vbs_eval) =
-                        mos.eval_branch_voltages_at(candidate_solution);
-                    mos.transient_capacitance_halves_at(vgs_eval, vds_eval, vbs_eval)
-                }
-            };
-            if let Some((cache, false)) = caps_cache.as_mut() {
-                cache.push((cgs_half, cgd_half, cgb_half));
+            let (vgs_eval, vds_eval, vbs_eval) = mos.eval_branch_voltages_at(candidate_solution);
+            let (cgs_half, cgd_half, cgb_half) =
+                mos.transient_capacitance_halves_at(vgs_eval, vds_eval, vbs_eval);
+            if let Some(caps) = caps.as_deref_mut() {
+                caps.push((cgs_half, cgd_half, cgb_half));
             }
             let (vgs, vgd, vgb) = mos.gate_charge_branch_voltages_at(candidate_solution);
             let (cgs_ov, cgd_ov, cgb_ov) = mos.overlap_capacitances();
@@ -4369,152 +4243,6 @@ M1 n n 0 0 mmod W=10u L=1u
         ));
     }
 
-    /// The accepted transient step reduces MOSFET gate charge through the
-    /// cached-charge helpers, not through the direct walk, so a chargeless deck
-    /// has to survive that route too: both helpers must report a limit rather
-    /// than nothing, and it must be the direct walk's limit bit for bit.
-    #[test]
-    fn zero_charge_mosfet_cached_gate_helpers_match_the_direct_walk_bit_exactly() {
-        // Same chargeless LEVEL=6 fixture as the direct walk's test above.
-        let deck = "\
-Chargeless MOSFET clamp on an LC ladder
-V1 in 0 0
-L1 in n 10n
-C1 n 0 1p
-M1 n n 0 0 mmod W=10u L=1u
-.model mmod nmos level=6
-.TRAN 0.1n 5n
-.END
-";
-        let netlist = Netlist::parse(deck).expect("deck parses");
-        let engine = Engine::default().resolved_for_netlist(&netlist);
-        let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
-        let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
-        circuit.link_indices(&matrix);
-        let base = engine
-            .solve_dc_operating_point(&netlist, &mut circuit, &mut matrix)
-            .expect("operating point converges");
-        let dt = 1.0e-10;
-        let mut history =
-            Engine::initialize_mosfet_history(&circuit, &base, ReactiveHistorySeed::SolvedBias);
-        history.accepted_dt_prev = dt;
-        history.accepted_dt_prev_prev = dt;
-        let node = circuit.get_node_by_name("n").expect("clamp node");
-        let mut candidate = base.clone();
-        candidate[node - 1] += 0.3;
-
-        let direct = Engine::mosfet_ngspice_truncation_limit(
-            &circuit,
-            &candidate,
-            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
-            &history,
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-            None,
-        )
-        .expect("the direct MOS6trunc walk reports a limit");
-
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            IntegrationMethod::Trapezoidal,
-            dt,
-            history.accepted_dt_prev,
-        );
-        let mut charges = Vec::new();
-        let mut caps = Vec::new();
-        for (idx, device) in circuit.mosfets.devices.iter().enumerate() {
-            let (_terms, device_charges, device_caps) = Engine::mosfet_companion_branch_terms::<true>(
-                device,
-                idx,
-                &candidate,
-                &coeff,
-                dt,
-                &history,
-                false,
-                MosfetCompanionBiasSource::Solution,
-                None,
-            );
-            charges.push(device_charges);
-            caps.push(device_caps);
-        }
-
-        // Prove the fixture actually lands on the cached path's
-        // zero-capacitance branch, so the bit-identity below is not vacuous.
-        for (idx, device) in circuit.mosfets.devices.iter().enumerate() {
-            let (cgs_ov, cgd_ov, cgb_ov) = device.overlap_capacitances();
-            for (branch, total) in [
-                ("qgs", caps[idx].0 + history.capgs_prev_half[idx] + cgs_ov),
-                ("qgd", caps[idx].1 + history.capgd_prev_half[idx] + cgd_ov),
-                ("qgb", caps[idx].2 + history.capgb_prev_half[idx] + cgb_ov),
-            ] {
-                assert_eq!(
-                    total, 0.0,
-                    "device {idx} branch {branch} must reach the cached path's \
-                     zero-capacitance branch (got {total:e})"
-                );
-            }
-        }
-
-        let context = NgspiceChargeTruncationContext::new(
-            dt,
-            history.accepted_dt_prev,
-            history.accepted_dt_prev_prev,
-            IntegrationMethod::Trapezoidal,
-            1,
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-        )
-        .expect("valid truncation context");
-
-        let fused = circuit
-            .mosfets
-            .devices
-            .iter()
-            .enumerate()
-            .fold(None, |limit, (idx, device)| {
-                Engine::min_truncation_limit(
-                    limit,
-                    context.mosfet_gate_limit_from_cached_charges(
-                        device,
-                        idx,
-                        &charges[idx],
-                        caps[idx],
-                        &history,
-                    ),
-                )
-            })
-            .expect("the cached per-device helper walks a zero charge state too");
-        assert_eq!(
-            fused.to_bits(),
-            direct.to_bits(),
-            "the cached per-device reduction must equal the direct walk exactly \
-             (fused={fused:e}, direct={direct:e})"
-        );
-
-        let constants = circuit
-            .mosfets
-            .devices
-            .iter()
-            .map(crate::device::Mosfet::classic_transient_constants)
-            .collect::<Vec<_>>();
-        let batched = context
-            .classic_mos_gate_limit_from_cached_charges(&constants, &charges, &caps, &history)
-            .expect("the batched classic-MOS helper walks a zero charge state too");
-        assert_eq!(
-            batched.to_bits(),
-            direct.to_bits(),
-            "the batched classic-MOS reduction must equal the direct walk exactly \
-             (batched={batched:e}, direct={direct:e})"
-        );
-    }
-
     #[test]
     fn zero_charge_vdmoses_report_an_unconstraining_limit_instead_of_vetoing_coverage() {
         // All seven walked VDMOS branches are already identically zero on the
@@ -4997,137 +4725,6 @@ R2 b 0 1k
                 "{generated:?} + {runtime:?}: {why}"
             );
         }
-    }
-
-    #[test]
-    fn mosfet_truncation_reuses_candidate_capacitances_bit_exactly() {
-        let deck = "\
-Classic MOS capacitance reuse
-VD d 0 1
-VG g 0 0.5
-VS s 0 0
-M1 d g s 0 NM W=10u L=1u
-M2 d g s 0 NM W=17u L=2u
-.MODEL NM NMOS LEVEL=1 VTO=0.7 KP=1e-3 CGSO=1e-10 CGDO=2e-10 CGBO=3e-10
-.OP
-.END
-";
-        let netlist = Netlist::parse(deck).expect("deck parses");
-        let engine = Engine::default().resolved_for_netlist(&netlist);
-        let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
-        let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
-        circuit.link_indices(&matrix);
-        let base = engine
-            .solve_dc_operating_point(&netlist, &mut circuit, &mut matrix)
-            .expect("operating point converges");
-
-        let mut history =
-            Engine::initialize_mosfet_history(&circuit, &base, ReactiveHistorySeed::SolvedBias);
-        let dt = 1.0e-9;
-        history.accepted_dt_prev = dt;
-        history.accepted_dt_prev_prev = dt;
-        let gate = circuit.get_node_by_name("g").expect("gate node");
-        let mut candidate = base.clone();
-        candidate[gate - 1] += 0.25;
-
-        let mut cache = Vec::new();
-        let direct = Engine::mosfet_ngspice_truncation_limit(
-            &circuit,
-            &candidate,
-            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
-            &history,
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-            Some((&mut cache, false)),
-        );
-        assert_eq!(cache.len(), circuit.mosfets.devices.len());
-        let captured = cache.clone();
-
-        let reused = Engine::mosfet_ngspice_truncation_limit(
-            &circuit,
-            &candidate,
-            TruncationStep::by_method(IntegrationMethod::Trapezoidal, 1, dt, dt),
-            &history,
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-            Some((&mut cache, true)),
-        );
-
-        assert_eq!(reused.map(Value::to_bits), direct.map(Value::to_bits));
-        assert_eq!(cache, captured, "reuse must not rewrite the cache");
-
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            IntegrationMethod::Trapezoidal,
-            dt,
-            history.accepted_dt_prev,
-        );
-        let mut charges = Vec::new();
-        let mut caps = Vec::new();
-        for (idx, device) in circuit.mosfets.devices.iter().enumerate() {
-            let (_terms, device_charges, device_caps) = Engine::mosfet_companion_branch_terms::<true>(
-                device,
-                idx,
-                &candidate,
-                &coeff,
-                dt,
-                &history,
-                false,
-                MosfetCompanionBiasSource::Solution,
-                None,
-            );
-            charges.push(device_charges);
-            caps.push(device_caps);
-        }
-        let context = NgspiceChargeTruncationContext::new(
-            dt,
-            history.accepted_dt_prev,
-            history.accepted_dt_prev_prev,
-            IntegrationMethod::Trapezoidal,
-            1,
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-        )
-        .expect("valid truncation context");
-        let fused =
-            circuit
-                .mosfets
-                .devices
-                .iter()
-                .enumerate()
-                .fold(None, |limit, (idx, device)| {
-                    Engine::min_truncation_limit(
-                        limit,
-                        context.mosfet_gate_limit_from_cached_charges(
-                            device,
-                            idx,
-                            &charges[idx],
-                            caps[idx],
-                            &history,
-                        ),
-                    )
-                });
-        assert_eq!(fused.map(Value::to_bits), direct.map(Value::to_bits));
-        let constants = circuit
-            .mosfets
-            .devices
-            .iter()
-            .map(crate::device::Mosfet::classic_transient_constants)
-            .collect::<Vec<_>>();
-        let batched = context
-            .classic_mos_gate_limit_from_cached_charges(&constants, &charges, &caps, &history);
-        assert_eq!(batched.map(Value::to_bits), direct.map(Value::to_bits));
     }
 
     #[test]

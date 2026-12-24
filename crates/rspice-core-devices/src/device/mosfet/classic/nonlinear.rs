@@ -791,7 +791,7 @@ mod tests {
                 let mut prepared = canonical.clone();
                 let constants = prepared.classic_transient_constants();
                 assert_tuple_bits_eq(
-                    prepared.overlap_capacitances_with_constants(&constants),
+                    constants.overlap_capacitances(),
                     canonical.overlap_capacitances(),
                     "cached overlap capacitances must match the canonical evaluator",
                 );
@@ -836,7 +836,6 @@ mod tests {
                 let candidate = [0.0, 0.0, 0.0, 0.0];
 
                 cached.update_with_classic_transient_constants(&candidate, &constants);
-                assert!(cached.cached_linearization_is_physical());
                 assert!(cached.linearization_cache_valid);
 
                 let mut full = cached.clone();

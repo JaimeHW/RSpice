@@ -523,15 +523,6 @@ impl Mosfet {
     }
 
     #[inline]
-    #[doc(hidden)]
-    pub fn body_junction_charge_mask_with_constants(
-        &self,
-        constants: &ClassicMosTransientConstants,
-    ) -> u8 {
-        constants.body_junction_charge_mask
-    }
-
-    #[inline]
     pub(in crate::device::mosfet::classic) fn body_source_junction_current_and_conductance(
         &self,
         vbs: Value,

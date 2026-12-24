@@ -1323,7 +1323,6 @@ Rl amp 0 1k
                     dt,
                     suppress_gate_charge: false,
                     capacitances: None,
-                    charges: None,
                 },
             );
             for history in [&mut history, &mut general_history] {

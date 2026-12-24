@@ -8,7 +8,7 @@ use super::smooth::{SMOOTH_VOLTAGE, smooth_max, smooth_min, smooth_positive, smo
 use super::{dev_fetlim, dev_limvds, xyce_fetlim, xyce_pnjlim};
 use crate::constants::VT_REFERENCE;
 use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
-use crate::solver::{CscIndex, CscPatternToken, StaticMatrix};
+use crate::solver::{CscIndex, StaticMatrix};
 use crate::{NodeId, Value};
 
 /// Separate smoothing width for Vds-dependent region transitions.
@@ -112,10 +112,9 @@ pub(crate) struct MosfetIndices {
     pub sb: Option<CscIndex>,
 }
 
-/// Bias-invariant constants used by the classic-MOS transient evaluation
-/// kernel.  They live in the engine's compact topology cache rather than in
-/// every [`Mosfet`], preserving the hot instance layout for DC/AC and for
-/// model families that do not use this fast path.
+/// What a transient knows of a classic MOS transistor before its bias. The
+/// transient's load keeps these rather than every [`Mosfet`], which would
+/// only be larger by them in the other analyses.
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct ClassicMosTransientConstants {
@@ -159,24 +158,6 @@ impl ClassicMosTransientConstants {
     }
 }
 
-/// Compact Newton linearization consumed by the classic-MOS transient
-/// assembler. Keeping these nine scalars contiguous avoids revisiting the
-/// complete model-card-sized [`Mosfet`] object after its evaluation pass.
-#[derive(Debug, Clone, Copy, Default)]
-#[doc(hidden)]
-pub struct ClassicMosCachedStaticTerms {
-    gm: Value,
-    gds: Value,
-    gmb: Value,
-    /// Source diagonal, retained before the inverse-mode derivative sum.
-    gss: Value,
-    id_eq: Value,
-    gbs: Value,
-    ieq_bs: Value,
-    gbd: Value,
-    ieq_bd: Value,
-}
-
 /// The static currents of a classic MOS transistor as its last update has
 /// them, at its terminal voltages: the channel's from drain to source, the
 /// body junctions' from anode to cathode. Where the update linearized away
@@ -203,113 +184,6 @@ pub struct ClassicMosCurrents {
     /// Whether limiting moved the evaluation by more than the rounding of its
     /// own arithmetic.
     pub limited: bool,
-}
-
-/// Immutable topology needed to accumulate one classic-MOS physical residual
-/// row. Keeping this compact plan in the transient cache lets row-parallel
-/// proofs share only plain values, never the interior-mutability caches carried
-/// by the complete circuit and device objects.
-#[cfg(feature = "parallel")]
-#[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
-pub struct ClassicMosResidualRowPlan {
-    node_drain: NodeId,
-    node_gate: NodeId,
-    node_source: NodeId,
-    node_bulk: NodeId,
-    body_source_anode: NodeId,
-    body_source_cathode: NodeId,
-    body_drain_anode: NodeId,
-    body_drain_cathode: NodeId,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ClassicMosValueSlot(usize);
-
-impl ClassicMosValueSlot {
-    const ABSENT: usize = usize::MAX;
-
-    #[inline]
-    fn from_index(index: Option<CscIndex>) -> Self {
-        Self(index.map_or(Self::ABSENT, CscIndex::offset))
-    }
-
-    #[inline]
-    fn offset(self) -> Option<usize> {
-        (self.0 != Self::ABSENT).then_some(self.0)
-    }
-
-    #[inline]
-    fn checked_index(self, pattern: CscPatternToken) -> Option<CscIndex> {
-        self.offset().map(|offset| pattern.bind_offset(offset))
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ClassicMosValueIndices {
-    dd: ClassicMosValueSlot,
-    dg: ClassicMosValueSlot,
-    ds: ClassicMosValueSlot,
-    db: ClassicMosValueSlot,
-    sd: ClassicMosValueSlot,
-    sg: ClassicMosValueSlot,
-    ss: ClassicMosValueSlot,
-    sb: ClassicMosValueSlot,
-}
-
-impl From<&MosfetIndices> for ClassicMosValueIndices {
-    fn from(indices: &MosfetIndices) -> Self {
-        Self {
-            dd: ClassicMosValueSlot::from_index(indices.dd),
-            dg: ClassicMosValueSlot::from_index(indices.dg),
-            ds: ClassicMosValueSlot::from_index(indices.ds),
-            db: ClassicMosValueSlot::from_index(indices.db),
-            sd: ClassicMosValueSlot::from_index(indices.sd),
-            sg: ClassicMosValueSlot::from_index(indices.sg),
-            ss: ClassicMosValueSlot::from_index(indices.ss),
-            sb: ClassicMosValueSlot::from_index(indices.sb),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ClassicMosDiodeStampPlan {
-    aa: ClassicMosValueSlot,
-    ac: ClassicMosValueSlot,
-    ca: ClassicMosValueSlot,
-    cc: ClassicMosValueSlot,
-}
-
-/// Run-invariant direct-stamp locations for a classic MOS instance.
-#[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct ClassicMosStaticStampPlan {
-    pattern: CscPatternToken,
-    indices: ClassicMosValueIndices,
-    node_drain: NodeId,
-    node_gate: NodeId,
-    node_source: NodeId,
-    node_bulk: NodeId,
-    body_anode_is_bulk: bool,
-    body_source: ClassicMosDiodeStampPlan,
-    body_drain: ClassicMosDiodeStampPlan,
-}
-
-impl ClassicMosStaticStampPlan {
-    #[inline]
-    fn body_diode_nodes(&self) -> ((NodeId, NodeId), (NodeId, NodeId)) {
-        if self.body_anode_is_bulk {
-            (
-                (self.node_bulk, self.node_source),
-                (self.node_bulk, self.node_drain),
-            )
-        } else {
-            (
-                (self.node_source, self.node_bulk),
-                (self.node_drain, self.node_bulk),
-            )
-        }
-    }
 }
 
 /// The `IC=VDS,VGS,VBS` vector a MOS instance authored.
