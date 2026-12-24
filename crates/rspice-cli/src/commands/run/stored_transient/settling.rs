@@ -1,13 +1,14 @@
 //! A closed store on its way to the disk while its run's outputs are written.
 //!
-//! A run ends with several forced writes: the segment's, the manifest's and the output's. Each
-//! waits for the device, so made one after another they are most of a short run. Here the segment
-//! and the staged manifest are flushed at once, beside the output, which waits for both only
-//! before it replaces an earlier one ([`Settling::wait`]). A long run's segment is mostly on the
-//! disk by then: it is flushed beside the run as it grows.
+//! The rows of a run that saves a checkpoint are to be on the disk before it: a run resumed from
+//! it goes on from them. Its segment and the staged manifest are flushed at once, beside the
+//! output, which waits for both only before it replaces an earlier one ([`Settling::wait`]). A
+//! long run's segment is mostly on the disk by then: it is flushed beside the run as it grows.
 //!
-//! A store its run deletes is not flushed at all, unless the run turns out to need it
-//! ([`Settling::keep`]).
+//! Any other run leaves its store to the system, as it does its output
+//! ([`Durability::WithSystem`]): another run gives both again. A store such a run deletes gets no
+//! manifest either, unless the run turns out to need it ([`Settling::keep`]). It is flushed then:
+//! something has gone wrong with the run's storage.
 
 use std::fs::File;
 use std::io;
@@ -15,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 
-use rspice_output::EarlyFlush;
+use rspice_output::{Durability, EarlyFlush};
 use rspice_results_store::{FileIo, SegmentIo, StagedManifest, StoreDir, StoreError};
 
 use super::Fate;
@@ -41,39 +42,48 @@ pub(super) struct SegmentFlush {
     /// The flushes beside the run as the segment grows, when the run is to keep it.
     growing: Option<EarlyFlush>,
     /// A handle of its own to flush the closed segment by: a flush holds up every read through
-    /// the handle it is made by.
-    by: File,
+    /// the handle it is made by. `None` where the segment is left to the system.
+    by: Option<File>,
 }
 
 impl SegmentFlush {
-    /// Make every byte of the segment durable.
+    /// Make every byte of the segment as durable as it is to be.
     fn finish(&mut self) -> io::Result<()> {
         if let Some(growing) = &mut self.growing {
             growing.finish()?;
         }
-        self.by.sync_all()
+        self.by.as_ref().map_or(Ok(()), File::sync_all)
     }
 }
 
 impl SegmentFile {
-    /// The empty file of a new store's segment, whose run leaves it to `fate`. Its writer flushes
-    /// only as it closes the segment or gives up on it, and those flushes are left to
-    /// [`Settling`]. Until then nothing but the run reads the store: it is under its private
-    /// name, and a run that finds it there after a crash deletes it.
-    pub(super) fn create(path: &Path, fate: Fate) -> io::Result<Self> {
+    /// The empty file of a new store's segment, whose run leaves it to `fate` and wants it as
+    /// durable as `kept` when it keeps it. Its writer flushes only as it closes the segment or
+    /// gives up on it, and those flushes are left to [`Settling`]. Until then nothing but the run
+    /// reads the store: it is under its private name, and a run that finds it there after a crash
+    /// deletes it.
+    pub(super) fn create(path: &Path, fate: Fate, kept: Durability) -> io::Result<Self> {
         let io = FileIo::create(path)?;
-        let flushes = match fate {
-            Fate::Deleted => Flushes::Nothing,
-            Fate::Kept | Fate::KeptIfOutputsFail => {
-                // Opened now, while the file is empty: a virus scanner reads a file that was
-                // written before it lets another handle open it.
-                let by = std::fs::OpenOptions::new().write(true).open(path)?;
-                let growing = match fate {
-                    Fate::Kept => Some(EarlyFlush::by(by.try_clone()?)),
-                    _ => None,
-                };
-                Flushes::Settling(SegmentFlush { growing, by })
+        // Opened now, while the file is empty: a virus scanner reads a file that was written
+        // before it lets another handle open it.
+        let handle = || std::fs::OpenOptions::new().write(true).open(path);
+        let flushes = match (fate, kept) {
+            (Fate::Deleted, _) => Flushes::Nothing,
+            (Fate::Kept, Durability::WithSystem) => Flushes::Settling(SegmentFlush {
+                growing: None,
+                by: None,
+            }),
+            (Fate::Kept, Durability::OnDisk) => {
+                let by = handle()?;
+                Flushes::Settling(SegmentFlush {
+                    growing: Some(EarlyFlush::by(by.try_clone()?)),
+                    by: Some(by),
+                })
             }
+            (Fate::KeptIfOutputsFail, _) => Flushes::Settling(SegmentFlush {
+                growing: None,
+                by: Some(handle()?),
+            }),
         };
         Ok(Self { io, flushes })
     }
@@ -137,8 +147,8 @@ pub(super) enum Unsettled {
     Manifest(StoreError),
 }
 
-/// A new store being made durable on a thread of its own: its segment, and then the manifest that
-/// names it.
+/// A new store being made as durable as it is to be, where it takes the disk on a thread of its
+/// own: its segment, and then the manifest that names it.
 pub(super) struct Settling(Mutex<Progress>);
 
 enum Progress {
@@ -148,8 +158,10 @@ enum Progress {
     Over(Result<(), Unsettled>),
 }
 
-/// The files a closed store still has to put on the disk.
+/// The files a closed store still has to put on the disk, or in their place.
 struct Work {
+    /// Whether the segment and its manifest are to be on the disk.
+    durability: Durability,
     segment: Mutex<SegmentFlush>,
     store: StoreDir,
     manifest: StagedManifest,
@@ -169,6 +181,10 @@ impl Settling {
         fate: Fate,
     ) -> Self {
         let work = Work {
+            durability: match segment.by {
+                Some(_) => Durability::OnDisk,
+                None => Durability::WithSystem,
+            },
             segment: Mutex::new(segment),
             store,
             manifest,
@@ -214,8 +230,11 @@ impl Settling {
 }
 
 impl Work {
-    /// Make the store durable on a thread of its own.
+    /// Make the store as durable as it is to be, on a thread of its own where that takes the disk.
     fn begin(self) -> Progress {
+        if self.durability == Durability::WithSystem {
+            return Progress::Over(self.name_segment());
+        }
         let work = Arc::new(self);
         let threads = Arc::clone(&work);
         match Builder::new()
@@ -239,10 +258,13 @@ impl Work {
             (segment, manifest)
         });
         segment.map_err(|error| Unsettled::Segment(error.into()))?;
-        // The manifest names the segment, so it is put in place only now.
-        manifest
-            .and_then(|()| self.store.commit_manifest(&self.manifest))
-            .map_err(Unsettled::Manifest)
+        manifest.map_err(Unsettled::Manifest)?;
+        self.name_segment()
+    }
+
+    /// Put the manifest in place. It names the segment, so this comes last.
+    fn name_segment(&self) -> Result<(), Unsettled> {
+        (self.store.commit_manifest(&self.manifest)).map_err(Unsettled::Manifest)
     }
 
     fn flush_segment(&self) -> io::Result<()> {
@@ -273,7 +295,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rspice-segment-{}", std::process::id()));
         let mut flush = SegmentFlush {
             growing: Some(EarlyFlush::failed(io::Error::other("lost bytes"))),
-            by: File::create(&path).unwrap(),
+            by: Some(File::create(&path).unwrap()),
         };
         assert_eq!(flush.finish().unwrap_err().to_string(), "lost bytes");
         drop(flush);

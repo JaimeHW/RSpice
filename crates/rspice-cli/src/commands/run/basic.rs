@@ -1878,7 +1878,7 @@ fn finish_transient_products(
             }
         };
 
-        // The table replaces an earlier run's only once this run's store is on the disk.
+        // The table replaces an earlier run's only once this run's store is as durable as it is to be.
         let settled = stored.as_deref().map(|stored| stored.rows.when_settled());
         let ready = || settled.map_or(Ok(()), |settled| settled());
 

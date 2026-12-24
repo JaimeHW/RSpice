@@ -693,8 +693,9 @@ fn what_a_run_killed_while_it_deleted_a_store_leaves_is_replaced() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A run whose segment the disk does not take fails, and nothing of it is published: its outputs
-/// are written beside the flush, and must not replace an earlier run's before it succeeds.
+/// A run that saves a checkpoint and whose segment the disk does not take fails, and nothing of it
+/// is published: its outputs are written beside the flush, and must not replace an earlier run's
+/// before it succeeds.
 #[test]
 fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
     use crate::commands::publish::OUTPUT_QUOTA;
@@ -751,18 +752,22 @@ fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
         );
         assert_eq!(contents(), before, "{card}");
     };
+    let checkpoint = dir.join("end.chk");
+    let checkpointed = ["--checkpoint", checkpoint.to_str().unwrap()];
     // One output, and a pair published together.
     for card in ["", ".fft v(out) np=64\n"] {
         // Beside nothing of the kind, and then beside an earlier run's output and store.
-        failed(&[], card, &contents());
-        run(None, &[], card).unwrap();
+        failed(&checkpointed, card, &contents());
+        run(None, &checkpointed, card).unwrap();
         let earlier = contents();
         assert!(earlier.iter().any(|(path, _)| path.ends_with("out.csv")));
-        failed(&[], card, &earlier);
+        failed(&checkpointed, card, &earlier);
+        std::fs::remove_file(&checkpoint).unwrap();
     }
 
-    // A store the run deletes is not flushed, so it cannot fail there; one it keeps after all,
-    // since the output filled the disk, is.
+    // Neither the store of any other run nor one the run deletes is flushed, so they cannot fail
+    // there; one it keeps after all, since the output filled the disk, is.
+    run(Some(std::io::ErrorKind::Other), &[], "").unwrap();
     let stores = std::fs::read_dir(&dir).unwrap().count();
     run(Some(std::io::ErrorKind::Other), &["--no-store"], "").unwrap();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), stores);
@@ -771,7 +776,8 @@ fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
     OUTPUT_QUOTA.with(|cell| cell.set(None));
 
     // A disk that turns out full at the flush keeps the store, as one that fills before does.
-    let error = run(Some(std::io::ErrorKind::StorageFull), &[], "").expect_err("the flush fails");
+    let error =
+        run(Some(std::io::ErrorKind::StorageFull), &checkpointed, "").expect_err("the flush fails");
     assert_eq!(error.exit_code(), ExitCode::StoppedStorageFull, "{error}");
     let kept = StoreDir::new(dir.join("out.rsr"));
     let manifest = kept.load_manifest().unwrap().expect("it has its manifest");

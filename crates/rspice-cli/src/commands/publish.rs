@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use rspice_output::{
     AtomicArtifactError, AtomicArtifactSet, AtomicArtifactSetError, CommitOperation,
-    DestinationState, StagedArtifact, write_atomic, write_atomic_when,
+    DestinationState, Durability, StagedArtifact, write_atomic_when,
 };
 
 use crate::cli::CliError;
@@ -343,7 +343,8 @@ impl Drop for EnteredTransaction {
 /// With a transaction open on this thread the bytes are staged and published
 /// when the transaction commits; otherwise the destination is replaced before
 /// this returns. Either way the destination holds its previous bytes, or none
-/// at all, until a complete artifact exists.
+/// at all, until a complete artifact exists. The run does not wait for the disk
+/// to have it: another run gives it again.
 pub fn artifact<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>
 where
     E: std::error::Error + 'static,
@@ -353,7 +354,7 @@ where
 }
 
 /// [`artifact`], published only once `ready` allows it: `ready` is asked before the first byte
-/// on the standard output, and before a file, staged and durable, replaces the destination or
+/// on the standard output, and before a file, completely staged, replaces the destination or
 /// joins the open transaction.
 pub fn artifact_when<E, F, R>(path: &Path, write: F, ready: R) -> Result<(), AtomicArtifactError<E>>
 where
@@ -371,7 +372,7 @@ where
         });
     }
     destinations::claim(path).map_err(joining_error)?;
-    claimed_artifact_when(path, write, ready)
+    claimed_artifact_when(path, Durability::WithSystem, write, ready)
 }
 
 /// Xyce sidecars never replace an existing destination.
@@ -448,11 +449,12 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
-    claimed_artifact_when(path, write, || Ok(()))
+    claimed_artifact_when(path, Durability::OnDisk, write, || Ok(()))
 }
 
 fn claimed_artifact_when<E, F, R>(
     path: &Path,
+    durability: Durability,
     write: F,
     ready: R,
 ) -> Result<(), AtomicArtifactError<E>>
@@ -468,9 +470,10 @@ where
     };
     let write = digests::observe(path, write);
     match current() {
-        None => write_atomic_when(path, write, ready),
+        None => write_atomic_when(path, durability, write, ready),
         Some(state) => {
-            let staged = StagedArtifact::stage(path, write).map_err(set_stage_error)?;
+            let staged =
+                StagedArtifact::stage_with(path, durability, write).map_err(set_stage_error)?;
             ready().map_err(AtomicArtifactError::Write)?;
             state.adopt(staged, false).map_err(joining_error)
         }
@@ -489,9 +492,10 @@ where
     destinations::claim(path).map_err(joining_error)?;
     let write = digests::observe(path, write);
     match current() {
-        None => write_atomic(path, write),
+        None => write_atomic_when(path, Durability::WithSystem, write, || Ok(())),
         Some(state) => {
-            let staged = StagedArtifact::stage(path, write).map_err(set_stage_error)?;
+            let staged = StagedArtifact::stage_with(path, Durability::WithSystem, write)
+                .map_err(set_stage_error)?;
             state.adopt(staged, true).map_err(joining_error)
         }
     }
@@ -517,10 +521,13 @@ where
 {
     destinations::claim(first).map_err(joining_error)?;
     destinations::claim(second).map_err(joining_error)?;
-    let staged_first = StagedArtifact::stage(first, digests::observe(first, write_first))
-        .map_err(set_stage_error)?;
-    let staged_second = StagedArtifact::stage(second, digests::observe(second, write_second))
-        .map_err(set_stage_error)?;
+    let durability = Durability::WithSystem;
+    let staged_first =
+        StagedArtifact::stage_with(first, durability, digests::observe(first, write_first))
+            .map_err(set_stage_error)?;
+    let staged_second =
+        StagedArtifact::stage_with(second, durability, digests::observe(second, write_second))
+            .map_err(set_stage_error)?;
 
     match current() {
         Some(state) => {

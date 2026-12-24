@@ -36,6 +36,7 @@ use rspice_core::netlist::{
 };
 use rspice_core::result_sink::{SinkReceipt, SinkStop};
 use rspice_core::xspice::DigitalValue;
+use rspice_output::Durability;
 use rspice_results::stored_transient::{
     NonFinite, SlotTarget, StoreEvents, clear_rows, fill_event_traces, fill_impulses, fill_rows,
     fill_span, instance_parameters, slot_name, slot_targets,
@@ -196,8 +197,8 @@ struct OpenStore {
 /// segment needs to close stops it at that accepted point: the segment closes over every chunk
 /// written, and the run's outputs are written for what it kept before it ends as stopped.
 ///
-/// The store of a run that completed may still be on its way to the disk when this returns
-/// ([`settled`]).
+/// The store of a run that completed is left to the system, as its outputs are: nothing waits for
+/// the disk to have it.
 pub(super) fn run(
     ctx: &RunContext<'_>,
     tstop: f64,
@@ -212,7 +213,7 @@ pub(super) fn run(
         tstep,
         max_step,
     };
-    run_unsettled(ctx, span, None, |sink| {
+    run_unsettled(ctx, span, None, Durability::WithSystem, |sink| {
         ctx.engine
             .run_tran_into_sink_with_startup_mode_and_abort(
                 ctx.netlist,
@@ -375,16 +376,17 @@ pub(super) fn run_with<T: StoreRunEnd>(
         &mut dyn rspice_core::result_sink::ResultSink,
     ) -> Result<(SinkTransient, T), rspice_core::SimulationError>,
 ) -> Result<(StoredTransient, T), CliError> {
-    let (stored, end) = run_unsettled(ctx, span, resume, run)?;
+    let (stored, end) = run_unsettled(ctx, span, resume, Durability::OnDisk, run)?;
     Ok((settled(ctx, stored, None)?, end))
 }
 
-/// [`run_with`], returning while the store of a run that completed is still on its way to the
-/// disk.
+/// [`run_with`], returning while the store of a run that completed, which is to be as durable as
+/// `kept` if the run keeps it, may still be on its way there.
 fn run_unsettled<T: StoreRunEnd>(
     ctx: &RunContext<'_>,
     span: StoreSpan,
     resume: Option<&TransientCheckpoint>,
+    kept: Durability,
     run: impl FnOnce(
         &mut dyn rspice_core::result_sink::ResultSink,
     ) -> Result<(SinkTransient, T), rspice_core::SimulationError>,
@@ -407,7 +409,7 @@ fn run_unsettled<T: StoreRunEnd>(
         free,
     } = match appended {
         Some(open) => open,
-        None => create_store(ctx)?,
+        None => create_store(ctx, kept)?,
     };
     let (rows_needed, rows_likely) = span.rows();
     let mut sink = WatchedSink::new(inner, free, rows_needed, rows_likely).with_space_warning(
@@ -546,8 +548,9 @@ pub(super) fn settled(
     })
 }
 
-/// A new store for a run, under a private name beside its output.
-fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
+/// A new store for a run, under a private name beside its output, as durable as `kept` once the
+/// run keeps it.
+fn create_store(ctx: &RunContext<'_>, kept: Durability) -> Result<OpenStore, CliError> {
     let store = RunStore::create(
         ctx.output
             .as_deref()
@@ -555,7 +558,7 @@ fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
         !ctx.args.no_store,
     )?;
     let segment = store.dir.join(StoreDir::segment_name(0));
-    let io = match SegmentFile::create(&segment, store.fate) {
+    let io = match SegmentFile::create(&segment, store.fate, kept) {
         Ok(io) => io,
         Err(error) => {
             store.discard();
