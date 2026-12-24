@@ -3035,6 +3035,19 @@ impl StaticMatrix {
         &mut self.values
     }
 
+    /// The values `stamp` gives cleared entries, with the rounding remainder
+    /// of each sum whether or not the matrix keeps remainders now, for a
+    /// caller that restores them in later assemblies.
+    pub fn stamped_exactly(&mut self, stamp: impl FnOnce(&mut Self)) -> (Vec<Value>, Vec<Value>) {
+        let kept = std::mem::replace(&mut self.remainders, RemainderTracking::Latched);
+        self.clear_values();
+        stamp(self);
+        self.remainders = kept;
+        let remainders = self.values_lo.clone();
+        self.values_lo.fill(0.0);
+        (self.values.clone(), remainders)
+    }
+
     /// The stamped values, with their rounding remainders while the matrix
     /// keeps them, for a caller that captures an assembly and restores it
     /// later. Unlike [`Self::values_mut`], reading through it keeps the
