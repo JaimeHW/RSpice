@@ -8,6 +8,11 @@
 
 use wasm_bindgen_test::wasm_bindgen_test;
 
+// Independent SI values for the analytic noise and junction references.
+const SI_BOLTZMANN: f64 = 1.380_649e-23;
+const SI_K_OVER_Q: f64 = SI_BOLTZMANN / 1.602_176_634e-19;
+const SI_VT_27: f64 = 300.15 * SI_K_OVER_Q;
+
 /// An engine for a classic MOS card at `level`, from `config`. LEVEL=5 is
 /// ngspice's BSIM2, which the Best dialect runs on EKV 2.6, so that card runs
 /// under the ngspice dialect.
@@ -593,7 +598,7 @@ fn pss_large_drop_port_precision_in_wasm() {
     config.convergence_config.gmin_target = 0.0;
     config.convergence_config.junction_gmin_target = 0.0;
     let engine = rspice_core::Engine::new(config);
-    let thermal = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    let thermal = SI_VT_27;
     for (source, resistance, saturation, gain, scale) in [
         (1.0, 1e20, 1.0, 1e22, 100.0),
         (1e300, 1e300, 1e298, 1e298, 1.0),
@@ -651,7 +656,7 @@ fn pss_small_control_voltage_precision_in_wasm() {
     config.convergence_config.gmin_target = 0.0;
     config.convergence_config.junction_gmin_target = 0.0;
     let engine = rspice_core::Engine::new(config);
-    let nvt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    let nvt = SI_VT_27;
     let gain = 1.0 / (1.0 + 0.01 / nvt);
     for amplitude in [1e-14, 1e-200] {
         let deck=rspice_core::Netlist::parse(&format!("Small signal diode in WASM\nV1 src 0 SIN(0 {amplitude:e} 1)\nR1 src in 1\nD1 in 0 DM\n.model DM D(IS=0.01)\nE1 out 0 in 0 {:e}\nCout out 0 1u\n.end\n",1.0/amplitude)).unwrap();
@@ -690,9 +695,8 @@ fn pss_small_control_voltage_precision_in_wasm() {
 fn pss_nonlinear_descriptor_in_wasm() {
     use rspice_core::abort_signal::NoAbort;
     use rspice_core::analysis::PssConfig;
-    // B1 cancels R1 and D1 exactly only with the thermal voltage the diode
-    // reads: the default dialect's, QSPICE's CODATA 2018 pair.
-    let nvt = 300.15 * 1.380649e-23 / 1.602176634e-19;
+    // Match the diode's SI thermal voltage so B1 cancels R1 and D1.
+    let nvt = SI_VT_27;
     let voltage = "(0.4+0.05*sin(2*pi*time))";
     let deck=rspice_core::Netlist::parse(&format!("Implicit diode in WASM\nB1 0 in I={voltage}/100+1e-12*(exp({voltage}/{nvt:.17e})-1)\nR1 in 0 100\nD1 in 0 DM\n.model DM D(IS=1e-12)\nE1 out 0 in 0 2\nCout out 0 1u\n.end\n")).unwrap();
     let mut config = rspice_core::engine::SimulationConfig::default();
@@ -1491,12 +1495,46 @@ fn legacy_bjt_gmin_placement_and_substrate_in_wasm() {
 #[wasm_bindgen_test]
 fn legacy_bjt_capacitance_temperature_in_wasm() {
     use rspice_core::engine::{SimulationConfig, SpiceDialect};
-    // Same isolated CJE case as the native independent-reference test:
-    // ngspice 46 binary and Xyce 7.10 source-derived AC capacitance.
-    for (dialect, expected, tolerance) in [
-        (SpiceDialect::Ngspice, 2.1805869065275923e-12, 3e-8),
-        (SpiceDialect::Xyce, 1.9906878749375348e-12, 2e-12),
+    // Isolated CJE below the FC join. Reproduce the ngspice-46 AC reading
+    // and the Xyce 7.10 source-derived value at their respective k/q before
+    // evaluating the same depletion laws with SI constants.
+    for (dialect, k_over_q, archived, tolerance) in [
+        (
+            SpiceDialect::Ngspice,
+            1.380_648_52e-23 / 1.602_176_620_8e-19,
+            2.1805869065275923e-12,
+            3e-8,
+        ),
+        (
+            SpiceDialect::Xyce,
+            1.380_622_6e-23 / 1.602_191_8e-19,
+            1.9906878749375348e-12,
+            2e-12,
+        ),
     ] {
+        let capacitance = |kq: f64| {
+            let nominal = 300.15;
+            let temp = 343.15;
+            let shift = |t: f64| {
+                let gap = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+                gap - 1.115_087_7 * t / nominal - 3.0 * kq * t * (t / nominal).ln()
+            };
+            // N_DEV_BJT.C reuses the operating shift in the nominal
+            // inversion. bjttemp.c evaluates that shift at TNOM.
+            let zero = 0.83
+                - shift(if dialect == SpiceDialect::Xyce {
+                    temp
+                } else {
+                    nominal
+                });
+            let mapped = zero * temp / nominal + shift(temp);
+            let zero_bias = 2e-12
+                * (1.0 + 0.37 * (4e-4 * (temp - nominal) - (mapped - zero) / zero))
+                / (1.0 - 0.37 * (0.83 - zero) / zero);
+            zero_bias * (1.0 - 0.1 / mapped).powf(-0.37)
+        };
+        assert!((capacitance(k_over_q) - archived).abs() < archived * tolerance);
+        let expected = capacitance(SI_K_OVER_Q);
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
@@ -1954,13 +1992,8 @@ fn legacy_bsim_flicker_law_in_wasm() {
                             )
                             .unwrap()
                     };
-                    // LEVEL=5 runs in the ngspice dialect, which gives the
-                    // resistor ngspice's Boltzmann.
-                    let boltzmann = if level == 5 {
-                        rspice_core::constants::PhysicalConstants::NGSPICE_46.boltzmann
-                    } else {
-                        1.380649e-23
-                    };
+                    // Resistor thermal noise uses SI k at every model level.
+                    let boltzmann = SI_BOLTZMANN;
                     let actual = contribution("DNO(M1,FN)") / contribution("DNO(RL)")
                         * (4.0 * boltzmann * 300.15 / 1000.0);
                     let cox = 3.453e-13 / (0.03 * 1e-4);
@@ -2043,9 +2076,8 @@ fn legacy_bsim_body_laws_in_wasm() {
         ..Default::default()
     });
     let abort = rspice_core::abort_signal::NoAbort;
-    // ngspice-46's CONSTvt0, from its CODATA 2014 pair: L4 NMOS, AD=2e-12,
-    // JS=1e4, VBS=-0.2 draws I(VD) = -1.546496359873531e-7 A there.
-    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    // BSIM1/2 use the reference thermal voltage even at TEMP=85.
+    let vt = SI_VT_27;
     for level in [4, 5] {
         for temperature in [27, 85] {
             for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
@@ -2092,9 +2124,8 @@ fn one_sided_mos_area_uses_is_for_both_junctions_in_wasm() {
         ..Default::default()
     });
     let abort = rspice_core::abort_signal::NoAbort;
-    // ngspice-46's CODATA 2014 pair: L1 NMOS, M=2.5, IS=1n, VBS=0.2 draws
-    // I(VD) = 5.7006420069542887e-6 A there.
-    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    // With either area absent, both junctions use IS at TEMP=TNOM=27.
+    let vt = SI_VT_27;
     for level in [1, 2, 3, 6, 9] {
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for area in ["AD=2p", "AS=3p"] {
