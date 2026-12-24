@@ -25,7 +25,7 @@ pub(super) struct QuietRun {
     /// The interpolation tolerances of a stored trapezoidal waveform.
     pub(super) interpolation: Option<(Value, Value)>,
     pub(super) hinted_max_step: Value,
-    pub(super) dialect_min_dt: Value,
+    pub(super) policy_min_dt: Value,
     pub(super) practical_min_dt: Value,
     /// How far a source may move in one step while its cap is on.
     pub(super) source_ramp_tracking_delta: Value,
@@ -396,7 +396,7 @@ impl QuietSteps {
         }
         *state.time = step.time;
         raise_floor_to_accepted_clock(
-            self.run.dialect_min_dt,
+            self.run.policy_min_dt,
             step.time,
             state.timestep,
             circuit,

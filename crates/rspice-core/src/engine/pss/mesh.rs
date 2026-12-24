@@ -609,6 +609,7 @@ impl Engine {
                 tstop: period,
                 tstep_hint: period / config.points_per_period as Value,
                 rules: circuit.independent_source_rules(self.config.spice_dialect),
+                timestep: self.config.resolved_numerical_policy().timestep,
             },
             Some(&selected),
             &mut breakpoints,

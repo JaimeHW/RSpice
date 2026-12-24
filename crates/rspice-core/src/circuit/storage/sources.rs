@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::circuit::{CircuitError, projection_changed};
+use crate::config::TimestepPolicy;
 
 mod periodicity;
 mod sides;
@@ -1511,10 +1512,16 @@ impl VoltageSources {
     /// Xyce 7.10's VSRC device advertises dynamic ceilings for PULSE and SIN
     /// waveforms. Current sources deliberately do not participate because
     /// Xyce's ISRC device does not advertise device maximum timesteps.
-    pub(crate) fn xyce_max_timestep_at(&self, time: Value) -> Option<Value> {
-        let context = self
-            .transient_context
-            .filter(|ctx| ctx.rules.dialect == crate::config::SpiceDialect::Xyce)?;
+    pub(crate) fn xyce_max_timestep_at(
+        &self,
+        policy: TimestepPolicy,
+        time: Value,
+    ) -> Option<Value> {
+        if policy != TimestepPolicy::Xyce {
+            return None;
+        }
+        // Omitted frequencies and periods still follow the source's own rules.
+        let context = self.transient_context?;
 
         self.source_specs
             .iter()
@@ -3792,12 +3799,14 @@ mod tests {
         );
 
         assert_close(
-            sources.xyce_max_timestep_at(9.0e-9).expect("pre-delay cap"),
+            sources
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, 9.0e-9)
+                .expect("pre-delay cap"),
             1.0e-9,
         );
         assert_close(
             sources
-                .xyce_max_timestep_at(10.0e-9)
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, 10.0e-9)
                 .expect("post-delay cap"),
             3.0e-9,
         );
@@ -3826,10 +3835,22 @@ mod tests {
             100.0e-9,
             crate::config::SpiceDialect::Ngspice,
         );
-        assert_eq!(sources.xyce_max_timestep_at(0.0), None);
+        assert_eq!(
+            sources.xyce_max_timestep_at(TimestepPolicy::Ngspice, 0.0),
+            None
+        );
+        assert_close(
+            sources
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, 0.0)
+                .expect("explicit Xyce cap"),
+            1.0e-9,
+        );
 
         sources.set_transient_context(1.0e-9, 100.0e-9);
-        assert_eq!(sources.xyce_max_timestep_at(0.0), None);
+        assert_eq!(
+            sources.xyce_max_timestep_at(TimestepPolicy::Native, 0.0),
+            None
+        );
     }
 
     #[test]
@@ -3861,7 +3882,12 @@ mod tests {
             crate::config::SpiceDialect::Xyce,
         );
 
-        assert_close(sources.xyce_max_timestep_at(0.0).expect("sine cap"), 5.0e-9);
+        assert_close(
+            sources
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, 0.0)
+                .expect("sine cap"),
+            5.0e-9,
+        );
 
         sources.source_specs[0] = Some(SourceSpec::Sin {
             offset: 0.0,
@@ -3876,7 +3902,10 @@ mod tests {
         // required"), so the Xyce dialect takes the precedence default,
         // LTspice 26's 0 Hz: a constant waveform with no device cap. A deck
         // written for ngspice keeps the manual's 1/TSTOP and its cap.
-        assert_eq!(sources.xyce_max_timestep_at(0.0), None);
+        assert_eq!(
+            sources.xyce_max_timestep_at(TimestepPolicy::Xyce, 0.0),
+            None
+        );
         sources.set_transient_context_with_dialect(
             1.0e-9,
             100.0e-9,
@@ -3887,7 +3916,7 @@ mod tests {
         );
         assert_close(
             sources
-                .xyce_max_timestep_at(0.0)
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, 0.0)
                 .expect("default-frequency sine cap"),
             10.0e-9,
         );
@@ -3903,7 +3932,10 @@ mod tests {
         });
         // Xyce SinData::getMaxTimeStepSize returns 0.1 / FREQ. An
         // authored zero is a constant waveform with no finite device cap.
-        assert_eq!(sources.xyce_max_timestep_at(0.0), None);
+        assert_eq!(
+            sources.xyce_max_timestep_at(TimestepPolicy::Xyce, 0.0),
+            None
+        );
     }
 
     fn sine(frequency: Value) -> SourceSpec {

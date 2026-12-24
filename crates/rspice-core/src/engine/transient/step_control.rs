@@ -168,17 +168,17 @@ impl Engine {
         &self,
         startup_recovery: bool,
     ) -> usize {
-        let standard_budget = match self.config.spice_dialect {
+        let standard_budget = match self.config.resolved_numerical_policy().nonlinear {
             // Xyce's NOX transient parameter set owns an independent MAXSTEP
             // budget whose 7.10 default is 20.
-            SpiceDialect::Xyce => self
+            NonlinearPolicy::Xyce => self
                 .config
                 .transient_nonlinear_max_iterations
                 .unwrap_or(20)
                 .max(1),
             // ngspice's NIiter() raises any smaller iteration limit to 100
             // (niiter.c) for every Newton solve, transient timepoints included.
-            SpiceDialect::BestAvailable | SpiceDialect::Ngspice => self
+            NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self
                 .config
                 .transient_max_iterations
                 .max(1)

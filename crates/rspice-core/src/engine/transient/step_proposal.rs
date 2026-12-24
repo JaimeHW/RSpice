@@ -10,7 +10,7 @@
 //! clock for device loads, observations and checkpoints while retaining the
 //! interval used to form integration coefficients.
 
-use super::{SimulationError, SpiceDialect, Value, breakpoints, xyce_hard_min_timestep};
+use super::{SimulationError, TimestepPolicy, Value, breakpoints, xyce_hard_min_timestep};
 
 /// Return the exact requested horizon when a step consumes the remaining
 /// transient interval. Floating-point subtraction followed by addition is not
@@ -84,10 +84,10 @@ pub(super) fn fit_physical_event_approach(
     window: PhysicalStepWindow,
     proposal: StepProposal,
     physical_event_time: Option<Value>,
-    dialect: SpiceDialect,
+    policy: TimestepPolicy,
 ) -> Result<Option<StepProposal>, SimulationError> {
     let physical_event_min_dt = physical_event_time.map_or(window.hard_min_dt, |time| {
-        if dialect == SpiceDialect::Xyce {
+        if policy == TimestepPolicy::Xyce {
             window.hard_min_dt.max(xyce_hard_min_timestep(time))
         } else {
             window.hard_min_dt
@@ -144,12 +144,12 @@ pub(super) fn fit_physical_event_approach(
 pub(super) const XYCE_FINISH_TOLERANCE: Value = 1.0e-10;
 
 /// Whether an accepted (or candidate) clock ends the transient. The Xyce
-/// dialect also ends a run whose clock is within `XYCE_FINISH_TOLERANCE` of
+/// policy also ends a run whose clock is within `XYCE_FINISH_TOLERANCE` of
 /// the span short of the stop (`StepErrorControl::isFinished`), so a step that
 /// a rejection at the stop shortened into that window is the run's last.
-pub(super) fn transient_horizon_reached(dialect: SpiceDialect, time: Value, stop: Value) -> bool {
+pub(super) fn transient_horizon_reached(policy: TimestepPolicy, time: Value, stop: Value) -> bool {
     time >= stop
-        || (dialect == SpiceDialect::Xyce && stop - time < XYCE_FINISH_TOLERANCE * stop.abs())
+        || (policy == TimestepPolicy::Xyce && stop - time < XYCE_FINISH_TOLERANCE * stop.abs())
 }
 
 /// Fit a rounding-sized final remainder before solving an exact-history step.
@@ -159,7 +159,7 @@ pub(super) fn transient_horizon_reached(dialect: SpiceDialect, time: Value, stop
 /// two intervals so both obey the bound without a near-zero final solve.
 /// Real event endpoints and proposals at the clock's own resolution retain
 /// their original owner/policy. `finish_tolerance` widens the rounding
-/// window to a dialect's own end-of-run tolerance.
+/// window to a policy's own end-of-run tolerance.
 pub(super) fn fit_roundoff_stop_approach(
     window: PhysicalStepWindow,
     proposal: StepProposal,
@@ -222,12 +222,12 @@ mod tests {
             exact_event_time: None,
         };
         assert!(deadline - proposal.time > xyce_hard_min_timestep(deadline));
-        for dialect in [
-            SpiceDialect::Ngspice,
-            SpiceDialect::Xyce,
-            SpiceDialect::BestAvailable,
+        for policy in [
+            TimestepPolicy::Ngspice,
+            TimestepPolicy::Xyce,
+            TimestepPolicy::Native,
         ] {
-            let fitted = fit_physical_event_approach(window, proposal, Some(deadline), dialect)
+            let fitted = fit_physical_event_approach(window, proposal, Some(deadline), policy)
                 .unwrap()
                 .unwrap();
             let tail = deadline - fitted.time;
@@ -245,7 +245,7 @@ mod tests {
             );
             assert_eq!(
                 Some(fitted),
-                fit_physical_event_approach(window, proposal, Some(deadline), dialect).unwrap()
+                fit_physical_event_approach(window, proposal, Some(deadline), policy).unwrap()
             );
         }
     }
@@ -257,14 +257,10 @@ mod tests {
             time: 0.9,
             exact_event_time: None,
         };
-        let fitted = fit_physical_event_approach(
-            window(0.01),
-            proposal,
-            Some(1.0),
-            SpiceDialect::BestAvailable,
-        )
-        .unwrap()
-        .unwrap();
+        let fitted =
+            fit_physical_event_approach(window(0.01), proposal, Some(1.0), TimestepPolicy::Native)
+                .unwrap()
+                .unwrap();
         assert_eq!(fitted.dt, 0.5);
         assert_eq!(fitted.time, 0.5);
         for (limits, candidate) in [
@@ -284,14 +280,9 @@ mod tests {
             ),
         ] {
             assert!(
-                fit_physical_event_approach(
-                    limits,
-                    candidate,
-                    Some(1.0),
-                    SpiceDialect::BestAvailable,
-                )
-                .unwrap()
-                .is_none()
+                fit_physical_event_approach(limits, candidate, Some(1.0), TimestepPolicy::Native,)
+                    .unwrap()
+                    .is_none()
             );
         }
     }
@@ -372,18 +363,18 @@ mod tests {
             time: 0.5,
             exact_event_time: Some(0.5),
         };
-        for dialect in [
-            SpiceDialect::BestAvailable,
-            SpiceDialect::Ngspice,
-            SpiceDialect::Xyce,
+        for policy in [
+            TimestepPolicy::Native,
+            TimestepPolicy::Ngspice,
+            TimestepPolicy::Xyce,
         ] {
             assert!(
-                fit_physical_event_approach(window(0.1), proposal, Some(1.0), dialect)
+                fit_physical_event_approach(window(0.1), proposal, Some(1.0), policy)
                     .unwrap()
                     .is_none()
             );
             assert!(
-                fit_physical_event_approach(window(0.1), proposal, None, dialect)
+                fit_physical_event_approach(window(0.1), proposal, None, policy)
                     .unwrap()
                     .is_none()
             );
@@ -398,7 +389,7 @@ mod tests {
             exact_event_time: None,
         };
         let fitted =
-            fit_physical_event_approach(window(0.1), proposal, Some(1.0), SpiceDialect::Ngspice)
+            fit_physical_event_approach(window(0.1), proposal, Some(1.0), TimestepPolicy::Ngspice)
                 .unwrap()
                 .unwrap();
         assert!(fitted.dt <= proposal.dt);
@@ -408,7 +399,7 @@ mod tests {
         // The same accepted state and proposal produce the same answer after rejection.
         assert_eq!(
             Some(fitted),
-            fit_physical_event_approach(window(0.1), proposal, Some(1.0), SpiceDialect::Ngspice)
+            fit_physical_event_approach(window(0.1), proposal, Some(1.0), TimestepPolicy::Ngspice)
                 .unwrap()
         );
     }
@@ -423,7 +414,7 @@ mod tests {
             exact_event_time: None,
         };
         let fitted =
-            fit_physical_event_approach(window(1e-30), proposal, Some(1.0), SpiceDialect::Xyce)
+            fit_physical_event_approach(window(1e-30), proposal, Some(1.0), TimestepPolicy::Xyce)
                 .unwrap()
                 .unwrap();
         assert!(fitted.time < 1.0);
@@ -439,7 +430,7 @@ mod tests {
             exact_event_time: None,
         };
         let fitted =
-            fit_physical_event_approach(window(0.6), proposal, Some(1.0), SpiceDialect::Ngspice)
+            fit_physical_event_approach(window(0.6), proposal, Some(1.0), TimestepPolicy::Ngspice)
                 .unwrap()
                 .unwrap();
         assert_eq!(
@@ -455,7 +446,7 @@ mod tests {
             ..window(0.6)
         };
         assert!(
-            fit_physical_event_approach(bounded, proposal, Some(1.0), SpiceDialect::Ngspice)
+            fit_physical_event_approach(bounded, proposal, Some(1.0), TimestepPolicy::Ngspice)
                 .is_err()
         );
     }

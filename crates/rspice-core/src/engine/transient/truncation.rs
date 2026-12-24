@@ -2650,7 +2650,7 @@ impl Engine {
     pub(super) fn nonlinear_terminal_solution_indices(
         circuit: &crate::circuit::CircuitData,
         excluded_solution_indices: &[bool],
-        dialect: SpiceDialect,
+        policy: TimestepPolicy,
     ) -> Vec<usize> {
         let mut included = vec![false; excluded_solution_indices.len()];
         let mut include = |node: usize| {
@@ -2667,12 +2667,12 @@ impl Engine {
             }
         };
 
-        // The ngspice dialect leaves every other transistor to its own
+        // The ngspice policy leaves every other transistor to its own
         // truncation and Newton-failure cuts, the limits its references were
         // made with. A bipolar latch keeps the bound: its regeneration turns
         // a truncation estimate a fraction of a percent from ngspice's
         // acceptance threshold into a whole step of difference on the edge.
-        if dialect == SpiceDialect::Ngspice {
+        if policy == TimestepPolicy::Ngspice {
             circuit.visit_bipolar_transistor_terminals(&mut include);
         } else {
             circuit.visit_transistor_terminals(&mut include);

@@ -3,7 +3,7 @@
 use super::*;
 
 /// The window breakpoints are scheduled over: the analysis stop time, the
-/// step hint the deck asked for, and the dialect whose scheduling rules apply.
+/// step hint the deck asked for, source rules and timestep policy.
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct BreakpointWindow {
     pub tstop: Value,
@@ -11,6 +11,8 @@ pub(in crate::engine) struct BreakpointWindow {
     /// How the run reads its sources, so breakpoints land on the edges the
     /// waveform produces.
     pub rules: crate::netlist::SourceRules,
+    /// Scheduling policy only. Source defaults and edges follow `rules`.
+    pub timestep: TimestepPolicy,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -508,20 +510,11 @@ impl Engine {
         spec: &crate::netlist::SourceSpec,
         window: BreakpointWindow,
     ) {
-        let BreakpointWindow {
-            tstop,
-            tstep_hint,
-            rules,
-        } = window;
         Self::add_source_spec_breakpoints_with_pwl(
             breakpoints,
             spec,
             crate::circuit::PwlSnapshot::default(),
-            BreakpointWindow {
-                tstop,
-                tstep_hint,
-                rules,
-            },
+            window,
             SourceBreakpointContext::default(),
             &crate::abort_signal::NoAbort,
             usize::MAX,
@@ -542,6 +535,7 @@ impl Engine {
             tstop,
             tstep_hint,
             rules,
+            timestep,
         } = window;
         let defaults = context.basis.unwrap_or(crate::circuit::SourceTimeBasis {
             tstep: tstep_hint,
@@ -563,11 +557,7 @@ impl Engine {
                     breakpoints,
                     inner,
                     pwl_waveform,
-                    BreakpointWindow {
-                        tstop,
-                        tstep_hint,
-                        rules,
-                    },
+                    window,
                     context,
                     abort,
                     max_points,
@@ -578,11 +568,7 @@ impl Engine {
                     breakpoints,
                     inner,
                     pwl_waveform,
-                    BreakpointWindow {
-                        tstop,
-                        tstep_hint,
-                        rules,
-                    },
+                    window,
                     context,
                     abort,
                     max_points,
@@ -602,11 +588,7 @@ impl Engine {
                     breakpoints,
                     transient,
                     pwl_waveform,
-                    BreakpointWindow {
-                        tstop,
-                        tstep_hint,
-                        rules,
-                    },
+                    window,
                     context,
                     abort,
                     max_points,
@@ -640,10 +622,7 @@ impl Engine {
                 // negative period maps every nonnegative simulation time to a
                 // nonpositive local time, so PulseData remains at V1 and has
                 // no physical source edges to schedule.
-                if (exact || rules.dialect == crate::engine::SpiceDialect::Xyce)
-                    && per.is_finite()
-                    && per < 0.0
-                {
+                if (exact || rules.dialect == SpiceDialect::Xyce) && per.is_finite() && per < 0.0 {
                     return Self::check_source_breakpoint_collection(
                         breakpoints,
                         abort,
@@ -740,7 +719,7 @@ impl Engine {
                 // Xyce 7.10 SinData inherits SourceData's no-op breakpoint
                 // implementation.  Its delay remains part of the waveform,
                 // but it is not registered with StepErrorControl.
-                if exact || rules.dialect != crate::engine::SpiceDialect::Xyce {
+                if exact || timestep != TimestepPolicy::Xyce {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
                 }
                 // A SIN limited to NCYCLES bends where its last cycle ends.
@@ -762,7 +741,7 @@ impl Engine {
             }
             // The tones start together at the delay, where a SIN does.
             SourceSpec::MultiTone(source) => {
-                if exact || rules.dialect != crate::engine::SpiceDialect::Xyce {
+                if exact || timestep != TimestepPolicy::Xyce {
                     Self::add_source_clock_if_in_range(breakpoints, source.delay, tstop);
                 }
             }
@@ -987,8 +966,8 @@ impl Engine {
                 // Xyce 7.10 ExpData inherits SourceData's no-op breakpoint
                 // implementation.  Preserve ngspice/native edge scheduling,
                 // but do not introduce timestep boundaries that Xyce itself
-                // does not request when running in its compatibility dialect.
-                if !exact && rules.dialect == crate::engine::SpiceDialect::Xyce {
+                // does not request when running in its timestep policy.
+                if !exact && timestep == TimestepPolicy::Xyce {
                     return Ok(());
                 }
                 // The edges the waveform runtime resolves: a fall that never
@@ -1654,17 +1633,11 @@ impl Engine {
         checkpoint_stop: Option<&mut Value>,
     ) -> Result<(), crate::engine::SimulationError> {
         let BreakpointWindow {
-            tstop,
-            tstep_hint,
-            rules,
+            tstop, timestep, ..
         } = window;
         Self::collect_independent_source_breakpoints(
             circuit,
-            BreakpointWindow {
-                tstop,
-                tstep_hint,
-                rules,
-            },
+            window,
             None,
             breakpoints,
             abort,
@@ -1683,12 +1656,12 @@ impl Engine {
             }
         }
 
-        // The default dialect solves a landing on a corner of a behavioral
+        // The native policy solves a landing on a corner of a behavioral
         // expression's own clock at order one
         // (`BreakpointLanding::ExpressionClock`), so those times are gathered
-        // apart and recorded as such; the reference dialects merge them.
-        let mut expression_clocks = (rules.dialect == crate::engine::SpiceDialect::BestAvailable)
-            .then(|| breakpoints.empty_like());
+        // apart and recorded as such; the reference policies merge them.
+        let mut expression_clocks =
+            (timestep == TimestepPolicy::Native).then(|| breakpoints.empty_like());
         let clocks = expression_clocks.as_mut().unwrap_or(&mut *breakpoints);
         Self::collect_pwl_comparison_clocks(circuit, window, clocks, abort, max_points)?;
         for switch in &circuit.generic_switches {
@@ -1705,7 +1678,7 @@ impl Engine {
             .collect_transient_breakpoints(tstop, clocks, abort, max_points, false)?;
         if let Some(mut expression_clocks) = expression_clocks {
             breakpoints.extend_expression_clocks(&mut expression_clocks);
-        } else if rules.dialect == crate::engine::SpiceDialect::Xyce {
+        } else if timestep == TimestepPolicy::Xyce {
             breakpoints.restart_at_samples();
         }
 
@@ -1743,11 +1716,6 @@ impl Engine {
         max_points: usize,
         geometry: SourceBreakpointGeometry,
     ) -> Result<(), crate::engine::SimulationError> {
-        let BreakpointWindow {
-            tstop,
-            tstep_hint,
-            rules,
-        } = window;
         let source_basis = circuit
             .independent_source_time_basis()
             .map_err(crate::engine::SimulationError::Circuit)?;
@@ -1769,11 +1737,7 @@ impl Engine {
                 breakpoints,
                 spec,
                 pwl_waveform,
-                BreakpointWindow {
-                    tstop,
-                    tstep_hint,
-                    rules,
-                },
+                window,
                 SourceBreakpointContext {
                     basis: source_basis,
                     geometry,
@@ -1980,6 +1944,7 @@ mod tests {
                 BreakpointWindow {
                     tstop: 2.5,
                     tstep_hint: 0.25,
+                    timestep: crate::config::NumericalPolicy::legacy(dialect).timestep,
                     rules: dialect.into(),
                 },
                 None,
@@ -2058,13 +2023,53 @@ mod tests {
         rules: impl Into<crate::netlist::SourceRules>,
     ) -> Vec<Value> {
         let mut breakpoints = BreakpointManager::new_with_tolerance(tolerance);
+        let rules = rules.into();
         let window = BreakpointWindow {
             tstop,
             tstep_hint,
-            rules: rules.into(),
+            timestep: crate::config::NumericalPolicy::legacy(rules.dialect).timestep,
+            rules,
         };
         Engine::add_source_spec_breakpoints(&mut breakpoints, spec, window);
         breakpoints.times().to_vec()
+    }
+
+    #[test]
+    fn numerical_policy_schedules_only_the_edges_defined_by_the_source() {
+        let schedule = |spec, timestep| {
+            let mut points = BreakpointManager::new();
+            Engine::add_source_spec_breakpoints(
+                &mut points,
+                &spec,
+                BreakpointWindow {
+                    tstop: 10.0,
+                    tstep_hint: 0.25,
+                    rules: SpiceDialect::Xyce.into(),
+                    timestep,
+                },
+            );
+            points.times().to_vec()
+        };
+        // Negative-period Xyce pulses have no physical edges.
+        for policy in [
+            TimestepPolicy::Native,
+            TimestepPolicy::Ngspice,
+            TimestepPolicy::Xyce,
+        ] {
+            assert!(schedule(pulse([0., 1., 2., 1., 1., 1., -6., 0.]), policy).is_empty());
+        }
+        // The exponential has two edges regardless of scheduling. Only
+        // Xyce's timestep controller omits them as mandatory landing times.
+        let spec = crate::netlist::SourceSpec::Exp {
+            v1: 0.,
+            v2: 1.,
+            td1: 2.,
+            tau1: 1.,
+            td2: 5.,
+            tau2: 1.,
+        };
+        assert_eq!(schedule(spec.clone(), TimestepPolicy::Native), [2., 5.]);
+        assert!(schedule(spec, TimestepPolicy::Xyce).is_empty());
     }
 
     #[test]
@@ -2081,6 +2086,7 @@ mod tests {
                 BreakpointWindow {
                     tstop: 2e-3,
                     tstep_hint: 10e-6,
+                    timestep: TimestepPolicy::Native,
                     rules: SpiceDialect::BestAvailable.into(),
                 },
                 &mut clocks,
@@ -2193,6 +2199,7 @@ mod tests {
                     BreakpointWindow {
                         tstop: 100.0e-9,
                         tstep_hint: 1.0e-9,
+                        timestep: crate::config::NumericalPolicy::legacy(dialect).timestep,
                         rules: dialect.into(),
                     },
                 );
@@ -2213,6 +2220,7 @@ mod tests {
                 BreakpointWindow {
                     tstop: 100.0e-9,
                     tstep_hint: 1.0e-9,
+                    timestep: TimestepPolicy::Xyce,
                     rules: crate::engine::SpiceDialect::Xyce.into(),
                 },
             );
@@ -2247,6 +2255,7 @@ mod tests {
             BreakpointWindow {
                 tstop: 10.0,
                 tstep_hint: 0.1,
+                timestep: TimestepPolicy::Xyce,
                 rules: crate::engine::SpiceDialect::Xyce.into(),
             },
             SourceBreakpointContext::default(),
@@ -2276,6 +2285,7 @@ mod tests {
             BreakpointWindow {
                 tstop: 300.0e-3,
                 tstep_hint: 100.0e-6,
+                timestep: TimestepPolicy::Xyce,
                 rules: crate::engine::SpiceDialect::Xyce.into(),
             },
         );
@@ -2292,6 +2302,7 @@ mod tests {
                 BreakpointWindow {
                     tstop: 300.0e-3,
                     tstep_hint: 100.0e-6,
+                    timestep: crate::config::NumericalPolicy::legacy(dialect).timestep,
                     rules: dialect.into(),
                 },
             );
@@ -2394,6 +2405,7 @@ mod tests {
             BreakpointWindow {
                 tstop: 2.0,
                 tstep_hint: 0.1,
+                timestep: TimestepPolicy::Xyce,
                 rules: crate::engine::SpiceDialect::Xyce.into(),
             },
             SourceBreakpointContext::default(),
@@ -2497,6 +2509,7 @@ mod tests {
             BreakpointWindow {
                 tstop: 2.5e-9,
                 tstep_hint: 1.0e-9,
+                timestep: TimestepPolicy::Native,
                 rules: crate::engine::SpiceDialect::BestAvailable.into(),
             },
             &mut breakpoints,

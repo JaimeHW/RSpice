@@ -478,7 +478,8 @@ impl Bsim4TransientLoad {
         rhs: &mut [Value],
         baseline_diag_gmin: Value,
     ) -> Option<Self> {
-        if engine.config.spice_dialect == SpiceDialect::Xyce || !circuit.has_bsim4_transient_load()
+        if engine.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
+            || !circuit.has_bsim4_transient_load()
         {
             return None;
         }

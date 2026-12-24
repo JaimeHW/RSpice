@@ -1805,7 +1805,9 @@ impl Engine {
         );
         mosfet_history.accepted_dt_prev_prev = mosfet_history.accepted_dt_prev;
         mosfet_history.accepted_dt_prev = dt;
-        if physical_event.is_some() && self.config.spice_dialect != SpiceDialect::Xyce {
+        if physical_event.is_some()
+            && self.config.resolved_numerical_policy().timestep != TimestepPolicy::Xyce
+        {
             // Native BDF2 must not differentiate through incoming charge or
             // flux states after an event. Retain outgoing rates and transport
             // memory, and restart from flat outgoing integration history.

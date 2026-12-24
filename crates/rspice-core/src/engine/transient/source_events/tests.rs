@@ -150,6 +150,7 @@ fn physical_source_events_include_xyce_activations_with_the_prepared_defaults() 
         BreakpointWindow {
             tstop: 0.4,
             tstep_hint: 0.001,
+            timestep: TimestepPolicy::Xyce,
             rules: SpiceDialect::Xyce.into(),
         },
         None,

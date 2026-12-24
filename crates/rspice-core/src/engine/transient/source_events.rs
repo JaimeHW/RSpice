@@ -387,6 +387,8 @@ impl Engine {
                     tstop: stop,
                     tstep_hint: basis.tstep,
                     rules,
+                    // ExactPhysicalEvents bypasses all controller-specific scheduling.
+                    timestep: TimestepPolicy::Native,
                 },
                 SourceBreakpointContext {
                     basis: Some(basis),

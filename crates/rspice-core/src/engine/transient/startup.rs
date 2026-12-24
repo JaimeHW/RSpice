@@ -606,7 +606,9 @@ impl Engine {
         SimulationError,
     > {
         let constraints = self.collect_initial_condition_hints(netlist, circuit);
-        if self.config.spice_dialect == SpiceDialect::BestAvailable {
+        if self.config.resolved_numerical_policy().nonlinear
+            == crate::config::NonlinearPolicy::Native
+        {
             circuit.winding_bias_ties = Self::winding_bias_ties(circuit, &constraints);
         }
         let result = self.solve_transient_bias(netlist, circuit, matrix, constraints, abort);

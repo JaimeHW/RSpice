@@ -21,6 +21,7 @@ use super::{
 };
 use crate::abort_signal::{AbortSignal, DigitalEventCode, NoAbort, TransientDigitalBus};
 use crate::analysis::transient::EventOnlyNetKind;
+use crate::config::{NonlinearPolicy, TimestepPolicy};
 pub use compress::{AcceptedTransientPoints, AcceptedTransientRows};
 #[cfg(test)]
 use compress::{
@@ -621,16 +622,16 @@ fn coalesced_with_horizon(landed: Value, stop_time: Value, hard_min_dt: Value) -
     }
 }
 
-/// The solver's hard minimum at an accepted clock: the dialect's and the
+/// The solver's hard minimum at an accepted clock: the timestep policy's and the
 /// models' floors, never below what the clock resolves there
 /// ([`crate::numerics::integration::clock_resolution`]).
-fn hard_min_at_clock(dialect_min_dt: Value, model_min_dt: Value, time: Value) -> Value {
-    dialect_min_dt
+fn hard_min_at_clock(policy_min_dt: Value, model_min_dt: Value, time: Value) -> Value {
+    policy_min_dt
         .max(model_min_dt)
         .max(crate::numerics::integration::clock_resolution(time))
 }
 
-/// Raise the floor `own` of the dialect and the models as the clock of an
+/// Raise the floor `own` of the timestep policy and the models as the clock of an
 /// accepted point needs it.
 ///
 /// A floor fixed when the run started falls below what the clock resolves once
@@ -2399,7 +2400,7 @@ impl Engine {
         config: &super::SimulationConfig,
         circuit: &crate::circuit::CircuitData,
     ) -> bool {
-        config.spice_dialect == SpiceDialect::Xyce
+        config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
             && !config.transient_nonlinear_nox.unwrap_or(false)
             // Shared LEVEL=2 magnetic residuals require coupled correction
             // equations. A tiny LEVEL=1 vacuum coefficient likewise needs
@@ -2419,7 +2420,8 @@ impl Engine {
         time: Value,
         global_max_step: Value,
     ) -> Value {
-        if self.config.spice_dialect == SpiceDialect::BestAvailable {
+        let policy = self.config.resolved_numerical_policy().timestep;
+        if policy == TimestepPolicy::Native {
             return [
                 circuit.voltage_sources.waveform_max_timestep_at(time),
                 circuit.current_sources.waveform_max_timestep_at(time),
@@ -2428,18 +2430,17 @@ impl Engine {
             .flatten()
             .fold(global_max_step, Value::min);
         }
-        if self.config.spice_dialect != SpiceDialect::Xyce
-            || !self
-                .config
-                .transient_use_device_max_timestep
-                .unwrap_or(true)
+        if !self
+            .config
+            .transient_use_device_max_timestep
+            .unwrap_or(true)
         {
             return global_max_step;
         }
 
         circuit
             .voltage_sources
-            .xyce_max_timestep_at(time)
+            .xyce_max_timestep_at(policy, time)
             .map_or(global_max_step, |device_max| {
                 global_max_step.min(device_max)
             })
@@ -2548,13 +2549,13 @@ impl Engine {
     }
 
     #[inline]
-    fn dialect_requires_locked_grid_order_restart(
-        dialect: SpiceDialect,
+    fn requires_locked_grid_order_restart(
+        policy: TimestepPolicy,
         grid: &[Value],
         cursor: usize,
         target_is_breakpoint: bool,
     ) -> bool {
-        dialect == SpiceDialect::Xyce
+        policy == TimestepPolicy::Xyce
             && Self::locked_grid_requires_xyce_order_restart(grid, cursor, target_is_breakpoint)
     }
 
@@ -4155,6 +4156,7 @@ impl Engine {
             BreakpointWindow {
                 tstop,
                 tstep_hint: source_step_hint,
+                timestep: self.config.resolved_numerical_policy().timestep,
                 rules: circuit.independent_source_rules(self.config.spice_dialect),
             },
             (!selected.is_empty()).then_some(&selected),
@@ -4609,11 +4611,11 @@ impl Engine {
     #[inline]
     fn requires_conservative_ngspice_breakpoint_restart(
         circuit: &crate::circuit::CircuitData,
-        dialect: SpiceDialect,
+        policy: TimestepPolicy,
     ) -> bool {
         circuit.has_b3soi_devices()
             || !circuit.coupled_tlines.is_empty()
-            || (dialect != SpiceDialect::Ngspice
+            || (policy != TimestepPolicy::Ngspice
                 && (!circuit.tlines.is_empty() || Self::has_hfet_devices(circuit)))
     }
 
@@ -4631,9 +4633,9 @@ impl Engine {
     fn source_ramp_tracking_delta(
         circuit: &crate::circuit::CircuitData,
         configured: Value,
-        dialect: SpiceDialect,
+        policy: TimestepPolicy,
     ) -> Value {
-        if dialect != SpiceDialect::Ngspice
+        if policy != TimestepPolicy::Ngspice
             && Self::has_hfet_devices(circuit)
             && configured.is_finite()
             && configured > 0.0
@@ -5371,11 +5373,12 @@ impl Engine {
         if let Some(checkpoint) = plan.resume {
             Self::validate_checkpoint_noise(netlist, checkpoint)?;
         }
-        let trapezoidal_xmu = if self.config.spice_dialect == SpiceDialect::Xyce {
-            0.5
-        } else {
-            netlist.options.xmu.unwrap_or(0.5)
-        };
+        let trapezoidal_xmu =
+            if self.config.resolved_numerical_policy().timestep == TimestepPolicy::Xyce {
+                0.5
+            } else {
+                netlist.options.xmu.unwrap_or(0.5)
+            };
         let modified_trapezoidal_coefficients =
             CompanionCoefficients::trapezoidal_with_xmu(trapezoidal_xmu).ok_or_else(|| {
                 SimulationError::Circuit(format!(
@@ -6069,7 +6072,9 @@ impl Engine {
             || image.map_or(0.0, |image| image.time),
             |checkpoint| checkpoint.time,
         );
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        let numerical = self.config.resolved_numerical_policy();
+        let source_rules = circuit.independent_source_rules(self.config.spice_dialect);
+        if source_rules.dialect == SpiceDialect::Xyce {
             // A resumed source must observe the tolerance belonging to the
             // restored accepted state before branch-current capture or any
             // other source evaluation occurs.
@@ -6177,7 +6182,7 @@ impl Engine {
         // `origFlag` status (limiter activity only) for ENFORCEDEVICECONV.
         // Keep the DC/startup solve strict, and preserve strict behavior when
         // the deck or caller explicitly supplies ENFORCEDEVICECONV.
-        let native_xyce_transient_convergence = self.config.spice_dialect == SpiceDialect::Xyce
+        let native_xyce_transient_convergence = numerical.nonlinear == NonlinearPolicy::Xyce
             && self.config.transient_enforce_device_convergence.is_none();
         circuit
             .diodes
@@ -6191,13 +6196,13 @@ impl Engine {
         // RSHUNT: a 1e12/1e12 Ohm divider reads 0.5 V at every point of its
         // transient. A floor changes even an ideal resistor's KCL by a
         // low-bit amount and pulls every node only leakage holds. Outside the
-        // Xyce dialect each node the ground-path walk proves has no DC path
+        // Xyce nonlinear policy each node the ground-path walk proves has no DC path
         // takes GMIN alone instead, as the operating point holds it, whether
         // this run solved that operating point, skipped it (UIC) or resumed
         // past it: a node only a current reaches, with no capacitor either,
         // has no equation without it. Pure event rows are pinned by the
         // assembly itself.
-        if self.config.spice_dialect != SpiceDialect::Xyce {
+        if numerical.nonlinear != NonlinearPolicy::Xyce {
             Self::hold_every_node_without_dc_path(&mut circuit);
         }
         // A compact model's unconnected nodes take GMIN as the operating
@@ -6248,10 +6253,9 @@ impl Engine {
         // native limiter.  A global nodal trust region changes the accepted
         // Newton orbit after a retry (and is not part of Xyce's transient
         // algorithm), so keep this recovery guard on the ngspice/native path.
-        let requires_conservative_nonlinear_limiting = self.config.spice_dialect
-            != SpiceDialect::Xyce
+        let requires_conservative_nonlinear_limiting = numerical.nonlinear != NonlinearPolicy::Xyce
             && circuit.has_physical_nonlinear_devices();
-        let nonlinear_source_ramp_cap_enabled = self.config.spice_dialect != SpiceDialect::Xyce
+        let nonlinear_source_ramp_cap_enabled = numerical.nonlinear != NonlinearPolicy::Xyce
             && Self::should_enable_nonlinear_source_ramp_cap(
                 &circuit,
                 requires_conservative_nonlinear_limiting,
@@ -6259,17 +6263,17 @@ impl Engine {
         let source_ramp_tracking_delta = Self::source_ramp_tracking_delta(
             &circuit,
             self.config.transient_node_activity_bound,
-            self.config.spice_dialect,
+            numerical.timestep,
         );
         let enforce_device_convergence = self.transient_enforce_device_convergence();
         let has_shared_xyce_core_level2 = circuit.has_xyce_core_shared_level2();
         let uses_xyce_damped_solver =
             Self::uses_xyce_damped_transient_solver(&self.config, &circuit);
         // The direct physical DAE loader is narrower than the DampedNewton
-        // solver itself.  Keep it behind the exact Xyce dialect and solver
+        // solver itself.  Keep it behind the Xyce nonlinear policy and solver
         // gates so NOX/rescue paths never mix matrix-reconstructed and direct
         // residual contracts.
-        let uses_direct_xyce_dae = self.config.spice_dialect == SpiceDialect::Xyce
+        let uses_direct_xyce_dae = numerical.nonlinear == NonlinearPolicy::Xyce
             && uses_xyce_damped_solver
             && circuit.supports_direct_xyce_level2_core_dae();
         // MutIndNonLin's hidden M/R equations are part of the physical DAE,
@@ -6386,7 +6390,7 @@ impl Engine {
                 Some(runtime)
             }
         };
-        let mut breakpoints = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let mut breakpoints = if numerical.timestep == TimestepPolicy::Xyce {
             BreakpointManager::new_with_tolerance_and_policy(
                 crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE,
                 BreakpointStepPolicy::Xyce,
@@ -6396,14 +6400,11 @@ impl Engine {
                 hinted_max_step,
             ))
         };
-        if self.config.spice_dialect != SpiceDialect::Xyce
-            && Self::requires_conservative_ngspice_breakpoint_restart(
-                &circuit,
-                self.config.spice_dialect,
-            )
+        if numerical.timestep != TimestepPolicy::Xyce
+            && Self::requires_conservative_ngspice_breakpoint_restart(&circuit, numerical.timestep)
         {
             // Native B3SOI and coupled-line histories, and HFET and delay-line
-            // ones outside the ngspice dialect, still need the established
+            // ones outside the ngspice timestep policy, still need the established
             // smaller warmup step to preserve transient accuracy. Keep this
             // capability guard independent of deck identity and let ordinary
             // ngspice-style circuits use the source-compatible scale.
@@ -6412,7 +6413,8 @@ impl Engine {
         let source_window = BreakpointWindow {
             tstop,
             tstep_hint: source_step_hint,
-            rules: circuit.independent_source_rules(self.config.spice_dialect),
+            timestep: numerical.timestep,
+            rules: source_rules,
         };
         let mut checkpoint_stop =
             state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
@@ -6444,7 +6446,7 @@ impl Engine {
         // when replaying a table of accepted times without saved orders.
         // Recorded step sequences and continuations carry their own history.
         let ngspice_uic_step = tran_step_hint.filter(|_| {
-            self.config.spice_dialect == SpiceDialect::Ngspice
+            numerical.timestep == TimestepPolicy::Ngspice
                 && uic_requested
                 && !resumed
                 && self.config.locked_time_grid.is_some()
@@ -6527,7 +6529,7 @@ impl Engine {
             .config
             .transient_initial_timestep
             .filter(|step| step.is_finite() && *step > 0.0);
-        let fresh_initial_step = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let fresh_initial_step = if numerical.timestep == TimestepPolicy::Xyce {
             Self::xyce_initial_timestep(
                 resume_time,
                 tstop,
@@ -6562,19 +6564,19 @@ impl Engine {
         );
         let preferred_min_dt = practical_min.max(self.config.min_timestep.max(1e-15));
         let model_min_dt = circuit.veriloga_integration_timestep_floor();
-        let mut dialect_min_dt = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let mut policy_min_dt = if numerical.timestep == TimestepPolicy::Xyce {
             xyce_hard_min_timestep(resume_time)
         } else {
             Self::ngspice_hard_min_timestep(hinted_max_step, preferred_min_dt)
         };
-        let hard_min_dt = hard_min_at_clock(dialect_min_dt, model_min_dt, resume_time);
+        let hard_min_dt = hard_min_at_clock(policy_min_dt, model_min_dt, resume_time);
         // The floor the stepper will have at the stop time, which is the one
         // that decides whether a breakpoint just before it is another instant.
         let stop_floor = hard_min_at_clock(
-            if self.config.spice_dialect == SpiceDialect::Xyce {
+            if numerical.timestep == TimestepPolicy::Xyce {
                 xyce_hard_min_timestep(tstop)
             } else {
-                dialect_min_dt
+                policy_min_dt
             },
             model_min_dt,
             tstop,
@@ -6607,7 +6609,7 @@ impl Engine {
                 tstop,
             )
         };
-        let startup_raw_max_dt = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let startup_raw_max_dt = if numerical.timestep == TimestepPolicy::Xyce {
             self.transient_device_max_timestep(&circuit, resume_time, hinted_max_step)
                 .min(startup_span_ceiling.unwrap_or(Value::INFINITY))
         } else {
@@ -6664,7 +6666,7 @@ impl Engine {
         // The explicit RBI current is an algebraic conditioning variable;
         // Xyce's BJT DAE eliminates it. Keep it in Newton and all histories,
         // but not in Xyce's error weights or WRMS vector dimension.
-        let mut lte_auxiliary_indices = if self.config.spice_dialect == SpiceDialect::Xyce
+        let mut lte_auxiliary_indices = if numerical.timestep == TimestepPolicy::Xyce
             && self.config.transient_lte_reference != Some(TransientLteReference::PredictorLocal)
         {
             circuit
@@ -6684,9 +6686,7 @@ impl Engine {
         let mut lte_estimator = LteEstimator::with_tolerances_and_reference(
             transient_lte_reltol,
             transient_lte_abstol,
-            self.config
-                .transient_lte_reference
-                .unwrap_or_else(|| self.config.spice_dialect.default_transient_lte_reference()),
+            self.config.resolved_transient_lte_reference(),
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
@@ -6752,9 +6752,9 @@ impl Engine {
         // trapezoidal rule with its own order selection that never switches
         // to Gear on its own; Gear only runs when a deck selects METHOD=GEAR.
         // The oscillation-triggered Gear2 switch is RSpice's policy, so the
-        // Xyce dialect runs even a requested TrapGear as plain trapezoidal.
+        // Xyce stepping runs even a requested TrapGear as plain trapezoidal.
         let fixed_method = match self.config.integration_method {
-            IntegrationMethod::TrapGear if self.config.spice_dialect == SpiceDialect::Xyce => {
+            IntegrationMethod::TrapGear if numerical.timestep == TimestepPolicy::Xyce => {
                 Some(IntegrationMethod::Trapezoidal)
             }
             IntegrationMethod::TrapGear => None,
@@ -6788,7 +6788,7 @@ impl Engine {
             fixed_method.unwrap_or_else(|| tg.current_method())
         };
         let native_predictor_local = !lte_estimator.uses_accepted_solution_reference();
-        let xyce_iteration_error_control = self.config.spice_dialect == SpiceDialect::Xyce
+        let xyce_iteration_error_control = numerical.timestep == TimestepPolicy::Xyce
             && self.config.transient_error_control == TransientErrorControl::NonlinearIterations;
         let xyce_min_order = self.config.transient_timeint_min_order;
         let xyce_max_order = self.config.transient_timeint_max_order;
@@ -7011,9 +7011,13 @@ impl Engine {
             &physical_options,
             abort,
         )?;
+        // The published side of a source jump, its measured outgoing limit,
+        // and the checkpoint seam must all describe the same source values.
+        // Keep them fixed when comparing integration algorithms.
+        let incoming_source_limits = source_rules.dialect == SpiceDialect::BestAvailable;
         let mut current_limits = if has_linear_events
             || charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
-            || (self.config.spice_dialect == SpiceDialect::BestAvailable
+            || (incoming_source_limits
                 && !netlist.measurements.is_empty()
                 && source_events::may_jump(&circuit, abort)?)
         {
@@ -7065,12 +7069,12 @@ impl Engine {
             step_sizes.push(0.0);
             step_sizes
         };
-        // A default-dialect checkpoint at an ordinary source jump has no
+        // A native-source checkpoint at an ordinary source jump has no
         // separate event image. The accepted solution itself is incoming.
         let seam_side = if resume.is_some()
             && resume_time > 0.0
             && self.config.locked_time_grid.is_none()
-            && self.config.spice_dialect == SpiceDialect::BestAvailable
+            && incoming_source_limits
             && current_limits::jumps(&circuit, resume_time)
         {
             SourceTimeSide::LeftLimit
@@ -7519,7 +7523,7 @@ impl Engine {
         let nonlinear_terminal_solution_indices = Self::nonlinear_terminal_solution_indices(
             &circuit,
             &solution_lte_excluded,
-            self.config.spice_dialect,
+            numerical.timestep,
         );
 
         // Grid-locked stepping: the configured grid (filtered to points after
@@ -7560,7 +7564,7 @@ impl Engine {
         // initial condition as without one.
         let native_storage = !circuit.capacitors.is_empty() || !circuit.inductors.is_empty();
         let adaptive_storage =
-            self.config.spice_dialect == SpiceDialect::BestAvailable && locked_grid.is_none();
+            numerical.timestep == TimestepPolicy::Native && locked_grid.is_none();
         let smooth_storage = adaptive_storage
             && (native_storage || circuit.has_any_veriloga_devices())
             && (is_strictly_linear_transient
@@ -7677,7 +7681,7 @@ impl Engine {
         // (N_DEV_SolverState.C:386-422), so no classic MOS startup state, the
         // `OFF` hold that lasts its operating point among them, reaches a
         // transient load.
-        if self.config.spice_dialect == SpiceDialect::Xyce {
+        if numerical.nonlinear == NonlinearPolicy::Xyce {
             circuit.skip_operating_point_startup();
         }
 
@@ -8316,11 +8320,11 @@ impl Engine {
         // never meets its expression tolerance, is chased to the resolution of
         // time, and made that re-chase quadratic in the landings it takes.
         let mut veriloga_chase_root_bound = resumed_event.and_then(|state| state.root_bound);
-        // The default dialect lands on a chargeless junction's turn-off and an
-        // ideal switch's change; the compatibility dialects keep their
+        // The native policy lands on a chargeless junction's turn-off and an
+        // ideal switch's change; the reference policies keep their
         // simulators' own step control, and a locked grid's steps are
         // prescribed, its switches cut by `switch_crossings`.
-        let mut conduction_changes = (self.config.spice_dialect == SpiceDialect::BestAvailable
+        let mut conduction_changes = (numerical.timestep == TimestepPolicy::Native
             && locked_grid.is_none())
         .then(|| conduction_change::ConductionChanges::new(&circuit))
         .flatten();
@@ -8395,7 +8399,7 @@ impl Engine {
             uses_direct_xyce_dae.then(|| XyceOneStepWorkspace::new(size));
         let mut xyce_direct_q_candidate = uses_direct_xyce_dae.then(|| vec![0.0; size]);
         let mut xyce_direct_static_candidate = uses_direct_xyce_dae.then(|| vec![0.0; size]);
-        let classic_mos_only = self.config.spice_dialect != SpiceDialect::Xyce
+        let classic_mos_only = numerical.nonlinear != NonlinearPolicy::Xyce
             && circuit.has_repeatable_classic_mos_transient_load();
         let mut new_solution = solution.clone();
         let mut predicted_solution = Vec::with_capacity(size);
@@ -8422,7 +8426,7 @@ impl Engine {
         // A candidate the residual proof turns away takes one more Newton
         // iteration at that same point. Where the proof's stamp is the one
         // that iteration would build, it is kept instead of built twice.
-        let failed_proof_stamp_serves_newton = self.config.spice_dialect != SpiceDialect::Xyce
+        let failed_proof_stamp_serves_newton = numerical.nonlinear != NonlinearPolicy::Xyce
             && circuit.transient_proof_stamp_is_newton_stamp();
         #[cfg(test)]
         let failed_proof_stamp_serves_newton = failed_proof_stamp_serves_newton
@@ -8714,7 +8718,7 @@ impl Engine {
         // transmission-line state.
         macro_rules! reinitialize_xyce_breakpoint_histories {
             ($hit_breakpoint:expr, $analysis_final_step:expr) => {
-                if self.config.spice_dialect == SpiceDialect::Xyce
+                if numerical.timestep == TimestepPolicy::Xyce
                     && $hit_breakpoint
                     && !$analysis_final_step
                 {
@@ -9229,7 +9233,7 @@ impl Engine {
                             .filter(|_| trapezoidal)
                             .map(|relative| (relative, transient_lte_abstol)),
                         hinted_max_step,
-                        dialect_min_dt,
+                        policy_min_dt,
                         practical_min_dt: practical_min,
                         source_ramp_tracking_delta,
                         nonlinear_source_ramp_cap_enabled,
@@ -9259,7 +9263,7 @@ impl Engine {
 
         // A caller's sink out of disk or memory ends the run at the accepted point whose row it
         // refused, before another step or event is taken.
-        while !rows.stopped() && !transient_horizon_reached(self.config.spice_dialect, t, tstop) {
+        while !rows.stopped() && !transient_horizon_reached(numerical.timestep, t, tstop) {
             if let (Some(quiet), Some(load)) = (quiet_steps.as_mut(), network_load.as_mut())
                 && trap_order == 2
                 && retry_count == 0
@@ -9346,7 +9350,7 @@ impl Engine {
             let attempt_top_start = DiagnosticTimer::start(diagnostic_timing_enabled);
             mosfet_caps_valid = false;
             capacitor_accepted_states_valid = false;
-            if self.config.spice_dialect == SpiceDialect::Xyce {
+            if numerical.timestep == TimestepPolicy::Xyce {
                 // Xyce 7.10 updates its machine-precision recovery floor from
                 // the current accepted time before every transient advance.
                 // Stiff state devices can legitimately require steps far below
@@ -9354,14 +9358,18 @@ impl Engine {
                 // physical boundary layer.
                 // It spans ten machine epsilons of the clock, so it is never
                 // below the clock's resolution either.
-                dialect_min_dt = xyce_hard_min_timestep(t);
-                timestep.set_hard_min_dt(dialect_min_dt.max(model_min_dt));
+                policy_min_dt = xyce_hard_min_timestep(t);
+                timestep.set_hard_min_dt(policy_min_dt.max(model_min_dt));
                 // Xyce's floor moves with the clock, so the scheduler's copy
                 // of it, and the mixed modules', move with every accepted
                 // point.
                 circuit.set_analog_step_floor(timestep.hard_min_dt());
                 breakpoints.set_step_floor(timestep.hard_min_dt());
-                let breakpoint_tolerance = 2.0 * dialect_min_dt;
+            }
+            if source_rules.dialect == SpiceDialect::Xyce {
+                // Xyce PULSE endpoint snapping is a source convention even
+                // when a different controller selects the accepted times.
+                let breakpoint_tolerance = 2.0 * xyce_hard_min_timestep(t);
                 circuit
                     .voltage_sources
                     .set_xyce_breakpoint_tolerance(breakpoint_tolerance);
@@ -9500,12 +9508,12 @@ impl Engine {
                         .min(span_ceiling.unwrap_or(Value::INFINITY)),
                 );
             }
-            // Preserve the dialect's tolerance for rounded locked-grid times.
+            // Preserve the timestep policy's tolerance for rounded locked-grid times.
             // A model's larger integration floor must not silently consume
             // additional targets: an unsupported interval still needs refusal.
             if let Some(grid) = locked_grid.as_ref() {
                 while grid.get(locked_cursor).is_some_and(|&target| {
-                    target <= t || (!has_exact_transient_history && target - t < dialect_min_dt)
+                    target <= t || (!has_exact_transient_history && target - t < policy_min_dt)
                 }) {
                     locked_cursor += 1;
                 }
@@ -9727,8 +9735,8 @@ impl Engine {
             }
             let mut locked_replay_hidden_attempt = false;
             let locked_contraction_replay = locked_grid.as_ref().is_some_and(|grid| {
-                Self::dialect_requires_locked_grid_order_restart(
-                    self.config.spice_dialect,
+                Self::requires_locked_grid_order_restart(
+                    numerical.timestep,
                     grid,
                     locked_cursor,
                     false,
@@ -9880,7 +9888,7 @@ impl Engine {
                         exact_event_time: exact_device_event_time,
                     },
                     physical_event_time,
-                    self.config.spice_dialect,
+                    numerical.timestep,
                 )?
             {
                 dt = fitted.dt;
@@ -9899,7 +9907,7 @@ impl Engine {
             // Xyce accepts the shortened step, and a clock inside that window
             // has finished the run.
             let xyce_finish_tolerance =
-                if self.config.spice_dialect == SpiceDialect::Xyce && retry_count == 0 {
+                if numerical.timestep == TimestepPolicy::Xyce && retry_count == 0 {
                     XYCE_FINISH_TOLERANCE * tstop.abs()
                 } else {
                     0.0
@@ -9977,7 +9985,7 @@ impl Engine {
             } else if let Some(method) = fixed_method {
                 trapgear.force_method(method);
             }
-            // The default dialect solves a step that lands on a breakpoint with
+            // Native source rules solve a step that lands on a breakpoint with
             // every independent source at its left limit, the value it held up
             // to the breakpoint. Whatever a source does at the breakpoint — a
             // vertical PWL knot, a TRRANDOM sample, a delayed PWL's first
@@ -9991,7 +9999,7 @@ impl Engine {
             // that rounding alone moved off its breakpoint is solved at the
             // breakpoint's own clock. A wider merge window is not closed: an
             // activation inside it would be stepped over.
-            let left_limit_landing = self.config.spice_dialect == SpiceDialect::BestAvailable
+            let left_limit_landing = incoming_source_limits
                 && at_breakpoint
                 && (locked_grid.is_none() || segment_from_image)
                 && !has_exact_transient_history;
@@ -10091,7 +10099,7 @@ impl Engine {
             }
             let analysis_initial_step = false;
             let analysis_final_step =
-                transient_horizon_reached(self.config.spice_dialect, step_time, tstop);
+                transient_horizon_reached(numerical.timestep, step_time, tstop);
             let legacy_bjt_retry_floor_dt = has_bjts
                 .then(|| {
                     let source_activity_delta = Self::startup_source_activity_delta_for_retry_floor(
@@ -10134,15 +10142,15 @@ impl Engine {
                 && !breakpoints.lands_without_restart(t);
             // Only a locked grid and Xyce's OneStep ask what the topology keeps.
             let xyce_one_step_stateful_topology = (locked_grid.is_some()
-                || self.config.spice_dialect == SpiceDialect::Xyce)
+                || numerical.timestep == TimestepPolicy::Xyce)
                 && (Self::xyce_one_step_requires_order_one_for_ic_branch(&circuit)
                     || Self::xyce_one_step_requires_order_one_for_stateful_topology(&circuit)
                     || !circuit.tlines.is_empty()
                     || !circuit.coupled_tlines.is_empty());
             let locked_reference_order_restart = !xyce_one_step_stateful_topology
                 && locked_grid.as_ref().is_some_and(|grid| {
-                    Self::dialect_requires_locked_grid_order_restart(
-                        self.config.spice_dialect,
+                    Self::requires_locked_grid_order_restart(
+                        numerical.timestep,
                         grid,
                         locked_cursor,
                         breakpoints.at_breakpoint(step_time),
@@ -10166,7 +10174,7 @@ impl Engine {
             let is_first_resumed_interval = resume_is_restart_normalized && rows.points() == 1;
             let landing_forces_order_one = (at_breakpoint
                 && Self::breakpoint_landing_forces_order_one(
-                    self.config.spice_dialect,
+                    numerical.timestep,
                     breakpoint_landing,
                 ))
                 || locked_edge_order_reset
@@ -10203,7 +10211,7 @@ impl Engine {
             } else {
                 step_trap_order <= 1
             };
-            let xyce_one_step = self.config.spice_dialect == SpiceDialect::Xyce
+            let xyce_one_step = numerical.timestep == TimestepPolicy::Xyce
                 && !xyce_one_step_stateful_topology
                 && matches!(
                     current_method,
@@ -10331,7 +10339,7 @@ impl Engine {
                     run_method,
                     trap_order,
                     Self::breakpoint_landing_forces_order_one(
-                        self.config.spice_dialect,
+                        numerical.timestep,
                         BreakpointLanding::AnalogModelEvent,
                     ),
                 ) < step_trap_order
@@ -10803,7 +10811,7 @@ impl Engine {
             // Classic SPICE transient analysis uses the transient-specific ITL4
             // budget, not the DC operating-point iteration limit.
             let tran_max_iterations = self.transient_newton_iteration_budget(startup_recovery);
-            let uses_xyce_nox_status = self.config.spice_dialect == SpiceDialect::Xyce
+            let uses_xyce_nox_status = numerical.nonlinear == NonlinearPolicy::Xyce
                 && self.config.transient_nonlinear_nox.unwrap_or(false);
             let mut xyce_nox_status = uses_xyce_nox_status.then(|| {
                 nox_status::XyceTransientNoxStatus::with_return_codes(
@@ -11040,10 +11048,10 @@ impl Engine {
                 // attempt runs plain Newton; only its retry after a Newton
                 // failure is globalized, ahead of the timestep cut.
                 let globalization_active = !is_strictly_linear_transient
-                    && ((self.config.spice_dialect != SpiceDialect::Xyce
+                    && ((numerical.nonlinear != NonlinearPolicy::Xyce
                         && circuit.has_nonlinear_devices()
                         && merit_globalization_retry)
-                        || (self.config.spice_dialect == SpiceDialect::Xyce
+                        || (numerical.nonlinear == NonlinearPolicy::Xyce
                             && circuit.has_xyce_core_inductors()
                             && uses_xyce_nox_status));
                 // Iteration zero has no preceding Newton step to judge. Defer
@@ -12005,7 +12013,7 @@ impl Engine {
                 // different magnetic branch and leave a persistent endpoint
                 // error.  LEVEL=2 Core retains the general rescue path because
                 // its constitutive trial can still require globalization.
-                let xyce_level1_core_only = self.config.spice_dialect == SpiceDialect::Xyce
+                let xyce_level1_core_only = numerical.nonlinear == NonlinearPolicy::Xyce
                     && circuit.has_only_xyce_core_inductors()
                     && !circuit.has_xyce_core_level2();
                 if nonlinear_failure_ordinal >= TRANSIENT_GMIN_RESCUE_MIN_RETRIES
@@ -12072,10 +12080,10 @@ impl Engine {
             }
 
             // ngspice cuts the step where Newton fails, and that cut is part
-            // of the grid its dialect reproduces.
+            // of the grid its policy reproduces.
             if !converged
                 && !merit_globalization_retry
-                && self.config.spice_dialect == SpiceDialect::BestAvailable
+                && numerical.nonlinear == NonlinearPolicy::Native
                 && !is_strictly_linear_transient
                 && circuit.has_nonlinear_devices()
             {
@@ -12277,7 +12285,7 @@ impl Engine {
             if analysis_first_step_pending
                 && effective_companion_method == IntegrationMethod::BackwardEuler
                 && t == 0.0
-                && self.config.spice_dialect == SpiceDialect::BestAvailable
+                && numerical.timestep == TimestepPolicy::Native
                 && locked_grid.is_none()
                 && !physical_event
                 && !landed_device_event
@@ -13307,9 +13315,9 @@ impl Engine {
                             .map_or(timestep.dt(), |step| step.max(timestep.dt()));
                         timestep.force_step(restart_dt.min(controller_dt).min(max_step));
                     }
-                    if self.config.spice_dialect != SpiceDialect::Xyce {
+                    if numerical.timestep != TimestepPolicy::Xyce {
                         raise_floor_to_accepted_clock(
-                            dialect_min_dt.max(model_min_dt),
+                            policy_min_dt.max(model_min_dt),
                             t,
                             &mut timestep,
                             &mut circuit,
@@ -13567,7 +13575,7 @@ impl Engine {
                         ),
                     );
                     let capture_xyce_static_history = size > 0
-                        && self.config.spice_dialect == SpiceDialect::Xyce
+                        && numerical.timestep == TimestepPolicy::Xyce
                         && !uses_direct_xyce_dae
                         && (xyce_static_history.is_some()
                             || xyce_one_step_order2
@@ -14352,9 +14360,9 @@ impl Engine {
                 landing_resume = (sample_restart.is_none() && !physical_event)
                     .then_some(proposal_before_event_cut);
             }
-            if self.config.spice_dialect != SpiceDialect::Xyce {
+            if numerical.timestep != TimestepPolicy::Xyce {
                 raise_floor_to_accepted_clock(
-                    dialect_min_dt.max(model_min_dt),
+                    policy_min_dt.max(model_min_dt),
                     t,
                     &mut timestep,
                     &mut circuit,
@@ -14440,7 +14448,7 @@ impl Engine {
             // residual injects stale terminal currents and can collapse LTE
             // recovery. The same rule applies to the force-accept path above.
             let capture_xyce_static_history = size > 0
-                && self.config.spice_dialect == SpiceDialect::Xyce
+                && numerical.timestep == TimestepPolicy::Xyce
                 && !uses_direct_xyce_dae
                 && (xyce_static_history.is_some()
                     || xyce_one_step_order2
@@ -15102,13 +15110,13 @@ impl Engine {
                     && !physical_event
                     && limit >= 2.0 * dt
             };
-            // In the ngspice dialect an accepted order-one step takes its next
+            // With ngspice stepping an accepted order-one step takes its next
             // width from the order-two truncation, whether or not that promotes
             // the order (dctran.c:820-833): the second CKTtrunc replaces the
             // first one's answer, so the order-one charge limit that accepted
             // this step caps nothing after it. The limits outside the charge
             // truncation still hold.
-            let next_step_truncation_limit = if self.config.spice_dialect == SpiceDialect::Ngspice
+            let next_step_truncation_limit = if numerical.timestep == TimestepPolicy::Ngspice
                 && step_trap_order == 1
                 && let Some(trial) = trapezoidal_order_trial
             {
@@ -15386,7 +15394,7 @@ impl Engine {
             total_tail_nanos += tail_phase_start.elapsed().as_nanos();
         }
 
-        if !rows.stopped() && !transient_horizon_reached(self.config.spice_dialect, t, tstop) {
+        if !rows.stopped() && !transient_horizon_reached(numerical.timestep, t, tstop) {
             log::error!(
                 "Transient terminated early at t={:.6e}s / {:.6e}s after {} step attempts",
                 t,
@@ -17695,41 +17703,41 @@ D1 D 0 DMOD
 
     #[test]
     fn breakpoint_landings_keep_their_order_then_restart_after_acceptance() {
-        for dialect in [
-            SpiceDialect::BestAvailable,
-            SpiceDialect::Ngspice,
-            SpiceDialect::Xyce,
+        for policy in [
+            TimestepPolicy::Native,
+            TimestepPolicy::Ngspice,
+            TimestepPolicy::Xyce,
         ] {
             assert!(!Engine::breakpoint_landing_forces_order_one(
-                dialect,
+                policy,
                 BreakpointLanding::Smooth
             ));
             let landing_order = Engine::step_trapezoidal_order(
                 IntegrationMethod::Trapezoidal,
                 2,
-                Engine::breakpoint_landing_forces_order_one(dialect, BreakpointLanding::Smooth),
+                Engine::breakpoint_landing_forces_order_one(policy, BreakpointLanding::Smooth),
             );
-            assert_eq!(landing_order, 2, "{dialect:?}");
+            assert_eq!(landing_order, 2, "{policy:?}");
             let leaving_order =
                 Engine::next_trapezoidal_order_after_accepted_step(landing_order, true, true);
-            assert_eq!(leaving_order, 1, "{dialect:?}");
+            assert_eq!(leaving_order, 1, "{policy:?}");
         }
         // A landing point that can already hold its producer's change — a
         // Verilog-A model event or a behavioral expression's clock — is solved at
-        // order one in the default dialect; both reference dialects keep
+        // order one in the default policy; both reference policies keep
         // their order on every landing.
         for landing in [
             BreakpointLanding::AnalogModelEvent,
             BreakpointLanding::ExpressionClock,
         ] {
             assert!(
-                Engine::breakpoint_landing_forces_order_one(SpiceDialect::BestAvailable, landing),
+                Engine::breakpoint_landing_forces_order_one(TimestepPolicy::Native, landing),
                 "{landing:?}"
             );
-            for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+            for policy in [TimestepPolicy::Ngspice, TimestepPolicy::Xyce] {
                 assert!(
-                    !Engine::breakpoint_landing_forces_order_one(dialect, landing),
-                    "{dialect:?} {landing:?}"
+                    !Engine::breakpoint_landing_forces_order_one(policy, landing),
+                    "{policy:?} {landing:?}"
                 );
             }
         }
@@ -19528,20 +19536,20 @@ D1 D 0 DMOD
     fn locked_grid_order_restart_is_scoped_to_xyce_replay() {
         let grid = [0.0, 1.0, 2.0, 2.5, 3.0];
 
-        assert!(Engine::dialect_requires_locked_grid_order_restart(
-            SpiceDialect::Xyce,
+        assert!(Engine::requires_locked_grid_order_restart(
+            TimestepPolicy::Xyce,
             &grid,
             3,
             false
         ));
-        assert!(!Engine::dialect_requires_locked_grid_order_restart(
-            SpiceDialect::Ngspice,
+        assert!(!Engine::requires_locked_grid_order_restart(
+            TimestepPolicy::Ngspice,
             &grid,
             3,
             false
         ));
-        assert!(!Engine::dialect_requires_locked_grid_order_restart(
-            SpiceDialect::Xyce,
+        assert!(!Engine::requires_locked_grid_order_restart(
+            TimestepPolicy::Xyce,
             &grid,
             3,
             true
@@ -19784,7 +19792,7 @@ D1 D 0 DMOD
     }
 
     #[test]
-    fn the_ngspice_dialect_bounds_step_activity_on_bipolar_terminals_only() {
+    fn the_ngspice_timestep_policy_bounds_step_activity_on_bipolar_terminals_only() {
         let netlist = Netlist::parse(
             "activity terminals\nQ1 c b 0 QM\n.model QM NPN\nM1 d g 0 0 NM\n.model NM NMOS\n.end",
         )
@@ -19794,28 +19802,27 @@ D1 D 0 DMOD
             .expect("deck builds");
         let index = |name| circuit.get_node_by_name(name).expect("node exists") - 1;
         let excluded = vec![false; circuit.matrix_size()];
-        let terminals = |dialect| {
+        let terminals = |policy| {
             let mut terminals =
-                Engine::nonlinear_terminal_solution_indices(&circuit, &excluded, dialect);
+                Engine::nonlinear_terminal_solution_indices(&circuit, &excluded, policy);
             terminals.sort_unstable();
             terminals
         };
         let mut bipolar = vec![index("c"), index("b")];
         bipolar.sort_unstable();
-        assert_eq!(terminals(SpiceDialect::Ngspice), bipolar);
+        assert_eq!(terminals(TimestepPolicy::Ngspice), bipolar);
         let mut every = vec![index("c"), index("b"), index("d"), index("g")];
         every.sort_unstable();
-        assert_eq!(terminals(SpiceDialect::BestAvailable), every);
+        assert_eq!(terminals(TimestepPolicy::Native), every);
     }
 
-    /// The activity bound's terminals, sorted, for `dialect`.
+    /// The activity bound's terminals, sorted, for `policy`.
     fn activity_terminals(
         circuit: &crate::circuit::CircuitData,
-        dialect: SpiceDialect,
+        policy: TimestepPolicy,
     ) -> Vec<usize> {
         let excluded = vec![false; circuit.matrix_size()];
-        let mut terminals =
-            Engine::nonlinear_terminal_solution_indices(circuit, &excluded, dialect);
+        let mut terminals = Engine::nonlinear_terminal_solution_indices(circuit, &excluded, policy);
         terminals.sort_unstable();
         terminals
     }
@@ -19869,11 +19876,11 @@ D1 D 0 DMOD
             ],
         );
         assert_eq!(
-            activity_terminals(&circuit, SpiceDialect::BestAvailable),
+            activity_terminals(&circuit, TimestepPolicy::Native),
             transistor_nets
         );
         assert_eq!(
-            activity_terminals(&circuit, SpiceDialect::Ngspice),
+            activity_terminals(&circuit, TimestepPolicy::Ngspice),
             solution_indices(&circuit, &["qc", "qb", "qe"])
         );
     }
@@ -19893,10 +19900,10 @@ D1 D 0 DMOD
             .expect("deck builds");
         assert_eq!(circuit.generated_veriloga_devices().len(), 1);
         assert_eq!(
-            activity_terminals(&circuit, SpiceDialect::BestAvailable),
+            activity_terminals(&circuit, TimestepPolicy::Native),
             solution_indices(&circuit, &["a", "b", "c"])
         );
-        assert!(activity_terminals(&circuit, SpiceDialect::Ngspice).is_empty());
+        assert!(activity_terminals(&circuit, TimestepPolicy::Ngspice).is_empty());
     }
 
     #[cfg(feature = "veriloga-model-diode-cmc")]
@@ -19909,7 +19916,7 @@ D1 D 0 DMOD
             .build_circuit(&netlist)
             .expect("deck builds");
         assert_eq!(circuit.generated_veriloga_devices().len(), 1);
-        assert!(activity_terminals(&circuit, SpiceDialect::BestAvailable).is_empty());
+        assert!(activity_terminals(&circuit, TimestepPolicy::Native).is_empty());
     }
 
     #[test]
@@ -19928,7 +19935,7 @@ D1 D 0 DMOD
         let included = Engine::nonlinear_terminal_solution_indices(
             &circuit,
             &[false; 3],
-            SpiceDialect::BestAvailable,
+            TimestepPolicy::Native,
         );
         assert_eq!(included, [0, 1, 2]);
         let limited = Engine::nonlinear_terminal_activity_limit(
@@ -19945,7 +19952,7 @@ D1 D 0 DMOD
         let included = Engine::nonlinear_terminal_solution_indices(
             &circuit,
             &excluded_gate,
-            SpiceDialect::BestAvailable,
+            TimestepPolicy::Native,
         );
         assert_eq!(included, [0, 2]);
         assert!(
@@ -20078,7 +20085,7 @@ D1 D 0 DMOD
 
     #[test]
     fn conservative_ngspice_breakpoint_restart_is_capability_scoped() {
-        let best = SpiceDialect::BestAvailable;
+        let best = TimestepPolicy::Native;
         let empty = crate::circuit::CircuitData::new();
         assert!(!Engine::requires_conservative_ngspice_breakpoint_restart(
             &empty, best
@@ -20093,7 +20100,7 @@ D1 D 0 DMOD
         // The ngspice dialect restarts these as dctran.c does.
         assert!(!Engine::requires_conservative_ngspice_breakpoint_restart(
             &delay_line,
-            SpiceDialect::Ngspice
+            TimestepPolicy::Ngspice
         ));
 
         let hfet = Netlist::parse(
@@ -20109,14 +20116,14 @@ D1 D 0 DMOD
         ));
         assert!(!Engine::requires_conservative_ngspice_breakpoint_restart(
             &hfet_circuit,
-            SpiceDialect::Ngspice
+            TimestepPolicy::Ngspice
         ));
         assert_eq!(
             Engine::source_ramp_tracking_delta(&hfet_circuit, 0.35, best),
             HFET_SOURCE_RAMP_TRACKING_DELTA
         );
         assert_eq!(
-            Engine::source_ramp_tracking_delta(&hfet_circuit, 0.35, SpiceDialect::Ngspice),
+            Engine::source_ramp_tracking_delta(&hfet_circuit, 0.35, TimestepPolicy::Ngspice),
             0.35
         );
 
@@ -20136,7 +20143,7 @@ D1 D 0 DMOD
     }
 
     #[test]
-    fn transient_newton_iteration_budget_is_dialect_specific() {
+    fn transient_newton_iteration_budget_follows_legacy_dialect_defaults() {
         // ngspice NIiter floors every Newton call to 100 iterations.
         let mut engine = Engine::default();
         assert_eq!(
@@ -20520,6 +20527,64 @@ D1 D 0 DMOD
             free_worst > 2.0e-6,
             "default config must not silently cap the caller's max step (worst dt {free_worst:.3e})"
         );
+    }
+
+    #[test]
+    fn numerical_policy_controls_rc_steps_independently_of_source_dialect() {
+        use crate::config::NumericalPolicy;
+
+        // Use exact binary pulse corners. On a decimal corner one source
+        // convention can return a rounded ramp endpoint while another
+        // returns the stated rail. Here even the driven node must match.
+        let netlist = crate::Netlist::parse(
+            "fixed source\nV1 in 0 PULSE(0 1 1 1 1 4 10)\nR1 in out 1k\nC1 out 0 1m\n.end\n",
+        )
+        .unwrap();
+        let run = |dialect, numerical_policy| {
+            Engine::new(crate::SimulationConfig {
+                spice_dialect: dialect,
+                numerical_policy,
+                ..Default::default()
+            })
+            .run_tran(&netlist, 9.0, 0.5)
+            .unwrap()
+        };
+        let dialects = [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ];
+        for reference in dialects {
+            let policy = NumericalPolicy::legacy(reference);
+            let baseline = run(reference, None);
+            assert!(baseline.time.len() > 2);
+            for source in dialects {
+                let result = run(source, Some(policy));
+                assert_eq!(result.time, baseline.time, "{source:?} {policy:?}");
+                assert_eq!(
+                    result.step_sizes, baseline.step_sizes,
+                    "{source:?} {policy:?}"
+                );
+                assert_eq!(result.node_names, baseline.node_names);
+                assert_eq!(result.voltages, baseline.voltages, "{source:?} {policy:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn numerical_policy_checkpoint_requires_same_effective_algorithms() {
+        use crate::config::NumericalPolicy;
+        let netlist = crate::Netlist::parse("resume\nV1 a 0 1\nR1 a 0 1k\n.end\n").unwrap();
+        let (_, snapshot) = Engine::default()
+            .run_tran_checkpointed_with_abort(&netlist, 0.4, 0.1, &crate::NoAbort)
+            .unwrap();
+        let checkpoint = snapshot.into_checkpoint().unwrap();
+        let resume = |policy| {
+            Engine::new(crate::SimulationConfig::default().with_numerical_policy(policy))
+                .run_tran_resume_with_abort(&netlist, &checkpoint, 1.0, 0.1, &crate::NoAbort)
+        };
+        assert!(resume(NumericalPolicy::NATIVE).is_ok());
+        assert!(resume(NumericalPolicy::NGSPICE).is_err());
     }
 
     #[test]

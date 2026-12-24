@@ -12,7 +12,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BreakpointLanding {
     /// Every drive holds, at the landing point, the value it had up to it.
-    /// A default-dialect landing solves its independent sources at their
+    /// A default-policy landing solves its independent sources at their
     /// left limit; a built-in D/A converter holds its level from before an
     /// edge on the edge's own point. A mixed module processes digital events
     /// separately from the incoming solve, so their assignments act on the
@@ -625,18 +625,18 @@ impl Engine {
     /// Whether the step that lands on a breakpoint is solved at order one.
     ///
     /// The step that *leaves* a breakpoint restarts at order one in every
-    /// dialect (`next_trapezoidal_order_after_accepted_step`): a drive that
+    /// policy (`next_trapezoidal_order_after_accepted_step`): a drive that
     /// changes at the breakpoint changes inside that interval. The landing
     /// interval keeps the order in force unless the landing point itself
-    /// can already hold a change: in the default dialect, every
+    /// can already hold a change: in the default policy, every
     /// [`BreakpointLanding`] but `Smooth`. Ngspice and Xyce keep the order on
     /// every landing.
     #[inline]
     pub(super) fn breakpoint_landing_forces_order_one(
-        dialect: SpiceDialect,
+        policy: TimestepPolicy,
         landing: BreakpointLanding,
     ) -> bool {
-        dialect == SpiceDialect::BestAvailable && landing != BreakpointLanding::Smooth
+        policy == TimestepPolicy::Native && landing != BreakpointLanding::Smooth
     }
 
     /// What the breakpoint a step lands on holds ([`BreakpointLanding`]).
