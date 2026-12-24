@@ -3885,10 +3885,19 @@ impl XyceTestRunner {
         // status test remains at 1e-3, so do not replace the whole convergence
         // tolerance set with the device default.
         convergence_config.voltage_reltol = 1.0e-4;
+        // The reference has independent TIMEINT and NONLIN-TRAN defaults.
+        // Keep general device RELTOL from replacing them. Authored controls
+        // in each analysis still override these base values.
+        let policy = self.config.numerical_policy;
         SimulationConfig {
+            transient_lte_reltol: (policy.timestep == rspice_core::config::TimestepPolicy::Xyce)
+                .then_some(1.0e-3),
+            transient_nonlinear_reltol: (policy.nonlinear
+                == rspice_core::config::NonlinearPolicy::Xyce)
+                .then_some(1.0e-2),
             max_iterations: defaults.max_iterations.max(1200),
             convergence_config,
-            numerical_policy: Some(self.config.numerical_policy),
+            numerical_policy: Some(policy),
             spice_dialect: SpiceDialect::Xyce,
             integration_method: rspice_core::numerics::integration::IntegrationMethod::TrapGear,
             xyce_tra_interpolation: self.config.xyce_tra_interpolation,

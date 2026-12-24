@@ -10,6 +10,25 @@ use super::output::XyceGeneratedVbicNoiseIssue;
 use super::*;
 
 #[test]
+fn comparison_policy_keeps_xyce_reference_tolerances_separate_from_general_reltol() {
+    let runner = XyceTestRunner::new(std::env::temp_dir(), XyceRunnerConfig::default());
+    let resolve = |controls: &str| {
+        let deck = Netlist::parse(&format!(
+            "controls\nR1 in 0 1k\n.options reltol=1e-7\n{controls}\n.end\n"
+        ))
+        .unwrap();
+        runner.create_xyce_engine().resolved_for_netlist(&deck)
+    };
+    let base = resolve("");
+    assert_eq!(base.config().convergence_config.voltage_reltol, 1e-7);
+    assert_eq!(base.config().transient_lte_reltol, Some(1e-3));
+    assert_eq!(base.config().transient_nonlinear_reltol, Some(1e-2));
+    let explicit = resolve(".options TIMEINT RELTOL=2e-6\n.options NONLIN-TRAN RELTOL=3e-6");
+    assert_eq!(explicit.config().transient_lte_reltol, Some(2e-6));
+    assert_eq!(explicit.config().transient_nonlinear_reltol, Some(3e-6));
+}
+
+#[test]
 fn comparison_policy_changes_only_the_requested_xyce_solver_axis() {
     use crate::suites::comparison_policy;
     use rspice_core::config::NumericalPolicy;

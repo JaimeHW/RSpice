@@ -80,10 +80,10 @@ pub struct SimulationConfigOverrides {
     pub ramptime: Option<Value>,
     pub digital_delay_type: Option<i64>,
     pub convergence_preset: Option<ConvergencePreset>,
-    /// Legacy RELTOL knob: updates both `SimulationConfig::tolerance` and
-    /// `ConvergenceConfig::voltage_reltol`.
+    /// Relative fallback for voltage, residual and transient controls.
+    /// Explicit analysis-specific settings retain priority.
     pub reltol: Option<Value>,
-    /// Legacy ABSTOL knob: updates both voltage and current absolute tolerances.
+    /// Branch-current absolute tolerance in amperes (SPICE ABSTOL).
     pub abstol: Option<Value>,
     pub voltage_abstol: Option<Value>,
     pub current_abstol: Option<Value>,
@@ -422,9 +422,11 @@ pub fn resolve_simulation_config(
     }
     if let Some(reltol) = overrides.reltol {
         voltage_reltol = reltol;
+        if netlist_options.is_none_or(|opts| opts.residual_reltol.is_none()) {
+            residual_reltol = reltol;
+        }
     }
     if let Some(abstol) = overrides.abstol {
-        voltage_abstol = abstol;
         current_abstol = abstol;
     }
     if let Some(vabstol) = overrides.voltage_abstol {
@@ -515,6 +517,22 @@ pub fn resolve_simulation_config(
     resolved.transient_nonlinear_small_update = transient_nonlinear_small_update;
     resolved.transient_new_bp_stepping = transient_new_bp_stepping;
 
+    // General RELTOL is dimensionless. Supply it only where the caller or
+    // deck did not select independent tolerances. Never treat an inherited
+    // value as a request for Xyce's weighted Newton test on native solves:
+    // those already inherit voltage_reltol. ABSTOL, VNTOL and CHGTOL have
+    // different units and cannot fill a mixed-vector tolerance.
+    if let Some(general) = overrides
+        .reltol
+        .or_else(|| netlist_options.and_then(|opts| opts.reltol))
+    {
+        resolved.transient_lte_reltol.get_or_insert(general);
+        if resolved.resolved_transient_numerical_policy().nonlinear
+            == crate::config::NonlinearPolicy::Xyce
+        {
+            resolved.transient_nonlinear_reltol.get_or_insert(general);
+        }
+    }
     resolved.transient_lte_reference = Some(transient_lte_reference.unwrap_or_else(|| {
         resolved
             .resolved_transient_numerical_policy()
@@ -817,6 +835,74 @@ mod tests {
                 assert_eq!(explicit.transient_lte_reltol, Some(7e-7));
             }
         }
+    }
+
+    #[test]
+    fn general_relative_tolerances_supply_only_missing_analysis_settings() {
+        use crate::Engine;
+        use crate::config::NumericalPolicy;
+        let general = NetlistSimulationOptions {
+            reltol: Some(2e-6),
+            ..Default::default()
+        };
+        let caller = SimulationConfigOverrides {
+            reltol: Some(3e-7),
+            ..Default::default()
+        };
+        for policy in [
+            NumericalPolicy::XYCE,
+            NumericalPolicy::NGSPICE,
+            NumericalPolicy::NATIVE,
+        ] {
+            let base = SimulationConfig::default().with_numerical_policy(policy);
+            for (deck, overrides, expected) in [
+                (None, &caller, 3e-7),
+                (Some(&general), &caller, 3e-7),
+                (Some(&general), &SimulationConfigOverrides::default(), 2e-6),
+            ] {
+                let config = resolve_simulation_config(&base, deck, overrides);
+                assert_eq!(config.resolved_transient_numerical_policy(), policy);
+                assert_eq!(config.convergence_config.residual_reltol, expected);
+                let engine = Engine::new_with_resolved_config(config);
+                assert_eq!(engine.transient_lte_reltol(), expected);
+                assert_eq!(engine.transient_nonlinear_reltol(), expected);
+            }
+
+            let specific = NetlistSimulationOptions {
+                reltol: Some(1e-5),
+                residual_reltol: Some(2e-5),
+                timeint_reltol: Some(3e-5),
+                nonlin_transient_reltol: Some(4e-5),
+                ..Default::default()
+            };
+            let config = resolve_simulation_config(&base, Some(&specific), &caller);
+            assert_eq!(config.convergence_config.voltage_reltol, 3e-7);
+            assert_eq!(config.convergence_config.residual_reltol, 2e-5);
+            assert_eq!(config.transient_lte_reltol, Some(3e-5));
+            assert_eq!(config.transient_nonlinear_reltol, Some(4e-5));
+        }
+    }
+
+    #[test]
+    fn current_absolute_override_does_not_replace_voltage_charge_or_weighted_limits() {
+        let options = NetlistSimulationOptions {
+            vntol: Some(1.2e-6),
+            chgtol: Some(3e-14),
+            timeint_abstol: Some(4e-7),
+            nonlin_transient_abstol: Some(5e-7),
+            ..Default::default()
+        };
+        let overrides = SimulationConfigOverrides {
+            abstol: Some(6e-13),
+            ..Default::default()
+        };
+        let config =
+            resolve_simulation_config(&SimulationConfig::default(), Some(&options), &overrides);
+        assert_eq!(config.convergence_config.current_abstol, 6e-13);
+        assert_eq!(config.convergence_config.voltage_abstol, 1.2e-6);
+        assert_eq!(config.convergence_config.charge_abstol, 3e-14);
+        assert_eq!(config.transient_lte_abstol, Some(4e-7));
+        assert_eq!(config.transient_nonlinear_abstol, Some(5e-7));
     }
 
     #[test]
