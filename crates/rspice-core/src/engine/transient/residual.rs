@@ -519,7 +519,8 @@ impl Engine {
             &companion_coeff,
             dt,
             ctx.diode_history,
-            false,
+            evaluation_mode
+                == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
         );
         let relinked_mosfet_companion_slots;
         let mosfet_companion_slots = if ctx.mosfet_companion_slots.len()
