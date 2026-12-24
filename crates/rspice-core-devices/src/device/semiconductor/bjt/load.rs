@@ -287,7 +287,10 @@ pub struct JunctionLoad {
     pub transcapacitance: Value,
     /// Whether the transistor was evaluated at the iterate itself.
     pub unlimited: bool,
-    /// Whether it has converged, where that was to be judged.
+    /// Whether it carries what its last linearization said it would, where that
+    /// was to be judged.
+    pub foretold: bool,
+    /// Whether it has converged as well.
     pub converged: bool,
 }
 
@@ -557,7 +560,9 @@ impl Bjt {
         self.isub = load.substrate;
         self.drop_mna_evaluation();
         self.mna_loaded = true;
-        load.converged = criteria.is_some_and(|criteria| self.legacy_bjt_is_converged(criteria));
+        load.foretold = criteria.is_some_and(|criteria| self.follows_linearization(criteria));
+        load.converged = load.foretold
+            && criteria.is_some_and(|criteria| self.legacy_bjt_is_converged(criteria));
         load
     }
 

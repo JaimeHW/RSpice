@@ -384,11 +384,14 @@ impl Settled {
         unlimited: false,
     };
 
-    /// Whether all have converged is known once one has not.
+    /// What is asked of all is known once one fails it.
     #[inline(always)]
     fn judge(&mut self, step: EvaluationStep<'_>, device: &Mosfet) {
-        self.converged =
-            self.converged && (step.criteria).is_some_and(|criteria| device.is_converged(criteria));
+        let asked = |criteria| self.foretold && device.follows_linearization(criteria);
+        self.foretold = step.criteria.is_some_and(asked);
+        self.converged = self.converged
+            && self.foretold
+            && (step.criteria).is_some_and(|criteria| device.is_converged(criteria));
     }
 }
 
@@ -570,6 +573,7 @@ impl TransistorEvaluation<'_> {
                     // currents, slopes and history as they are, but not its
                     // count of updates made at this iterate.
                     debug_assert!(device.clone().repeat_update(step.solution).is_some());
+                    piece.settled.foretold &= self.rest_converges;
                     piece.settled.converged &= self.rest_converges;
                     continue;
                 }
@@ -619,7 +623,6 @@ impl TransistorEvaluation<'_> {
             piece.settled.judge(step, device);
             piece.settled.unlimited &= kept != Kept::Nothing;
         }
-        piece.settled.foretold = piece.settled.converged;
     }
 
     /// [`TransistorPlace::evaluate`] and [`Settled::judge`] of the first
@@ -735,8 +738,10 @@ impl TransistorEvaluation<'_> {
         }
         let settled = &mut *piece.settled;
         settled.unlimited &= !Four::any(through.limited);
-        settled.converged = settled.converged
-            && (step.criteria).is_some_and(|criteria| updated.all_converged(criteria));
+        let [foretold, converged] = (step.criteria.filter(|_| settled.foretold))
+            .map_or([false; 2], |criteria| updated.settled(criteria));
+        settled.foretold = foretold;
+        settled.converged &= converged;
         true
     }
 }

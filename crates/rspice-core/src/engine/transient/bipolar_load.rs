@@ -282,7 +282,7 @@ impl BipolarPiece<'_> {
             let place = &places[index];
             let load = device.load_junctions(&place.card, step.solution, step.criteria);
             self.settled.converged &= load.converged;
-            self.settled.foretold &= load.converged;
+            self.settled.foretold &= load.foretold;
             self.settled.unlimited &= load.unlimited;
             kept.charges = load.charges;
             for charge in 0..GUMMEL_POON_CHARGES {

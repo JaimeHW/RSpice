@@ -388,16 +388,14 @@ impl QuietSteps {
                     *iterations,
                 );
             candidate.copy_from_slice(solved);
-            let judged = settled && self.run.enforce_device_convergence;
+            let judged = self.run.enforce_device_convergence;
             let evaluated = load.evaluate(circuit, history, judged.then_some(criteria), candidate);
             if evaluated.is_err() {
                 return Ok(Attempt::NotQuiet);
             }
-            if !settled
-                || !load.behavioral_converged()
-                || (judged
-                    && !load.devices_converged()
-                    && !load.is_solved(engine, circuit, state.matrix))
+            let settled = settled && (!judged || load.devices_converged());
+            if !load.behavioral_converged()
+                || !(settled || (judged && load.is_solved(engine, circuit, state.matrix)))
             {
                 continue;
             }

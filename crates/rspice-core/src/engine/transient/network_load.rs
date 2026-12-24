@@ -49,8 +49,9 @@ const TRANSISTORS_PER_BATCH: usize = 256;
 const WORTH_SHARING: usize = 1536;
 
 /// How far from a step's solution an iterate may be that is taken for it by
-/// that distance, as a part of the tolerance of each unknown.
-const LEFT_WHERE_SOLVED: Value = 1.0e-7;
+/// that distance, as a part of the tolerance of each unknown. A step's
+/// truncation error is allowed several times that tolerance.
+const LEFT_WHERE_SOLVED: Value = 1.0e-4;
 
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
@@ -869,7 +870,8 @@ impl NetworkLoad {
             self.evaluate(circuit, history, None, solution)?;
         }
         self.linearize_junctions(circuit, history.diode);
-        self.limiter_shaped_matrix = self.junctions_limited;
+        self.limiter_shaped_matrix =
+            self.junctions_limited || !self.settled.iter().all(|settled| settled.unlimited);
         if !self.residual_formed {
             self.form_residual(RowTolerance::NONE);
         }
@@ -1078,15 +1080,16 @@ impl NetworkLoad {
         balance
     }
 
-    /// Whether the evaluated iterate, to which the last assembled system led
-    /// and which the update's test accepts, solves the step although a diode
-    /// moved by more than its own test allows.
+    /// Whether the evaluated iterate, to which the last assembled system led,
+    /// solves the step, although an unknown or a device moved by more than its
+    /// own test allows.
     ///
-    /// That test asks that a junction stand still to a microvolt. One that
-    /// blocks fifty volts moves further in any step and is as good as linear
-    /// all the way, so that another iteration finds what this one found. The
-    /// distance left is measured instead: the residual of the true currents,
-    /// solved once more over the factors at hand.
+    /// Those tests ask that the iterates stand still, and so for one more than
+    /// is needed: a junction that blocks fifty volts moves in any step, and is
+    /// as good as linear all the way. The distance left is measured instead:
+    /// the residual of the true currents, solved once more over the factors at
+    /// hand. They serve while every device carried what its linearization
+    /// said, so that its conductances have hardly changed.
     pub(super) fn is_solved(
         &mut self,
         engine: &Engine,
@@ -1094,10 +1097,9 @@ impl NetworkLoad {
         matrix: &mut StaticMatrix,
     ) -> bool {
         if !self.switches_settled
-            || !self.settled.iter().all(|settled| settled.foretold)
+            || !self.behavioral_settled
             || self.limiter_shaped_matrix
-            || !self.transistors.is_empty()
-            || !self.bipolars.is_empty()
+            || !(self.settled.iter()).all(|settled| settled.foretold && settled.unlimited)
             || self.balance(engine, circuit) != Balance::Within
         {
             return false;

@@ -951,6 +951,16 @@ impl Bjt {
             }
         }
 
+        self.follows_linearization(criteria)
+    }
+
+    /// Whether the transistor carries what its last linearization said it
+    /// would, at the iterate itself: all of [`NonlinearDevice::is_converged`]
+    /// but that its junctions have come to rest.
+    pub(super) fn follows_linearization(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        if !self.previous_reduced_linearization_valid || self.legacy_junction_limited {
+            return false;
+        }
         if self.xyce_compatibility {
             // Xyce's native GP BJT contributes to allDevicesConverged only
             // through origFlag: the device is converged once pnjlim leaves

@@ -392,13 +392,14 @@ mod four {
             self.iterate.currents()
         }
 
-        /// Whether each has converged.
+        /// Whether each follows its linearization
+        /// ([`Mosfet::follows_linearization`]), and whether each has converged.
         #[inline(always)]
         #[doc(hidden)]
-        pub fn all_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
-            let converged = self.iterate.is_at_iterate(criteria)
-                & self.iterate.is_as_predicted(&self.before, criteria, true);
-            !Four::any(!converged)
+        pub fn settled(&self, criteria: NonlinearConvergenceCriteria) -> [bool; 2] {
+            let there = self.iterate.is_at_iterate(criteria);
+            (self.iterate.is_as_predicted(&self.before, criteria, true))
+                .map(|holds| !Four::any(!(there & holds)))
         }
     }
 }

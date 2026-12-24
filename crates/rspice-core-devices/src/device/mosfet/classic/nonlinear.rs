@@ -140,15 +140,15 @@ impl<T: Lanes> Iterate<T> {
     }
 
     /// Whether the currents are what the linearization of the iterate
-    /// `before` predicts here, and with `steps` whether the step from there is
-    /// itself within the tolerance, as ngspice asks.
+    /// `before` predicts here, and then whether, with `steps`, the step from
+    /// there is itself within the tolerance, as ngspice asks.
     #[inline(always)]
     pub(in crate::device::mosfet::classic) fn is_as_predicted(
         &self,
         before: &IterateBefore<T>,
         criteria: NonlinearConvergenceCriteria,
         steps: bool,
-    ) -> T::Mask {
+    ) -> [T::Mask; 2] {
         let p = self.polarity;
         let reltol = T::all(criteria.relative_tolerance());
         let current_tol = T::all(criteria.current_tolerance());
@@ -176,7 +176,7 @@ impl<T: Lanes> Iterate<T> {
                 current_tol,
             ));
         if !steps {
-            return holds;
+            return [holds; 2];
         }
 
         // The step the last load predicts, against that load's currents
@@ -184,23 +184,32 @@ impl<T: Lanes> Iterate<T> {
         // cbhat against cbs + cbd.
         let drain_before = p * before.channel - ibd;
         let drain_step = p * (predicted - before.channel) - gbd * body_drain_delta;
-        holds
-            & drain_step.abs().below(tolerance(
-                drain_before,
-                drain_before + drain_step,
-                reltol,
-                current_tol,
-            ))
-            & (bulk_predicted - bulk_before).abs().at_most(tolerance(
-                bulk_before,
-                bulk_predicted,
-                reltol,
-                current_tol,
-            ))
+        let stands = drain_step.abs().below(tolerance(
+            drain_before,
+            drain_before + drain_step,
+            reltol,
+            current_tol,
+        )) & (bulk_predicted - bulk_before).abs().at_most(tolerance(
+            bulk_before,
+            bulk_predicted,
+            reltol,
+            current_tol,
+        ));
+        [holds, holds & stands]
     }
 }
 
 impl Mosfet {
+    /// Whether the transistor carries what its last linearization said it
+    /// would, at the iterate itself: all of [`NonlinearDevice::is_converged`]
+    /// but that its voltages and currents have come to rest.
+    #[doc(hidden)]
+    pub fn follows_linearization(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        let iterate = self.iterate();
+        let [holds, _] = iterate.is_as_predicted(&self.iterate_before(), criteria, false);
+        holds && iterate.is_at_iterate(criteria)
+    }
+
     /// [`NonlinearDevice::update`] with what a transient knows of the
     /// transistor beforehand. Returns the onset and saturation voltages at the
     /// evaluated bias where the update found them, for
@@ -719,7 +728,9 @@ impl NonlinearDevice for Mosfet {
             }
         }
 
-        iterate.is_as_predicted(&self.iterate_before(), criteria, self.ngspice_dialect)
+        let [_, stands] =
+            iterate.is_as_predicted(&self.iterate_before(), criteria, self.ngspice_dialect);
+        stands
     }
 }
 

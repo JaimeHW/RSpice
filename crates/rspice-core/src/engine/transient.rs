@@ -11775,20 +11775,19 @@ impl Engine {
                                             diode: &diode_history,
                                             mosfet: &mosfet_history,
                                         },
-                                        // Nobody asks after the devices of an
-                                        // iterate that is still moving.
-                                        (update_converged_for_acceptance
-                                            && enforce_device_convergence)
+                                        enforce_device_convergence
                                             .then(|| self.transient_device_convergence_criteria()),
                                         &new_solution,
                                     )
                                 );
-                                fused_device_converged = Some(
-                                    load.devices_converged()
-                                        || (update_converged_for_acceptance
-                                            && enforce_device_convergence
-                                            && load.is_solved(self, &circuit, &mut matrix)),
-                                );
+                                let rests = load.devices_converged();
+                                // An iterate at the solution ends the step
+                                // before the next one shows that it stands.
+                                let solved = enforce_device_convergence
+                                    && !(update_converged_for_acceptance && rests)
+                                    && load.is_solved(self, &circuit, &mut matrix);
+                                update_converged_for_acceptance |= solved;
+                                fused_device_converged = Some(rests || solved);
                             } else {
                                 self.update_transient_nonlinear_devices(
                                     &mut circuit,
