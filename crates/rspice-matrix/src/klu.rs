@@ -264,7 +264,7 @@ struct FactorWorkspace {
     x: Vec<Value>,
     flag: Vec<u32>,
     topo: Vec<u32>,
-    dfs_stack: Vec<(u32, u32)>,
+    dfs_stack: Vec<(u32, usize)>,
     nonpivot_rows: Vec<u32>,
     last: LastPattern,
 }
@@ -1107,7 +1107,8 @@ impl KluSolver {
 
         // Dense scatter workspace indexed by original row, as SuiteSparse's
         // X is: an elimination update addresses its row directly, and only
-        // the reach and the pivot bookkeeping consult `pinv`.
+        // the reach and the pivot bookkeeping consult `pinv`. Every column
+        // leaves it zero.
         resize_fallible(&mut ws.x, n, 0.0)?;
         ws.x.fill(0.0);
         // DFS state: flag[row] == j+1 marks visitation in column j.
@@ -1174,7 +1175,6 @@ impl KluSolver {
                     dfs_stack,
                     topo,
                     nonpivot_rows,
-                    x,
                 );
                 x[row] += scaled_value;
             }
@@ -1565,8 +1565,8 @@ impl KluSolver {
         true
     }
 
-    /// Depth-first reach over L's columns, marking visited rows and
-    /// recording pivoted reach in postorder.
+    /// Depth-first reach over L's columns from an unvisited row, marking
+    /// visited rows and recording the pivoted reach in postorder.
     #[allow(clippy::too_many_arguments)]
     fn dfs_reach(
         start_row: u32,
@@ -1575,39 +1575,44 @@ impl KluSolver {
         pinv: &[u32],
         l_ptr: &[usize],
         l_rows: &[u32],
-        dfs_stack: &mut Vec<(u32, u32)>,
+        dfs_stack: &mut Vec<(u32, usize)>,
         topo: &mut Vec<u32>,
         nonpivot_rows: &mut Vec<u32>,
-        x: &mut [Value],
     ) {
         debug_assert!(dfs_stack.is_empty());
         flag[start_row as usize] = stamp;
-        dfs_stack.push((start_row, 0));
-
-        while let Some(&mut (row, ref mut child)) = dfs_stack.last_mut() {
-            let k = pinv[row as usize];
-            if k == u32::MAX {
-                // Unpivoted row: a leaf of the reach.
-                x[row as usize] = 0.0;
-                nonpivot_rows.push(row);
-                dfs_stack.pop();
-                continue;
-            }
-            let column = &l_rows[l_ptr[k as usize]..l_ptr[k as usize + 1]];
-            let mut advanced = false;
-            while let Some(&next) = column.get(*child as usize) {
-                *child += 1;
+        let mut k = pinv[start_row as usize];
+        if k == u32::MAX {
+            nonpivot_rows.push(start_row);
+            return;
+        }
+        let mut at = l_ptr[k as usize];
+        loop {
+            let end = l_ptr[k as usize + 1];
+            let mut below = u32::MAX;
+            while at < end {
+                let next = l_rows[at];
+                at += 1;
                 if flag[next as usize] != stamp {
                     flag[next as usize] = stamp;
-                    dfs_stack.push((next, 0));
-                    advanced = true;
-                    break;
+                    below = pinv[next as usize];
+                    if below != u32::MAX {
+                        break;
+                    }
+                    // An unpivoted row is a leaf of the reach.
+                    nonpivot_rows.push(next);
                 }
             }
-            if !advanced {
-                x[row as usize] = 0.0;
+            if below != u32::MAX {
+                dfs_stack.push((k, at));
+                k = below;
+                at = l_ptr[k as usize];
+            } else {
                 topo.push(k);
-                dfs_stack.pop();
+                let Some((above, resume)) = dfs_stack.pop() else {
+                    return;
+                };
+                (k, at) = (above, resume);
             }
         }
     }

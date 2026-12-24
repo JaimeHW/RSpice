@@ -4645,6 +4645,17 @@ impl StaticMatrix {
         )
     }
 
+    /// Close a Newton solve: the next one starts from the ordinary factors,
+    /// whichever factors this one ended on.
+    ///
+    /// The partial-pivot factors of [`Self::solve_newton_into`] depend on the
+    /// iterates they followed, which a [`StaticMatrixSolverCheckpoint`] does
+    /// not record. A caller that captures one closes the solve first, in every
+    /// run, so that a restored run and an uninterrupted one solve alike.
+    pub fn close_newton_solve(&mut self) {
+        self.partial_pivots = None;
+    }
+
     /// Newton linear solves that returned an uncertified candidate.
     pub fn newton_certificate_misses(&self) -> NewtonCertificateMisses {
         self.newton_certificate_misses

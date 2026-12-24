@@ -8423,6 +8423,7 @@ impl Engine {
             log::log_enabled!(log::Level::Debug) || phase_timings.is_some();
         // The operating point's solves were timed with it.
         let _ = matrix.take_phase_times();
+        matrix.close_newton_solve();
         abort.observe_phase(crate::abort_signal::EnginePhase::Analysis);
         let transient_wall_start = DiagnosticTimer::start(diagnostic_timing_enabled);
         let newton_iterations_at_start = self.convergence_quality().total_iterations;
@@ -13984,6 +13985,7 @@ impl Engine {
                         }
                     }
                     published_row_is_not_restart_state = left_limit.is_some();
+                    matrix.close_newton_solve();
                     retained_result_values = self.commit_accepted_transient_point(
                         &mut result,
                         &rows,
@@ -14893,6 +14895,7 @@ impl Engine {
                 }
             }
             published_row_is_not_restart_state = left_limit.is_some();
+            matrix.close_newton_solve();
             retained_result_values = self.commit_accepted_transient_point(
                 &mut result,
                 &rows,
