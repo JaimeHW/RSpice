@@ -9345,6 +9345,7 @@ impl Engine {
                         capacitor_states: &mut capacitor_accepted_states_scratch,
                         conduction_changes: conduction_changes.as_mut(),
                         step_attempts: &mut total_step_attempts,
+                        retries: &mut retry_count,
                         accepted_intervals: &mut accepted_interval_count,
                     },
                     tstop,

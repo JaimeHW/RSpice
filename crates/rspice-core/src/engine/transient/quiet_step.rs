@@ -5,9 +5,10 @@
 //! recovery. A small circuit spends more time on those questions than on its
 //! equations, and for most of its steps every answer is no. [`QuietSteps`]
 //! takes such steps one after another with the functions the loop itself
-//! uses. A step that turns out not to be quiet, because a breakpoint shapes
-//! it, it does not converge or its truncation error is too large, is left to
-//! the loop, which finds everything as that step's start left it.
+//! uses, and takes a step again whose truncation error was too large. A step
+//! that turns out not to be quiet, because a breakpoint shapes it or it does
+//! not converge, is left to the loop, which finds everything as that step's
+//! start left it.
 
 use super::load_rows::Balance;
 use super::*;
@@ -59,6 +60,8 @@ pub(super) struct QuietState<'a, 'h> {
     pub(super) capacitor_states: &'a mut Vec<CapacitorAcceptedState>,
     pub(super) conduction_changes: Option<&'a mut conduction_change::ConductionChanges>,
     pub(super) step_attempts: &'a mut usize,
+    /// How often the step from the last accepted point was rejected.
+    pub(super) retries: &'a mut usize,
     pub(super) accepted_intervals: &'a mut usize,
 }
 
@@ -81,7 +84,17 @@ struct Candidate {
     limit: Value,
 }
 
-/// The iterations of the steps accepted, which join the run's when the steps
+/// How the attempt at a step ended.
+enum Attempt {
+    /// Solved.
+    Quiet,
+    /// Solved, with a truncation error that allows only a step so wide.
+    TooWide(Value),
+    /// It is the loop's to take.
+    NotQuiet,
+}
+
+/// The iterations of the steps solved, which join the run's when the steps
 /// end, however they do.
 struct Iterations<'a> {
     engine: &'a Engine,
@@ -139,7 +152,7 @@ impl QuietSteps {
         if tests::WITHHELD.get() {
             return Ok(0);
         }
-        let mut accepted_iterations = Iterations { engine, count: 0 };
+        let mut iterations = Iterations { engine, count: 0 };
         let mut step = Candidate {
             dt: 0.0,
             time: *state.time,
@@ -147,13 +160,30 @@ impl QuietSteps {
             limit: 0.0,
         };
         let mut taken = 0;
-        while !interrupted(*state.step_attempts, *state.time)? {
-            let quiet = self.attempt(engine, &mut state, stop_time, &checkpoint_due, &mut step)?;
-            let Some(iterations) = quiet else {
-                self.give_up(&mut state)?;
-                break;
-            };
-            accepted_iterations.count += iterations;
+        // Further retries have their Newton updates held back.
+        while *state.retries < CONSERVATIVE_LIMITING_RETRY_THRESHOLD
+            && !interrupted(*state.step_attempts, *state.time)?
+        {
+            let mut solves = 0;
+            match self.attempt(
+                engine,
+                &mut state,
+                stop_time,
+                &checkpoint_due,
+                &mut step,
+                &mut solves,
+            )? {
+                Attempt::Quiet => iterations.count += solves,
+                Attempt::TooWide(limit) => {
+                    iterations.count += solves;
+                    self.reject(engine, &mut state, limit);
+                    continue;
+                }
+                Attempt::NotQuiet => {
+                    self.give_up(&mut state)?;
+                    break;
+                }
+            }
             self.accept(engine, &mut state, &step)?;
             taken += 1;
             let goes_on = record(QuietPoint {
@@ -180,9 +210,7 @@ impl QuietSteps {
         let Some(mark) = self.solver.take() else {
             return Ok(());
         };
-        let settled = std::mem::take(&mut self.settled);
-        state.circuit.diodes.restore_nonlinear_state(settled);
-        state.circuit.restore_switch_states(&self.switches);
+        self.return_devices(state.circuit);
         state.matrix.close_newton_solve();
         if let Some((_, pivots)) = &self.pivots
             && state.matrix.solver_mark() != mark
@@ -192,8 +220,29 @@ impl QuietSteps {
         Ok(())
     }
 
-    /// Solve the next step into `step`, in the iterations returned, or None
-    /// where it is the loop's to take.
+    /// Leave the devices as they were before the step being tried.
+    fn return_devices(&mut self, circuit: &mut CircuitData) {
+        let settled = std::mem::take(&mut self.settled);
+        circuit.diodes.restore_nonlinear_state(settled);
+        circuit.restore_switch_states(&self.switches);
+    }
+
+    /// Have the step just solved tried again no wider than `limit`. The solver
+    /// goes on with the factors it has.
+    fn reject(&mut self, engine: &Engine, state: &mut QuietState<'_, '_>, limit: Value) {
+        log::debug!(
+            "Candidate truncation reject at t={:.6e}, dt={:.3e}, limit={limit:.3e}",
+            state.time,
+            state.timestep.dt(),
+        );
+        *state.step_attempts = state.step_attempts.saturating_add(1);
+        *state.retries += 1;
+        engine.record_convergence(|quality| quality.record_lte_rejection());
+        self.return_devices(state.circuit);
+        state.timestep.force_step(limit);
+    }
+
+    /// Solve the next step into `step`, in so many `iterations`.
     fn attempt(
         &mut self,
         engine: &Engine,
@@ -201,7 +250,8 @@ impl QuietSteps {
         stop_time: Value,
         checkpoint_due: &impl Fn(Value) -> bool,
         step: &mut Candidate,
-    ) -> Result<Option<usize>, SimulationError> {
+        iterations: &mut usize,
+    ) -> Result<Attempt, SimulationError> {
         let QuietRun {
             method,
             tolerances,
@@ -218,7 +268,7 @@ impl QuietSteps {
             || checkpoint_due(time)
             || !state.breakpoints.leaves_step_alone(from, dt)
         {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
         let biased = Engine::source_biased_step(
             circuit,
@@ -235,7 +285,7 @@ impl QuietSteps {
             },
         );
         if biased != dt {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
         let (previous_dt, before_dt) = (
             state.histories.mosfet.accepted_dt_prev,
@@ -251,17 +301,17 @@ impl QuietSteps {
         load.begin_attempt(circuit, time, dt, &coeff, SourceTimeSide::Published);
         let candidate = &mut *state.candidate;
         if !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate) {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
         circuit.enforce_ideal_voltage_constraint_values(candidate, load.source_voltages())?;
         if candidate.iter().any(|value| !value.is_finite()) {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
 
         let mark = state.matrix.solver_mark();
         if !(self.pivots.as_ref()).is_some_and(|(at, _)| at.same_pivots(mark)) {
             let Ok(pivots) = state.matrix.capture_solver_checkpoint() else {
-                return Ok(None);
+                return Ok(Attempt::NotQuiet);
             };
             self.pivots = Some((mark, pivots));
         }
@@ -276,12 +326,11 @@ impl QuietSteps {
             diode: &*state.histories.diode,
             mosfet: &*state.histories.mosfet,
         };
-        let mut iterations = 0;
         loop {
-            if iterations == engine.transient_newton_iteration_budget(false) {
-                return Ok(None);
+            if *iterations == engine.transient_newton_iteration_budget(false) {
+                return Ok(Attempt::NotQuiet);
             }
-            iterations += 1;
+            *iterations += 1;
             load.assemble(
                 circuit,
                 history,
@@ -298,17 +347,17 @@ impl QuietSteps {
             )
             .is_err()
             {
-                return Ok(None);
+                return Ok(Attempt::NotQuiet);
             }
             Engine::add_iterate(solved, candidate);
             if solved.iter().any(|value| !value.is_finite()) {
-                return Ok(None);
+                return Ok(Attempt::NotQuiet);
             }
             // Neither a linear step's one solve nor the balance below shows
             // what a solve lost to the rounding of its pivots. The loop knows
             // how to go on from there.
             if !engine.newton_solve_settled(circuit, state.matrix, solved) {
-                return Ok(None);
+                return Ok(Attempt::NotQuiet);
             }
             if solved_at_once {
                 candidate.copy_from_slice(solved);
@@ -319,7 +368,7 @@ impl QuietSteps {
                 solved,
                 circuit.num_nodes(),
                 None,
-                iterations,
+                *iterations,
             );
             candidate.copy_from_slice(solved);
             let judged = settled && self.run.enforce_device_convergence;
@@ -333,7 +382,7 @@ impl QuietSteps {
             }
             match load.balance(engine, circuit) {
                 Balance::Within => break,
-                Balance::Open => return Ok(None),
+                Balance::Open => return Ok(Attempt::NotQuiet),
                 Balance::Outside => {}
             }
         }
@@ -343,7 +392,7 @@ impl QuietSteps {
             changes.junctions_hold(circuit, (from, state.solution), candidate)
         });
         if !holds || !switch_crossing::switches_hold(circuit, state.solution, candidate) {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
 
         let truncation = TruncationStep {
@@ -401,7 +450,7 @@ impl QuietSteps {
             None,
             None,
         ) {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         }
         let activity_limit = if crosses_edge {
             None
@@ -425,13 +474,17 @@ impl QuietSteps {
             ),
         );
         let Some(limit) = limit else {
-            return Ok(None);
+            return Ok(Attempt::NotQuiet);
         };
         if Engine::should_retry_ngspice_charge_truncation(limit, dt) {
-            return Ok(None);
+            return Ok(if limit > state.timestep.hard_min_dt() {
+                Attempt::TooWide(limit)
+            } else {
+                Attempt::NotQuiet
+            });
         }
         (step.dt, step.time, step.coeff, step.limit) = (dt, time, coeff, limit);
-        Ok(Some(iterations))
+        Ok(Attempt::Quiet)
     }
 
     /// Make the solved step the run's last accepted point.
@@ -444,6 +497,7 @@ impl QuietSteps {
         state.matrix.close_newton_solve();
         let circuit = &mut *state.circuit;
         *state.step_attempts = state.step_attempts.saturating_add(1);
+        *state.retries = 0;
         let projected = circuit
             .voltage_sources
             .enforce_voltage_constraint_values(state.candidate, state.load.source_voltages())?;
@@ -629,8 +683,9 @@ R2 dump 0 100
 ";
 
     /// A run is the same to the last bit whichever of the two loops takes its
-    /// quiet steps: every accepted point, and the step proposal, histories and
-    /// controllers its checkpoints hold.
+    /// quiet steps: every accepted point, the step proposal, histories and
+    /// controllers its checkpoints hold, and the count of its iterations and
+    /// rejected steps.
     #[test]
     fn quiet_steps_are_the_loops_own_steps() {
         let bits =
@@ -657,9 +712,9 @@ R2 dump 0 100
                 for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
                     let deck = deck.replace(".end\n", &format!(".options method={method}\n.end\n"));
                     let netlist = Netlist::parse(&deck).expect("deck parses");
-                    let engine =
-                        Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
                     let run = |withheld| {
+                        let engine =
+                            Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
                         WITHHELD.set(withheld);
                         TAKEN.set(0);
                         let run = engine
@@ -673,10 +728,11 @@ R2 dump 0 100
                             )
                             .expect("deck runs");
                         WITHHELD.set(false);
-                        (run, TAKEN.get())
+                        let quality = format!("{:?}", engine.convergence_quality());
+                        (run, TAKEN.get(), quality)
                     };
-                    let ((quiet, saved), taken) = run(false);
-                    let ((plain, plain_saved), none) = run(true);
+                    let ((quiet, saved), taken, quality) = run(false);
+                    let ((plain, plain_saved), none, plain_quality) = run(true);
                     let case = format!("{title}, {method}, {dialect:?}, {mostly_quiet}");
                     assert_eq!(none, 0);
                     let points = quiet.time.len();
@@ -686,6 +742,7 @@ R2 dump 0 100
                         "{case}: {taken} of {points}"
                     );
                     assert!(taken > 0, "{case}");
+                    assert_eq!(quality, plain_quality, "{case}");
                     assert_eq!(bits(&quiet.time), bits(&plain.time), "{case}");
                     assert_eq!(bits(&quiet.step_sizes), bits(&plain.step_sizes), "{case}");
                     for (quiet, plain) in (quiet.voltages.iter())
