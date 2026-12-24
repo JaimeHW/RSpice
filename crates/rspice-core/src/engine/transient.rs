@@ -9258,13 +9258,17 @@ impl Engine {
                 }
             };
         }
+        // Runs over a locked grid are told apart by less than an iterate taken
+        // for the solution may leave, and repeat bit for bit the run whose
+        // captured state they start from: in both the iterates come to rest.
+        let ends_where_solved =
+            enforce_device_convergence && locked_grid.is_none() && state_capture.is_none();
         if let Some(load) = network_load.as_mut() {
             load.allow_kept_factors(
-                enforce_device_convergence
+                ends_where_solved
                     && circuit.has_nonlinear_devices()
                     && circuit.mosfets.is_empty()
                     && self.config.spice_dialect != SpiceDialect::Xyce
-                    && locked_grid.is_none()
                     && !prefer_dense_solver,
             );
         }
@@ -11811,12 +11815,9 @@ impl Engine {
                                 // An iterate at the solution ends the step
                                 // before the next one shows that it stands.
                                 // One solved over the factors of another is
-                                // judged by its distance alone. Runs over a
-                                // locked grid are told apart by less than that
-                                // leaves, so there the iterates come to rest.
+                                // judged by its distance alone.
                                 let kept_factors = load.solved_over_kept_factors();
-                                let solved = enforce_device_convergence
-                                    && locked_grid.is_none()
+                                let solved = ends_where_solved
                                     && (kept_factors
                                         || !(update_converged_for_acceptance && rests))
                                     && load.is_solved(self, &circuit, &mut matrix);
