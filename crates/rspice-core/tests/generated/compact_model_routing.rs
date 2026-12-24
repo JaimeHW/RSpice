@@ -624,6 +624,7 @@ Q1 cx bx 0 0 qmod
 ))]
 mod xyce_vbic_generated {
     use super::*;
+    use rspice_core::config::NumericalPolicy;
     use rspice_core::engine::{ConvergenceConfig, SpiceDialect};
 
     #[test]
@@ -1070,48 +1071,57 @@ Q1 c b 0 qm
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/xyce/Netlists/Certification_Tests/BUG_1007_SON/vbicNand0.cir");
         let netlist = Netlist::parse_file(&path).expect("the VBIC NAND deck parses");
-        let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
-            &SimulationConfig {
-                spice_dialect: SpiceDialect::Xyce,
-                ..Default::default()
-            },
-            Some(&netlist.options),
-            &Default::default(),
-        ));
-        let circuit = engine.build_circuit(&netlist).unwrap();
-        assert!(
-            circuit
-                .device_op_report()
-                .entries
-                .iter()
-                .any(|entry| entry.device_kind.eq_ignore_ascii_case("vbic13_3t_et")),
-            "a four-node LEVEL=11 card runs the generated electrothermal VBIC 1.3"
-        );
-        let result = engine
-            .run_tran(&netlist, 10.0e-6, 1.0e-6)
-            .expect("the VBIC NAND transient holds its static interval");
-        let out2 = result
-            .node_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case("out2"))
-            .map(|index| &result.voltages[index])
-            .expect("V(OUT2) is recorded");
-        let plateau = result
-            .time
-            .iter()
-            .zip(out2)
-            .filter(|(time, _)| (0.5e-6..1.9e-6).contains(*time))
-            .collect::<Vec<_>>();
-        assert!(
-            plateau.len() >= 5,
-            "the static interval has {} points",
-            plateau.len()
-        );
-        for (time, voltage) in plateau {
+        // Exercise OneStep at its original ceiling. Native stepping can
+        // cross this flat 1.4 us interval in two steps, so sample it with
+        // a 200 ns ceiling to check for ringing under both controllers.
+        for (policy, max_step) in [
+            (NumericalPolicy::XYCE, 1.0e-6),
+            (NumericalPolicy::NATIVE, 2.0e-7),
+        ] {
+            let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
+                &SimulationConfig {
+                    spice_dialect: SpiceDialect::Xyce,
+                    numerical_policy: Some(policy),
+                    ..Default::default()
+                },
+                Some(&netlist.options),
+                &Default::default(),
+            ));
+            let circuit = engine.build_circuit(&netlist).unwrap();
             assert!(
-                (voltage - 0.817_576_0).abs() < 1.0e-7,
-                "V(OUT2) at {time:e} s is {voltage}, Xyce 0.8175760"
+                circuit
+                    .device_op_report()
+                    .entries
+                    .iter()
+                    .any(|entry| entry.device_kind.eq_ignore_ascii_case("vbic13_3t_et")),
+                "a four-node LEVEL=11 card runs the generated electrothermal VBIC 1.3"
             );
+            let result = engine
+                .run_tran(&netlist, 10.0e-6, max_step)
+                .expect("the VBIC NAND transient holds its static interval");
+            let out2 = result
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("out2"))
+                .map(|index| &result.voltages[index])
+                .expect("V(OUT2) is recorded");
+            let plateau = result
+                .time
+                .iter()
+                .zip(out2)
+                .filter(|(time, _)| (0.5e-6..1.9e-6).contains(*time))
+                .collect::<Vec<_>>();
+            assert!(
+                plateau.len() >= 5,
+                "{policy:?}: the static interval has {} points",
+                plateau.len()
+            );
+            for (time, voltage) in plateau {
+                assert!(
+                    (voltage - 0.817_576_0).abs() < 1.0e-7,
+                    "{policy:?}: V(OUT2) at {time:e} s is {voltage}, Xyce 0.8175760"
+                );
+            }
         }
     }
 
