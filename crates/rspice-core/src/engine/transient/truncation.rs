@@ -359,13 +359,12 @@ impl NgspiceChargeTruncationContext {
         volttol.max(chargetol)
     }
 
-    /// Whether a charge of the size `charge` and the rate `rate` allows twice
-    /// this step for certain: [`Self::limit`]'s arithmetic gives no less then.
-    #[inline]
-    fn allows_twice_the_step(&self, samples: &ChargeSamples, charge: Value, rate: Value) -> bool {
-        let Some(ample) = &self.ample else {
-            return false;
-        };
+    /// Whether a charge allows twice this step for certain:
+    /// [`Self::allowance`]'s arithmetic gives no less then.
+    #[inline(always)]
+    fn allows_twice_the_step(&self, ample: &AmpleStep, samples: &ChargeSamples) -> bool {
+        let charge = samples.q_curr.abs().max(samples.q_prev.abs());
+        let rate = samples.cq_curr.abs().max(samples.cq_prev.abs());
         let latest = samples.q_curr - samples.q_prev;
         let middle = samples.q_prev - samples.q_prev_prev;
         let earliest = samples.q_prev_prev - samples.q_prev_prev_prev;
@@ -376,8 +375,8 @@ impl NgspiceChargeTruncationContext {
             .max(samples.q_prev_prev_prev.abs());
         let error = (self.dt * (self.current_abstol + self.reltol * rate))
             .max(self.reltol * charge.max(self.charge_abstol));
-        largest.max(rate) < 1.0e100
-            && difference.abs() + ample.rounding * largest <= ample.bound * error
+        (largest.max(rate) < 1.0e100)
+            & (difference.abs() + ample.rounding * largest <= ample.bound * error)
     }
 
     /// The step a charge allows at order one, and the square of that step at
@@ -436,16 +435,32 @@ impl NgspiceChargeTruncationContext {
     /// step grows no further.
     #[inline]
     fn limit(&self, samples: ChargeSamples) -> Option<Value> {
-        let charge = samples.q_curr.abs().max(samples.q_prev.abs());
-        let rate = samples.cq_curr.abs().max(samples.cq_prev.abs());
-        if self.allows_twice_the_step(&samples, charge, rate) {
+        if let Some(ample) = &self.ample
+            && self.allows_twice_the_step(ample, &samples)
+        {
             return Some(2.0 * self.dt);
         }
         self.step_of(self.allowance(samples))
     }
 
+    /// What twice this step stands for as an [`Self::allowance`] of order two.
+    #[inline(always)]
+    fn ample_allowance(&self) -> Value {
+        4.0 * self.dt * self.dt
+    }
+
+    /// The least step the charges of a walk allow.
+    pub(super) fn least(&self) -> LeastStep<'_> {
+        LeastStep {
+            context: self,
+            allowance: Value::INFINITY,
+            width: 2.0 * self.dt,
+        }
+    }
+
     /// The least [`Self::allowance`] of a run of charges, from their samples
-    /// at the candidate and the columns of their accepted history.
+    /// at the candidate and the columns of their accepted history, or that of
+    /// twice this step where they all allow more.
     #[inline]
     pub(super) fn least_allowance(
         &self,
@@ -459,15 +474,25 @@ impl NgspiceChargeTruncationContext {
         let cq_curr = &cq_curr[..count];
         let (q_prev, q_prev_prev) = (&q_prev[..count], &q_prev_prev[..count]);
         let (q_prev_prev_prev, cq_prev) = (&q_prev_prev_prev[..count], &cq_prev[..count]);
+        let samples = |index: usize| ChargeSamples {
+            q_curr: q_curr[index],
+            q_prev: q_prev[index],
+            q_prev_prev: q_prev_prev[index],
+            q_prev_prev_prev: q_prev_prev_prev[index],
+            cq_curr: cq_curr[index],
+            cq_prev: cq_prev[index],
+        };
+        if let Some(ample) = &self.ample {
+            let mut all = true;
+            for index in 0..count {
+                all &= self.allows_twice_the_step(ample, &samples(index));
+            }
+            if all {
+                return self.ample_allowance();
+            }
+        }
         for (index, allowance) in allowances.iter_mut().enumerate() {
-            *allowance = self.allowance(ChargeSamples {
-                q_curr: q_curr[index],
-                q_prev: q_prev[index],
-                q_prev_prev: q_prev_prev[index],
-                q_prev_prev_prev: q_prev_prev_prev[index],
-                cq_curr: cq_curr[index],
-                cq_prev: cq_prev[index],
-            });
+            *allowance = self.allowance(samples(index));
         }
         let least = |least: Value, allowance: Value| {
             if allowance < least { allowance } else { least }
@@ -515,20 +540,21 @@ impl NgspiceChargeTruncationContext {
     /// curvature, it would shorten every step after it. It cancels between
     /// two successive charge differences, so the curvature is no more than
     /// theirs.
+    ///
+    /// Returns the step this allows, infinite where it does not hold it back.
     #[inline]
-    fn storage_limit(
+    fn interpolation_limit(
         &self,
         interpolation: Option<(Value, Value)>,
         coefficient: Value,
-        samples: ChargeSamples,
-    ) -> Option<Value> {
-        let limit = self.limit(samples)?;
+        samples: &ChargeSamples,
+    ) -> Value {
         if let Some((rel, abs)) = interpolation {
             let budget = 8.
                 * (rel * samples.q_curr.abs().max(samples.q_prev.abs()) + abs * coefficient.abs());
             let change = (samples.cq_curr - samples.cq_prev).abs();
             if change * self.dt <= 0.25 * budget {
-                return Some(limit);
+                return Value::INFINITY;
             }
             let earlier = (samples.q_prev - samples.q_prev_prev) / self.prev_dt;
             let latest = (samples.q_curr - samples.q_prev) / self.dt;
@@ -553,15 +579,77 @@ impl NgspiceChargeTruncationContext {
                 {
                     let remaining = 1. - 4. * rel;
                     if remaining <= 0. {
-                        return Some(limit);
+                        return Value::INFINITY;
                     }
                     let k = 4. * rel * samples.cq_curr.abs() * self.dt / change;
                     width = (k + (k * k + remaining * width * width).sqrt()) / remaining;
                 }
-                return Some(limit.min(width));
+                return width;
             }
         }
-        Some(limit)
+        Value::INFINITY
+    }
+
+    /// The step a charge that is read between the points allows: the lesser
+    /// of [`Self::limit`] and [`Self::interpolation_limit`].
+    #[inline]
+    fn storage_limit(
+        &self,
+        interpolation: Option<(Value, Value)>,
+        coefficient: Value,
+        samples: ChargeSamples,
+    ) -> Option<Value> {
+        let limit = self.limit(samples)?;
+        Some(limit.min(self.interpolation_limit(interpolation, coefficient, &samples)))
+    }
+}
+
+/// The least step that the charges of a walk allow, for all of which one
+/// square root is taken: at most twice the step they were found at.
+pub(super) struct LeastStep<'a> {
+    context: &'a NgspiceChargeTruncationContext,
+    /// The least [`NgspiceChargeTruncationContext::allowance`].
+    allowance: Value,
+    /// The least of the steps found otherwise.
+    width: Value,
+}
+
+impl LeastStep<'_> {
+    /// Hold the step to what a charge allows. Returns whether it allows
+    /// any.
+    #[inline(always)]
+    pub(super) fn note(&mut self, samples: ChargeSamples) -> bool {
+        let context = self.context;
+        let allowance = match &context.ample {
+            Some(ample) if context.allows_twice_the_step(ample, &samples) => {
+                context.ample_allowance()
+            }
+            _ => context.allowance(samples),
+        };
+        if allowance < self.allowance {
+            self.allowance = allowance;
+        }
+        allowance < Value::INFINITY
+    }
+
+    /// [`Self::note`] of a charge that is read between the points.
+    #[inline(always)]
+    fn note_storage(
+        &mut self,
+        interpolation: Option<(Value, Value)>,
+        coefficient: Value,
+        samples: ChargeSamples,
+    ) {
+        if self.note(samples) {
+            let width = (self.context).interpolation_limit(interpolation, coefficient, &samples);
+            self.width = self.width.min(width);
+        }
+    }
+
+    /// The step, or none where no charge allowed any.
+    #[inline]
+    pub(super) fn step(self) -> Option<Value> {
+        Some(self.context.step_of(self.allowance)?.min(self.width))
     }
 }
 
@@ -680,8 +768,7 @@ impl Engine {
                 trtol,
             },
         )?;
-        let mut limit = 2.0 * dt;
-        let mut found_branch = false;
+        let mut least = truncation.least();
         let mut accepted_states_complete = true;
 
         for (idx, cap) in circuit.capacitors.stamps.iter().enumerate() {
@@ -734,7 +821,7 @@ impl Engine {
                 });
             }
 
-            let Some(branch_limit) = truncation.storage_limit(
+            least.note_storage(
                 interpolation,
                 capacitance,
                 ChargeSamples {
@@ -745,18 +832,14 @@ impl Engine {
                     cq_curr,
                     cq_prev,
                 },
-            ) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
+            );
         }
 
         if !accepted_states_complete && let Some(states) = accepted_states_out {
             states.clear();
         }
 
-        found_branch.then_some(limit)
+        least.step()
     }
 
     /// ngspice `INDtrunc`: `CKTterr` on the flux `phi = L*i` with the
@@ -827,8 +910,7 @@ impl Engine {
         )?;
         let num_nodes = circuit.num_nodes();
         let inductors = &circuit.inductors;
-        let mut limit = 2.0 * dt;
-        let mut found_branch = false;
+        let mut least = truncation.least();
 
         for idx in 0..inductors.names.len() {
             // indtrunc.c walks every inductor's flux, negative L included.
@@ -859,7 +941,7 @@ impl Engine {
             let cq_curr = req * i_curr - veq;
             let cq_prev = v_prev;
 
-            let Some(branch_limit) = truncation.storage_limit(
+            least.note_storage(
                 interpolation,
                 inductance,
                 ChargeSamples {
@@ -870,14 +952,10 @@ impl Engine {
                     cq_curr,
                     cq_prev,
                 },
-            ) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
+            );
         }
 
-        found_branch.then_some(limit)
+        least.step()
     }
 
     /// Whether the capacitors are enough to share, and every one a fixed
@@ -1534,8 +1612,7 @@ impl Engine {
             trap_order,
             tolerances,
         )?;
-        let mut limit = 2.0 * dt;
-        let mut found_branch = false;
+        let mut least = truncation.least();
 
         // A zero-charge diode (CJO=0, TT=0) is not skipped: DIOtrunc runs
         // CKTterr on its (identically zero) charge state, which yields an
@@ -1544,21 +1621,17 @@ impl Engine {
         // flux walks alone, as ngspice steps it, instead of falling to the
         // node-voltage estimator because the diodes "reported nothing".
         for (idx, (q_curr, cq_curr)) in charges.enumerate() {
-            let Some(branch_limit) = truncation.limit(ChargeSamples {
+            least.note(ChargeSamples {
                 q_curr,
                 q_prev: history.qd_prev[idx],
                 q_prev_prev: history.qd_prev_prev[idx],
                 q_prev_prev_prev: history.qd_prev_prev_prev[idx],
                 cq_curr,
                 cq_prev: history.cqd_prev[idx],
-            }) else {
-                continue;
-            };
-            found_branch = true;
-            limit = limit.min(branch_limit);
+            });
         }
 
-        found_branch.then_some(limit)
+        least.step()
     }
 
     #[inline]
