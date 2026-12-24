@@ -13,6 +13,8 @@
 
 pub mod commands;
 
+use crate::state::ViewType;
+use crate::workbench::SurfaceId;
 use crate::workbench::app::{
     HardcopyParts, HardcopyWorkflow, open_hardcopy_workflow, render_hardcopy_dialog,
 };
@@ -24,7 +26,8 @@ use crate::workbench::framework::feature::{
 use crate::workbench::framework::requests::ClipboardImage;
 use crate::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available;
 use crate::workbench::slots::HardcopyState;
-use crate::workbench::state::WorkbenchSession;
+use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
+use rspice_app_state::workbench::app_state::model::Model;
 
 use commands::HardcopyCommand;
 
@@ -109,6 +112,26 @@ const fn clipboard_takes_pictures() -> bool {
     true
 }
 
+/// Whether the page in front of the reader is source text: a netlist, a
+/// deck, or the source of a cell's view.
+fn source_text_is_in_front(model: &Model, workbench: &WorkbenchSession) -> bool {
+    match workbench.current_route().surface_id() {
+        SurfaceId::Netlist => true,
+        SurfaceId::Design => {
+            matches!(
+                workbench.documents.active(Workspace::Design),
+                Some(WorkspaceDocumentId::CellView(reference))
+                    if reference == &model.workspace.content.active_view
+            ) && model
+                .workspace
+                .content
+                .active_view_type()
+                .is_some_and(|view| view.is_hdl_source() || view == ViewType::Spice)
+        }
+        _ => false,
+    }
+}
+
 impl CommandSet for HardcopyCommand {
     type Feature = HardcopyFeature;
     const REGISTERED: &'static [Self] = &Self::LISTED;
@@ -120,15 +143,28 @@ impl CommandSet for HardcopyCommand {
     /// The exports run whenever a project is open, which the shell's guard
     /// has already asked. Print, Export active view and Copy as image need a
     /// view to resolve, Print a host that prints and Copy as image a
-    /// clipboard that takes a picture.
+    /// clipboard that takes a picture. Source text is no picture, so over a
+    /// view that holds one the three say that and not that the view is empty.
     fn availability(self, reads: &Reads<'_, HardcopyFeature>) -> CommandAvailability {
-        let empty_view =
-            || !active_app_hardcopy_source_available(reads.model, reads.wb, reads.results);
+        let no_picture = |of_text: &'static str, of_nothing: &'static str| {
+            (!active_app_hardcopy_source_available(reads.model, reads.wb, reads.results)).then(
+                || {
+                    if source_text_is_in_front(reads.model, reads.wb) {
+                        of_text
+                    } else {
+                        of_nothing
+                    }
+                },
+            )
+        };
         let reason = match self {
             Self::CopyAsImage if !clipboard_takes_pictures() => {
                 Some("the browser shares its clipboard only with a page served over HTTPS")
             }
-            Self::CopyAsImage => empty_view().then_some("the view has nothing to draw"),
+            Self::CopyAsImage => no_picture(
+                "source text cannot be copied as an image",
+                "the view has nothing to draw",
+            ),
             Self::PrintHardcopy
                 if !cfg!(any(
                     target_os = "windows",
@@ -139,8 +175,14 @@ impl CommandSet for HardcopyCommand {
             {
                 Some("this platform cannot print")
             }
-            Self::PrintHardcopy => empty_view().then_some("the view has nothing to print"),
-            Self::ExportActiveView => empty_view().then_some("the view has nothing to export"),
+            Self::PrintHardcopy => no_picture(
+                "source text cannot be printed",
+                "the view has nothing to print",
+            ),
+            Self::ExportActiveView => no_picture(
+                "source text cannot be exported as an image or PDF",
+                "the view has nothing to export",
+            ),
         };
         reason.map_or(
             CommandAvailability::Available,

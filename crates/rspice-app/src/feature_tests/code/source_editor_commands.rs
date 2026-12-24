@@ -9,9 +9,10 @@ use crate::workbench::app::veriloga_design_tests::{
 use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::source_editing;
+use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::state::{Point, ProjectSourceId, Wire};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 
 const FIRST_LINE: &str = "// Behavioral conductance.";
 
@@ -130,6 +131,26 @@ fn edit_cut_cuts_the_source_selection_and_leaves_the_schematic_alone() {
         original,
         "Edit > Undo after the cut restored the text"
     );
+}
+
+/// Print and the picture exports stay off over a source, which is not empty:
+/// the reason is that it is text.
+#[test]
+fn print_and_export_say_that_source_text_is_no_picture() {
+    let (_, app, _) = veriloga_with_selected_first_line();
+    for (command, reason) in [
+        ("print-hardcopy", "source text cannot be printed"),
+        (
+            "export-active-view",
+            "source text cannot be exported as an image or PDF",
+        ),
+        ("copy-as-image", "source text cannot be copied as an image"),
+    ] {
+        assert_eq!(
+            app.command_availability(CommandKey::new(command)),
+            CommandAvailability::Disabled(reason),
+        );
+    }
 }
 
 #[test]
