@@ -225,16 +225,18 @@ enum Piece<'a> {
         first: usize,
         voltages: &'a mut [Value],
     },
-    Diodes {
-        first: usize,
-        devices: &'a mut [Diode],
-        junctions: &'a mut [Junction],
-        conductances: &'a mut [Value],
-        currents: &'a mut [Value],
-        settled: &'a mut Settled,
-    },
+    Diodes(DiodePiece<'a>),
     Bipolars(BipolarPiece<'a>),
     Transistors(TransistorPiece<'a>),
+}
+
+struct DiodePiece<'a> {
+    first: usize,
+    devices: &'a mut [Diode],
+    junctions: &'a mut [Junction],
+    conductances: &'a mut [Value],
+    currents: &'a mut [Value],
+    settled: &'a mut Settled,
 }
 
 /// `sum` and `value` added, with the rounding remainder (Knuth's TwoSum).
@@ -634,18 +636,6 @@ impl NetworkLoad {
         let junctions_settled = take(&mut settled, diodes.len().div_ceil(DEVICES_PER_BATCH));
         let bipolars_settled = take(&mut settled, bjts.len().div_ceil(DEVICES_PER_BATCH));
         let firsts = |batch: usize| (0..).step_by(batch);
-        let resistor_pieces = through_resistors
-            .chunks_mut(BRANCHES_PER_BATCH)
-            .zip(firsts(BRANCHES_PER_BATCH))
-            .map(|(currents, first)| Piece::Resistors { first, currents });
-        let capacitor_pieces = through_capacitors
-            .chunks_mut(BRANCHES_PER_BATCH)
-            .zip(firsts(BRANCHES_PER_BATCH))
-            .map(|(currents, first)| Piece::Capacitors { first, currents });
-        let induction_pieces = induced
-            .chunks_mut(BRANCHES_PER_BATCH)
-            .zip(firsts(BRANCHES_PER_BATCH))
-            .map(|(voltages, first)| Piece::Inductions { first, voltages });
         let diode_pieces = (diodes.chunks_mut(DEVICES_PER_BATCH))
             .zip(self.junctions.chunks_mut(DEVICES_PER_BATCH))
             .zip(of_junctions.chunks_mut(PER_JUNCTION * DEVICES_PER_BATCH))
@@ -653,15 +643,13 @@ impl NetworkLoad {
             .zip(junctions_settled)
             .zip(firsts(DEVICES_PER_BATCH))
             .map(
-                |(((((devices, junctions), conductances), currents), settled), first)| {
-                    Piece::Diodes {
-                        first,
-                        devices,
-                        junctions,
-                        conductances,
-                        currents,
-                        settled,
-                    }
+                |(((((devices, junctions), conductances), currents), settled), first)| DiodePiece {
+                    first,
+                    devices,
+                    junctions,
+                    conductances,
+                    currents,
+                    settled,
                 },
             );
         let transistor_pieces = (mosfets.chunks_mut(TRANSISTORS_PER_PIECE))
@@ -673,7 +661,7 @@ impl NetworkLoad {
             .zip(firsts(TRANSISTORS_PER_PIECE))
             .map(
                 |((((((devices, charges), kept), slopes), currents), settled), first)| {
-                    Piece::Transistors(TransistorPiece {
+                    TransistorPiece {
                         first,
                         devices,
                         charges,
@@ -681,7 +669,7 @@ impl NetworkLoad {
                         slopes: slopes.as_chunks_mut().0,
                         currents: currents.as_chunks_mut().0,
                         settled,
-                    })
+                    }
                 },
             );
         let bipolar_pieces = (bjts.chunks_mut(DEVICES_PER_BATCH))
@@ -691,101 +679,126 @@ impl NetworkLoad {
             .zip(bipolars_settled)
             .zip(firsts(DEVICES_PER_BATCH))
             .map(
-                |(((((devices, charges), slopes), currents), settled), first)| {
-                    Piece::Bipolars(BipolarPiece {
-                        first,
-                        devices,
-                        charges,
-                        slopes: slopes.as_chunks_mut().0,
-                        currents: currents.as_chunks_mut().0,
-                        settled,
-                    })
+                |(((((devices, charges), slopes), currents), settled), first)| BipolarPiece {
+                    first,
+                    devices,
+                    charges,
+                    slopes: slopes.as_chunks_mut().0,
+                    currents: currents.as_chunks_mut().0,
+                    settled,
                 },
             );
-        // The transistors first: theirs are the longest pieces.
-        let pieces = (transistor_pieces.chain(bipolar_pieces))
-            .chain(diode_pieces)
-            .chain(resistor_pieces)
-            .chain(capacitor_pieces)
-            .chain(induction_pieces);
-        share(self.team.as_ref(), pieces, |piece| match piece {
-            Piece::Resistors { first, currents } => {
-                let stamps = resistors.stamps[first..].iter();
-                for ((current, stamp), conductance) in (currents.iter_mut())
-                    .zip(stamps)
-                    .zip(&resistors.conductances[first..])
-                {
-                    let (positive, negative) = ends(stamp);
-                    *current = conductance * (at(solution, positive) - at(solution, negative));
-                }
+        let along_resistors = |first: usize, currents: &mut [Value]| {
+            let stamps = resistors.stamps[first..].iter();
+            for ((current, stamp), conductance) in (currents.iter_mut())
+                .zip(stamps)
+                .zip(&resistors.conductances[first..])
+            {
+                let (positive, negative) = ends(stamp);
+                *current = conductance * (at(solution, positive) - at(solution, negative));
             }
-            Piece::Capacitors { first, currents } => {
-                let stamps = capacitors.stamps[first..].iter();
-                for ((index, current), stamp) in (first..).zip(currents).zip(stamps) {
-                    let (positive, negative) = ends(stamp);
-                    *current = step.coeff.capacitor_current(
-                        capacitors.capacitances[index],
-                        step.dt,
-                        at(solution, positive) - at(solution, negative),
-                        capacitors.v_prev[index],
-                        capacitors.v_prev_prev[index],
-                        capacitors.i_prev[index],
-                    );
-                }
+        };
+        let along_capacitors = |first: usize, currents: &mut [Value]| {
+            let stamps = capacitors.stamps[first..].iter();
+            for ((index, current), stamp) in (first..).zip(currents).zip(stamps) {
+                let (positive, negative) = ends(stamp);
+                *current = step.coeff.capacitor_current(
+                    capacitors.capacitances[index],
+                    step.dt,
+                    at(solution, positive) - at(solution, negative),
+                    capacitors.v_prev[index],
+                    capacitors.v_prev_prev[index],
+                    capacitors.i_prev[index],
+                );
             }
-            Piece::Inductions { first, voltages } => {
-                for (voltage, induction) in voltages.iter_mut().zip(&inductions[first..]) {
-                    let winding = induction.winding;
-                    let derivative = step.coeff.inductor_charge_derivative_correction(
-                        induction.inductance,
-                        step.dt,
-                        solution[induction.current],
-                        inductors.i_prev[winding],
-                        inductors.i_prev_prev[winding],
-                    );
-                    *voltage = if induction.own && step.coeff.coeff_i_n != 0.0 {
-                        derivative - step.coeff.coeff_i_n * inductors.v_prev[winding]
-                    } else {
-                        derivative
-                    };
-                }
+        };
+        let across_windings = |first: usize, voltages: &mut [Value]| {
+            for (voltage, induction) in voltages.iter_mut().zip(&inductions[first..]) {
+                let winding = induction.winding;
+                let derivative = step.coeff.inductor_charge_derivative_correction(
+                    induction.inductance,
+                    step.dt,
+                    solution[induction.current],
+                    inductors.i_prev[winding],
+                    inductors.i_prev_prev[winding],
+                );
+                *voltage = if induction.own && step.coeff.coeff_i_n != 0.0 {
+                    derivative - step.coeff.coeff_i_n * inductors.v_prev[winding]
+                } else {
+                    derivative
+                };
             }
-            Piece::Diodes {
+        };
+        let across_diodes = |piece: DiodePiece<'_>| {
+            let DiodePiece {
                 first,
                 devices,
                 junctions,
                 conductances,
                 currents,
                 settled,
-            } => {
-                *settled = Settled::ALL;
-                for (((index, diode), junction), (conductances, through)) in (first..)
-                    .zip(devices)
-                    .zip(junctions)
-                    .zip(conductances.chunks_exact_mut(PER_JUNCTION).zip(currents))
-                {
-                    let prepared = prepared[index].as_ref();
-                    if let Some(prepared) = prepared {
-                        diode.update_prepared(prepared, diode.terminal_voltage(solution));
-                    } else {
-                        diode.update(solution);
-                    }
-                    // Judged against the linearization that led here, before
-                    // another replaces it.
-                    settled.foretold &=
-                        criteria.is_some_and(|criteria| diode.follows_linearization(criteria));
-                    settled.converged &= settled.foretold
-                        && criteria.is_some_and(|criteria| diode.is_converged(criteria));
-                    let of_charge;
-                    let conductance;
-                    (*junction, of_charge, conductance, *through) =
-                        junction_at(diode, prepared, index, step, history.diode);
-                    conductances.copy_from_slice(&[of_charge, conductance]);
+            } = piece;
+            *settled = Settled::ALL;
+            for (((index, diode), junction), (conductances, through)) in (first..)
+                .zip(devices)
+                .zip(junctions)
+                .zip(conductances.chunks_exact_mut(PER_JUNCTION).zip(currents))
+            {
+                let prepared = prepared[index].as_ref();
+                if let Some(prepared) = prepared {
+                    diode.update_prepared(prepared, diode.terminal_voltage(solution));
+                } else {
+                    diode.update(solution);
                 }
+                // Judged against the linearization that led here, before
+                // another replaces it.
+                settled.foretold &=
+                    criteria.is_some_and(|criteria| diode.follows_linearization(criteria));
+                settled.converged &= settled.foretold
+                    && criteria.is_some_and(|criteria| diode.is_converged(criteria));
+                let of_charge;
+                let conductance;
+                (*junction, of_charge, conductance, *through) =
+                    junction_at(diode, prepared, index, step, history.diode);
+                conductances.copy_from_slice(&[of_charge, conductance]);
             }
-            Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
-            Piece::Transistors(piece) => evaluation.run(piece),
-        });
+        };
+        if let Some(team) = &self.team {
+            let resistor_pieces = through_resistors
+                .chunks_mut(BRANCHES_PER_BATCH)
+                .zip(firsts(BRANCHES_PER_BATCH))
+                .map(|(currents, first)| Piece::Resistors { first, currents });
+            let capacitor_pieces = through_capacitors
+                .chunks_mut(BRANCHES_PER_BATCH)
+                .zip(firsts(BRANCHES_PER_BATCH))
+                .map(|(currents, first)| Piece::Capacitors { first, currents });
+            let induction_pieces = induced
+                .chunks_mut(BRANCHES_PER_BATCH)
+                .zip(firsts(BRANCHES_PER_BATCH))
+                .map(|(voltages, first)| Piece::Inductions { first, voltages });
+            // The transistors first: theirs are the longest pieces.
+            let pieces = (transistor_pieces.map(Piece::Transistors))
+                .chain(bipolar_pieces.map(Piece::Bipolars))
+                .chain(diode_pieces.map(Piece::Diodes))
+                .chain(resistor_pieces)
+                .chain(capacitor_pieces)
+                .chain(induction_pieces);
+            share(Some(team), pieces, |piece| match piece {
+                Piece::Resistors { first, currents } => along_resistors(first, currents),
+                Piece::Capacitors { first, currents } => along_capacitors(first, currents),
+                Piece::Inductions { first, voltages } => across_windings(first, voltages),
+                Piece::Diodes(piece) => across_diodes(piece),
+                Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
+                Piece::Transistors(piece) => evaluation.run(piece),
+            });
+        } else {
+            along_resistors(0, through_resistors);
+            along_capacitors(0, through_capacitors);
+            across_windings(0, induced);
+            diode_pieces.for_each(across_diodes);
+            bipolar_pieces.for_each(|piece| piece.run(places, step, history.bjt));
+            transistor_pieces.for_each(|piece| evaluation.run(piece));
+        }
         circuit.add_device_evaluation(clock);
         Ok(())
     }
