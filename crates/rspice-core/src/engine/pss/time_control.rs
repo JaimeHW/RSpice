@@ -77,7 +77,7 @@ mod tests {
     fn pss_xyce_newton_tolerances_each_change_actual_acceptance() {
         let solve = |controls: &str| {
             let netlist = Netlist::parse(&format!(
-                "PSS Newton tolerances\nB1 out 0 I={{V(out)^2-2}}\nR1 out 0 1e12\n.options RSPICE_DIALECT=XYCE RELTOL=0.01 VNTOL=1m ABSTOL=0.01\n.options NONLIN-TRAN MAXSTEP=20 ENFORCEDEVICECONV=0 {controls}\n.end\n"
+                "PSS Newton tolerances\nB1 out 0 I={{V(out)**2-2}}\nR1 out 0 1e12\n.options RSPICE_DIALECT=XYCE RELTOL=0.01 VNTOL=1m ABSTOL=0.01\n.options NONLIN-TRAN MAXSTEP=20 ENFORCEDEVICECONV=0 {controls}\n.end\n"
             )).unwrap();
             let engine = Engine::default().resolved_for_netlist(&netlist);
             let mut circuit = PssCircuit::new(engine.build_circuit(&netlist).unwrap()).unwrap();
