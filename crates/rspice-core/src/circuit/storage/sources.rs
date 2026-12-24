@@ -2168,9 +2168,42 @@ impl VoltageSources {
         if let Some(changed) = self.set_held_nodes(solution, values) {
             return Ok(changed);
         }
+        if self.holds_to_rounding(solution, values) {
+            return Ok(false);
+        }
         self.project_constraint_components(solution, |source_index| {
             values.get(source_index).copied()
         })
+    }
+
+    /// Whether every source has its voltage across it in `solution` already:
+    /// exactly where it holds a node against ground, and where it floats, to
+    /// the rounding of its two nodes' voltages, which a projection is subject
+    /// to as well. Newton's corrections leave a floating source that close.
+    fn holds_to_rounding(&self, solution: &[Value], values: &[Value]) -> bool {
+        let at = |node: usize| match node {
+            0 => Some(0.0),
+            node => solution.get(node - 1).copied(),
+        };
+        matches!(
+            self.constraint_projection,
+            VoltageConstraintProjectionState::Ready(_)
+        ) && values.len() == self.names.len()
+            && self.node_pos.len() == values.len()
+            && self.node_neg.len() == values.len()
+            && (self.node_pos.iter().zip(&self.node_neg).zip(values)).all(
+                |((&node_pos, &node_neg), value)| {
+                    let (Some(positive), Some(negative)) = (at(node_pos), at(node_neg)) else {
+                        return false;
+                    };
+                    let rounding = if node_pos == 0 || node_neg == 0 {
+                        0.0
+                    } else {
+                        2.0 * Value::EPSILON * (positive.abs() + negative.abs())
+                    };
+                    ((positive - negative) - value).abs() <= rounding
+                },
+            )
     }
 
     /// [`Self::project_constraint_components`] where every source holds one
