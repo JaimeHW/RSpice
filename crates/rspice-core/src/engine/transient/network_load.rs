@@ -26,6 +26,7 @@ use super::transistor_load::{
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
+use crate::device::semiconductor::PreparedDiode;
 use crate::device::{Diode, Mosfet, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
@@ -87,6 +88,8 @@ pub(super) struct NetworkLoad {
     terms: Rows<u32>,
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
+    /// Of each diode, where its bottom junction is all that conducts.
+    prepared: Vec<Option<PreparedDiode>>,
     transistors: Vec<TransistorPlace>,
     /// The nodes of each, close together: every iterate asks of every
     /// transistor whether they moved.
@@ -295,6 +298,7 @@ impl NetworkLoad {
             layout: stored_columns(size, &stored),
             terms: Rows::of(row_terms),
             junction_nodes,
+            prepared: diodes.iter().map(PreparedDiode::of).collect(),
             charges: vec![TransistorCharges::default(); transistors.len()],
             charged: (0u32..)
                 .zip(&transistors)
@@ -427,6 +431,7 @@ impl NetworkLoad {
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (transistors, terminals, moved) = (&self.transistors, &self.terminals, &self.moved);
+        let prepared = &self.prepared;
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
 
         let mut currents = self.currents.as_mut_slice();
@@ -527,7 +532,12 @@ impl NetworkLoad {
                     .zip(junctions)
                     .zip(conductances.chunks_exact_mut(PER_JUNCTION).zip(currents))
                 {
-                    diode.update(solution);
+                    let prepared = prepared[index].as_ref();
+                    if let Some(prepared) = prepared {
+                        diode.update_prepared(prepared, diode.terminal_voltage(solution));
+                    } else {
+                        diode.update(solution);
+                    }
                     // Judged against the linearization that led here, before
                     // another replaces it.
                     settled.converged &=
@@ -535,7 +545,7 @@ impl NetworkLoad {
                     let of_charge;
                     let conductance;
                     (*junction, of_charge, conductance, *through) =
-                        junction_at(diode, index, step, history.diode);
+                        junction_at(diode, prepared, index, step, history.diode);
                     conductances.copy_from_slice(&[of_charge, conductance]);
                 }
             }
@@ -911,6 +921,7 @@ impl NetworkLoad {
 #[inline]
 fn junction_at(
     diode: &Diode,
+    prepared: Option<&PreparedDiode>,
     index: usize,
     step: EvaluationStep<'_>,
     history: &DiodeTransientHistory,
@@ -923,8 +934,11 @@ fn junction_at(
     };
     let mut of_charge = 0.0;
     if diode.has_charge_storage() {
-        let (charge, capacitance) =
-            diode.charge_and_capacitance_beside(voltage, || (current, conductance));
+        let (charge, capacitance) = if let Some(prepared) = prepared {
+            prepared.charge_and_capacitance(voltage, current, conductance)
+        } else {
+            diode.charge_and_capacitance_beside(voltage, || (current, conductance))
+        };
         (of_charge, _, junction.charge, junction.charge_current) = nonlinear_charge_companion_terms(
             step.coeff,
             step.dt,

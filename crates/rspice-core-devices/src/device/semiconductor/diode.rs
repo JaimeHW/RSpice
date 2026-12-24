@@ -2,6 +2,7 @@
 
 mod event_regularity;
 pub(crate) mod idealized;
+mod prepared;
 
 use crate::constants::PhysicalConstants;
 use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
@@ -11,6 +12,7 @@ use crate::numerics::integration::{
 use crate::solver::{CscIndex, StaticMatrix};
 use crate::{NodeId, Value};
 use idealized::IdealizedDiode;
+pub use prepared::PreparedDiode;
 
 /// SPICE reference temperature, 27C in Kelvin (ngspice REFTEMP).
 const REFTEMP: Value = 300.15;
@@ -2212,7 +2214,7 @@ impl Diode {
         // bottom junction keeps everything else (dioload.c:592-600).
         let bottom = self.sidewall_role != DiodeSidewallRole::Sidewall;
         if bottom {
-            let (bottom_q, bottom_c) = Self::depletion_charge_and_capacitance(
+            let (bottom_q, bottom_c) = Depletion::charge_and_capacitance(
                 vd,
                 self.cj0,
                 self.vj,
@@ -2225,7 +2227,7 @@ impl Diode {
 
         if self.sidewall_role != DiodeSidewallRole::Bottom {
             let sidewall_cj0 = self.sidewall_cj0 * self.sidewall_perimeter;
-            let (sidewall_q, sidewall_c) = Self::depletion_charge_and_capacitance(
+            let (sidewall_q, sidewall_c) = Depletion::charge_and_capacitance(
                 vd,
                 sidewall_cj0,
                 self.sidewall_vj,
@@ -2712,6 +2714,17 @@ impl Diode {
         ]
     }
 
+    /// [`NonlinearDevice::update`] to a junction voltage of `vd`, by what was
+    /// prepared of this diode.
+    #[doc(hidden)]
+    #[inline]
+    pub fn update_prepared(&mut self, prepared: &PreparedDiode, vd: Value) {
+        self.prev_vd_old = self.prev_vd;
+        self.prev_vd = vd;
+        (self.prev_id, self.prev_gd) = prepared.current_and_conductance(self, vd);
+        self.candidate_eval_valid = true;
+    }
+
     /// Reuse the evaluation populated by `update` only at the exact same
     /// terminal bias.  This is a semantic candidate cache, independent of
     /// circuit identity, topology size, or analysis deck; every mismatch
@@ -3153,61 +3166,6 @@ impl Diode {
         (exp_max * (1.0 + arg - max_arg), exp_max)
     }
 
-    fn depletion_charge_and_capacitance(
-        vd: Value,
-        cj0: Value,
-        vj: Value,
-        grading: Value,
-        fc: Value,
-    ) -> (Value, Value) {
-        if !(cj0 > 0.0 && vj > 0.0 && grading.is_finite()) {
-            return (0.0, 0.0);
-        }
-
-        let fc = fc.clamp(0.0, 0.95);
-        let dep_cap_knee = fc * vj;
-        if vd < dep_cap_knee {
-            // The charge vj*cj0*(1 - (1 - vd/vj)^(1-m))/(1-m), formed as an
-            // expm1 of ln1p(-vd/vj). Near zero bias 1 - vd/vj rounds to one,
-            // so the `1 - arg*sarg` form quantized the charge at about
-            // vj*cj0*EPSILON whatever the bias; a companion divides that
-            // quantum by dt, and a sub-femtosecond step after an ideal edge
-            // could not move the charge at all.
-            let log_arg = (-vd / vj).ln_1p();
-            let sarg_arg = (-grading * log_arg).min(MAX_EXP_ARG);
-            let sarg = sarg_arg.exp();
-            let charge = if (grading - 1.0).abs() < 1.0e-12 {
-                -vj * cj0 * log_arg
-            } else {
-                // arg*sarg = exp(log_arg + sarg_arg), also when sarg's clamp
-                // binds.
-                let exponent = if sarg_arg < MAX_EXP_ARG {
-                    (1.0 - grading) * log_arg
-                } else {
-                    log_arg + sarg_arg
-                };
-                -vj * cj0 * exponent.exp_m1() / (1.0 - grading)
-            };
-            let capacitance = cj0 * sarg;
-            return (charge, capacitance);
-        }
-
-        let f1 = if (grading - 1.0).abs() < 1.0e-12 {
-            -vj * (1.0 - fc).ln()
-        } else {
-            vj * (1.0 - (1.0 - fc).powf(1.0 - grading)) / (1.0 - grading)
-        };
-        let f2 = (1.0 - fc).powf(1.0 + grading);
-        let f3 = 1.0 - fc * (1.0 + grading);
-        let czof2 = cj0 / f2;
-        let charge = cj0 * f1
-            + czof2
-                * (f3 * (vd - dep_cap_knee)
-                    + (grading / (2.0 * vj)) * (vd * vd - dep_cap_knee * dep_cap_knee));
-        let capacitance = czof2 * (f3 + grading * vd / vj);
-        (charge, capacitance)
-    }
-
     fn apply_high_injection_knee(
         &self,
         vd: Value,
@@ -3310,6 +3268,127 @@ impl Diode {
         let tolerance = criteria.current_tolerance()
             + criteria.relative_tolerance() * candidate_current.abs().max(predicted_current.abs());
         (candidate_current - predicted_current).abs() <= tolerance
+    }
+}
+
+/// The charge of a depletion region and its derivative, the capacitance.
+#[derive(Debug, Clone, Copy)]
+struct Depletion {
+    cj0: Value,
+    vj: Value,
+    grading: Value,
+    tangent: DepletionTangent,
+}
+
+/// The law from a bias of `knee` on, where the capacitance keeps its slope.
+#[derive(Debug, Clone, Copy)]
+struct DepletionTangent {
+    knee: Value,
+    charge_at_knee: Value,
+    scale: Value,
+    offset: Value,
+    half_slope: Value,
+    grading: Value,
+    vj: Value,
+}
+
+impl Depletion {
+    /// None for a region that holds no charge.
+    fn new(cj0: Value, vj: Value, grading: Value, fc: Value) -> Option<Self> {
+        (cj0 > 0.0 && vj > 0.0 && grading.is_finite()).then(|| {
+            let fc = fc.clamp(0.0, 0.95);
+            Self {
+                cj0,
+                vj,
+                grading,
+                tangent: DepletionTangent::new(cj0, vj, grading, fc),
+            }
+        })
+    }
+
+    #[inline]
+    fn at(&self, vd: Value) -> (Value, Value) {
+        if vd < self.tangent.knee {
+            Self::before_knee(vd, self.cj0, self.vj, self.grading)
+        } else {
+            self.tangent.at(vd)
+        }
+    }
+
+    /// [`Self::at`] of a region evaluated once, which takes no more of its
+    /// law than the bias needs.
+    fn charge_and_capacitance(
+        vd: Value,
+        cj0: Value,
+        vj: Value,
+        grading: Value,
+        fc: Value,
+    ) -> (Value, Value) {
+        if !(cj0 > 0.0 && vj > 0.0 && grading.is_finite()) {
+            return (0.0, 0.0);
+        }
+        let fc = fc.clamp(0.0, 0.95);
+        if vd < fc * vj {
+            Self::before_knee(vd, cj0, vj, grading)
+        } else {
+            DepletionTangent::new(cj0, vj, grading, fc).at(vd)
+        }
+    }
+
+    #[inline]
+    fn before_knee(vd: Value, cj0: Value, vj: Value, grading: Value) -> (Value, Value) {
+        // The charge vj*cj0*(1 - (1 - vd/vj)^(1-m))/(1-m), formed as an
+        // expm1 of ln1p(-vd/vj). Near zero bias 1 - vd/vj rounds to one,
+        // so the `1 - arg*sarg` form quantized the charge at about
+        // vj*cj0*EPSILON whatever the bias; a companion divides that
+        // quantum by dt, and a sub-femtosecond step after an ideal edge
+        // could not move the charge at all.
+        let log_arg = (-vd / vj).ln_1p();
+        let sarg_arg = (-grading * log_arg).min(MAX_EXP_ARG);
+        let sarg = sarg_arg.exp();
+        let charge = if (grading - 1.0).abs() < 1.0e-12 {
+            -vj * cj0 * log_arg
+        } else {
+            // arg*sarg = exp(log_arg + sarg_arg), also when sarg's clamp
+            // binds.
+            let exponent = if sarg_arg < MAX_EXP_ARG {
+                (1.0 - grading) * log_arg
+            } else {
+                log_arg + sarg_arg
+            };
+            -vj * cj0 * exponent.exp_m1() / (1.0 - grading)
+        };
+        (charge, cj0 * sarg)
+    }
+}
+
+impl DepletionTangent {
+    fn new(cj0: Value, vj: Value, grading: Value, fc: Value) -> Self {
+        let f1 = if (grading - 1.0).abs() < 1.0e-12 {
+            -vj * (1.0 - fc).ln()
+        } else {
+            vj * (1.0 - (1.0 - fc).powf(1.0 - grading)) / (1.0 - grading)
+        };
+        let f2 = (1.0 - fc).powf(1.0 + grading);
+        Self {
+            knee: fc * vj,
+            charge_at_knee: cj0 * f1,
+            scale: cj0 / f2,
+            offset: 1.0 - fc * (1.0 + grading),
+            half_slope: grading / (2.0 * vj),
+            grading,
+            vj,
+        }
+    }
+
+    #[inline]
+    fn at(&self, vd: Value) -> (Value, Value) {
+        let charge = self.charge_at_knee
+            + self.scale
+                * (self.offset * (vd - self.knee)
+                    + self.half_slope * (vd * vd - self.knee * self.knee));
+        let capacitance = self.scale * (self.offset + self.grading * vd / self.vj);
+        (charge, capacitance)
     }
 }
 
@@ -4421,7 +4500,7 @@ mod tests {
         let (cj0, fc) = (5e-12, 0.5);
         for (vj, grading) in [(1.0, 0.5), (0.3, 0.33), (0.8, 1.0), (9.99, 1.2861)] {
             for vd in [3.4e-18, -3.4e-18, 1e-12, -1e-9] {
-                let (charge, _) = Diode::depletion_charge_and_capacitance(vd, cj0, vj, grading, fc);
+                let (charge, _) = Depletion::charge_and_capacitance(vd, cj0, vj, grading, fc);
                 let expected = cj0 * vd * (1.0 + 0.5 * grading * vd / vj);
                 assert!(
                     (charge - expected).abs() <= expected.abs() * 1e-12,
@@ -4440,8 +4519,7 @@ mod tests {
         let (cj0, vj, grading, fc) = (463.53e-12, 9.99, 1.2861, 0.5);
 
         for vd in [0.0, -4.0, -20.0] {
-            let (charge, capacitance) =
-                Diode::depletion_charge_and_capacitance(vd, cj0, vj, grading, fc);
+            let (charge, capacitance) = Depletion::charge_and_capacitance(vd, cj0, vj, grading, fc);
             let arg = 1.0 - vd / vj;
             let expected_capacitance = cj0 * arg.powf(-grading);
             let expected_charge = vj * cj0 * (1.0 - arg.powf(1.0 - grading)) / (1.0 - grading);
@@ -4450,8 +4528,8 @@ mod tests {
             assert!((charge - expected_charge).abs() <= (cj0 * vj) * 1.0e-12);
 
             let step = 1.0e-5;
-            let q_lo = Diode::depletion_charge_and_capacitance(vd - step, cj0, vj, grading, fc).0;
-            let q_hi = Diode::depletion_charge_and_capacitance(vd + step, cj0, vj, grading, fc).0;
+            let q_lo = Depletion::charge_and_capacitance(vd - step, cj0, vj, grading, fc).0;
+            let q_hi = Depletion::charge_and_capacitance(vd + step, cj0, vj, grading, fc).0;
             let numerical_capacitance = (q_hi - q_lo) / (2.0 * step);
             assert!(
                 (numerical_capacitance - capacitance).abs() <= capacitance * 1.0e-8,
@@ -4468,8 +4546,7 @@ mod tests {
         let (cj0, vj, grading, fc) = (20e-12, 0.8, 1.0, 0.5);
         let vd = -2.0;
         let arg = 1.0 - vd / vj;
-        let (charge, capacitance) =
-            Diode::depletion_charge_and_capacitance(vd, cj0, vj, grading, fc);
+        let (charge, capacitance) = Depletion::charge_and_capacitance(vd, cj0, vj, grading, fc);
 
         let expected_charge = -vj * cj0 * arg.ln();
         let expected_capacitance = cj0 / arg;
@@ -4478,7 +4555,7 @@ mod tests {
 
         for forward_bias in [fc * vj, 0.7] {
             let (forward_charge, forward_capacitance) =
-                Diode::depletion_charge_and_capacitance(forward_bias, cj0, vj, grading, fc);
+                Depletion::charge_and_capacitance(forward_bias, cj0, vj, grading, fc);
             assert!(forward_charge.is_finite());
             assert!(forward_capacitance.is_finite() && forward_capacitance > 0.0);
         }

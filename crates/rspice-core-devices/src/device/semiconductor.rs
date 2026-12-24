@@ -21,7 +21,7 @@ pub use bjt::{Bjt, BjtType};
 #[doc(hidden)]
 pub use diode::{
     AcceptedDiodeNonlinearCheckpoint, DIODE_ACCEPTED_NONLINEAR_RUNTIME_TAG, DiodeNonlinearState,
-    ResolvedDiodeJunction,
+    PreparedDiode, ResolvedDiodeJunction,
 };
 pub use diode::{Diode, DiodeLevel};
 
