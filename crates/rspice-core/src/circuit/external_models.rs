@@ -5058,24 +5058,53 @@ impl CircuitData {
     /// line inside it ([`rspice_veriloga_runtime::rate_limit`]).
     pub(crate) fn begin_newton_solve(&mut self) {
         self.xspice_output_iterates.rate_limited.clear();
+        #[cfg(feature = "veriloga")]
+        {
+            self.veriloga_devices.begin_newton_solve();
+            for host in &mut self.mixed_signal_hosts {
+                host.begin_newton_solve();
+            }
+        }
     }
 
     /// The linear system has been solved: what is evaluated from here on is
     /// the next Newton iterate, until the next solve.
     pub(crate) fn next_newton_iterate(&mut self) {
         self.xspice_output_iterates.rate_limited.next_iterate();
+        #[cfg(feature = "veriloga")]
+        {
+            self.veriloga_devices.next_newton_iterate();
+            for host in &mut self.mixed_signal_hosts {
+                host.next_newton_iterate();
+            }
+        }
     }
 
     /// The Newton solve of a time step is over, converged or not: every model
     /// is evaluated as it is.
     pub(crate) fn end_newton_solve(&mut self) {
         self.xspice_output_iterates.rate_limited.clear();
+        #[cfg(feature = "veriloga")]
+        {
+            self.veriloga_devices.end_newton_solve();
+            for host in &mut self.mixed_signal_hosts {
+                host.end_newton_solve();
+            }
+        }
     }
 
     /// Whether the last evaluation put a rate-limited output on its line. The
     /// stamped system is not the circuit's own there, so it proves nothing.
     pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
-        self.xspice_output_iterates.rate_limited.any_on_line()
+        let stands = self.xspice_output_iterates.rate_limited.any_on_line();
+        #[cfg(feature = "veriloga")]
+        let stands = stands
+            || self.veriloga_devices.stands_on_a_rate_limit_line()
+            || self
+                .mixed_signal_hosts
+                .iter()
+                .any(crate::xspice::verilog::MixedSignalHost::stands_on_a_rate_limit_line);
+        stands
     }
 
     /// Prepare runtime-compiled Verilog-A devices for a transient timepoint.

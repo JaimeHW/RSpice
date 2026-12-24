@@ -28,6 +28,7 @@ pub(super) struct ModelFacts {
     variable_slots: OnceLock<HashMap<SmolStr, usize>>,
     equation_live_variables: OnceLock<Box<[bool]>>,
     named_limiter_slots: OnceLock<Box<[usize]>>,
+    limits_output_rate: OnceLock<bool>,
     final_step_feeds_equations: OnceLock<bool>,
     /// Required noise-gain variables.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
@@ -44,6 +45,7 @@ impl ModelFacts {
             variable_slots: OnceLock::new(),
             equation_live_variables: OnceLock::new(),
             named_limiter_slots: OnceLock::new(),
+            limits_output_rate: OnceLock::new(),
             final_step_feeds_equations: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
@@ -120,6 +122,28 @@ impl ModelFacts {
                 }
             }
             slots.into()
+        })
+    }
+
+    /// Whether a `slew` operator is evaluated anywhere in the module's
+    /// assignment pass or its equations.
+    pub(super) fn limits_output_rate(&self, model: &CompiledModel) -> bool {
+        *self.limits_output_rate.get_or_init(|| {
+            let mut found = false;
+            let mut scan = |program: &BytecodeProgram| {
+                found |= program
+                    .instructions
+                    .iter()
+                    .any(|instruction| matches!(instruction, Instruction::SlewState(_)));
+            };
+            scan_steps(&model.assignment_steps, &mut scan);
+            for stamp in &model.stamp_programs {
+                std::iter::once(&stamp.value_program)
+                    .chain(&stamp.limiter_correction)
+                    .chain(&stamp.static_condition)
+                    .for_each(&mut scan);
+            }
+            found
         })
     }
 

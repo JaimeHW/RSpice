@@ -7,6 +7,10 @@
 
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::analysis::transient::TransientResult;
+use rspice_core::engine::{
+    Engine, TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+};
+use rspice_core::netlist::Netlist;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One bit of the 74HC00 adder ngspice ships as an example: nine NAND gates
@@ -102,6 +106,50 @@ fn zigzag(time: &[f64], values: &[f64]) -> usize {
         last = off;
     }
     total
+}
+
+/// Fails unless a run stopped at `inside`, on a ramp that is over at `end`, and
+/// resumed from its checkpoint takes the steps and has the values of the run
+/// that went through, bit for bit.
+pub fn assert_resumes_onto_the_whole_run(netlist: &Netlist, stop: f64, inside: f64, end: f64) {
+    let ceiling = stop / 1024.0;
+    let engine = Engine::default();
+    let (whole, mut checkpoints) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            netlist,
+            stop,
+            ceiling,
+            TransientStartupMode::OperatingPoint,
+            &[inside],
+            &StopAfter::new(100_000),
+        )
+        .expect("the whole run");
+    let bytes = checkpoints
+        .pop()
+        .expect("one checkpoint")
+        .checkpoint
+        .to_bytes(TransientCheckpointEncoding::Packed)
+        .expect("the checkpoint is written");
+    let image = TransientCheckpoint::from_bytes(&bytes).expect("and read");
+    assert!(image.time < end, "{:e} s is after the ramp", image.time);
+    let (rest, _) = engine
+        .run_tran_resume_with_abort(netlist, &image, stop, ceiling, &StopAfter::new(100_000))
+        .expect("the resumed run");
+    let start = whole
+        .time
+        .iter()
+        .position(|&time| time == image.time)
+        .expect("a checkpoint is taken at an accepted point");
+    let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&rest.time), bits(&whole.time[start..]));
+    for (name, (values, whole)) in whole
+        .node_names
+        .iter()
+        .zip(rest.voltages.iter().zip(&whole.voltages))
+    {
+        let expected = whole.get(start..).unwrap_or_default();
+        assert_eq!(bits(values), bits(expected), "{name}");
+    }
 }
 
 /// Aborts a run that asks more than `limit` times whether to go on, which it

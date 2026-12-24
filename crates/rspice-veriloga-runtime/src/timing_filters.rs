@@ -1,6 +1,8 @@
 //! Accepted and trial state of transition and rate-limited slew operators.
 
+use crate::rate_limit::RateLimitIterate;
 use crate::timing_contract::SlewRateMagnitudes;
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -708,6 +710,29 @@ pub struct SlewFilter {
     committed: SlewState,
     candidate: SlewState,
     candidate_valid: bool,
+    /// Set while the Newton solve of a time step runs. No checkpoint holds it.
+    solve: Option<SolveIterates>,
+}
+
+/// What a slew filter knows of the Newton solve it is evaluated in; see
+/// [`crate::rate_limit`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SolveIterates {
+    /// The solves of the linear system so far.
+    iterate: u64,
+    last: Option<RateLimitIterate>,
+}
+
+/// Which edge of its window holds an output whose input asks for `rate`:
+/// `Greater` above the window, `Less` below it, `Equal` inside.
+fn held_side(rate: f64, rates: SlewRateMagnitudes) -> Ordering {
+    if rate > rates.rise {
+        Ordering::Greater
+    } else if rate < -rates.fall {
+        Ordering::Less
+    } else {
+        Ordering::Equal
+    }
 }
 
 impl SlewFilter {
@@ -722,16 +747,67 @@ impl SlewFilter {
 
     /// Evaluate a slew candidate and expose its exact local input coefficient
     /// without changing accepted history.
+    ///
+    /// In a Newton solve that has just stepped over the window the output may
+    /// move in, the answer is the line inside the window
+    /// ([`crate::rate_limit`]). The candidate is the filter's own output even
+    /// then.
     pub fn eval_with_input_coefficient(
         &mut self,
         input: f64,
         time: f64,
         rates: SlewRateMagnitudes,
     ) -> StatefulEvaluation {
-        let (state, evaluation) = self.candidate_evaluation(input, time, rates);
+        let (state, evaluation, side) = self.candidate_evaluation(input, time, rates);
         self.candidate = state;
         self.candidate_valid = true;
+        if let Some(solve) = &mut self.solve {
+            let iterate = RateLimitIterate::after(solve.last, solve.iterate, time, side);
+            solve.last = Some(iterate);
+            if iterate.on_line() {
+                return StatefulEvaluation {
+                    output: input,
+                    input_coefficient: 1.0,
+                };
+            }
+        }
         evaluation
+    }
+
+    /// The Newton solve of a time step begins: no iterate of it came before.
+    pub fn begin_newton_solve(&mut self) {
+        self.solve = Some(SolveIterates::default());
+    }
+
+    /// The linear system has been solved, so the next evaluation is another
+    /// iterate.
+    pub fn next_newton_iterate(&mut self) {
+        if let Some(solve) = &mut self.solve {
+            solve.iterate += 1;
+        }
+    }
+
+    /// The Newton solve is over. The filter answers with its own output.
+    pub fn end_newton_solve(&mut self) {
+        self.solve = None;
+    }
+
+    /// Go on in the solve `other` is evaluated in, of which this filter is an
+    /// earlier image. The iterates are counted by the solve; the record of the
+    /// last one is the image's.
+    pub fn continue_newton_solve_of(&mut self, other: &Self) {
+        self.solve = other.solve.map(|solve| SolveIterates {
+            iterate: solve.iterate,
+            last: self.solve.and_then(|solve| solve.last),
+        });
+    }
+
+    /// Whether the last evaluation answered with the line instead of the
+    /// filter's own output.
+    pub fn stands_on_its_line(&self) -> bool {
+        self.solve
+            .and_then(|solve| solve.last)
+            .is_some_and(|iterate| iterate.on_line())
     }
 
     /// Hold the settled rate-limited trajectory while preserving the
@@ -795,7 +871,7 @@ impl SlewFilter {
         input: f64,
         time: f64,
         rates: SlewRateMagnitudes,
-    ) -> (SlewState, StatefulEvaluation) {
+    ) -> (SlewState, StatefulEvaluation, Ordering) {
         let mut state = self.committed;
         if !state.initialized {
             state = SlewState {
@@ -810,6 +886,7 @@ impl SlewFilter {
                     output: input,
                     input_coefficient: 1.0,
                 },
+                Ordering::Equal,
             );
         }
         let dt = time - state.prev_time;
@@ -820,6 +897,7 @@ impl SlewFilter {
                     output: state.output,
                     input_coefficient: 0.0,
                 },
+                Ordering::Equal,
             );
         }
 
@@ -827,12 +905,11 @@ impl SlewFilter {
         let rate = delta / dt;
 
         // Apply slew rate limiting.
-        let (limited_rate, input_coefficient) = if rate > rates.rise {
-            (rates.rise, 0.0)
-        } else if rate < -rates.fall {
-            (-rates.fall, 0.0)
-        } else {
-            (rate, 1.0)
+        let side = held_side(rate, rates);
+        let (limited_rate, input_coefficient) = match side {
+            Ordering::Greater => (rates.rise, 0.0),
+            Ordering::Less => (-rates.fall, 0.0),
+            Ordering::Equal => (rate, 1.0),
         };
 
         state.output += limited_rate * dt;
@@ -860,12 +937,14 @@ impl SlewFilter {
                 output: state.output,
                 input_coefficient,
             },
+            side,
         )
     }
 
     /// Evaluate the exact local derivative of the current candidate without
     /// changing accepted or speculative state. Rate derivatives retain their
-    /// source-level signs.
+    /// source-level signs. Where the evaluation answers with the line, this is
+    /// the line's derivative.
     pub fn eval_derivative(
         &self,
         input: f64,
@@ -882,13 +961,14 @@ impl SlewFilter {
         if dt <= 0.0 {
             return 0.0;
         }
-        let rate = (input - self.committed.output) / dt;
-        if rate > rates.rise {
-            positive_rate_derivative * dt
-        } else if rate < -rates.fall {
-            negative_rate_derivative * dt
-        } else {
-            input_derivative
+        let side = held_side((input - self.committed.output) / dt, rates);
+        let on_line = self.solve.is_some_and(|solve| {
+            RateLimitIterate::after(solve.last, solve.iterate, time, side).on_line()
+        });
+        match side {
+            Ordering::Greater if !on_line => positive_rate_derivative * dt,
+            Ordering::Less if !on_line => negative_rate_derivative * dt,
+            _ => input_derivative,
         }
     }
 
@@ -1012,6 +1092,7 @@ impl SlewFilter {
         };
         self.candidate = self.committed;
         self.candidate_valid = false;
+        self.solve = None;
     }
 }
 
@@ -1414,6 +1495,68 @@ mod tests {
         restored.restore_checkpoint(&accepted);
         assert_eq!(restored.next_corner_time(1.0), Some(2.0));
         assert_eq!(restored.checkpoint(), accepted);
+    }
+
+    /// A filter at zero that may move by 0.5 in the step to `time` 1.0, in a
+    /// Newton solve whose first iterate is held at the upper edge.
+    fn held_above_in_a_solve() -> SlewFilter {
+        let mut slew = SlewFilter::default();
+        slew.eval_operating_point(0.0, 0.0);
+        slew.promote_operating_point_candidate();
+        slew.begin_newton_solve();
+        assert_eq!(slew.eval(10.0, 1.0, TEST_SLEW_RATES), 0.5);
+        slew
+    }
+
+    #[test]
+    fn slew_that_newton_steps_over_answers_with_its_line() {
+        let mut slew = held_above_in_a_solve();
+        slew.next_newton_iterate();
+        // The derivative program may run before or after the value program.
+        for _ in 0..2 {
+            let slope = slew.eval_derivative(-10.0, 3.0, 4.0, 5.0, 1.0, TEST_SLEW_RATES);
+            assert_eq!(slope, 3.0);
+            let answer = slew.eval_with_input_coefficient(-10.0, 1.0, TEST_SLEW_RATES);
+            assert_eq!((answer.output, answer.input_coefficient), (-10.0, 1.0));
+            assert!(slew.stands_on_its_line());
+            assert_eq!(slew.candidate.output, -0.5, "its state is its own output");
+        }
+        // The next iterate starts from the line, so either side stands.
+        slew.next_newton_iterate();
+        assert_eq!(slew.eval(-10.0, 1.0, TEST_SLEW_RATES), -0.5);
+        assert!(!slew.stands_on_its_line());
+    }
+
+    #[test]
+    fn slew_answers_with_its_own_output_outside_a_solve() {
+        let mut slew = held_above_in_a_solve();
+        slew.next_newton_iterate();
+        assert_eq!(slew.eval(-10.0, 1.0, TEST_SLEW_RATES), -10.0);
+        slew.end_newton_solve();
+        for input in [-10.0, 10.0, -10.0] {
+            let own = 0.5_f64.copysign(input);
+            assert_eq!(slew.eval(input, 1.0, TEST_SLEW_RATES), own);
+            assert!(!slew.stands_on_its_line());
+        }
+    }
+
+    /// A line search goes back to the image of the last iterate before every
+    /// point it tries. No solve led to those points, so each is compared with
+    /// the iterate the image was taken at.
+    #[test]
+    fn slew_image_keeps_the_last_iterate_and_the_solve_its_count() {
+        let mut slew = held_above_in_a_solve();
+        let image = slew.clone();
+        slew.next_newton_iterate();
+        assert_eq!(slew.eval(-10.0, 1.0, TEST_SLEW_RATES), -10.0);
+        for (probe, answer) in [(-5.0, -5.0), (5.0, 0.5), (-2.0, -2.0), (4.0, 0.5)] {
+            let rejected = std::mem::replace(&mut slew, image.clone());
+            slew.continue_newton_solve_of(&rejected);
+            assert_eq!(slew.eval(probe, 1.0, TEST_SLEW_RATES), answer);
+        }
+        // The search ended above the window, so below it is a step over it.
+        slew.next_newton_iterate();
+        assert_eq!(slew.eval(-10.0, 1.0, TEST_SLEW_RATES), -10.0);
     }
 
     #[test]

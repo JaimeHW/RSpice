@@ -144,6 +144,9 @@ pub struct VerilogADevices {
     /// Whether the transient point being accepted lies on a corner of the
     /// circuit's sources; see [`Self::mark_pending_source_corner`].
     source_corner: (bool, bool),
+    /// The instances with a `slew` operator, which follow the Newton solve of
+    /// a time step iterate by iterate.
+    rate_limited: Vec<usize>,
     /// What the latest rollback replaced, whose buffers the next image to
     /// roll back to takes over.
     displaced: Option<Box<VerilogADevices>>,
@@ -160,6 +163,7 @@ impl Clone for VerilogADevices {
             newton_models_current,
             newton_currents_unsettled,
             source_corner,
+            rate_limited,
             displaced: _,
         } = self;
         Self {
@@ -168,6 +172,7 @@ impl Clone for VerilogADevices {
             newton_models_current: *newton_models_current,
             newton_currents_unsettled: *newton_currents_unsettled,
             source_corner: *source_corner,
+            rate_limited: rate_limited.clone(),
             displaced: None,
         }
     }
@@ -179,6 +184,7 @@ impl Clone for VerilogADevices {
             newton_models_current,
             newton_currents_unsettled,
             source_corner,
+            rate_limited,
             displaced: _,
         } = source;
         self.devices.clone_from(devices);
@@ -189,6 +195,7 @@ impl Clone for VerilogADevices {
         self.newton_models_current = *newton_models_current;
         self.newton_currents_unsettled = *newton_currents_unsettled;
         self.source_corner = *source_corner;
+        self.rate_limited.clone_from(rate_limited);
     }
 }
 
@@ -485,6 +492,10 @@ impl VerilogADevices {
         for (image, rejected) in image.iter_mut().zip(self.iter_mut()) {
             image.keep_debug_analog_tasks_of(rejected);
         }
+        // The solve goes on from the image, with the count of its iterates.
+        for &index in &self.rate_limited {
+            image.devices.devices[index].continue_newton_solve_of(&self.devices[index]);
+        }
         let mut displaced = self.displaced.take().unwrap_or_default();
         std::mem::swap(self, &mut image);
         *displaced = image;
@@ -493,7 +504,47 @@ impl VerilogADevices {
 
     /// Add a device to the collection
     pub fn add(&mut self, device: VerilogADevice) {
+        if device.limits_output_rate() {
+            self.rate_limited.push(self.devices.len());
+        }
         self.devices.edit().push(device);
+    }
+
+    /// A step's solve begins; see [`rspice_veriloga_runtime::rate_limit`].
+    pub(crate) fn begin_newton_solve(&mut self) {
+        self.on_every_rate_limited(VerilogADevice::begin_newton_solve);
+    }
+
+    /// The linear system has been solved, so the next evaluation is another
+    /// iterate, even at the same solution.
+    pub(crate) fn next_newton_iterate(&mut self) {
+        self.on_every_rate_limited(VerilogADevice::next_newton_iterate);
+    }
+
+    /// The step's solve is over. An evaluation on a line stands for no longer.
+    pub(crate) fn end_newton_solve(&mut self) {
+        let evaluation_stands =
+            self.devices.evaluated.stands && !self.stands_on_a_rate_limit_line();
+        self.on_every_rate_limited(VerilogADevice::end_newton_solve);
+        self.devices.evaluated.stands = evaluation_stands;
+    }
+
+    /// Whether the last evaluation put the output of a `slew` on the line
+    /// inside its window.
+    pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
+        self.rate_limited
+            .iter()
+            .any(|&index| self.devices[index].stands_on_a_rate_limit_line())
+    }
+
+    /// Set where the instances with a `slew` operator stand in the solve. No
+    /// accepted state changes, so no linearization measured from it does; the
+    /// last evaluation answered for another iterate.
+    fn on_every_rate_limited(&mut self, set: impl Fn(&mut VerilogADevice)) {
+        for &index in &self.rate_limited {
+            set(&mut self.devices.devices[index]);
+            self.devices.evaluated.stands = false;
+        }
     }
 
     /// Get the number of devices
@@ -1259,6 +1310,72 @@ mod repeated_evaluation_tests {
         assert!(!copy.devices.evaluated.stands_at(&at));
         let _ = devices.iter_mut();
         assert!(!devices.devices.evaluated.stands_at(&at));
+    }
+
+    /// The instances with a `slew` follow the solve iterate by iterate, through
+    /// the images a line search goes back to: a point it tries is compared
+    /// with the iterate the image was taken at. The same solution is another
+    /// evaluation at the next iterate, and a converged one stands after it.
+    #[test]
+    fn a_solve_and_its_line_searches_follow_the_window_of_a_slew() {
+        // Written as a current so that the solution sets the input: 1 S from
+        // the output to ground, 1 V/ns, a step of 1 ns.
+        let mut devices = VerilogADevices::new();
+        devices.add(instance("plain", "1.0e-3 * V(p, n)"));
+        devices.add(instance("limited", "slew(V(p, n), 1.0e9, -1.0e9)"));
+        assert_eq!(devices.rate_limited, [1]);
+        let current = |devices: &mut VerilogADevices, voltage: f64| {
+            devices.evaluate_at(&[voltage]).unwrap();
+            let (mut conductance, mut source) = (0.0, 0.0);
+            devices.devices.devices[1]
+                .try_stamp(
+                    &[voltage],
+                    |row, column, value| {
+                        if (row, column) == (0, 0) {
+                            conductance += value;
+                        }
+                    },
+                    |row, value| {
+                        if row == 0 {
+                            source += value;
+                        }
+                    },
+                )
+                .unwrap();
+            conductance * voltage - source
+        };
+        for device in devices.iter_mut() {
+            device.try_set_time(0.0).unwrap();
+        }
+        assert_eq!(current(&mut devices, 0.0), 0.0);
+        devices.validate_timestep_acceptance().unwrap();
+        devices.apply_validated_timestep_acceptance();
+        for device in devices.iter_mut() {
+            device.try_set_time(1.0e-9).unwrap();
+        }
+        let close = |found: f64, expected: f64| {
+            // Three roundings of the time, the step and the rate.
+            assert!((found - expected).abs() <= 4.0 * f64::EPSILON * expected.abs());
+        };
+
+        devices.begin_newton_solve();
+        close(current(&mut devices, 8.0), 1.0);
+        let image = devices.rollback_image();
+        devices.next_newton_iterate();
+        close(current(&mut devices, -8.0), -8.0);
+        assert!(devices.stands_on_a_rate_limit_line());
+        for (probe, answer) in [(-4.0, -4.0), (4.0, 1.0), (-2.0, -2.0)] {
+            devices.roll_back(image.clone());
+            close(current(&mut devices, probe), answer);
+        }
+        devices.next_newton_iterate();
+        assert!(!devices.devices.evaluated.stands_at(&[-2.0]));
+        close(current(&mut devices, -2.0), -1.0);
+        assert!(!devices.stands_on_a_rate_limit_line());
+        devices.end_newton_solve();
+        assert!(devices.devices.evaluated.stands_at(&[-2.0]));
+        close(current(&mut devices, 8.0), 1.0);
+        close(current(&mut devices, -8.0), -1.0);
     }
 
     /// The image after a rollback takes over the buffers of what the rollback

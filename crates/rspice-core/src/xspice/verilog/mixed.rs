@@ -4329,6 +4329,35 @@ impl MixedSignalHost {
         self.analog.make_mut().settle_solved_charges();
     }
 
+    /// See [`VerilogADevice::begin_newton_solve`].
+    pub(crate) fn begin_newton_solve(&mut self) {
+        self.set_newton_solve(VerilogADevice::begin_newton_solve);
+    }
+
+    /// See [`VerilogADevice::next_newton_iterate`].
+    pub(crate) fn next_newton_iterate(&mut self) {
+        self.set_newton_solve(VerilogADevice::next_newton_iterate);
+    }
+
+    /// See [`VerilogADevice::end_newton_solve`].
+    pub(crate) fn end_newton_solve(&mut self) {
+        self.set_newton_solve(VerilogADevice::end_newton_solve);
+    }
+
+    /// Set where the analog half stands in the Newton solve. A prepared stamp
+    /// answered for another iterate, so it is not stamped again.
+    fn set_newton_solve(&mut self, set: impl Fn(&mut VerilogADevice)) {
+        if self.analog.limits_output_rate() {
+            self.prepared_analog.invalidate();
+            set(self.analog.make_mut());
+        }
+    }
+
+    /// See [`VerilogADevice::stands_on_a_rate_limit_line`].
+    pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
+        self.analog.limits_output_rate() && self.analog.stands_on_a_rate_limit_line()
+    }
+
     fn stamp_classified<M, R>(
         &mut self,
         circuit_voltages: &[f64],

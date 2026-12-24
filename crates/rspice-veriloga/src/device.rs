@@ -36,6 +36,7 @@ mod ddt_history;
 mod delay;
 mod model_facts;
 mod pole_zero;
+mod rate_limit;
 #[cfg(all(test, feature = "native"))]
 mod rollback_tests;
 mod setup;

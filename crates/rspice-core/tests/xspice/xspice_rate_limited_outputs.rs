@@ -2,10 +2,11 @@
 //! circuit that answers them: the solve has to find the narrow window in
 //! which such an output follows its input.
 
-use crate::rate_limited::{StopAfter, adder_bit, adder_corners, assert_no_zigzag, step_bound};
-use rspice_core::engine::{
-    Engine, TransientCheckpoint, TransientCheckpointEncoding, TransientResult, TransientStartupMode,
+use crate::rate_limited::{
+    StopAfter, adder_bit, adder_corners, assert_no_zigzag, assert_resumes_onto_the_whole_run,
+    step_bound,
 };
+use rspice_core::engine::{Engine, TransientResult};
 use rspice_core::netlist::Netlist;
 
 /// The shortest step these runs may come down to at a corner.
@@ -85,43 +86,6 @@ fn a_checkpoint_inside_a_ramp_resumes_onto_the_uninterrupted_run() {
         (gates(), 40e-9, 8.7e-9, 9.3e-9),
         (slew, 400e-9, 90e-9, 140e-9),
     ] {
-        let ceiling = stop / 1024.0;
-        let engine = Engine::default();
-        let (whole, mut checkpoints) = engine
-            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
-                &netlist,
-                stop,
-                ceiling,
-                TransientStartupMode::OperatingPoint,
-                &[inside],
-                &StopAfter::new(100_000),
-            )
-            .expect("the whole run");
-        let bytes = checkpoints
-            .pop()
-            .expect("one checkpoint")
-            .checkpoint
-            .to_bytes(TransientCheckpointEncoding::Packed)
-            .expect("the checkpoint is written");
-        let image = TransientCheckpoint::from_bytes(&bytes).expect("and read");
-        assert!(image.time < end, "{:e} s is after the ramp", image.time);
-        let (rest, _) = engine
-            .run_tran_resume_with_abort(&netlist, &image, stop, ceiling, &StopAfter::new(100_000))
-            .expect("the resumed run");
-        let start = whole
-            .time
-            .iter()
-            .position(|&time| time == image.time)
-            .expect("a checkpoint is taken at an accepted point");
-        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&rest.time), bits(&whole.time[start..]));
-        for (name, (values, whole)) in whole
-            .node_names
-            .iter()
-            .zip(rest.voltages.iter().zip(&whole.voltages))
-        {
-            let expected = whole.get(start..).unwrap_or_default();
-            assert_eq!(bits(values), bits(expected), "{name}");
-        }
+        assert_resumes_onto_the_whole_run(&netlist, stop, inside, end);
     }
 }

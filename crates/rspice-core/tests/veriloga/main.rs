@@ -93,6 +93,8 @@ mod published_event_nets;
 #[cfg(feature = "veriloga")]
 mod rate_limited_bridges;
 #[cfg(feature = "veriloga")]
+mod rate_limited_modules;
+#[cfg(feature = "veriloga")]
 mod recorded_variables;
 mod sensitivity_source_waveforms;
 mod small_signal_transient_state;
