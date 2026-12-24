@@ -34,6 +34,18 @@ mod stamping;
 
 const VDS_SMOOTHING: Value = SMOOTH_VOLTAGE * 1e-1;
 
+/// Whether two biases are the same to the last bit.
+///
+/// One voltage at a time: an array of bits built only to be compared is
+/// written in three parts and read back in larger ones, which makes the
+/// processor wait for the writes.
+#[inline]
+fn same_bias(a: [Value; 3], b: [Value; 3]) -> bool {
+    a[0].to_bits() == b[0].to_bits()
+        && a[1].to_bits() == b[1].to_bits()
+        && a[2].to_bits() == b[2].to_bits()
+}
+
 /// MOSFET type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MosType {

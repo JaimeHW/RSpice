@@ -59,14 +59,14 @@ struct Mos2ForwardOperatingPoint {
 /// A level-2 evaluation's onset and saturation voltages at an exact bias.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::device::mosfet::classic) struct Level2BiasState {
-    bias: [u64; 3],
+    bias: [Value; 3],
     von: Value,
     vdsat: Value,
 }
 
 impl Level2BiasState {
     pub(in crate::device::mosfet::classic) const EMPTY: Self = Self {
-        bias: [u64::MAX; 3],
+        bias: [Value::NAN; 3],
         von: Value::NAN,
         vdsat: Value::NAN,
     };
@@ -112,9 +112,8 @@ impl Mosfet {
     ) -> (Value, Value) {
         // Only finite biases are recorded.
         if vgs.is_finite() && vds.is_finite() && vbs.is_finite() {
-            let bias = [vgs.to_bits(), vds.to_bits(), vbs.to_bits()];
             for state in &self.level2_bias_states {
-                if state.bias == bias {
+                if same_bias(state.bias, [vgs, vds, vbs]) {
                     return (state.von, state.vdsat);
                 }
             }
@@ -137,11 +136,11 @@ impl Mosfet {
             return;
         }
         let state = Level2BiasState {
-            bias: [vgs.to_bits(), vds.to_bits(), vbs.to_bits()],
+            bias: [vgs, vds, vbs],
             von: eval.von,
             vdsat: eval.vdsat,
         };
-        if self.level2_bias_states[0].bias != state.bias {
+        if !same_bias(self.level2_bias_states[0].bias, state.bias) {
             self.level2_bias_states[1] = self.level2_bias_states[0];
         }
         self.level2_bias_states[0] = state;
@@ -1524,11 +1523,7 @@ mod tests {
             let evaluated = (mos.eval_vgs, mos.eval_vds, mos.eval_vbs);
             assert_eq!(
                 mos.level2_bias_states[0].bias,
-                [
-                    evaluated.0.to_bits(),
-                    evaluated.1.to_bits(),
-                    evaluated.2.to_bits()
-                ]
+                <[Value; 3]>::from(evaluated)
             );
             assert_matches_fresh(&mos, evaluated);
             assert_matches_fresh(

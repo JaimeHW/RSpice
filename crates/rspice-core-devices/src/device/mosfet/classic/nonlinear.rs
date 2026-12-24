@@ -39,13 +39,12 @@ impl Mosfet {
     /// same raw branch voltages, which limiting moved.
     #[inline]
     fn repeats_limited_iterate(&self, vgs: Value, vds: Value, vbs: Value) -> bool {
-        let raw = [vgs, vds, vbs].map(Value::to_bits);
-        let last_raw = [self.vgs, self.vds, self.vbs].map(Value::to_bits);
-        let last_eval = [self.eval_vgs, self.eval_vds, self.eval_vbs].map(Value::to_bits);
+        let last_raw = [self.vgs, self.vds, self.vbs];
+        let last_eval = [self.eval_vgs, self.eval_vds, self.eval_vbs];
         self.has_branch_history
             && self.pending_startup_bias().is_none()
-            && raw == last_raw
-            && last_eval != last_raw
+            && same_bias([vgs, vds, vbs], last_raw)
+            && !same_bias(last_eval, last_raw)
     }
 
     /// An `OFF` instance an operating-point solve primed keeps its zero bias
