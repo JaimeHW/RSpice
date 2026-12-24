@@ -1079,6 +1079,10 @@ impl Orbit<'_> {
         first.instances = instances
             .stamp(start.time, &start.circuit, &start.solution, None)
             .map_err(declined)?;
+        if let Some(noise) = noise {
+            let solution = &start.solution;
+            noise.collect_instances(&mut first.noise, &instances, &start.circuit, solution)?;
+        }
         // A stamp that is not `G + jωC` cannot be split at one frequency.
         let doubled =
             linearizer.operator(start.time, &start.circuit, &start.solution, 2.0, false)?;
@@ -1122,10 +1126,13 @@ impl Orbit<'_> {
             point.solution = solution.to_vec();
             // These steps are the period's own, not the transient's, so what
             // the transient made of its step is not asked.
+            let mut instances = instances.borrow_mut();
             point.instances = instances
-                .borrow_mut()
                 .stamp(time, circuit, solution, None)
                 .map_err(declined)?;
+            if let Some(noise) = noise {
+                noise.collect_instances(&mut point.noise, &instances, circuit, solution)?;
+            }
             let mut operators = operators.borrow_mut();
             // The segment offers its start, and an instant it accepts twice
             // keeps its later state, which the next step starts from.

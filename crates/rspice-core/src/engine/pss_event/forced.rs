@@ -535,7 +535,7 @@ impl ForcedPeriod {
     /// instant by its own value there, a sample of white noise, whose spread
     /// has no bound: a step of length `h` reads it as `1/h` times its
     /// density. A reach within the rounding of the solve that finds it, 64ε
-    /// of the largest, is none.
+    /// of the largest at a source's largest gain, is none.
     ///
     /// Holding the rows where the noise reaches can open another path that
     /// cancelled while they moved together: a sense resistor's two nodes
@@ -559,15 +559,15 @@ impl ForcedPeriod {
                 let at = |node: usize| node.checked_sub(1).map_or(0.0, |row| reach[row]);
                 let mut more = Vec::new();
                 for (place, source) in noise.iter().enumerate() {
-                    if source.density == 0.0 || (at(source.pos) - at(source.neg)).abs() <= floor {
+                    let reached = source.reach(at).abs();
+                    if source.density == 0.0 || reached <= floor * source.largest_gain() {
                         continue;
                     }
                     if !sources.contains(&place) {
                         sources.push(place);
                     }
-                    for node in [source.pos, source.neg] {
-                        let reached = node.checked_sub(1).filter(|&row| reach[row].abs() > floor);
-                        if let Some(row) = reached.filter(|row| !more.contains(row)) {
+                    for row in source.entered().map(|row| row - 1) {
+                        if reach[row].abs() > floor && !more.contains(&row) {
                             more.push(row);
                         }
                     }

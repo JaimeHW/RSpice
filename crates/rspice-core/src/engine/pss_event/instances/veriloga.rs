@@ -5,9 +5,15 @@ use crate::device::veriloga::VerilogADevice;
 use crate::device::veriloga::framed::{
     FramedError, FramedInstance, OutputPartials, RowTolerances, wrapped,
 };
+use crate::engine::SimulationError;
 use crate::engine::pss_event::basis::{ShootingBasis, retained_slots};
 use crate::engine::pss_event::instant;
+use crate::engine::pss_event::pac::instance_refusal;
+use crate::engine::transient::device_noise::processes::{
+    RuntimeOrbitNoise, measure_prepared_runtime_device, prepared_runtime_probe,
+};
 use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
+use crate::identity::AnalysisKind;
 use crate::{CircuitData, Value};
 use rspice_veriloga::vm::{
     IntegrationCoefficients, PeriodicOperatorKind, PeriodicOperatorSite, VmAcceptedCheckpoint,
@@ -475,6 +481,67 @@ impl Instance {
             outputs,
             charges,
             companion: largest(&current.jacobian).max(largest(&companion.jacobian)),
+        });
+        Ok(())
+    }
+
+    /// Measure the module's noise where [`Self::stamp`] last read it, into its
+    /// device's place in `measured`: every operator it reads at the output the
+    /// point accepted, and what a process adds to an operator's input at the
+    /// row of the operator's output.
+    pub(super) fn noise(
+        &self,
+        circuit: &CircuitData,
+        solution: &[Value],
+        measured: &mut [Option<RuntimeOrbitNoise>],
+    ) -> Result<(), SimulationError> {
+        let refused = |reason: String| match declined(&self.name, reason) {
+            Declined(Some(obstacle)) => instance_refusal(AnalysisKind::PNoise, &obstacle),
+            Declined(None) => SimulationError::Circuit("PNOISE cannot read this noise".into()),
+        };
+        let live = circuit.veriloga_devices().iter().nth(self.device);
+        let (Some(live), Some(latest)) = (live, &self.latest) else {
+            return Err(refused("was not read at this point".to_owned()));
+        };
+        if !live.has_grouped_noise_processes() {
+            return Ok(());
+        }
+        let solved: Vec<PeriodicOperatorSite> = self.sites.iter().map(|site| site.site).collect();
+        let mut outputs = latest.outputs.clone();
+        let mut supplied = Vec::new();
+        for read in live.noise_operators() {
+            let site = read.periodic_site();
+            if !(read.power || read.gain) || site.is_some_and(|site| solved.contains(&site)) {
+                continue;
+            }
+            // A `ddt` whose charge the equations store is no unknown; the
+            // transient holds its rate.
+            let rate = site
+                .filter(|site| site.kind == PeriodicOperatorKind::Derivative)
+                .filter(|site| self.slots.contains(&site.slot))
+                .and_then(|site| {
+                    let accepted = live.checkpoint_state().ok()?.accepted;
+                    Some((site, *accepted.state_derivatives_prev.get(site.slot)?))
+                });
+            let Some((site, rate)) = rate else {
+                return Err(refused(format!(
+                    "has noise that reads its `{}`, which none of its equations reads",
+                    read.operator
+                )));
+            };
+            supplied.push(site);
+            outputs.push(rate);
+        }
+        let mut probe = prepared_runtime_probe(live, &self.name)?;
+        if !live.noise_operators().is_empty() {
+            probe
+                .try_install_periodic_noise_frame(&solved, &supplied)
+                .map_err(|error| refused(format!("cannot give its noise: {error}")))?;
+            probe.set_periodic_operator_outputs(&outputs, None);
+        }
+        measured[self.device] = Some(RuntimeOrbitNoise {
+            noise: measure_prepared_runtime_device(&mut probe, &self.name, solution, 1.0)?,
+            operator_rows: self.sites.iter().map(|site| site.unknown + 1).collect(),
         });
         Ok(())
     }

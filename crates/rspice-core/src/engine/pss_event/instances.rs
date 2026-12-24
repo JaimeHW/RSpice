@@ -30,6 +30,12 @@
 //! the same rows, on its own steps.
 
 use super::basis::ShootingBasis;
+#[cfg(feature = "veriloga")]
+use crate::engine::SimulationError;
+#[cfg(feature = "veriloga")]
+use crate::engine::transient::device_noise::processes::{
+    CollectedNoiseProcess, collect_runtime_orbit_noise,
+};
 use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
 use crate::{CircuitData, Value};
 
@@ -212,6 +218,25 @@ impl Instances {
     /// Their unknowns that are the rate of a `ddt`.
     pub(super) fn rates(&self) -> Vec<usize> {
         self.list.iter().flat_map(Instance::rates).collect()
+    }
+
+    /// Every noise process of theirs at the point [`Self::stamp`] last read,
+    /// whose circuit and solution are `circuit` and `solution`. A process that
+    /// enters the input of an operator whose output is an unknown is injected
+    /// at that unknown's row.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn noise(
+        &self,
+        circuit: &CircuitData,
+        solution: &[Value],
+    ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
+        let mut measured = vec![None; circuit.veriloga_devices().iter().count()];
+        for instance in &self.list {
+            instance.noise(circuit, solution, &mut measured)?;
+        }
+        let mut processes = Vec::new();
+        collect_runtime_orbit_noise(circuit, &measured, 1.0, &mut processes)?;
+        Ok(processes)
     }
 
     /// How each of their coordinates of `z` meets the recurrence, in order,

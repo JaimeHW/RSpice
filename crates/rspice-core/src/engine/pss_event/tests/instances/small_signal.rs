@@ -662,22 +662,22 @@ fn a_rate_in_volts_a_second_is_no_natural_response() {
 
 /// The charge-pump loop of
 /// [`a_charge_pump_loop_answers_as_its_sampled_closed_form_and_its_transient`].
-mod pump {
+pub(super) mod pump {
     use super::*;
 
     /// The reference, the pump's current, and the VCO's rest frequency and
     /// gain.
-    pub(super) const F0: Value = 100.0e3;
-    pub(super) const PUMP: Value = 100.0e-6;
-    pub(super) const REST: Value = 50.0e3;
-    pub(super) const GAIN: Value = 100.0e3;
+    pub(in super::super) const F0: Value = 100.0e3;
+    pub(in super::super) const PUMP: Value = 100.0e-6;
+    pub(in super::super) const REST: Value = 50.0e3;
+    pub(in super::super) const GAIN: Value = 100.0e3;
     /// The filter: R1 and C1 in series, C2 and the leak across it.
-    pub(super) const R1: Value = 6.3e3;
-    pub(super) const C1: Value = 10.0e-9;
-    pub(super) const C2: Value = 630.0e-12;
-    pub(super) const LEAK: Value = 2.5e6;
+    pub(in super::super) const R1: Value = 6.3e3;
+    pub(in super::super) const C1: Value = 10.0e-9;
+    pub(in super::super) const C2: Value = 630.0e-12;
+    pub(in super::super) const LEAK: Value = 2.5e6;
 
-    pub(super) fn deck(model: &str) -> String {
+    pub(in super::super) fn deck(model: &str) -> String {
         format!(
             "charge-pump loop\n\
              vref ref 0 pulse(0 1 0 1n 1n 5u {:e})\n\

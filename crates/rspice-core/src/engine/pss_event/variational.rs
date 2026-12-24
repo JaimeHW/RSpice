@@ -961,10 +961,14 @@ impl Orbit<'_> {
             noise: first.noise,
             models: models(&start.circuit),
         };
-        let (first, mut taken) = match extended(&mut *instances, first, &start.circuit) {
+        let (mut first, mut taken) = match extended(&mut *instances, first, &start.circuit) {
             Ok(first) => first,
             Err(declined) => return Ok(Err(declined)),
         };
+        if let Some(noise) = noise {
+            let solution = &start.solution;
+            noise.collect_instances(&mut first.noise, instances, &start.circuit, solution)?;
+        }
         let linearizer = RefCell::new(linearizer);
         let carried_instances = RefCell::new(&mut *instances);
         let declined = RefCell::new(None);
@@ -987,13 +991,17 @@ impl Orbit<'_> {
                     noise: operator.noise,
                     models: models(circuit),
                 };
-                let point = match extended(&mut carried_instances.borrow_mut(), point, circuit) {
+                let mut instances = carried_instances.borrow_mut();
+                let mut point = match extended(&mut instances, point, circuit) {
                     Ok((point, _)) => point,
                     Err(reason) => {
                         *declined.borrow_mut() = Some(reason);
                         return Ok(());
                     }
                 };
+                if let Some(noise) = noise {
+                    noise.collect_instances(&mut point.noise, &instances, circuit, solution)?;
+                }
                 let mut points = points.borrow_mut();
                 // The segment offers its start, and an instant it accepts twice
                 // keeps its later state, which the next step starts from.
@@ -2448,8 +2456,8 @@ fn noise_restarts_only_continue_across_a_constant_linear_system() {
         }],
         noise: vec![PointNoise {
             pos: 1,
-            neg: 0,
             density: 0.01,
+            ..PointNoise::default()
         }],
         solution: vec![index as Value],
         step: Some(AcceptedStep {

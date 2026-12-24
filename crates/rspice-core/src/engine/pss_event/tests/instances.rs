@@ -4,6 +4,7 @@ use super::*;
 use crate::engine::pss_event::instances::Declined;
 use crate::numerics::integration::IntegrationMethod;
 
+mod noise;
 mod small_signal;
 
 /// `source` behind the disciplines, as a module file named `name`; its path.

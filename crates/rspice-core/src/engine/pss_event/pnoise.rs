@@ -64,6 +64,7 @@
 //!   PAC's response is.
 
 use super::forced::{ForcedPeriod, Functional, HeldBecause};
+use super::instances::Instances;
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, seconds, small_signal_refusal,
@@ -73,6 +74,10 @@ use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
 use crate::config::SpiceDialect;
+#[cfg(feature = "veriloga")]
+use crate::engine::transient::device_noise::processes::{
+    CollectedNoiseProcess, NoiseProcessSpectrum,
+};
 use crate::engine::{
     Engine, PeriodicNoiseRequest, PeriodicNoiseSamplePoint, PeriodicNoiseSampling,
     PeriodicNoiseSamplingEvidence, PnoiseAnalysisResult, PssOperatingPoint, SimulationError,
@@ -303,11 +308,45 @@ fn singular_refusal(omega: Value) -> SimulationError {
 
 /// One device noise source at one accepted point: the one-based unknowns its
 /// current enters and leaves (zero is ground) and its one-sided density.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PointNoise {
     pub(super) pos: usize,
     pub(super) neg: usize,
     pub(super) density: Value,
+    /// For a Verilog-A noise process, which may reach any rows at once, every
+    /// one-based row it enters and its gain into it; `pos` and `neg` are then
+    /// ground. The row of an operator with state is that of the equation its
+    /// output solves, which the process enters through the operator's input.
+    pub(super) rows: Vec<(usize, Value)>,
+}
+
+impl PointNoise {
+    /// What a unit of the source makes of `response`, the response to a unit
+    /// in each one-based row, zero for ground.
+    pub(super) fn reach<T>(&self, response: impl Fn(usize) -> T) -> T
+    where
+        T: std::ops::Sub<Output = T> + std::ops::Mul<Value, Output = T> + std::ops::AddAssign,
+    {
+        let mut reach = response(self.pos) - response(self.neg);
+        for &(row, gain) in &self.rows {
+            reach += response(row) * gain;
+        }
+        reach
+    }
+
+    /// The largest of its gains, one for a source between two nodes.
+    pub(super) fn largest_gain(&self) -> Value {
+        let gains = self.rows.iter().map(|(_, gain)| gain.abs());
+        gains.reduce(Value::max).unwrap_or(1.0)
+    }
+
+    /// Every row it enters.
+    pub(super) fn entered(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.pos, self.neg]
+            .into_iter()
+            .chain(self.rows.iter().map(|&(row, _)| row))
+            .filter(|&row| row > 0)
+    }
 }
 
 /// One source the catalog has met: its label, its terminals, and how many
@@ -318,6 +357,17 @@ struct CatalogSource {
     pos: usize,
     neg: usize,
     repeat: usize,
+}
+
+impl CatalogSource {
+    /// It at a point that does not read it.
+    fn silent(&self) -> PointNoise {
+        PointNoise {
+            pos: self.pos,
+            neg: self.neg,
+            ..PointNoise::default()
+        }
+    }
 }
 
 /// What reads the device noise sources at every accepted point, and every
@@ -362,11 +412,7 @@ impl NoiseCatalog {
         };
         let sources = catalog.sources.borrow();
         for point in points {
-            point.extend(sources[point.len()..].iter().map(|source| PointNoise {
-                pos: source.pos,
-                neg: source.neg,
-                density: 0.0,
-            }));
+            point.extend(sources[point.len()..].iter().map(CatalogSource::silent));
         }
     }
 
@@ -422,17 +468,7 @@ impl NoiseCatalog {
                 && (density != 0.0
                     || Engine::evaluated_noise_density(source, 1.0e6, temperature)? != 0.0)
             {
-                let kind = noise_kind(source.noise_type);
-                return Err(refusal(
-                    EVENT_CARRIER,
-                    format!(
-                        "PNOISE cannot include the {kind} noise of '{device}' in a steady state in \
-                         which switches change: PNOISE adds only white noise there, whose density \
-                         is the same at every frequency, and this noise changes with frequency. \
-                         Set this noise to zero in the model of '{device}' to run this PNOISE."
-                    ),
-                    Some(device),
-                ));
+                return Err(coloured_refusal(noise_kind(source.noise_type), device));
             }
             read.push((
                 Engine::noise_source_label(&source.identity),
@@ -440,9 +476,43 @@ impl NoiseCatalog {
                     pos: source.node_pos,
                     neg: source.node_neg,
                     density: if white { density } else { 0.0 },
+                    rows: Vec::new(),
                 },
             ));
         }
+        let mut points = Vec::new();
+        self.place(read, &mut points);
+        Ok(points)
+    }
+
+    /// Add to `points`, what [`Self::collect`] read at an accepted point, the
+    /// noise of every runtime Verilog-A instance there, `instances` having
+    /// been stamped at it last.
+    pub(super) fn collect_instances(
+        &self,
+        points: &mut Vec<PointNoise>,
+        instances: &Instances,
+        circuit: &CircuitData,
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        #[cfg(feature = "veriloga")]
+        if !instances.is_empty() {
+            let rates = instances.rates();
+            let read = instances
+                .noise(circuit, solution)?
+                .iter()
+                .map(|process| process_noise(process, &rates))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.place(read, points);
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = (points, instances, circuit, solution);
+        Ok(())
+    }
+
+    /// Put each labelled source of `read` in its place in `points`, which
+    /// gains every source the catalog has met.
+    fn place(&self, read: Vec<(String, PointNoise)>, points: &mut Vec<PointNoise>) {
         let mut sources = self.sources.borrow_mut();
         let mut slots = self.slots.borrow_mut();
         let mut repeats = std::collections::HashMap::<(&str, usize, usize), usize>::new();
@@ -462,21 +532,86 @@ impl NoiseCatalog {
                 sources.push(key.clone());
                 sources.len() - 1
             });
-            placed.push((slot, *point));
+            placed.push(slot);
         }
-        let mut points: Vec<PointNoise> = sources
-            .iter()
-            .map(|source| PointNoise {
-                pos: source.pos,
-                neg: source.neg,
-                density: 0.0,
-            })
-            .collect();
-        for (slot, point) in placed {
+        points.extend(sources[points.len()..].iter().map(CatalogSource::silent));
+        for (slot, (_, point)) in placed.into_iter().zip(read) {
             points[slot] = point;
         }
-        Ok(points)
     }
+}
+
+/// A Verilog-A noise process as a source of the period, with its label.
+/// `rates` lists the zero-based unknowns that are the output of a `ddt`.
+#[cfg(feature = "veriloga")]
+fn process_noise(
+    process: &CollectedNoiseProcess,
+    rates: &[usize],
+) -> Result<(String, PointNoise), SimulationError> {
+    let (instance, module) = (process.instance.as_str(), process.module.as_str());
+    let mut rows: Vec<(usize, Value)> = Vec::with_capacity(2 * process.injections.len());
+    let mut differentiated = false;
+    for injection in &process.injections {
+        let gain = injection.gain.re;
+        differentiated |= injection.gain.im != 0.0
+            || (gain != 0.0 && rates.iter().any(|rate| rate + 1 == injection.node_pos));
+        for (row, gain) in [(injection.node_pos, gain), (injection.node_neg, -gain)] {
+            if row == 0 {
+                continue;
+            }
+            match rows.iter_mut().find(|(entered, _)| *entered == row) {
+                Some((_, total)) => *total += gain,
+                None => rows.push((row, gain)),
+            }
+        }
+    }
+    rows.retain(|&(_, gain)| gain != 0.0);
+    let silent = process.psd == 0.0 || (rows.is_empty() && !differentiated);
+    let kind = match process.spectrum {
+        NoiseProcessSpectrum::White => None,
+        NoiseProcessSpectrum::Flicker { .. } => Some(NoiseSourceType::Flicker),
+        NoiseProcessSpectrum::Table { .. } => Some(NoiseSourceType::Table),
+    };
+    if let (Some(kind), false) = (kind, silent) {
+        return Err(coloured_refusal(noise_kind(kind), instance));
+    }
+    if differentiated && !silent {
+        return Err(refusal(
+            EVENT_CARRIER,
+            format!(
+                "PNOISE cannot include the noise '{}' of '{instance}' in a steady state in which \
+                 switches change: Verilog-A module '{module}' puts this white noise inside a \
+                 ddt(), and the power of what comes out grows with the square of the frequency, \
+                 so the noise folded from every multiple of the switching frequency has no \
+                 bound. Filter the noise at a node with capacitance before the ddt(), or add it \
+                 outside the ddt(), to run this PNOISE.",
+                process.mechanism
+            ),
+            Some(instance),
+        ));
+    }
+    Ok((
+        process.describe(),
+        PointNoise {
+            density: if silent { 0.0 } else { process.psd },
+            rows,
+            ..PointNoise::default()
+        },
+    ))
+}
+
+/// The refusal of a device's noise whose density depends on frequency.
+fn coloured_refusal(kind: &str, device: &str) -> SimulationError {
+    refusal(
+        EVENT_CARRIER,
+        format!(
+            "PNOISE cannot include the {kind} noise of '{device}' in a steady state in which \
+             switches change: PNOISE adds only white noise there, whose density is the same at \
+             every frequency, and this noise changes with frequency. Set this noise to zero in \
+             the model of '{device}' to run this PNOISE."
+        ),
+        Some(device),
+    )
 }
 
 /// The analysis's output.
@@ -960,10 +1095,7 @@ impl ForcedPeriod {
                 };
                 for (share, source) in shares.iter_mut().zip(self.point_noise(point)) {
                     if source.density != 0.0 {
-                        *share += period
-                            * time
-                            * source.density
-                            * (at(source.pos) - at(source.neg)).norm_sqr();
+                        *share += period * time * source.density * source.reach(at).norm_sqr();
                     }
                 }
             }
@@ -1173,11 +1305,19 @@ impl LinearPeriod {
                         .iter_mut()
                         .zip(self.noise[k].iter().zip(&self.noise[k + 1]))
                     {
-                        let density = (1.0 - end) * before.density + end * after.density;
-                        if density != 0.0 {
-                            *share +=
-                                self.period * (at(after.pos) - at(after.neg)).norm_sqr() * density
-                                    / h;
+                        // A source between two nodes keeps them; a Verilog-A
+                        // process's gains may change over the step.
+                        if before.rows == after.rows {
+                            let density = (1.0 - end) * before.density + end * after.density;
+                            if density != 0.0 {
+                                *share += self.period * after.reach(at).norm_sqr() * density / h;
+                            }
+                        } else {
+                            let power =
+                                |source: &PointNoise| source.density * source.reach(at).norm_sqr();
+                            *share += self.period
+                                * ((1.0 - end) * power(before) + end * power(after))
+                                / h;
                         }
                     }
                     if let Some(m) = input {
@@ -1425,19 +1565,6 @@ impl Engine {
         if circuit.has_mixed_signal_hosts() {
             Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pnoise)?;
         }
-        #[cfg(feature = "veriloga")]
-        if let Some(device) = circuit.veriloga_devices().iter().next() {
-            let instance = device.name.to_string();
-            return Err(refusal(
-                EVENT_CARRIER,
-                format!(
-                    "PNOISE cannot yet linearize Verilog-A instance '{instance}' around a steady \
-                     state in which switches change. Put a built-in device model in its place \
-                     to run this PNOISE."
-                ),
-                Some(&instance),
-            ));
-        }
         let node_names = circuit.node_names_sorted();
         let output = output_selection(
             Some(output_node),
@@ -1613,7 +1740,8 @@ impl Engine {
                 return Ok(true);
             };
             let confirms = |excitation: &[Value]| period.confirmed(&orbit, (start, z), excitation);
-            Ok(confirms(&every_source(period))? && (input.is_none() || confirms(&excitation)?))
+            let sources = every_source(period, circuit.matrix_size());
+            Ok(confirms(&sources)? && (input.is_none() || confirms(&excitation)?))
         };
         let (fine, fine_totals) = match certified(None)? {
             Some((period, totals)) if confirmed(&period)? => (period, totals),
@@ -1726,10 +1854,13 @@ impl Engine {
 /// Every device noise source as one steady current, in the circuit's rows:
 /// each at the root of its mean density over the period, so that an edge counts
 /// for as much of the answer as it does of the noise, and with a drawn sign, so
-/// that no two sources cancel by design.
-fn every_source(period: &ForcedPeriod) -> Vec<Value> {
+/// that no two sources cancel by design. The equation of a Verilog-A operator
+/// takes no current from the circuit's sources, so what enters one is left out:
+/// how the period answers a change of the operator's output is part of how it
+/// answers its start, which the PSS confirmed.
+fn every_source(period: &ForcedPeriod, circuit: usize) -> Vec<Value> {
     let phases = period.phases();
-    let mut currents = vec![0.0; period.dimension()];
+    let mut currents = vec![0.0; circuit];
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     for source in 0..period.point_noise(0).len() {
         seed ^= seed << 13;
@@ -1742,11 +1873,26 @@ fn every_source(period: &ForcedPeriod) -> Vec<Value> {
             .map(|(step, pair)| (pair[1] - pair[0]) * period.point_noise(step + 1)[source].density)
             .sum();
         let current = sign * (energy / period.period()).sqrt();
-        let terminals = period.point_noise(0)[source];
+        let terminals = &period.point_noise(0)[source];
         for (unknown, current) in [(terminals.pos, -current), (terminals.neg, current)] {
             if unknown > 0 {
                 currents[unknown - 1] += current;
             }
+        }
+        // A process's gain into each row, its root mean square with the sign
+        // it has on average.
+        let mut rows = std::collections::BTreeMap::<usize, (Value, Value)>::new();
+        for (step, pair) in phases.windows(2).enumerate() {
+            let noise = &period.point_noise(step + 1)[source];
+            let energy = (pair[1] - pair[0]) * noise.density;
+            for &(row, gain) in noise.rows.iter().filter(|(row, _)| *row <= circuit) {
+                let (square, mean) = rows.entry(row).or_default();
+                *square += energy * gain * gain;
+                *mean += energy * gain;
+            }
+        }
+        for (row, (square, mean)) in rows {
+            currents[row - 1] -= sign * (square / period.period()).sqrt().copysign(mean);
         }
     }
     currents

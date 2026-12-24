@@ -331,41 +331,24 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
 ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
     let mut processes = Vec::new();
     #[cfg(feature = "veriloga")]
-    {
-        let devices = circuit.veriloga_devices();
-        let kept;
-        let measured: Vec<_> = match orbit.runtime {
-            Some(measured) => measured
-                .iter()
-                .map(|sample| {
-                    let sample = sample.as_ref()?;
-                    Some((&sample.noise, &*sample.operator_rows))
-                })
-                .collect(),
-            None => {
-                kept = devices.noise_models(solution, |device| {
-                    if !device.has_grouped_noise_processes() {
-                        return Ok(None);
-                    }
-                    let instance = device.name.as_str();
-                    measure_runtime_device(device, instance, solution, frequency, orbit.point)
-                        .map(Some)
-                })?;
-                kept.iter()
-                    .map(|noise| noise.as_ref().map(|noise| (noise, [].as_slice())))
-                    .collect()
-            }
-        };
-        for (device, noise) in devices.iter().zip(measured) {
-            if let Some(noise) = noise {
-                collect_runtime_device(
-                    device,
-                    device.name.as_str(),
-                    NoiseProcessRoute::Runtime,
-                    noise,
-                    frequency,
-                    &mut processes,
-                )?;
+    match orbit.runtime {
+        Some(measured) => {
+            collect_runtime_orbit_noise(circuit, measured, frequency, &mut processes)?
+        }
+        None => {
+            let devices = circuit.veriloga_devices();
+            let measured = devices.noise_models(solution, |device| {
+                if !device.has_grouped_noise_processes() {
+                    return Ok(None);
+                }
+                let instance = device.name.as_str();
+                measure_runtime_device(device, instance, solution, frequency, orbit.point).map(Some)
+            })?;
+            for (device, noise) in devices.iter().zip(measured.iter()) {
+                let Some(noise) = noise else { continue };
+                let (instance, route) = (device.name.as_str(), NoiseProcessRoute::Runtime);
+                let noise = (noise, [].as_slice());
+                collect_runtime_device(device, instance, route, noise, frequency, &mut processes)?;
             }
         }
     }
@@ -406,6 +389,31 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
     #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
     let _ = orbit;
     Ok(processes)
+}
+
+/// Append the noise processes of the circuit's runtime Verilog-A devices, in
+/// the circuit's order, as `measured` gives them at one point of a periodic
+/// orbit.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn collect_runtime_orbit_noise(
+    circuit: &CircuitData,
+    measured: &[Option<RuntimeOrbitNoise>],
+    frequency: Value,
+    processes: &mut Vec<CollectedNoiseProcess>,
+) -> Result<(), SimulationError> {
+    for (device, noise) in circuit.veriloga_devices().iter().zip(measured) {
+        let Some(RuntimeOrbitNoise {
+            noise,
+            operator_rows,
+        }) = noise
+        else {
+            continue;
+        };
+        let (instance, route) = (device.name.as_str(), NoiseProcessRoute::Runtime);
+        let noise = (noise, &**operator_rows);
+        collect_runtime_device(device, instance, route, noise, frequency, processes)?;
+    }
+    Ok(())
 }
 
 /// A row or column of a [`ShapingDescriptor`].
