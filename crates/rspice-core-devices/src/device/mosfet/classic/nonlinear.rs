@@ -120,6 +120,7 @@ impl Mosfet {
     /// has on which state of a latch the solve picks. In the Xyce dialect the
     /// hold lasts the solve, and Xyce's initFixFlag decides each load whether
     /// it applies (see `begin_operating_point_load`).
+    #[inline]
     fn holds_through_initial_fix(&self) -> bool {
         self.initial_off
             && self.operating_point_startup().is_some()

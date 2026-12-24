@@ -378,6 +378,7 @@ impl Mosfet {
     }
 
     /// Get polarity multiplier (+1 for NMOS, -1 for PMOS)
+    #[inline]
     #[doc(hidden)]
     pub fn polarity(&self) -> Value {
         match self.mos_type {

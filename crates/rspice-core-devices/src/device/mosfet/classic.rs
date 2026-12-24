@@ -626,6 +626,7 @@ impl Clone for OperatingPointStartup {
 }
 
 impl Mosfet {
+    #[inline]
     #[doc(hidden)]
     pub fn nonlinear_state_snapshot(&self) -> MosfetNonlinearState {
         MosfetNonlinearState {
@@ -887,6 +888,7 @@ impl Mosfet {
         }
     }
 
+    #[inline]
     pub(in crate::device::mosfet) fn operating_point_startup(
         &self,
     ) -> Option<&OperatingPointStartup> {
@@ -914,10 +916,18 @@ impl Mosfet {
     /// iterate (mos1load.c:397-410, and its level 2/3/6/9 twins):
     /// `vbs = vgs = vds = 0` for an `OFF` instance, else, in the first
     /// operating-point load, `vgs = VTO, vds = 0, vbs = -1` in model space.
+    #[inline]
     pub(in crate::device::mosfet) fn pending_startup_bias(&self) -> Option<(Value, Value, Value)> {
-        if !self.initial_off_seed_pending {
-            return None;
+        if self.initial_off_seed_pending {
+            self.startup_bias()
+        } else {
+            None
         }
+    }
+
+    /// [`Self::pending_startup_bias`] while the startup state is unspent.
+    #[cold]
+    fn startup_bias(&self) -> Option<(Value, Value, Value)> {
         if self.initial_off {
             let released = self.xyce_initial_fix
                 && self
@@ -985,6 +995,7 @@ impl Mosfet {
 
     /// True when this instance runs the legacy BSIM1/BSIM2 equations rather
     /// than the classic level 1/2/3/6 models.
+    #[inline]
     #[doc(hidden)]
     pub fn uses_legacy_bsim(&self) -> bool {
         self.legacy_bsim_model.is_some()

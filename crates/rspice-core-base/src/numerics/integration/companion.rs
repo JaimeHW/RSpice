@@ -249,6 +249,7 @@ impl CompanionCoefficients {
 
     /// Evaluate capacitor current from voltage differences before timestep
     /// scaling. This avoids subtracting large absolute Norton companions.
+    #[inline]
     #[doc(hidden)]
     pub fn capacitor_current(
         &self,
