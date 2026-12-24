@@ -723,6 +723,32 @@ const LEVEL1_AT_90: &str = "* JFET gate current temperature\n\
                  .op\n\
                  .end\n";
 
+/// Reverse gate-junction contribution to each supply current above, from
+/// ngspice-46 jfettemp.c and jfetload.c. The gate probes see two identical
+/// diodes at -1 V. Drain probes see only the gate-drain diode at VG - VD.
+fn level1_junction_current(branch: &str, temp_c: f64, k_over_q: f64) -> f64 {
+    let (bias, multiplier) = match branch {
+        "vg1" | "vg2" | "vg3" | "vg4" | "vg5" => (-1.0, -2.0),
+        "vd1" | "vd2" | "vd3" | "vd4" => (-6.0, 1.0),
+        "vd6" | "vd8" => (-1.5, 1.0),
+        "vd7" => (-0.5, 1.0),
+        _ => panic!("missing gate bias for {branch}"),
+    };
+    let (eg, n, xti) = match branch {
+        "vg2" => (1.11, 1.0, 3.0),
+        "vg3" => (1.11, 1.5, 0.0),
+        "vg5" => (1.2, 1.2, 2.0),
+        _ => (1.11, 1.0, 0.0),
+    };
+    let temp = temp_c + 273.15;
+    let ratio = temp / 300.15;
+    let vt = n * k_over_q * temp;
+    assert!(bias < -3.0 * vt);
+    let saturation = 1e-14 * ((ratio - 1.0) * eg / vt).exp() * ratio.powf(xti);
+    let tail = (3.0 * vt / (std::f64::consts::E * bias)).powi(3);
+    multiplier * (1e-12 * bias - saturation * (1.0 + tail))
+}
+
 /// ngspice 46 (`set numdgt=12`, `op`) on the decks above. Level 1 is always
 /// the Sydney University channel: B is the doping-tail parameter (default 1,
 /// which is plain Shichman-Hodges), never BETA (jfetload.c:238-312).
@@ -731,9 +757,10 @@ const LEVEL1_AT_90: &str = "* JFET gate current temperature\n\
 #[test]
 fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
     use rspice_core::engine::SpiceDialect;
-    let cases: [(&str, &[(&str, f64)]); 2] = [
+    let cases: [(&str, f64, &[(&str, f64)]); 2] = [
         (
             LEVEL1_AT_100,
+            100.0,
             &[
                 ("vd1", -6.666_667_169_42e-4),
                 ("vd2", -9.474_397_701_50e-4),
@@ -747,6 +774,7 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
         ),
         (
             LEVEL1_AT_90,
+            90.0,
             &[
                 ("vg1", 3.622_528_649_066e-11),
                 ("vg2", 6.261_640_760_604e-11),
@@ -762,20 +790,28 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
     // Keep RSpice's 1e-15 S nodal conditioning floor off the picoamp
     // gate currents.
     config.convergence_config.gmin_target = 0.0;
-    for (deck, expected) in cases {
+    for (deck, temp_c, expected) in cases {
         let netlist = Netlist::parse(deck).expect("JFET deck parses");
         let result = Engine::new(config.clone())
             .run_dc_op(&netlist)
             .expect("JFET deck converges");
-        for &(branch, expected) in expected {
+        for &(branch, measured_ng46) in expected {
+            // Keep the measured channel current. Only the gate junctions
+            // depend on k/q. Gate-only probes independently check that term.
+            let ng46 = level1_junction_current(branch, temp_c, NG46_K_OVER_Q);
+            if branch.starts_with("vg") {
+                assert!((ng46 - measured_ng46).abs() <= 1e-6 * measured_ng46.abs());
+            }
+            let si = level1_junction_current(branch, temp_c, SI_K_OVER_Q);
+            let expected = measured_ng46 + (si - ng46);
             let actual = result
                 .branch_current_named(branch)
                 .unwrap_or_else(|| panic!("missing {branch} in {:?}", result.branch_names));
             let relative = (actual - expected).abs() / expected.abs();
             assert!(
                 relative <= 1.0e-6,
-                "i({branch}): {actual:.12e} against ngspice {expected:.12e} \
-                 (rel {relative:.3e})"
+                "i({branch}): {actual:.12e} against SI-adjusted {expected:.12e} \
+                 (ngspice {measured_ng46:.12e}, rel {relative:.3e})"
             );
         }
     }
