@@ -10319,6 +10319,29 @@ impl Engine {
             // What this attempt's last residual proof read off its settled
             // mixed trial, for the inspection of the same candidate.
             let mut residual_mixed_inspection = None;
+            // Where the solver stands before a landing that keeps order two
+            // and may turn out to hold its event's change. The solve at order
+            // one then starts from there, as it does where the change was
+            // foreseen.
+            let landing_solver = if landed_device_event
+                && size > 0
+                && breakpoint_landing == BreakpointLanding::Smooth
+                && pending_analog_model_event == Some(AnalogEventLanding::LeftLimit)
+                && Self::step_trapezoidal_order(
+                    run_method,
+                    trap_order,
+                    Self::breakpoint_landing_forces_order_one(
+                        self.config.spice_dialect,
+                        BreakpointLanding::AnalogModelEvent,
+                    ),
+                ) < step_trap_order
+                && circuit.veriloga_equations_step_in_place()
+            {
+                matrix.close_newton_solve();
+                Some((matrix.solver_mark(), matrix.capture_solver_checkpoint()?))
+            } else {
+                None
+            };
             macro_rules! reject_for_veriloga_event_refinement {
                 ($candidate_solution:expr, $candidate_time:expr, $phase_start:expr) => {{
                     let mut discontinuity = false;
@@ -10551,20 +10574,14 @@ impl Engine {
                         // Where its module turned with it, the landing holds
                         // the change after all, and the same step is solved
                         // again at the order such a landing takes.
-                        if landed_device_event
-                            && breakpoint_landing == BreakpointLanding::Smooth
-                            && pending_analog_model_event == Some(AnalogEventLanding::LeftLimit)
-                            && Self::step_trapezoidal_order(
-                                run_method,
-                                trap_order,
-                                Self::breakpoint_landing_forces_order_one(
-                                    self.config.spice_dialect,
-                                    BreakpointLanding::AnalogModelEvent,
-                                ),
-                            ) < step_trap_order
+                        if let Some((mark, pivots)) = &landing_solver
                             && circuit.veriloga_candidate_holds_event_change()
                         {
                             pending_analog_model_event = Some(AnalogEventLanding::MayHoldChange);
+                            matrix.close_newton_solve();
+                            if matrix.solver_mark() != *mark {
+                                matrix.return_solver_to(*mark, pivots)?;
+                            }
                             timestep.force_step(dt);
                             restore_rejected_transient_nonlinear_state!();
                             total_middle_nanos += $phase_start.elapsed().as_nanos();

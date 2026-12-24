@@ -5469,6 +5469,18 @@ impl CircuitData {
         }
     }
 
+    /// Whether some Verilog-A instance can turn in the solve that lands on a
+    /// crossing (`VerilogADevice::equations_step_in_place`).
+    pub(crate) fn veriloga_equations_step_in_place(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        {
+            self.veriloga_analog_devices()
+                .any(|device| device.equations_step_in_place())
+        }
+        #[cfg(not(feature = "veriloga"))]
+        false
+    }
+
     /// Whether the candidate just evaluated found a Verilog-A event at its own
     /// point and can hold the event's change
     /// (`VerilogADevice::found_event_in_place`).
