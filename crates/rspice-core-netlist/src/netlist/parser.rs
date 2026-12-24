@@ -489,6 +489,9 @@ struct DataTableBuilder {
 
 #[derive(Debug)]
 struct SourceEventSchedule {
+    // Physical comments are read before the previous logical card closes.
+    // Track the physical source separately from deferred logical boundaries.
+    physical_syntax: Vec<ExpressionDialect>,
     origins: Vec<NetlistSourceLocation>,
     /// Ordered, not hashed: every physical line asks for its events, and
     /// only the few source boundaries have any.
@@ -505,7 +508,11 @@ impl SourceEventSchedule {
                 event => events.entry(origins.len()).or_default().push(event.clone()),
             }
         }
-        Self { origins, events }
+        Self {
+            origins,
+            events,
+            physical_syntax: Vec::new(),
+        }
     }
 
     fn origin(&self, zero_based_line: usize) -> Option<&NetlistSourceLocation> {
@@ -519,8 +526,8 @@ impl SourceEventSchedule {
     }
 }
 
-#[derive(Debug)]
 struct ActiveSourceFrame {
+    scope: Option<dialect::Scope>,
     path: std::path::PathBuf,
     entry_subckt_depth: usize,
 }
@@ -1120,7 +1127,6 @@ fn parse_netlist_impl(
         state.params.set_random_seed(seed);
         log::info!("statistical expression functions seeded with {seed} (.options seed)");
     }
-    state.spice_dialect = options.spice_dialect.unwrap_or_default();
     state.params.set_exp_train_dialect(
         prescan_deck_word_option(
             scanned_options,
@@ -1129,37 +1135,19 @@ fn parse_netlist_impl(
         )?
         .unwrap_or_default(),
     );
-    state
-        .params
-        .set_signed_pwl_times(state.spice_dialect != crate::config::SpiceDialect::BestAvailable);
-    // A `.FUNC` call expanded on any card reads its probe operands by the
-    // simulator the deck was written for, so the deck's own
-    // `.options rspice_source=` counts wherever it appears.
-    state.params.set_function_probe_operands(
-        crate::netlist::expr::FunctionProbeOperands::for_deck(
-            state.spice_dialect,
-            options.expression_dialect,
-            prescan_deck_word_option(scanned_options, "RSPICE_SOURCE", source_simulator_named)?,
-        ),
-    );
-    // Xyce draws `agauss`, `gauss`, `aunif` and `unif` only inside a sampling
-    // analysis and reads their nominal value everywhere else (`agaussOp::val`
-    // in ast_random.h). RSpice samples by reparsing with a seed.
-    if state.spice_dialect == crate::config::SpiceDialect::Xyce
-        && options.statistical_mode == StatisticalParamMode::Sample
-        && options.statistical_seed.is_none()
-    {
-        state
-            .params
-            .set_statistical_mode(StatisticalParamMode::Nominal);
+    let statistics =
+        prescan_deck_word_option(scanned_options, "RSPICE_STATISTICS", statistical_mode_named)?;
+    state.dialect_defaults = dialect::Defaults {
+        source: prescan_deck_word_option(scanned_options, "RSPICE_SOURCE", source_simulator_named)?,
+        statistical_mode: statistics.unwrap_or(options.statistical_mode),
+        // Xyce draws statistical functions only in a sampling analysis.
+        nominal_xyce: statistics.is_none() && options.statistical_seed.is_none(),
+    };
+    dialect::Reading {
+        dialect: options.spice_dialect.unwrap_or_default(),
+        expressions: options.expression_dialect,
     }
-    // A deck from a program whose random functions always draw says so, and
-    // no caller's parsing mode reads it another way.
-    if let Some(mode) =
-        prescan_deck_word_option(scanned_options, "RSPICE_STATISTICS", statistical_mode_named)?
-    {
-        state.params.set_statistical_mode(mode);
-    }
+    .install(&mut state);
     let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
         state.spice_dialect == crate::config::SpiceDialect::Ngspice,
     );
@@ -3160,8 +3148,18 @@ fn process_source_events_at(
     };
     for event in source_schedule.take_events(before_zero_based_line) {
         match event {
-            event @ (ExpandedSourceItem::EnterSource { .. }
-            | ExpandedSourceItem::ExitSource { .. }) => {
+            ExpandedSourceItem::EnterSource { declaration, .. } => {
+                let syntax = match source_schedule.physical_syntax.last() {
+                    None => state.params.expression_dialect(),
+                    Some(parent) => {
+                        declaration.map_or(*parent, |d| dialect::expression_dialect(d.dialect))
+                    }
+                };
+                source_schedule.physical_syntax.push(syntax);
+                deferred_source_boundaries.push(event);
+            }
+            ExpandedSourceItem::ExitSource { .. } => {
+                source_schedule.physical_syntax.pop();
                 deferred_source_boundaries.push(event);
             }
             ExpandedSourceItem::EndCard { origin } => {
@@ -3205,13 +3203,17 @@ fn apply_deferred_source_boundaries(
     deferred_source_boundaries: &mut Vec<ExpandedSourceItem>,
     defer_root_exit: bool,
     active_sources: &mut Vec<ActiveSourceFrame>,
-    state: &ParseState,
+    state: &mut ParseState,
 ) -> Result<Option<NetlistSourceLocation>, ParseWithAbortError> {
     let mut root_eof = None;
     for event in deferred_source_boundaries.drain(..) {
         match event {
-            ExpandedSourceItem::EnterSource { path, .. } => {
+            ExpandedSourceItem::EnterSource { path, declaration } => {
+                let scope = declaration
+                    .filter(|_| !active_sources.is_empty())
+                    .map(|declaration| dialect::Scope::enter(state, declaration));
                 active_sources.push(ActiveSourceFrame {
+                    scope,
                     path,
                     entry_subckt_depth: state.open_subcircuits().count(),
                 });
@@ -3250,7 +3252,9 @@ fn apply_deferred_source_boundaries(
                         MissingSubcircuitEndsBoundary::EndOfSource,
                     )?;
                 }
-                active_sources.pop();
+                if let Some(scope) = active_sources.pop().and_then(|source| source.scope) {
+                    scope.leave(state);
+                }
             }
             ExpandedSourceItem::EndCard { .. } | ExpandedSourceItem::Line { .. } => {
                 unreachable!("only source entry/exit events are deferred")

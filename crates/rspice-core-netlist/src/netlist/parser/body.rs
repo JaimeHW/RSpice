@@ -10,8 +10,6 @@ pub(super) fn parse(
     state: &mut ParseState,
     abort: &dyn AbortSignal,
 ) -> Result<Option<NetlistSourceLocation>, ParseWithAbortError> {
-    let xyce_syntax = options.expression_dialect == ExpressionDialect::Xyce;
-    let allow_non_semicolon_comments = !xyce_syntax;
     let mut line_num = body_start;
     let mut continuation = String::new();
     let mut continuation_line = None;
@@ -91,6 +89,13 @@ pub(super) fn parse(
             ))
         };
 
+        let xyce_syntax = source_schedule
+            .as_ref()
+            .and_then(|schedule| schedule.physical_syntax.last())
+            .copied()
+            .unwrap_or(options.expression_dialect)
+            == ExpressionDialect::Xyce;
+        let allow_non_semicolon_comments = !xyce_syntax;
         if xyce_syntax && xyce_physical_line_is_comment(line) {
             continue;
         }

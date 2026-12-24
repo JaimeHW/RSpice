@@ -186,6 +186,82 @@ pub(super) fn resolve(
     Ok(warning)
 }
 
+/// Settings that apply to all source readings independently of declaration
+/// precedence. An explicit statistical policy also outranks the Xyce default.
+#[derive(Debug, Default)]
+pub(super) struct Defaults {
+    pub(super) source: Option<crate::netlist::SourceSimulator>,
+    pub(super) statistical_mode: StatisticalParamMode,
+    pub(super) nominal_xyce: bool,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub(super) struct Reading {
+    pub(super) dialect: SpiceDialect,
+    pub(super) expressions: ExpressionDialect,
+}
+
+impl Reading {
+    pub(super) fn install(self, state: &mut ParseState) {
+        let Self {
+            dialect,
+            expressions,
+        } = self;
+        state.spice_dialect = dialect;
+        state.allow_unmatched_subckt_ends = expressions == ExpressionDialect::Xyce;
+        let defaults = &state.dialect_defaults;
+        let reading = crate::netlist::expr::FunctionProbeOperands::for_deck(
+            dialect,
+            expressions,
+            defaults.source,
+        );
+        let statistics = if defaults.nominal_xyce && dialect == SpiceDialect::Xyce {
+            StatisticalParamMode::Nominal
+        } else {
+            defaults.statistical_mode
+        };
+        let apply = |params: &mut ParamContext| {
+            params.set_expression_dialect(expressions);
+            params.set_signed_pwl_times(dialect != SpiceDialect::BestAvailable);
+            params.set_function_probe_operands(reading);
+            params.set_statistical_mode(statistics);
+        };
+        apply(&mut state.params);
+        for frame in &mut state.subckt_stack {
+            apply(&mut frame.local_params);
+        }
+    }
+}
+
+/// A source can contribute a continuation of its parent's logical card.
+/// Switch this context *after* the previous logical card has been read.
+pub(super) struct Scope {
+    parent: Reading,
+    _suffixes: crate::spice_number::SuffixReading,
+}
+
+impl Scope {
+    pub(super) fn enter(state: &mut ParseState, declaration: Declaration) -> Self {
+        let parent = Reading {
+            dialect: state.spice_dialect,
+            expressions: state.params.expression_dialect(),
+        };
+        let dialect = declaration.dialect;
+        Reading {
+            dialect,
+            expressions: expression_dialect(dialect),
+        }
+        .install(state);
+        let _suffixes =
+            crate::spice_number::read_suffixes_as_ngspice(dialect == SpiceDialect::Ngspice);
+        Self { parent, _suffixes }
+    }
+
+    pub(super) fn leave(self, state: &mut ParseState) {
+        self.parent.install(state);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +344,89 @@ mod tests {
             let error = Netlist::parse(&format!("title\n{cards}\n.end\n")).unwrap_err();
             assert!(error.to_string().contains(why), "{error}");
         }
+    }
+    fn with_sources(deck: &str, caller: Option<SpiceDialect>, sources: &[(&str, &str)]) -> Netlist {
+        let dir =
+            std::env::temp_dir().join(format!("rspice-source-dialects-{}", std::process::id()));
+        let editors: Vec<_> = sources
+            .iter()
+            .map(|(name, text)| (dir.join(name), (*text).into()))
+            .collect();
+        Netlist::parse_with_editor_sources_and_abort(
+            deck,
+            &dir.join("root.cir"),
+            &[],
+            &dir,
+            &editors,
+            NetlistParseOptions {
+                spice_dialect: caller,
+                ..Default::default()
+            },
+            &NoAbort,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn nested_dialects_inherit_and_restore_across_selected_sections_and_replay() {
+        let deck =
+            "title\n.param before={log(100)}\n.lib models.lib tt\n.param after={log(100)}\n.end\n";
+        let sources = [
+            (
+                "models.lib",
+                ".lib ss\n.options rspice_dialect=ngspice\n.endl ss\n.lib tt\n.param a={log(100)}\n .param ignored=1\n.inc inherit.inc\n.inc native.inc\n.param b={log(100)}\n.options rspice_dialect=xyce\n.endl tt\n",
+            ),
+            ("inherit.inc", ".param c={log(100)}\n"),
+            (
+                "native.inc",
+                ".options rspice_dialect=ngspice\n.param d={log(100)}\n.param e=1x\n",
+            ),
+        ];
+        for caller in [None, Some(SpiceDialect::BestAvailable)] {
+            let netlist = with_sources(deck, caller, &sources);
+            let check = |n: &Netlist| {
+                assert_eq!(n.parse_dialect(), SpiceDialect::BestAvailable);
+                assert_eq!(n.options.spice_dialect, caller);
+                for name in ["before", "after", "d"] {
+                    assert_eq!(n.params.get(name), Some(100f64.ln()), "{name}");
+                }
+                for name in ["a", "b", "c"] {
+                    assert_eq!(n.params.get(name), Some(2.0), "{name}");
+                }
+                assert_eq!(n.params.get("e"), Some(1.0));
+                assert_eq!(n.params.get("ignored"), None);
+            };
+            check(&netlist);
+            let replay = netlist
+                .replay_root_source_with_parameter_overrides_and_abort(
+                    deck,
+                    NetlistParseOptions::default(),
+                    &[],
+                    &NoAbort,
+                )
+                .unwrap();
+            check(&replay);
+        }
+    }
+
+    #[test]
+    fn dialect_of_a_repeated_include_depends_on_its_parent() {
+        let deck = "title\n.inc local.inc\n.inc shared.inc\n.options rspice_dialect=xyce\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[
+                (
+                    "local.inc",
+                    ".options rspice_dialect=rspice\n.inc shared.inc\n",
+                ),
+                (
+                    "shared.inc",
+                    ".if (log(100)>3)\n.param native_read=1\n.else\n.param xyce_read=1\n.endif\n",
+                ),
+            ],
+        );
+        assert_eq!(netlist.params.get("native_read"), Some(1.0));
+        assert_eq!(netlist.params.get("xyce_read"), Some(1.0));
     }
 }

@@ -214,6 +214,7 @@ pub(super) struct ParseState {
     /// The compatibility dialect this deck is read in: the parse option, else
     /// the deck's own `.options rspice_dialect=`, else best-available.
     pub(super) spice_dialect: crate::config::SpiceDialect,
+    pub(super) dialect_defaults: super::dialect::Defaults,
     /// Xyce closes the current subcircuit on `.ENDS` without validating an
     /// optional terminator name; other dialects retain strict name matching.
     pub(super) enforce_subckt_end_names: bool,
@@ -292,6 +293,7 @@ impl ParseState {
             pspice_chebyshev_source_count: 0,
             allow_unmatched_subckt_ends: false,
             spice_dialect: crate::config::SpiceDialect::BestAvailable,
+            dialect_defaults: Default::default(),
             enforce_subckt_end_names: true,
             subckt_stack: Vec::new(),
             conditional_stack: Vec::new(),
