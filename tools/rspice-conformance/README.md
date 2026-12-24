@@ -4,6 +4,8 @@ The regression suites that validate RSpice against reference simulators. Each
 suite discovers a vendored deck corpus, runs every deck through `rspice_core`,
 and compares the result against a reference contract.
 
+For controlled numerical comparisons, see the [solver policy trial](testdata/solver-policies/README.md).
+
 ## Why this is a separate crate
 
 A conformance suite exists to answer one question: does the simulator a user
