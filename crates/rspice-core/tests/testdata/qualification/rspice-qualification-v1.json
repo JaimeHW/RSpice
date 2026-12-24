@@ -1458,7 +1458,7 @@
       "note": "abort polls a completed transient performs",
       "tolerance": 0.15,
       "unit": "polls",
-      "value": 3157.0
+      "value": 121.0
     },
     {
       "metric": "tran.abort_polls_after_cancel",
@@ -1479,7 +1479,7 @@
       "note": "serialized bytes of the shared transient document per accepted point",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 137.30776794493607
+      "value": 137.31858407079645
     },
     {
       "metric": "noise.points",
@@ -1535,21 +1535,21 @@
       "note": "worst reconstruction error as a fraction of the tolerance it was allowed",
       "tolerance": 0.25,
       "unit": "ratio",
-      "value": 0.8683181273427435
+      "value": 0.8683181273427393
     },
     {
       "metric": "checkpoint.unpacked_bytes",
       "note": "canonical checkpoint text size for a fixed first segment",
       "tolerance": 0.1,
       "unit": "bytes",
-      "value": 2893.0
+      "value": 2897.0
     },
     {
       "metric": "checkpoint.packed_over_unpacked",
       "note": "packed envelope size relative to the canonical text it authenticates",
       "tolerance": 0.2,
       "unit": "ratio",
-      "value": 0.3905979951607328
+      "value": 0.391439420089748
     }
   ],
   "schema": "rspice-qualification-baseline",
