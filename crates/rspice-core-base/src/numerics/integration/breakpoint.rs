@@ -391,8 +391,39 @@ impl BreakpointManager {
             )
     }
 
+    /// The earliest breakpoint not yet passed, infinite where none is left,
+    /// when it lies further ahead of `time` than any comparison reaches.
+    ///
+    /// The schedule asks about the clock several times a step and most steps
+    /// are far from every breakpoint. Here that takes the head of each set
+    /// rather than a search of it: no breakpoint is then near `time`, and the
+    /// head is the next one after it.
+    #[inline]
+    fn next_out_of_reach(&self, time: Value) -> Option<Value> {
+        let head = |set: &BTreeSet<BreakpointTimeKey>| {
+            if set.is_empty() {
+                Value::INFINITY
+            } else {
+                set.first().map_or(Value::INFINITY, |first| first.0)
+            }
+        };
+        let next = self
+            .breakpoints
+            .get(self.current_index)
+            .copied()
+            .unwrap_or(Value::INFINITY)
+            .min(head(&self.pending))
+            .min(head(&self.runtime_breakpoints));
+        // The two comparisons round differently, and each is one a search
+        // makes.
+        (next - time > self.tolerance && next > time + self.tolerance).then_some(next)
+    }
+
     /// The breakpoint `time` has reached, permanent before runtime.
     fn reached_breakpoint(&self, time: Value) -> Option<Value> {
+        if self.next_out_of_reach(time).is_some() {
+            return None;
+        }
         self.permanent_breakpoint_within_tolerance(time)
             .filter(|breakpoint| self.reached(time, *breakpoint))
             .or_else(|| {
@@ -1254,6 +1285,9 @@ impl BreakpointManager {
 
     /// Get next breakpoint after given time
     pub fn next_after(&self, time: Value) -> Option<Value> {
+        if let Some(next) = self.next_out_of_reach(time) {
+            return next.is_finite().then_some(next);
+        }
         // A device-refined event may be distinct from a scheduled breakpoint
         // by less than the normal merge tolerance. Immediately after any
         // breakpoint-style restart, retain strict ordering so that later
