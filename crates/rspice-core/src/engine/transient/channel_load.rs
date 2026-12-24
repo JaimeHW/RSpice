@@ -11,11 +11,11 @@ use rspice_core_devices::device::mosfet::{
     BranchPlace, CHANNEL_BRANCHES, ChannelLoad, ChannelNodes,
 };
 
-use super::load_rows::{add_branch_terms, take};
+use super::load_rows::add_branch_terms;
 use super::transistor_load::{EvaluationStep, Settled};
 use super::truncation::ChargeSamples;
 use super::*;
-use crate::device::{NonlinearConvergenceCriteria, Vdmos};
+use crate::device::{Jfet, NonlinearConvergenceCriteria, Vdmos};
 use crate::solver::StaticMatrix;
 use crate::{CircuitData, NodeId};
 
@@ -39,6 +39,19 @@ pub(super) struct BranchBefore {
     pub(super) charge: BranchChargeHistory,
     /// The charge of the point before those two.
     pub(super) earliest: Value,
+}
+
+impl BranchBefore {
+    /// Of a branch that stores nothing.
+    pub(super) const NONE: Self = Self {
+        voltage: 0.0,
+        charge: BranchChargeHistory {
+            q_prev: 0.0,
+            q_prev_prev: 0.0,
+            cq_prev: 0.0,
+        },
+        earliest: 0.0,
+    };
 }
 
 /// A kind of transistor the load serves.
@@ -101,10 +114,11 @@ pub(super) struct FamilyPiece<'a, D: ChannelDevice> {
     settled: &'a mut Settled,
 }
 
-/// Every such transistor of a circuit: each VDMOS.
+/// Every such transistor of a circuit: each VDMOS and then each JFET.
 pub(super) struct Channels {
     nodes: Vec<ChannelNodes>,
     pub(super) vdmoses: Family<Vdmos>,
+    pub(super) jfets: Family<Jfet>,
 }
 
 impl Channels {
@@ -114,6 +128,7 @@ impl Channels {
         let mut nodes = Vec::new();
         Some(Self {
             vdmoses: Family::of(&circuit.vdmoses.devices, &mut nodes)?,
+            jfets: Family::of(&circuit.jfets, &mut nodes)?,
             nodes,
         })
     }
@@ -124,30 +139,33 @@ impl Channels {
 
     /// The conductances of the transistors that no bias changes.
     pub(super) fn leads(&self) -> impl Iterator<Item = Lead> {
-        self.vdmoses.leads()
+        self.vdmoses.leads().chain(self.jfets.leads())
     }
 
     /// How many pieces of work the transistors are.
     pub(super) fn batches(&self) -> usize {
-        self.vdmoses.batches()
+        self.vdmoses.batches() + self.jfets.batches()
     }
 
-    /// The pieces of an evaluation of the transistors of `circuit`, which fill
-    /// `slopes`, `currents` and `settled`.
-    pub(super) fn vdmos_pieces<'a>(
+    /// The pieces of an evaluation of the transistors, `vdmoses` and `jfets`,
+    /// which fill `slopes`, `currents` and `settled`.
+    pub(super) fn pieces<'a>(
         &'a mut self,
-        devices: &'a mut [Vdmos],
-        mut slopes: &'a mut [Value],
-        mut currents: &'a mut [Value],
-        mut settled: &'a mut [Settled],
-    ) -> impl Iterator<Item = FamilyPiece<'a, Vdmos>> {
-        let count = devices.len();
-        let batches = self.vdmoses.batches();
-        self.vdmoses.pieces(
-            devices,
-            take(&mut slopes, SLOPES * count).as_chunks_mut().0,
-            take(&mut currents, CURRENTS * count).as_chunks_mut().0,
-            take(&mut settled, batches),
+        (vdmoses, jfets): (&'a mut [Vdmos], &'a mut [Jfet]),
+        slopes: &'a mut [Value],
+        currents: &'a mut [Value],
+        settled: &'a mut [Settled],
+    ) -> (
+        impl Iterator<Item = FamilyPiece<'a, Vdmos>>,
+        impl Iterator<Item = FamilyPiece<'a, Jfet>>,
+    ) {
+        let count = vdmoses.len();
+        let (slopes, slopes_of_jfets) = slopes.as_chunks_mut().0.split_at_mut(count);
+        let (currents, currents_of_jfets) = currents.as_chunks_mut().0.split_at_mut(count);
+        let (settled, jfets_settled) = settled.split_at_mut(self.vdmoses.batches());
+        (
+            self.vdmoses.pieces(vdmoses, slopes, currents, settled),
+            (self.jfets).pieces(jfets, slopes_of_jfets, currents_of_jfets, jfets_settled),
         )
     }
 

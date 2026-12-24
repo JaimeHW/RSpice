@@ -35,7 +35,7 @@ use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
 use crate::device::mosfet::Level1Record;
 use crate::device::semiconductor::PreparedDiode;
-use crate::device::{Diode, NonlinearConvergenceCriteria, NonlinearDevice, Vdmos};
+use crate::device::{Diode, Jfet, NonlinearConvergenceCriteria, NonlinearDevice, Vdmos};
 use crate::solver::StaticMatrix;
 
 /// Diodes evaluated as one piece of work: some microseconds,
@@ -124,6 +124,7 @@ pub(super) struct DeviceHistories<'a> {
     pub(super) diode: &'a DiodeTransientHistory,
     pub(super) mosfet: &'a MosfetTransientHistory,
     pub(super) vdmos: &'a VdmosTransientHistory,
+    pub(super) jfet: &'a JfetTransientHistory,
 }
 
 /// Matrix values with the rounding remainder of each. A 1 mOhm link's 1000 S
@@ -338,6 +339,7 @@ enum Piece<'a> {
     Diodes(DiodePiece<'a>),
     Bipolars(BipolarPiece<'a>),
     Vdmoses(FamilyPiece<'a, Vdmos>),
+    Jfets(FamilyPiece<'a, Jfet>),
     Transistors(TransistorPiece<'a>),
 }
 
@@ -768,7 +770,10 @@ impl NetworkLoad {
         };
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
         let (bjts, places) = (&mut circuit.bjts.devices, &self.bipolars);
-        let vdmoses = &mut circuit.vdmoses.devices;
+        let channels = (
+            circuit.vdmoses.devices.as_mut_slice(),
+            circuit.jfets.as_mut_slice(),
+        );
 
         let mut currents = self.currents.as_mut_slice();
         let through_resistors = take(&mut currents, resistors.stamps.len());
@@ -951,12 +956,13 @@ impl NetworkLoad {
                 .chunks_mut(BRANCHES_PER_BATCH)
                 .zip(firsts(BRANCHES_PER_BATCH))
                 .map(|(voltages, first)| Piece::Inductions { first, voltages });
-            let vdmos_pieces =
-                (self.channels).vdmos_pieces(vdmoses, conductances, currents, channels_settled);
+            let (vdmos_pieces, jfet_pieces) =
+                (self.channels).pieces(channels, conductances, currents, channels_settled);
             // The transistors first: theirs are the longest pieces.
             let pieces = (transistor_pieces().map(Piece::Transistors))
                 .chain(bipolar_pieces().map(Piece::Bipolars))
                 .chain(vdmos_pieces.map(Piece::Vdmoses))
+                .chain(jfet_pieces.map(Piece::Jfets))
                 .chain(diode_pieces().map(Piece::Diodes))
                 .chain(resistor_pieces)
                 .chain(capacitor_pieces)
@@ -968,6 +974,7 @@ impl NetworkLoad {
                 Piece::Diodes(piece) => across_diodes(piece),
                 Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
                 Piece::Vdmoses(piece) => piece.run(step, history.vdmos),
+                Piece::Jfets(piece) => piece.run(step, history.jfet),
                 Piece::Transistors(piece) => evaluation.run(piece),
             });
         } else {
@@ -982,9 +989,10 @@ impl NetworkLoad {
                 bipolar_pieces().for_each(|piece| piece.run(places, step, history.bjt));
             }
             if has_channels {
-                (self.channels)
-                    .vdmos_pieces(vdmoses, conductances, currents, channels_settled)
-                    .for_each(|piece| piece.run(step, history.vdmos));
+                let (vdmos_pieces, jfet_pieces) =
+                    (self.channels).pieces(channels, conductances, currents, channels_settled);
+                vdmos_pieces.for_each(|piece| piece.run(step, history.vdmos));
+                jfet_pieces.for_each(|piece| piece.run(step, history.jfet));
             }
             if has_transistors {
                 transistor_pieces().for_each(|piece| evaluation.run(piece));
@@ -1580,6 +1588,25 @@ impl NetworkLoad {
             .then(|| (self.channels.vdmoses).truncation_limit(history, truncation?))
     }
 
+    /// Have `history` take the charges of every JFET at the last evaluation,
+    /// but for its steps.
+    pub(super) fn accept_jfets(&self, circuit: &CircuitData, history: &mut JfetTransientHistory) {
+        (self.channels.jfets).accept(&circuit.jfets, &self.solution, history);
+    }
+
+    /// [`Engine::jfet_ngspice_truncation_limit`] at `solution`, from the
+    /// charges of the last evaluation; None where they are of another iterate.
+    pub(super) fn jfet_truncation_limit(
+        &self,
+        solution: &[Value],
+        dt: Value,
+        history: &JfetTransientHistory,
+        truncation: Option<&NgspiceChargeTruncationContext>,
+    ) -> Option<Option<Value>> {
+        self.holds_channels_at(solution, dt)
+            .then(|| (self.channels.jfets).truncation_limit(history, truncation?))
+    }
+
     /// Have `history`, whose gate generations have been rotated, take the
     /// charges of every transistor at the last evaluation.
     pub(super) fn accept_transistors(&self, history: &mut MosfetTransientHistory) {
@@ -2042,6 +2069,42 @@ D1 0 far junction
 .end
 ";
 
+    /// Junction field-effect transistors of either polarity with and without
+    /// charges and series resistances, scaled, off, reversed and with a gate
+    /// that conducts.
+    const JUNCTION_NETWORK: &str = "\
+Junction transistor network
+Vdd supply 0 15
+Vin in 0 PULSE(-1 0.8 20p 30p 30p 300p 700p)
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+Rg in gate 1k
+J1 a gate s whole
+Rs s 0 500
+Ra supply a 2k
+J2 b a supply high 2
+Rb b 0 3k
+J3 supply c d plain
+Rd d c 1k
+Rc c 0 10k
+J4 0 gate e whole
+Re e supply 5k
+J5 far b 0 high M=3
+Rfar far 0 50k
+J6 f forward 0 half
+Rforward supply forward 100k
+Rf supply f 1k
+Lout a out 1u
+Rout out 0 10k
+Cout b 0 1p
+D1 0 far junction
+.model whole NJF(VTO=-2 BETA=1m LAMBDA=.02 RD=20 RS=15 CGS=3p CGD=1.5p PB=.8 FC=.4 IS=10f N=1.1 B=.9)
+.model high PJF(VTO=-2.5 BETA=.8m LAMBDA=.03 CGS=4p CGD=3p IS=20f)
+.model plain NJF(VTO=-1 BETA=.5m)
+.model half NJF(VTO=-3 BETA=2m CGS=2p RS=10)
+.model junction D IS=1e-14 CJO=.1p
+.end
+";
+
     /// `deck`'s circuit at its operating point, and the load of its
     /// transient.
     fn at_rest(deck: &str) -> (Engine, CircuitData, StaticMatrix, Vec<Value>, NetworkLoad) {
@@ -2095,6 +2158,8 @@ D1 0 far junction
             (best, POWER_NETWORK),
             // It loads GMIN across other branches.
             (SpiceDialect::Ngspice, POWER_NETWORK),
+            (best, JUNCTION_NETWORK),
+            (SpiceDialect::Ngspice, JUNCTION_NETWORK),
         ] {
             assembles_the_general_system_of(dialect, deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
@@ -2123,6 +2188,7 @@ D1 0 far junction
         let mosfet_history = Engine::initialize_mosfet_history(&circuit, &settled, seed);
         let bjt_history = Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap();
         let vdmos_history = Engine::initialize_vdmos_history(&circuit, &settled);
+        let jfet_history = Engine::initialize_jfet_history(&circuit, &settled, seed);
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
@@ -2134,7 +2200,7 @@ D1 0 far junction
             xyce_static_history: None,
             bsim4_trnqs_coeff: &coeff,
             bjt_history: &bjt_history,
-            jfet_history: &Engine::initialize_jfet_history(&circuit, &settled, seed),
+            jfet_history: &jfet_history,
             diode_history: &diode_history,
             mosfet_history: &mosfet_history,
             mosfet_companion_slots: &Engine::link_mosfet_companion_slots(&circuit, &matrix),
@@ -2159,6 +2225,7 @@ D1 0 far junction
             diode: &diode_history,
             mosfet: &mosfet_history,
             vdmos: &vdmos_history,
+            jfet: &jfet_history,
         };
         let foretell = |circuit: &mut CircuitData, iterate: &[Value]| {
             let (relative, voltage) = (engine.voltage_reltol(), engine.voltage_abstol());
@@ -2180,6 +2247,10 @@ D1 0 far junction
         for reach in [0.0, 1e-3, 1.5, -1.5, 4.0] {
             let iterate = moved(&settled, reach);
             let mut general = circuit.clone();
+            // A JFET otherwise keeps an evaluation near by.
+            for jfet in &mut general.jfets {
+                jfet.set_analysis_temperature(jfet.analysis_temperature());
+            }
             engine
                 .update_transient_nonlinear_devices(&mut general, &Default::default(), &iterate)
                 .expect("devices follow");
@@ -2306,6 +2377,7 @@ D1 0 far junction
             diode: &diode,
             mosfet: &mosfet,
             vdmos: &VdmosTransientHistory::default(),
+            jfet: &JfetTransientHistory::default(),
         };
         let criteria = Some(engine.transient_device_convergence_criteria());
         let coeff = CompanionCoefficients::trapezoidal();
@@ -2368,6 +2440,7 @@ D1 0 far junction
                     diode: &diode,
                     mosfet: &history,
                     vdmos: &VdmosTransientHistory::default(),
+                    jfet: &JfetTransientHistory::default(),
                 },
                 None,
                 &solution,
@@ -2441,6 +2514,7 @@ D1 0 far junction
                 diode: &diode,
                 mosfet: &mosfet,
                 vdmos: &VdmosTransientHistory::default(),
+                jfet: &JfetTransientHistory::default(),
             };
             // A limiter lets go of an iterate it has followed.
             for _ in 0..3 {
@@ -2525,6 +2599,7 @@ D1 0 far junction
                 diode: &diode,
                 mosfet: &MosfetTransientHistory::default(),
                 vdmos: &history,
+                jfet: &JfetTransientHistory::default(),
             };
             // A limiter lets go of an iterate it has followed.
             for _ in 0..3 {
@@ -2558,6 +2633,80 @@ D1 0 far junction
         assert!(kept == 3 && limits > 0, "{kept} {limits}");
     }
 
+    /// The charges of an evaluation give the truncation limit and the
+    /// accepted history the general path finds, to the last digit.
+    #[test]
+    fn junction_transistor_charges_match_the_general_path() {
+        let (_, mut circuit, _, settled, mut load) = at_rest(JUNCTION_NETWORK);
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
+        let mut history = Engine::initialize_jfet_history(&circuit, &settled, seed);
+        let tolerances = NgspiceTruncationTolerances {
+            reltol: 1e-3,
+            current_abstol: 1e-12,
+            charge_abstol: 1e-14,
+            trtol: 7.0,
+        };
+        let coeff = CompanionCoefficients::trapezoidal();
+        let (mut limits, mut kept) = (0, 0);
+        // The last step has gates conduct, to which the limiter goes little
+        // by little.
+        for (dt, reach) in [
+            (2e-10, 0.01),
+            (3e-10, 0.05),
+            (3e-10, -0.1),
+            (1e-10, -4.0),
+            (1e-10, 4.0),
+        ] {
+            let solution = moved(&settled, reach);
+            let side = SourceTimeSide::Published;
+            load.begin_attempt(&circuit, 41e-12, dt, &coeff, side);
+            let histories = DeviceHistories {
+                bjt: &BjtTransientHistory::default(),
+                diode: &diode,
+                mosfet: &MosfetTransientHistory::default(),
+                vdmos: &VdmosTransientHistory::default(),
+                jfet: &history,
+            };
+            // A limiter lets go of an iterate it has followed.
+            for _ in 0..3 {
+                load.evaluate(&mut circuit, histories, None, &solution)
+                    .unwrap();
+            }
+            let step = TruncationStep {
+                method: IntegrationMethod::Trapezoidal,
+                trap_order: 2,
+                dt,
+                coeff,
+            };
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = NgspiceChargeTruncationContext::of(step, widths, tolerances);
+            let limit = load.jfet_truncation_limit(&solution, dt, &history, truncation.as_ref());
+            let general = Engine::jfet_ngspice_truncation_limit(
+                &circuit, &solution, step, &history, false, tolerances,
+            );
+            let mut general_history = history.clone();
+            Engine::accept_jfet_history(
+                &circuit,
+                &mut general_history,
+                &solution,
+                &coeff,
+                dt,
+                false,
+            );
+            if let Some(limit) = limit {
+                kept += 1;
+                assert_eq!(limit, general);
+                limits += usize::from(limit.is_some_and(|limit| limit < 2.0 * dt));
+                load.accept_jfets(&circuit, &mut history);
+                history.pass_step(dt);
+                assert_same_history(&history, &general_history, 0.0);
+            }
+            history = general_history;
+        }
+        assert!(kept == 4 && limits > 0, "{kept} {limits}");
+    }
+
     /// The load leaves a circuit to the general path whose power transistor
     /// has more to it than it knows of.
     #[test]
@@ -2571,6 +2720,26 @@ D1 0 far junction
             let deck = format!(
                 "Power transistor\nVdd dd 0 12\nVg g 0 5\nM1 dd g s s power\nR1 s 0 10\n\
                  .model power VDMOS({card})\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let circuit = engine.build_circuit(&netlist).expect("circuit builds");
+            assert_eq!(circuit.has_network_transient_load(), served, "{card}");
+        }
+    }
+
+    /// The load leaves a circuit to the general path whose junction transistor
+    /// is not of the level-1 model, or has two of its terminals tied.
+    #[test]
+    fn an_unusual_junction_transistor_is_left_to_the_general_path() {
+        for (source, card, served) in [
+            ("s", "VTO=-2 BETA=1m RD=10 RS=5 CGS=2p B=.8", true),
+            ("s", "LEVEL=2 VTO=-2 BETA=1m", false),
+            ("g", "VTO=-2 BETA=1m", false),
+        ] {
+            let deck = format!(
+                "Junction transistor\nVdd dd 0 12\nVg g 0 1\nJ1 dd g {source} field\n\
+                 R1 {source} 0 1k\n.model field NJF({card})\n.end\n"
             );
             let netlist = Netlist::parse(&deck).expect("deck parses");
             let engine = Engine::default().resolved_for_netlist(&netlist);
@@ -2615,6 +2784,7 @@ D1 0 far junction
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
             vdmos: &VdmosTransientHistory::default(),
+            jfet: &JfetTransientHistory::default(),
         };
         let coeff = CompanionCoefficients::trapezoidal();
         let nodes = circuit.num_nodes();
@@ -2654,7 +2824,7 @@ D1 0 far junction
     /// near to it, however far from it the iteration began.
     #[test]
     fn an_iterate_taken_for_the_solution_is_at_it() {
-        for deck in [DIODE_NETWORK, POWER_NETWORK] {
+        for deck in [DIODE_NETWORK, POWER_NETWORK, JUNCTION_NETWORK] {
             for keeps_factors in [false, true] {
                 takes_what_is_at_the_solution_of(deck, keeps_factors);
             }
@@ -2669,6 +2839,7 @@ D1 0 far junction
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
             vdmos: &Engine::initialize_vdmos_history(&circuit, &settled),
+            jfet: &Engine::initialize_jfet_history(&circuit, &settled, seed),
         };
         let coeff = CompanionCoefficients::trapezoidal();
         let criteria = engine.transient_device_convergence_criteria();
@@ -2722,7 +2893,8 @@ D1 0 far junction
     }
 
     /// Chains of inverters large enough to be shared among threads: one of MOS
-    /// transistors, one of bipolar and one of power MOS transistors.
+    /// transistors, one of bipolar, one of power MOS and one of junction
+    /// field-effect transistors.
     #[test]
     #[cfg(feature = "parallel")]
     fn the_number_of_threads_changes_nothing() {
@@ -2765,7 +2937,19 @@ D1 0 far junction
                  M{stage} n{next} n{stage} 0 m\n"
             );
         }
-        for deck in [complementary, bipolar, power] {
+        let mut junction = String::from(
+            "Follower chain\n\
+             Vdd supply 0 10\nVneg low 0 -10\nVin n0 0 PULSE(-1 1 .1n .1n .1n 2n 5n)\n\
+             .model j NJF(VTO=-2 BETA=1m LAMBDA=.02 RS=10 CGS=1p CGD=.5p)\n",
+        );
+        for stage in 0..WORTH_SHARING + 40 {
+            let next = stage + 1;
+            junction += &format!(
+                "J{stage} supply n{stage} n{next} j\n\
+                 Rs{stage} n{next} low 5k\n"
+            );
+        }
+        for deck in [complementary, bipolar, power, junction] {
             let netlist = Netlist::parse(&(deck + ".end\n")).expect("deck parses");
             let run = |workers| {
                 let mut engine = Engine::default();

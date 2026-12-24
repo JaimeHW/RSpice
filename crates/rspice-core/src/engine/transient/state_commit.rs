@@ -293,6 +293,26 @@ impl Engine {
         dt: Value,
         suppress_gate_charge_history: bool,
     ) {
+        Self::accept_jfet_charges(
+            circuit,
+            jfet_history,
+            accepted_solution,
+            coeff,
+            dt,
+            suppress_gate_charge_history,
+        );
+        jfet_history.pass_step(dt);
+    }
+
+    /// [`Self::accept_jfet_history`] but for the width of the step.
+    fn accept_jfet_charges(
+        circuit: &crate::circuit::CircuitData,
+        jfet_history: &mut JfetTransientHistory,
+        accepted_solution: &[Value],
+        coeff: &CompanionCoefficients,
+        dt: Value,
+        suppress_gate_charge_history: bool,
+    ) {
         for (idx, jfet) in circuit.jfets.iter().enumerate() {
             let (vgs_eval, vgd_eval) = Self::jfet_branch_voltages(jfet, accepted_solution);
             let (vgs_charge, vgd_charge) =
@@ -429,8 +449,6 @@ impl Engine {
                 jfet_history.accepted_cqds[idx] = cqds_curr + geq_ds * (raw - vds_charge);
             }
         }
-        jfet_history.accepted_dt_prev_prev = jfet_history.accepted_dt_prev;
-        jfet_history.accepted_dt_prev = dt;
     }
 
     /// Prepare the complete BJT family before rotating any accepted history.
@@ -1167,11 +1185,11 @@ impl Engine {
     }
 
     /// [`Self::commit_reactive_history`] of a circuit whose only charges are
-    /// those of its capacitors, `capacitors`, of its diodes and of its bipolar
-    /// and VDMOS transistors, whose only fluxes are those of its inductors, and
-    /// which holds the state of no other device than a switch. Where none of
-    /// the bipolar transistors' is prepared, `load` has it at the accepted
-    /// solution.
+    /// those of its capacitors, `capacitors`, of its diodes and of its bipolar,
+    /// VDMOS and junction field-effect transistors, whose only fluxes are those
+    /// of its inductors, and which holds the state of no other device than a
+    /// switch. Where none of the bipolar transistors' is prepared, `load` has it
+    /// at the accepted solution.
     pub(super) fn commit_network_history(
         circuit: &mut crate::circuit::CircuitData,
         step: (&[Value], Value, &CompanionCoefficients),
@@ -1199,8 +1217,10 @@ impl Engine {
         }
         if load.holds_channels_at(step.0, step.1) {
             load.accept_vdmoses(circuit, histories.vdmos);
+            load.accept_jfets(circuit, histories.jfet);
         } else {
             Self::accept_vdmos_charges(circuit, histories.vdmos, step.0, step.2, step.1);
+            Self::accept_jfet_charges(circuit, histories.jfet, step.0, step.2, step.1, false);
         }
         histories.finish_step(step.1);
     }
@@ -1517,14 +1537,21 @@ impl Engine {
             bjt_history.pass_step(dt);
         }
 
-        Self::accept_jfet_history(
-            circuit,
-            jfet_history,
-            accepted_solution,
-            coeff,
-            dt,
-            suppress_gate_charge_history,
-        );
+        if let Some(load) = network_load.filter(|load| {
+            !suppress_gate_charge_history && load.holds_channels_at(accepted_solution, dt)
+        }) {
+            load.accept_jfets(circuit, jfet_history);
+            jfet_history.pass_step(dt);
+        } else {
+            Self::accept_jfet_history(
+                circuit,
+                jfet_history,
+                accepted_solution,
+                coeff,
+                dt,
+                suppress_gate_charge_history,
+            );
+        }
 
         if let Some(event) = physical_event {
             physical_event::diodes::commit(diode_history, &event.diodes);

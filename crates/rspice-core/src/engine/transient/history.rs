@@ -125,6 +125,11 @@ pub(in crate::engine) struct JfetTransientHistory {
 
 pub(super) use crate::numerics::integration::TwoTerminalChargeHistory as DiodeTransientHistory;
 impl JfetTransientHistory {
+    /// Move the clock past an accepted step of `dt`.
+    pub(super) fn pass_step(&mut self, dt: Value) {
+        self.accepted_dt_prev_prev = std::mem::replace(&mut self.accepted_dt_prev, dt);
+    }
+
     /// Canonical wire order, shared by shape validation, parsing and writing.
     pub(super) fn columns(&self) -> [(&'static str, &[Value]); 24] {
         [

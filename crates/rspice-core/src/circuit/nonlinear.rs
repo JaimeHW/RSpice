@@ -560,13 +560,13 @@ impl CircuitData {
 
     /// Whether the residual of the transient is the sum of the currents of
     /// resistors, capacitors, sources and any diodes, classic MOS transistors,
-    /// Gummel-Poon transistors that carry what their junctions do, VDMOS
-    /// transistors of ordinary cards, and switches between two resistances, and
-    /// of the voltages of linear windings: the ordinary RC network of
-    /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
-    /// carrying its own charge current, and any inductors, coupled in pairs or
-    /// not. A behavioral source is one of the sources where it is a compiled
-    /// function of the unknowns and the time alone.
+    /// Gummel-Poon transistors that carry what their junctions do, VDMOS and
+    /// junction field-effect transistors of ordinary cards, and switches
+    /// between two resistances, and of the voltages of linear windings: the
+    /// ordinary RC network of [`Self::has_repeatable_diode_transient_load`]
+    /// with every capacitor carrying its own charge current, and any inductors,
+    /// coupled in pairs or not. A behavioral source is one of the sources where
+    /// it is a compiled function of the unknowns and the time alone.
     pub(crate) fn has_network_transient_load(&self) -> bool {
         let inductors = &self.inductors;
         self.only_family_on_linear_network(OrdinaryRcLoadFamily::DiodeAndClassicMos)
@@ -638,6 +638,8 @@ impl CircuitData {
                 && (self.bjts.devices.iter()).all(|bjt| bjt.gummel_poon_card().is_some());
         let vdmos = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
             && (self.vdmoses.devices.iter()).all(|vdmos| vdmos.load_card().is_some());
+        let jfet = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
+            && (self.jfets.iter()).all(|jfet| jfet.load_card().is_some());
 
         (diodes || self.diodes.is_empty())
             && (bipolar || self.bjts.is_empty())
@@ -650,7 +652,7 @@ impl CircuitData {
             && self.bsim3v3.is_empty()
             && (family == OrdinaryRcLoadFamily::Bsim4 || self.bsim4v8.is_empty())
             && (vdmos || self.vdmoses.is_empty())
-            && self.jfets.is_empty()
+            && (jfet || self.jfets.is_empty())
             && self.xyce_memristors.is_empty()
             && (switched_resistors || (self.vswitches.is_empty() && self.iswitches.is_empty()))
             && self.generic_switches.is_empty()

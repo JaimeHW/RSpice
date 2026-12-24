@@ -15,7 +15,7 @@ use super::truncation::KeptTruncation;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::device::SwitchNonlinearState;
-use crate::device::mosfet::VdmosStand;
+use crate::device::mosfet::{JfetStand, VdmosStand};
 use crate::device::semiconductor::{DiodeNonlinearState, JunctionStand};
 use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
 
@@ -119,6 +119,7 @@ pub(super) struct QuietSteps {
     settled: Vec<DiodeNonlinearState>,
     bipolars: Vec<JunctionStand>,
     vdmoses: Vec<VdmosStand>,
+    jfets: Vec<JfetStand>,
     switches: Vec<SwitchNonlinearState>,
     /// Where the solver stood before the first solve of the step being tried,
     /// once there is one.
@@ -136,6 +137,7 @@ impl QuietSteps {
             settled: Vec::new(),
             bipolars: Vec::new(),
             vdmoses: Vec::new(),
+            jfets: Vec::new(),
             switches: Vec::new(),
             solver: None,
             pivots: None,
@@ -236,6 +238,9 @@ impl QuietSteps {
         }
         for (vdmos, stand) in circuit.vdmoses.devices.iter_mut().zip(&self.vdmoses) {
             vdmos.return_to(stand);
+        }
+        for (jfet, stand) in circuit.jfets.iter_mut().zip(&self.jfets) {
+            jfet.return_to(stand);
         }
         circuit.restore_switch_states(&self.switches);
         circuit.behavioral_sources.forget_exact_constraints();
@@ -344,6 +349,8 @@ impl QuietSteps {
                 .iter()
                 .map(crate::device::Vdmos::stand),
         );
+        self.jfets.clear();
+        (self.jfets).extend(circuit.jfets.iter().map(crate::device::Jfet::stand));
         circuit.switch_states_into(&mut self.switches);
 
         let criteria = engine.transient_device_convergence_criteria();
@@ -352,6 +359,7 @@ impl QuietSteps {
             diode: &*state.histories.diode,
             mosfet: &*state.histories.mosfet,
             vdmos: &*state.histories.vdmos,
+            jfet: &*state.histories.jfet,
         };
         loop {
             if *iterations == engine.transient_newton_iteration_budget(false) {
@@ -499,13 +507,25 @@ impl QuietSteps {
                 .flatten()
                 .filter(usable)
         };
+        let jfet_limit = if circuit.jfets.is_empty() {
+            None
+        } else {
+            let widths = (
+                history.jfet.accepted_dt_prev,
+                history.jfet.accepted_dt_prev_prev,
+            );
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            load.jfet_truncation_limit(candidate, dt, history.jfet, truncation)
+                .flatten()
+                .filter(usable)
+        };
         // Without it the loop weighs the step by its estimate of the voltages.
         if !Engine::ngspice_device_truncation_covers_transient_lte(
             circuit,
             capacitor_limit,
             inductor_limit,
             bipolar_limit,
-            None,
+            jfet_limit,
             diode_limit,
             None,
             vdmos_limit,
@@ -529,7 +549,10 @@ impl QuietSteps {
                 Engine::min_truncation_limit(capacitor_limit, inductor_limit),
                 Engine::min_truncation_limit(
                     diode_limit,
-                    Engine::min_truncation_limit(bipolar_limit, vdmos_limit),
+                    Engine::min_truncation_limit(
+                        bipolar_limit,
+                        Engine::min_truncation_limit(vdmos_limit, jfet_limit),
+                    ),
                 ),
             ),
             Engine::min_truncation_limit(
@@ -847,6 +870,28 @@ C1 out 0 1n
 .end
 ";
 
+    const JUNCTIONS: &str = "\
+Junction transistor amplifier and chopper
+VDD p 0 15
+VNN n 0 -10
+VIN in 0 SIN(0 .5 2meg)
+VG c 0 PULSE(-8 0 20n 10n 10n 180n 500n)
+RG in g 10k
+J1 d g s low
+RD p d 2k
+RS s 0 500
+CS s 0 1n
+CC d o 100p
+RL o 0 10k
+J2 o c q low
+RQ q 0 1k
+J3 0 o f high 2
+RF p f 3k
+.model low NJF(VTO=-2 BETA=2m LAMBDA=.02 RD=20 RS=15 CGS=5p CGD=3p PB=.8 IS=10f B=.9)
+.model high PJF(VTO=-2 BETA=1m LAMBDA=.03 CGS=6p CGD=4p IS=20f)
+.end
+";
+
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, the step proposal, histories and
     /// controllers its checkpoints hold, and the count of its iterations and
@@ -879,6 +924,7 @@ C1 out 0 1n
             (AMPLIFIER, true),
             (CHOPPER, true),
             (FOLLOWERS, true),
+            (JUNCTIONS, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),

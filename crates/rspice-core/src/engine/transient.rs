@@ -1222,6 +1222,7 @@ mod channel_load;
 mod derivative_chains;
 mod energy_ledger;
 mod interpolant;
+mod jfet_load;
 mod load_rows;
 mod network_load;
 mod quiet_step;
@@ -11004,6 +11005,7 @@ impl Engine {
                             diode: &diode_history,
                             mosfet: &mosfet_history,
                             vdmos: &vdmos_history,
+                            jfet: &jfet_history,
                         },
                         &new_solution,
                         &mut matrix,
@@ -11798,6 +11800,7 @@ impl Engine {
                                             diode: &diode_history,
                                             mosfet: &mosfet_history,
                                             vdmos: &vdmos_history,
+                                            jfet: &jfet_history,
                                         },
                                         enforce_device_convergence
                                             .then(|| self.transient_device_convergence_criteria()),
@@ -12541,19 +12544,39 @@ impl Engine {
                 && !first_accepted_transient_step
                 && !circuit.jfets.is_empty()
             {
-                Self::jfet_ngspice_truncation_limit(
-                    &circuit,
-                    &new_solution,
-                    truncation_step,
-                    &jfet_history,
-                    suppress_gate_charge,
-                    NgspiceTruncationTolerances {
-                        reltol: transient_lte_reltol,
-                        current_abstol: self.current_abstol(),
-                        charge_abstol: self.charge_abstol(),
-                        trtol: self.transient_trtol(),
-                    },
-                )
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                let kept = network_load
+                    .as_ref()
+                    .filter(|_| !suppress_gate_charge)
+                    .and_then(|load| {
+                        let widths = (
+                            jfet_history.accepted_dt_prev,
+                            jfet_history.accepted_dt_prev_prev,
+                        );
+                        let truncation =
+                            NgspiceChargeTruncationContext::of(truncation_step, widths, tolerances);
+                        load.jfet_truncation_limit(
+                            &new_solution,
+                            truncation_step.dt,
+                            &jfet_history,
+                            truncation.as_ref(),
+                        )
+                    });
+                kept.unwrap_or_else(|| {
+                    Self::jfet_ngspice_truncation_limit(
+                        &circuit,
+                        &new_solution,
+                        truncation_step,
+                        &jfet_history,
+                        suppress_gate_charge,
+                        tolerances,
+                    )
+                })
                 .filter(|limit| limit.is_finite() && *limit > 0.0)
             } else {
                 None
