@@ -921,6 +921,9 @@ pub struct Capacitors {
     /// evaluates it. Keeping this separate from the numeric capacitance
     /// preserves the existing companion-model storage layout.
     pub value_expressions: Vec<Option<SolutionDependentCapacitor>>,
+    /// The capacitors that have a value expression. A step asks several times
+    /// whether there is one, and visits only these.
+    expression_valued: Vec<usize>,
     /// Accepted state aligned with `value_expressions`; static capacitors
     /// carry `None`.
     pub value_expression_states: Vec<Option<SolutionDependentCapacitorState>>,
@@ -1121,16 +1124,7 @@ impl Capacitors {
         value_expression: SolutionDependentCapacitor,
     ) {
         self.add(name, node_pos, node_neg, capacitance);
-        *self
-            .value_expressions
-            .last_mut()
-            .expect("capacitor expression storage follows capacitor storage") =
-            Some(value_expression);
-        *self
-            .value_expression_states
-            .last_mut()
-            .expect("capacitor expression state follows capacitor storage") =
-            Some(SolutionDependentCapacitorState::default());
+        self.give_last_a_value_expression(value_expression);
     }
 
     /// Add a solution-dependent capacitor with a device-line `IC=` seed.
@@ -1158,16 +1152,18 @@ impl Capacitors {
             }
             None => self.add_with_ic(name, node_pos, node_neg, capacitance, ic),
         }
-        *self
+        self.give_last_a_value_expression(value_expression);
+    }
+
+    fn give_last_a_value_expression(&mut self, value_expression: SolutionDependentCapacitor) {
+        let index = self
             .value_expressions
-            .last_mut()
-            .expect("capacitor expression storage follows capacitor storage") =
-            Some(value_expression);
-        *self
-            .value_expression_states
-            .last_mut()
-            .expect("capacitor expression state follows capacitor storage") =
-            Some(SolutionDependentCapacitorState::default());
+            .len()
+            .checked_sub(1)
+            .expect("capacitor expression storage follows capacitor storage");
+        self.value_expressions[index] = Some(value_expression);
+        self.value_expression_states[index] = Some(SolutionDependentCapacitorState::default());
+        self.expression_valued.push(index);
     }
 
     /// Bind all retained solution-dependent capacitance expressions to the
@@ -1575,7 +1571,8 @@ impl Capacitors {
             ));
         }
 
-        for index in 0..self.stamps.len() {
+        for position in 0..self.expression_valued.len() {
+            let index = self.expression_valued[position];
             let Some(expression) = self.value_expression(index) else {
                 continue;
             };
@@ -1784,7 +1781,8 @@ impl Capacitors {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        for index in 0..self.stamps.len() {
+        for position in 0..self.expression_valued.len() {
+            let index = self.expression_valued[position];
             let Some(expression) = self.value_expression(index) else {
                 continue;
             };
@@ -1939,7 +1937,7 @@ impl Capacitors {
     /// Whether any retained capacitor value must be evaluated from the trial
     /// circuit solution rather than treated as a fixed numeric value.
     pub fn has_solution_dependent_values(&self) -> bool {
-        self.value_expressions.iter().any(Option::is_some)
+        !self.expression_valued.is_empty()
     }
 
     /// Whether any capacitance reads the solution, so that its step
