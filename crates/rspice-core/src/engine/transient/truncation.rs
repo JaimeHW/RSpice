@@ -217,6 +217,59 @@ pub(super) struct NgspiceChargeTruncationContext {
     current_abstol: Value,
     charge_abstol: Value,
     trtol: Value,
+    ample: Option<AmpleStep>,
+}
+
+/// What a charge must stay under to allow twice the step taken, which is as
+/// far as a step grows: the third divided difference and its bound, both times
+/// the product of the spans, so that no charge needs a division or a root to
+/// be found harmless.
+#[derive(Clone, Copy)]
+struct AmpleStep {
+    /// The weights of the two second differences.
+    latest: Value,
+    earlier: Value,
+    /// What rounding can make of the difference, for a charge of one.
+    rounding: Value,
+    /// The bound of the difference, for an error of one in the charge.
+    bound: Value,
+}
+
+impl AmpleStep {
+    /// None where a product of the spans or tolerances could leave the range
+    /// of doubles, or the least error of a rate does not allow twice the step
+    /// by itself.
+    fn new(
+        [dt, prev_dt, prev_prev_dt]: [Value; 3],
+        [first_span, second_span, total_span]: [Value; 3],
+        factor: Value,
+        tolerances: &NgspiceTruncationTolerances,
+    ) -> Option<Self> {
+        let between = |value: Value, least: Value, most: Value| value >= least && value <= most;
+        let NgspiceTruncationTolerances {
+            reltol,
+            current_abstol,
+            charge_abstol,
+            trtol,
+        } = *tolerances;
+        let spans = [dt, prev_dt, prev_prev_dt];
+        (spans.into_iter().all(|span| between(span, 1.0e-30, 1.0e30))
+            && between(reltol, 0.0, 1.0)
+            && between(current_abstol, 1.0e-100, 1.0e100)
+            && between(charge_abstol, 0.0, 1.0e100)
+            && between(trtol, 5.0 * dt * dt, 1.0e50))
+        .then(|| {
+            let latest = prev_prev_dt * second_span;
+            let earlier = dt * first_span;
+            let product = prev_dt * prev_prev_dt * first_span * second_span * total_span;
+            Self {
+                latest,
+                earlier,
+                rounding: 2.0e-14 * (first_span * latest + second_span * earlier),
+                bound: (1.0 - 1.0e-9) * trtol * product / (4.0 * dt * dt * factor),
+            }
+        })
+    }
 }
 
 impl NgspiceChargeTruncationContext {
@@ -268,6 +321,17 @@ impl NgspiceChargeTruncationContext {
         } else {
             (0.0, first_span)
         };
+        let factor = Engine::ngspice_vbic_truncation_factor(method, order);
+        let ample = (order >= 2)
+            .then(|| {
+                AmpleStep::new(
+                    [dt, prev_dt, prev_prev_dt],
+                    [first_span, second_span, total_span],
+                    factor,
+                    &tolerances,
+                )
+            })
+            .flatten();
 
         Some(Self {
             dt,
@@ -277,11 +341,12 @@ impl NgspiceChargeTruncationContext {
             second_span,
             total_span,
             order,
-            factor: Engine::ngspice_vbic_truncation_factor(method, order),
+            factor,
             reltol,
             current_abstol,
             charge_abstol,
             trtol,
+            ample,
         })
     }
 
@@ -294,6 +359,29 @@ impl NgspiceChargeTruncationContext {
         volttol.max(chargetol)
     }
 
+    /// Whether a charge of the size `charge` and the rate `rate` allows twice
+    /// this step for certain: [`Self::limit`]'s arithmetic gives no less then.
+    #[inline]
+    fn allows_twice_the_step(&self, samples: &ChargeSamples, charge: Value, rate: Value) -> bool {
+        let Some(ample) = &self.ample else {
+            return false;
+        };
+        let latest = samples.q_curr - samples.q_prev;
+        let middle = samples.q_prev - samples.q_prev_prev;
+        let earliest = samples.q_prev_prev - samples.q_prev_prev_prev;
+        let difference = (latest * self.prev_dt - middle * self.dt) * ample.latest
+            - (middle * self.prev_prev_dt - earliest * self.prev_dt) * ample.earlier;
+        let largest = charge
+            .max(samples.q_prev_prev.abs())
+            .max(samples.q_prev_prev_prev.abs());
+        let error = (self.dt * (self.current_abstol + self.reltol * rate))
+            .max(self.reltol * charge.max(self.charge_abstol));
+        largest.max(rate) < 1.0e100
+            && difference.abs() + ample.rounding * largest <= ample.bound * error
+    }
+
+    /// The step a charge allows, or twice this one where it allows more: a
+    /// step grows no further.
     #[inline]
     fn limit(&self, samples: ChargeSamples) -> Option<Value> {
         let ChargeSamples {
@@ -304,10 +392,12 @@ impl NgspiceChargeTruncationContext {
             cq_curr,
             cq_prev,
         } = samples;
-        let tol = self.tolerance(
-            q_curr.abs().max(q_prev.abs()),
-            cq_curr.abs().max(cq_prev.abs()),
-        );
+        let charge = q_curr.abs().max(q_prev.abs());
+        let rate = cq_curr.abs().max(cq_prev.abs());
+        if self.allows_twice_the_step(&samples, charge, rate) {
+            return Some(2.0 * self.dt);
+        }
+        let tol = self.tolerance(charge, rate);
         if !tol.is_finite() || tol <= 0.0 {
             return None;
         }
@@ -370,12 +460,16 @@ impl NgspiceChargeTruncationContext {
     ) -> Option<Value> {
         let limit = self.limit(samples)?;
         if let Some((rel, abs)) = interpolation {
+            let budget = 8.
+                * (rel * samples.q_curr.abs().max(samples.q_prev.abs()) + abs * coefficient.abs());
+            let change = (samples.cq_curr - samples.cq_prev).abs();
+            if change * self.dt <= 0.25 * budget {
+                return Some(limit);
+            }
             let earlier = (samples.q_prev - samples.q_prev_prev) / self.prev_dt;
             let latest = (samples.q_curr - samples.q_prev) / self.dt;
             let between = 2. * self.dt * (latest - earlier).abs() / (self.dt + self.prev_dt);
-            let change = (samples.cq_curr - samples.cq_prev).abs().min(between);
-            let budget = 8.
-                * (rel * samples.q_curr.abs().max(samples.q_prev.abs()) + abs * coefficient.abs());
+            let change = change.min(between);
             // A step grows at most twofold. Also limit the proposed next
             // interval, avoiding a rejection on every smooth growth step.
             if change * self.dt > 0.25 * budget && budget > 0. {
@@ -3678,15 +3772,95 @@ mod tests {
                                 trtol: 7.0,
                             },
                         );
+                        // A step grows at most twofold.
                         assert_eq!(
-                            actual.map(Value::to_bits),
-                            expected.map(Value::to_bits),
+                            actual.map(|limit| limit.min(2.0 * dt).to_bits()),
+                            expected.map(|limit| limit.min(2.0 * dt).to_bits()),
                             "method={method:?} order={trap_order} dts=({dt},{prev_dt},{prev_prev_dt}) state=({q0},{q1},{q2},{q3},{cq0},{cq1})",
                         );
                     }
                 }
             }
         }
+    }
+
+    /// The test without divisions never lets a charge pass that the divided
+    /// differences hold back, however close to twice the step they come, and
+    /// spares the most of those that allow it.
+    #[test]
+    fn a_charge_found_harmless_allows_twice_the_step() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as Value / (1_u64 << 53) as Value
+        };
+        let (mut allowed, mut found, mut close) = (0, 0, 0);
+        for round in 0..200_000 {
+            let dt = 10.0_f64.powf(-15.0 + 12.0 * random());
+            let prev_dt = dt * 10.0_f64.powf(2.0 * random() - 1.0);
+            let prev_prev_dt = prev_dt * 10.0_f64.powf(2.0 * random() - 1.0);
+            let tolerances = NgspiceTruncationTolerances {
+                reltol: [1.0e-3, 1.0e-6, 0.0][round % 3],
+                current_abstol: 1.0e-12,
+                charge_abstol: 1.0e-14,
+                trtol: 7.0,
+            };
+            // A parabola through the times of the four charges, and a third
+            // difference about as large as twice the step allows.
+            let size = 10.0_f64.powf(-18.0 + 12.0 * random());
+            let (slope, bend) = (2.0 * random() - 1.0, 2.0 * random() - 1.0);
+            let span = dt + prev_dt + prev_prev_dt;
+            let rate = size * slope / span;
+            let error = (tolerances.current_abstol + tolerances.reltol * rate.abs())
+                .max(tolerances.reltol * size.max(tolerances.charge_abstol) / dt);
+            let third = 7.0 * error / (4.0 * dt * dt * 0.083) * (0.5 + random());
+            let at = |time: Value| {
+                size * (0.5 + slope * time / span + bend * (time / span).powi(2))
+                    + third * time * (time + dt) * (time + dt + prev_dt)
+            };
+            let samples = ChargeSamples {
+                q_curr: at(0.0),
+                q_prev: at(-dt),
+                q_prev_prev: at(-dt - prev_dt),
+                q_prev_prev_prev: at(-span),
+                cq_curr: rate,
+                cq_prev: 0.9 * rate,
+            };
+            for method in [IntegrationMethod::Trapezoidal, IntegrationMethod::Gear2] {
+                let expected = reference_charge_truncation_limit(
+                    samples,
+                    dt,
+                    prev_dt,
+                    prev_prev_dt,
+                    method,
+                    2,
+                    tolerances,
+                )
+                .expect("finite charges have a limit");
+                let context = NgspiceChargeTruncationContext::new(
+                    dt,
+                    prev_dt,
+                    prev_prev_dt,
+                    method,
+                    2,
+                    tolerances,
+                )
+                .expect("positive steps");
+                let actual = context.limit(samples).expect("finite charges have a limit");
+                assert_eq!(
+                    actual.min(2.0 * dt).to_bits(),
+                    expected.min(2.0 * dt).to_bits(),
+                    "{method:?} {dt} {prev_dt} {prev_prev_dt}"
+                );
+                allowed += usize::from(expected >= 2.0 * dt);
+                found += usize::from(expected >= 2.0 * dt && actual == 2.0 * dt);
+                close += usize::from((expected / dt - 2.0).abs() < 0.05);
+            }
+        }
+        assert!(close > 1_000, "{close} charges near the bound");
+        assert!(10 * found > 9 * allowed, "{found} of {allowed} found");
     }
 
     #[test]
