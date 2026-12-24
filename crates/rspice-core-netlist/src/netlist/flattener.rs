@@ -44,8 +44,8 @@ use super::{
     InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParametricValue, ParseError,
     ParseWithAbortError, RandomState, SourceMultiplicity, SourceSpec, StartupDirectiveDisposition,
     StartupDirectiveEntry, StartupDirectiveRecord, StartupDirectiveScope, StateMachine,
-    SubcircuitDef, UndefinedSubcircuitError, ensure_parse_not_aborted, finish_non_aborting_parse,
-    poll_parse_abort, validate_mutual_inductor_references,
+    SubcircuitDef, UndefinedInstanceValueError, UndefinedSubcircuitError, ensure_parse_not_aborted,
+    finish_non_aborting_parse, poll_parse_abort, validate_mutual_inductor_references,
 };
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -4928,7 +4928,11 @@ impl<'a> Flattener<'a> {
                 }
                 Ok(())
             };
-            for (_, value) in params.iter_mut() {
+            for (name, value) in params.iter_mut() {
+                let resolve = |value: &mut ParametricValue| {
+                    resolve(value)
+                        .map_err(|error| in_instance_value(element_path, name, value, error))
+                };
                 if let ParametricValue::Array(elements) = value {
                     for element in elements {
                         resolve(element)?;
@@ -6013,8 +6017,12 @@ fn resolve_subcircuit_instance_params(
                         progress = true;
                     }
                     Err(ParseWithAbortError::Aborted) => return Err(ParseWithAbortError::Aborted),
-                    Err(ParseWithAbortError::Parse(err)) => {
-                        first_error.get_or_insert(err);
+                    Err(error) => {
+                        if first_error.is_none() {
+                            let error =
+                                in_instance_value(qualified_instance_name, &name, &value, error);
+                            first_error = Some(error.into_refusal()?);
+                        }
                         unresolved.push((name, value));
                     }
                 }
@@ -6422,6 +6430,29 @@ fn in_instance(path: &str, error: ParseWithAbortError) -> ParseWithAbortError {
             .into()
         }
         error => error,
+    }
+}
+
+/// `error`, raised by the value the instance at `path` gives `parameter`,
+/// naming both where the value reads a parameter nothing defines.
+fn in_instance_value(
+    path: &str,
+    parameter: &str,
+    value: &ParametricValue,
+    error: ParseWithAbortError,
+) -> ParseWithAbortError {
+    match (error, value) {
+        (
+            ParseWithAbortError::Parse(ParseError::UndefinedParameter(missing)),
+            ParametricValue::Expression(expression),
+        ) => ParseError::UndefinedInstanceValue(Box::new(UndefinedInstanceValueError {
+            qualified_instance_name: path.to_owned(),
+            parameter_name: parameter.to_owned(),
+            expression: expression.clone(),
+            missing,
+        }))
+        .into(),
+        (error, _) => error,
     }
 }
 

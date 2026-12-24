@@ -130,8 +130,13 @@ pub(super) fn name_untaken_definition(
     instance: &str,
     element: &str,
 ) -> ParseWithAbortError {
-    let ParseWithAbortError::Parse(ParseError::UndefinedParameter(name)) = &error else {
+    let ParseWithAbortError::Parse(refusal) = &error else {
         return error;
+    };
+    let name = match refusal {
+        ParseError::UndefinedParameter(name) => name,
+        ParseError::UndefinedInstanceValue(value) => &value.missing,
+        _ => return error,
     };
     let mut branches = subckt.body.branches().into_iter();
     let defined = branches.any(|branch| {

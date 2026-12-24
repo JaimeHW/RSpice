@@ -1959,6 +1959,7 @@ use rspice_core::netlist::SynthesizedTransferForm as _;
 use rspice_core::netlist::TerminalCurrentProbe as _;
 use rspice_core::netlist::TopologyReduction as _;
 use rspice_core::netlist::TransientNoiseConfig as _;
+use rspice_core::netlist::UndefinedInstanceValueError as _;
 use rspice_core::netlist::UndefinedMutualInductorReferenceError as _;
 use rspice_core::netlist::UndefinedSubcircuitError as _;
 use rspice_core::netlist::UnreadSourceReason as _;

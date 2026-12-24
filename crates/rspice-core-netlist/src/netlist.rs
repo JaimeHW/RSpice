@@ -711,6 +711,23 @@ pub struct UnresolvedSubcircuitParameterError {
     pub reason: String,
 }
 
+/// A value written on an instance's line reads a parameter nothing defines
+/// where the instance stands.
+///
+/// The bare `Undefined parameter: ABC` names a word the deck may hold in many
+/// places; the instance and the parameter it was given to are kept typed, so
+/// a host can take the reader to the one that is wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "Undefined parameter: {missing} (instance {qualified_instance_name}, {parameter_name}={expression})"
+)]
+pub struct UndefinedInstanceValueError {
+    pub qualified_instance_name: String,
+    pub parameter_name: String,
+    pub expression: String,
+    pub missing: String,
+}
+
 /// A mutual-inductor card references an inductor that is not defined in the
 /// same netlist scope.
 ///
@@ -946,6 +963,9 @@ pub enum ParseError {
     UnresolvedSubcircuitParameter(Box<UnresolvedSubcircuitParameterError>),
 
     #[error(transparent)]
+    UndefinedInstanceValue(Box<UndefinedInstanceValueError>),
+
+    #[error(transparent)]
     UndefinedMutualInductorReference(Box<UndefinedMutualInductorReferenceError>),
 
     #[error(transparent)]
@@ -1049,6 +1069,7 @@ impl ParseError {
             | Self::GlobalSubcircuitPortBinding(_)
             | Self::UndefinedSubcircuit(_)
             | Self::UnresolvedSubcircuitParameter(_)
+            | Self::UndefinedInstanceValue(_)
             | Self::OutputSymbolValidation(_)
             | Self::OutputExpressionValidation(_)
             | Self::StartupDirectiveConflict(_)
