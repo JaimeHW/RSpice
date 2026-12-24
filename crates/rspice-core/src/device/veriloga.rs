@@ -148,9 +148,11 @@ pub struct VerilogADevices {
     /// The instances with a `slew` operator, which follow the Newton solve of
     /// a time step iterate by iterate.
     rate_limited: Vec<usize>,
-    /// What the latest rollback replaced, whose buffers the next image to
-    /// roll back to takes over.
-    displaced: Option<Box<VerilogADevices>>,
+    /// Images done with, whose buffers the next ones to roll back to take
+    /// over.
+    spare: SpareImages,
+    /// Of an image: where it goes when it is done with.
+    returns_to: Option<SpareImages>,
     /// Of the image of an attempted time step
     /// ([`Self::refresh_attempt_image`]): which instances it holds, one after
     /// the other in [`Self::devices`]. `None` where it holds them all.
@@ -159,6 +161,33 @@ pub struct VerilogADevices {
     /// out where it is put back.
     #[cfg(debug_assertions)]
     taken_from: Vec<VerilogADevice>,
+}
+
+/// The images of a collection that nothing will be rolled back to any more.
+///
+/// A solver holds several at a time, one inside the span of another, and puts
+/// back only some of them. Each is taken from here before a new one is made,
+/// so there are never more than it held at once. A copy in the buffers of an
+/// earlier image writes the few values that changed since, where a new one
+/// allocates and writes every vector of every instance.
+#[derive(Debug, Default, Clone)]
+struct SpareImages(std::sync::Arc<std::sync::Mutex<Vec<VerilogADevices>>>);
+
+impl SpareImages {
+    fn images(&self) -> std::sync::MutexGuard<'_, Vec<VerilogADevices>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Drop for VerilogADevices {
+    fn drop(&mut self) {
+        if let Some(spare) = self.returns_to.take() {
+            let image = std::mem::take(self);
+            spare.images().push(image);
+        }
+    }
 }
 
 /// Field by field, so that [`Clone::clone_from`] reuses every buffer of every
@@ -173,7 +202,8 @@ impl Clone for VerilogADevices {
             newton_currents_unsettled,
             source_corner,
             rate_limited,
-            displaced: _,
+            spare: _,
+            returns_to: _,
             held,
             #[cfg(debug_assertions)]
             taken_from,
@@ -185,7 +215,8 @@ impl Clone for VerilogADevices {
             newton_currents_unsettled: *newton_currents_unsettled,
             source_corner: *source_corner,
             rate_limited: rate_limited.clone(),
-            displaced: None,
+            spare: SpareImages::default(),
+            returns_to: None,
             held: held.clone(),
             #[cfg(debug_assertions)]
             taken_from: taken_from.clone(),
@@ -200,7 +231,8 @@ impl Clone for VerilogADevices {
             newton_currents_unsettled,
             source_corner,
             rate_limited,
-            displaced: _,
+            spare: _,
+            returns_to: _,
             held,
             #[cfg(debug_assertions)]
             taken_from,
@@ -671,13 +703,16 @@ impl VerilogADevices {
 
     /// An image of every instance to [`Self::roll_back`] to.
     pub(crate) fn rollback_image(&mut self) -> Self {
-        match self.displaced.take() {
+        let spare = self.spare.images().pop();
+        let mut image = match spare {
             Some(mut image) => {
-                (*image).clone_from(self);
-                *image
+                image.clone_from(self);
+                image
             }
             None => self.clone(),
-        }
+        };
+        image.returns_to = Some(self.spare.clone());
+        image
     }
 
     /// Make `self` the image of `live` to [`Self::roll_back`] to while a time
@@ -762,10 +797,10 @@ impl VerilogADevices {
         for &index in &self.rate_limited {
             image.devices.devices[index].continue_newton_solve_of(&self.devices[index]);
         }
-        let mut displaced = self.displaced.take().unwrap_or_default();
         std::mem::swap(self, &mut image);
-        *displaced = image;
-        self.displaced = Some(displaced);
+        std::mem::swap(&mut self.spare, &mut image.spare);
+        self.returns_to = None;
+        image.returns_to = Some(self.spare.clone());
     }
 
     /// Add a device to the collection
@@ -1752,7 +1787,7 @@ mod repeated_evaluation_tests {
                 devices.evaluate_at(&[trial]).unwrap();
                 devices.roll_back(image);
             }
-            assert!(devices.displaced.is_some());
+            assert_eq!(devices.spare.images().len(), 1);
             let mut stamps = Vec::new();
             for devices in [&mut devices, &mut undisturbed] {
                 let time = f64::from(point) * 1.0e-9;
