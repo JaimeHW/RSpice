@@ -638,6 +638,9 @@ pub struct MeasureStatement {
     pub fail_value: Option<Value>,
     /// Per-statement Xyce `PRINT=ALL|STDOUT|NONE` output policy.
     pub print_policy: MeasurePrintPolicy,
+    /// Include the interpolated values at off-grid MIN, MAX and PP window
+    /// boundaries. Resolved at the statement's source, including libraries.
+    pub interpolate_extrema_window_ends: bool,
 }
 
 impl MeasureStatement {

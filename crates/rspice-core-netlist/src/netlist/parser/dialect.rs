@@ -410,6 +410,21 @@ mod tests {
     }
 
     #[test]
+    fn extrema_bind_to_each_measurement_source() {
+        let netlist = with_sources(
+            "title\n.inc x.inc\n.meas dc parent max v(1) to=1.5\n.end\n",
+            None,
+            &[(
+                "x.inc",
+                ".meas dc child max v(1) to=1.5\n.options rspice_dialect=xyce\n",
+            )],
+        );
+        assert_eq!(netlist.measurements.len(), 2);
+        assert!(!netlist.measurements[0].interpolate_extrema_window_ends);
+        assert!(netlist.measurements[1].interpolate_extrema_window_ends);
+    }
+
+    #[test]
     fn dialect_of_a_repeated_include_depends_on_its_parent() {
         let deck = "title\n.inc local.inc\n.inc shared.inc\n.options rspice_dialect=xyce\n.end\n";
         let netlist = with_sources(

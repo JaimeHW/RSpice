@@ -1038,10 +1038,6 @@ pub struct MeasureEngine {
     /// The `D()`/`E()` operands of a transient run's cards, read as step
     /// functions on the run's exact event instants.
     events: Option<std::sync::Arc<events::EventOperands>>,
-    /// Whether a MIN, MAX or PP window end that falls between samples adds
-    /// the waveform's interpolated value there, as LTspice and QSPICE read
-    /// the window. ngspice and Xyce weigh only the samples inside it.
-    interpolate_extrema_window_ends: bool,
     /// The statements a streamed evaluation plans or has read, in place of evaluating them
     /// over the slices (see [`stream`]).
     streamed: Option<std::sync::Arc<stream::StreamedStatements>>,
@@ -1053,7 +1049,6 @@ impl MeasureEngine {
             measurements: Vec::new(),
             use_legacy_tran_trig_targ: false,
             events: None,
-            interpolate_extrema_window_ends: false,
             streamed: None,
         }
     }
@@ -1067,10 +1062,6 @@ impl MeasureEngine {
 
     pub(crate) fn set_use_legacy_tran_trig_targ(&mut self, enabled: bool) {
         self.use_legacy_tran_trig_targ = enabled;
-    }
-
-    pub(crate) fn set_interpolate_extrema_window_ends(&mut self, enabled: bool) {
-        self.interpolate_extrema_window_ends = enabled;
     }
 
     pub(crate) fn set_event_operands(
@@ -1492,8 +1483,8 @@ impl MeasureEngine {
                 output,
                 crossing,
                 rfc_level,
-            } => self.eval_min_max(
-                &measurement.name,
+            } => Self::eval_min_max(
+                measurement,
                 signal,
                 ExtremaRequest {
                     from: delayed_window_start(*from, *td, data.axis),
@@ -1512,8 +1503,8 @@ impl MeasureEngine {
                 output,
                 crossing,
                 rfc_level,
-            } => self.eval_min_max(
-                &measurement.name,
+            } => Self::eval_min_max(
+                measurement,
                 signal,
                 ExtremaRequest {
                     from: delayed_window_start(*from, *td, data.axis),
@@ -1531,8 +1522,8 @@ impl MeasureEngine {
                 td,
                 crossing,
                 rfc_level,
-            } => self.eval_pp(
-                &measurement.name,
+            } => Self::eval_pp(
+                measurement,
                 signal,
                 delayed_window_start(*from, *td, data.axis),
                 *to,
@@ -1932,12 +1923,12 @@ impl MeasureEngine {
     }
 
     fn eval_min_max(
-        &self,
-        name: &str,
+        measurement: &MeasureStatement,
         signal_name: &str,
         request: ExtremaRequest,
         data: MeasureData<'_, '_>,
     ) -> MeasureResult {
+        let name = measurement.name.as_str();
         let ExtremaRequest {
             from,
             to,
@@ -1967,7 +1958,13 @@ impl MeasureEngine {
             Some(Ok(window)) => window,
             Some(Err(absent)) => return MeasureResult::failed(name, &absent),
             None => samples
-                .chain(self.extrema_window_ends(time, signal, lower, upper))
+                .chain(Self::extrema_window_ends(
+                    measurement,
+                    time,
+                    signal,
+                    lower,
+                    upper,
+                ))
                 .collect(),
         };
         let mut selected: Option<(Value, Value)> = None;
@@ -1994,18 +1991,18 @@ impl MeasureEngine {
     }
 
     /// The interpolated `(axis, value)` at each finite window end that falls
-    /// strictly between two samples of a monotonic axis, when this engine
-    /// reads extrema windows as LTspice and QSPICE do. A nested DC sweep's
+    /// strictly between two samples of a monotonic axis, when the statement
+    /// includes interpolated endpoints. A nested DC sweep's
     /// repeating axis has no single place for an end, so it adds none.
     fn extrema_window_ends(
-        &self,
+        measurement: &MeasureStatement,
         axis: &[Value],
         signal: &[Value],
         lower: Value,
         upper: Value,
     ) -> Vec<(Value, Value)> {
         // A reversed window selects nothing, interpolated or not.
-        if !self.interpolate_extrema_window_ends || lower > upper {
+        if !measurement.interpolate_extrema_window_ends || lower > upper {
             return Vec::new();
         }
         let ascending = axis.windows(2).all(|pair| pair[0] <= pair[1]);
@@ -2031,14 +2028,14 @@ impl MeasureEngine {
     }
 
     fn eval_pp(
-        &self,
-        name: &str,
+        measurement: &MeasureStatement,
         signal_name: &str,
         from: Option<Value>,
         to: Option<Value>,
         crossing: Option<RiseFallCrossTracker>,
         data: MeasureData<'_, '_>,
     ) -> MeasureResult {
+        let name = measurement.name.as_str();
         let MeasureData {
             axis: time,
             signals,
@@ -2061,7 +2058,13 @@ impl MeasureEngine {
             Some(Ok(window)) => window,
             Some(Err(absent)) => return MeasureResult::failed(name, &absent),
             None => samples
-                .chain(self.extrema_window_ends(time, signal, lower, upper))
+                .chain(Self::extrema_window_ends(
+                    measurement,
+                    time,
+                    signal,
+                    lower,
+                    upper,
+                ))
                 .collect(),
         };
         let mut selected: Option<(Value, Value)> = None;
@@ -4146,6 +4149,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::Find {
                 signal: "Y".to_string(),
@@ -4172,6 +4176,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::Derivative {
                 signal: "Y".to_string(),
@@ -4338,6 +4343,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         });
         engine.add(MeasureStatement {
             name: "when".to_string(),
@@ -4354,6 +4360,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         });
 
         let results = engine.evaluate(&axis, &signals);
@@ -4570,6 +4577,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             goal: None,
             tolerance: None,
             name: "area".to_string(),
@@ -4606,6 +4614,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: match kind {
                 "INTEG" => MeasureType::Integ {
@@ -4702,6 +4711,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "average".to_string(),
             measure_type: MeasureType::Avg {
                 td: None,
@@ -4731,6 +4741,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::Integ {
                 td: None,
@@ -4764,6 +4775,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "rms".to_string(),
             measure_type: MeasureType::Rms {
                 td: None,
@@ -4793,6 +4805,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "maximum".to_string(),
             measure_type: MeasureType::Max {
                 td: None,
@@ -4811,6 +4824,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "peak_to_peak".to_string(),
             measure_type: MeasureType::PeakToPeak {
                 td: None,
@@ -4848,6 +4862,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type,
             analysis: "DC".to_string(),
@@ -4907,9 +4922,9 @@ mod tests {
         signals.insert("V(1)".to_string(), &values);
         let evaluate = |interpolate: bool| {
             let mut engine = MeasureEngine::new();
-            engine.set_interpolate_extrema_window_ends(interpolate);
-            for statement in &statements {
-                engine.add(statement.clone());
+            for mut statement in statements.iter().cloned() {
+                statement.interpolate_extrema_window_ends = interpolate;
+                engine.add(statement);
             }
             engine
                 .evaluate(&axis, &signals)
@@ -4933,6 +4948,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type,
             analysis: "TRAN".to_string(),
@@ -5004,6 +5020,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::OnOff {
                 statistic,
@@ -5063,6 +5080,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::Fourier {
                 signal: "V(1)".to_string(),
@@ -5117,6 +5135,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type,
             analysis: "TRAN".to_string(),
@@ -5192,6 +5211,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "peak_frequency".to_string(),
             measure_type: MeasureType::Max {
                 td: None,
@@ -5222,6 +5242,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "peak".to_string(),
             measure_type: MeasureType::Max {
                 td: None,
@@ -5328,6 +5349,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "bad_param".to_string(),
             measure_type: MeasureType::Param {
                 expression: MeasureExpression::expression("sqrt(-1)"),
@@ -5377,6 +5399,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "derived".to_string(),
             measure_type: MeasureType::Param {
                 expression: MeasureExpression::expression("peak"),
@@ -5389,6 +5412,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "raw_derived".to_string(),
             measure_type: MeasureType::Param {
                 expression: MeasureExpression::raw_reference("peak"),
@@ -5444,6 +5468,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         }
     }
 
@@ -5628,6 +5653,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::When {
                 condition: WhenCondition {
@@ -5679,6 +5705,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "event_axis".to_string(),
             measure_type: MeasureType::When {
                 condition: when.clone(),
@@ -5695,6 +5722,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "found_value".to_string(),
             measure_type: MeasureType::Find {
                 signal: "FOUND".to_string(),
@@ -5732,6 +5760,7 @@ mod tests {
                     default_value: None,
                     fail_value: None,
                     print_policy: MeasurePrintPolicy::All,
+                    interpolate_extrema_window_ends: false,
                     name: name.to_string(),
                     measure_type: MeasureType::When {
                         condition: WhenCondition {
@@ -5780,6 +5809,7 @@ mod tests {
                     default_value: None,
                     fail_value: None,
                     print_policy: MeasurePrintPolicy::All,
+                    interpolate_extrema_window_ends: false,
                     name: name.to_string(),
                     measure_type: MeasureType::When {
                         condition: WhenCondition {
@@ -6017,6 +6047,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "inherited_td".to_string(),
             measure_type: MeasureType::Delay {
                 from: None,
@@ -6043,6 +6074,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "last_is_signed".to_string(),
             measure_type: MeasureType::Delay {
                 from: None,
@@ -6069,6 +6101,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: "second_from_last".to_string(),
             measure_type: MeasureType::Delay {
                 from: None,
@@ -6117,6 +6150,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type: MeasureType::Delay {
                 trig,
@@ -6238,6 +6272,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         };
         let mut engine = MeasureEngine::new();
         engine.add(statement("filtered", "ZERO", None, None, 0.0, 1.0, 2.0));
@@ -6415,6 +6450,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         };
         let axis = [10.0, 20.0, 30.0];
         let values = [2.0, 5.0, 3.0];
@@ -6464,6 +6500,7 @@ mod tests {
             default_value: None,
             fail_value: None,
             print_policy: MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
         }
     }
 

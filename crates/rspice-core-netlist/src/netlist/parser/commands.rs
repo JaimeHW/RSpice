@@ -4290,6 +4290,10 @@ pub(super) fn parse_meas_command(
         default_value: statement_options.default_value,
         fail_value: statement_options.fail_value,
         print_policy: statement_options.print_policy,
+        // LTspice and QSPICE include off-grid endpoints. Xyce and ngspice
+        // consider only samples inside the window.
+        interpolate_extrema_window_ends: spice_dialect
+            == crate::config::SpiceDialect::BestAvailable,
     })
 }
 

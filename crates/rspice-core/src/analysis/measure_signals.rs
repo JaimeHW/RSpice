@@ -6894,7 +6894,6 @@ fn evaluate_noise_measurements_with_parameters(
         equation_default: -1.0,
         use_legacy_tran_trig_targ: false,
         events: None,
-        interpolate_extrema_window_ends: measures_interpolate_extrema_window_ends(netlist),
         streamed: None,
     };
     let mut results = match &equation_traces {
@@ -7010,7 +7009,6 @@ fn evaluate_statements_with_segment_starts(
     let mut engine = MeasureEngine::new();
     engine.set_use_legacy_tran_trig_targ(policy.use_legacy_tran_trig_targ);
     engine.set_event_operands(policy.events.cloned());
-    engine.set_interpolate_extrema_window_ends(policy.interpolate_extrema_window_ends);
     engine.set_streamed(policy.streamed.cloned());
     for statement in statements {
         engine.add((*statement).clone());
@@ -7036,23 +7034,8 @@ struct MeasureEvaluationPolicy<'a> {
     use_legacy_tran_trig_targ: bool,
     /// A transient run's `D()`/`E()` operands; `None` for every other run.
     events: Option<&'a Arc<EventOperands>>,
-    /// See [`measures_interpolate_extrema_window_ends`].
-    interpolate_extrema_window_ends: bool,
     /// A streamed transient evaluation's plan or results (see [`super::measure::stream`]).
     streamed: Option<&'a Arc<StreamedStatements>>,
-}
-
-/// Whether a MIN, MAX or PP window end between samples adds the interpolated
-/// value there. LTspice 26.1.1 and QSPICE read `MAX v(1) FROM=1 TO=1.5` over
-/// a two-point sweep as 1.5; ngspice-46 and Xyce 7.10 read only the samples
-/// inside (1). The ngspice and Xyce dialects keep their simulators' reading,
-/// and the default dialect follows LTspice and QSPICE.
-fn measures_interpolate_extrema_window_ends(netlist: &Netlist) -> bool {
-    netlist
-        .options
-        .spice_dialect
-        .unwrap_or_else(|| netlist.parse_dialect())
-        == crate::config::SpiceDialect::BestAvailable
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7071,7 +7054,6 @@ fn evaluate_statements_with_equation_traces(
         equation_default,
         use_legacy_tran_trig_targ,
         events,
-        interpolate_extrema_window_ends,
         streamed,
     } = policy;
     let statement_dependencies = statements
@@ -7195,7 +7177,6 @@ fn evaluate_statements_with_equation_traces(
     let mut engine = MeasureEngine::new();
     engine.set_use_legacy_tran_trig_targ(use_legacy_tran_trig_targ);
     engine.set_event_operands(events.cloned());
-    engine.set_interpolate_extrema_window_ends(interpolate_extrema_window_ends);
     engine.set_streamed(streamed.cloned());
     for statement in statements {
         engine.add((*statement).clone());
@@ -8104,7 +8085,6 @@ fn evaluate_tran_measurements_with_signals_directed(
         equation_default: -1.0,
         use_legacy_tran_trig_targ: netlist.options.measure_use_lttm(),
         events: events.as_ref(),
-        interpolate_extrema_window_ends: measures_interpolate_extrema_window_ends(netlist),
         streamed,
     };
     let mut results = match &live_traces {
@@ -8343,7 +8323,6 @@ fn dc_measurements(
         equation_default: 0.0,
         use_legacy_tran_trig_targ: false,
         events: None,
-        interpolate_extrema_window_ends: measures_interpolate_extrema_window_ends(netlist),
         streamed: None,
     };
     let mut results = match &equation_traces {
@@ -8589,7 +8568,6 @@ fn evaluate_ac_measurements_with_parameters(
         equation_default: -1.0,
         use_legacy_tran_trig_targ: false,
         events: None,
-        interpolate_extrema_window_ends: measures_interpolate_extrema_window_ends(netlist),
         streamed: None,
     };
     let mut results = match &equation_traces {
@@ -8681,7 +8659,6 @@ pub fn evaluate_op_measurements_with_abort(
         equation_default: 0.0,
         use_legacy_tran_trig_targ: false,
         events: None,
-        interpolate_extrema_window_ends: measures_interpolate_extrema_window_ends(netlist),
         streamed: None,
     };
     let mut results = evaluate_statements(
@@ -9480,23 +9457,35 @@ mod tests {
             result
         };
         let sweep = [(1.0, point(1.0)), (2.0, point(2.0))];
-        let largest = |dialect: crate::config::SpiceDialect| {
+        let largest = |dialect: crate::config::SpiceDialect, declaration: &str| {
+            let source = deck.replace(
+                ".END",
+                &format!(".OPTIONS RSPICE_DIALECT={declaration}\n.END"),
+            );
             let netlist = Netlist::parse_with_options(
-                deck,
+                &source,
                 crate::netlist::NetlistParseOptions {
                     spice_dialect: Some(dialect),
                     ..Default::default()
                 },
             )
             .expect("window deck parses");
-            evaluate_dc_measurements(&netlist, &sweep)[0].value
+            let replay = netlist
+                .replay_root_source_with_parameter_overrides_and_abort(
+                    &source,
+                    Default::default(),
+                    &[],
+                    &crate::NoAbort,
+                )
+                .unwrap();
+            let measured = evaluate_dc_measurements(&netlist, &sweep)[0].value;
+            assert_eq!(evaluate_dc_measurements(&replay, &sweep)[0].value, measured);
+            measured
         };
-        assert_eq!(
-            largest(crate::config::SpiceDialect::BestAvailable),
-            Some(1.5)
-        );
-        assert_eq!(largest(crate::config::SpiceDialect::Ngspice), Some(1.0));
-        assert_eq!(largest(crate::config::SpiceDialect::Xyce), Some(1.0));
+        use crate::config::SpiceDialect;
+        assert_eq!(largest(SpiceDialect::BestAvailable, "xyce"), Some(1.5));
+        assert_eq!(largest(SpiceDialect::Ngspice, "rspice"), Some(1.0));
+        assert_eq!(largest(SpiceDialect::Xyce, "rspice"), Some(1.0));
     }
 
     #[test]
@@ -11295,6 +11284,7 @@ mod tests {
             default_value: Some(-7.0),
             fail_value: None,
             print_policy: crate::netlist::measure::MeasurePrintPolicy::All,
+            interpolate_extrema_window_ends: false,
             name: name.to_string(),
             measure_type,
             analysis: "TRAN".to_string(),

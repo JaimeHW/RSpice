@@ -466,7 +466,7 @@ pub(super) fn plan(
             from: *from,
             to: *to,
             td: *td,
-            interpolate_ends: engine.interpolate_extrema_window_ends,
+            interpolate_ends: statement.interpolate_extrema_window_ends,
             crossing: crossing.map(|crossing| (crossing, *rfc_level)),
         },
         MeasureType::PeakToPeak {
@@ -483,7 +483,7 @@ pub(super) fn plan(
             from: *from,
             to: *to,
             td: *td,
-            interpolate_ends: engine.interpolate_extrema_window_ends,
+            interpolate_ends: statement.interpolate_extrema_window_ends,
             crossing: crossing.map(|crossing| (crossing, *rfc_level)),
         },
         MeasureType::Find {
