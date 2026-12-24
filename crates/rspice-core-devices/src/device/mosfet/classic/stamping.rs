@@ -261,14 +261,7 @@ impl Mosfet {
         let (eval_vgs, eval_vds, eval_vbs) = (self.eval_vgs, self.eval_vds, self.eval_vbs);
         let (dvgs, dvds, dvbs) = (vgs - eval_vgs, vds - eval_vds, vbs - eval_vbs);
         let (mut channel, mut body_source, mut body_drain) = (self.id, self.ibs, self.ibd);
-        let mut limited = false;
         if dvgs != 0.0 || dvds != 0.0 || dvbs != 0.0 {
-            // The limiter takes the branch voltages apart and adds them up
-            // again even where it leaves them alone, in at most four
-            // operations each on sums of two of them.
-            let rounding = 2.0 * Value::EPSILON * (vgs.abs() + vds.abs() + vbs.abs());
-            let moved = dvgs.abs().max(dvds.abs()).max(dvbs.abs());
-            limited = !(moved <= rounding);
             channel += if self.polarity() * eval_vds < 0.0 {
                 self.gm * (dvgs - dvds) + self.gss * dvds + self.gmb * (dvbs - dvds)
             } else {
@@ -280,8 +273,6 @@ impl Mosfet {
                 * (self.body_drain_diode_voltage(vds, vbs)
                     - self.body_drain_diode_voltage(eval_vds, eval_vbs));
         }
-        // An infinite or undefined voltage is no iterate to have followed.
-        limited |= !(vgs + vds + vbs + eval_vgs + eval_vds + eval_vbs).is_finite();
         ClassicMosCurrents {
             channel,
             body_source,
@@ -294,7 +285,7 @@ impl Mosfet {
             gbd: self.gbd,
             terminal: (vgs, vds, vbs),
             evaluated: (eval_vgs, eval_vds, eval_vbs),
-            limited,
+            limited: self.is_limited(),
         }
     }
 
@@ -825,8 +816,9 @@ impl Mosfet {
         let (gm, gds, gmb, gss, id_eq) = if cache_matches {
             (self.gm, self.gds, self.gmb, self.gss, self.id_eq)
         } else {
-            let (_, _, gm, gds, gmb, gss, id_eq) =
-                self.linearized_transient_operating_point(vgs, vds, vbs, constants);
+            let (_, _, gm, gds, gmb, gss, id_eq) = self
+                .linearized_transient_operating_point(vgs, vds, vbs, constants)
+                .0;
             (gm, gds, gmb, gss, id_eq)
         };
         let (gm, gds, gmb, gss, id_eq) = Self::channel_stamp_terms(

@@ -101,7 +101,14 @@ impl Mosfet {
         nvt: Value,
         gmin: Value,
     ) -> (Value, Value) {
-        let expv = (v / nvt).clamp(-80.0, 80.0).exp();
+        let exponent = v / nvt;
+        // The exponential is below 4.3e-18 here. Beside one that rounds away,
+        // and beside GMIN the conductance does where it is below half a last
+        // place of it.
+        if exponent <= -40.0 && (isat / nvt) * 4.3e-18 < gmin * 5e-17 {
+            return (-isat + gmin * v, gmin);
+        }
+        let expv = exponent.clamp(-80.0, 80.0).exp();
         let conductance = (isat / nvt) * expv;
         let limit = self.body_junction_conductance_limit_value();
         if conductance > limit {

@@ -21,6 +21,28 @@ pub(super) struct TransistorPlace {
     constants: ClassicMosTransientConstants,
     /// Whether the body junctions conduct from the bulk or into it.
     bulk_is_anode: bool,
+    /// Whether each of the [`BRANCHES`] has both its ends on one node. Such a
+    /// branch carries nothing out of the node, and its conductance would only
+    /// round the node's other ones.
+    tied: [bool; BRANCHES],
+}
+
+/// The two-terminal branches of a transistor: gate to source, gate to drain,
+/// gate to bulk, and the source and drain junctions, in that order wherever
+/// this file lists them.
+const BRANCHES: usize = 5;
+const BULK_TO_SOURCE: usize = 3;
+
+/// What a transistor carries at an iterate, and how that rises with the
+/// voltages.
+struct Linearization {
+    /// Of the channel, from drain to source.
+    channel: Value,
+    /// Its transconductance, its output and bulk conductances and its source
+    /// diagonal, as [`Mosfet::channel_stamp_terms`] places them.
+    channel_slopes: [Value; 4],
+    /// The conductance and current of each of the [`BRANCHES`].
+    branches: [(Value, Value); BRANCHES],
 }
 
 /// The charges of a transistor at an iterate, taken where its Newton limiter
@@ -29,16 +51,15 @@ pub(super) struct TransistorPlace {
 pub(super) struct TransistorCharges {
     /// Half of each Meyer capacitance; the next step averages with them.
     halves: (Value, Value, Value),
-    /// Gate to source, gate to drain, gate to bulk, and the source and drain
-    /// junctions.
-    branches: [MosfetChargeBranch; 5],
+    branches: [MosfetChargeBranch; BRANCHES],
     /// What each branch carries at the terminals' own voltages.
-    currents: [Value; 5],
+    currents: [Value; BRANCHES],
 }
 
 /// What the transistors of one piece of work reported together.
 #[derive(Clone, Copy)]
 pub(super) struct Settled {
+    /// Every device had converged, where the evaluation was to judge that.
     pub(super) converged: bool,
     /// Every device was evaluated at the iterate itself.
     pub(super) unlimited: bool,
@@ -55,58 +76,132 @@ impl Settled {
     };
 }
 
+/// What another evaluation of a transistor finds as the last one left it, if
+/// neither its voltages nor the step have changed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kept {
+    /// The limiter held the transistor away from its voltages, and another
+    /// evaluation follows them further.
+    Nothing,
+    /// What the transistor carries.
+    Result,
+    /// That, and its Newton history: the iterate before was the same one.
+    All,
+}
+
+impl Kept {
+    /// Of a transistor evaluated at its voltages, that was `at_rest` if the
+    /// iterate before was the same one.
+    pub(super) fn unlimited(at_rest: bool) -> Self {
+        if at_rest { Self::All } else { Self::Result }
+    }
+}
+
 /// The step an evaluation belongs to.
 #[derive(Clone, Copy)]
 pub(super) struct EvaluationStep<'a> {
     pub(super) coeff: &'a CompanionCoefficients,
     pub(super) dt: Value,
-    pub(super) criteria: NonlinearConvergenceCriteria,
+    /// What to judge the devices' convergence by, if at all.
+    pub(super) criteria: Option<NonlinearConvergenceCriteria>,
     pub(super) solution: &'a [Value],
 }
 
 impl TransistorPlace {
     pub(super) fn of(mos: &Mosfet) -> Self {
+        let nodes = [
+            mos.node_drain,
+            mos.node_gate,
+            mos.node_source,
+            mos.node_bulk,
+        ];
+        let [drain, gate, source, bulk] = nodes;
         Self {
-            nodes: [
-                mos.node_drain,
-                mos.node_gate,
-                mos.node_source,
-                mos.node_bulk,
-            ],
+            nodes,
             constants: mos.classic_transient_constants(),
             bulk_is_anode: mos.polarity() > 0.0,
+            tied: [
+                gate == source,
+                gate == drain,
+                gate == bulk,
+                bulk == source,
+                bulk == drain,
+            ],
         }
     }
 
-    /// Move `mos`, transistor `index`, to the step's solution. `slopes` and
-    /// `currents` take the linearization there: the currents out of the
-    /// terminals' nodes, and how they rise with the terminals' voltages.
+    /// Whether the gate holds any charge.
+    pub(super) fn gate_stores_charge(&self) -> bool {
+        self.constants.gate_stores_charge()
+    }
+
+    /// Which slopes and which currents of the transistor can be other than
+    /// zero.
+    pub(super) fn active(&self) -> ([bool; SLOPES], [bool; TERMINALS]) {
+        // No sums and differences of a few distinct powers of four cancel.
+        let gate = |value: Value| {
+            if self.gate_stores_charge() {
+                value
+            } else {
+                0.0
+            }
+        };
+        let (gm, gds, gmb, gss, _) =
+            Mosfet::channel_stamp_terms(self.nodes, 1.0, 4.0, 16.0, 64.0, 0.0);
+        let mut slopes = [0.0; SLOPES];
+        let mut currents = [0.0; TERMINALS];
+        self.place(
+            Linearization {
+                channel: 1.0,
+                channel_slopes: [gm, gds, gmb, gss],
+                branches: [gate(256.0), gate(1024.0), gate(4096.0), 16384.0, 65536.0]
+                    .map(|value| (value, value)),
+            },
+            &mut slopes,
+            &mut currents,
+        );
+        (
+            slopes.map(|slope| slope != 0.0),
+            currents.map(|current| current != 0.0),
+        )
+    }
+
+    /// Move `mos`, transistor `index`, to the step's solution, and take its
+    /// `charges` there. `slopes` and `currents` take the linearization: the
+    /// currents out of the terminals' nodes, and how they rise with the
+    /// terminals' voltages. Returns what another evaluation can keep, and
+    /// whether the transistor had converged, where that was to be judged.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub(super) fn evaluate(
         &self,
         index: usize,
         mos: &mut Mosfet,
         step: EvaluationStep<'_>,
         history: &MosfetTransientHistory,
-        slopes: &mut [Value],
-        currents: &mut [Value],
-    ) -> (TransistorCharges, Settled) {
-        mos.update_with_classic_transient_constants(step.solution, &self.constants);
-        let converged = mos.is_converged(step.criteria);
+        charges: &mut TransistorCharges,
+        slopes: &mut [Value; SLOPES],
+        currents: &mut [Value; TERMINALS],
+    ) -> (Kept, bool) {
+        let repeated = mos.repeat_update(step.solution);
+        let onset = if repeated.is_some() {
+            None
+        } else {
+            mos.update_with_classic_transient_constants(step.solution, &self.constants)
+        };
         let through = mos.classic_currents();
-        let (branches, halves) = Engine::mosfet_charge_branches(
+        charges.halves = Engine::mosfet_charge_branches(
             mos,
             index,
             through.evaluated,
+            onset,
             step.coeff,
             step.dt,
             history,
             Some(&self.constants),
+            &mut charges.branches,
         );
-        let mut charges = TransistorCharges {
-            halves,
-            branches,
-            currents: branches.map(|branch| branch.current),
-        };
+        charges.currents = charges.branches.map(|branch| branch.current);
         if through.terminal != through.evaluated {
             let (vgs, vds, vbs) = through.terminal;
             let at_terminals = [
@@ -117,42 +212,25 @@ impl TransistorPlace {
                 mos.body_drain_charge_branch_voltage(vds, vbs),
             ];
             for ((current, branch), voltage) in
-                (charges.currents.iter_mut().zip(&branches)).zip(at_terminals)
+                (charges.currents.iter_mut().zip(&charges.branches)).zip(at_terminals)
             {
                 *current += branch.conductance * (voltage - branch.voltage);
             }
         }
 
-        let [drain, gate, source, bulk] = self.nodes;
-        let [mut gs, mut gd, mut gb, mut bs, mut bd] = [(0.0, 0.0); 5];
-        for (place, (branch, current)) in [&mut gs, &mut gd, &mut gb, &mut bs, &mut bd]
-            .into_iter()
-            .zip(branches.iter().zip(charges.currents))
+        let mut branches = [(0.0, 0.0); BRANCHES];
+        for ((carried, branch), &current) in
+            (branches.iter_mut().zip(&charges.branches)).zip(&charges.currents)
         {
             if branch.conductance > 0.0 {
-                *place = (branch.conductance, current);
+                *carried = (branch.conductance, current);
             }
         }
-        bs = (bs.0 + through.gbs, bs.1 + through.body_source);
-        bd = (bd.0 + through.gbd, bd.1 + through.body_drain);
-        // A branch between two terminals on one node carries nothing out of
-        // it, and its conductance would only round the node's other ones.
-        for (branch, ends) in [
-            (&mut gs, (gate, source)),
-            (&mut gd, (gate, drain)),
-            (&mut gb, (gate, bulk)),
-            (&mut bs, (bulk, source)),
-            (&mut bd, (bulk, drain)),
-        ] {
-            if ends.0 == ends.1 {
-                *branch = (0.0, 0.0);
-            }
-        }
-        let channel = if drain == source {
-            0.0
-        } else {
-            through.channel
-        };
+        let [.., body_source, body_drain] = &mut branches;
+        body_source.0 += through.gbs;
+        body_source.1 += through.body_source;
+        body_drain.0 += through.gbd;
+        body_drain.1 += through.body_drain;
         let (gm, gds, gmb, gss, _) = Mosfet::channel_stamp_terms(
             self.nodes,
             through.gm,
@@ -161,8 +239,48 @@ impl TransistorPlace {
             through.gss,
             0.0,
         );
+        self.place(
+            Linearization {
+                channel: through.channel,
+                channel_slopes: [gm, gds, gmb, gss],
+                branches,
+            },
+            slopes,
+            currents,
+        );
+        let kept = if through.limited {
+            Kept::Nothing
+        } else {
+            Kept::unlimited(repeated == Some(true))
+        };
+        let converged = (step.criteria).is_some_and(|criteria| mos.is_converged(criteria));
+        (kept, converged)
+    }
 
-        slopes.copy_from_slice(&[
+    /// Whether none of the transistor's nodes has `moved`.
+    #[inline]
+    pub(super) fn is_still(&self, moved: &[bool]) -> bool {
+        !self.nodes.iter().any(|&node| moved[node])
+    }
+
+    /// The currents out of the terminals' nodes and how they rise with the
+    /// terminals' voltages, of what the channel and the branches carry.
+    #[inline]
+    fn place(
+        &self,
+        carried: Linearization,
+        slopes: &mut [Value; SLOPES],
+        currents: &mut [Value; TERMINALS],
+    ) {
+        let mut branches = carried.branches;
+        for (branch, tied) in branches.iter_mut().zip(self.tied) {
+            if tied {
+                *branch = (0.0, 0.0);
+            }
+        }
+        let [gs, gd, gb, bs, bd] = branches;
+        let [gm, gds, gmb, gss] = carried.channel_slopes;
+        *slopes = [
             // Out of the drain's node.
             gds + gd.0 + bd.0,
             gm - gd.0,
@@ -183,7 +301,14 @@ impl TransistorPlace {
             -gb.0,
             -bs.0,
             gb.0 + bs.0 + bd.0,
-        ]);
+        ];
+
+        let [drain, _, source, _] = self.nodes;
+        let channel = if drain == source {
+            0.0
+        } else {
+            carried.channel
+        };
         let out_of_bulk = |through: Value| {
             if self.bulk_is_anode {
                 through
@@ -192,17 +317,29 @@ impl TransistorPlace {
             }
         };
         let (into_source, into_drain) = (out_of_bulk(bs.1), out_of_bulk(bd.1));
-        currents.copy_from_slice(&[
+        *currents = [
             channel - gd.1 - into_drain,
             gs.1 + gd.1 + gb.1,
             -channel - gs.1 - into_source,
             into_source + into_drain - gb.1,
-        ]);
-        let settled = Settled {
-            converged,
-            unlimited: !through.limited,
-        };
-        (charges, settled)
+        ];
+
+        // The usual transistor has its bulk on its source: one terminal, whose
+        // entries of the matrix then take one slope each.
+        if self.tied[BULK_TO_SOURCE] {
+            let (rows, _) = slopes.as_chunks_mut::<TERMINALS>();
+            for [.., source, bulk] in rows.iter_mut() {
+                *source += std::mem::take(bulk);
+            }
+            let [_, _, source, bulk] = rows else {
+                unreachable!("a row for each terminal");
+            };
+            for (source, bulk) in source.iter_mut().zip(bulk) {
+                *source += std::mem::take(bulk);
+            }
+            let [.., source, bulk] = currents;
+            *source += std::mem::take(bulk);
+        }
     }
 
     /// The step the gate charges of transistor `index` allow.

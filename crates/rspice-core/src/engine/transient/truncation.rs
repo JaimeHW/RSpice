@@ -339,6 +339,19 @@ impl NgspiceChargeTruncationContext {
         (limit.is_finite() && limit > 0.0).then_some(limit)
     }
 
+    /// What a gate allows that holds no charge.
+    pub(super) fn uncharged_gate_limit(&self) -> Option<Value> {
+        let limit = self.limit(ChargeSamples {
+            q_curr: 0.0,
+            q_prev: 0.0,
+            q_prev_prev: 0.0,
+            q_prev_prev_prev: 0.0,
+            cq_curr: 0.0,
+            cq_prev: 0.0,
+        })?;
+        Some(limit.min(2.0 * self.dt))
+    }
+
     /// Charge LTE bounds the local error at the next accepted endpoint.
     /// Between endpoints a linear trace has a different leading error,
     /// h^2 |q''| / 8 at its midpoint. Use the two companion derivatives to

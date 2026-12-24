@@ -2126,23 +2126,34 @@ impl Engine {
     /// `(vgs, vds, vbs)`, one step of `dt` after `history`, and half of each
     /// Meyer capacitance there. A gate charge moves by the mean of the
     /// capacitances at the two ends of the step times the voltage; a junction
-    /// has its exact charge.
+    /// has its exact charge. `onset` are the transistor's onset and saturation
+    /// voltages at the bias, where an update found them. `branches` keeps
+    /// what it has of a charge the transistor does not hold.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn mosfet_charge_branches(
         mos: &crate::device::Mosfet,
         idx: usize,
         (vgs, vds, vbs): (Value, Value, Value),
+        onset: Option<(Value, Value)>,
         coeff: &CompanionCoefficients,
         dt: Value,
         history: &MosfetTransientHistory,
         constants: Option<&crate::device::mosfet::ClassicMosTransientConstants>,
-    ) -> ([MosfetChargeBranch; 5], (Value, Value, Value)) {
-        let mut branches = [MosfetChargeBranch::default(); 5];
+        branches: &mut [MosfetChargeBranch; 5],
+    ) -> (Value, Value, Value) {
         let mut halves = (0.0, 0.0, 0.0);
-        if !mos.uses_legacy_bsim() {
+        if constants.is_some_and(|constants| !constants.gate_stores_charge()) {
+            for (branch, voltage) in branches.iter_mut().zip([vgs, vgs - vds, vgs - vbs]) {
+                branch.voltage = voltage;
+            }
+        } else if !mos.uses_legacy_bsim() {
             let overlap;
             (halves, overlap) = match constants {
                 Some(constants) => (
-                    mos.transient_capacitance_halves_with_constants(vgs, vds, vbs, constants),
+                    mos.transient_capacitance_halves_with_constants(
+                        vgs, vds, vbs, constants, onset,
+                    ),
                     constants.overlap_capacitances(),
                 ),
                 None => (
@@ -2231,7 +2242,7 @@ impl Engine {
                 },
             );
         }
-        (branches, halves)
+        halves
     }
 
     /// Charge-companion `(geq, ieq)` for one MOSFET's five reactive branches
@@ -2280,7 +2291,7 @@ impl Engine {
         if !suppress_gate_charge && !mos.uses_legacy_bsim() {
             let (cgs_half, cgd_half, cgb_half) = if let Some(constants) = constants {
                 mos.transient_capacitance_halves_with_constants(
-                    vgs_eval, vds_eval, vbs_eval, constants,
+                    vgs_eval, vds_eval, vbs_eval, constants, None,
                 )
             } else {
                 mos.transient_capacitance_halves_at(vgs_eval, vds_eval, vbs_eval)

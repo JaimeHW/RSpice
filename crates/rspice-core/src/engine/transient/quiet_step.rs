@@ -249,7 +249,6 @@ impl QuietSteps {
             load.assemble(
                 circuit,
                 history,
-                criteria,
                 candidate,
                 state.matrix,
                 state.correction_rhs,
@@ -281,8 +280,9 @@ impl QuietSteps {
                 iterations,
             );
             candidate.copy_from_slice(solved);
-            load.evaluate(circuit, history, criteria, candidate);
-            if !settled || (self.run.enforce_device_convergence && !load.devices_converged()) {
+            let judged = settled && self.run.enforce_device_convergence;
+            load.evaluate(circuit, history, judged.then_some(criteria), candidate);
+            if !settled || (judged && !load.devices_converged()) {
                 continue;
             }
             match load.balance(engine, circuit) {

@@ -174,8 +174,12 @@ impl Mosfet {
         let effective_length = self.l - 2.0 * self.ld;
         let beta = self.kp * self.w / effective_length * self.multiplicity;
         self.level1_operating_point_with_constants(vgs, vds, vbs, sqrt_phi, beta)
+            .0
     }
 
+    /// The channel's operating point, and the onset and saturation voltages it
+    /// was found with, as [`Self::classic_meyer_state`] gives them. An
+    /// undefined bias has none.
     #[inline]
     pub(in crate::device::mosfet::classic) fn level1_operating_point_with_constants(
         &self,
@@ -184,9 +188,10 @@ impl Mosfet {
         vbs: Value,
         sqrt_phi: Value,
         beta: Value,
-    ) -> (Value, MosRegion, Value, Value, Value, Value) {
+    ) -> (ChannelPoint, ChannelOnset) {
+        const CUTOFF: ChannelPoint = (0.0, MosRegion::Cutoff, 0.0, 0.0, 0.0, 0.0);
         if !vgs.is_finite() || !vds.is_finite() || !vbs.is_finite() {
-            return (0.0, MosRegion::Cutoff, 0.0, 0.0, 0.0, 0.0);
+            return (CUTOFF, None);
         }
 
         let p = self.polarity();
@@ -209,8 +214,9 @@ impl Mosfet {
             vbsvbd,
         );
         let vgst = vg_active - von;
+        let onset = Some((von, vgst.max(0.0)));
         if !vgst.is_finite() || vgst <= 0.0 {
-            return (0.0, MosRegion::Cutoff, 0.0, 0.0, 0.0, 0.0);
+            return (CUTOFF, onset);
         }
 
         let betap = beta * (1.0 + self.lambda * vdshere);
@@ -235,14 +241,15 @@ impl Mosfet {
             Self::terminal_channel_derivatives(mode < 0.0, gm_model, gds_model, gmb_model);
 
         let sanitize = |value: Value| if value.is_finite() { value } else { 0.0 };
-        (
+        let channel = (
             sanitize(id),
             region,
             sanitize(gm),
             sanitize(gds),
             sanitize(gmb),
             gss,
-        )
+        );
+        (channel, onset)
     }
 
     pub(in crate::device::mosfet::classic) fn calculate_id_forward(

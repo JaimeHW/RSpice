@@ -373,13 +373,10 @@ impl Mosfet {
             // Legacy BSIM uses terminal charge and a coupled Jacobian instead.
             return (0.0, 0.0, 0.0);
         }
-        self.meyer_capacitance_halves_at(
-            vgs,
-            vds,
-            vbs,
-            self.oxide_capacitance_total(),
-            self.phi.sqrt(),
-        )
+        self.meyer_capacitance_halves_at(vgs, vds, vbs, self.oxide_capacitance_total(), || {
+            let (_, von, vdsat) = self.classic_meyer_state(vgs, vds, vbs, self.phi.sqrt());
+            (von, vdsat)
+        })
     }
 
     fn meyer_capacitance_halves_at(
@@ -388,8 +385,11 @@ impl Mosfet {
         vds: Value,
         vbs: Value,
         oxide_cap: Value,
-        sqrt_phi: Value,
+        onset: impl FnOnce() -> (Value, Value),
     ) -> (Value, Value, Value) {
+        if oxide_cap == 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
         let phi = if self.level == 1 {
             self.phi
         } else {
@@ -399,7 +399,8 @@ impl Mosfet {
         let vgs_m = p * vgs;
         let vgd_m = vgs_m - p * vds;
         let vgb_m = vgs_m - p * vbs;
-        let (mode, von, vdsat) = self.classic_meyer_state(vgs, vds, vbs, sqrt_phi);
+        let forward = p * vds >= 0.0;
+        let (von, vdsat) = onset();
         let partition = |gate, drain| {
             if self.body_junction_model == MosBodyJunctionModel::XyceClassicLinearizedReverse {
                 Self::xyce_meyer_intrinsic_capacitances(
@@ -409,7 +410,7 @@ impl Mosfet {
                 Self::meyer_intrinsic_capacitances(gate, drain, vgb_m, von, vdsat, phi, oxide_cap)
             }
         };
-        if mode > 0.0 {
+        if forward {
             partition(vgs_m, vgd_m)
         } else {
             let (cgd, cgs, cgb) = partition(vgd_m, vgs_m);
@@ -417,7 +418,10 @@ impl Mosfet {
         }
     }
 
-    /// Reuse setup-invariant geometry and surface potential for MOS1.
+    /// [`Self::transient_capacitance_halves_at`] with the setup-invariant
+    /// geometry, and the onset and saturation voltages at this bias where an
+    /// update found them.
+    #[inline]
     #[doc(hidden)]
     pub fn transient_capacitance_halves_with_constants(
         &self,
@@ -425,17 +429,18 @@ impl Mosfet {
         vds: Value,
         vbs: Value,
         constants: &ClassicMosTransientConstants,
+        onset: Option<(Value, Value)>,
     ) -> (Value, Value, Value) {
-        if self.level != 1 || self.legacy_bsim_sized.is_some() {
-            return self.transient_capacitance_halves_at(vgs, vds, vbs);
+        if self.uses_legacy_bsim() {
+            return (0.0, 0.0, 0.0);
         }
-        self.meyer_capacitance_halves_at(
-            vgs,
-            vds,
-            vbs,
-            constants.oxide_capacitance_total,
-            constants.sqrt_phi,
-        )
+        let oxide = constants.oxide_capacitance_total;
+        self.meyer_capacitance_halves_at(vgs, vds, vbs, oxide, || {
+            onset.unwrap_or_else(|| {
+                let (_, von, vdsat) = self.classic_meyer_state(vgs, vds, vbs, constants.sqrt_phi);
+                (von, vdsat)
+            })
+        })
     }
 
     #[inline]
@@ -987,7 +992,7 @@ mod tests {
                                 2e-15,
                             );
                             let cached = mos.transient_capacitance_halves_with_constants(
-                                vg, vd, vb, &constants,
+                                vg, vd, vb, &constants, None,
                             );
                             assert_eq!(cached, mos.transient_capacitance_halves_at(vg, vd, vb));
                             assert!(

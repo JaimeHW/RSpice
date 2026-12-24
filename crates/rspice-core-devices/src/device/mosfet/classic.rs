@@ -85,6 +85,17 @@ pub enum MosBodyJunctionModel {
     Qspice,
 }
 
+/// A channel's current out of the drain, its region, and the slopes `gm`,
+/// `gds`, `gmb` and `gss`.
+type ChannelPoint = (Value, MosRegion, Value, Value, Value, Value);
+
+/// A [`ChannelPoint`] and the current its linearization leaves at no bias.
+type LinearizedChannel = (Value, MosRegion, Value, Value, Value, Value, Value);
+
+/// The onset and saturation voltages a channel was evaluated with, where its
+/// law has them at hand.
+type ChannelOnset = Option<(Value, Value)>;
+
 /// Pre-computed stamp indices for O(1) matrix access (4-terminal device, but only D and S rows)
 /// Note: Gate draws no DC current so has no G row stamps
 #[derive(Debug, Clone, Default)]
@@ -129,6 +140,15 @@ impl ClassicMosTransientConstants {
     #[doc(hidden)]
     pub fn overlap_capacitances(&self) -> (Value, Value, Value) {
         self.overlap_capacitances
+    }
+
+    /// Whether the gate holds any charge: it has none without an oxide
+    /// thickness and overlaps.
+    #[inline]
+    #[doc(hidden)]
+    pub fn gate_stores_charge(&self) -> bool {
+        let (source, drain, bulk) = self.overlap_capacitances;
+        [self.oxide_capacitance_total, source, drain, bulk] != [0.0; 4]
     }
 
     /// [`Mosfet::body_junction_charge_mask`] of the transistor.

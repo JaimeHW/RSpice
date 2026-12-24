@@ -20,7 +20,8 @@ use super::load_rows::{
     add_branch_terms, add_currents, row_products, share, stored_columns, take,
 };
 use super::transistor_load::{
-    EvaluationStep, HistoryPart, SLOPES, Settled, TERMINALS, TransistorCharges, TransistorPlace,
+    EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, TransistorCharges,
+    TransistorPlace,
 };
 use super::*;
 use crate::NodeId;
@@ -87,6 +88,8 @@ pub(super) struct NetworkLoad {
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
     transistors: Vec<TransistorPlace>,
+    /// The transistors whose gates hold charge.
+    charged: Vec<u32>,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the diodes and those of the transistors begin.
@@ -105,6 +108,13 @@ pub(super) struct NetworkLoad {
     // The last evaluation.
     solution: Vec<Value>,
     evaluated: bool,
+    /// Whether the step is still the same since then, and nothing but this
+    /// load has moved a device.
+    undisturbed: bool,
+    /// The nodes, ground first, whose voltages the latest evaluation changed.
+    moved: Vec<bool>,
+    /// Of each transistor.
+    kept: Vec<Kept>,
     currents: Vec<Value>,
     /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each transistor.
     conductances: Vec<Value>,
@@ -142,6 +152,7 @@ enum Piece<'a> {
         first: usize,
         devices: &'a mut [Mosfet],
         charges: &'a mut [TransistorCharges],
+        kept: &'a mut [Kept],
         slopes: &'a mut [Value],
         currents: &'a mut [Value],
         settled: &'a mut Settled,
@@ -219,9 +230,10 @@ impl NetworkLoad {
             .iter()
             .map(|&[anode, cathode]| (anode, cathode));
         add_branch_terms(&mut row_terms, 0, linear.chain(through));
-        for (index, transistor) in transistors.iter().enumerate() {
+        let active: Vec<_> = transistors.iter().map(TransistorPlace::active).collect();
+        for (index, (transistor, (_, carries))) in transistors.iter().zip(&active).enumerate() {
             for (terminal, &node) in transistor.nodes.iter().enumerate() {
-                if node > 0 {
+                if node > 0 && carries[terminal] {
                     let current = first_terminal + TERMINALS * index + terminal;
                     row_terms[node - 1].push(current as u32 | LEAVES);
                 }
@@ -251,13 +263,13 @@ impl NetworkLoad {
                 }
             }
         }
-        for (index, transistor) in transistors.iter().enumerate() {
+        for (index, (transistor, (conducts, _))) in transistors.iter().zip(&active).enumerate() {
             for (row, &row_node) in transistor.nodes.iter().enumerate() {
                 for (column, &column_node) in transistor.nodes.iter().enumerate() {
-                    if row_node > 0 && column_node > 0 {
+                    let slope = TERMINALS * row + column;
+                    if row_node > 0 && column_node > 0 && conducts[slope] {
                         let offset = matrix.get_index(row_node - 1, column_node - 1)?.0 as u32;
-                        let slope = first_slope + SLOPES * index + TERMINALS * row + column;
-                        entries.push((offset, slope as u32));
+                        entries.push((offset, (first_slope + SLOPES * index + slope) as u32));
                     }
                 }
             }
@@ -277,6 +289,10 @@ impl NetworkLoad {
             terms: Rows::of(row_terms),
             junction_nodes,
             charges: vec![TransistorCharges::default(); transistors.len()],
+            charged: (0u32..)
+                .zip(&transistors)
+                .filter_map(|(index, place)| place.gate_stores_charge().then_some(index))
+                .collect(),
             transistors,
             first_junction,
             first_terminal,
@@ -287,6 +303,9 @@ impl NetworkLoad {
             base_gain: None,
             solution: Vec::with_capacity(size),
             evaluated: false,
+            undisturbed: false,
+            moved: Vec::with_capacity(size + 1),
+            kept: vec![Kept::Nothing; mosfets.len()],
             currents: vec![0.0; branches],
             conductances: vec![0.0; conductances],
             junctions: vec![Junction::default(); diodes.len()],
@@ -308,6 +327,7 @@ impl NetworkLoad {
         source_time_side: SourceTimeSide,
     ) {
         self.evaluated = false;
+        self.undisturbed = false;
         self.residual_formed = false;
         (self.coeff, self.dt) = (*coeff, dt);
 
@@ -354,15 +374,31 @@ impl NetworkLoad {
     }
 
     /// Move every device to `solution` and take its currents and charges, and
-    /// the current of every other branch, there.
+    /// the current of every other branch, there. `criteria` has it judge
+    /// whether the devices have converged.
     pub(super) fn evaluate(
         &mut self,
         circuit: &mut CircuitData,
         history: DeviceHistories<'_>,
-        criteria: NonlinearConvergenceCriteria,
+        criteria: Option<NonlinearConvergenceCriteria>,
         solution: &[Value],
     ) {
         let clock = circuit.device_evaluation_started();
+        if std::mem::replace(&mut self.undisturbed, true) {
+            let moved = (self.solution.iter().zip(solution))
+                .map(|(before, now)| before.to_bits() != now.to_bits());
+            self.moved.clear();
+            // Ground stays where it is.
+            self.moved.push(false);
+            self.moved.extend(moved);
+        } else {
+            self.kept.fill(Kept::Nothing);
+        }
+        // A transistor at rest carries just what its last linearization has it
+        // carry, which only a tolerance of nothing refuses.
+        let rest_converges = criteria.is_some_and(|criteria| {
+            criteria.voltage_tolerance() > 0.0 && criteria.current_tolerance() > 0.0
+        });
         self.solution.clear();
         self.solution.extend_from_slice(solution);
         self.residual_formed = false;
@@ -376,7 +412,7 @@ impl NetworkLoad {
             solution,
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
-        let transistors = &self.transistors;
+        let (transistors, moved) = (&self.transistors, &self.moved);
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
 
         let mut currents = self.currents.as_mut_slice();
@@ -416,18 +452,22 @@ impl NetworkLoad {
             );
         let transistor_pieces = (mosfets.chunks_mut(DEVICES_PER_BATCH))
             .zip(self.charges.chunks_mut(DEVICES_PER_BATCH))
+            .zip(self.kept.chunks_mut(DEVICES_PER_BATCH))
             .zip(slopes.chunks_mut(SLOPES * DEVICES_PER_BATCH))
             .zip(currents.chunks_mut(TERMINALS * DEVICES_PER_BATCH))
             .zip(transistors_settled)
             .zip(firsts(DEVICES_PER_BATCH))
             .map(
-                |(((((devices, charges), slopes), currents), settled), first)| Piece::Transistors {
-                    first,
-                    devices,
-                    charges,
-                    slopes,
-                    currents,
-                    settled,
+                |((((((devices, charges), kept), slopes), currents), settled), first)| {
+                    Piece::Transistors {
+                        first,
+                        devices,
+                        charges,
+                        kept,
+                        slopes,
+                        currents,
+                        settled,
+                    }
                 },
             );
         // The transistors first: theirs are the longest pieces.
@@ -476,7 +516,8 @@ impl NetworkLoad {
                     diode.update(solution);
                     // Judged against the linearization that led here, before
                     // another replaces it.
-                    settled.converged &= diode.is_converged(criteria);
+                    settled.converged &=
+                        criteria.is_some_and(|criteria| diode.is_converged(criteria));
                     let of_charge;
                     let conductance;
                     (*junction, of_charge, conductance, *through) =
@@ -488,36 +529,57 @@ impl NetworkLoad {
                 first,
                 devices,
                 charges,
+                kept,
                 slopes,
                 currents,
                 settled,
             } => {
                 *settled = Settled::ALL;
-                let slopes = slopes.chunks_exact_mut(SLOPES);
-                let currents = currents.chunks_exact_mut(TERMINALS);
-                for (((index, device), charges), (slopes, currents)) in (first..)
+                let slopes = slopes.as_chunks_mut::<SLOPES>().0;
+                let currents = currents.as_chunks_mut::<TERMINALS>().0;
+                for ((((index, device), charges), kept), (slopes, currents)) in (first..)
                     .zip(devices)
                     .zip(charges)
-                    .zip(slopes.zip(currents))
+                    .zip(kept)
+                    .zip(slopes.iter_mut().zip(currents))
                 {
-                    let own;
-                    (*charges, own) = transistors[index].evaluate(
+                    let place = &transistors[index];
+                    if *kept != Kept::Nothing && place.is_still(moved) {
+                        // The same voltages in the same step. All that can
+                        // change is the iterate before, which convergence is
+                        // judged against.
+                        if *kept == Kept::All {
+                            debug_assert!(device.repeat_update(solution).is_some());
+                            settled.converged &= rest_converges;
+                            continue;
+                        }
+                        if let Some(at_rest) = device.repeat_update(solution) {
+                            *kept = Kept::unlimited(at_rest);
+                            settled.converged &=
+                                criteria.is_some_and(|criteria| device.is_converged(criteria));
+                            continue;
+                        }
+                    }
+                    let converged;
+                    (*kept, converged) = place.evaluate(
                         index,
                         device,
                         step,
                         history.mosfet,
+                        charges,
                         slopes,
                         currents,
                     );
-                    settled.converged &= own.converged;
-                    settled.unlimited &= own.unlimited;
+                    settled.converged &= converged;
+                    settled.unlimited &= *kept != Kept::Nothing;
                 }
             }
         });
         circuit.add_device_evaluation(clock);
     }
 
-    /// Whether every device had settled at the last evaluated iterate.
+    /// Whether every device had converged at the last evaluated iterate, which
+    /// was to be judged.
     pub(super) fn devices_converged(&self) -> bool {
         self.settled.iter().all(|settled| settled.converged)
     }
@@ -528,13 +590,12 @@ impl NetworkLoad {
         &mut self,
         circuit: &mut CircuitData,
         history: DeviceHistories<'_>,
-        criteria: NonlinearConvergenceCriteria,
         solution: &[Value],
         matrix: &mut StaticMatrix,
         correction: &mut Vec<Value>,
     ) {
         if !self.holds(solution) {
-            self.evaluate(circuit, history, criteria, solution);
+            self.evaluate(circuit, history, None, solution);
         }
         self.linearize_junctions(circuit);
         if !self.residual_formed {
@@ -713,6 +774,7 @@ impl NetworkLoad {
                 Balance::Open => {}
             }
         }
+        self.undisturbed = false;
         engine.stamp_transient_system_with_generated_mode(
             circuit,
             matrix,
@@ -796,25 +858,29 @@ impl NetworkLoad {
         let Some(context) = context else {
             return Some(None);
         };
-        let limit_of = |first: usize| {
-            let places = self.transistors[first..].iter().zip(&self.charges[first..]);
-            (first..)
-                .zip(places)
-                .take(TRANSISTORS_PER_BATCH)
-                .filter_map(|(index, (place, charges))| {
-                    place.truncation_limit(index, charges, history, &context)
+        // The charge of every other gate stays zero.
+        let uncharged = (self.charged.len() < self.transistors.len())
+            .then(|| context.uncharged_gate_limit())
+            .flatten();
+        let limit_of = |batch: &[u32]| {
+            (batch.iter().map(|&index| index as usize))
+                .filter_map(|index| {
+                    let charges = &self.charges[index];
+                    self.transistors[index].truncation_limit(index, charges, history, &context)
                 })
                 .reduce(Value::min)
         };
-        let firsts = (0..self.transistors.len()).step_by(TRANSISTORS_PER_BATCH);
-        let Some(team) = &self.team else {
-            return Some(firsts.filter_map(limit_of).reduce(Value::min));
+        let batches = self.charged.chunks(TRANSISTORS_PER_BATCH);
+        let charged = if let Some(team) = &self.team {
+            let mut limits: Vec<_> = batches.map(|batch| (batch, None)).collect();
+            share(Some(team), limits.iter_mut(), |(batch, limit)| {
+                *limit = limit_of(batch);
+            });
+            (limits.into_iter().filter_map(|(_, limit)| limit)).reduce(Value::min)
+        } else {
+            batches.filter_map(limit_of).reduce(Value::min)
         };
-        let mut limits: Vec<_> = firsts.map(|first| (first, None)).collect();
-        share(Some(team), limits.iter_mut(), |(first, limit)| {
-            *limit = limit_of(*first);
-        });
-        Some((limits.into_iter().filter_map(|(_, limit)| limit)).reduce(Value::min))
+        Some(uncharged.into_iter().chain(charged).reduce(Value::min))
     }
 }
 
@@ -962,6 +1028,8 @@ M7 c c supply supply p6 W=6u L=2u
 M8 supply b out 0 n6 W=9u L=2u
 M9 far in out well n9 W=9u L=1u AD=15p AS=15p
 M10 out out out 0 n1 W=5u L=2u AD=10p AS=10p
+M11 far a supply supply bare W=4u L=1u
+M12 b far tail tail bare W=4u L=1u
 Rtail tail 0 5k
 Rwell well 0 100k
 Rout out 0 10k
@@ -974,6 +1042,7 @@ E1 amp 0 out in 10
 Rl amp 0 1k
 .model n1 NMOS LEVEL=1 VTO=.8 KP=60u GAMMA=.5 PHI=.65 LAMBDA=.02 TOX=40n CGSO=.3n CGDO=.3n CGBO=.2n CJ=.3m CJSW=.3n
 .model p1 PMOS LEVEL=1 VTO=-.8 KP=25u GAMMA=.4 PHI=.65 LAMBDA=.03 TOX=40n CGSO=.3n CGDO=.3n CJ=.4m CJSW=.3n
+.model bare PMOS LEVEL=1 VTO=-.7 KP=30u GAMMA=.4 PHI=.65
 .model n2 NMOS LEVEL=2 VTO=.9 UO=600 NSUB=1e16 TOX=40n CGSO=.3n CGDO=.3n CJ=.3m
 .model n3 NMOS LEVEL=3 VTO=.7 UO=550 NSUB=2e16 TOX=25n THETA=.1 ETA=.05 KAPPA=.3 VMAX=1.5e5 CGSO=.3n CGDO=.3n CJ=.3m
 .model p3 PMOS LEVEL=3 VTO=-.8 UO=200 NSUB=2e16 TOX=25n THETA=.1 ETA=.05 CGSO=.3n CGDO=.3n CJ=.4m CJSW=.3n
@@ -1116,7 +1185,7 @@ Rl amp 0 1k
             };
 
             let mut fused = circuit.clone();
-            load.evaluate(&mut fused, history, criteria, &iterate);
+            load.evaluate(&mut fused, history, Some(criteria), &iterate);
             assert_eq!(load.devices_converged(), converged);
             let (_, expected, gross) = assemble(GeneratedEvaluationMode::StaticProbe, &mut matrix);
             if load.settled.iter().all(|settled| settled.unlimited) {
@@ -1130,14 +1199,7 @@ Rl amp 0 1k
             let (entries, expected, gross) =
                 assemble(GeneratedEvaluationMode::NewtonLimited, &mut matrix);
             let mut residual = Vec::new();
-            load.assemble(
-                &mut fused,
-                history,
-                criteria,
-                &iterate,
-                &mut matrix,
-                &mut residual,
-            );
+            load.assemble(&mut fused, history, &iterate, &mut matrix, &mut residual);
             limited |= load.junctions_limited;
             let mut largest = vec![0.0; gross.len()];
             for &(row, _, value) in &entries {
@@ -1159,16 +1221,56 @@ Rl amp 0 1k
         );
     }
 
+    /// An evaluation that keeps what it can from the one before finds what one
+    /// of every device does.
+    #[test]
+    fn a_still_transistor_keeps_what_it_carries() {
+        let (engine, mut circuit, _, settled, mut keeping) = at_rest(TRANSISTOR_NETWORK);
+        let (_, mut other_circuit, _, _, mut whole) = at_rest(TRANSISTOR_NETWORK);
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
+        let mosfet = Engine::initialize_mosfet_history(&circuit, &settled, seed);
+        let history = DeviceHistories {
+            diode: &diode,
+            mosfet: &mosfet,
+        };
+        let criteria = Some(engine.transient_device_convergence_criteria());
+        let coeff = CompanionCoefficients::trapezoidal();
+        let (mut kept, mut converged) = (0, 0);
+        for (dt, reach) in [(2e-12, 0.0), (3e-12, 0.05), (1e-12, 4.0)] {
+            let start = moved(&settled, reach);
+            let mut one_moved = start.clone();
+            one_moved[2] += 1e-3;
+            for load in [&mut keeping, &mut whole] {
+                load.begin_attempt(&circuit, 41e-12, dt, &coeff, SourceTimeSide::Published);
+            }
+            for iterate in [&start, &start, &start, &one_moved, &one_moved, &start] {
+                keeping.evaluate(&mut circuit, history, criteria, iterate);
+                whole.undisturbed = false;
+                whole.evaluate(&mut other_circuit, history, criteria, iterate);
+                assert_eq!(keeping.currents, whole.currents);
+                assert_eq!(keeping.conductances, whole.conductances);
+                assert_eq!(keeping.devices_converged(), whole.devices_converged());
+                kept += keeping
+                    .kept
+                    .iter()
+                    .filter(|&&kept| kept == Kept::All)
+                    .count();
+                converged += usize::from(keeping.devices_converged());
+            }
+        }
+        assert!(kept > 0 && converged > 0);
+    }
+
     /// The charges of an evaluation give the truncation limit and the
     /// accepted history the general path finds, bit for bit.
     #[test]
     fn transistor_charges_match_the_general_path() {
-        let (engine, mut circuit, _, settled, mut load) = at_rest(TRANSISTOR_NETWORK);
+        let (_, mut circuit, _, settled, mut load) = at_rest(TRANSISTOR_NETWORK);
         let seed = ReactiveHistorySeed::SolvedBias;
         let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
         let mut history = Engine::initialize_mosfet_history(&circuit, &settled, seed);
         let mut general_history = history.clone();
-        let criteria = engine.transient_device_convergence_criteria();
         let tolerances = NgspiceTruncationTolerances {
             reltol: 1e-3,
             current_abstol: 1e-12,
@@ -1188,7 +1290,7 @@ Rl amp 0 1k
                     diode: &diode,
                     mosfet: &history,
                 },
-                criteria,
+                None,
                 &solution,
             );
             let step = TruncationStep {

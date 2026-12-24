@@ -10992,7 +10992,6 @@ impl Engine {
                             diode: &diode_history,
                             mosfet: &mosfet_history,
                         },
-                        self.transient_device_convergence_criteria(),
                         &new_solution,
                         &mut matrix,
                         &mut correction_rhs,
@@ -11810,7 +11809,10 @@ impl Engine {
                                         diode: &diode_history,
                                         mosfet: &mosfet_history,
                                     },
-                                    self.transient_device_convergence_criteria(),
+                                    // Nobody asks after the devices of an
+                                    // iterate that is still moving.
+                                    (update_converged_for_acceptance && enforce_device_convergence)
+                                        .then(|| self.transient_device_convergence_criteria()),
                                     &new_solution,
                                 );
                                 fused_device_converged = Some(load.devices_converged());

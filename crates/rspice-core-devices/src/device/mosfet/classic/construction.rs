@@ -542,19 +542,27 @@ impl Mosfet {
         } else if self.level == 1 {
             self.level1_operating_point(vgs, vds, vbs)
         } else if self.uses_mos3_core() {
-            let state = self.mos3_state(vgs, vds, vbs);
-            let (gm, gds, gmb, gss) = Self::terminal_channel_derivatives(
-                self.polarity() * vds < 0.0,
-                state.gm,
-                state.gds,
-                state.gmb,
-            );
-            (self.polarity() * state.ids, state.region, gm, gds, gmb, gss)
+            self.mos3_channel(&self.mos3_state(vgs, vds, vbs), vds)
         } else {
             let (id, region) = self.calculate_id(vgs, vds, vbs);
             let (gm, gds, gmb) = self.small_signal(vgs, vds, vbs);
             (id, region, gm, gds, gmb, gm + gds + gmb)
         }
+    }
+
+    #[inline]
+    fn mos3_channel(
+        &self,
+        state: &super::mos3::Mos3State,
+        vds: Value,
+    ) -> (Value, MosRegion, Value, Value, Value, Value) {
+        let (gm, gds, gmb, gss) = Self::terminal_channel_derivatives(
+            self.polarity() * vds < 0.0,
+            state.gm,
+            state.gds,
+            state.gmb,
+        );
+        (self.polarity() * state.ids, state.region, gm, gds, gmb, gss)
     }
 
     /// The drain-to-source conductance of [`Self::set_channel_gmin_enabled`].
@@ -612,6 +620,9 @@ impl Mosfet {
         (id, region, gm, gds, gmb, gss, id_eq)
     }
 
+    /// The operating point, and the onset and saturation voltages it was found
+    /// with where the law has them at hand, as [`Self::classic_meyer_state`]
+    /// gives them.
     #[inline]
     pub(crate) fn linearized_transient_operating_point(
         &self,
@@ -619,18 +630,24 @@ impl Mosfet {
         vds: Value,
         vbs: Value,
         constants: &ClassicMosTransientConstants,
-    ) -> (Value, MosRegion, Value, Value, Value, Value, Value) {
-        if self.level != 1 || self.legacy_bsim_sized.is_some() {
-            return self.linearized_operating_point(vgs, vds, vbs);
-        }
-        let (id, region, gm, gds, gmb, gss) = self.level1_operating_point_with_constants(
-            vgs,
-            vds,
-            vbs,
-            constants.level1_sqrt_phi,
-            constants.level1_beta,
-        );
-        self.with_equivalent_current(vgs, vds, vbs, (id, region, gm, gds, gmb, gss))
+    ) -> (LinearizedChannel, ChannelOnset) {
+        let (channel, onset) = if self.level == 1 && self.legacy_bsim_sized.is_none() {
+            self.level1_operating_point_with_constants(
+                vgs,
+                vds,
+                vbs,
+                constants.level1_sqrt_phi,
+                constants.level1_beta,
+            )
+        } else if self.legacy_bsim_model.is_none() && self.uses_mos3_core() {
+            let state = self.mos3_state(vgs, vds, vbs);
+            let p = self.polarity();
+            let onset = Some((p * state.von, p * state.vdsat));
+            (self.mos3_channel(&state, vds), onset)
+        } else {
+            (self.channel_operating_point(vgs, vds, vbs), None)
+        };
+        (self.with_equivalent_current(vgs, vds, vbs, channel), onset)
     }
 
     /// Whether the linearization cached by `update` is valid for the given

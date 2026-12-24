@@ -1,14 +1,80 @@
 use super::*;
 
 impl Mosfet {
+    /// [`NonlinearDevice::update`] with what a transient knows of the
+    /// transistor beforehand. Returns the onset and saturation voltages at the
+    /// evaluated bias where the update found them, for
+    /// [`Self::transient_capacitance_halves_with_constants`].
     #[inline]
     #[doc(hidden)]
     pub fn update_with_classic_transient_constants(
         &mut self,
         voltages: &[Value],
         constants: &ClassicMosTransientConstants,
-    ) {
-        self.update_impl(voltages, Some(constants));
+    ) -> Option<(Value, Value)> {
+        self.update_impl(voltages, Some(constants))
+    }
+
+    /// Update to the iterate of the last update again where that would leave
+    /// the linearization as it is: at the same voltages, unlimited, and under
+    /// the same device law. Returns whether the iterate before that is now the
+    /// same too, or None, with nothing changed, where an update has to be
+    /// made.
+    #[inline]
+    #[doc(hidden)]
+    pub fn repeat_update(&mut self, voltages: &[Value]) -> Option<bool> {
+        let (vgs, vds, vbs) = self.branch_voltages(voltages);
+        let raw = [vgs, vds, vbs].map(Value::to_bits);
+        let last = [self.vgs, self.vds, self.vbs].map(Value::to_bits);
+        if raw != last || !self.linearization_cache_valid || !self.has_branch_history {
+            return None;
+        }
+        // The limiter folds the voltages about the source or the drain, as
+        // the iterate before had them, which decides how they round.
+        let p = self.polarity();
+        let folds_alike = (p * self.eval_vds_prev >= 0.0) == (p * self.eval_vds >= 0.0);
+        if !folds_alike
+            || self.is_limited()
+            || self.pending_startup_bias().is_some()
+            || self.holds_through_initial_fix()
+            || !self.carries_finite()
+        {
+            return None;
+        }
+        let evaluated = [self.eval_vgs, self.eval_vds, self.eval_vbs].map(Value::to_bits);
+        let same_iterate = std::mem::take(&mut self.update_open) && evaluated != last;
+        if !same_iterate {
+            self.advance_iterate_history(None);
+        }
+        self.junction_limited = false;
+        self.update_open = !same_iterate;
+        Some(!same_iterate)
+    }
+
+    /// Whether the last update evaluated the transistor away from its
+    /// voltages.
+    #[inline]
+    pub(in crate::device::mosfet::classic) fn is_limited(&self) -> bool {
+        let moved = (self.vgs - self.eval_vgs)
+            .abs()
+            .max((self.vds - self.eval_vds).abs())
+            .max((self.vbs - self.eval_vbs).abs());
+        // The limiter takes the branch voltages apart and adds them up again
+        // even where it leaves them alone, in at most four operations each on
+        // sums of two of them.
+        let rounding = 2.0 * Value::EPSILON * (self.vgs.abs() + self.vds.abs() + self.vbs.abs());
+        // An infinite or undefined voltage is no iterate to have followed.
+        !(moved <= rounding && rounding.is_finite())
+    }
+
+    /// Whether every current and slope of the last update is finite.
+    #[inline]
+    fn carries_finite(&self) -> bool {
+        [
+            self.id, self.gm, self.gds, self.gmb, self.gss, self.ibs, self.gbs, self.ibd, self.gbd,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
     }
 
     #[inline]
@@ -16,7 +82,7 @@ impl Mosfet {
         &mut self,
         voltages: &[Value],
         constants: Option<&ClassicMosTransientConstants>,
-    ) {
+    ) -> Option<(Value, Value)> {
         let (vgs, vds, vbs) = self.branch_voltages(voltages);
         // One Newton iterate reaches `update` twice, after its solve and again
         // before its stamp. mos1load.c limits each load once against
@@ -31,8 +97,9 @@ impl Mosfet {
         if !same_iterate {
             self.advance_iterate_history(constants);
         }
-        self.update_from_history(vgs, vds, vbs, constants);
+        let onset = self.update_from_history(vgs, vds, vbs, constants);
         self.update_open = !same_iterate;
+        onset
     }
 
     /// The iterate the last `update` limited is being updated again: the
@@ -199,7 +266,7 @@ impl Mosfet {
         vds: Value,
         vbs: Value,
         constants: Option<&ClassicMosTransientConstants>,
-    ) {
+    ) -> Option<(Value, Value)> {
         if self.pending_startup_bias().is_some() || self.holds_through_initial_fix() {
             self.advance_startup_state(vgs, vds, vbs, constants.is_some());
         }
@@ -216,7 +283,7 @@ impl Mosfet {
             && eval_vds.to_bits() == self.eval_vds.to_bits()
             && eval_vbs.to_bits() == self.eval_vbs.to_bits()
         {
-            return;
+            return None;
         }
         self.vgs = vgs;
         self.vds = vds;
@@ -225,6 +292,7 @@ impl Mosfet {
         self.eval_vds = eval_vds;
         self.eval_vbs = eval_vbs;
 
+        let mut onset = None;
         let (id, region, gm, gds, gmb, gss, id_eq) =
             if self.level == 2 && self.legacy_bsim_model.is_none() {
                 let (operating_point, evaluation) =
@@ -232,12 +300,14 @@ impl Mosfet {
                 self.remember_level2_bias_state(eval_vgs, eval_vds, eval_vbs, &evaluation);
                 self.with_equivalent_current(eval_vgs, eval_vds, eval_vbs, operating_point)
             } else if let Some(constants) = constants {
-                self.linearized_transient_operating_point(
+                let operating_point;
+                (operating_point, onset) = self.linearized_transient_operating_point(
                     self.eval_vgs,
                     self.eval_vds,
                     self.eval_vbs,
                     constants,
-                )
+                );
+                operating_point
             } else {
                 self.linearized_operating_point(self.eval_vgs, self.eval_vds, self.eval_vbs)
             };
@@ -266,6 +336,7 @@ impl Mosfet {
         }
         self.has_branch_history = true;
         self.linearization_cache_valid = true;
+        onset
     }
 }
 
@@ -727,7 +798,8 @@ mod tests {
 
                 for candidate in candidates {
                     canonical.update(&candidate);
-                    prepared.update_with_classic_transient_constants(&candidate, &constants);
+                    let onset =
+                        prepared.update_with_classic_transient_constants(&candidate, &constants);
                     assert_eq!(
                         prepared.nonlinear_state_snapshot(),
                         canonical.nonlinear_state_snapshot(),
@@ -736,12 +808,15 @@ mod tests {
                     );
 
                     let (vgs, vds, vbs) = canonical.cached_eval_branch_voltages().unwrap();
-                    assert_tuple_bits_eq(
-                        prepared
-                            .transient_capacitance_halves_with_constants(vgs, vds, vbs, &constants),
-                        canonical.transient_capacitance_halves_at(vgs, vds, vbs),
-                        "cached Meyer capacitances must match the canonical evaluator",
-                    );
+                    for onset in [onset, None] {
+                        assert_tuple_bits_eq(
+                            prepared.transient_capacitance_halves_with_constants(
+                                vgs, vds, vbs, &constants, onset,
+                            ),
+                            canonical.transient_capacitance_halves_at(vgs, vds, vbs),
+                            "cached Meyer capacitances must match the canonical evaluator",
+                        );
+                    }
                 }
             }
         }
@@ -793,6 +868,60 @@ mod tests {
                     full.nonlinear_state_snapshot(),
                     "returning to the configured GMIN must not reuse an intermediate rescue cache"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_update_leaves_what_a_whole_one_does() {
+        let iterates = [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.25, 1.4, 0.0, -0.15],
+            [-0.4, 0.3, 0.1, -0.35],
+            [2.8, 3.1, -0.2, -0.6],
+            [2.8 + 1e-9, 3.1, -0.2, -0.6],
+            [0.1, 3.3, 0.7, 0.1],
+            [-0.1, 3.3, 0.7, 0.1],
+        ];
+        let criteria = NonlinearConvergenceCriteria::default();
+        for level in [1, 2, 3, 6, 9] {
+            for mut whole in [
+                Mosfet::new_nmos(format!("mn{level}"), 1, 2, 3, 4).with_level(level),
+                Mosfet::new_pmos(format!("mp{level}"), 1, 2, 3, 4).with_level(level),
+            ] {
+                whole.is_bulk = 2.0e-14;
+                whole.gamma = 0.4;
+                let constants = whole.classic_transient_constants();
+                let mut repeating = whole.clone();
+                let mut rests = 0;
+                for iterate in iterates {
+                    // The limiter follows a bulk junction driven volts forward
+                    // in steps of a tenth of a volt.
+                    for update in 0..60 {
+                        whole.update_with_classic_transient_constants(&iterate, &constants);
+                        if let Some(at_rest) = repeating.repeat_update(&iterate) {
+                            assert!(update > 0, "level {level}: the voltages had moved");
+                            assert!(!at_rest || repeating.is_converged(criteria));
+                            rests += usize::from(at_rest);
+                        } else {
+                            repeating.update_with_classic_transient_constants(&iterate, &constants);
+                        }
+                        assert_eq!(
+                            repeating.nonlinear_state_snapshot(),
+                            whole.nonlinear_state_snapshot(),
+                            "level {level}, {:?}, update {update} to {iterate:?}",
+                            whole.mos_type
+                        );
+                        assert_eq!(
+                            repeating.is_converged(criteria),
+                            whole.is_converged(criteria)
+                        );
+                    }
+                }
+                assert!(rests >= iterates.len(), "level {level}: {rests} at rest");
+
+                repeating.set_junction_gmin(1.0e-6);
+                assert_eq!(repeating.repeat_update(&iterates[6]), None);
             }
         }
     }
