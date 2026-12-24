@@ -641,7 +641,7 @@ impl EventLattice {
 /// * [`Self::foreign_event_tick`] — where an event crossing in from the
 ///   XSPICE kernel wakes the HDL: the nearest tick, the rule section 7.3.6.1
 ///   gives an analog event, so everything that crosses into the HDL is dated
-///   one way; or, with the ngspice dialect, the tick at or before it, where
+///   one way, or explicitly the tick at or before it, where
 ///   ngspice-46's `d_cosim` hands it to Icarus ([`ForeignEventTick`]).
 ///
 /// # One instant, one key
@@ -856,22 +856,8 @@ impl Instant {
     }
 }
 
-/// Which tick an event crossing into the HDL from the XSPICE kernel wakes it
-/// at. Each dialect follows its own tool.
 #[cfg(feature = "veriloga")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ForeignEventTick {
-    /// The nearest tick, ties to the later: the rule Verilog-AMS LRM 2.4
-    /// section 7.3.6.1 gives an analog event, so an XSPICE event and an A/D
-    /// crossing at one instant reach the HDL at one tick.
-    #[default]
-    Nearest,
-    /// The tick at or before the event, as ngspice-46's `d_cosim` delivers
-    /// an input to Icarus: the shim advances the simulator by
-    /// `(uint64_t)((vtime - vl_time) / tick_length)` ticks and only then
-    /// writes the input (src/xspice/verilog/vpi.c, `next_advance_cb`).
-    Floor,
-}
+pub(crate) use crate::config::ForeignEventTick;
 
 /// The seconds, and a tick's rank after a plus sign when the tick shares its
 /// seconds with earlier ones.
@@ -2735,8 +2721,8 @@ mod tests {
     }
 
     /// The third rule, against the other two: an event crossing in from the
-    /// XSPICE kernel wakes the HDL at the nearest tick, or with the ngspice
-    /// dialect at the tick at or before it. Measured on ngspice-46's
+    /// XSPICE kernel wakes the HDL at the nearest tick, or with Floor
+    /// at the tick at or before it. Measured on ngspice-46's
     /// `d_cosim` with Icarus Verilog 13 under `timescale 1ns/1ns`, d_source
     /// events at 10.4 ns and 20.6 ns reach the module at 10 and 20; the
     /// nearest tick is 10 and 21.

@@ -711,6 +711,15 @@ pub(super) fn build_sim_config(
         run_directory: args.hdl_run_dir.clone(),
         unrestricted_io: args.hdl_unrestricted_io,
         run_files: args.hdl_run_files.clone(),
+        foreign_event_tick: match args.hdl_event_rounding {
+            Some(crate::cli::EventRoundingArg::Floor) => {
+                rspice_core::config::ForeignEventTick::Floor
+            }
+            Some(crate::cli::EventRoundingArg::Nearest) => {
+                rspice_core::config::ForeignEventTick::Nearest
+            }
+            None => base.hdl.foreign_event_tick,
+        },
         ..base.hdl
     };
     base.phase_timings = args

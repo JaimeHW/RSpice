@@ -6592,7 +6592,7 @@ impl Engine {
         circuit.set_analog_step_floor(hard_min_dt);
         breakpoints.set_step_floor(hard_min_dt);
         circuit.set_absdelta_expression_tolerance(self.voltage_abstol());
-        circuit.set_foreign_event_tick(self.config.spice_dialect == SpiceDialect::Ngspice);
+        circuit.set_foreign_event_tick(self.config.hdl.foreign_event_tick);
         publish_code_model_coincidence(&mut circuit, &breakpoints);
         let mut xyce_breakpoint_span_ceiling = XyceBreakpointSpanCeiling::new(
             self.config

@@ -640,21 +640,14 @@ impl super::CircuitData {
         let _ = voltage_abstol;
     }
 
-    /// Tell the HDL wheel which tick a wake from the XSPICE kernel takes:
-    /// the tick at or before its event under the ngspice dialect, as
-    /// ngspice-46's `d_cosim` delivers it, and the nearest one otherwise
-    /// (`Instant::foreign_event_tick`).
-    pub(crate) fn set_foreign_event_tick(&mut self, ngspice: bool) {
+    /// Set the rule once when starting or resuming a mixed simulation.
+    pub(crate) fn set_foreign_event_tick(&mut self, rule: crate::config::ForeignEventTick) {
         #[cfg(feature = "veriloga")]
         if let Some(coordinator) = self.scheduler.mixed_digital_coordinator.as_mut() {
-            coordinator.set_foreign_event_tick(if ngspice {
-                crate::xspice::event_scheduler::ForeignEventTick::Floor
-            } else {
-                crate::xspice::event_scheduler::ForeignEventTick::Nearest
-            });
+            coordinator.set_foreign_event_tick(rule);
         }
         #[cfg(not(feature = "veriloga"))]
-        let _ = ngspice;
+        let _ = rule;
     }
 
     /// Lend the parked candidate ledgers to `hosts` for the length of `act`.

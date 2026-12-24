@@ -3272,14 +3272,14 @@ fn foreign_wake_deck(model: &ModelFile, driver: &str) -> String {
     )
 }
 
-/// An XSPICE event wakes the HDL where each dialect's own tool wakes it.
+/// An XSPICE event wakes the HDL by the selected bridge rounding rule.
 /// ngspice-46's `d_cosim` with Icarus Verilog 13, measured on this deck,
 /// delivers the `d_source` events at 10.4 ns and 20.6 ns to the `1ns`
-/// module at 10 and 20, the tick at or before each. The default dialect
+/// module at 10 and 20, the tick at or before each. The default rule
 /// dates them at the nearest tick, 10 and 21, the rule Verilog-AMS LRM 2.4
 /// section 7.3.6.1 gives an analog event.
 #[test]
-fn an_xspice_event_wakes_the_hdl_at_its_dialects_tick() {
+fn an_xspice_event_wakes_the_hdl_by_the_configured_rule() {
     use rspice_core::engine::SpiceDialect;
     let model = ModelFile::hdl("foreign_wake", FOREIGN_WAKE);
     let source = ModelFile::with_extension(
@@ -3295,12 +3295,26 @@ fn an_xspice_event_wakes_the_hdl_at_its_dialects_tick() {
         ),
     );
     let netlist = Netlist::parse(&deck).expect("the deck parses");
-    for (dialect, second) in [
-        (SpiceDialect::BestAvailable, "n=0 at 21"),
-        (SpiceDialect::Ngspice, "n=0 at 20"),
+    use rspice_core::config::ForeignEventTick;
+    for (dialect, rounding, second) in [
+        (SpiceDialect::BestAvailable, None, "n=0 at 21"),
+        (SpiceDialect::Ngspice, None, "n=0 at 21"),
+        (
+            SpiceDialect::BestAvailable,
+            Some(ForeignEventTick::Floor),
+            "n=0 at 20",
+        ),
+        (
+            SpiceDialect::Ngspice,
+            Some(ForeignEventTick::Floor),
+            "n=0 at 20",
+        ),
     ] {
         let collector = std::sync::Arc::new(rspice_core::config::HdlOutputCollector::new());
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+        if let Some(rule) = rounding {
+            config.hdl.foreign_event_tick = rule;
+        }
         config.hdl.output = Some(collector.clone());
         Engine::new(config)
             .run_tran(&netlist, 30e-9, 0.1e-9)
@@ -3314,11 +3328,11 @@ fn an_xspice_event_wakes_the_hdl_at_its_dialects_tick() {
 }
 
 /// A run resumed from a checkpoint taken between two XSPICE events dates the
-/// second by its dialect's rule, as the run it was taken from does. An
+/// second by the configured rule, as the run it was taken from does. An
 /// `adc_bridge` 0.4 ns behind a step at 10 ns and another at 20.2 ns puts its
 /// events near 10.4 ns and 20.6 ns.
 #[test]
-fn a_resumed_run_dates_an_xspice_event_by_its_dialect() {
+fn a_resumed_run_dates_an_xspice_event_by_the_configured_rule() {
     use rspice_core::engine::SpiceDialect;
     let model = ModelFile::hdl("foreign_wake_resume", FOREIGN_WAKE);
     let deck = foreign_wake_deck(
@@ -3328,12 +3342,26 @@ fn a_resumed_run_dates_an_xspice_event_by_its_dialect() {
          .model adc1 adc_bridge(in_low=0.5 in_high=0.5 rise_delay=0.4n fall_delay=0.4n)",
     );
     let netlist = Netlist::parse(&deck).expect("the deck parses");
-    for (dialect, second) in [
-        (SpiceDialect::BestAvailable, "n=0 at 21"),
-        (SpiceDialect::Ngspice, "n=0 at 20"),
+    use rspice_core::config::ForeignEventTick;
+    for (dialect, rounding, second) in [
+        (SpiceDialect::BestAvailable, None, "n=0 at 21"),
+        (SpiceDialect::Ngspice, None, "n=0 at 21"),
+        (
+            SpiceDialect::BestAvailable,
+            Some(ForeignEventTick::Floor),
+            "n=0 at 20",
+        ),
+        (
+            SpiceDialect::Ngspice,
+            Some(ForeignEventTick::Floor),
+            "n=0 at 20",
+        ),
     ] {
         let collector = std::sync::Arc::new(rspice_core::config::HdlOutputCollector::new());
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+        if let Some(rule) = rounding {
+            config.hdl.foreign_event_tick = rule;
+        }
         config.hdl.output = Some(collector.clone());
         let engine = Engine::new(config);
         let (_, scheduled) = engine

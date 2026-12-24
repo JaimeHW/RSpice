@@ -244,6 +244,7 @@ fn settings(
         },
         "seeds":{"deck":deck.options.seed,"monte_carlo":seeds,"hdl":effective.hdl.seed},
         "hdl":{"delay_select":format!("{:?}",effective.hdl.delay_select),
+            "event_rounding":format!("{:?}", effective.hdl.foreign_event_tick),
             "path_delays":effective.hdl.path_delays,"timing_checks":effective.hdl.timing_checks,
             "unrestricted_io":effective.hdl.unrestricted_io,
             "plusargs_count":effective.hdl.plusargs.len(),

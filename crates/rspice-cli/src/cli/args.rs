@@ -1014,6 +1014,10 @@ pub struct RunArgs {
     #[arg(help_heading = "HDL")]
     pub hdl_unrestricted_io: bool,
 
+    /// Map XSPICE events to the nearest HDL tick or round down (default nearest)
+    #[arg(long, value_enum, help_heading = "HDL")]
+    pub hdl_event_rounding: Option<EventRoundingArg>,
+
     /// Which value of each min:typ:max HDL delay to use (default: typ)
     #[arg(long, value_enum, value_name = "WHICH")]
     #[arg(help_heading = "HDL")]
@@ -1028,6 +1032,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "yes|no", value_parser = clap::builder::BoolishValueParser::new())]
     #[arg(help_heading = "HDL")]
     pub hdl_timing_checks: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EventRoundingArg {
+    Nearest,
+    Floor,
 }
 
 /// `--hdl-delay-select`.

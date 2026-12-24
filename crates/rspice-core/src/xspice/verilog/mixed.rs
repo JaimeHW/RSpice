@@ -49,7 +49,7 @@
 //! rule section 7.3.6.1 gives an analog event, so whatever crosses into the
 //! HDL at one instant reaches it at one tick, and a code model's 10.4 ns
 //! output wakes a `1ns` module at 10 and its 10.6 ns output at 11. With the
-//! ngspice dialect it is the tick at or before the event, which is where
+//! explicit floor rule it is the tick at or before the event, which is where
 //! ngspice-46's `d_cosim` writes an input into Icarus: the shim advances the
 //! simulator by the whole ticks the event lies past it and then writes, so
 //! 10.4 ns and 20.6 ns reach the module at 10 and 20. Either way the wake is

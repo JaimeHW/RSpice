@@ -1164,6 +1164,11 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // unchanged configuration resumes, so an image from before is refused.
     hasher.update(b"rspice-transient-resolved-config-v135\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
+    hash_field(
+        &mut hasher,
+        "foreign_event_tick",
+        config.hdl.foreign_event_tick,
+    );
     #[cfg(feature = "veriloga")]
     hash_field(
         &mut hasher,

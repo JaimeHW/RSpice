@@ -1236,7 +1236,7 @@ impl MixedDigitalCoordinator {
 
     /// Date a wake from the XSPICE kernel by `rule`
     /// ([`Instant::foreign_event_tick`]): the nearest tick by default, the
-    /// tick at or before the event under the ngspice dialect.
+    /// tick at or before the event with explicit floor rounding.
     pub(crate) fn set_foreign_event_tick(&mut self, rule: ForeignEventTick) {
         self.foreign_event_tick = rule;
     }

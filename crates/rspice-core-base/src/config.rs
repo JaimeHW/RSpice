@@ -474,6 +474,22 @@ impl HdlDelaySelect {
     }
 }
 
+/// Which tick an event crossing into the HDL from the XSPICE kernel wakes it
+/// at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ForeignEventTick {
+    /// The nearest tick, ties to the later: the rule Verilog-AMS LRM 2.4
+    /// section 7.3.6.1 gives an analog event, so an XSPICE event and an A/D
+    /// crossing at one instant reach the HDL at one tick.
+    #[default]
+    Nearest,
+    /// The tick at or before the event, as ngspice-46's `d_cosim` delivers
+    /// an input to Icarus: the shim advances the simulator by
+    /// `(uint64_t)((vtime - vl_time) / tick_length)` ticks and only then
+    /// writes the input (src/xspice/verilog/vpi.c, `next_advance_cb`).
+    Floor,
+}
+
 /// Everything about a run that the HDL half of a design reads.
 ///
 /// Every P2 option is here from the start, so a later lane changes behaviour
@@ -499,6 +515,8 @@ pub struct HdlRunConfig {
     pub unrestricted_io: bool,
     /// `--hdl-delay-select` / `.options hdl_delay_select`.
     pub delay_select: HdlDelaySelect,
+    /// How XSPICE events are delivered to the HDL time grid.
+    pub foreign_event_tick: ForeignEventTick,
     /// `.options hdl_path_delays`: honour `specify` path delays.
     pub path_delays: bool,
     /// `.options hdl_timing_checks`: run `specify` timing checks.
@@ -641,6 +659,7 @@ impl Default for HdlRunConfig {
             run_directory: None,
             unrestricted_io: false,
             delay_select: HdlDelaySelect::Typ,
+            foreign_event_tick: ForeignEventTick::default(),
             path_delays: true,
             timing_checks: true,
             library_map: None,
