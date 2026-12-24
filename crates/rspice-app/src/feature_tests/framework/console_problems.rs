@@ -720,6 +720,68 @@ fn findings_of_one_severity_are_listed_by_rule_subject_and_location() {
     );
 }
 
+/// Findings in a source text are listed by file, then by line and column, as
+/// the text is read, whatever their rules are called, and before those of
+/// the same severity on a drawing.
+#[test]
+fn findings_in_a_source_are_listed_by_file_line_and_column() {
+    use rspice_app_state::state::code_diagnostics::SourceDiagnosticCollection;
+    use rspice_vocabulary::diagnostics::{DiagnosticSeverity, SourceDiagnostic};
+
+    let mut state = open_state();
+    let drawn = record(&state, "A-DRAWN", DiagnosticLevel::Error, "on the drawing");
+    publish(&mut state, vec![drawn]);
+    let code = |code: &str, severity, file: &str, line, column, message: &str| {
+        SourceDiagnostic::current(
+            "rspice.test",
+            code,
+            severity,
+            message,
+            "",
+            Some(file.to_owned()),
+            None,
+            None,
+            Some(line),
+            Some(column),
+        )
+    };
+    let error = DiagnosticSeverity::Error;
+    state.code.source_editing.veriloga.compiles.list_for_test(
+        rspice_app_state::state::ProjectSourceId::new(),
+        Arc::new(
+            SourceDiagnosticCollection::try_new(vec![
+                code("T-A", error, "gain.va", 30, 1, "gain 30"),
+                code("T-A", error, "stage.va", 2, 1, "stage 2"),
+                code("T-C", error, "gain.va", 4, 9, "gain 4, column 9"),
+                code("T-D", error, "gain.va", 4, 2, "gain 4, column 2"),
+                code("T-B", error, "gain.va", 21, 1, "gain 21"),
+                code("T-A", DiagnosticSeverity::Info, "gain.va", 1, 1, "info"),
+            ])
+            .expect("the fixture collection is well formed"),
+        ),
+        true,
+    );
+
+    let listed = listing(&state);
+    let arrangement = Arrangement::build(&listed, &ProblemsView::default());
+    let messages = arrangement
+        .listed_rows()
+        .filter_map(|index| listed.row(index).map(|row| row.message.to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "gain 4, column 2",
+            "gain 4, column 9",
+            "gain 21",
+            "gain 30",
+            "stage 2",
+            "on the drawing",
+            "info",
+        ],
+    );
+}
+
 /// Findings with equal keys keep the order their producer reported them in,
 /// whichever way the column is read.
 #[test]

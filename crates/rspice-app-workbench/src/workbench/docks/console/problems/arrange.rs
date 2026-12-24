@@ -554,47 +554,74 @@ fn ordered(
 /// Ascending is worst first, which is the lowest rung: the order a page opens
 /// in, and the header says which way it is reading in words rather than
 /// leaving a triangle to imply it. Findings of one severity are ordered as a
-/// reader goes looking for them — by rule, then by what they are about, then
-/// by where — so two findings never swap places because their producers
-/// reported them the other way round. Only the severity is reversed: inside
-/// one severity the order reads the same either way.
+/// reader goes looking for them, so two findings never swap places because
+/// their producers reported them the other way round. Those in a text come
+/// first, since nothing made from a text that is wrong can be judged, by
+/// file, then line, then column: the order the text is read in, and the one
+/// the editor steps through them in. The others come by rule, then by what
+/// they are about, then by where. Only the severity is reversed: inside one
+/// severity the order reads the same either way.
 ///
-/// The rule is a facet; the subject and the location have to be spelled out,
-/// so they are, only for findings that share a severity and a rule.
+/// The place and the rule are facets; the subject and the location have to be
+/// spelled out, so they are, only for findings outside a text that share a
+/// severity and a rule.
 fn by_severity(listed: &DiagnosticListing<'_>, admitted: &[usize], descending: bool) -> Vec<usize> {
-    let mut keyed: Vec<(usize, String, usize)> = admitted
+    struct Key {
+        rung: usize,
+        /// The file, line and column of a finding in a text.
+        place: Option<(String, usize, usize)>,
+        code: String,
+        index: usize,
+    }
+    let mut keyed: Vec<Key> = admitted
         .iter()
         .filter_map(|index| {
-            listed
-                .facet(*index)
-                .map(|facet| (facet.level.rung(), facet.code.to_lowercase(), *index))
+            listed.facet(*index).map(|facet| Key {
+                rung: facet.level.rung(),
+                place: facet
+                    .place
+                    .map(|place| (place.file.to_lowercase(), place.line, place.column)),
+                code: facet.code.to_lowercase(),
+                index: *index,
+            })
         })
         .collect();
     keyed.sort_by(|left, right| {
-        let rung = left.0.cmp(&right.0);
+        let rung = left.rung.cmp(&right.rung);
         let rung = if descending { rung.reverse() } else { rung };
-        rung.then_with(|| natural(&left.1, &right.1))
+        rung.then_with(|| match (&left.place, &right.place) {
+            (Some(left), Some(right)) => natural(&left.0, &right.0)
+                .then(left.1.cmp(&right.1))
+                .then(left.2.cmp(&right.2)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        })
+        .then_with(|| natural(&left.code, &right.code))
     });
     let mut order = Vec::with_capacity(keyed.len());
     let mut start = 0;
     while start < keyed.len() {
-        let (rung, code) = (keyed[start].0, &keyed[start].1);
+        let first = &keyed[start];
         let end = start
             + keyed[start..]
                 .iter()
-                .take_while(|key| key.0 == rung && key.1 == *code)
-                .count();
+                .take_while(|key| {
+                    key.place.is_none() && key.rung == first.rung && key.code == first.code
+                })
+                .count()
+                .max(1);
         if end - start == 1 {
-            order.push(keyed[start].2);
+            order.push(first.index);
         } else {
             let mut run: Vec<(String, String, usize)> = keyed[start..end]
                 .iter()
-                .filter_map(|(_, _, index)| {
-                    listed.row(*index).map(|row| {
+                .filter_map(|key| {
+                    listed.row(key.index).map(|row| {
                         (
                             row.subject.to_lowercase(),
                             row.location.to_lowercase(),
-                            *index,
+                            key.index,
                         )
                     })
                 })

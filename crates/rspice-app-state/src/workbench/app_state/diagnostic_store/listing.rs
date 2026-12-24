@@ -143,6 +143,17 @@ pub struct RowFacet<'a> {
     pub level: DiagnosticLevel,
     pub current: bool,
     pub waived: bool,
+    /// Where in a text the finding is; `None` for one that is not about text.
+    pub place: Option<TextPlace<'a>>,
+}
+
+/// Where in a text a finding is: the file, then the line and the column,
+/// each zero when the finding names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextPlace<'a> {
+    pub file: &'a str,
+    pub line: usize,
+    pub column: usize,
 }
 
 /// Why the list has nothing in it, which is never one answer.
@@ -569,6 +580,7 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
                 level: record.level,
                 current: standing.is_current(),
                 waived: record.waived(),
+                place: None,
             })
         }
         Segment::Netlist {
@@ -585,6 +597,18 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
                 level: diagnostic.severity.into(),
                 current: netlist_current(diagnostic, *revision, *current),
                 waived: diagnostic.canonical.suppression.is_some(),
+                place: Some(TextPlace {
+                    file: diagnostic
+                        .source_path
+                        .as_deref()
+                        .and_then(std::path::Path::to_str)
+                        .unwrap_or_default(),
+                    line: diagnostic
+                        .line
+                        .or(diagnostic.source_line)
+                        .map_or(0, |line| line + 1),
+                    column: diagnostic.column.map_or(0, |column| column + 1),
+                }),
             })
         }
         Segment::Code { collection, .. } => {
@@ -596,6 +620,11 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
                 level: diagnostic.severity.into(),
                 current: diagnostic.canonical.is_current(),
                 waived: diagnostic.canonical.suppression.is_some(),
+                place: Some(TextPlace {
+                    file: diagnostic.source_path.as_deref().unwrap_or_default(),
+                    line: diagnostic.line.unwrap_or(0),
+                    column: diagnostic.column.unwrap_or(0),
+                }),
             })
         }
     }
