@@ -111,6 +111,7 @@ fn gp_capacitor_ic_charge_fanout_survives_packed_restart() {
             assert!(zero.complete && zero.points.is_empty() && zero.derivatives.is_empty());
             let output = result.try_voltage_waveform_named("out").unwrap();
             let capacitor = result.try_branch_current_waveform_named("c2").unwrap();
+            let control = result.try_branch_current_waveform_named("v1").unwrap();
             let zero = result.try_branch_current_waveform_named("czero").unwrap();
             for (i, &time) in result.time.iter().enumerate() {
                 // The 1 ns row is the step's left limit, as ngspice
@@ -125,7 +126,13 @@ fn gp_capacitor_ic_charge_fanout_survives_packed_restart() {
                     "{method:?} at {time:e}: {} != {expected}",
                     output[i]
                 );
-                assert!((capacitor[i] + output[i] / 100.0).abs() < 1e-10);
+                assert!(
+                    (capacitor[i] + output[i] / 100.0).abs() < 1e-10,
+                    "{method:?}/{terminals} at t={time:e}: I(C2)={:e}, I(R1)={:e}, I(F1)={:e}",
+                    capacitor[i],
+                    output[i] / 100.0,
+                    -2.0 * control[i]
+                );
                 assert_eq!(zero[i], 0.0);
             }
             for saved in checkpoints {

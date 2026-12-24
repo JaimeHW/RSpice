@@ -2192,9 +2192,22 @@ impl Capacitors {
                     // Form i_eq/geq directly. Cancelling C/dt analytically
                     // prevents an overflowing intermediate i_eq even when the
                     // normalized history is perfectly representable.
-                    let mut history = (coeff.coeff_v_n / coeff.coeff_g) * self.v_prev[i];
+                    // Gear's voltage weights sum to coeff_g. Apply the
+                    // second weight to the change in voltage so a constant
+                    // bias stays exact even on unequal steps. An ulp in this
+                    // row becomes geq times that error in the lead current.
+                    let mut history = self.v_prev[i];
                     if coeff.needs_two_history {
-                        history += (coeff.coeff_v_n_minus_1 / coeff.coeff_g) * self.v_prev_prev[i];
+                        let delta = self.v_prev_prev[i] - self.v_prev[i];
+                        let weight = coeff.coeff_v_n_minus_1 / coeff.coeff_g;
+                        if delta.is_finite() {
+                            history += weight * delta;
+                        } else {
+                            // Opposite finite extremes can overflow the
+                            // difference even when the weighted sum fits.
+                            history = (coeff.coeff_v_n / coeff.coeff_g) * self.v_prev[i]
+                                + weight * self.v_prev_prev[i];
+                        }
                     }
                     if coeff.coeff_i_n != 0.0 {
                         history += coeff.coeff_i_n * self.i_prev[i] / geq;
@@ -2418,6 +2431,34 @@ mod capacitor_state_tests {
             (actual - expected).abs() <= tolerance,
             "expected {expected:.17e}, got {actual:.17e}"
         );
+    }
+
+    #[test]
+    fn ic_branch_gear_history_preserves_constant_bias_on_unequal_steps() {
+        // At a step ratio of two, summing the normalized Gear weights
+        // separately rounds a 250 mV bias down by one ulp. The resulting
+        // error in a clamped 2 pF branch would be about a microamp.
+        let mut matrix = StaticMatrix::from_triplets(
+            2,
+            2,
+            &[(0, 0, 0.0), (0, 1, 0.0), (1, 0, 0.0), (1, 1, 0.0)],
+        )
+        .unwrap();
+        let mut caps = Capacitors::new();
+        caps.add_with_ic_branch("C1".into(), 1, 0, 2e-12, 0.25, 1);
+        caps.link_indices(&matrix, |ordinal| 1 + ordinal);
+        let mut rhs = [0.0; 2];
+        let dt = 1e-22;
+        let coeff = CompanionCoefficients::gear2_variable_step(dt, dt / 2.0);
+        caps.stamp_transient_companion(&mut matrix, &mut rhs, dt, &coeff, 1);
+        assert_eq!(rhs[1], 0.25);
+
+        // A real voltage change still contributes its full Gear history.
+        caps.v_prev_prev[0] = 0.125;
+        matrix.values_mut().fill(0.0);
+        caps.stamp_transient_companion(&mut matrix, &mut rhs, dt, &coeff, 1);
+        // (9 * V[n] - 4 * V[n-1]) / 5 for this step ratio.
+        assert_close(rhs[1], 0.35);
     }
 
     #[test]
