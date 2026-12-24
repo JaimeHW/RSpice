@@ -226,7 +226,7 @@ pub(super) struct ParseState {
     /// Where each authored card was read; see `Netlist::element_origins`.
     pub(super) element_origins: crate::netlist::ElementOrigins,
     pub(super) root_reading: crate::netlist::subcircuit_body::ExpressionReading,
-    pub(super) call_readings: crate::netlist::subcircuit_body::CallReadings,
+    pub(super) deferred_readings: crate::netlist::subcircuit_body::DeferredReadings,
     pub(super) mutual_inductor_records: Vec<MutualInductorSemanticRecord>,
     /// Unknown dot-commands and `.options` keys already warned about, so a
     /// deck repeating one card does not flood the log.
@@ -302,7 +302,7 @@ impl ParseState {
             unread_source: Vec::new(),
             element_origins: crate::netlist::ElementOrigins::default(),
             root_reading: Default::default(),
-            call_readings: Default::default(),
+            deferred_readings: Default::default(),
             mutual_inductor_records: Vec::new(),
             unknown_warned: HashSet::new(),
             open_machine: None,
@@ -415,7 +415,7 @@ impl ParseState {
             control_script: None,
             unread_source: self.unread_source,
             element_origins: self.element_origins,
-            call_readings: self.call_readings,
+            deferred_readings: self.deferred_readings,
             pspice_chebyshev_source_count: self.pspice_chebyshev_source_count,
             source_text: Some(input.to_string()),
             monte_carlo_source_cards: self.monte_carlo_source_cards,

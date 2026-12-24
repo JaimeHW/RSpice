@@ -27,6 +27,7 @@ pub(crate) struct ExpressionReading {
     ltspice_operators: bool,
     signed_pwl_times: bool,
     exp_train_dialect: super::ExpTrainDialect,
+    pub(crate) source_rules: super::SourceRules,
     probes: FunctionProbeOperands,
     statistics: StatisticalParamMode,
 }
@@ -39,6 +40,7 @@ impl ExpressionReading {
             ltspice_operators: params.ltspice_operators(),
             signed_pwl_times: params.signed_pwl_times(),
             exp_train_dialect: params.exp_train_dialect(),
+            source_rules: params.source_rules,
             probes: params.function_probe_operands(),
             statistics: params.statistical_mode(),
         }
@@ -49,6 +51,7 @@ impl ExpressionReading {
         params.set_ltspice_operators(self.ltspice_operators);
         params.set_signed_pwl_times(self.signed_pwl_times);
         params.set_exp_train_dialect(self.exp_train_dialect);
+        params.source_rules = self.source_rules;
         params.set_function_probe_operands(self.probes);
         params.set_statistical_mode(self.statistics);
     }
@@ -59,14 +62,14 @@ impl ExpressionReading {
     }
 }
 
-/// Only X cards whose reading differs from their enclosing body need an
+/// Only deferred cards whose reading differs from their enclosing body need an
 /// entry. Ordinary decks neither allocate the map nor form keys at expansion.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct CallReadings(
+pub(crate) struct DeferredReadings(
     Option<std::sync::Arc<rustc_hash::FxHashMap<String, ExpressionReading>>>,
 );
 
-impl CallReadings {
+impl DeferredReadings {
     pub(crate) fn record(
         &mut self,
         key: &str,
@@ -74,7 +77,12 @@ impl CallReadings {
         scope: &ParamContext,
         enclosing: ExpressionReading,
     ) {
-        if matches!(element.kind, super::ElementKind::Subcircuit { .. }) {
+        if matches!(
+            element.kind,
+            super::ElementKind::Subcircuit { .. }
+                | super::ElementKind::VoltageSourceDeferred(_)
+                | super::ElementKind::CurrentSourceDeferred(_)
+        ) {
             let actual = ExpressionReading::capture(scope);
             if actual != enclosing {
                 std::sync::Arc::make_mut(self.0.get_or_insert_with(Default::default))
@@ -83,11 +91,22 @@ impl CallReadings {
         }
     }
 
-    pub(crate) fn get(&self, holder: Option<&str>, name: &str) -> Option<ExpressionReading> {
-        self.0
+    pub(crate) fn enter(
+        &self,
+        holder: Option<&str>,
+        name: &str,
+        parent: &ParamContext,
+    ) -> Option<(
+        Box<ParamContext>,
+        Option<crate::spice_number::SuffixReading>,
+    )> {
+        let reading = self
+            .0
             .as_ref()?
-            .get(&super::element_origin_key(holder, name))
-            .copied()
+            .get(&super::element_origin_key(holder, name))?;
+        let mut params = Box::new(parent.clone());
+        reading.install(&mut params);
+        Some((params, reading.suffixes()))
     }
 }
 

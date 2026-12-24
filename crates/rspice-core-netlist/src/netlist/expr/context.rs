@@ -427,6 +427,8 @@ pub struct ParamContext {
     expression_dialect: ExpressionDialect,
     /// Whose meaning an `EXP` with a repeat takes in this deck.
     exp_train_dialect: crate::netlist::ExpTrainDialect,
+    /// Defaults for independent sources when parsed or instantiated in this scope.
+    pub(crate) source_rules: crate::netlist::SourceRules,
     /// Whether a `PWL` time's plus sign is only a sign in this deck, as in
     /// ngspice and Xyce, rather than a step from the point before it.
     signed_pwl_times: bool,

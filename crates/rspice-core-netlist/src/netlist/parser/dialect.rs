@@ -305,6 +305,7 @@ impl Reading {
         let apply = |params: &mut ParamContext| {
             params.set_expression_dialect(expressions);
             params.set_exp_train_dialect(defaults.repeat);
+            params.source_rules = crate::netlist::SourceRules::new(dialect, defaults.source);
             params.set_ltspice_operators(
                 defaults.source == Some(crate::netlist::SourceSimulator::Ltspice),
             );
@@ -580,6 +581,57 @@ mod tests {
             assert_eq!(declarations[0].origin.line, 3);
             assert!(declarations[0].root);
         }
+    }
+
+    #[test]
+    fn mixed_sources_bind_constant_omitted_fields_including_deferred_cards() {
+        let deck = "title\n.inc local.inc\n.param next=1\nX1 c 0 pulse_cell\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[(
+                "local.inc",
+                ".options rspice_dialect=ltspice\nV1 a 0 pulse(0 1 0 1n 1n)\nV2 b 0 pulse(0 {next} 0 1n 1n)\n.subckt pulse_cell p n\nV3 p n pulse(0 1 0 1n 1n)\n.ends\nV4 d 0 pulse(0 1 0 1n 1n 2n 3n)\n",
+            )],
+        );
+        let flat = crate::netlist::flatten_netlist(&netlist).unwrap();
+        let mut widths = flat
+            .iter()
+            .filter_map(|e| match e.kind {
+                ElementKind::VoltageSource(SourceSpec::Pulse { width, .. }) => Some(width),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        widths.sort_by(f64::total_cmp);
+        assert_eq!(widths, [0.0, 0.0, 0.0, 2e-9]);
+    }
+
+    #[test]
+    fn mixed_sources_do_not_guess_a_different_time_basis() {
+        let dir =
+            std::env::temp_dir().join(format!("rspice-omitted-source-{}", std::process::id()));
+        let sources = [(
+            dir.join("local.inc"),
+            ".options rspice_dialect=ngspice\nV1 a 0 SIN(0 1)\n".into(),
+        )];
+        let error = Netlist::parse_with_editor_sources_and_abort(
+            "title\n.inc local.inc\n.end\n",
+            &dir.join("deck.cir"),
+            &[],
+            &dir,
+            &sources,
+            NetlistParseOptions::default(),
+            &NoAbort,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("local.inc")
+                && error.contains("V1")
+                && error.contains("FREQ")
+                && error.contains("TSTOP"),
+            "{error}"
+        );
     }
 
     #[test]

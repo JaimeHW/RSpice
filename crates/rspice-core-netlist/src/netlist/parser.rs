@@ -1232,6 +1232,7 @@ fn parse_netlist_impl(
         })?;
         resolve_top_level_deferred_source_specs_with_abort(
             &mut state.elements,
+            &state.deferred_readings,
             &state.params,
             &state.deferred_source_origins,
             abort,
@@ -3946,12 +3947,21 @@ fn validate_source_subckt_depth(
 
 fn resolve_top_level_deferred_source_specs_with_abort(
     elements: &mut [Element],
-    params: &ParamContext,
+    readings: &crate::netlist::subcircuit_body::DeferredReadings,
+    root: &ParamContext,
     origins: &HashMap<String, NetlistSourceLocation>,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     for (index, element) in elements.iter_mut().enumerate() {
         poll_parse_abort(abort, index)?;
+        if !matches!(
+            element.kind,
+            ElementKind::VoltageSourceDeferred(_) | ElementKind::CurrentSourceDeferred(_)
+        ) {
+            continue;
+        }
+        let local = readings.enter(None, &element.name, root);
+        let params = local.as_ref().map_or(root, |(params, _)| params.as_ref());
         let source_error = |error: ParseWithAbortError| -> ParseWithAbortError {
             let ParseWithAbortError::Parse(error) = error else {
                 return error;
@@ -3999,7 +4009,15 @@ fn resolve_top_level_deferred_source_specs_with_abort(
             _ => None,
         };
 
-        if let Some(kind) = replacement {
+        if let Some(mut kind) = replacement {
+            crate::netlist::source_defaults::bind_local_defaults(
+                &mut kind,
+                params.source_rules,
+                root.source_rules,
+                &element.name,
+                0,
+            )
+            .map_err(|error| source_error(error.into()))?;
             element.kind = kind;
         }
     }

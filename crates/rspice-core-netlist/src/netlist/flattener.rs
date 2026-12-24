@@ -440,7 +440,8 @@ pub struct Flattener<'a> {
     /// ngspice dialect: an X-line parameter the subcircuit does not declare
     /// is refused rather than bound.
     refuse_undeclared_instance_params: bool,
-    call_readings: super::subcircuit_body::CallReadings,
+    deferred_readings: super::subcircuit_body::DeferredReadings,
+    root_source_rules: super::SourceRules,
     /// See [`crate::netlist::SimulationOptions::undeclared_subcircuit_m_is_ignored`].
     undeclared_subcircuit_m_is_ignored: bool,
     /// Xyce's explicit ground-synonym preprocessing policy.
@@ -589,7 +590,8 @@ impl<'a> Flattener<'a> {
             global_nodes: HashSet::new(),
             ngspice_global_ports: false,
             refuse_undeclared_instance_params: false,
-            call_readings: Default::default(),
+            deferred_readings: Default::default(),
+            root_source_rules: Default::default(),
             undeclared_subcircuit_m_is_ignored: false,
             ground_policy: super::GroundPolicy::OnlyZero,
             expansion_stack: Vec::new(),
@@ -764,7 +766,8 @@ impl<'a> Flattener<'a> {
             .collect();
         self.ngspice_global_ports = netlist.parse_dialect == crate::config::SpiceDialect::Ngspice;
         self.refuse_undeclared_instance_params = self.ngspice_global_ports;
-        self.call_readings = netlist.call_readings.clone();
+        self.deferred_readings = netlist.deferred_readings.clone();
+        self.root_source_rules = netlist.params.source_rules;
         self.undeclared_subcircuit_m_is_ignored =
             netlist.options.undeclared_subcircuit_m_is_ignored;
         self.ground_policy = netlist.ground_policy();
@@ -1097,17 +1100,8 @@ impl<'a> Flattener<'a> {
                 subckt_name,
                 params,
             } => {
-                let reading = self.call_readings.get(holder, &element.name);
-                let _suffixes = reading.and_then(|reading| reading.suffixes());
-                let local;
-                let scope = if let Some(reading) = reading {
-                    let mut caller = scope.clone();
-                    reading.install(&mut caller);
-                    local = caller;
-                    &local
-                } else {
-                    scope
-                };
+                let local = self.deferred_readings.enter(holder, &element.name, scope);
+                let scope = local.as_ref().map_or(scope, |(params, _)| params.as_ref());
                 if self.find_subcircuit(subckt_name).is_some() {
                     self.expand_subcircuit(
                         element,
@@ -2028,13 +2022,30 @@ impl<'a> Flattener<'a> {
                     "value",
                     statistical_draws::DrawKind::Mismatch,
                 );
-                let mut substituted = self.substitute_params(
-                    sub_element,
-                    &param_scope,
-                    &element_path,
-                    &new_prefix,
-                    abort,
-                )?;
+                let deferred = matches!(
+                    sub_element.kind,
+                    ElementKind::VoltageSourceDeferred(_) | ElementKind::CurrentSourceDeferred(_)
+                );
+                let local = if deferred {
+                    self.deferred_readings
+                        .enter(Some(holder), &sub_element.name, &param_scope)
+                } else {
+                    None
+                };
+                let scope = local
+                    .as_ref()
+                    .map_or(&param_scope, |(params, _)| params.as_ref());
+                let mut substituted =
+                    self.substitute_params(sub_element, scope, &element_path, &new_prefix, abort)?;
+                if deferred {
+                    super::source_defaults::bind_local_defaults(
+                        &mut substituted.kind,
+                        scope.source_rules,
+                        self.root_source_rules,
+                        &element_path,
+                        0,
+                    )?;
+                }
                 if let Some(label) = label {
                     label.commit();
                 }

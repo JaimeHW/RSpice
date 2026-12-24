@@ -815,7 +815,7 @@ fn clone_netlist_with_abort(
         control_script: source.control_script.clone(),
         unread_source: Vec::new(),
         element_origins: source.element_origins.clone(),
-        call_readings: source.call_readings.clone(),
+        deferred_readings: source.deferred_readings.clone(),
         pspice_chebyshev_source_count,
         source_text: None,
         monte_carlo_source_cards: Vec::new(),

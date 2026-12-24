@@ -691,12 +691,19 @@ pub(super) fn process_line_with_abort(
                 line_num,
             )?;
             for element in &mut subckt_elements {
+                crate::netlist::source_defaults::bind_local_defaults(
+                    &mut element.kind,
+                    frame.local_params.source_rules,
+                    state.root_reading.source_rules,
+                    &element.name,
+                    line_num,
+                )?;
                 crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
             }
             for element in &subckt_elements {
                 let key =
                     crate::netlist::element_origin_key(Some(&frame.qualified_name), &element.name);
-                state.call_readings.record(
+                state.deferred_readings.record(
                     &key,
                     element,
                     &frame.local_params,
@@ -781,12 +788,19 @@ pub(super) fn process_line_with_abort(
         line_num,
     )?;
     for element in &mut state.elements[first_new_element..] {
+        crate::netlist::source_defaults::bind_local_defaults(
+            &mut element.kind,
+            state.params.source_rules,
+            state.root_reading.source_rules,
+            &element.name,
+            line_num,
+        )?;
         crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
     }
     for element in &state.elements[first_new_element..] {
         let key = crate::netlist::element_origin_key(None, &element.name);
         state
-            .call_readings
+            .deferred_readings
             .record(&key, element, &state.params, state.root_reading);
         state.element_origins.insert(key, origin.clone());
         if matches!(

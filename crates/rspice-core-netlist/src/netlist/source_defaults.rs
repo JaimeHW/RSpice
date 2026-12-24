@@ -294,6 +294,100 @@ const fn established(field: OmittedField, simulator: SourceSimulator) -> Option<
     }
 }
 
+/// A library's sources can leave fields out under different rules from the
+/// enclosing analysis. Preserve fields with identical defaults. If their
+/// defaults differ, bind known values here while the source scope is active.
+/// Analysis-dependent defaults cannot be evaluated from the first .TRAN:
+/// replays, alternate analyses and checkpoints can have a different basis.
+pub(super) fn bind_local_defaults(
+    kind: &mut super::ElementKind,
+    local: SourceRules,
+    root: SourceRules,
+    name: &str,
+    line: usize,
+) -> Result<(), super::ParseError> {
+    if local == root {
+        return Ok(());
+    }
+    let (super::ElementKind::VoltageSource(spec) | super::ElementKind::CurrentSource(spec)) = kind
+    else {
+        return Ok(());
+    };
+    use OmittedField as F;
+    let resolve = |value: &mut Value, field: OmittedField, rise_delay: Value| {
+        if !value.is_nan() || local.default_for(field) == root.default_for(field) {
+            return Ok(());
+        }
+        let rule = local.default_for(field);
+        let resolved = rule.value(Value::NAN, Value::NAN, rise_delay);
+        // ngspice treats some authored zeros as requests for its own default.
+        // A literal zero would therefore give a different waveform.
+        let zero_reinterpreted = root.dialect == SpiceDialect::Ngspice
+            && resolved == 0.0
+            && !matches!(field, F::PulseWidthAfterEdges | F::SffmIndex);
+        if resolved.is_nan() || zero_reinterpreted {
+            return Err(super::ParseError::Syntax {
+                line,
+                message: format!(
+                    "Source '{name}' omits {}. Its local default ({}) cannot be represented under the parent source rules ({}). Specify {} explicitly or use the same source profile in both files",
+                    field.label(),
+                    rule.describe(),
+                    root.default_for(field).describe(),
+                    field.label()
+                ),
+            });
+        }
+        *value = resolved;
+        Ok(())
+    };
+    let mut waveform = spec;
+    while let SourceSpec::Distortion { inner, .. }
+    | SourceSpec::RfPort { inner, .. }
+    | SourceSpec::DcTransient {
+        transient: inner, ..
+    }
+    | SourceSpec::AcTransient {
+        transient: inner, ..
+    }
+    | SourceSpec::DcAcTransient {
+        transient: inner, ..
+    } = waveform
+    {
+        waveform = inner;
+    }
+    match waveform {
+        SourceSpec::Pulse { width, fall, .. } if !fall.is_nan() => {
+            resolve(width, F::PulseWidthAfterEdges, 0.0)?;
+        }
+        SourceSpec::Sin { frequency, .. } => resolve(frequency, F::SinFrequency, 0.0)?,
+        SourceSpec::Exp {
+            td1,
+            tau1,
+            td2,
+            tau2,
+            ..
+        } => {
+            // Omitting TD1 always means zero.
+            let rise_delay = if td1.is_nan() { 0.0 } else { *td1 };
+            resolve(tau1, F::ExpRiseTau, rise_delay)?;
+            resolve(td2, F::ExpFallDelay, rise_delay)?;
+            resolve(tau2, F::ExpFallTau, rise_delay)?;
+        }
+        SourceSpec::Sffm {
+            carrier_freq,
+            modulation_index,
+            signal_freq,
+            ..
+        } => {
+            resolve(carrier_freq, F::SffmCarrier, 0.0)?;
+            resolve(modulation_index, F::SffmIndex, 0.0)?;
+            resolve(signal_freq, F::SffmSignal, 0.0)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// The fields `spec` leaves for the analysis to fill, in card order.
 #[must_use]
 pub fn omitted_fields(spec: &SourceSpec) -> Vec<OmittedField> {
