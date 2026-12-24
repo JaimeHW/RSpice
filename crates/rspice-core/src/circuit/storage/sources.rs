@@ -3631,6 +3631,40 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_source_within_the_rounding_of_its_nodes_is_left_alone() {
+        let mut sources = VoltageSources::new();
+        sources.add("drive".to_string(), 1, 0, 1, 0.0);
+        sources.add("sense".to_string(), 2, 3, 2, 0.0);
+        let values = [5.0, 0.3];
+        let mut unprojected = [5.0, 100.3, 100.0];
+        assert!(!sources.holds_to_rounding(&unprojected, &values));
+        sources
+            .finalize_constraint_projection(3)
+            .expect("a grounded and a floating source finalize");
+        // 100.3 - 100.0 is not 0.3, and no other double at that voltage is
+        // closer to it.
+        assert_ne!(unprojected[1] - unprojected[2], values[1]);
+        let changed = sources.enforce_voltage_constraint_values(&mut unprojected, &values);
+        assert!(!changed.expect("a held solution projects"));
+        assert_eq!(unprojected, [5.0, 100.3, 100.0]);
+
+        // Off by more, or a node held against ground off by any amount, and
+        // the sources take their nodes.
+        for off in [
+            [5.0, 100.3 + 1.0e-9, 100.0],
+            [5.0_f64.next_up(), 100.3, 100.0],
+            [5.0, Value::NAN, 100.0],
+        ] {
+            assert!(!sources.holds_to_rounding(&off, &values));
+        }
+        let mut off = [5.0_f64.next_up(), 100.3 + 1.0e-9, 100.0];
+        let changed = sources.enforce_voltage_constraint_values(&mut off, &values);
+        assert!(changed.expect("the sources project"));
+        assert_eq!(off[0], 5.0);
+        assert!(sources.holds_to_rounding(&off, &values));
+    }
+
+    #[test]
     fn grounded_source_chain_projects_in_linear_forest_order() {
         let mut sources = VoltageSources::new();
         sources.add("v3".to_string(), 3, 2, 3, -0.5);
