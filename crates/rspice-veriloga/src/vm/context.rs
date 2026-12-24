@@ -2423,6 +2423,29 @@ impl VmContext {
         }
     }
 
+    /// [`Self::begin_stateful_evaluation_with_tasks`] for a module that keeps
+    /// nothing but the lanes of its `ddt`s and `idt`s: it has no event,
+    /// filter, delay, limiter, task or retained variable to begin.
+    pub(crate) fn begin_plain_evaluation(&mut self) {
+        self.event_lane_stepped = false;
+        self.event_deferral = 0;
+        self.numerical_evaluation_valid = false;
+        self.record_task_effects = true;
+        for (status, older) in std::iter::zip(
+            &mut self.state_candidate_valid,
+            &mut self.state_older_candidate,
+        ) {
+            if matches!(
+                *status,
+                INTEGRATION_CANDIDATE_VALID | INTEGRATION_CANDIDATE_FAILED
+            ) {
+                *status = INTEGRATION_CANDIDATE_IDLE;
+            }
+            *older = 0.0;
+        }
+        self.clear_timer_event_bound();
+    }
+
     pub(crate) fn begin_stateful_evaluation_with_tasks(&mut self, record_tasks: bool) {
         if !self.evaluation_mode.dynamic_operators_enabled() {
             self.begin_stateful_observation();
@@ -2888,6 +2911,23 @@ impl VmContext {
 
     pub(crate) fn apply_integration_step(&mut self, step: &PreparedIntegrationStep) {
         self.numerical_evaluation_valid = false;
+        let (start, rules) = (step.backward_euler, step.rules);
+        if self.integration.active && start.active && rules.derivative.active {
+            // Between two steps of a running integration all that the two
+            // transitions below do is to give up what was evaluated by other
+            // coefficients, once for both.
+            if self.integration != start
+                || self.state_integration_coefficients() != start
+                || rules.derivative != start
+                || rules.state != start
+            {
+                self.give_up_integration_candidates();
+            }
+            self.timestep = step.dt;
+            self.integration = rules.derivative;
+            self.state_integration = (rules.state != rules.derivative).then_some(rules.state);
+            return;
+        }
         // Preserve both transitions. Even when the selected rules are
         // unchanged, installing BE can invalidate an earlier trial.
         self.apply_timestep(step.dt, step.backward_euler);
@@ -2985,25 +3025,29 @@ impl VmContext {
             }
         } else if self.integration != coefficients || self.state_integration_coefficients() != state
         {
-            for origin in self.idtmod_origins.values_mut() {
-                origin.candidate = None;
-            }
-            // A candidate evaluated with different companion coefficients
-            // cannot be accepted under the new integration rule.
-            for index in 0..self.state_candidate_valid.len() {
-                if self.state_candidate_valid[index] == INTEGRATION_CANDIDATE_VALID {
-                    self.state_candidate_valid[index] = INTEGRATION_CANDIDATE_IDLE;
-                    self.state_values[index] = self.state_values_prev[index];
-                    self.state_derivatives[index] = self.state_derivatives_prev[index];
-                    self.state_older_candidate[index] = 0.0;
-                }
-            }
-            for filter in &mut self.laplace_filters {
-                filter.begin_evaluation();
-            }
+            self.give_up_integration_candidates();
         }
         self.integration = coefficients;
         self.state_integration = (state != coefficients).then_some(state);
+    }
+
+    /// A candidate evaluated with different companion coefficients cannot be
+    /// accepted under the new integration rule.
+    fn give_up_integration_candidates(&mut self) {
+        for origin in self.idtmod_origins.values_mut() {
+            origin.candidate = None;
+        }
+        for index in 0..self.state_candidate_valid.len() {
+            if self.state_candidate_valid[index] == INTEGRATION_CANDIDATE_VALID {
+                self.state_candidate_valid[index] = INTEGRATION_CANDIDATE_IDLE;
+                self.state_values[index] = self.state_values_prev[index];
+                self.state_derivatives[index] = self.state_derivatives_prev[index];
+                self.state_older_candidate[index] = 0.0;
+            }
+        }
+        for filter in &mut self.laplace_filters {
+            filter.begin_evaluation();
+        }
     }
 
     /// Reset timer scheduling before a fresh device evaluation.
@@ -3664,6 +3708,49 @@ mod tests {
             assert_eq!(context.state_derivatives[0], 5.0);
             assert!(!context.numerical_evaluation_valid);
             assert_eq!(context.state_integration_coefficients(), state);
+        }
+    }
+
+    /// Between steps the two transitions of a step, to backward Euler and to
+    /// its rules, are made at once.
+    #[test]
+    fn a_step_of_a_running_integration_leaves_what_its_two_transitions_leave() {
+        let euler = |dt| IntegrationCoefficients::backward_euler(dt).unwrap();
+        let trapezoidal = |dt| IntegrationCoefficients {
+            derivative_scale: 2.0 / dt,
+            previous_value_scale: 2.0 / dt,
+            previous_derivative_scale: 1.0,
+            ..euler(dt)
+        };
+        let mut at_once = VmContext::with_states(0, 3);
+        for (dt, derivative, state) in [
+            (0.5, euler(0.5), euler(0.5)),
+            (0.5, euler(0.5), euler(0.5)),
+            (0.5, trapezoidal(0.5), trapezoidal(0.5)),
+            (0.5, trapezoidal(0.5), trapezoidal(0.5)),
+            (0.5, euler(0.5), trapezoidal(0.5)),
+            (0.25, euler(0.25), trapezoidal(0.25)),
+            (0.25, trapezoidal(0.25), euler(0.25)),
+            (0.25, euler(0.25), euler(0.25)),
+        ] {
+            let step = IntegrationRules::new(derivative, state)
+                .unwrap()
+                .for_timestep(dt)
+                .unwrap();
+            at_once.state_candidate_valid = vec![
+                INTEGRATION_CANDIDATE_VALID,
+                INTEGRATION_CANDIDATE_IDLE,
+                super::INTEGRATION_CANDIDATE_NONE,
+            ];
+            at_once.state_values[0] += dt;
+            at_once.state_derivatives[0] -= dt;
+            at_once.numerical_evaluation_valid = true;
+            let mut by_two = at_once.clone();
+            by_two.numerical_evaluation_valid = false;
+            by_two.apply_timestep(step.dt, step.backward_euler);
+            by_two.apply_integration_coefficients(step.rules.derivative, step.rules.state);
+            at_once.apply_integration_step(&step);
+            assert_eq!(format!("{at_once:?}"), format!("{by_two:?}"));
         }
     }
 

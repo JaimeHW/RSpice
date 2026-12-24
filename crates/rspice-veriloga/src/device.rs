@@ -1051,19 +1051,11 @@ pub struct VerilogADevice {
     branch_equation_abstols: std::sync::Arc<Vec<f64>>,
     /// Pre-computed matrix indices for O(1) stamping
     matrix_indices: std::sync::Arc<MatrixIndices>,
-    /// Preallocated transaction buffer for one matrix-stamp pass. Solver
-    /// callbacks are invoked only after the complete pass validates.
-    stamp_matrix_buffer: Vec<(usize, usize, f64)>,
-    /// Preallocated transaction buffer for one RHS-stamp pass.
-    stamp_rhs_buffer: Vec<(usize, f64)>,
     /// Byte-addressable mirror of `program_active` for the fused drivers,
     /// which read activation out of a raw array rather than a packed
     /// `Vec<bool>`.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fused_program_active: Shared<Vec<u8>>,
-    /// Flat, model-order Jacobian output storage for the fused stamp driver.
-    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fused_stamp_jacobians: Vec<f64>,
     /// Where each grouped-noise process's metadata is read from (and, in a
     /// build without a JIT backend, the canonical function that evaluates
     /// it), or the reason no plan could be built.
@@ -1133,13 +1125,8 @@ impl Clone for VerilogADevice {
             branch_active,
             branch_equation_abstols,
             matrix_indices,
-            // Every stamp clears these before it fills them.
-            stamp_matrix_buffer: _,
-            stamp_rhs_buffer: _,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
-            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_stamp_jacobians,
             canonical_noise_plan,
             noise_mode,
             negative_noise_reports,
@@ -1172,12 +1159,8 @@ impl Clone for VerilogADevice {
             branch_active: branch_active.clone(),
             branch_equation_abstols: branch_equation_abstols.clone(),
             matrix_indices: matrix_indices.clone(),
-            stamp_matrix_buffer: Vec::new(),
-            stamp_rhs_buffer: Vec::new(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active: fused_program_active.clone(),
-            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_stamp_jacobians: vec![0.0; fused_stamp_jacobians.len()],
             canonical_noise_plan: canonical_noise_plan.clone(),
             noise_mode: *noise_mode,
             negative_noise_reports: negative_noise_reports.clone(),
@@ -1213,13 +1196,8 @@ impl Clone for VerilogADevice {
             branch_active,
             branch_equation_abstols,
             matrix_indices,
-            // Every stamp clears these before it fills them.
-            stamp_matrix_buffer: _,
-            stamp_rhs_buffer: _,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
-            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_stamp_jacobians,
             canonical_noise_plan,
             noise_mode,
             negative_noise_reports,
@@ -1254,13 +1232,6 @@ impl Clone for VerilogADevice {
         share(&mut self.matrix_indices, matrix_indices);
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.fused_program_active.clone_from(fused_program_active);
-        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        {
-            // Every stamp clears it before it fills it; only its length is
-            // the model's.
-            self.fused_stamp_jacobians
-                .resize(fused_stamp_jacobians.len(), 0.0);
-        }
         self.canonical_noise_plan.clone_from(canonical_noise_plan);
         self.noise_mode = *noise_mode;
         share(
@@ -2013,7 +1984,7 @@ pub struct MatrixIndices {
     /// that code finds zero whatever the bias. They keep their places in the
     /// matrix, so its structure is the same either way.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    stamped: Vec<Vec<JacobianIndex>>,
+    stamped: StampPlan,
     /// Reactive (charge) Jacobian mappings grouped per stamp program.
     pub reactive: Vec<Vec<JacobianIndex>>,
     /// RHS mappings grouped per stamp program.
@@ -2022,6 +1993,88 @@ pub struct MatrixIndices {
     /// instance binds to one circuit node; see
     /// [`crate::codegen::CompiledShortingSwitch`].
     pub self_shorted_switches: Vec<(usize, usize)>,
+}
+
+/// What one stamp works in, the same for every instance a thread stamps: what
+/// it holds means nothing once the stamp is over, and a circuit of many
+/// instances finds it where the last one left it.
+#[derive(Default)]
+struct StampScratch {
+    /// Every derivative compiled code writes, in model order.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    jacobians: Vec<f64>,
+    /// The entries and sources of the stamp, which the solver gets only once
+    /// all of them are found to have a value.
+    matrix: Vec<(usize, usize, f64)>,
+    sources: Vec<(usize, f64)>,
+}
+
+thread_local! {
+    static STAMP_SCRATCH: std::cell::Cell<StampScratch> = std::cell::Cell::default();
+}
+
+impl StampScratch {
+    /// Run `stamp` in this thread's scratch.
+    fn with<T>(stamp: impl FnOnce(&mut Self) -> T) -> T {
+        let mut scratch = STAMP_SCRATCH.take();
+        scratch.matrix.clear();
+        scratch.sources.clear();
+        let result = stamp(&mut scratch);
+        STAMP_SCRATCH.set(scratch);
+        result
+    }
+
+    /// Hand the stamp to the solver.
+    fn publish(
+        &self,
+        mut matrix_add: impl FnMut(usize, usize, f64),
+        mut rhs_add: impl FnMut(usize, f64),
+    ) {
+        for &(row, col, value) in &self.matrix {
+            matrix_add(row, col, value);
+        }
+        for &(row, value) in &self.sources {
+            rhs_add(row, value);
+        }
+    }
+}
+
+/// What a stamp by compiled code adds and where, program after program in the
+/// order it visits them, so that a circuit of many instances reads one run of
+/// memory of each.
+#[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+#[derive(Debug, Clone, Default)]
+struct StampPlan {
+    programs: Box<[PlannedProgram]>,
+    entries: Box<[PlannedEntry]>,
+    sources: Box<[(usize, f64)]>,
+}
+
+#[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+#[derive(Debug, Clone)]
+struct PlannedProgram {
+    entries: std::ops::Range<usize>,
+    sources: std::ops::Range<usize>,
+    /// The terminal pair its contribution is the current of.
+    current_pair: Option<(usize, usize)>,
+    /// A current, which the multiplicity scales; a potential is not.
+    is_current: bool,
+    /// Its equation is a row of currents or a constraint, not that of a
+    /// potential source.
+    is_residual: bool,
+}
+
+#[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+#[derive(Debug, Clone)]
+struct PlannedEntry {
+    /// Its place among the derivatives the compiled code writes.
+    value: usize,
+    /// The matrix place, `None` where one side is ground.
+    place: Option<(usize, usize)>,
+    axis: crate::codegen::ColumnAxis,
+    sign: f64,
+    /// Which derivative of its program it is, to name it.
+    jacobian_idx: usize,
 }
 
 /// Single Jacobian matrix entry index
@@ -3682,12 +3735,6 @@ impl VerilogADevice {
 
         let num_branch_unknowns = model.branch_sources.len();
         let num_stamp_programs = model.stamp_programs.len();
-        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        let fused_jacobian_count = model
-            .stamp_programs
-            .iter()
-            .map(|stamp| stamp.jacobian_programs.len())
-            .sum();
         let mut device = Self {
             name,
             model,
@@ -3701,12 +3748,8 @@ impl VerilogADevice {
             branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
             matrix_indices: std::sync::Arc::default(),
-            stamp_matrix_buffer: Vec::new(),
-            stamp_rhs_buffer: Vec::new(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active: vec![1; num_stamp_programs].into(),
-            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-            fused_stamp_jacobians: vec![0.0; fused_jacobian_count],
             canonical_noise_plan,
             noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
@@ -8092,6 +8135,86 @@ impl VerilogADevice {
         return Some(self.wasm_jit_model.nonzero_jacobians());
     }
 
+    /// The entries and sources `jacobian` and `rhs` map, as a stamp by
+    /// compiled code visits them.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn stamp_plan(&self, jacobian: &[Vec<JacobianIndex>], rhs: &[Vec<RhsIndex>]) -> StampPlan {
+        let mut programs = Vec::with_capacity(jacobian.len());
+        let (mut entries, mut sources) = (Vec::new(), Vec::new());
+        let mut first = 0;
+        for (index, program) in self.model.stamp_programs.iter().enumerate() {
+            let (first_entry, first_source) = (entries.len(), sources.len());
+            let mut plan = |entry: &JacobianIndex| {
+                entries.push(PlannedEntry {
+                    value: first + entry.jacobian_idx,
+                    place: entry.row.zip(entry.col),
+                    axis: program.jacobian_programs[entry.jacobian_idx].col_axis,
+                    sign: entry.sign,
+                    jacobian_idx: entry.jacobian_idx,
+                });
+            };
+            match self.nonzero_jacobians() {
+                Some(nonzero) => nonzero[index]
+                    .iter()
+                    .for_each(|&entry| plan(&jacobian[index][entry])),
+                None => jacobian[index].iter().for_each(plan),
+            }
+            sources.extend(
+                rhs[index]
+                    .iter()
+                    .filter_map(|entry| Some((entry.node?, entry.sign))),
+            );
+            programs.push(PlannedProgram {
+                entries: first_entry..entries.len(),
+                sources: first_source..sources.len(),
+                current_pair: program
+                    .branch_ordinal
+                    .is_none()
+                    .then(|| Self::infer_current_terminal_pair(program))
+                    .flatten(),
+                is_current: program.branch_ordinal.is_none(),
+                is_residual: program.branch_ordinal.is_none() || program.indirect,
+            });
+            first += program.jacobian_programs.len();
+        }
+        StampPlan {
+            programs: programs.into(),
+            entries: entries.into(),
+            sources: sources.into(),
+        }
+    }
+
+    /// The first value of the last evaluation by compiled code that a stamp
+    /// reads and that is not finite, as the error that names it.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    #[cold]
+    #[inline(never)]
+    fn refuse_non_finite_stamp(&self, jacobians: &[f64]) -> Result<(), VmError> {
+        let plan = &self.matrix_indices.stamped;
+        for (index, program) in plan.programs.iter().enumerate() {
+            if self.fused_program_active[index] == 0 {
+                continue;
+            }
+            Self::finite_stamp_value(
+                self.context.currents[index],
+                &self.model,
+                index,
+                None,
+                "contribution",
+            )?;
+            for entry in &plan.entries[program.entries.clone()] {
+                Self::finite_stamp_value(
+                    jacobians[entry.value],
+                    &self.model,
+                    index,
+                    Some(entry.jacobian_idx),
+                    "Jacobian",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Recompute cached matrix/RHS node mappings after topology changes.
     fn rebuild_matrix_indices(&mut self) {
         let mut rhs = vec![Vec::new(); self.model.stamp_programs.len()];
@@ -8158,17 +8281,7 @@ impl VerilogADevice {
             .filter_map(|switch| Some((node(&switch.state)?, switch.kind)))
             .collect();
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-        let stamped = jacobian
-            .iter()
-            .enumerate()
-            .map(|(program_idx, entries)| match self.nonzero_jacobians() {
-                Some(nonzero) => nonzero[program_idx]
-                    .iter()
-                    .map(|&entry| entries[entry].clone())
-                    .collect(),
-                None => entries.clone(),
-            })
-            .collect();
+        let stamped = self.stamp_plan(&jacobian, &rhs);
         self.matrix_indices = std::sync::Arc::new(MatrixIndices {
             jacobian,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
@@ -8177,31 +8290,6 @@ impl VerilogADevice {
             rhs,
             self_shorted_switches,
         });
-        let matrix_capacity = self
-            .model
-            .branch_sources
-            .len()
-            .saturating_mul(4)
-            .saturating_add(self.matrix_indices.self_shorted_switches.len())
-            .saturating_add(
-                self.matrix_indices
-                    .jacobian
-                    .iter()
-                    .flatten()
-                    .filter(|entry| entry.row.is_some() && entry.col.is_some())
-                    .count(),
-            );
-        let rhs_capacity = self
-            .matrix_indices
-            .rhs
-            .iter()
-            .flatten()
-            .filter(|entry| entry.node.is_some())
-            .count();
-        self.stamp_matrix_buffer
-            .reserve(matrix_capacity.saturating_sub(self.stamp_matrix_buffer.capacity()));
-        self.stamp_rhs_buffer
-            .reserve(rhs_capacity.saturating_sub(self.stamp_rhs_buffer.capacity()));
     }
 
     /// Stamp the reactive (charge/flux) Jacobian dQ/dx.
@@ -9046,6 +9134,14 @@ impl VerilogADevice {
         record_tasks: bool,
     ) {
         self.context.evaluation_mode = mode;
+        if record_tasks
+            && mode.dynamic_operators_enabled()
+            && self.asks_nothing_of_a_step()
+            && !self.context.records_tasks()
+        {
+            self.context.begin_plain_evaluation();
+            return;
+        }
         self.context
             .begin_stateful_evaluation_with_tasks(record_tasks);
     }
@@ -10276,6 +10372,20 @@ impl VerilogADevice {
             && self.context.small_signal_tape.is_none()
     }
 
+    /// Whether no step has to be asked of this instance: its module has no
+    /// event, limiter, filter, delay, task, `$bound_step` or
+    /// `$discontinuity`, and an evaluation is a function of the unknowns, of
+    /// what the host sets and of the accepted `ddt` and `idt` lanes alone.
+    #[inline]
+    pub fn asks_nothing_of_a_step(&self) -> bool {
+        self.facts.plain_evaluation(&self.model)
+    }
+
+    /// Whether accepting a step moves anything on in this instance.
+    pub fn keeps_accepted_state(&self) -> bool {
+        !self.asks_nothing_of_a_step() || !self.context.state_values.is_empty()
+    }
+
     /// Whether a time step tried from here and given up leaves nothing on the
     /// instance the next one can see, so that no image of the instance has to
     /// be kept while it is tried.
@@ -10287,7 +10397,7 @@ impl VerilogADevice {
     /// point, which is still a candidate, into the accepted lanes.
     pub fn attempt_leaves_nothing(&self) -> bool {
         let context = &self.context;
-        self.facts.plain_evaluation(&self.model)
+        self.asks_nothing_of_a_step()
             && context.analysis_type == 2
             && context.integration_coefficients().active
             && !context.records_tasks()
@@ -10661,22 +10771,29 @@ impl VerilogADevice {
     /// fusion predicate; sharing this too is what keeps that agreement
     /// meaningful.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fn try_stamp_fused_kernel<M, R>(
+    fn try_stamp_fused_kernel(
         &mut self,
         circuit_voltages: &[f64],
-        mut matrix_add: M,
-        mut rhs_add: R,
+        matrix_add: impl FnMut(usize, usize, f64),
+        rhs_add: impl FnMut(usize, f64),
         mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
+    ) -> Result<(), VmError> {
+        StampScratch::with(|scratch| {
+            self.fused_stamp_in(scratch, circuit_voltages, mode)?;
+            scratch.publish(matrix_add, rhs_add);
+            Ok(())
+        })
+    }
+
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn fused_stamp_in(
+        &mut self,
+        scratch: &mut StampScratch,
+        circuit_voltages: &[f64],
+        mode: crate::vm::VerilogAEvaluationMode,
+    ) -> Result<(), VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_evaluation(mode);
-        self.stamp_matrix_buffer.clear();
-        self.stamp_rhs_buffer.clear();
-
         let model = &self.model;
         let stamp_count = model.stamp_programs.len();
 
@@ -10684,13 +10801,10 @@ impl VerilogADevice {
         {
             let native = self.native_model.as_ref();
             let expected_jacobians = native.plan_stats().jacobian_entry_points;
-            if self.fused_program_active.len() != stamp_count
-                || self.fused_stamp_jacobians.len() != expected_jacobians
-            {
+            if self.fused_program_active.len() != stamp_count {
                 return Err(VmError::NativeJit(format!(
-                    "native fused-stamp buffers do not match compiled model shape ({}/{stamp_count} active flags, {}/{expected_jacobians} Jacobians); no interpreter fallback",
-                    self.fused_program_active.len(),
-                    self.fused_stamp_jacobians.len()
+                    "native fused-stamp flags do not match compiled model shape ({}/{stamp_count}); no interpreter fallback",
+                    self.fused_program_active.len()
                 )));
             }
 
@@ -10706,11 +10820,12 @@ impl VerilogADevice {
             Self::validate_native_branch_unknowns(context, native.assignment_branch_unknowns())?;
             Self::validate_native_branch_unknowns(context, native.stamp_kernel_branch_unknowns())?;
 
-            self.fused_stamp_jacobians.fill(0.0);
+            scratch.jacobians.clear();
+            scratch.jacobians.resize(expected_jacobians, 0.0);
             let ctx = crate::native::EvalContext::from_vm_context(context);
             let io = NativeStampKernelIo {
                 program_active: self.fused_program_active.as_ptr(),
-                jacobians: self.fused_stamp_jacobians.as_mut_ptr(),
+                jacobians: scratch.jacobians.as_mut_ptr(),
             };
             let vars = context.variables.evaluation_ptr();
             ctx.clear_runtime_error();
@@ -10732,13 +10847,10 @@ impl VerilogADevice {
                 .iter()
                 .map(|stamp| stamp.jacobian_programs.len())
                 .sum::<usize>();
-            if self.fused_program_active.len() != stamp_count
-                || self.fused_stamp_jacobians.len() != expected_jacobians
-            {
+            if self.fused_program_active.len() != stamp_count {
                 return Err(VmError::WasmJit(format!(
-                    "browser fused-stamp buffers do not match compiled model shape ({}/{stamp_count} active flags, {}/{expected_jacobians} Jacobians); no interpreter fallback",
-                    self.fused_program_active.len(),
-                    self.fused_stamp_jacobians.len()
+                    "browser fused-stamp flags do not match compiled model shape ({}/{stamp_count}); no interpreter fallback",
+                    self.fused_program_active.len()
                 )));
             }
 
@@ -10747,13 +10859,14 @@ impl VerilogADevice {
                 self.context.variables.resize(model.num_variables, 0.0);
             }
 
-            self.fused_stamp_jacobians.fill(0.0);
+            scratch.jacobians.clear();
+            scratch.jacobians.resize(expected_jacobians, 0.0);
             let wasm = std::sync::Arc::clone(&self.wasm_jit_model);
             let fused = wasm
                 .run_fused_kernel(
                     &mut self.context,
                     &self.fused_program_active,
-                    Some(&mut self.fused_stamp_jacobians),
+                    Some(&mut scratch.jacobians),
                 )
                 .map_err(VmError::WasmJit)?;
             if !fused {
@@ -10766,33 +10879,19 @@ impl VerilogADevice {
 
         // Validate every driver result before any solver callback observes it,
         // then publish contribution currents for later simulator APIs.
-        let mut jacobian_base = 0usize;
-        for (program_idx, program) in model.stamp_programs.iter().enumerate() {
-            if self.fused_program_active[program_idx] != 0 {
-                let value = Self::finite_stamp_value(
-                    self.context.currents[program_idx],
-                    &self.model,
-                    program_idx,
-                    None,
-                    "contribution",
-                )?;
-                self.context.currents[program_idx] = value;
-                if program.branch_ordinal.is_none()
-                    && let Some((pos, neg)) = Self::infer_current_terminal_pair(program)
-                {
-                    self.context.set_branch_current(pos, neg, value);
-                }
-                for entry in &self.matrix_indices.stamped[program_idx] {
-                    Self::finite_stamp_value(
-                        self.fused_stamp_jacobians[jacobian_base + entry.jacobian_idx],
-                        model,
-                        program_idx,
-                        Some(entry.jacobian_idx),
-                        "Jacobian",
-                    )?;
-                }
+        let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
+        if !finite(&self.context.currents) || !finite(&scratch.jacobians) {
+            self.refuse_non_finite_stamp(&scratch.jacobians)?;
+        }
+        let model = &self.model;
+        let plan = &self.matrix_indices.stamped;
+        for (program_idx, program) in plan.programs.iter().enumerate() {
+            if let Some((pos, neg)) = program.current_pair
+                && self.fused_program_active[program_idx] != 0
+            {
+                self.context
+                    .set_branch_current(pos, neg, self.context.currents[program_idx]);
             }
-            jacobian_base += program.jacobian_programs.len();
         }
         {
             let mut vm = Vm::new(&mut self.context);
@@ -10811,22 +10910,16 @@ impl VerilogADevice {
             &self.branch_current_indices,
             &self.matrix_indices.self_shorted_switches,
             &self.context.variables,
-            &mut self.stamp_matrix_buffer,
+            &mut scratch.matrix,
             m,
         );
 
-        jacobian_base = 0;
-        for (program_idx, program) in model.stamp_programs.iter().enumerate() {
+        for (program_idx, program) in plan.programs.iter().enumerate() {
             if self.fused_program_active[program_idx] == 0 {
-                jacobian_base += program.jacobian_programs.len();
                 continue;
             }
 
-            let scale = if program.branch_ordinal.is_none() {
-                m
-            } else {
-                1.0
-            };
+            let scale = if program.is_current { m } else { 1.0 };
             let value = self.context.currents[program_idx];
             let mut eq_value = Self::finite_stamp_value(
                 value * scale,
@@ -10836,32 +10929,27 @@ impl VerilogADevice {
                 "scaled contribution",
             )?;
 
-            for jacobian_entry in &self.matrix_indices.stamped[program_idx] {
-                let model_entry = &program.jacobian_programs[jacobian_entry.jacobian_idx];
+            for entry in &plan.entries[program.entries.clone()] {
                 let deriv = Self::finite_stamp_value(
-                    self.fused_stamp_jacobians[jacobian_base + jacobian_entry.jacobian_idx] * scale,
+                    scratch.jacobians[entry.value] * scale,
                     model,
                     program_idx,
-                    Some(jacobian_entry.jacobian_idx),
+                    Some(entry.jacobian_idx),
                     "Jacobian",
                 )?;
 
-                match (program.branch_ordinal, program.indirect) {
-                    (None, _) | (Some(_), true) => {
-                        if model_entry.sign > 0.0 {
-                            let x_col = Self::axis_value(&self.context, &model_entry.col_axis);
-                            eq_value -= deriv * x_col;
-                        }
+                if program.is_residual {
+                    if entry.sign > 0.0 {
+                        let x_col = Self::axis_value(&self.context, &entry.axis);
+                        eq_value -= deriv * x_col;
                     }
-                    (Some(_), false) => {
-                        let x_col = Self::axis_value(&self.context, &model_entry.col_axis);
-                        eq_value += model_entry.sign * deriv * x_col;
-                    }
+                } else {
+                    let x_col = Self::axis_value(&self.context, &entry.axis);
+                    eq_value += entry.sign * deriv * x_col;
                 }
 
-                if let (Some(row), Some(col)) = (jacobian_entry.row, jacobian_entry.col) {
-                    self.stamp_matrix_buffer
-                        .push((row, col, jacobian_entry.sign * deriv));
+                if let Some((row, col)) = entry.place {
+                    scratch.matrix.push((row, col, entry.sign * deriv));
                 }
             }
 
@@ -10872,43 +10960,38 @@ impl VerilogADevice {
                 None,
                 "equivalent source for contribution",
             )?;
-            for entry in &self.matrix_indices.rhs[program_idx] {
-                if let Some(row) = entry.node {
-                    self.stamp_rhs_buffer.push((row, entry.sign * eq_value));
-                }
+            for &(row, sign) in &plan.sources[program.sources.clone()] {
+                scratch.sources.push((row, sign * eq_value));
             }
-            jacobian_base += program.jacobian_programs.len();
         }
         self.validate_discontinuity_state()?;
-        for &(row, col, value) in &self.stamp_matrix_buffer {
-            matrix_add(row, col, value);
-        }
-        for &(row, value) in &self.stamp_rhs_buffer {
-            rhs_add(row, value);
-        }
-        self.stamp_matrix_buffer.clear();
-        self.stamp_rhs_buffer.clear();
         Ok(())
     }
 
-    fn try_stamp_scalar_with_mode<M, R>(
+    fn try_stamp_scalar_with_mode(
         &mut self,
         circuit_voltages: &[f64],
-        mut matrix_add: M,
-        mut rhs_add: R,
+        matrix_add: impl FnMut(usize, usize, f64),
+        rhs_add: impl FnMut(usize, f64),
         mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
+    ) -> Result<(), VmError> {
+        StampScratch::with(|scratch| {
+            self.scalar_stamp_in(scratch, circuit_voltages, mode)?;
+            scratch.publish(matrix_add, rhs_add);
+            Ok(())
+        })
+    }
+
+    fn scalar_stamp_in(
+        &mut self,
+        scratch: &mut StampScratch,
+        circuit_voltages: &[f64],
+        mode: crate::vm::VerilogAEvaluationMode,
+    ) -> Result<(), VmError> {
         // Update context with the full solution (terminals, internal
         // nodes, and branch-current unknowns)
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_evaluation(mode);
-        self.stamp_matrix_buffer.clear();
-        self.stamp_rhs_buffer.clear();
-
         // Extract disjoint fields to satisfy borrow checker
         let context = &mut self.context;
         let model = &self.model;
@@ -10948,7 +11031,7 @@ impl VerilogADevice {
             &self.branch_current_indices,
             &matrix_indices.self_shorted_switches,
             &vm.context.variables,
-            &mut self.stamp_matrix_buffer,
+            &mut scratch.matrix,
             m,
         );
 
@@ -11095,8 +11178,7 @@ impl VerilogADevice {
                 }
 
                 if let (Some(row), Some(col)) = (jacobian_entry.row, jacobian_entry.col) {
-                    self.stamp_matrix_buffer
-                        .push((row, col, jacobian_entry.sign * deriv));
+                    scratch.matrix.push((row, col, jacobian_entry.sign * deriv));
                 }
             }
 
@@ -11111,7 +11193,7 @@ impl VerilogADevice {
             // potential contributions stamp +Eeq at the branch row
             for entry in &matrix_indices.rhs[program_idx] {
                 if let Some(row) = entry.node {
-                    self.stamp_rhs_buffer.push((row, entry.sign * eq_value));
+                    scratch.sources.push((row, entry.sign * eq_value));
                 }
             }
         }
@@ -11120,14 +11202,6 @@ impl VerilogADevice {
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         Self::run_post_assignment_pass(&mut vm, model, wasm)?;
         self.validate_discontinuity_state()?;
-        for &(row, col, value) in &self.stamp_matrix_buffer {
-            matrix_add(row, col, value);
-        }
-        for &(row, value) in &self.stamp_rhs_buffer {
-            rhs_add(row, value);
-        }
-        self.stamp_matrix_buffer.clear();
-        self.stamp_rhs_buffer.clear();
         Ok(())
     }
 
@@ -14768,7 +14842,6 @@ endmodule
             .iter()
             .map(|stamp| stamp.reactive_jacobians.len())
             .collect::<Vec<_>>();
-        let native_jacobian_count = jacobian_entry_points.iter().sum();
 
         let mut context = VmContext::with_internal_nodes(num_terminals, num_internal_nodes);
         context.port_connected = vec![1; num_terminals].into();
@@ -14823,8 +14896,6 @@ endmodule
             branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
             matrix_indices: std::sync::Arc::default(),
-            stamp_matrix_buffer: Vec::new(),
-            stamp_rhs_buffer: Vec::new(),
             #[cfg(feature = "frame-oracle")]
             frame_oracle_artifact: None,
             native_model: Arc::new(NativeModel::new_for_test_with_shape(
@@ -14836,7 +14907,6 @@ endmodule
                 reactive_jacobian_entry_points,
             )),
             fused_program_active: vec![1; num_stamp_programs].into(),
-            fused_stamp_jacobians: vec![0.0; native_jacobian_count],
             canonical_noise_plan,
             noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
@@ -15353,7 +15423,7 @@ endmodule
         assert!(device.fused_stamp_driver_is_active());
         let count = |entries: &[Vec<JacobianIndex>]| entries.iter().map(Vec::len).sum::<usize>();
         let all = count(&device.matrix_indices.jacobian);
-        let stamped = count(&device.matrix_indices.stamped);
+        let stamped = device.matrix_indices.stamped.entries.len();
         assert!(stamped < all, "{stamped} of {all} entries are stamped");
 
         let mut assembled = |fused: bool| {
