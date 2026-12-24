@@ -312,6 +312,64 @@ impl ThermalStepBound {
     }
 }
 
+/// How far one iterate of a solve that holds initial conditions may move each
+/// node.
+///
+/// A held voltage can throw the nodes inside a compact model far out in one
+/// iterate, before its junctions have said where they stand, so a node starts
+/// with [`Engine::MAX_DELTA_VOLTAGE_LIMIT`]. A node that has to follow a held
+/// one, such as a gate whose supply stands on it, may have hundreds of volts
+/// to go: while its steps keep being cut in one direction, each may be twice
+/// as long as the last.
+pub(in crate::engine::convergence) struct HeldStepBound {
+    non_electrical_state_mask: Vec<bool>,
+    /// The step each node may take next, negative or positive as its last cut
+    /// one went; zero for a node whose last step was not cut.
+    allowed: Vec<Value>,
+}
+
+impl HeldStepBound {
+    pub(in crate::engine::convergence) fn of(circuit: &CircuitData) -> Self {
+        Self::for_mask(circuit.non_electrical_state_mask())
+    }
+
+    fn for_mask(non_electrical_state_mask: Vec<bool>) -> Self {
+        let allowed = vec![0.0; non_electrical_state_mask.len()];
+        Self {
+            non_electrical_state_mask,
+            allowed,
+        }
+    }
+
+    /// Bound the step from `old` to `proposal`. The mask spans the nodes only:
+    /// the unknowns behind them are branch currents, which no voltage bounds.
+    pub(in crate::engine::convergence) fn impose(&mut self, old: &[Value], proposal: &mut [Value]) {
+        for (((&old, new), allowed), &non_electrical) in old
+            .iter()
+            .zip(proposal)
+            .zip(&mut self.allowed)
+            .zip(&self.non_electrical_state_mask)
+        {
+            if non_electrical {
+                continue;
+            }
+            let delta = *new - old;
+            let bound = if *allowed * delta > 0.0 {
+                allowed.abs()
+            } else {
+                Engine::MAX_DELTA_VOLTAGE_LIMIT
+            };
+            if delta.abs() > bound {
+                let step = delta.signum() * bound;
+                *new = old + step;
+                *allowed = 2.0 * step;
+            } else {
+                *allowed = 0.0;
+            }
+        }
+    }
+}
+
 impl Engine {
     #[inline]
     pub(in crate::engine::convergence) fn has_nonfinite_values(solution: &[Value]) -> bool {
@@ -974,6 +1032,26 @@ mod tests {
         );
 
         assert_eq!(limited, vec![2.0, -2.0, 3.06486]);
+    }
+
+    #[test]
+    fn a_held_step_grows_only_while_it_is_cut_in_one_direction() {
+        let mut bound = HeldStepBound::for_mask(vec![false, true]);
+        let mut step = |old: f64, target: f64| {
+            let mut proposal = [target, 9.0, 9.0];
+            bound.impose(&[old, 0.0, 0.0], &mut proposal);
+            assert_eq!(proposal[1..], [9.0, 9.0], "a temperature and a current");
+            proposal[0]
+        };
+        assert_eq!(step(0.0, 400.0), 0.5);
+        assert_eq!(step(0.5, 400.0), 1.5);
+        assert_eq!(step(1.5, 400.0), 3.5);
+        // Turned back, it is held as at first.
+        assert_eq!(step(3.5, 0.0), 3.0);
+        assert_eq!(step(3.0, 0.0), 2.0);
+        // Arrived, it starts again.
+        assert_eq!(step(2.0, 1.9), 1.9);
+        assert_eq!(step(1.9, 0.0), 1.4);
     }
 
     #[test]

@@ -3112,9 +3112,10 @@ impl Engine {
         // (`has_veriloga_instance_without_limiting`), whose raw step nothing
         // else keeps inside its domain: unbounded, the generated EKV 2.6
         // ring's first held step left it.
-        let bounds_held_steps = !node_hints.is_empty()
+        let mut held_step_bound = (!node_hints.is_empty()
             && (Self::junction_limiting_owns_newton_steps(circuit)
-                || circuit.has_veriloga_instance_without_limiting());
+                || circuit.has_veriloga_instance_without_limiting()))
+        .then(|| damping::HeldStepBound::of(circuit));
         // The last iterate every model evaluated, which a rejected trial
         // halves back toward.
         let mut last_evaluated: Option<Vec<Value>> = None;
@@ -3191,13 +3192,8 @@ impl Engine {
                     self.refine_newton_solution(circuit, matrix, &rhs, &mut new_solution);
                 }
             }
-            if bounds_held_steps {
-                new_solution = Self::limit_step_delta_with_state_mask(
-                    &circuit.non_electrical_state_mask(),
-                    &solution,
-                    &new_solution,
-                    Self::MAX_DELTA_VOLTAGE_LIMIT,
-                );
+            if let Some(bound) = &mut held_step_bound {
+                bound.impose(&solution, &mut new_solution);
                 circuit.enforce_ideal_voltage_constraints(&mut new_solution, time)?;
             }
             Self::reset_nonfinite_values(&mut new_solution);
@@ -3866,6 +3862,7 @@ impl Engine {
         // can otherwise leave cancellation error in a tiny source current.
         let startup_seed = solution.clone();
         let mut damping_state = NewtonDampingState::default();
+        let mut held_step_bound = damping::HeldStepBound::of(circuit);
         let junction_owns_steps = Self::junction_limiting_owns_newton_steps(circuit)
             || self.b3soi_limiter_owns_global_damping(circuit);
         let line_searches_veriloga_steps = !requires_conservative_nonlinear_limiting
@@ -4020,12 +4017,8 @@ impl Engine {
                 // compact-model internal nodes. Bound the electrical step,
                 // retaining device-local limiting's progress and the full
                 // constrained residual/voltage/device acceptance checks.
-                damped_solution = Self::limit_step_delta_with_state_mask(
-                    &circuit.non_electrical_state_mask(),
-                    &solution,
-                    &raw_solution,
-                    Self::MAX_DELTA_VOLTAGE_LIMIT,
-                );
+                damped_solution = raw_solution.clone();
+                held_step_bound.impose(&solution, &mut damped_solution);
                 blends_step = damped_solution != raw_solution;
                 &mut damped_solution
             } else if requires_conservative_nonlinear_limiting && !junction_owns_steps

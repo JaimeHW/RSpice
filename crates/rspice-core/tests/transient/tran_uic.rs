@@ -361,6 +361,46 @@ M1 d g 0 XFET530
     );
 }
 
+/// A high-side transistor whose source or emitter an `.ic` holds at hundreds of
+/// volts, as the output of a power converter: its gate or base, driven from a
+/// supply that stands on that node, and the nodes inside it have as far to go.
+/// Off, it passes nothing, so the output leaves the held value as its capacitor
+/// and load say.
+#[test]
+fn an_initial_condition_at_hundreds_of_volts_holds_under_a_switched_off_transistor() {
+    for (transistor, model) in [
+        (
+            "M1 b g s HV",
+            "VDMOS(VTO=4 KP=20 RG=1.5 RD=80m RS=10m RB=20m)",
+        ),
+        ("M1 b g s s HV", "NMOS(VTO=2 KP=1)"),
+        ("Q1 b g s HV", "NPN(IS=1e-15)"),
+    ] {
+        for held in [100.0, 200.0, 390.0, 2000.0] {
+            let deck = format!(
+                "output held at its start voltage\nVB b 0 {supply}\n{transistor}\nVG g s 0\n\
+                 .model HV {model}\nCO s 0 1u\nRO s 0 50\n.ic v(s)={held}\n.tran 50n 1u\n.end\n",
+                supply = held + 10.0,
+            );
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let result = Engine::new(SimulationConfig::default())
+                .run_tran(&netlist, 1e-6, 50e-9)
+                .unwrap_or_else(|error| panic!("{transistor} at {held} V: {error}"));
+            let at = |node: &str| result.try_voltage_waveform_named(node).expect(node);
+            let (output, gate) = (at("s"), at("g"));
+            // The clamp holds to the solver's own voltage tolerance.
+            assert!((output[0] - held).abs() <= 1e-3 * held);
+            assert!((gate[0] - output[0]).abs() <= 1e-9 * held);
+            let decayed = held * (-1.0_f64 / 50.0).exp();
+            let last = output[output.len() - 1];
+            assert!(
+                (last - decayed).abs() <= 1e-3 * held,
+                "{transistor} at {held} V: {last} V after 1 us, {decayed} V by the capacitor and load"
+            );
+        }
+    }
+}
+
 #[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
