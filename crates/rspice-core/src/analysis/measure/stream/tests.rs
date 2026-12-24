@@ -237,14 +237,19 @@ const STATEMENTS: &str = "\
 .meas tran dw DERIV V(out) AT=t5
 ";
 
-/// The deck of the statements `dialect` reads, and how many of them it reads.
+const XYCE: &str = ".options rspice_dialect=xyce";
+
+/// The deck of streaming statements for this dialect and their count.
 fn dialect_deck(dialect: &str) -> (Netlist, usize) {
     let cards = STATEMENTS
         .lines()
         .filter(|card| {
-            // A PARAM reads the two it names.
-            card.contains("PARAM")
-                || Netlist::parse(&format!("* one\n{dialect}\n{card}\n.end\n")).is_ok()
+            if card.contains("PARAM") {
+                // Native and ngspice read final results. Xyce reads a running
+                // equation, covered by the fallback test below.
+                return dialect != XYCE;
+            }
+            Netlist::parse(&format!("* one\n{dialect}\n{card}\n.end\n")).is_ok()
         })
         .collect::<Vec<_>>();
     (
@@ -257,11 +262,7 @@ fn dialect_deck(dialect: &str) -> (Netlist, usize) {
 fn every_streamed_statement_measures_what_the_run_in_memory_measures_to_the_bit() {
     let run = run(2_000);
     let mut read = 0;
-    for dialect in [
-        "",
-        ".options rspice_dialect=ngspice",
-        ".options rspice_dialect=xyce",
-    ] {
+    for dialect in ["", ".options rspice_dialect=ngspice", XYCE] {
         let (netlist, cards) = dialect_deck(dialect);
         read = read.max(cards);
         let in_memory = evaluate_tran_measurements_with_abort(&netlist, &run, &NoAbort).unwrap();
@@ -280,6 +281,27 @@ fn every_streamed_statement_measures_what_the_run_in_memory_measures_to_the_bit(
         }
     }
     assert_eq!(read, STATEMENTS.lines().count());
+}
+
+#[test]
+fn xyce_param_reads_the_running_measurement_at_its_window_end() {
+    let mut run = run(3);
+    run.time = vec![0.0, 0.5, 1.0];
+    run.voltages[0] = vec![2.0; 3];
+    run.voltages[1] = vec![0.0, 1.0, 9.0];
+    let netlist = deck(&format!(
+        "{XYCE}\n.meas tran a1 AVG V(out)\n.meas tran m1 MAX V(in)\n.meas tran pm PARAM='a1*2+m1' TO=0.5"
+    ));
+    assert!(matches!(
+        netlist.measurements[2].measure_type,
+        MeasureType::Equation { .. }
+    ));
+    // A post-pass PARAM would use the final maximum and return 13.
+    assert!(streamed(&netlist, &run, 1).is_none());
+    let in_memory = evaluate_tran_measurements_with_abort(&netlist, &run, &NoAbort).unwrap();
+    assert_eq!(in_memory[0].value, Some(2.0));
+    assert_eq!(in_memory[1].value, Some(9.0));
+    assert_eq!(in_memory[2].value, Some(5.0));
 }
 
 #[test]
