@@ -231,6 +231,11 @@ Create the directory and any subdirectories first. Use a fresh directory
 for each run. Existing files are skipped with a warning. For a single
 result, use `-o FILE` instead of `--xyce-output-dir`.
 
+Harmonic balance exports to `-o` use one-sided peak phasors in every
+profile. Add `--hb-two-sided` to retain the previous Xyce CSV convention.
+Xyce sidecars always use two-sided bins. For a 1 V peak cosine, the two
+bins carry 0.5 V each and the one-sided phasor carries 1 V.
+
 Beyond plain SPICE, the parser ingests SPEF (IEEE 1481) parasitics as
 back-annotation onto a parsed netlist, ngspice code-model (A) cards, and
 Laplace-defined sources. A fail-closed Spectre front end handles the statements

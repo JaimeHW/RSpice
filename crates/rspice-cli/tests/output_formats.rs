@@ -871,14 +871,20 @@ fn xyce_prints_hb_lead_currents_by_their_accessors() {
 /// A Xyce `.PRINT HB` writes the two-sided spectrum, a row per bin from
 /// -NUMFREQ f0 to NUMFREQ f0: Xyce 7.10 prints eleven rows for NUMFREQ=5,
 /// V(OUT) 0.249824676+0.259361152j at -100 kHz and its conjugate at
-/// +100 kHz, half the peak phasor. The default dialect keeps the one-sided
+/// +100 kHz, half the peak phasor. The default export keeps the one-sided
 /// peak phasors, DC to the fifth harmonic.
 #[test]
-fn xyce_prints_the_two_sided_hb_spectrum() {
+fn explicit_two_sided_hb_export_matches_xyce() {
     let dir = test_dir("print_hb_two_sided");
     let deck = "* hb rows\n.hb 1e5\n.print hb v(out)\n.options hbint numfreq=5\n\
                 V1 in 0 sin 0 1 1e5 0 0\nR1 in out 1k\nC1 out 0 1n\nL1 out 0 1m\n.end\n";
-    let path = run_export_with_args(&dir, "xyce", deck, "csv", &["--spice-dialect", "xyce"]);
+    let path = run_export_with_args(
+        &dir,
+        "xyce",
+        deck,
+        "csv",
+        &["--spice-dialect", "xyce", "--hb-two-sided"],
+    );
     let text = std::fs::read_to_string(&path).expect("read csv");
     let frequency = common::csv_column(&text, "frequency");
     let expected = (-5..=5).map(|k| f64::from(k) * 1e5).collect::<Vec<_>>();
@@ -902,6 +908,38 @@ fn xyce_prints_the_two_sided_hb_spectrum() {
     assert!((re[1] - 2.0 * 0.249824676).abs() <= 2e-9, "{text}");
     assert!((im[1] + 2.0 * 0.259361152).abs() <= 2e-9, "{text}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hb_cosine_reconstructs_the_same_peak_independently_of_input_profile() {
+    let dir = test_dir("hb_cosine");
+    let deck = "* 1 V cosine\n.hb 1e5\n.print hb v(out)\n.options hbint numfreq=5\n\
+                V1 out 0 sin 0 1 1e5 0 0 90\nR1 out 0 1k\n.end\n";
+    for dialect in ["rspice", "xyce", "ngspice"] {
+        for two_sided in [false, true] {
+            let mut args = vec!["--spice-dialect", dialect];
+            if two_sided {
+                args.push("--hb-two-sided");
+            }
+            let path = run_export_with_args(&dir, dialect, deck, "csv", &args);
+            let text = std::fs::read_to_string(path).unwrap();
+            let re = common::csv_column(&text, "Re(V(OUT))");
+            let im = common::csv_column(&text, "Im(V(OUT))");
+            assert_eq!(re.len(), if two_sided { 11 } else { 6 }, "{text}");
+            for (index, (&real, &imaginary)) in re.iter().zip(&im).enumerate() {
+                let expected = match (two_sided, index) {
+                    (true, 4 | 6) => 0.5,
+                    (false, 1) => 1.0,
+                    _ => 0.0,
+                };
+                assert!(
+                    (real - expected).abs() < 1e-9 && imaginary.abs() < 1e-9,
+                    "{dialect}: {text}"
+                );
+            }
+            assert!((re.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        }
+    }
 }
 
 /// A two-point LIN sweep visits both ends in every dialect, as Xyce, LTspice,

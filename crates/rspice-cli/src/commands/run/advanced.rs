@@ -685,9 +685,8 @@ fn solve_hb(
 
 /// Write the harmonic-balance spectrum: harmonic frequencies as the scale,
 /// one complex column per retained node voltage or MNA branch current, and
-/// per device current the deck names. The Xyce dialect writes Xyce's
-/// two-sided spectrum ([`two_sided_spectrum`]); the others write one-sided
-/// peak phasors.
+/// per device current the deck names. Xyce sidecars and `--hb-two-sided`
+/// use conjugate bins. Other exports use one-sided peak phasors.
 fn export_hb(
     ctx: &RunContext<'_>,
     analysis_id: rspice_core::execution::AnalysisInstanceId,
@@ -820,9 +819,7 @@ fn export_hb(
             }
         }
     }
-    let (frequencies, signals) = if super::xyce_files::writes_files(ctx)
-        || ctx.engine.config().spice_dialect == rspice_core::config::SpiceDialect::Xyce
-    {
+    let (frequencies, signals) = if super::xyce_files::writes_files(ctx) || ctx.args.hb_two_sided {
         two_sided_spectrum(&frequencies, signals)
     } else {
         (frequencies, signals)

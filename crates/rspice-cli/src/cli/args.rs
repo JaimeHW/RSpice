@@ -535,6 +535,11 @@ pub struct RunArgs {
     #[arg(help_heading = "Storage and output")]
     pub xyce_output_dir: Option<PathBuf>,
 
+    /// Export negative and positive HB frequency bins, splitting each non-DC
+    /// peak phasor evenly between the two conjugate bins. DC stays unchanged.
+    #[arg(long, requires = "output", help_heading = "Storage and output")]
+    pub hb_two_sided: bool,
+
     /// Output format (default: config `output.format`, else `raw`).
     /// `vcd` writes the transient's event timelines at the times they
     /// happened: one wire per digital node, one real per real event node, and
