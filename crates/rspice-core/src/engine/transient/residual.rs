@@ -99,7 +99,6 @@ pub(super) struct TransientSystemContext<'a> {
     pub(super) bjt_history: &'a BjtTransientHistory,
     pub(super) jfet_history: &'a JfetTransientHistory,
     pub(super) diode_history: &'a DiodeTransientHistory,
-    pub(super) diode_attempt_cache: Option<&'a DiodeTransientStampCache>,
     pub(super) mosfet_history: &'a MosfetTransientHistory,
     pub(super) mosfet_companion_slots: &'a [[TwoTerminalStampSlots; 5]],
     pub(super) vdmos_history: &'a VdmosTransientHistory,
@@ -122,105 +121,6 @@ pub(super) struct TransientSystemContext<'a> {
         allow(dead_code)
     )]
     pub(super) analysis_final_step: bool,
-}
-
-/// Exact numeric base for a diode/ordinary-RC transient attempt.
-///
-/// The static layer contains nodal GMIN and the invariant linear network. The
-/// attempt layer additionally contains sources at the trial time and ordinary
-/// capacitor companions for the active integration coefficients. Diode charge
-/// and conduction terms remain candidate-dependent and are stamped normally.
-///
-/// Each layer keeps the stamps' rounding remainders with its values while the
-/// matrix keeps them: a 1 mOhm link's 1000 S diagonal rounds away the
-/// picosiemens beside it, and a solve refined against the rounded sums
-/// alone settles on a circuit the stamps do not describe.
-#[derive(Default)]
-pub(super) struct DiodeTransientStampCache {
-    attempt_source_side: Option<SourceTimeSide>,
-    static_values: Vec<Value>,
-    static_remainders: Vec<Value>,
-    static_rhs: Vec<Value>,
-    attempt_values: Vec<Value>,
-    attempt_remainders: Vec<Value>,
-    attempt_rhs: Vec<Value>,
-}
-
-/// Copy `matrix`'s values, and their rounding remainders while it keeps
-/// them, into a captured layer.
-#[inline]
-fn capture_stamped_values(
-    matrix: &mut crate::solver::StaticMatrix,
-    values: &mut Vec<Value>,
-    remainders: &mut Vec<Value>,
-) {
-    let (stamped, stamped_remainders) = matrix.values_and_remainders_mut();
-    values.clear();
-    values.extend_from_slice(stamped);
-    remainders.clear();
-    if let Some(stamped_remainders) = stamped_remainders {
-        remainders.extend_from_slice(stamped_remainders);
-    }
-}
-
-/// Restore a captured layer's values, and its remainders while the matrix
-/// keeps them: zero for a layer captured without them.
-#[inline]
-fn restore_stamped_values(
-    matrix: &mut crate::solver::StaticMatrix,
-    values: &[Value],
-    remainders: &[Value],
-) {
-    let (stamped, stamped_remainders) = matrix.values_and_remainders_mut();
-    debug_assert_eq!(stamped.len(), values.len());
-    stamped.copy_from_slice(values);
-    if let Some(stamped_remainders) = stamped_remainders {
-        if remainders.len() == stamped_remainders.len() {
-            stamped_remainders.copy_from_slice(remainders);
-        } else {
-            stamped_remainders.fill(0.0);
-        }
-    }
-}
-
-impl DiodeTransientStampCache {
-    #[inline]
-    fn capture_static(&mut self, matrix: &mut crate::solver::StaticMatrix, rhs: &[Value]) {
-        capture_stamped_values(matrix, &mut self.static_values, &mut self.static_remainders);
-        self.static_rhs.clear();
-        self.static_rhs.extend_from_slice(rhs);
-    }
-
-    #[inline]
-    fn restore_static(&self, matrix: &mut crate::solver::StaticMatrix, rhs: &mut [Value]) {
-        debug_assert_eq!(rhs.len(), self.static_rhs.len());
-        restore_stamped_values(matrix, &self.static_values, &self.static_remainders);
-        rhs.copy_from_slice(&self.static_rhs);
-    }
-
-    #[inline]
-    fn capture_attempt(
-        &mut self,
-        matrix: &mut crate::solver::StaticMatrix,
-        rhs: &[Value],
-        side: SourceTimeSide,
-    ) {
-        self.attempt_source_side = Some(side);
-        capture_stamped_values(
-            matrix,
-            &mut self.attempt_values,
-            &mut self.attempt_remainders,
-        );
-        self.attempt_rhs.clear();
-        self.attempt_rhs.extend_from_slice(rhs);
-    }
-
-    #[inline]
-    fn restore_attempt(&self, matrix: &mut crate::solver::StaticMatrix, rhs: &mut [Value]) {
-        debug_assert_eq!(rhs.len(), self.attempt_rhs.len());
-        restore_stamped_values(matrix, &self.attempt_values, &self.attempt_remainders);
-        rhs.copy_from_slice(&self.attempt_rhs);
-    }
 }
 
 /// Two-level numeric cache for the classic-MOS transient fast path.
@@ -508,108 +408,6 @@ impl Engine {
         for device in devices {
             device.stamp_cached_direct(matrix, rhs);
         }
-    }
-
-    /// Assemble the candidate-dependent remainder for a topology proven to
-    /// contain only ordinary R/C sources and diodes. Keep this out of the
-    /// general mixed-device assembler so its instruction footprint does not
-    /// grow for unrelated circuits.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn stamp_cached_diode_transient_system(
-        circuit: &mut crate::circuit::CircuitData,
-        matrix: &mut crate::solver::StaticMatrix,
-        rhs: &mut [Value],
-        solution: &[Value],
-        dt: Value,
-        companion_coeff: &CompanionCoefficients,
-        ctx: &TransientSystemContext<'_>,
-        refresh_nonlinear: bool,
-        evaluation_mode: crate::device::veriloga_builtins::GeneratedEvaluationMode,
-    ) {
-        debug_assert!(circuit.has_cacheable_diode_transient_base());
-        if refresh_nonlinear {
-            let evaluation = circuit.device_evaluation_started();
-            circuit.diodes.update_all(solution);
-            circuit.add_device_evaluation(evaluation);
-        }
-        circuit.diodes.stamp_charge_companions(
-            matrix,
-            rhs,
-            solution,
-            companion_coeff,
-            dt,
-            ctx.diode_history,
-            false,
-        );
-        match evaluation_mode {
-            crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe => {
-                circuit
-                    .diodes
-                    .stamp_static_probe_all_direct(matrix, rhs, solution);
-            }
-            _ => circuit.diodes.stamp_all_direct(matrix, rhs, solution),
-        }
-    }
-
-    pub(super) fn initialize_diode_transient_stamp_cache(
-        &self,
-        circuit: &crate::circuit::CircuitData,
-        matrix: &mut crate::solver::StaticMatrix,
-        rhs: &mut [Value],
-        baseline_diag_gmin: Value,
-    ) -> DiodeTransientStampCache {
-        debug_assert!(circuit.has_cacheable_diode_transient_base());
-        matrix.clear_values();
-        rhs.fill(0.0);
-        Self::stamp_nodal_gmin(circuit, matrix, baseline_diag_gmin.max(0.0));
-        circuit.stamp_transient_linear_direct(matrix, rhs);
-
-        let mut cache = DiodeTransientStampCache::default();
-        cache.capture_static(matrix, rhs);
-        cache
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_diode_transient_attempt(
-        &self,
-        cache: &mut DiodeTransientStampCache,
-        circuit: &crate::circuit::CircuitData,
-        matrix: &mut crate::solver::StaticMatrix,
-        rhs: &mut [Value],
-        time: Value,
-        dt: Value,
-        coeff: &CompanionCoefficients,
-        xyce_one_step: bool,
-        source_time_side: SourceTimeSide,
-    ) {
-        debug_assert!(circuit.has_cacheable_diode_transient_base());
-        cache.restore_static(matrix, rhs);
-
-        let num_nodes = circuit.num_nodes();
-        circuit.voltage_sources.update_transient_rhs_on_side(
-            rhs,
-            time,
-            |br_ordinal| num_nodes + br_ordinal,
-            source_time_side,
-        );
-        circuit
-            .current_sources
-            .stamp_transient_rhs_on_side(rhs, time, source_time_side);
-        circuit.stamp_transient_injections(rhs, time);
-        let companion_coeff = if xyce_one_step {
-            CompanionCoefficients::backward_euler()
-        } else {
-            *coeff
-        };
-        circuit.capacitors.stamp_transient_branch_companions(
-            matrix,
-            rhs,
-            dt,
-            &companion_coeff,
-            num_nodes,
-        );
-        cache.capture_attempt(matrix, rhs, source_time_side);
     }
 
     /// Choose a bounded width for the short, memory-bound classic-MOS kernel.
@@ -1653,81 +1451,35 @@ impl Engine {
         let defer_promoted = correction_rhs.is_some();
         let generated_physical = defer_promoted && self.generated_rows_are_physical(circuit);
         let num_nodes = circuit.num_nodes();
-        let used_diode_attempt_cache = extra_diag_gmin == 0.0
-            && !ctx.xyce_one_step_order2
-            && ctx.diode_attempt_cache.is_some();
-        if let Some(cache) = ctx.diode_attempt_cache.filter(|_| used_diode_attempt_cache) {
-            debug_assert!(circuit.has_cacheable_diode_transient_base());
-            require_cached_source_side(cache.attempt_source_side, ctx.source_time_side)?;
-            cache.restore_attempt(matrix, rhs);
-            // The cache itself is a construction-time capability token for a
-            // diode/ordinary-RC topology: every other nonlinear, behavioral,
-            // event-driven, and stateful linear family was proven absent before
-            // it was created. Once its exact per-attempt base has been restored,
-            // run only the three populated candidate-dependent passes instead of
-            // dispatching through the complete mixed-device assembly pipeline.
-            // Static probes retain their physical (unlimited) diode stamp; Newton
-            // iterations retain the canonical limited stamp.
-            let companion_coeff = if ctx.xyce_one_step {
-                CompanionCoefficients::backward_euler()
-            } else {
-                *ctx.coeff
-            };
-            Self::stamp_cached_diode_transient_system(
-                circuit,
-                matrix,
-                rhs,
-                solution,
-                dt,
-                &companion_coeff,
-                ctx,
-                refresh_nonlinear,
-                evaluation_mode,
-            );
-            if let Some(correction) = correction_rhs {
-                matrix.correction_rhs_into(rhs, solution, correction)?;
-                circuit.capacitors.stamp_transient_norton_residual(
-                    correction,
-                    solution,
-                    dt,
-                    &companion_coeff,
-                );
+        matrix.clear_values();
+        rhs.fill(0.0);
+
+        let diag_gmin = ctx.baseline_diag_gmin.max(0.0) + extra_diag_gmin;
+        Self::stamp_nodal_gmin_stage(circuit, matrix, diag_gmin, ctx.baseline_diag_gmin);
+
+        // Stamp linear devices (R, V, I) for transient; tline transient
+        // behavior is stamped separately via companions.
+        circuit.stamp_transient_linear_direct(matrix, rhs);
+        circuit.voltage_sources.update_transient_rhs_on_side(
+            rhs,
+            time,
+            |br_ordinal| num_nodes + br_ordinal,
+            ctx.source_time_side,
+        );
+        circuit
+            .current_sources
+            .stamp_transient_rhs_on_side(rhs, time, ctx.source_time_side);
+        circuit.stamp_transient_injections(rhs, time);
+
+        // Xyce's OneStep order-2 residual scales the complete static DAE
+        // contribution by one half.  The reactive Q contribution is stamped
+        // below with an order-1 (backward-Euler) companion instead.
+        if ctx.xyce_one_step_order2 {
+            for value in matrix.values_mut() {
+                *value *= 0.5;
             }
-            circuit
-                .capacitors
-                .stamp_transient_norton_companions(matrix, rhs, dt, &companion_coeff);
-            return Ok(());
-        } else {
-            matrix.clear_values();
-            rhs.fill(0.0);
-
-            let diag_gmin = ctx.baseline_diag_gmin.max(0.0) + extra_diag_gmin;
-            Self::stamp_nodal_gmin_stage(circuit, matrix, diag_gmin, ctx.baseline_diag_gmin);
-
-            // Stamp linear devices (R, V, I) for transient; tline transient
-            // behavior is stamped separately via companions.
-            circuit.stamp_transient_linear_direct(matrix, rhs);
-            circuit.voltage_sources.update_transient_rhs_on_side(
-                rhs,
-                time,
-                |br_ordinal| num_nodes + br_ordinal,
-                ctx.source_time_side,
-            );
-            circuit
-                .current_sources
-                .stamp_transient_rhs_on_side(rhs, time, ctx.source_time_side);
-            circuit.stamp_transient_injections(rhs, time);
-
-            // Xyce's OneStep order-2 residual scales the complete static DAE
-            // contribution by one half.  The reactive Q contribution is stamped
-            // below with an order-1 (backward-Euler) companion instead.
-            if ctx.xyce_one_step_order2 {
-                for value in matrix.values_mut() {
-                    *value *= 0.5;
-                }
-                for value in rhs.iter_mut() {
-                    *value *= 0.5;
-                }
+            for value in rhs.iter_mut() {
+                *value *= 0.5;
             }
         }
 
@@ -3584,229 +3336,6 @@ mod tests {
     }
 
     #[test]
-    fn cached_diode_assembly_matches_canonical_static_probe_exactly() {
-        check_cached_diode_assembly(SourceTimeSide::Published);
-    }
-
-    #[test]
-    fn cached_diode_source_event_sides_match_canonical_and_refuse_stale_side() {
-        for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
-            check_cached_diode_assembly(side);
-        }
-    }
-
-    fn check_cached_diode_assembly(source_time_side: SourceTimeSide) {
-        const DECK: &str = "\
-Diode transient cache equivalence
-VDD vdd 0 5
-VIN in 0 DC 0 PULSE(0 1.2 1n 100p 100p 4n 10n)
-IBIAS out 0 DC 0 PULSE(0 10u 1.1n 100p 100p 4n 10n)
-R1 vdd out 2k
-R2 in out 5k
-C1 out 0 2p
-D1 out 0 DMOD
-D2 in out DMOD
-.MODEL DMOD D IS=1e-14 N=1.05 RS=2 CJO=0.3p M=0.4 VJ=0.8 TT=20p
-.END
-";
-        let deck = if source_time_side == SourceTimeSide::Published {
-            DECK.to_owned()
-        } else {
-            DECK.replace(
-                "PULSE(0 1.2 1n 100p 100p 4n 10n)",
-                "PWL(0 0 1.3n 0.4 1.3n 1.2 10n 1.2)",
-            )
-            .replace(
-                "PULSE(0 10u 1.1n 100p 100p 4n 10n)",
-                "PWL(0 0 1.3n 4u 1.3n 10u 10n 10u)",
-            )
-        };
-        let netlist = Netlist::parse(&deck).expect("deck parses");
-        let engine = Engine::default().resolved_for_netlist(&netlist);
-        let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
-        assert!(circuit.has_cacheable_diode_transient_base());
-        let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
-        circuit.link_indices(&matrix);
-
-        let dt = 2.0e-10;
-        let time = 1.3e-9;
-        circuit.voltage_sources.set_transient_context(dt, 20.0e-9);
-        circuit.current_sources.set_transient_context(dt, 20.0e-9);
-        let mut solution = engine
-            .solve_dc_operating_point(&netlist, &mut circuit, &mut matrix)
-            .expect("operating point converges");
-        solution[circuit.get_node_by_name("in").expect("input node") - 1] = 0.9;
-        solution[circuit.get_node_by_name("out").expect("output node") - 1] = 0.55;
-        circuit.update_nonlinear(&solution);
-
-        let tline_dc_refs = Engine::initialize_tline_history(&mut circuit, &solution, 0.0);
-        let coupled_tline_refs =
-            Engine::initialize_coupled_tline_history(&mut circuit, &solution, 0.0);
-        let bjt_history =
-            Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias)
-                .unwrap();
-        let jfet_history =
-            Engine::initialize_jfet_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias);
-        let diode_history =
-            Engine::initialize_diode_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias);
-        let mosfet_history =
-            Engine::initialize_mosfet_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias);
-        let vdmos_history = Engine::initialize_vdmos_history(&circuit, &solution);
-        let b3soi_history = Engine::initialize_b3soi_history(&circuit, &solution);
-        let bsim3_history = Engine::initialize_bsim3_history(&circuit, &solution);
-        let bsim4_history = Engine::initialize_bsim4_history(&circuit, &solution);
-        let mosfet_companion_slots = Engine::link_mosfet_companion_slots(&circuit, &matrix);
-        let vdmos_companion_slots = Engine::link_vdmos_companion_slots(&circuit, &matrix);
-        let coeff = CompanionCoefficients::backward_euler();
-        let baseline_diag_gmin = engine.config.convergence_config.gmin_target.max(0.0);
-        let mut ctx = TransientSystemContext {
-            #[cfg(feature = "veriloga")]
-            abort: &crate::abort_signal::NoAbort,
-            bjt_phase: Default::default(),
-            source_time_side,
-            coeff: &coeff,
-            xyce_one_step: false,
-            xyce_one_step_order2: false,
-            xyce_static_history: None,
-            bsim4_trnqs_coeff: &coeff,
-            bjt_history: &bjt_history,
-            jfet_history: &jfet_history,
-            diode_history: &diode_history,
-            diode_attempt_cache: None,
-            mosfet_history: &mosfet_history,
-            mosfet_companion_slots: &mosfet_companion_slots,
-            vdmos_history: &vdmos_history,
-            vdmos_companion_slots: &vdmos_companion_slots,
-            b3soi_history: &b3soi_history,
-            b3soi_zero_first_transient_charge_derivative: false,
-            bsim3_history: &bsim3_history,
-            bsim4_history: &bsim4_history,
-            suppress_gate_charge: false,
-            baseline_diag_gmin,
-            tline_dc_refs: &tline_dc_refs,
-            coupled_tline_refs: &coupled_tline_refs,
-            analysis_initial_step: false,
-            analysis_final_step: false,
-        };
-        let initial_nonlinear_state = circuit.nonlinear_state_snapshot();
-        let mut rhs = vec![0.0; circuit.matrix_size()];
-        let mut vbic_snapshot_cache = Vec::new();
-
-        engine
-            .stamp_transient_system_with_generated_mode(
-                &mut circuit,
-                &mut matrix,
-                &mut rhs,
-                &solution,
-                time,
-                dt,
-                &ctx,
-                &mut vbic_snapshot_cache,
-                true,
-                CoreEvaluation::ReuseCandidate,
-                0.0,
-                crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
-                None,
-            )
-            .expect("canonical assembly succeeds");
-        let canonical_values = matrix.values_mut().to_vec();
-        let canonical_rhs = rhs.clone();
-
-        circuit.restore_nonlinear_state(initial_nonlinear_state);
-        let mut cache = engine.initialize_diode_transient_stamp_cache(
-            &circuit,
-            &mut matrix,
-            &mut rhs,
-            baseline_diag_gmin,
-        );
-        engine.prepare_diode_transient_attempt(
-            &mut cache,
-            &circuit,
-            &mut matrix,
-            &mut rhs,
-            time,
-            dt,
-            &coeff,
-            false,
-            source_time_side,
-        );
-        ctx.diode_attempt_cache = Some(&cache);
-        engine
-            .stamp_transient_system_with_generated_mode(
-                &mut circuit,
-                &mut matrix,
-                &mut rhs,
-                &solution,
-                time,
-                dt,
-                &ctx,
-                &mut vbic_snapshot_cache,
-                true,
-                CoreEvaluation::ReuseCandidate,
-                0.0,
-                crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
-                None,
-            )
-            .expect("cached assembly succeeds");
-
-        assert_eq!(matrix.values_mut(), canonical_values);
-        assert_eq!(rhs, canonical_rhs);
-
-        // No restamp or direct residual shortcut may reuse an attempt prepared
-        // for a different source side, even with the same physical timestamp.
-        ctx.source_time_side = if source_time_side == SourceTimeSide::LeftLimit {
-            SourceTimeSide::RightLimit
-        } else {
-            SourceTimeSide::LeftLimit
-        };
-        let error = engine
-            .stamp_transient_system_with_generated_mode(
-                &mut circuit,
-                &mut matrix,
-                &mut rhs,
-                &solution,
-                time,
-                dt,
-                &ctx,
-                &mut vbic_snapshot_cache,
-                true,
-                CoreEvaluation::ReuseCandidate,
-                0.0,
-                crate::device::veriloga_builtins::GeneratedEvaluationMode::NewtonLimited,
-                None,
-            )
-            .unwrap_err();
-        assert!(error.to_string().contains("source cache has event side"));
-        assert_eq!(matrix.values_mut(), canonical_values);
-        assert_eq!(rhs, canonical_rhs);
-        let mut proof_ax = vec![123.0];
-        let mut proof_rhs = vec![456.0];
-        let error = engine
-            .transient_nonlinear_residual_converged(
-                &mut circuit,
-                &mut matrix,
-                &mut rhs,
-                &solution,
-                time,
-                dt,
-                &ctx,
-                None,
-                &mut vbic_snapshot_cache,
-                None,
-                None,
-                None,
-                Some((&mut proof_ax, &mut proof_rhs)),
-                &mut Vec::new(),
-            )
-            .unwrap_err();
-        assert!(error.to_string().contains("source cache has event side"));
-        assert_eq!(matrix.values_mut(), canonical_values);
-        assert_eq!(rhs, canonical_rhs);
-        assert_eq!(proof_ax, [123.0]);
-        assert_eq!(proof_rhs, [456.0]);
-    }
-
-    #[test]
     fn cached_classic_mos_assembly_matches_canonical_static_probe_exactly() {
         check_cached_classic_mos_assembly(SourceTimeSide::Published);
     }
@@ -3905,7 +3434,6 @@ M1 d g 0 0 NM W=10u L=1u
             bjt_history: &bjt_history,
             jfet_history: &jfet_history,
             diode_history: &diode_history,
-            diode_attempt_cache: None,
             mosfet_history: &mosfet_history,
             mosfet_companion_slots: &mosfet_companion_slots,
             vdmos_history: &vdmos_history,
@@ -4424,7 +3952,7 @@ Q1 c b 0 QN
         let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
         assert!(
             circuit.has_cacheable_classic_mos_transient_base()
-                || circuit.has_cacheable_diode_transient_base()
+                || circuit.has_repeatable_diode_transient_load()
                 || circuit.has_repeatable_gummel_poon_transient_load()
         );
         let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
@@ -4469,7 +3997,6 @@ Q1 c b 0 QN
             bjt_history: &bjt_history,
             jfet_history: &jfet_history,
             diode_history: &diode_history,
-            diode_attempt_cache: None,
             mosfet_history: &mosfet_history,
             mosfet_companion_slots: &mosfet_companion_slots,
             vdmos_history: &vdmos_history,
@@ -4682,7 +4209,6 @@ Q1 C B E 0 QN
             bjt_history: &bjt_history,
             jfet_history: &jfet_history,
             diode_history: &diode_history,
-            diode_attempt_cache: None,
             mosfet_history: &mosfet_history,
             mosfet_companion_slots: &mosfet_companion_slots,
             vdmos_history: &vdmos_history,

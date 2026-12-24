@@ -60,7 +60,6 @@ fn check_core_evaluation_ownership(shared: bool) {
         bjt_history: &bjt,
         jfet_history: &jfet,
         diode_history: &diode,
-        diode_attempt_cache: None,
         mosfet_history: &mos,
         mosfet_companion_slots: &[],
         vdmos_history: &vdmos,

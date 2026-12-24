@@ -1498,18 +1498,40 @@ impl Engine {
         history: &DiodeTransientHistory,
         tolerances: NgspiceTruncationTolerances,
     ) -> Option<Value> {
+        let charges = circuit
+            .diodes
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(idx, diode)| {
+                let vd = Self::differential_voltage(
+                    candidate_solution,
+                    diode.node_anode,
+                    diode.node_cathode,
+                );
+                let (charge, _) = diode.junction_charge_and_capacitance(vd);
+                let current =
+                    integrated_charge_current(&step.coeff, step.dt, charge, history.branch(idx));
+                (charge, current)
+            });
+        Self::diode_charge_truncation_limit(charges, step, history, tolerances)
+    }
+
+    /// [`Self::diode_ngspice_truncation_limit`] of the diodes' charges at the
+    /// candidate and their rates over the step.
+    #[inline]
+    pub(super) fn diode_charge_truncation_limit(
+        charges: impl Iterator<Item = (Value, Value)>,
+        step: TruncationStep,
+        history: &DiodeTransientHistory,
+        tolerances: NgspiceTruncationTolerances,
+    ) -> Option<Value> {
         let TruncationStep {
             method,
             trap_order,
             dt,
-            coeff,
+            coeff: _,
         } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
         if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
             return None;
         }
@@ -1520,31 +1542,18 @@ impl Engine {
             history.accepted_dt_prev_prev,
             method,
             trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
+            tolerances,
         )?;
         let mut limit = 2.0 * dt;
         let mut found_branch = false;
 
-        for (idx, diode) in circuit.diodes.devices.iter().enumerate() {
-            let vd = Self::differential_voltage(
-                candidate_solution,
-                diode.node_anode,
-                diode.node_cathode,
-            );
-            let (q_curr, _) = diode.junction_charge_and_capacitance(vd);
-            // A zero-charge diode (CJO=0, TT=0) is not skipped: DIOtrunc runs
-            // CKTterr on its (identically zero) charge state, which yields an
-            // unconstraining limit. That is what lets a deck of chargeless
-            // diodes plus capacitors/inductors be stepped by its charge and
-            // flux walks alone, as ngspice steps it, instead of falling to the
-            // node-voltage estimator because the diodes "reported nothing".
-
-            let cq_curr = integrated_charge_current(&coeff, dt, q_curr, history.branch(idx));
+        // A zero-charge diode (CJO=0, TT=0) is not skipped: DIOtrunc runs
+        // CKTterr on its (identically zero) charge state, which yields an
+        // unconstraining limit. That is what lets a deck of chargeless
+        // diodes plus capacitors/inductors be stepped by its charge and
+        // flux walks alone, as ngspice steps it, instead of falling to the
+        // node-voltage estimator because the diodes "reported nothing".
+        for (idx, (q_curr, cq_curr)) in charges.enumerate() {
             let Some(branch_limit) = truncation.limit(ChargeSamples {
                 q_curr,
                 q_prev: history.qd_prev[idx],

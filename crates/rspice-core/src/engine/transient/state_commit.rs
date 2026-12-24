@@ -40,6 +40,8 @@ pub(super) struct AcceptedReactiveSnapshots<'a> {
     pub mosfet_caps: Option<&'a [(Value, Value, Value)]>,
     pub mosfet_gate_companion_charges: Option<&'a [MosfetGateCompanionCharges]>,
     pub bsim4_charges: Option<Bsim4Charges<'a>>,
+    /// The load that evaluated the diodes, if one did.
+    pub network_load: Option<&'a NetworkLoad>,
     pub suppress_gate_charge_history: bool,
     pub tline_dc_refs: &'a [(Value, Value)],
     pub coupled_tline_refs: &'a [CoupledTlineReferenceState],
@@ -1150,6 +1152,7 @@ impl Engine {
             mosfet_caps,
             mosfet_gate_companion_charges,
             bsim4_charges,
+            network_load,
             suppress_gate_charge_history,
             tline_dc_refs,
             coupled_tline_refs,
@@ -1419,6 +1422,13 @@ impl Engine {
 
         if let Some(event) = physical_event {
             physical_event::diodes::commit(diode_history, &event.diodes);
+        } else if let Some(junctions) =
+            network_load.and_then(|load| load.junctions_at(accepted_solution, dt))
+        {
+            for (idx, junction) in junctions.iter().enumerate() {
+                let (charge, current) = (junction.charge, junction.charge_current);
+                diode_history.accept_physical_branch(idx, junction.voltage, charge, current);
+            }
         } else {
             for (idx, diode) in circuit.diodes.devices.iter().enumerate() {
                 let vd = Self::differential_voltage(
@@ -1860,6 +1870,7 @@ mod tests {
                 mosfet_caps: None,
                 mosfet_gate_companion_charges: None,
                 bsim4_charges: None,
+                network_load: None,
                 suppress_gate_charge_history: false,
                 tline_dc_refs: &[],
                 coupled_tline_refs: &[],

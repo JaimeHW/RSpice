@@ -42,7 +42,7 @@ const WORTH_SHARING: usize = 64;
 /// Relative to a row's summed products, twice the rounding floor the
 /// assembled system's residual test grants it: beyond this, that test would
 /// not accept the row either.
-const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
+pub(super) const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
 
 /// The charge states of a transistor that carries its linearization: gate,
 /// bulk, drain, and the source and drain junctions.
@@ -60,7 +60,7 @@ const CARRIED_ERROR: Value = 1e-4;
 const LEFT_BY_HELD_JACOBIAN: Value = 1e-3;
 
 /// The currents of a row's terms leave the node where this bit is set.
-const LEAVES: u32 = 1 << 31;
+pub(super) const LEAVES: u32 = 1 << 31;
 
 /// The charge states a load found at a solution, for the step it was taken
 /// with.
@@ -189,7 +189,7 @@ struct ValueRange {
 
 /// How a row's currents balance against its tolerance, best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Balance {
+pub(super) enum Balance {
     Within,
     /// Outside by no more than the rounding the assembled row would allow.
     Open,
@@ -1272,7 +1272,7 @@ impl SparseRows {
 }
 
 /// The rows end to end, with where each begins and the end of the last.
-fn flatten<T>(rows: Vec<Vec<T>>) -> (Vec<u32>, Vec<T>) {
+pub(super) fn flatten<T>(rows: Vec<Vec<T>>) -> (Vec<u32>, Vec<T>) {
     let mut start = Vec::with_capacity(rows.len() + 1);
     let mut entries = Vec::new();
     start.push(0);

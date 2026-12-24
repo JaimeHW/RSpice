@@ -39,7 +39,6 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
         bjt_history: &Default::default(),
         jfet_history: &Default::default(),
         diode_history: &Default::default(),
-        diode_attempt_cache: None,
         mosfet_history: &Default::default(),
         mosfet_companion_slots: &[],
         vdmos_history: &Default::default(),

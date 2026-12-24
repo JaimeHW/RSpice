@@ -1194,8 +1194,10 @@ mod carried_error;
 mod derivative_chains;
 mod energy_ledger;
 mod interpolant;
+mod network_load;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
+use network_load::NetworkLoad;
 pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
@@ -8382,16 +8384,6 @@ impl Engine {
             // rather than retaining two cache-sized streams.
             mosfet_companion_slots = Vec::new();
         }
-        let mut diode_stamp_cache = (self.config.spice_dialect != SpiceDialect::Xyce
-            && circuit.has_cacheable_diode_transient_base())
-        .then(|| {
-            self.initialize_diode_transient_stamp_cache(
-                &circuit,
-                &mut matrix,
-                &mut rhs,
-                transient_baseline_diag_gmin,
-            )
-        });
         let mut new_solution = solution.clone();
         let mut predicted_solution = Vec::with_capacity(size);
         let mut linear_solution = Vec::with_capacity(size);
@@ -8404,14 +8396,21 @@ impl Engine {
             &mut rhs,
             transient_baseline_diag_gmin,
         );
-        let uses_direct_device_correction =
-            bsim4_load.is_some() || self.requires_transient_correction_form(&circuit);
+        let mut network_load = NetworkLoad::new(
+            self,
+            &circuit,
+            &mut matrix,
+            &mut rhs,
+            transient_baseline_diag_gmin,
+        );
+        let uses_direct_device_correction = bsim4_load.is_some()
+            || network_load.is_some()
+            || self.requires_transient_correction_form(&circuit);
         // A candidate the residual proof turns away takes one more Newton
         // iteration at that same point. Where the proof's stamp is the one
         // that iteration would build, it is kept instead of built twice.
         let failed_proof_stamp_serves_newton = self.config.spice_dialect != SpiceDialect::Xyce
             && classic_mos_stamp_cache.is_none()
-            && diode_stamp_cache.is_none()
             && circuit.transient_proof_stamp_is_newton_stamp();
         #[cfg(test)]
         let failed_proof_stamp_serves_newton = failed_proof_stamp_serves_newton
@@ -8469,7 +8468,7 @@ impl Engine {
         // post-solve status assembly is that load.
         let xyce_damped_status_load_is_newton_load = uses_xyce_damped_solver
             && (circuit.has_cacheable_classic_mos_transient_base()
-                || circuit.has_cacheable_diode_transient_base()
+                || circuit.has_repeatable_diode_transient_load()
                 || circuit.has_repeatable_gummel_poon_transient_load()
                 || circuit.has_repeatable_generated_veriloga_transient_load());
         #[cfg(test)]
@@ -10173,18 +10172,8 @@ impl Engine {
                     trial_source_side,
                 );
             }
-            if let Some(cache) = diode_stamp_cache.as_mut() {
-                self.prepare_diode_transient_attempt(
-                    cache,
-                    &circuit,
-                    &mut matrix,
-                    &mut rhs,
-                    step_time,
-                    dt,
-                    &coeff,
-                    xyce_one_step,
-                    trial_source_side,
-                );
+            if let Some(load) = network_load.as_mut() {
+                load.begin_attempt(&circuit, step_time, dt, &coeff, trial_source_side);
             }
             if let Some(load) = bsim4_load.as_mut() {
                 load.begin_attempt(
@@ -10664,6 +10653,7 @@ impl Engine {
             let merit_globalization_retry = std::mem::take(&mut merit_retry_pending);
             // A globalized retry judges its steps by the assembled system.
             let loads_bsim4 = bsim4_load.is_some() && !merit_globalization_retry;
+            let loads_network = network_load.is_some() && !merit_globalization_retry;
 
             // Newton-Raphson iteration for this timestep.
             // Classic SPICE transient analysis uses the transient-specific ITL4
@@ -10763,7 +10753,6 @@ impl Engine {
                     bjt_history: &bjt_history,
                     jfet_history: &jfet_history,
                     diode_history: &diode_history,
-                    diode_attempt_cache: diode_stamp_cache.as_ref(),
                     mosfet_history: &mosfet_history,
                     mosfet_companion_slots: &mosfet_companion_slots,
                     vdmos_history: &vdmos_history,
@@ -10791,6 +10780,15 @@ impl Engine {
                     load.assemble(
                         &mut circuit,
                         &bsim4_history,
+                        self.transient_device_convergence_criteria(),
+                        &new_solution,
+                        &mut matrix,
+                        &mut correction_rhs,
+                    );
+                } else if let Some(load) = network_load.as_mut().filter(|_| loads_network) {
+                    load.assemble(
+                        &mut circuit,
+                        &diode_history,
                         self.transient_device_convergence_criteria(),
                         &new_solution,
                         &mut matrix,
@@ -11537,17 +11535,15 @@ impl Engine {
                                 _iter.saturating_add(1),
                             );
                         if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
-                            update_converged_for_acceptance = load.update_ends_iteration(
-                                update_converged_for_acceptance,
-                                || {
+                            update_converged_for_acceptance =
+                                load.update_ends_iteration(update_converged_for_acceptance, || {
                                     self.transient_newton_update_norm(
                                         &new_solution,
                                         sol,
                                         num_nodes,
                                         None,
                                     )
-                                },
-                            );
+                                });
                         }
                         if _iter == 0 && globalization_active && !update_converged_for_acceptance {
                             // The circuit still holds the first stamped
@@ -11587,6 +11583,16 @@ impl Engine {
                                 load.evaluate(
                                     &mut circuit,
                                     &bsim4_history,
+                                    self.transient_device_convergence_criteria(),
+                                    &new_solution,
+                                );
+                                fused_device_converged = Some(load.devices_converged());
+                            } else if let Some(load) =
+                                network_load.as_mut().filter(|_| loads_network)
+                            {
+                                load.evaluate(
+                                    &mut circuit,
+                                    &diode_history,
                                     self.transient_device_convergence_criteria(),
                                     &new_solution,
                                 );
@@ -11662,7 +11668,10 @@ impl Engine {
                                     cached_mosfet_truncation_limit_valid = false;
                                 }
                             } else {
-                                self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution,
+                                self.update_transient_nonlinear_devices(
+                                    &mut circuit,
+                                    matrix.team(),
+                                    &new_solution,
                                 )?;
                                 mosfet_companion_terms_valid = false;
                                 cached_mosfet_truncation_limit_valid = false;
@@ -11704,6 +11713,7 @@ impl Engine {
                             && behavioral_converged
                         {
                             let residual_proof_preserves_device_state = loads_bsim4
+                                || loads_network
                                 || circuit.has_classic_mos_only_transient_nonlinearity();
                             // A direct solve only makes the candidate satisfy
                             // the system linearized at the previous iterate.
@@ -11716,6 +11726,19 @@ impl Engine {
                             circuit.request_mixed_inspection_record(timestep.hard_min_dt());
                             residual_converged_for_acceptance = if let Some(load) =
                                 bsim4_load.as_mut().filter(|_| loads_bsim4)
+                            {
+                                stamp_trial_or_reject!(load.residual_converged(
+                                    self,
+                                    &mut circuit,
+                                    &mut matrix,
+                                    &mut rhs,
+                                    &mut correction_rhs,
+                                    &new_solution,
+                                    step_time,
+                                    &transient_system_context,
+                                ))
+                            } else if let Some(load) =
+                                network_load.as_mut().filter(|_| loads_network)
                             {
                                 stamp_trial_or_reject!(load.residual_converged(
                                     self,
@@ -11749,7 +11772,6 @@ impl Engine {
                                             bjt_history: &bjt_history,
                                             jfet_history: &jfet_history,
                                             diode_history: &diode_history,
-                                            diode_attempt_cache: diode_stamp_cache.as_ref(),
                                             mosfet_history: &mosfet_history,
                                             mosfet_companion_slots: &mosfet_companion_slots,
                                             vdmos_history: &vdmos_history,
@@ -11974,7 +11996,6 @@ impl Engine {
                             bjt_history: &bjt_history,
                             jfet_history: &jfet_history,
                             diode_history: &diode_history,
-                            diode_attempt_cache: diode_stamp_cache.as_ref(),
                             mosfet_history: &mosfet_history,
                             mosfet_companion_slots: &mosfet_companion_slots,
                             vdmos_history: &vdmos_history,
@@ -12372,19 +12393,32 @@ impl Engine {
                 && !first_accepted_transient_step
                 && !circuit.diodes.is_empty()
             {
-                Self::diode_ngspice_truncation_limit(
-                    &circuit,
-                    &new_solution,
-                    truncation_step,
-                    &diode_history,
-                    NgspiceTruncationTolerances {
-                        reltol: transient_lte_reltol,
-                        current_abstol: self.current_abstol(),
-                        charge_abstol: self.charge_abstol(),
-                        trtol: self.transient_trtol(),
-                    },
-                )
-                .filter(|limit| limit.is_finite() && *limit > 0.0)
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                network_load
+                    .as_ref()
+                    .and_then(|load| {
+                        load.diode_truncation_limit(
+                            &new_solution,
+                            truncation_step,
+                            &diode_history,
+                            tolerances,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        Self::diode_ngspice_truncation_limit(
+                            &circuit,
+                            &new_solution,
+                            truncation_step,
+                            &diode_history,
+                            tolerances,
+                        )
+                    })
+                    .filter(|limit| limit.is_finite() && *limit > 0.0)
             } else {
                 None
             };
@@ -13149,7 +13183,11 @@ impl Engine {
                     new_solution = bounded_force_candidate;
 
                     if circuit.has_nonlinear_devices() {
-                        self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution)?;
+                        self.update_transient_nonlinear_devices(
+                            &mut circuit,
+                            matrix.team(),
+                            &new_solution,
+                        )?;
                     }
                     reject_for_veriloga_event_refinement!(
                         &new_solution,
@@ -13564,6 +13602,7 @@ impl Engine {
                                     mosfet_caps: None,
                                     mosfet_gate_companion_charges: None,
                                     bsim4_charges: None,
+                                    network_load: None,
                                     suppress_gate_charge_history: suppress_gate_charge,
                                     tline_dc_refs: &tline_dc_refs,
                                     coupled_tline_refs: &coupled_tline_refs,
@@ -13651,6 +13690,7 @@ impl Engine {
                                 mosfet_caps: None,
                                 mosfet_gate_companion_charges: None,
                                 bsim4_charges: None,
+                                network_load: None,
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,
@@ -14310,7 +14350,11 @@ impl Engine {
             bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
             let method_after_step = current_integration_method(&trapgear);
             if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution {
-                self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &new_solution)?;
+                self.update_transient_nonlinear_devices(
+                    &mut circuit,
+                    matrix.team(),
+                    &new_solution,
+                )?;
             }
 
             total_middle_nanos += middle_phase_start.elapsed().as_nanos();
@@ -14477,6 +14521,7 @@ impl Engine {
                                     .then_some(mosfet_caps_scratch.as_slice()),
                                 mosfet_gate_companion_charges: cached_mosfet_gate_companion_charges,
                                 bsim4_charges: None,
+                                network_load: None,
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,
@@ -14566,6 +14611,7 @@ impl Engine {
                         mosfet_caps: mosfet_caps_valid.then_some(mosfet_caps_scratch.as_slice()),
                         mosfet_gate_companion_charges: cached_mosfet_gate_companion_charges,
                         bsim4_charges: bsim4_load.as_ref().and_then(Bsim4TransientLoad::charges),
+                        network_load: network_load.as_ref(),
                         suppress_gate_charge_history: suppress_gate_charge,
                         tline_dc_refs: &tline_dc_refs,
                         coupled_tline_refs: &coupled_tline_refs,

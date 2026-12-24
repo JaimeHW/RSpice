@@ -495,19 +495,20 @@ impl CircuitData {
             && self.multi_winding_transformers.is_empty()
     }
 
-    /// Whether a diode/ordinary-RC transient can restore its invariant and
-    /// per-attempt linear base instead of rebuilding it for every Newton and
-    /// physical-residual stamp.
+    /// Whether the transient's nonlinear devices are all diodes, over an
+    /// ordinary RC network. A diode's load stamps the state its last update
+    /// left, junction limiting included, so a second Newton load at a
+    /// candidate assembles exactly the first.
     ///
     /// The capability is intentionally fail-closed around every other
     /// nonlinear, behavioral, event-driven, or stateful linear family.
-    pub(crate) fn has_cacheable_diode_transient_base(&self) -> bool {
+    pub(crate) fn has_repeatable_diode_transient_load(&self) -> bool {
         !self.diodes.is_empty() && self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::Diode)
     }
 
     /// Whether the transient's nonlinear devices are all generated Verilog-A
     /// instances whose Newton load repeats at a candidate, over the same
-    /// ordinary RC network as [`Self::has_cacheable_diode_transient_base`].
+    /// ordinary RC network as [`Self::has_repeatable_diode_transient_load`].
     /// A second Newton load at a candidate then assembles exactly the first.
     ///
     /// Like that capability, this fails closed around every other nonlinear,
@@ -525,7 +526,7 @@ impl CircuitData {
 
     /// Whether the transient's nonlinear devices are all promoted
     /// Gummel-Poon BJTs, over the same ordinary RC network as
-    /// [`Self::has_cacheable_diode_transient_base`]. A promoted device's load
+    /// [`Self::has_repeatable_diode_transient_load`]. A promoted device's load
     /// stamps the state its last update left, junction limiting included,
     /// so a second Newton load at a candidate assembles exactly the first.
     pub(crate) fn has_repeatable_gummel_poon_transient_load(&self) -> bool {
@@ -553,9 +554,19 @@ impl CircuitData {
             && self.resistors.conductances.iter().all(|&g| g > 0.0)
     }
 
+    /// Whether the residual of the transient is the sum of the currents of
+    /// resistors, capacitors, sources and any diodes: the ordinary RC network
+    /// of [`Self::has_repeatable_diode_transient_load`] with every capacitor
+    /// carrying its own charge current.
+    pub(crate) fn has_diode_network_transient_load(&self) -> bool {
+        self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::Diode)
+            && self.capacitors.prescribed.is_none()
+            && (self.capacitors.ic_branch_indices.iter()).all(Option::is_none)
+    }
+
     /// Whether the transient's nonlinear devices are all BSIM4 transistors,
     /// over the same ordinary RC network as
-    /// [`Self::has_cacheable_diode_transient_base`] with every capacitor
+    /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
     /// carrying its own charge current. The residual of such a circuit is the
     /// sum of its devices' own currents.
     pub(crate) fn has_bsim4_transient_load(&self) -> bool {
@@ -2547,12 +2558,12 @@ mod tests {
     #[test]
     fn diode_only_transient_base_capability_is_fail_closed() {
         let mut circuit = CircuitData::new();
-        assert!(!circuit.has_cacheable_diode_transient_base());
+        assert!(!circuit.has_repeatable_diode_transient_load());
 
         circuit
             .diodes
             .add(crate::device::Diode::new("d1".to_string(), 1, 0));
-        assert!(circuit.has_cacheable_diode_transient_base());
+        assert!(circuit.has_repeatable_diode_transient_load());
 
         circuit.mosfets.add(crate::device::Mosfet::new_nmos(
             "m1".to_string(),
@@ -2561,7 +2572,7 @@ mod tests {
             0,
             0,
         ));
-        assert!(!circuit.has_cacheable_diode_transient_base());
+        assert!(!circuit.has_repeatable_diode_transient_load());
 
         let mut with_inductor = CircuitData::new();
         with_inductor
@@ -2570,7 +2581,7 @@ mod tests {
         with_inductor
             .inductors
             .add("l1".to_string(), 1, 0, 1, 1.0e-3);
-        assert!(!with_inductor.has_cacheable_diode_transient_base());
+        assert!(!with_inductor.has_repeatable_diode_transient_load());
     }
 
     #[test]
