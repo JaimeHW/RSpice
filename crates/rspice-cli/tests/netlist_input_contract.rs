@@ -812,3 +812,69 @@ fn continuous_crossings_follow_the_signal_on_each_accepted_grid() {
         }
     }
 }
+
+#[test]
+fn tff_samples_the_same_six_edges_on_coarse_and_refined_grids() {
+    // At 2012 ns CLK passes 1.8 V. T falls below 1 V at 2013 1/3 ns.
+    // A step ending after both crossings must still toggle at this clock.
+    // Xyce 7.10 misses the sixth edge on its default grid, but captures it
+    // with 5, 2, 1, 0.5 and 0.2 ns ceilings.
+    let dir = test_dir("tff_crossings");
+    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/xyce/Netlists/DIGITAL/tff_unit_test.cir");
+    for flags in [
+        vec![],
+        vec!["--max-step", "1e-9"],
+        vec!["--solver-policy", "xyce"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args(["--isolated", "--quiet", "run"])
+            .arg(&input)
+            .args([
+                "--spice-dialect",
+                "xyce",
+                "--no-store",
+                "-f",
+                "csv",
+                "-o",
+                "-",
+            ])
+            .args(&flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data = std::str::from_utf8(&output.stdout).unwrap();
+        let mut rows = data.lines();
+        let q = rows
+            .next()
+            .unwrap()
+            .split(',')
+            .position(|v| v.eq_ignore_ascii_case("V(Q_OUT)"))
+            .unwrap();
+        let mut last_high = true;
+        let mut edges = Vec::new();
+        for row in rows.take_while(|row| !row.starts_with('#') && !row.is_empty()) {
+            let mut fields = row.split(',');
+            let time = fields.next().unwrap().parse::<f64>().unwrap();
+            let high = fields.nth(q - 1).unwrap().parse::<f64>().unwrap() >= 1.5;
+            if high != last_high {
+                edges.push(time);
+                last_high = high;
+            }
+        }
+        assert_eq!(edges.len(), 6, "{flags:?}: {edges:?}");
+        for (i, edge) in edges.iter().enumerate() {
+            // 20 ns propagation delay plus the finite 5 ns ramp.
+            let start = (1032. + i as f64 * 200.) * 1e-9;
+            assert!(
+                (start..=start + 5e-9).contains(edge),
+                "{flags:?}: {edges:?}"
+            );
+        }
+    }
+}
