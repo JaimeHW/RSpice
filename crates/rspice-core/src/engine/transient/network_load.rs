@@ -1133,8 +1133,15 @@ impl NetworkLoad {
         let nodes = circuit.num_nodes();
         let (voltage, current) = (engine.voltage_abstol(), engine.current_abstol());
         let relative = engine.voltage_reltol();
-        Engine::solve_transient_newton_iteration(matrix, &self.residual, &mut self.left, false)
-            .is_ok()
+        // A digit of the distance is enough.
+        (matrix.estimate_on_factors(&self.residual, &mut self.left)
+            || Engine::solve_transient_newton_iteration(
+                matrix,
+                &self.residual,
+                &mut self.left,
+                false,
+            )
+            .is_ok())
             && (self.left.iter().zip(&self.solution).enumerate()).all(|(row, (left, value))| {
                 let absolute = if row < nodes { voltage } else { current };
                 left.abs() <= LEFT_WHERE_SOLVED * (absolute + relative * value.abs())

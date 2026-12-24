@@ -5002,6 +5002,26 @@ impl StaticMatrix {
         )
     }
 
+    /// Solve `A*x=b` once over the factors the last solve ended on, without a
+    /// certificate or a refinement: an answer to a few digits, for a caller
+    /// that asks only how large it is.
+    ///
+    /// False, with nothing said of `solution`, where the ordinary factors are
+    /// not of the values now held or lost digits to cancellation. The answer
+    /// is then [`Self::solve_newton_into`]'s to find.
+    pub fn estimate_on_factors(&mut self, rhs: &[Value], solution: &mut Vec<Value>) -> bool {
+        let native = self.solver_options.circuit_lu_orientation == CircuitLuOrientation::Native
+            && self.solver_options.real_backend != RealSolverBackend::Faer;
+        let ordinary = !(self.partial_pivots.as_ref()).is_some_and(|lu| lu.in_charge());
+        native
+            && ordinary
+            && self.stamping_error.is_none()
+            && values_bitwise_equal(&self.klu_factored_values, &self.values)
+            && (self.klu.as_mut()).is_some_and(|factors| {
+                !factors.pivots_lost_digits(&self.values) && factors.solve(rhs, solution).is_ok()
+            })
+    }
+
     /// Close a Newton solve: the next one starts from the ordinary factors,
     /// whichever factors this one ended on.
     ///
@@ -11487,6 +11507,24 @@ mod tests {
             4 * repivoted > 5 * ordered,
             "{repivoted} entries: the ordinary order does not fill on this matrix"
         );
+    }
+
+    #[test]
+    fn an_estimate_on_the_factors_answers_only_for_the_values_they_are_of() {
+        let mut matrix = converter();
+        let (rhs, mut estimate) = ([0.0, 1.0, -2.0, 0.5, 3.0], Vec::new());
+        assert!(!matrix.estimate_on_factors(&rhs, &mut estimate));
+
+        solve_converter(&mut matrix, 1e-3, true, 1.0);
+        assert!(matrix.estimate_on_factors(&rhs, &mut estimate));
+        let mut solution = Vec::new();
+        matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+        for (estimate, solution) in estimate.iter().zip(&solution) {
+            assert!((estimate - solution).abs() <= 1e-9 * solution.abs());
+        }
+
+        matrix.values[0] *= 2.0;
+        assert!(!matrix.estimate_on_factors(&rhs, &mut estimate));
     }
 
     /// The partial-pivot factors leave out the positions that hold zeros, and
