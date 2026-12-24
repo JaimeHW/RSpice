@@ -11762,7 +11762,12 @@ impl Engine {
                                         .then(|| self.transient_device_convergence_criteria()),
                                     &new_solution,
                                 );
-                                fused_device_converged = Some(load.devices_converged());
+                                fused_device_converged = Some(
+                                    load.devices_converged()
+                                        || (update_converged_for_acceptance
+                                            && enforce_device_convergence
+                                            && load.is_solved(self, &circuit, &mut matrix)),
+                                );
                             } else {
                                 self.update_transient_nonlinear_devices(
                                     &mut circuit,

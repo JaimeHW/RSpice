@@ -76,6 +76,10 @@ pub(super) struct TransistorCharges {
 pub(super) struct Settled {
     /// Every device had converged, where the evaluation was to judge that.
     pub(super) converged: bool,
+    /// Every device carried what its last linearization said it would, though
+    /// it may have moved too far for its own test, where the evaluation was to
+    /// judge that.
+    pub(super) foretold: bool,
     /// Every device was evaluated at the iterate itself.
     pub(super) unlimited: bool,
 }
@@ -83,10 +87,12 @@ pub(super) struct Settled {
 impl Settled {
     pub(super) const ALL: Self = Self {
         converged: true,
+        foretold: true,
         unlimited: true,
     };
     pub(super) const NOT: Self = Self {
         converged: false,
+        foretold: false,
         unlimited: false,
     };
 }

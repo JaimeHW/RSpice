@@ -40,6 +40,10 @@ const TRANSISTORS_PER_BATCH: usize = 256;
 /// costs, also where most of them repeat what they had.
 const WORTH_SHARING: usize = 1536;
 
+/// How far from a step's solution an iterate may be that is taken for it by
+/// that distance, as a part of the tolerance of each unknown.
+const LEFT_WHERE_SOLVED: Value = 1.0e-7;
+
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
 const NEGATED: u32 = 1 << 31;
@@ -130,10 +134,16 @@ pub(super) struct NetworkLoad {
     settled: Vec<Settled>,
     /// Whether the diodes' conductances and currents are the limiter's.
     junctions_limited: bool,
+    /// Whether that was so of the last assembled system.
+    limiter_shaped_matrix: bool,
     /// The residual `b - A*x` at `solution`, once formed.
     residual: Vec<Value>,
     balances: Vec<Balance>,
     residual_formed: bool,
+    /// What the accuracy test of an accepted step says of it, once asked.
+    judged: Option<Balance>,
+    /// How far the iterate is from the solution, where that was asked.
+    left: Vec<Value>,
 }
 
 /// One piece of an evaluation, with the part of the arrays it fills.
@@ -323,6 +333,9 @@ impl NetworkLoad {
             junctions: vec![Junction::default(); diodes.len()],
             settled: vec![Settled::NOT; batches],
             junctions_limited: false,
+            limiter_shaped_matrix: false,
+            left: Vec::with_capacity(size),
+            judged: None,
             residual: vec![0.0; size],
             balances: vec![Balance::Within; size.div_ceil(ROWS_PER_BATCH)],
             residual_formed: false,
@@ -540,8 +553,10 @@ impl NetworkLoad {
                     }
                     // Judged against the linearization that led here, before
                     // another replaces it.
-                    settled.converged &=
-                        criteria.is_some_and(|criteria| diode.is_converged(criteria));
+                    settled.foretold &=
+                        criteria.is_some_and(|criteria| diode.follows_linearization(criteria));
+                    settled.converged &= settled.foretold
+                        && criteria.is_some_and(|criteria| diode.is_converged(criteria));
                     let of_charge;
                     let conductance;
                     (*junction, of_charge, conductance, *through) =
@@ -625,6 +640,7 @@ impl NetworkLoad {
             self.evaluate(circuit, history, None, solution);
         }
         self.linearize_junctions(circuit);
+        self.limiter_shaped_matrix = self.junctions_limited;
         if !self.residual_formed {
             self.form_residual(RowTolerance::NONE);
         }
@@ -732,6 +748,7 @@ impl NetworkLoad {
         let worst = balances.iter().copied().max().unwrap_or(Balance::Within);
         (self.residual, self.balances) = (residual, balances);
         self.residual_formed = true;
+        self.judged = None;
         worst
     }
 
@@ -775,7 +792,45 @@ impl NetworkLoad {
     /// tolerance.
     pub(super) fn balance(&mut self, engine: &Engine, circuit: &CircuitData) -> Balance {
         debug_assert!(self.evaluated && !self.junctions_limited);
-        self.form_residual(RowTolerance::of(engine, circuit.num_nodes()))
+        if let (Some(judged), true) = (self.judged, self.residual_formed) {
+            return judged;
+        }
+        let balance = self.form_residual(RowTolerance::of(engine, circuit.num_nodes()));
+        self.judged = Some(balance);
+        balance
+    }
+
+    /// Whether the evaluated iterate, to which the last assembled system led
+    /// and which the update's test accepts, solves the step although a diode
+    /// moved by more than its own test allows.
+    ///
+    /// That test asks that a junction stand still to a microvolt. One that
+    /// blocks fifty volts moves further in any step and is as good as linear
+    /// all the way, so that another iteration finds what this one found. The
+    /// distance left is measured instead: the residual of the true currents,
+    /// solved once more over the factors at hand.
+    pub(super) fn is_solved(
+        &mut self,
+        engine: &Engine,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+    ) -> bool {
+        if !self.settled.iter().all(|settled| settled.foretold)
+            || self.limiter_shaped_matrix
+            || !self.transistors.is_empty()
+            || self.balance(engine, circuit) != Balance::Within
+        {
+            return false;
+        }
+        let nodes = circuit.num_nodes();
+        let (voltage, current) = (engine.voltage_abstol(), engine.current_abstol());
+        let relative = engine.voltage_reltol();
+        Engine::solve_transient_newton_iteration(matrix, &self.residual, &mut self.left, false)
+            .is_ok()
+            && (self.left.iter().zip(&self.solution).enumerate()).all(|(row, (left, value))| {
+                let absolute = if row < nodes { voltage } else { current };
+                left.abs() <= LEFT_WHERE_SOLVED * (absolute + relative * value.abs())
+            })
     }
 
     /// The accuracy test of an accepted step at `solution`, the evaluated
@@ -1374,6 +1429,60 @@ Rl amp 0 1k
             assert_eq!(history, general_history);
         }
         assert!(limits > 0, "a charge is meant to limit a step");
+    }
+
+    /// An iterate that ends a step by its distance from the solution is that
+    /// near to it, however far from it the iteration began.
+    #[test]
+    fn an_iterate_taken_for_the_solution_is_at_it() {
+        let (engine, circuit, mut matrix, settled, mut load) = at_rest(DIODE_NETWORK);
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let history = DeviceHistories {
+            diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
+            mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
+        };
+        let coeff = CompanionCoefficients::trapezoidal();
+        let criteria = engine.transient_device_convergence_criteria();
+        let nodes = circuit.num_nodes();
+        let (mut taken, mut refused) = (Vec::new(), Vec::new());
+        for step in 0..60 {
+            // From a tenth of a microvolt to a tenth of a volt off.
+            let reach = 1.0e-7 * (0.3 * Value::from(step)).exp2();
+            load.begin_attempt(&circuit, 25e-12, 5e-12, &coeff, SourceTimeSide::Published);
+            let mut devices = circuit.clone();
+            let (mut correction, mut next) = (Vec::new(), Vec::new());
+            let mut iterate = settled.clone();
+            let mut newton = |load: &mut NetworkLoad, devices: &mut _, iterate: &mut Vec<_>| {
+                load.assemble(devices, history, iterate, &mut matrix, &mut correction);
+                matrix
+                    .solve_newton_into(&correction, &mut next)
+                    .expect("solves");
+                Engine::add_iterate(&mut next, iterate);
+                std::mem::swap(iterate, &mut next);
+                load.evaluate(devices, history, Some(criteria), iterate);
+            };
+            for _ in 0..12 {
+                newton(&mut load, &mut devices, &mut iterate);
+            }
+            let exact = iterate.clone();
+            iterate = moved(&exact, reach);
+            load.evaluate(&mut devices, history, Some(criteria), &iterate);
+            newton(&mut load, &mut devices, &mut iterate);
+            let left = engine.transient_newton_update_norm(&iterate, &exact, nodes, None);
+            if load.is_solved(&engine, &devices, &mut matrix) {
+                taken.push(left);
+            } else {
+                refused.push(left);
+            }
+        }
+        // The distance was measured over the Jacobian of the iterate before,
+        // which is wrong by less than half where Newton's method converges.
+        let furthest = taken.iter().copied().fold(0.0, Value::max);
+        assert!(furthest <= 2.0 * LEFT_WHERE_SOLVED, "{furthest:e} left");
+        assert!(
+            taken.len() >= 10 && refused.len() >= 10,
+            "{taken:?} {refused:?}"
+        );
     }
 
     /// A chain of inverters large enough to be shared among threads.

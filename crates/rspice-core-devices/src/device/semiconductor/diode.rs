@@ -3259,6 +3259,22 @@ impl Diode {
         (current / (1.0 + sqrt_knee), limited_conductance)
     }
 
+    fn has_native_xyce_convergence(&self) -> bool {
+        self.xyce_dialect && self.native_xyce_transient_convergence
+    }
+
+    /// Whether the diode carries what its last linearization said it would:
+    /// all of [`NonlinearDevice::is_converged`] but that its voltage has come
+    /// to rest.
+    #[doc(hidden)]
+    pub fn follows_linearization(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        // A pnjlim-clamped step must iterate again regardless of the
+        // voltage delta (ngspice `Check` semantics).
+        !self.limited.get()
+            && (self.has_native_xyce_convergence()
+                || self.linearized_current_matches_candidate(criteria))
+    }
+
     fn linearized_current_matches_candidate(&self, criteria: NonlinearConvergenceCriteria) -> bool {
         let candidate_current = self
             .candidate_stamped_current_and_conductance(self.prev_vd)
@@ -3470,12 +3486,8 @@ impl NonlinearDevice for Diode {
         // the junction voltage: VNTOL=1e-15 at 0.62 V is nine ulps, and
         // behind a 0.5 ohm RS the solve dithers the junction by 4e-14 V.
         let tolerance = criteria.voltage_tolerance() + criteria.voltage_resolution;
-        let native_xyce_transient = self.xyce_dialect && self.native_xyce_transient_convergence;
-        // A pnjlim-clamped step must iterate again regardless of the
-        // voltage delta (ngspice `Check` semantics).
-        !self.limited.get()
-            && (native_xyce_transient || (self.prev_vd - self.prev_vd_old).abs() < tolerance)
-            && (native_xyce_transient || self.linearized_current_matches_candidate(criteria))
+        (self.has_native_xyce_convergence() || (self.prev_vd - self.prev_vd_old).abs() < tolerance)
+            && self.follows_linearization(criteria)
     }
 }
 
