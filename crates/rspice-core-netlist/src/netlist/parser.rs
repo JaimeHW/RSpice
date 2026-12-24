@@ -1143,6 +1143,7 @@ fn parse_netlist_impl(
     }
     let statistics = declaration.statistics;
     state.dialect_defaults = dialect::Defaults {
+        qspice_profile: options.spice_profile == Some(super::SpiceInputProfile::Qspice),
         source: declaration.source,
         repeat: declaration.repeat.unwrap_or_default(),
         statistical_mode: statistics.unwrap_or(options.statistical_mode),

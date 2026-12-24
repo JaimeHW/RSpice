@@ -25,12 +25,16 @@ pub(super) enum OperatorSyntax {
     Spice,
     Xyce,
     Ltspice,
+    Qspice,
 }
 
 impl ParamContext {
     pub(super) fn operator_syntax(&self) -> OperatorSyntax {
         if self.ltspice_operators() {
             return OperatorSyntax::Ltspice;
+        }
+        if self.qspice_operators {
+            return OperatorSyntax::Qspice;
         }
         match self.expression_dialect() {
             crate::config::ExpressionDialect::Xyce => OperatorSyntax::Xyce,
@@ -232,12 +236,14 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    /// LTspice signs and native exponent signs bind above power.
+    /// LTspice, QSPICE and native exponent signs bind above power.
     /// Other signs bind below power, and ngspice control `not` below addition.
     fn prefixes(&mut self, pending: &mut Operators) -> Result<(), ExprError> {
         let exponent = matches!(pending.top, Some(Pending::Binary(_, BinOpKind::Pow, _)));
-        let sign = if self.syntax == OperatorSyntax::Ltspice
-            || (exponent && self.syntax == OperatorSyntax::Spice)
+        let sign = if matches!(
+            self.syntax,
+            OperatorSyntax::Ltspice | OperatorSyntax::Qspice
+        ) || (exponent && self.syntax == OperatorSyntax::Spice)
         {
             BinaryLevel::Exponent
         } else {
@@ -431,7 +437,7 @@ impl<'a> ExprParser<'a> {
             '+' => BinOpKind::Add,
             '-' => BinOpKind::Sub,
             '%' => BinOpKind::Mod,
-            '^' if syntax != OperatorSyntax::Spice => {
+            '^' if matches!(syntax, OperatorSyntax::Ltspice | OperatorSyntax::Xyce) => {
                 return Some((BinOpKind::Ne, BinaryLevel::Boolean));
             }
             '^' => BinOpKind::Pow,
@@ -1020,7 +1026,7 @@ fn boolean_operand((value, depth): Parsed, syntax: OperatorSyntax) -> Result<Par
     let (op, threshold) = match syntax {
         OperatorSyntax::Ltspice => (BinOpKind::Ge, 0.5),
         OperatorSyntax::Xyce => (BinOpKind::Gt, 0.0),
-        OperatorSyntax::Spice => unreachable!("native operators are already lowered"),
+        OperatorSyntax::Spice | OperatorSyntax::Qspice => unreachable!("caret is exponentiation"),
     };
     ExprParser::checked((
         Expr::BinOp {

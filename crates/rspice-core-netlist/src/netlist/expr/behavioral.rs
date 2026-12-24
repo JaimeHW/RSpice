@@ -515,10 +515,18 @@ fn prepare_behavioral_expression_impl(
 
     // The strict behavioral compiler reads canonical operators. Preserve
     // grouping and lower XOR even when no parameters or functions changed.
-    let lower_operators = params.operator_syntax() != super::parser::OperatorSyntax::Spice
-        && (protected_expression.contains(['^', '&', '|', '~'])
-            || (params.ltspice_operators() && protected_expression.contains('!'))
-            || protected_expression.contains("**"));
+    use super::parser::OperatorSyntax;
+    let lower_operators = match params.operator_syntax() {
+        OperatorSyntax::Spice => false,
+        OperatorSyntax::Qspice => {
+            protected_expression.contains('^') || protected_expression.contains("**")
+        }
+        OperatorSyntax::Ltspice | OperatorSyntax::Xyce => {
+            protected_expression.contains(['^', '&', '|', '~'])
+                || (params.ltspice_operators() && protected_expression.contains('!'))
+                || protected_expression.contains("**")
+        }
+    };
 
     // Keep legacy behavior when the permissive parser cannot parse a
     // non-standard expression; strict parser will still validate later.
@@ -1447,10 +1455,10 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                         self.params.get_function(&name)
                     };
                     let Some(func_def) = user_function else {
-                        // LTspice 26.1.1 PWR is magnitude power in B and
-                        // VALUE sources. ngspice 46 uses signed magnitude
-                        // here, even though both read .PARAM as magnitude.
-                        if self.params.ltspice_operators()
+                        // LTspice 26.1.1 and QSPICE64 use magnitude PWR
+                        // in B sources. ngspice 46 uses signed magnitude
+                        // here, even though all read .PARAM as magnitude.
+                        if (self.params.ltspice_operators() || self.params.qspice_operators)
                             && name == "PWR"
                             && arg_count == 2
                             && !self.params.has_function("PWR")

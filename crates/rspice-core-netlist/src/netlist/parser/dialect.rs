@@ -471,6 +471,7 @@ pub(super) fn resolve(
 /// precedence. An explicit statistical policy also outranks the Xyce default.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Defaults {
+    pub(super) qspice_profile: bool,
     pub(super) repeat: crate::netlist::ExpTrainDialect,
     pub(super) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistical_mode: StatisticalParamMode,
@@ -506,6 +507,10 @@ impl Reading {
             params.set_expression_dialect(expressions);
             params.set_exp_train_dialect(defaults.repeat);
             params.source_rules = crate::netlist::SourceRules::new(dialect, defaults.source);
+            // A legacy QSPICE source marker alone selects omitted defaults.
+            // Leave the surrounding dialect's expression grammar intact.
+            params.qspice_operators = defaults.qspice_profile
+                && defaults.source == Some(crate::netlist::SourceSimulator::Qspice);
             params.set_ltspice_operators(
                 defaults.source == Some(crate::netlist::SourceSimulator::Ltspice),
             );
@@ -536,6 +541,7 @@ impl Scope {
         };
         let defaults = state.dialect_defaults;
         if let Some(profile) = declaration.profile {
+            state.dialect_defaults.qspice_profile = profile == SpiceInputProfile::Qspice;
             state.dialect_defaults.source = profile.source();
             state.dialect_defaults.repeat = profile.repeat();
         }

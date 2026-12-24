@@ -423,6 +423,8 @@ pub struct ParamContext {
     spectre_statistical_parameters: BTreeSet<String>,
     /// LTspice source frames use their own operator precedence and truth test.
     ltspice_operators: bool,
+    /// QSPICE reads caret as power and binds unary signs above power.
+    pub(crate) qspice_operators: bool,
     /// Dialect-specific expression-function behavior.
     expression_dialect: ExpressionDialect,
     /// Whose meaning an `EXP` with a repeat takes in this deck.
@@ -1711,6 +1713,9 @@ impl ParamContext {
             self.function_probe_operands,
             self.parameter_redefinition_policy,
         );
+        if self.qspice_operators {
+            snapshot.push_str("qspice_operators=true\n");
+        }
         let mut names = self.statistical_captures.keys().collect::<Vec<_>>();
         names.sort_unstable();
         let mut seen = HashMap::new();

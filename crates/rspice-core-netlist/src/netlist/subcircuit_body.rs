@@ -25,6 +25,7 @@ pub(crate) struct ExpressionReading {
     expressions: crate::config::ExpressionDialect,
     ngspice_suffixes: bool,
     ltspice_operators: bool,
+    qspice_operators: bool,
     signed_pwl_times: bool,
     exp_train_dialect: super::ExpTrainDialect,
     pub(crate) source_rules: super::SourceRules,
@@ -38,6 +39,7 @@ impl ExpressionReading {
             expressions: params.expression_dialect(),
             ngspice_suffixes: crate::spice_number::reading_numbers_as_ngspice(),
             ltspice_operators: params.ltspice_operators(),
+            qspice_operators: params.qspice_operators,
             signed_pwl_times: params.signed_pwl_times(),
             exp_train_dialect: params.exp_train_dialect(),
             source_rules: params.source_rules,
@@ -50,7 +52,8 @@ impl ExpressionReading {
         if let super::ElementKind::BehavioralVoltage { expression, .. }
         | super::ElementKind::BehavioralCurrent { expression, .. } = kind
             && (self.expressions != params.expression_dialect()
-                || self.ltspice_operators != params.ltspice_operators())
+                || self.ltspice_operators != params.ltspice_operators()
+                || self.qspice_operators != params.qspice_operators)
         {
             params.capture_source_expression(expression);
         }
@@ -59,6 +62,7 @@ impl ExpressionReading {
     pub(crate) fn install(self, params: &mut ParamContext) {
         params.set_expression_dialect(self.expressions);
         params.set_ltspice_operators(self.ltspice_operators);
+        params.qspice_operators = self.qspice_operators;
         params.set_signed_pwl_times(self.signed_pwl_times);
         params.set_exp_train_dialect(self.exp_train_dialect);
         params.source_rules = self.source_rules;

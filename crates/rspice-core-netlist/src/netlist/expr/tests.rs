@@ -1149,6 +1149,72 @@ fn unary_boolean_operators_follow_the_source_threshold_and_precedence() {
 }
 
 #[test]
+fn qspice64_power_precedence_and_magnitude_match_parameters_and_b_sources() {
+    use crate::netlist::{Netlist, NetlistParseOptions, SpiceInputProfile};
+
+    let _memo = ParseMemo::enter();
+    let deck = "QSPICE64 Oct 27 2026\n\
+        .param ev={pwr(-2,2)} od={pwr(-2,3)} fr={pwr(-2,0.5)}\n\
+        .param np={-3**2} nc={-3^2} za={2**3**2} zc={2^3^2}\n\
+        .param nn={2**-3**2} mm={2^-3^2} aa={(-3)**3} bb={(-3)^3}\n\
+        Vx in 0 3\nB1 out 0 V={-V(in)**2}\n\
+        .options rspice_dialect=qspice\n.op\n.end\n";
+    for parsed in [
+        Netlist::parse(deck).unwrap(),
+        Netlist::parse_with_options(
+            &deck.replace(".options rspice_dialect=qspice", ""),
+            NetlistParseOptions {
+                spice_profile: Some(SpiceInputProfile::Qspice),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    ] {
+        let params = &parsed.params;
+        for (name, expected) in [
+            ("ev", 4.0),
+            ("od", 8.0),
+            ("fr", 2f64.sqrt()),
+            ("np", 9.0),
+            ("nc", 9.0),
+            ("za", 512.0),
+            ("zc", 512.0),
+            ("nn", 512.0),
+            ("mm", 512.0),
+            ("aa", -27.0),
+            ("bb", -27.0),
+        ] {
+            assert_eq!(params.get(name), Some(expected), "{name}");
+        }
+        for operator in ["**", "^"] {
+            check_behavioral_value_and_slope(
+                &format!("-V(in){operator}2"),
+                params,
+                &[(3.0, 9.0, 6.0), (-3.0, 9.0, -6.0)],
+            );
+            check_behavioral_value_and_slope(
+                &format!("V(in){operator}3{operator}2"),
+                params,
+                &[(2.0, 512.0, 2304.0)],
+            );
+        }
+        check_behavioral_value_and_slope("pwr(V(in),2)", params, &[(-2.0, 4.0, -4.0)]);
+        check_behavioral_value_and_slope("pwr(V(in),3)", params, &[(-3.0, 27.0, -27.0)]);
+        check_behavioral_value_and_slope("pwr(V(in),0.5)", params, &[(-4.0, 2.0, -0.25)]);
+        check_behavioral_value_and_slope("pwr(-V(in),3)", params, &[(3.0, 27.0, 27.0)]);
+    }
+    // Sharing the expression memo must never leak this reading into another
+    // profile or into a deck that only supplied omitted source defaults.
+    for profile in ["rspice", "ngspice", "xyce"] {
+        let source = format!(
+            "title\n.options rspice_dialect={profile} rspice_source=qspice\n.param np={{-3**2}}\n.end\n"
+        );
+        let parsed = Netlist::parse(&source).unwrap();
+        assert_eq!(parsed.params.get("np"), Some(-9.0), "{profile}");
+    }
+}
+
+#[test]
 fn ltspice_2611_pwr_uses_magnitude_in_parameters_and_b_sources() {
     let mut params = ParamContext::new();
     params.set_ltspice_operators(true);
