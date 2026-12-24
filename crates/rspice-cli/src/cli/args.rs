@@ -675,12 +675,12 @@ pub struct RunArgs {
     #[arg(help_heading = "Solver")]
     pub maxiter: Option<usize>,
 
-    /// Convergence tolerance
+    /// Branch current absolute tolerance in amperes (ABSTOL)
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
     #[arg(help_heading = "Solver")]
     pub abstol: Option<f64>,
 
-    /// Relative tolerance
+    /// Relative tolerance, including unspecified transient LTE and Newton tolerances
     #[arg(long, value_name = "TOL", value_parser = spice_value)]
     #[arg(help_heading = "Solver")]
     pub reltol: Option<f64>,

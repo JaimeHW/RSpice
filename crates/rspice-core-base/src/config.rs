@@ -1355,6 +1355,102 @@ impl SimulationConfig {
     }
 
     #[inline]
+    fn positive_or(value: Value, fallback: Value) -> Value {
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            fallback
+        }
+    }
+
+    /// Effective relative voltage tolerance.
+    #[inline]
+    #[must_use]
+    pub fn resolved_voltage_reltol(&self) -> Value {
+        Self::positive_or(self.convergence_config.voltage_reltol, 1e-3)
+    }
+
+    /// Effective absolute voltage tolerance in volts.
+    #[inline]
+    #[must_use]
+    pub fn resolved_voltage_abstol(&self) -> Value {
+        let configured = self.convergence_config.voltage_abstol;
+        if configured.is_finite() && configured > 0.0 {
+            configured
+        } else {
+            Self::positive_or(self.tolerance, 1e-6)
+        }
+    }
+
+    /// Effective relative truncation error tolerance.
+    #[inline]
+    #[must_use]
+    pub fn resolved_transient_lte_reltol(&self) -> Value {
+        self.transient_lte_reltol
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or_else(
+                || match self.resolved_transient_numerical_policy().timestep {
+                    // Xyce's TIAParams constructor defaults TIMEINT RELTOL to
+                    // 1e-3 when the netlist does not provide an explicit option.
+                    // This is independent of the nonlinear-solver RELTOL and
+                    // controls only local-truncation-error acceptance.
+                    TimestepPolicy::Xyce => 1.0e-3,
+                    TimestepPolicy::Native | TimestepPolicy::Ngspice => {
+                        self.resolved_voltage_reltol()
+                    }
+                },
+            )
+    }
+
+    /// Effective absolute truncation error tolerance.
+    #[inline]
+    #[must_use]
+    pub fn resolved_transient_lte_abstol(&self) -> Value {
+        self.transient_lte_abstol
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or_else(
+                || match self.resolved_transient_numerical_policy().timestep {
+                    TimestepPolicy::Xyce => 1.0e-6,
+                    TimestepPolicy::Native | TimestepPolicy::Ngspice => {
+                        self.resolved_voltage_abstol()
+                    }
+                },
+            )
+    }
+
+    /// Effective transient relative Newton tolerance.
+    #[inline]
+    #[must_use]
+    pub fn resolved_transient_nonlinear_reltol(&self) -> Value {
+        self.transient_nonlinear_reltol
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or_else(
+                || match self.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 1.0e-2,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => {
+                        self.resolved_voltage_reltol()
+                    }
+                },
+            )
+    }
+
+    /// Effective transient absolute Newton tolerance.
+    #[inline]
+    #[must_use]
+    pub fn resolved_transient_nonlinear_abstol(&self) -> Value {
+        self.transient_nonlinear_abstol
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or_else(
+                || match self.resolved_transient_numerical_policy().nonlinear {
+                    NonlinearPolicy::Xyce => 1.0e-6,
+                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => {
+                        self.resolved_voltage_abstol()
+                    }
+                },
+            )
+    }
+
+    #[inline]
     #[must_use]
     pub fn resolved_transient_lte_reference(&self) -> TransientLteReference {
         self.transient_lte_reference.unwrap_or_else(|| {

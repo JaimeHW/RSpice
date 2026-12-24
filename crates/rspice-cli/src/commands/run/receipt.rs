@@ -157,6 +157,18 @@ fn settings(
     let effective = deck::build_sim_config(args, config, deck);
     let conv = &effective.convergence_config;
     let policy = effective.resolved_numerical_policy();
+    let transient = effective.resolved_transient_numerical_policy();
+    let relative_origin = |specific: Option<f64>, name: &'static str| {
+        if specific.is_some() {
+            name
+        } else if args.reltol.is_some() {
+            "command_line"
+        } else if deck.options.reltol.is_some() {
+            "deck"
+        } else {
+            "solver_or_configuration"
+        }
+    };
     let overlay = deck.ast_overlay();
     let profile_origin = if args.netlist_options.spice_dialect.is_some() {
         "command_line"
@@ -229,6 +241,20 @@ fn settings(
                 "nonlinear":format!("{:?}",policy.nonlinear),
                 "timestep":format!("{:?}",policy.timestep),
                 "periodic":format!("{:?}",policy.periodic),
+            },
+            "transient":{
+                "timestep":format!("{:?}",transient.timestep),
+                "nonlinear":format!("{:?}",transient.nonlinear),
+                "lte_reference":format!("{:?}",effective.resolved_transient_lte_reference()),
+                "lte_reltol":effective.resolved_transient_lte_reltol(),
+                "lte_reltol_origin":relative_origin(deck.options.timeint_reltol, "timeint"),
+                "lte_abstol":effective.resolved_transient_lte_abstol(),
+                "newton_reltol":effective.resolved_transient_nonlinear_reltol(),
+                "newton_reltol_origin":relative_origin(deck.options.nonlin_transient_reltol, "nonlin_tran"),
+                "newton_abstol":effective.resolved_transient_nonlinear_abstol(),
+                "delmax":effective.transient_timeint_max_timestep,
+                "min_steps_between_breakpoints":effective.effective_transient_min_steps_between_breakpoints(),
+                "error_control":format!("{:?}",effective.transient_error_control),
             },
             "diode_constants":format!("{:?}",effective.diode_constants),
             "max_iterations":effective.max_iterations,"transient_max_iterations":effective.transient_max_iterations,

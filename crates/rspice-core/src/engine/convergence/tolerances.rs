@@ -3,7 +3,7 @@
 use super::*;
 #[cfg(test)]
 use crate::SpiceDialect;
-use crate::config::{NonlinearPolicy, TimestepPolicy};
+use crate::config::NonlinearPolicy;
 
 /// ngspice's `NIiter` floors every Newton call's iteration limit to 100
 /// (`niiter.c`: "some convergence issues that get resolved by increasing max
@@ -86,17 +86,12 @@ impl Engine {
 
     #[inline]
     pub(crate) fn voltage_reltol(&self) -> Value {
-        Self::sanitize_positive_tolerance(self.config.convergence_config.voltage_reltol, 1e-3)
+        self.config.resolved_voltage_reltol()
     }
 
     #[inline]
     pub(crate) fn voltage_abstol(&self) -> Value {
-        let configured = self.config.convergence_config.voltage_abstol;
-        if configured.is_finite() && configured > 0.0 {
-            configured
-        } else {
-            Self::sanitize_positive_tolerance(self.config.tolerance, 1e-6)
-        }
+        self.config.resolved_voltage_abstol()
     }
 
     #[inline]
@@ -129,32 +124,12 @@ impl Engine {
 
     #[inline]
     pub(crate) fn transient_lte_reltol(&self) -> Value {
-        self.config
-            .transient_lte_reltol
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(
-                || match self.config.resolved_transient_numerical_policy().timestep {
-                    // Xyce's TIAParams constructor defaults TIMEINT RELTOL to
-                    // 1e-3 when the netlist does not provide an explicit option.
-                    // This is independent of the nonlinear-solver RELTOL and
-                    // controls only local-truncation-error acceptance.
-                    TimestepPolicy::Xyce => 1.0e-3,
-                    TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_reltol(),
-                },
-            )
+        self.config.resolved_transient_lte_reltol()
     }
 
     #[inline]
     pub(crate) fn transient_lte_abstol(&self) -> Value {
-        self.config
-            .transient_lte_abstol
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(
-                || match self.config.resolved_transient_numerical_policy().timestep {
-                    TimestepPolicy::Xyce => 1.0e-6,
-                    TimestepPolicy::Native | TimestepPolicy::Ngspice => self.voltage_abstol(),
-                },
-            )
+        self.config.resolved_transient_lte_abstol()
     }
 
     /// The tolerances a periodic orbit's time discretization is held to when
@@ -173,28 +148,12 @@ impl Engine {
 
     #[inline]
     pub(crate) fn transient_nonlinear_reltol(&self) -> Value {
-        self.config
-            .transient_nonlinear_reltol
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(
-                || match self.config.resolved_transient_numerical_policy().nonlinear {
-                    NonlinearPolicy::Xyce => 1.0e-2,
-                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_reltol(),
-                },
-            )
+        self.config.resolved_transient_nonlinear_reltol()
     }
 
     #[inline]
     pub(crate) fn transient_nonlinear_abstol(&self) -> Value {
-        self.config
-            .transient_nonlinear_abstol
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or_else(
-                || match self.config.resolved_transient_numerical_policy().nonlinear {
-                    NonlinearPolicy::Xyce => 1.0e-6,
-                    NonlinearPolicy::Native | NonlinearPolicy::Ngspice => self.voltage_abstol(),
-                },
-            )
+        self.config.resolved_transient_nonlinear_abstol()
     }
 
     #[inline]
