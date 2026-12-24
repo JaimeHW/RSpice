@@ -3162,6 +3162,62 @@ mod tests {
     }
 
     #[test]
+    fn omitted_policy_matches_native_restart_and_carrier_identities() {
+        use crate::config::{NonlinearPolicy, NumericalPolicy, TimestepPolicy};
+        use crate::engine::transient::simulation_checkpoint_identity;
+        use crate::numerics::integration::TransientLteReference;
+        let netlist = Netlist::parse(
+            "controls\nV1 a 0 1\nR1 a 0 1k\n.options TIMEINT ERROPTION=1\n.options NONLIN-TRAN DELTAXTOL=0.15\n.end\n",
+        ).unwrap();
+        let identities = |config: &SimulationConfig| {
+            (
+                hb_resolved_simulation_identity(config),
+                simulation_checkpoint_identity(config),
+            )
+        };
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            let resolved = |numerical_policy| {
+                let config = SimulationConfig {
+                    numerical_policy,
+                    transient_lte_reference: Some(TransientLteReference::SignalGlobal),
+                    ..Default::default()
+                }
+                .with_spice_dialect(dialect);
+                Engine::new(config).resolved_for_netlist(&netlist)
+            };
+            let implicit = resolved(None);
+            let native = resolved(Some(NumericalPolicy::NATIVE));
+            for engine in [&implicit, &native] {
+                assert_eq!(
+                    engine.config.resolved_numerical_policy(),
+                    NumericalPolicy::NATIVE
+                );
+                assert_eq!(
+                    engine.config.resolved_transient_numerical_policy(),
+                    NumericalPolicy {
+                        timestep: TimestepPolicy::Xyce,
+                        nonlinear: NonlinearPolicy::Xyce,
+                        ..NumericalPolicy::NATIVE
+                    }
+                );
+                assert_eq!(
+                    engine.config.resolved_transient_lte_reference(),
+                    TransientLteReference::SignalGlobal
+                );
+            }
+            let expected = identities(&native.config);
+            assert_eq!(identities(&implicit.config), expected, "{dialect:?}");
+            let other = identities(&resolved(Some(NumericalPolicy::XYCE)).config);
+            assert_ne!(other.0, expected.0, "{dialect:?}");
+            assert_ne!(other.1, expected.1, "{dialect:?}");
+        }
+    }
+
+    #[test]
     fn omitted_tahb_is_the_transient_assisted_start_in_the_xyce_periodic_policy_only() {
         use crate::config::NumericalPolicy;
         let netlist =
