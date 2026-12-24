@@ -961,7 +961,7 @@ fn parse_netlist_impl(
     let caller_dialect = options.spice_dialect;
     let caller_expressions = options.expression_dialect;
     let mut options = options;
-    let dialect_warning = dialect::resolve(
+    let (declaration, dialect_warning) = dialect::resolve(
         input,
         &original_lines,
         body_start,
@@ -1127,18 +1127,10 @@ fn parse_netlist_impl(
         state.params.set_random_seed(seed);
         log::info!("statistical expression functions seeded with {seed} (.options seed)");
     }
-    state.params.set_exp_train_dialect(
-        prescan_deck_word_option(
-            scanned_options,
-            "RSPICE_EXP_REPEAT",
-            exp_train_dialect_named,
-        )?
-        .unwrap_or_default(),
-    );
-    let statistics =
-        prescan_deck_word_option(scanned_options, "RSPICE_STATISTICS", statistical_mode_named)?;
+    let statistics = declaration.statistics;
     state.dialect_defaults = dialect::Defaults {
-        source: prescan_deck_word_option(scanned_options, "RSPICE_SOURCE", source_simulator_named)?,
+        source: declaration.source,
+        repeat: declaration.repeat.unwrap_or_default(),
         statistical_mode: statistics.unwrap_or(options.statistical_mode),
         // Xyce draws statistical functions only in a sampling analysis.
         nominal_xyce: statistics.is_none() && options.statistical_seed.is_none(),
@@ -1178,6 +1170,10 @@ fn parse_netlist_impl(
     // Child declarations and losing root declarations have no authority
     // over consumers of the effective deck options.
     state.options.spice_dialect = options.spice_dialect;
+    state.options.source_simulator = declaration.source;
+    state.options.vdmos_subthres_is_ltspice =
+        declaration.source == Some(crate::netlist::SourceSimulator::Ltspice);
+    state.options.undeclared_subcircuit_m_is_ignored = declaration.source.is_some();
     if let Some(seed) = options.statistical_seed {
         state.options.seed = Some(seed);
     }
@@ -3152,9 +3148,9 @@ fn process_source_events_at(
             ExpandedSourceItem::EnterSource { declaration, .. } => {
                 let syntax = match source_schedule.physical_syntax.last() {
                     None => state.params.expression_dialect(),
-                    Some(parent) => {
-                        declaration.map_or(*parent, |d| dialect::expression_dialect(d.dialect))
-                    }
+                    Some(parent) => declaration
+                        .and_then(|d| d.dialect)
+                        .map_or(*parent, dialect::expression_dialect),
                 };
                 source_schedule.physical_syntax.push(syntax);
                 deferred_source_boundaries.push(event);
@@ -6013,34 +6009,6 @@ fn exp_train_dialect_named(name: &str) -> Option<crate::netlist::ExpTrainDialect
         "LTSPICE" => Some(crate::netlist::ExpTrainDialect::Ltspice),
         _ => None,
     }
-}
-
-/// Pre-scan for a `.options` word whose setting governs how cards before it
-/// are read too. The last valid occurrence wins; an invalid value is left for
-/// `parse_options_command` to refuse.
-fn prescan_deck_word_option<T>(
-    cards: &[ScannedCard],
-    option: &str,
-    named: fn(&str) -> Option<T>,
-) -> Result<Option<T>, ParseError> {
-    let mut setting = None;
-    for card in cards.iter().filter(|card| is_options_head(card.head())) {
-        let (text, line) = card.parts();
-        let tokens = tokenize(text).map_err(|error| lex_to_parse_error(error, line))?;
-        for window in tokens.windows(3) {
-            let [key, equals, value] = window else {
-                continue;
-            };
-            if let (TokenKind::Ident(key), TokenKind::Equals, TokenKind::Ident(value)) =
-                (&key.kind, &equals.kind, &value.kind)
-                && key.eq_ignore_ascii_case(option)
-                && let Some(word) = named(value)
-            {
-                setting = Some(word);
-            }
-        }
-    }
-    Ok(setting)
 }
 
 /// Scan a complete options card using raw lexer spelling. Expressions and

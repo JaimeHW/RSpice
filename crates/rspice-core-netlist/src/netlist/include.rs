@@ -2021,7 +2021,7 @@ impl IncludeProcessor {
         } else {
             self.caller_dialect
         };
-        if let Some(dialect) = override_dialect.or(declaration.map(|d| d.dialect)) {
+        if let Some(dialect) = override_dialect.or(declaration.and_then(|d| d.dialect)) {
             self.expression_dialect = dialect::expression_dialect(dialect);
         }
         let mut missing = Vec::new();

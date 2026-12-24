@@ -4,10 +4,13 @@
 use super::*;
 use crate::config::SpiceDialect;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Declaration {
-    pub(crate) dialect: SpiceDialect,
-    pub(crate) line: usize,
+    pub(crate) dialect: Option<SpiceDialect>,
+    line: usize,
+    pub(super) source: Option<crate::netlist::SourceSimulator>,
+    pub(super) statistics: Option<StatisticalParamMode>,
+    pub(super) repeat: Option<crate::netlist::ExpTrainDialect>,
 }
 
 pub(crate) fn expression_dialect(dialect: SpiceDialect) -> ExpressionDialect {
@@ -27,13 +30,9 @@ fn name(dialect: SpiceDialect) -> &'static str {
 
 /// A byte search keeps the normal case free of additional tokenization.
 pub(crate) fn may_declare(input: &str) -> bool {
-    input.match_indices('_').any(|(i, _)| {
-        i >= 6
-            && input
-                .as_bytes()
-                .get(i - 6..i + 8)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"rspice_dialect"))
-    })
+    input
+        .match_indices('_')
+        .any(|(i, _)| i >= 6 && input.as_bytes()[i - 6..i].eq_ignore_ascii_case(b"rspice"))
 }
 
 pub(crate) fn declaration(
@@ -41,7 +40,7 @@ pub(crate) fn declaration(
     body_start: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Declaration>, ParseWithAbortError> {
-    let mut declared = None::<Declaration>;
+    let mut declared = Declaration::default();
     let mut in_control = false;
     let mut ended = false;
     let mut conditional_depth = 0usize;
@@ -75,7 +74,9 @@ pub(crate) fn declaration(
                 }
                 return Ok(());
             }
-            if head.eq_ignore_ascii_case(".end") && conditional_depth == 0 {
+            if (head.eq_ignore_ascii_case(".end") || head.eq_ignore_ascii_case(".alter"))
+                && conditional_depth == 0
+            {
                 ended = true;
                 return Ok(());
             }
@@ -95,8 +96,15 @@ pub(crate) fn declaration(
                     // RSPICE_DIALECT is a global option only.
                     break;
                 }
-                if !key.eq_ignore_ascii_case("RSPICE_DIALECT") {
-                    if has_equals && !stream.is_eof() {
+                let TokenKind::Ident(value) = &stream.peek().kind else {
+                    continue; // The ordinary option reader reports invalid values.
+                };
+                let key = key.to_ascii_uppercase();
+                if !matches!(
+                    key.as_str(),
+                    "RSPICE_DIALECT" | "RSPICE_SOURCE" | "RSPICE_EXP_REPEAT" | "RSPICE_STATISTICS"
+                ) {
+                    if has_equals {
                         stream.advance();
                     }
                     continue;
@@ -104,41 +112,53 @@ pub(crate) fn declaration(
                 if conditional_depth != 0 {
                     return Err(ParseError::Syntax {
                         line,
-                        message: "RSPICE_DIALECT cannot be conditional. Declare it outside .IF"
-                            .into(),
+                        message: format!("{key} cannot be conditional. Declare it outside .IF"),
                     });
                 }
-                let TokenKind::Ident(value) = &stream.peek().kind else {
-                    break; // The ordinary option reader reports an invalid value.
+                let dialect = match key.as_str() {
+                    "RSPICE_SOURCE" => {
+                        declared.source = source_simulator_named(value);
+                        None
+                    }
+                    "RSPICE_EXP_REPEAT" => {
+                        declared.repeat = exp_train_dialect_named(value);
+                        None
+                    }
+                    "RSPICE_STATISTICS" => {
+                        declared.statistics = statistical_mode_named(value);
+                        None
+                    }
+                    _ => spice_dialect_named(value),
                 };
-                let Some(dialect) = spice_dialect_named(value) else {
-                    break;
+                stream.advance();
+                let Some(dialect) = dialect else {
+                    continue;
                 };
                 if dialect == SpiceDialect::Xyce && xyce_physical_line_is_comment(lines[line - 1]) {
                     return Err(ParseError::Syntax { line, message:
                         "An indented RSPICE_DIALECT=XYCE would be a comment. Start .OPTIONS in column one".into() });
                 }
-                if let Some(first) = declared {
-                    if first.dialect != dialect {
+                if let Some(first) = declared.dialect {
+                    if first != dialect {
                         return Err(ParseError::Syntax {
                             line,
                             message: format!(
                                 "RSPICE_DIALECT={} conflicts with {} on line {}",
                                 name(dialect),
-                                name(first.dialect),
-                                first.line
+                                name(first),
+                                declared.line
                             ),
                         });
                     }
                 } else {
-                    declared = Some(Declaration { dialect, line });
+                    declared.dialect = Some(dialect);
+                    declared.line = line;
                 }
-                stream.advance();
             }
             Ok(())
         },
     )?;
-    Ok(declared)
+    Ok((declared != Declaration::default()).then_some(declared))
 }
 
 pub(super) fn resolve(
@@ -148,7 +168,7 @@ pub(super) fn resolve(
     schedule: Option<&SourceEventSchedule>,
     options: &mut NetlistParseOptions,
     abort: &dyn AbortSignal,
-) -> Result<Option<ParseDiagnostic>, ParseWithAbortError> {
+) -> Result<(Declaration, Option<ParseDiagnostic>), ParseWithAbortError> {
     let (declared, path) = match schedule {
         Some(schedule) => match schedule.events.get(&0).and_then(|events| events.first()) {
             Some(ExpandedSourceItem::EnterSource { path, declaration }) => {
@@ -160,9 +180,10 @@ pub(super) fn resolve(
         None => (None, None),
     };
     let mut warning = None;
-    if let Some(declared) = declared {
+    let declared = declared.unwrap_or_default();
+    if let Some(root) = declared.dialect {
         if let Some(explicit) = options.spice_dialect
-            && explicit != declared.dialect
+            && explicit != root
         {
             let origin = path.map_or_else(
                 || NetlistSourceLocation::in_memory(declared.line),
@@ -174,22 +195,23 @@ pub(super) fn resolve(
                 format!(
                     "Caller override --spice-dialect {} takes precedence over RSPICE_DIALECT={}",
                     name(explicit),
-                    name(declared.dialect)
+                    name(root)
                 ),
             ));
         }
-        options.spice_dialect.get_or_insert(declared.dialect);
+        options.spice_dialect.get_or_insert(root);
     }
     if let Some(dialect) = options.spice_dialect {
         options.expression_dialect = expression_dialect(dialect);
     }
-    Ok(warning)
+    Ok((declared, warning))
 }
 
 /// Settings that apply to all source readings independently of declaration
 /// precedence. An explicit statistical policy also outranks the Xyce default.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Defaults {
+    pub(super) repeat: crate::netlist::ExpTrainDialect,
     pub(super) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistical_mode: StatisticalParamMode,
     pub(super) nominal_xyce: bool,
@@ -222,6 +244,7 @@ impl Reading {
         };
         let apply = |params: &mut ParamContext| {
             params.set_expression_dialect(expressions);
+            params.set_exp_train_dialect(defaults.repeat);
             params.set_ltspice_operators(
                 defaults.source == Some(crate::netlist::SourceSimulator::Ltspice),
             );
@@ -240,6 +263,7 @@ impl Reading {
 /// Switch this context *after* the previous logical card has been read.
 pub(super) struct Scope {
     parent: Reading,
+    defaults: Defaults,
     _suffixes: crate::spice_number::SuffixReading,
 }
 
@@ -249,18 +273,36 @@ impl Scope {
             dialect: state.spice_dialect,
             expressions: state.params.expression_dialect(),
         };
-        let dialect = declaration.dialect;
+        let defaults = state.dialect_defaults;
+        if let Some(source) = declaration.source {
+            state.dialect_defaults.source = Some(source);
+        }
+        if let Some(statistics) = declaration.statistics {
+            state.dialect_defaults.nominal_xyce = false;
+            state.dialect_defaults.statistical_mode = statistics;
+        }
+        if let Some(repeat) = declaration.repeat {
+            state.dialect_defaults.repeat = repeat;
+        }
+        let dialect = declaration.dialect.unwrap_or(parent.dialect);
         Reading {
             dialect,
-            expressions: expression_dialect(dialect),
+            expressions: declaration
+                .dialect
+                .map_or(parent.expressions, expression_dialect),
         }
         .install(state);
         let _suffixes =
             crate::spice_number::read_suffixes_as_ngspice(dialect == SpiceDialect::Ngspice);
-        Self { parent, _suffixes }
+        Self {
+            parent,
+            defaults,
+            _suffixes,
+        }
     }
 
     pub(super) fn leave(self, state: &mut ParseState) {
+        state.dialect_defaults = self.defaults;
         self.parent.install(state);
     }
 }
@@ -419,6 +461,32 @@ mod tests {
             let netlist = parse(deck, None, path);
             assert_eq!(netlist.params.get("a"), Some(0.0));
         }
+    }
+
+    #[test]
+    fn legacy_markers_do_not_change_parent_operators_or_random_policy() {
+        let deck = "title\n.param before={3^2}\n.inc local.inc\n.param after={3^2}\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[(
+                "local.inc",
+                ".param child={3^2} fixed={agauss(10,1,1)}\n.options rspice_source=ltspice rspice_statistics=nominal rspice_exp_repeat=ltspice\n",
+            )],
+        );
+        assert_eq!(netlist.params.get("before"), Some(9.0));
+        assert_eq!(netlist.params.get("after"), Some(9.0));
+        assert_eq!(netlist.params.get("child"), Some(0.0));
+        assert_eq!(netlist.params.get("fixed"), Some(10.0));
+        assert_eq!(netlist.options.source_simulator, None);
+        assert_eq!(
+            netlist.params.exp_train_dialect(),
+            crate::netlist::ExpTrainDialect::Qspice
+        );
+        assert_eq!(
+            netlist.params.statistical_mode(),
+            StatisticalParamMode::Sample
+        );
     }
 
     #[test]
