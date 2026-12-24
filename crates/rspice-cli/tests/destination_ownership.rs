@@ -192,6 +192,9 @@ fn a_store_cannot_replace_an_input_or_share_a_report_tree() {
                 "wave.csv",
                 "-f",
                 "csv",
+                "--deck-output-dir",
+                ".",
+                "--replace-deck-files",
                 "--timings",
                 path,
             ])
@@ -229,6 +232,10 @@ fn timing_paths_are_reserved_against_derived_results_and_deck_files() {
     for (cards, path) in [
         (".tran 1n 2n\n.wave saved.wav 16 1000 V(a)", "saved.wav"),
         (".op\n.savebias operating.txt", "operating.txt"),
+        (
+            ".control\nop\necho result > report.txt\n.endc",
+            "report.txt",
+        ),
         (".op\n.tran 1n 2n", "wave.tran-001.csv"),
         (".op\n.tran 1n 2n", "wave.tran-001.rsr/manifest.json"),
         (".tran 1n 2n\n.options restart FILE=state", "state"),
@@ -248,6 +255,9 @@ fn timing_paths_are_reserved_against_derived_results_and_deck_files() {
                 "wave.csv",
                 "-f",
                 "csv",
+                "--deck-output-dir",
+                ".",
+                "--replace-deck-files",
                 "--timings",
                 path,
             ])
@@ -278,17 +288,55 @@ fn only_explicit_bias_renewal_can_replace_a_loaded_point() {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(std::fs::read_to_string(&point).unwrap(), prior);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
-        .current_dir(&dir)
-        .args(["run", "deck.cir"])
-        .output()
-        .unwrap();
+    let renew = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args(["run", "deck.cir"])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for options in [
+        &[][..],
+        &["--deck-output-dir", "."][..],
+        &["--replace-deck-files"][..],
+    ] {
+        let output = renew(options);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&point).unwrap(), prior);
+    }
+    let output = renew(&["--deck-output-dir", ".", "--replace-deck-files"]);
     assert!(output.status.success(), "{output:?}");
     assert!(
         std::fs::read_to_string(&point)
             .unwrap()
             .contains("SAVEBIAS")
     );
+}
+
+#[test]
+fn a_control_script_cannot_renew_a_loaded_bias_as_text() {
+    let dir = common::test_dir("control_bias_renewal");
+    let prior = ".nodeset V(a)=0\n";
+    let point = dir.join("point.txt");
+    std::fs::write(&point, prior).unwrap();
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* bias\nV1 a 0 1\nR1 a 0 1k\n.loadbias point.txt\n.control\nop\necho override >> point.txt\n.endc\n.end\n",
+    ).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "run",
+            "deck.cir",
+            "--deck-output-dir",
+            ".",
+            "--replace-deck-files",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&point).unwrap(), prior);
 }
 
 #[test]
