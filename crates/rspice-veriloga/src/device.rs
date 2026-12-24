@@ -10274,6 +10274,35 @@ impl VerilogADevice {
             && self.context.small_signal_tape.is_none()
     }
 
+    /// Whether a time step tried from here and given up leaves nothing on the
+    /// instance the next one can see, so that no image of the instance has to
+    /// be kept while it is tried.
+    ///
+    /// Every evaluation of such a module starts from the accepted `ddt` and
+    /// `idt` lanes, which only acceptance writes, and replaces the last one's
+    /// candidate; the time, the step and its rule are set anew before the
+    /// next attempt. The first step is no such attempt: it takes the operating
+    /// point, which is still a candidate, into the accepted lanes.
+    pub fn attempt_leaves_nothing(&self) -> bool {
+        let context = &self.context;
+        self.facts.plain_evaluation(&self.model)
+            && context.analysis_type == 2
+            && context.integration_coefficients().active
+            && !context.records_tasks()
+            && context.periodic_frame.is_none()
+            && context.small_signal_tape.is_none()
+    }
+
+    /// Whether what only acceptance writes is as `image` holds it.
+    #[cfg(debug_assertions)]
+    pub fn accepted_state_is_that_of(&self, image: &Self) -> bool {
+        self.context.accepted_state_is_that_of(&image.context)
+            && self.dynamic_charge_third_back == image.dynamic_charge_third_back
+            && self.dynamic_charge_rotation_scratch == image.dynamic_charge_rotation_scratch
+            && self.ddt_intervals == image.ddt_intervals
+            && self.prev_discontinuity == image.prev_discontinuity
+    }
+
     /// Whether evaluating a copy at `circuit_voltages` leaves it as this
     /// instance is: what [`Self::evaluation_repeats`] says of its last
     /// evaluation there.

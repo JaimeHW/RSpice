@@ -1337,7 +1337,9 @@ impl CircuitData {
             .xspice_rate_limits
             .clone_from(self.xspice_output_iterates.rate_limits());
         #[cfg(feature = "veriloga")]
-        snapshot.veriloga_devices.clone_from(&self.veriloga_devices);
+        snapshot
+            .veriloga_devices
+            .refresh_attempt_image(&self.veriloga_devices);
         #[cfg(feature = "veriloga-builtins-base")]
         self.generated_veriloga_devices
             .capture_rollback_state_into(&mut snapshot.generated_veriloga_devices);
@@ -1345,6 +1347,11 @@ impl CircuitData {
 
     /// Refresh a reusable transient-trial snapshot while preserving the
     /// elision of immutable fixed-value reactive-device stores.
+    ///
+    /// The refreshed image spans an attempted step, or a merit checkpoint
+    /// inside one: it is put back only on this circuit, before the attempt is
+    /// accepted, and the circuit is evaluated before anything reads it. It
+    /// leaves out what that evaluation restores.
     pub(crate) fn refresh_transient_trial_state_snapshot(
         &self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
@@ -2607,6 +2614,38 @@ mod tests {
             .inductors
             .add("l1".to_string(), 1, 0, 1, 1.0e-3);
         assert!(!with_inductor.has_repeatable_diode_transient_load());
+    }
+
+    /// The one-pass load evaluates no Verilog-A instance, and only a circuit
+    /// with that load takes quiet steps. One with a module takes neither, be
+    /// the module linear: every step of it starts from an image of the
+    /// instances and evaluates them.
+    #[cfg(feature = "veriloga")]
+    #[test]
+    fn a_circuit_with_a_linear_module_has_no_one_pass_load() {
+        let mut circuit = CircuitData::new();
+        circuit
+            .diodes
+            .add(crate::device::Diode::new("d1".to_string(), 1, 0));
+        assert!(circuit.has_network_transient_load());
+
+        let report = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(
+                "module conduct(p, n); inout p, n; electrical p, n;
+                 analog I(p, n) <+ 1.0e-3 * V(p, n); endmodule",
+                None,
+            )
+            .unwrap();
+        circuit.add_veriloga_device(
+            rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+                "x1",
+                report.model,
+                &report.canonical_ir,
+                &[1, 0],
+            )
+            .unwrap(),
+        );
+        assert!(!circuit.has_network_transient_load());
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub(super) struct ModelFacts {
     limits_output_rate: OnceLock<bool>,
     final_step_feeds_equations: OnceLock<bool>,
     in_place_steps: OnceLock<InPlaceSteps>,
+    plain_evaluation: OnceLock<bool>,
     /// Required noise-gain variables.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(super) noise_gain_live_variables: OnceLock<Arc<[bool]>>,
@@ -50,6 +51,7 @@ impl ModelFacts {
             limits_output_rate: OnceLock::new(),
             final_step_feeds_equations: OnceLock::new(),
             in_place_steps: OnceLock::new(),
+            plain_evaluation: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")
@@ -155,6 +157,32 @@ impl ModelFacts {
         *self.in_place_steps.get_or_init(|| InPlaceSteps::of(model))
     }
 
+    /// Whether an evaluation is a function of the unknowns, of what the host
+    /// sets and of the accepted `ddt` and `idt` lanes alone, and asks nothing
+    /// of the step: the module limits nothing, waits for no event, filters and
+    /// delays nothing, calls no system function, retains no variable, and
+    /// writes neither `$bound_step` nor `$discontinuity`.
+    pub(super) fn plain_evaluation(&self, model: &CompiledModel) -> bool {
+        *self.plain_evaluation.get_or_init(|| {
+            let mut plain = self.bound_step_slot.is_none()
+                && self.discontinuity_slot.is_none()
+                && model.event_state_variables.is_empty()
+                && model.evaluation_input_variables.is_empty()
+                && model.evaluation_input_derivatives.is_empty()
+                && model.event_state_derivatives.is_empty()
+                && model.switch_branch_variables.is_empty()
+                && model.analog_task_origins.is_empty();
+            super::VerilogADevice::for_each_bytecode_program(model, true, &mut |program, _| {
+                plain &= !program.instructions.iter().any(keeps_more_than_an_integral);
+            });
+            plain
+                && model
+                    .stamp_programs
+                    .iter()
+                    .all(|stamp| stamp.limiter_correction.is_none())
+        })
+    }
+
     /// Whether a `@(final_step)` body can change the module's equations
     /// ([`super::VerilogADevice::final_step_feeds_equations`]).
     pub(super) fn final_step_feeds_equations(&self, model: &CompiledModel) -> bool {
@@ -182,6 +210,39 @@ impl ModelFacts {
                 )
         })
     }
+}
+
+/// Whether an instruction reads or leaves state of the module other than the
+/// lanes of a `ddt` or an `idt`.
+fn keeps_more_than_an_integral(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::ZiState(_)
+            | Instruction::ZiStateDerivative(_)
+            | Instruction::IdtModState(_)
+            | Instruction::IdtModDerivativeState(_)
+            | Instruction::LimitState(_)
+            | Instruction::NamedLimiterPrevious(_)
+            | Instruction::NamedLimiterStore(_)
+            | Instruction::AbsDelayState(_)
+            | Instruction::AbsDelayStateMax(_)
+            | Instruction::AbsDelayStateDerivative(_)
+            | Instruction::AbsDelayStateDerivativeMax(_)
+            | Instruction::AbsDelayStateMixedDerivative(_)
+            | Instruction::AbsDelayStateMixedDerivativeMax(_)
+            | Instruction::TransitionState(_)
+            | Instruction::TransitionStateDerivative(_)
+            | Instruction::SlewState(_)
+            | Instruction::SlewStateDerivative(_)
+            | Instruction::LaplaceState(_)
+            | Instruction::LaplaceStateDerivative(_)
+            | Instruction::CrossState(_)
+            | Instruction::LastCrossingState(_)
+            | Instruction::AboveState(_)
+            | Instruction::TimerState(_)
+            | Instruction::SystemCall { .. }
+            | Instruction::SystemOutput { .. }
+    )
 }
 
 fn scan_steps(steps: &[AssignmentStep], scan: &mut impl FnMut(&BytecodeProgram)) {

@@ -150,6 +150,14 @@ pub struct VerilogADevices {
     /// What the latest rollback replaced, whose buffers the next image to
     /// roll back to takes over.
     displaced: Option<Box<VerilogADevices>>,
+    /// Of the image of an attempted time step
+    /// ([`Self::refresh_attempt_image`]): which instances it holds, one after
+    /// the other in [`Self::devices`]. `None` where it holds them all.
+    held: Option<Vec<usize>>,
+    /// The instances such an image was taken from, to check what it leaves
+    /// out where it is put back.
+    #[cfg(debug_assertions)]
+    taken_from: Vec<VerilogADevice>,
 }
 
 /// Field by field, so that [`Clone::clone_from`] reuses every buffer of every
@@ -165,6 +173,9 @@ impl Clone for VerilogADevices {
             source_corner,
             rate_limited,
             displaced: _,
+            held,
+            #[cfg(debug_assertions)]
+            taken_from,
         } = self;
         Self {
             devices: devices.clone(),
@@ -174,6 +185,9 @@ impl Clone for VerilogADevices {
             source_corner: *source_corner,
             rate_limited: rate_limited.clone(),
             displaced: None,
+            held: held.clone(),
+            #[cfg(debug_assertions)]
+            taken_from: taken_from.clone(),
         }
     }
 
@@ -186,8 +200,14 @@ impl Clone for VerilogADevices {
             source_corner,
             rate_limited,
             displaced: _,
+            held,
+            #[cfg(debug_assertions)]
+            taken_from,
         } = source;
         self.devices.clone_from(devices);
+        self.held.clone_from(held);
+        #[cfg(debug_assertions)]
+        self.taken_from.clone_from(taken_from);
         // Models that describe no current stamp are never read.
         if *newton_models_current {
             self.newton_models.clone_from(newton_models);
@@ -485,8 +505,79 @@ impl VerilogADevices {
         }
     }
 
+    /// Make `self` the image of `live` to [`Self::roll_back`] to while a time
+    /// step is tried, in the buffers of the last one.
+    ///
+    /// It leaves out the instances a given-up attempt leaves nothing on
+    /// ([`VerilogADevice::attempt_leaves_nothing`]). Such an image may be put
+    /// back only before the attempt is accepted, and only on the instances it
+    /// was taken from, which are then to be evaluated before anything reads
+    /// their candidate. An image taken around a probe, whose instances go on
+    /// to be accepted as they were, is [`Self::rollback_image`].
+    pub(crate) fn refresh_attempt_image(&mut self, live: &Self) {
+        if !live
+            .devices
+            .iter()
+            .any(VerilogADevice::attempt_leaves_nothing)
+        {
+            self.clone_from(live);
+            return;
+        }
+        self.newton_models_current = live.newton_models_current;
+        if live.newton_models_current {
+            self.newton_models.clone_from(&live.newton_models);
+        }
+        self.newton_currents_unsettled = live.newton_currents_unsettled;
+        self.source_corner = live.source_corner;
+        let held = self.held.get_or_insert_default();
+        held.clear();
+        let devices = self.devices.edit();
+        for (index, device) in live.devices.iter().enumerate() {
+            if device.attempt_leaves_nothing() {
+                continue;
+            }
+            match devices.get_mut(held.len()) {
+                Some(image) => image.clone_from(device),
+                None => devices.push(device.clone()),
+            }
+            held.push(index);
+        }
+        devices.truncate(held.len());
+        #[cfg(debug_assertions)]
+        self.taken_from.clone_from(&live.devices);
+    }
+
+    /// Return the instances to the image of an attempted step, which holds
+    /// the instances `held`.
+    fn give_up_attempt(&mut self, mut image: Self, held: &[usize]) {
+        #[cfg(debug_assertions)]
+        for (index, (live, before)) in self.devices.iter().zip(&image.taken_from).enumerate() {
+            assert!(
+                held.contains(&index) || live.accepted_state_is_that_of(before),
+                "a time step that was given up changed the accepted state of '{}'",
+                live.name
+            );
+        }
+        let devices = self.devices.edit();
+        for (image, &index) in image.devices.edit().iter_mut().zip(held) {
+            let rejected = &mut devices[index];
+            image.keep_debug_analog_tasks_of(rejected);
+            // A solve goes on from the image, with the count of its iterates.
+            image.continue_newton_solve_of(rejected);
+            std::mem::swap(image, rejected);
+        }
+        self.newton_models_current = image.newton_models_current;
+        std::mem::swap(&mut self.newton_models, &mut image.newton_models);
+        self.newton_currents_unsettled = image.newton_currents_unsettled;
+        self.source_corner = image.source_corner;
+    }
+
     /// Return every instance to `image`.
     pub(crate) fn roll_back(&mut self, mut image: Self) {
+        if let Some(held) = image.held.take() {
+            self.give_up_attempt(image, &held);
+            return;
+        }
         // What `$debug` and `$fdebug` wrote in the rejected attempt stays
         // written.
         for (image, rejected) in image.iter_mut().zip(self.iter_mut()) {
@@ -1268,6 +1359,7 @@ endmodule
 #[cfg(all(test, feature = "veriloga"))]
 mod repeated_evaluation_tests {
     use super::{Compiler, VerilogADevice, VerilogADevices};
+    use rspice_veriloga::vm::{IntegrationCoefficients, VerilogAEvaluationMode};
 
     fn instance(name: &str, body: &str) -> VerilogADevice {
         let source = format!(
@@ -1361,12 +1453,18 @@ mod repeated_evaluation_tests {
         devices.begin_newton_solve();
         close(current(&mut devices, 8.0), 1.0);
         let image = devices.rollback_image();
+        // Of a time step's attempt, which leaves the plain instance out.
+        let mut attempt = VerilogADevices::new();
+        attempt.refresh_attempt_image(&devices);
+        assert_eq!(attempt.held.as_deref(), Some([1].as_slice()));
         devices.next_newton_iterate();
         close(current(&mut devices, -8.0), -8.0);
         assert!(devices.stands_on_a_rate_limit_line());
-        for (probe, answer) in [(-4.0, -4.0), (4.0, 1.0), (-2.0, -2.0)] {
-            devices.roll_back(image.clone());
-            close(current(&mut devices, probe), answer);
+        for image in [&attempt, &image] {
+            for (probe, answer) in [(-4.0, -4.0), (4.0, 1.0), (-2.0, -2.0)] {
+                devices.roll_back(image.clone());
+                close(current(&mut devices, probe), answer);
+            }
         }
         devices.next_newton_iterate();
         assert!(!devices.devices.evaluated.stands_at(&[-2.0]));
@@ -1424,6 +1522,84 @@ mod repeated_evaluation_tests {
                 stamps.push((stamp, sources));
             }
             assert_eq!(stamps[0], stamps[1], "point {point}");
+        }
+    }
+
+    /// The image a time step is tried on leaves out the modules the attempt
+    /// leaves nothing on, from the second step on. Steps given up on, of
+    /// another length and at other points, change nothing the next one finds.
+    #[test]
+    fn a_time_step_given_up_on_leaves_no_trace_on_a_module_its_image_leaves_out() {
+        let build = || {
+            let mut devices = VerilogADevices::new();
+            for (name, body) in [
+                (
+                    "x1",
+                    "1.0e-3 * V(p, n) * V(p, n) + ddt(1.0e-12 * V(p, n) * (1.0 + V(p, n)))",
+                ),
+                (
+                    "x2",
+                    "1.0e-14 * (exp($limit(V(p, n), \"pnjlim\", 0.025, 0.6) / 0.025) - 1.0)",
+                ),
+                ("x3", "idt(1.0e-3 * V(p, n), 0.0)"),
+                ("x4", "transition(V(p, n) > 0.25, 0.0, 1.0e-9)"),
+                ("x5", "1.0e-3 * V(p, n)"),
+                ("x6", "1.0e-3 * slew(V(p, n), 1.0e8, -1.0e8)"),
+            ] {
+                devices.add(instance(name, body));
+            }
+            // The operating point the first step starts from.
+            for device in devices.iter_mut() {
+                device.try_set_analysis_type(0).unwrap();
+                device.try_set_time(0.0).unwrap();
+                device.set_integration_coefficients(IntegrationCoefficients::inactive());
+            }
+            devices.evaluate_at(&[0.05]).unwrap();
+            devices
+        };
+        let attempt = |devices: &mut VerilogADevices, time: f64, dt: f64, point: f64| {
+            for device in devices.iter_mut() {
+                device.try_set_analysis_type(2).unwrap();
+                device.try_set_time(time).unwrap();
+                device.try_set_timestep(dt).unwrap();
+            }
+            let (mut matrix, mut sources) = (Vec::new(), Vec::new());
+            for _ in 0..2 {
+                devices
+                    .try_stamp_all_with_mode(
+                        &[point],
+                        |row, column, value| matrix.push((row, column, value.to_bits())),
+                        |row, value| sources.push((row, value.to_bits())),
+                        VerilogAEvaluationMode::NewtonLimited,
+                    )
+                    .unwrap();
+            }
+            (matrix, sources)
+        };
+        let (mut devices, mut undisturbed) = (build(), build());
+        let mut image = devices.clone();
+        for step in 1..6 {
+            let time = f64::from(step) * 1.0e-9;
+            image.refresh_attempt_image(&devices);
+            assert_eq!(
+                image.held.as_deref(),
+                (step > 1).then_some([1, 3, 5].as_slice()),
+                "step {step}"
+            );
+            for (dt, point) in [(1.0e-9, 2.0), (0.5e-9, -4.0), (0.25e-9, 0.7)] {
+                attempt(&mut devices, time - 1.0e-9 + dt, dt, point);
+                devices.roll_back(image.clone());
+            }
+            let point = 0.1 * f64::from(step);
+            assert_eq!(
+                attempt(&mut devices, time, 1.0e-9, point),
+                attempt(&mut undisturbed, time, 1.0e-9, point),
+                "step {step}"
+            );
+            for devices in [&mut devices, &mut undisturbed] {
+                devices.validate_timestep_acceptance().unwrap();
+                devices.apply_validated_timestep_acceptance();
+            }
         }
     }
 }

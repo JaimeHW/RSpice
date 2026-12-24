@@ -2741,6 +2741,33 @@ impl VmContext {
             || self.analog_system.is_some()
     }
 
+    /// Whether the lanes only acceptance writes, and the inputs no step sets,
+    /// are those of `image`.
+    #[cfg(debug_assertions)]
+    pub(crate) fn accepted_state_is_that_of(&self, image: &Self) -> bool {
+        let lanes = |context: &Self| {
+            [
+                &context.state_values_prev,
+                &context.state_values_older,
+                &context.state_derivatives_prev,
+                &context.accepted_event_variables,
+                &*context.parameters,
+            ]
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            })
+        };
+        lanes(self) == lanes(image)
+            && self.state_initialized == image.state_initialized
+            && self.accepted_event_step == image.accepted_event_step
+            && self.temperature.to_bits() == image.temperature.to_bits()
+            && self.multiplicity.to_bits() == image.multiplicity.to_bits()
+            && self.integration.active
+    }
+
     /// Whether both contexts hold one evaluation's results, to the bit.
     #[cfg(debug_assertions)]
     pub(crate) fn holds_the_candidate_of(&self, other: &Self) -> bool {
