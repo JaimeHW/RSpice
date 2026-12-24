@@ -2272,11 +2272,10 @@ fn a_swept_rerun_starts_the_module_from_its_initial_blocks_every_time() {
 /// tolerances they are judged against, and whether any of them was abandoned
 /// are all invisible to the digital half.
 ///
-/// Three configurations are run against the reference: a one-iteration
-/// transient ceiling, tolerances no solve can meet, and both together. Each is
-/// a different amount of Newton work — and each has to produce the same digital
-/// trace, transition for transition and bit for bit, because a rejected trial
-/// commits nothing.
+/// An eight-iteration budget must finish with exactly the same transitions.
+/// A hard limit of one iteration, unattainable tolerances, and their
+/// combination can legitimately prevent convergence. Check every completed
+/// run bit for bit and require a convergence diagnostic from every refusal.
 ///
 /// `tests/veriloga/veriloga_mixed_signal_route.rs` pins the neighbouring case, where the
 /// *step controller* rejects timepoints on truncation error. The two are
@@ -2334,29 +2333,26 @@ fn newton_work_never_reaches_the_module() {
         ..impossible()
     };
 
-    let mut completed_constrained_runs = 0;
-    for (label, config) in [
-        ("a one-iteration transient ceiling", starved()),
-        ("tolerances no solve can meet", impossible()),
-        ("both at once", both()),
+    let bounded = SimulationConfig {
+        transient_nonlinear_max_iterations: Some(8),
+        transient_max_iterations: 8,
+        ..SimulationConfig::default()
+    };
+    for (label, config, must_finish) in [
+        ("an eight-iteration transient ceiling", bounded, true),
+        ("a one-iteration transient ceiling", starved(), false),
+        ("tolerances no solve can meet", impossible(), false),
+        ("both at once", both(), false),
     ] {
         let result = match Engine::new(config).run_tran(&netlist, 200.0e-9, 1.0e-9) {
-            Ok(result) => {
-                completed_constrained_runs += 1;
-                result
-            }
+            Ok(result) => result,
             // A failure the boundary explains names what it shows there, and
             // is still a convergence failure.
             Err(
                 SimulationError::ConvergenceFailed(_)
                 | SimulationError::MixedConvergenceFailed { .. },
-            ) => continue,
-            Err(error) => {
-                panic!(
-                    "with {label} the run must still complete or refuse with a convergence \
-                     diagnostic; got: {error}"
-                )
-            }
+            ) if !must_finish => continue,
+            Err(error) => panic!("unexpected failure with {label}: {error}"),
         };
         let observed = digital_points(&result, "qdiv");
         assert_eq!(
@@ -2378,10 +2374,6 @@ fn newton_work_never_reaches_the_module() {
             );
         }
     }
-    assert!(
-        completed_constrained_runs > 0,
-        "at least one constrained run must complete and verify the accepted boundary trace"
-    );
 }
 
 //=============================================================================
