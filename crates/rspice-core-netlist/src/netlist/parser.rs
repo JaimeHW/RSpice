@@ -60,7 +60,7 @@ mod command_parsers;
 mod commands;
 pub(crate) mod dialect;
 #[doc(hidden)]
-pub use dialect::mask_overridden_spice_dialect;
+pub use dialect::{RootSpiceDeclarations, mask_overridden_spice_dialect, root_spice_declarations};
 mod forward_params;
 mod literal_warnings;
 mod option_names;

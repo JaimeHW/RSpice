@@ -129,14 +129,60 @@ pub fn mask_overridden_spice_dialect(input: &str, options: &str) -> Option<Strin
         .ok()??
         .profile?;
 
+    let declarations = root_declarations(input, false)?;
+    declarations.profile?;
+    let mut prepared = input.as_bytes().to_vec();
+    for span in declarations.spans {
+        prepared[span].fill(b' ');
+    }
+    String::from_utf8(prepared).ok()
+}
+
+/// Editable declarations from the active root of a SPICE deck. A separately
+/// stated RSPICE_SOURCE remains independent of the input profile.
+#[derive(Debug, Default)]
+pub struct RootSpiceDeclarations {
+    pub profile: Option<SpiceInputProfile>,
+    pub source: Option<crate::netlist::SourceSimulator>,
+    spans: Vec<std::ops::Range<usize>>,
+}
+
+impl RootSpiceDeclarations {
+    /// Byte ranges of the RSPICE_DIALECT values, in source order.
+    pub fn values(&self) -> &[std::ops::Range<usize>] {
+        &self.spans
+    }
+}
+
+/// Find profile values with the same scope and continuation rules used by
+/// the parser. Invalid or conflicting declarations cannot be safely edited.
+pub fn root_spice_declarations(input: &str) -> Option<RootSpiceDeclarations> {
+    root_declarations(input, true)
+}
+
+fn root_declarations(input: &str, values_only: bool) -> Option<RootSpiceDeclarations> {
+    if !may_declare(input) {
+        return Some(RootSpiceDeclarations::default());
+    }
     // Read the same root as include expansion. Omitted library sections
     // retain blank physical lines, so original line numbers still match.
     let (selected, _) = crate::netlist::read_library_sections(input, &[]).ok()?;
     let lines = selected.lines().collect::<Vec<_>>();
     let mut spans = Vec::new();
-    scan_declaration(&lines, 1, &NoAbort, |line, span| spans.push((line, span)))
-        .ok()??
-        .profile?;
+    let declared = scan_declaration(&lines, 1, &NoAbort, |line, assignment, value| {
+        let span = if values_only { value } else { assignment };
+        spans.push((line, span));
+    })
+    .ok()?
+    .unwrap_or_default();
+    let mut result = RootSpiceDeclarations {
+        profile: declared.profile,
+        source: declared.source,
+        spans: Vec::with_capacity(spans.len()),
+    };
+    if spans.is_empty() {
+        return Some(result);
+    }
 
     let mut position = 0;
     let starts = input
@@ -147,14 +193,15 @@ pub fn mask_overridden_spice_dialect(input: &str, options: &str) -> Option<Strin
             start
         })
         .collect::<Vec<_>>();
-    let mut prepared = input.as_bytes().to_vec();
     for (first, span) in spans {
         physical_card_spans(&lines, first, span, |index, columns| {
             let offset = starts[index];
-            prepared[offset + columns.start..offset + columns.end].fill(b' ');
+            result
+                .spans
+                .push(offset + columns.start..offset + columns.end);
         });
     }
-    String::from_utf8(prepared).ok()
+    Some(result)
 }
 
 pub(crate) fn declaration(
@@ -162,14 +209,14 @@ pub(crate) fn declaration(
     body_start: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Option<Declaration>, ParseWithAbortError> {
-    scan_declaration(lines, body_start, abort, |_, _| {})
+    scan_declaration(lines, body_start, abort, |_, _, _| {})
 }
 
 fn scan_declaration(
     lines: &[&str],
     body_start: usize,
     abort: &dyn AbortSignal,
-    mut profile_span: impl FnMut(usize, std::ops::Range<usize>),
+    mut profile_span: impl FnMut(usize, std::ops::Range<usize>, std::ops::Range<usize>),
 ) -> Result<Option<Declaration>, ParseWithAbortError> {
     let mut declared = Declaration::default();
     let mut in_control = false;
@@ -275,12 +322,12 @@ fn scan_declaration(
                     }
                     _ => SpiceInputProfile::named(value),
                 };
-                let end = stream.peek().span.end;
+                let value = stream.peek().span.start..stream.peek().span.end;
                 stream.advance();
                 let Some(dialect) = dialect else {
                     continue;
                 };
-                profile_span(card_start, offset..end);
+                profile_span(card_start, offset..value.end, value);
                 if dialect == SpiceInputProfile::Xyce
                     && (xyce_physical_line_is_comment(lines[card_start - 1])
                         || xyce_physical_line_is_comment(lines[line - 1]))
@@ -647,6 +694,34 @@ mod tests {
             &NoAbort,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn editable_profile_values_exclude_comments_and_inactive_scopes() {
+        let deck = "title RSPICE_DIALECT=xyce\r\n\
+            .lib tt\r\n.options rspice_dialect=xyce\r\n.endl tt\r\n\
+            .control\r\necho rspice_dialect=qspice\r\n.endc\r\n\
+            .opts rspice_source=ltspice rspice_dialect ; β\r\n\
+            + = NGSPICE ; rspice_dialect=qspice\r\n\
+            .options rspice_dialect=ngspice\r\n.end\r\n.options rspice_dialect=qspice\r\n";
+        let fields = root_spice_declarations(deck).unwrap();
+        assert_eq!(fields.profile, Some(SpiceInputProfile::Ngspice));
+        assert_eq!(
+            fields.source,
+            Some(crate::netlist::SourceSimulator::Ltspice)
+        );
+        let values = fields
+            .values()
+            .iter()
+            .map(|span| &deck[span.clone()])
+            .collect::<Vec<_>>();
+        assert_eq!(values, ["NGSPICE", "ngspice"]);
+        assert!(
+            root_spice_declarations(
+                "title\n.options rspice_dialect=xyce rspice_dialect=ngspice\n.end\n"
+            )
+            .is_none()
+        );
     }
 
     #[test]
