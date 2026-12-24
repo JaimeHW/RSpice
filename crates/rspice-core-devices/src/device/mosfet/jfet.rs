@@ -46,9 +46,13 @@ mod bias;
 mod capacitance;
 mod construction;
 mod jfet2;
+mod load;
 mod mesa;
 mod params;
 mod stamping;
+
+#[doc(hidden)]
+pub use load::{JfetCard, JfetStand};
 
 //=============================================================================
 // JFET Type

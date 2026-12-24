@@ -380,10 +380,10 @@ impl Jfet {
             return (pol * igs_int, pol * igd_int, ggs, ggd);
         }
 
-        let mut igs = pol * self.junction_diode_current(vgs_int, temp_common);
-        let mut igd = pol * self.junction_diode_current(vgd_int, temp_common);
-        let mut ggs = self.junction_diode_conductance(vgs_int, temp_common);
-        let mut ggd = self.junction_diode_conductance(vgd_int, temp_common);
+        let law = self.gate_law(temp_common);
+        let ((mut igs, mut ggs), (mut igd, mut ggd)) = (law.at(vgs_int), law.at(vgd_int));
+        igs *= pol;
+        igd *= pol;
         let leak = self.qspice_gate_gmin();
         if leak > 0.0 {
             if vgs_int >= vgd_int {

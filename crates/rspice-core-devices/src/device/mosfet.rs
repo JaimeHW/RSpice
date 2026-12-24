@@ -159,6 +159,8 @@ pub use classic::{MosType, Mosfet};
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};
 pub use jfet::{Jfet, JfetChannelModel, JfetParams, JfetType};
 #[doc(hidden)]
+pub use jfet::{JfetCard, JfetStand};
+#[doc(hidden)]
 pub use lanes::{Choice, Lanes};
 #[cfg(target_arch = "x86_64")]
 #[doc(hidden)]

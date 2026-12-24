@@ -24,6 +24,101 @@ pub(super) struct HfetGateDiodePair {
     pub m2: Value,
 }
 
+/// The current of a gate junction against its voltage, at one temperature.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GateLaw {
+    saturation: Value,
+    /// `N` thermal voltages.
+    thermal: Value,
+    /// The conductance loaded beside the junction.
+    gmin: Value,
+}
+
+impl GateLaw {
+    /// The current at `v_ak`, and its slope.
+    #[inline]
+    pub(super) fn at(&self, v_ak: Value) -> (Value, Value) {
+        let Self {
+            saturation,
+            thermal,
+            gmin,
+        } = *self;
+        let (i, g) = if v_ak < -3.0 * thermal {
+            // ngspice `jfetload.c` reverse-bias asymptote:
+            // arg = (3*vt/(v*e))^3
+            let mut arg = 3.0 * thermal / (v_ak * std::f64::consts::E);
+            arg = arg * arg * arg;
+            (
+                -saturation * (1.0 + arg) + gmin * v_ak,
+                saturation * 3.0 * arg / v_ak + gmin,
+            )
+        } else {
+            // Clamp exponent for robustness outside pnjlim/fetlim regimes.
+            let exp_term = (v_ak / thermal).clamp(-80.0, 80.0).exp();
+            (
+                saturation * (exp_term - 1.0) + gmin * v_ak,
+                saturation * exp_term / thermal + gmin,
+            )
+        };
+        if i.is_finite() && g.is_finite() {
+            (i, g.max(gmin))
+        } else {
+            (gmin * v_ak, gmin)
+        }
+    }
+}
+
+/// jfetload.c's limiter of the two gate junctions, at one temperature.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GateLimiter {
+    thermal: Value,
+    critical: Value,
+    /// The temperature-mapped threshold.
+    threshold: Value,
+}
+
+impl GateLimiter {
+    /// The polarity-normalized gate-source and gate-drain voltages `new`,
+    /// limited against those of the previous iterate, `old`.
+    #[inline]
+    pub(super) fn limited(&self, new: [Value; 2], old: [Value; 2]) -> [Value; 2] {
+        std::array::from_fn(|junction| {
+            let old = old[junction];
+            let held = Jfet::pnjlim(new[junction], old, self.thermal, self.critical);
+            dev_fetlim(held, old, self.threshold)
+        })
+    }
+}
+
+/// The channel of the level-1 transistor, at one temperature.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChannelLaw {
+    polarity: Value,
+    beta: Value,
+    threshold: Value,
+    lambda: Value,
+    doping_tail: Value,
+    /// The doping tail's factor, from the model's PB and VTO (jfettemp.c).
+    tail_factor: Value,
+}
+
+impl ChannelLaw {
+    /// The drain current and its slopes against `vgs` and `vds`.
+    #[inline]
+    pub(super) fn at(&self, vgs: Value, vds: Value) -> (Value, Value, Value) {
+        let (cdrain, gm, gds) = Jfet::sydney_channel(
+            self.polarity * vgs,
+            self.polarity * vds,
+            self.beta,
+            self.threshold,
+            self.lambda,
+            self.doping_tail,
+            self.tail_factor,
+        );
+        (self.polarity * cdrain, gm, gds)
+    }
+}
+
 impl Jfet {
     /// Shared ngspice jfettemp.c/jfet2temp.c junction mapping. Temperatures
     /// are already resolved Kelvin values; TEMP/DTEMP and geometry belong to
@@ -436,14 +531,9 @@ impl Jfet {
         }
     }
 
-    /// ngspice-compatible gate-junction branch evaluation for Level-1 JFETs.
-    ///
-    /// Mirrors `jfetload.c`:
-    /// - reverse branch asymptote for `v < -3*n*Vt`
-    /// - explicit `gmin * v` current contribution
-    /// - explicit `+ gmin` small-signal conductance floor
-    #[inline]
-    pub(super) fn junction_diode_terms(&self, v_ak: Value, temp: Value) -> (Value, Value) {
+    /// The gate junctions of ngspice's level-1 JFET at the temperature `temp`,
+    /// each with GMIN beside it.
+    pub(super) fn gate_law(&self, temp: Value) -> GateLaw {
         let gmin = if self.qspice_gate_gmin() > 0.0 {
             0.0
         } else {
@@ -460,41 +550,11 @@ impl Jfet {
         } else {
             self.params.is
         };
-        let isat = (model_isat * self.junction_scale()).max(0.0);
-
-        if v_ak < -3.0 * nvt {
-            // ngspice `jfetload.c` reverse-bias asymptote:
-            // arg = (3*vt/(v*e))^3
-            let mut arg = 3.0 * nvt / (v_ak * std::f64::consts::E);
-            arg = arg * arg * arg;
-            let i = -isat * (1.0 + arg) + gmin * v_ak;
-            let g = isat * 3.0 * arg / v_ak + gmin;
-            if i.is_finite() && g.is_finite() {
-                (i, g.max(gmin))
-            } else {
-                (gmin * v_ak, gmin)
-            }
-        } else {
-            // Clamp exponent for robustness outside pnjlim/fetlim regimes.
-            let exp_term = (v_ak / nvt).clamp(-80.0, 80.0).exp();
-            let i = isat * (exp_term - 1.0) + gmin * v_ak;
-            let g = isat * exp_term / nvt + gmin;
-            if i.is_finite() && g.is_finite() {
-                (i, g.max(gmin))
-            } else {
-                (gmin * v_ak, gmin)
-            }
+        GateLaw {
+            saturation: (model_isat * self.junction_scale()).max(0.0),
+            thermal: nvt,
+            gmin,
         }
-    }
-
-    /// Gate junction diode current for internal anode-cathode voltage.
-    pub(super) fn junction_diode_current(&self, v_ak: Value, temp: Value) -> Value {
-        self.junction_diode_terms(v_ak, temp).0
-    }
-
-    /// Gate junction diode small-signal conductance for internal anode-cathode voltage.
-    pub(super) fn junction_diode_conductance(&self, v_ak: Value, temp: Value) -> Value {
-        self.junction_diode_terms(v_ak, temp).1
     }
 
     #[inline]
@@ -1010,25 +1070,25 @@ impl Jfet {
             return (seed, seed);
         }
 
+        let old = [pol * self.vgs, pol * (self.vgs - self.vds)];
+        let [vgs, vgd] = self
+            .gate_limiter()
+            .limited([pol * vgs_new, pol * vgd_new], old);
+        (vgs / pol, vgd / pol)
+    }
+
+    /// What the card and the temperature settle of
+    /// [`Self::classic_limited_branch_voltages`].
+    pub(super) fn gate_limiter(&self) -> GateLimiter {
         let temp_k = self.analysis_temperature().max(1.0);
-        let nvt = (self.params.n.max(1e-12) * self.thermal_voltage(temp_k)).max(1e-12);
-        let vcrit = self.classic_gate_vcrit(nvt);
-
-        let vgs_old_int = pol * self.vgs;
-        let vgd_old_int = pol * (self.vgs - self.vds);
-        let mut vgs_int = pol * vgs_new;
-        let mut vgd_int = pol * vgd_new;
-
-        // jfetload.c limits against the temperature-mapped threshold.
-        let threshold = self
-            .level1_temperature_terms(self.resolved_instance_temperature())
-            .0;
-        vgs_int = Self::pnjlim(vgs_int, vgs_old_int, nvt, vcrit);
-        vgd_int = Self::pnjlim(vgd_int, vgd_old_int, nvt, vcrit);
-        vgs_int = dev_fetlim(vgs_int, vgs_old_int, threshold);
-        vgd_int = dev_fetlim(vgd_int, vgd_old_int, threshold);
-
-        (vgs_int / pol, vgd_int / pol)
+        let thermal = (self.params.n.max(1e-12) * self.thermal_voltage(temp_k)).max(1e-12);
+        GateLimiter {
+            thermal,
+            critical: self.classic_gate_vcrit(thermal),
+            threshold: self
+                .level1_temperature_terms(self.resolved_instance_temperature())
+                .0,
+        }
     }
 
     /// Apply the exact Xyce LEVEL=1 JFET `pnjlim`/`fetlim` sequence.
@@ -1339,7 +1399,12 @@ impl Jfet {
         vds: Value,
         temperature: Value,
     ) -> (Value, Value, Value) {
-        let pol = self.jfet_type.polarity();
+        self.channel_law(temperature).at(vgs, vds)
+    }
+
+    /// What the card and `temperature` settle of
+    /// [`Self::calculate_shichman_hodges`].
+    pub(super) fn channel_law(&self, temperature: Value) -> ChannelLaw {
         let (vto, beta, _) = self.level1_temperature_terms(temperature);
         let b = self.params.doping_tail;
         let bfac_numerator = 1.0 - b;
@@ -1348,16 +1413,14 @@ impl Jfet {
         } else {
             bfac_numerator / (self.params.pb - self.params.vto)
         };
-        let (cdrain, gm, gds) = Self::sydney_channel(
-            pol * vgs,
-            pol * vds,
-            beta * self.area * self.m,
-            vto,
-            self.params.lambda,
-            b,
-            bfac_base,
-        );
-        (pol * cdrain, gm, gds)
+        ChannelLaw {
+            polarity: self.jfet_type.polarity(),
+            beta: beta * self.area * self.m,
+            threshold: vto,
+            lambda: self.params.lambda,
+            doping_tail: b,
+            tail_factor: bfac_base,
+        }
     }
 
     /// Calculate Xyce level-1 Sydney University JFET drain current.
