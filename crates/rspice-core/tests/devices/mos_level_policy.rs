@@ -530,9 +530,10 @@ fn legacy_bsim_body_junctions_match_reference_laws() {
     use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
     use rspice_core::netlist::Netlist;
     use rspice_core::numerics::integration::IntegrationMethod;
-    // ngspice-46's CONSTvt0, from its CODATA 2014 pair: L4 NMOS, AD=2e-12,
-    // JS=1e4, VBS=-0.2 draws I(VD) = -1.546496359873531e-7 A there.
-    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    // BSIM1/2 fix the junction temperature at 27 C even for TEMP=85.
+    // ngspice-46's CODATA 2014 pair yields -1.546496359873531e-7 A for
+    // AD=2e-12, JS=1e4, VBS=-0.2. Evaluate the same law with SI constants.
+    let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
     for level in [4, 5] {
         for temperature in [27, 85] {
             for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
@@ -671,14 +672,9 @@ fn native_mos_body_area_selection_matches_junction_equations() {
     // Shockley current and its derivative, with the dialect's reverse law.
     // ngspice46 independently gives 2.280257 uA for IS=1n at VBS=0.2.
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-        // Each simulator's own pair: L1 NMOS, M=2.5, IS=1n, VBS=0.2 draws
-        // I(VD) = 5.7006420069542887e-6 A in ngspice-46 (CODATA 2014) and
-        // 5.7018878829221210e-6 A in Xyce 7.10 (SPICE3).
-        let vt = if dialect == SpiceDialect::Xyce {
-            300.15 * 1.3806226e-23 / 1.6021918e-19
-        } else {
-            300.15 * 1.38064852e-23 / 1.6021766208e-19
-        };
+        // Compare the reference equations at the same thermal voltage.
+        // The published ngspice-46 and Xyce 7.10 values use older k/q pairs.
+        let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
         for level in [1, 2, 3, 6, 9] {
             if dialect == SpiceDialect::Xyce && level == 9 {
                 continue; // Xyce LEVEL=9 selects BSIM3.
@@ -777,10 +773,15 @@ fn a_reverse_mos_junction_loads_no_gmin_under_gmin_zero() {
          .options TEMP=27 TNOM=27 GMIN=0 RELTOL=1e-9 ABSTOL=1e-14 VNTOL=1e-12\n.end\n",
     )
     .expect("deck parses");
+    // Xyce's linear branch is M*IS*VBS/Vt. Match the voltage scale of
+    // the recorded Xyce 7.10 sample before checking for a spurious floor.
+    let xyce_vt = 300.15 * 1.3806226e-23 / 1.6021918e-19;
+    let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
+    let xyce = -2.899_762_586_183_538_4e-7 * xyce_vt / vt;
     for (dialect, oracle) in [
         (SpiceDialect::BestAvailable, -2.5e-9),
         (SpiceDialect::Ngspice, -2.5e-9),
-        (SpiceDialect::Xyce, -2.899_762_586_183_538_4e-7),
+        (SpiceDialect::Xyce, xyce),
     ] {
         let current = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
             .run_dc_op(&netlist)

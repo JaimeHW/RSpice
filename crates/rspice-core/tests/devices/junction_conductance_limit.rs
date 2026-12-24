@@ -225,14 +225,28 @@ fn a_reverse_level_3_or_9_bulk_junction_runs_on_ngspice_s_cubic_tail() {
         (-0.15, -1.986_216_473_287e-9),
         (-1.0, -1.999_955_479_585e-9),
     ];
+    // Check the independent cubic equation against the published samples
+    // at ngspice's thermal voltage and the simulator at the SI value.
+    let tail = |v: f64, vt: f64| {
+        let arg = (3.0 * vt / (v * std::f64::consts::E)).powi(3);
+        2.0 * (-1e-9 * (1.0 + arg) + 1e-15 * v)
+    };
+    let ngspice_vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
     for level in [3, 9] {
         let model = format!("level={level} vto=5 kp=1e-4 is=1e-9");
         for (bias, ngspice) in cases {
+            assert_rel_close(
+                "ngspice-46 cubic tail",
+                tail(bias, ngspice_vt),
+                ngspice,
+                1e-9,
+            );
             let current = bulk_current(SpiceDialect::Ngspice, bias, "", &model, 1e-15);
             assert_rel_close(
                 &format!("level {level} at {bias} V"),
                 current,
-                ngspice,
+                tail(bias, vt),
                 1e-9,
             );
         }
