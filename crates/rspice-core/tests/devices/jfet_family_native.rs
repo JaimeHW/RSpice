@@ -199,19 +199,56 @@ fn tied_jfet_reports_keep_each_pin_charge_current() {
     }
 }
 
+// ngspice-46 const.h uses CODATA 2014. RSpice uses the SI constants
+// regardless of how a deck spells its JFET parameters.
+const NG46_K_OVER_Q: f64 = 1.380_648_52e-23 / 1.602_176_620_8e-19;
+const SI_K_OVER_Q: f64 = 1.380_649e-23 / 1.602_176_634e-19;
+
+/// Capacitance at -1 V and charge at -1 V and +0.75 V for the tied
+/// junctions below. In jfettemp.c the bandgap terms cancel k/q, leaving
+/// only the logarithmic correction dependent on the thermal constant.
+fn jfet_junction_reference(temp_c: f64, nominal_c: f64, k_over_q: f64) -> (f64, f64, f64) {
+    const REF: f64 = 300.15;
+    let temp = temp_c + 273.15;
+    let nominal = nominal_c + 273.15;
+    let shift = |t: f64| {
+        let gap = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+        gap - 1.115_087_7 * t / REF - 3.0 * k_over_q * t * (t / REF).ln()
+    };
+    let phi_ref = (1.0 - shift(nominal)) * REF / nominal;
+    let phi = phi_ref * temp / REF + shift(temp);
+    let scale =
+        |t: f64, potential: f64| 1.0 + 0.5 * (4e-4 * (t - REF) - (potential - phi_ref) / phi_ref);
+    let c0 = 3e-9 * scale(temp, phi) / scale(nominal, 1.0);
+    // Integrate C0 / sqrt(1 - V/phi) to FC=0.5. Above the knee the
+    // capacitance follows its tangent, so its integral is quadratic.
+    let root = (1.0 + 1.0 / phi).sqrt();
+    let reverse = 2.0 * c0 * phi * (1.0 - root);
+    let beyond = 0.75 - 0.5 * phi;
+    assert!(beyond > 0.0);
+    let forward = 2.0 * c0 * phi * (1.0 - std::f64::consts::FRAC_1_SQRT_2)
+        + std::f64::consts::SQRT_2 * c0 * beyond * (1.0 + beyond / (2.0 * phi));
+    (c0 / root, reverse, forward)
+}
+
 #[test]
 fn classic_jfet_temperature_mapped_ac_and_charge_match_ngspice46() {
     use rspice_core::engine::SpiceDialect;
     use rspice_core::numerics::integration::IntegrationMethod;
     // ngspice-46 AC current, divided by 2*pi*1 MHz: CGS+CGD at VGS=VGD=-1.
     // TNOM=50 exercises both sides of the nominal-to-reference mapping.
-    for (temperature, nominal, capacitance) in [
+    for (temperature, nominal, measured_ng46) in [
         (-40.0, 27.0, 2.060_179_028_154_676e-9),
         (27.0, 27.0, 2.121_320_343_559_643e-9),
         (100.0, 27.0, 2.185_818_911_094_34e-9),
         (-40.0, 50.0, 2.044_034_522_607_255e-9),
         (100.0, 50.0, 2.163_254_513_623_347e-9),
     ] {
+        let (ng46, ng_reverse, ng_forward) =
+            jfet_junction_reference(temperature, nominal, NG46_K_OVER_Q);
+        assert!((ng46 - measured_ng46).abs() < 1e-12 * measured_ng46);
+        let (capacitance, reverse, forward) =
+            jfet_junction_reference(temperature, nominal, SI_K_OVER_Q);
         for (kind, polarity) in [("NJF", 1.0), ("PJF", -1.0)] {
             for (ambient, instance) in [
                 (temperature, String::new()),
@@ -240,8 +277,10 @@ fn classic_jfet_temperature_mapped_ac_and_charge_match_ngspice46() {
                     "{kind}, TEMP={ambient}, {instance}, TNOM={nominal}: {measured} vs {capacitance}",
                 );
                 if temperature == 100.0 && nominal == 50.0 {
-                    // Independently recorded ngspice qgs+qgd at these two
-                    // biases: -2.5467560155408902 nC and +3.095418536243149 nC.
+                    // Independently recorded ngspice qgs+qgd at these two biases.
+                    assert!((ng_reverse + 2.546_756_015_540_890_2e-9).abs() < 2e-16);
+                    assert!((ng_forward - 3.095_418_536_243_149e-9).abs() < 2e-16);
+                    assert!((ng_forward - ng_reverse - 5.642_174_551_784_039e-9).abs() < 2e-16);
                     let tran = engine.run_tran(&netlist, 2e-6, 1e-6).unwrap();
                     let current = tran.try_branch_current_waveform_named("vg").unwrap();
                     let mut charge = 0.0;
@@ -249,7 +288,7 @@ fn classic_jfet_temperature_mapped_ac_and_charge_match_ngspice46() {
                     for (time, current) in tran.time.windows(2).zip(&current[1..]) {
                         charge -= current * (time[1] - time[0]);
                         if time[1] == 1e-6 {
-                            assert!((charge - polarity * 5.642_174_551_784_039e-9).abs() < 2e-16);
+                            assert!((charge - polarity * (forward - reverse)).abs() < 2e-16);
                             reached_peak = true;
                         }
                     }
