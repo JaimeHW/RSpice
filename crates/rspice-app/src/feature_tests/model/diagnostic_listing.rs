@@ -402,6 +402,7 @@ fn a_stale_code_finding_offers_no_route() {
         .expect("the fixture collection is well formed");
     let segment = Segment::Code {
         bundle: Some(rspice_app_state::state::ProjectSourceId::new()),
+        source: None,
         collection: &collection,
         source_current: true,
     };

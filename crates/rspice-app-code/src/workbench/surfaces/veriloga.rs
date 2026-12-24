@@ -539,16 +539,21 @@ fn source_editor(
         }
         left
     });
-    // Keep even unusually long logical paths out of the status. The full path
-    // remains available from the file tree.
+    // The path keeps out of the status, and gives way from its front, so the
+    // file's name shows however long the folders before it are.
     let path_right = (status_left - 9.0).max(path_clip.left());
-    let path_clip =
-        egui::Rect::from_min_max(path_clip.min, egui::pos2(path_right, path_clip.bottom()));
-    ui.painter().with_clip_rect(path_clip).text(
-        egui::pos2(toolbar.left() + 8.0, toolbar.center().y),
+    let path_font = theme::mono(tokens::FS_0, FontWeight::Medium);
+    let path = crate::ui::panels::elide_path_front(
+        ui,
+        &selected.bundle().shown_path(active_path),
+        &path_font,
+        path_right - path_clip.left(),
+    );
+    ui.painter().text(
+        egui::pos2(path_clip.left(), toolbar.center().y),
         egui::Align2::LEFT_CENTER,
-        active_path,
-        theme::mono(tokens::FS_0, FontWeight::Medium),
+        path,
+        path_font,
         t.color.text_dim,
     );
     let pressed = interface_strip(ui, cx, selected);

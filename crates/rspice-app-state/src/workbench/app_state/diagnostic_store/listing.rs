@@ -187,10 +187,12 @@ pub enum Segment<'a> {
         current: bool,
     },
     /// One code editor's canonical collection, read in place, the source
-    /// bundle whose editor opens it, and whether the validation behind it
-    /// was run on that bundle as it stands.
+    /// bundle whose editor opens it, that bundle where the project still
+    /// holds it, and whether the validation behind it was run on that bundle
+    /// as it stands.
     Code {
         bundle: Option<crate::state::ProjectSourceId>,
+        source: Option<&'a crate::state::ProjectSourceBundle>,
         collection: &'a SourceDiagnosticCollection,
         source_current: bool,
     },
@@ -516,7 +518,10 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
             })
         }
         Segment::Code {
-            bundle, collection, ..
+            bundle,
+            source,
+            collection,
+            ..
         } => {
             let diagnostic = collection.as_slice().get(index)?;
             Some(DiagnosticRow {
@@ -525,11 +530,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 producer: diagnostic.canonical.source.as_ref(),
                 level: diagnostic.severity.into(),
                 standing: source_standing(diagnostic.canonical.currentness),
-                subject: diagnostic
-                    .source_path
-                    .as_deref()
-                    .unwrap_or("workspace source")
-                    .to_owned(),
+                subject: code_subject(diagnostic, *source),
                 location: code_location(diagnostic),
                 message: diagnostic.message.as_ref(),
                 details: diagnostic.detail.as_ref(),
@@ -597,6 +598,20 @@ fn segment_facet<'a>(segment: &Segment<'a>, index: usize) -> Option<RowFacet<'a>
                 waived: diagnostic.canonical.suppression.is_some(),
             })
         }
+    }
+}
+
+/// The file a finding of a code editor is in, named as the editor names it.
+/// One that states no file is about the source as a whole: its main file.
+fn code_subject(
+    diagnostic: &rspice_vocabulary::diagnostics::SourceDiagnostic,
+    source: Option<&crate::state::ProjectSourceBundle>,
+) -> String {
+    match (diagnostic.source_path.as_deref(), source) {
+        (Some(path), Some(source)) => source.shown_path(path),
+        (Some(path), None) => path.to_owned(),
+        (None, Some(source)) => source.shown_path(source.root().logical_path()),
+        (None, None) => "workspace source".to_owned(),
     }
 }
 
@@ -782,6 +797,10 @@ fn segments<'a>(
     for (bundle, collection, source_current) in code_collections(inputs.sources.veriloga) {
         segments.push(Segment::Code {
             bundle,
+            source: bundle.and_then(|bundle| {
+                let content = &inputs.model.workspace.content;
+                content.project_sources.get_bundle(bundle)
+            }),
             collection,
             source_current,
         });
