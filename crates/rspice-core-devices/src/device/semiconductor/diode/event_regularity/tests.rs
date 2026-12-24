@@ -243,7 +243,7 @@ fn xyce_injection_gmin_changes_do_not_reuse_an_incorrect_candidate_or_charge() {
         let (_, i, g) = diode.limited_linearization(v);
         assert_eq!((i, g), actual);
         assert!(
-            diode.linearized_current_matches_candidate(NonlinearConvergenceCriteria::default())
+            diode.linearized_current_matches(actual.0, NonlinearConvergenceCriteria::default())
         );
         let (_, id, gd, cd) = diode.op_values();
         assert_eq!((id, gd, cd), (actual.0, actual.1, charge.1));
