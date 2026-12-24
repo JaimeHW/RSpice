@@ -569,3 +569,133 @@ X5 n5 n1 vdd inv
         }
     }
 }
+
+// Project just the instructions in this fixture. Ignore file names, spelling,
+// diagnostic spans and profile tags. New fields here have no runtime cost.
+#[test]
+fn input_profile_keeps_resolved_experiment_separate_from_provenance() {
+    use rspice_core::config::NumericalPolicy;
+    use rspice_core::{Engine, Netlist};
+    #[derive(Debug, PartialEq)]
+    struct Experiment {
+        topology: Vec<(String, Vec<String>, String)>,
+        models: Vec<(String, String, Vec<(String, f64)>)>,
+        initial: Vec<(String, Option<String>, f64)>,
+        commands: Vec<String>,
+        measurements: Vec<(String, String)>,
+        bindings: Vec<(std::path::PathBuf, Option<String>, Option<String>)>,
+        sampling: String,
+        seed: Option<u64>,
+        temp: f64,
+        algorithms: NumericalPolicy,
+        tolerances: [f64; 4],
+        operation: String,
+        gain: f64,
+    }
+    let read = |profile: &str, power: &str| {
+        let source = format!(
+            "Equivalent experiments
+.options rspice_dialect={profile} rspice_statistics=nominal seed=19 temp=25
+.param gain={{{power}}}
+V1 in 0 PULSE(0 1 1n 2n 2n 50n 100n)
+R1 in out 1k
+C1 out 0 1n
+.model dm D(IS=1e-12 N=1.5)
+D1 out 0 dm
+.ic V(out)=0.1
+.tran 1n 1u 0 5n uic
+.meas tran sample FIND V(out) AT=100n
+.dc V1 0 1 0.1
+.va \"gain.va\" gain_block
+.end\n"
+        );
+        let n = Netlist::parse(&source).unwrap();
+        assert_eq!(n.ast_overlay().input_profile.name(), profile);
+        let engine = Engine::default().resolved_for_netlist(&n);
+        let config = engine.config();
+        let experiment = Experiment {
+            topology: n
+                .elements
+                .iter()
+                .map(|e| (e.name.clone(), e.nodes.clone(), format!("{:?}", e.kind)))
+                .collect(),
+            models: n
+                .models
+                .iter()
+                .map(|m| (m.name.clone(), m.model_type.clone(), m.params.clone()))
+                .collect(),
+            initial: n
+                .initial_conditions
+                .iter()
+                .map(|v| (v.node.clone(), v.reference.clone(), v.voltage))
+                .collect(),
+            commands: n
+                .analyses
+                .iter()
+                .map(|analysis| format!("{analysis:?}"))
+                .collect(),
+            measurements: n
+                .measurements
+                .iter()
+                .map(|m| {
+                    // FIND keeps the author's capitalization in some profiles.
+                    let mut measure = m.measure_type.clone();
+                    let rspice_core::netlist::measure::MeasureType::Find { signal, .. } =
+                        &mut measure
+                    else {
+                        panic!("expected FIND");
+                    };
+                    signal.make_ascii_uppercase();
+                    (m.name.clone(), format!("{measure:?}"))
+                })
+                .collect(),
+            bindings: n
+                .veriloga_includes
+                .iter()
+                .map(|v| {
+                    (
+                        v.file_path.clone(),
+                        v.model_name.clone(),
+                        v.selected_module.clone(),
+                    )
+                })
+                .collect(),
+            sampling: format!("{:?}", n.params.statistical_mode()),
+            seed: n.options.seed,
+            temp: config.temperature,
+            algorithms: config.resolved_transient_numerical_policy(),
+            tolerances: [
+                config.resolved_voltage_reltol(),
+                config.resolved_voltage_abstol(),
+                config.resolved_transient_lte_reltol(),
+                config.resolved_transient_nonlinear_reltol(),
+            ],
+            operation: format!("{:?}", n.params.parse_expression(power).unwrap()),
+            gain: n.params.get("gain").unwrap(),
+        };
+        assert_eq!(
+            (
+                experiment.topology.len(),
+                experiment.models.len(),
+                experiment.initial.len(),
+                experiment.commands.len(),
+                experiment.measurements.len(),
+                experiment.bindings.len()
+            ),
+            (4, 1, 1, 2, 1, 1)
+        );
+        experiment
+    };
+    let square = read("rspice", "3**2");
+    assert_eq!(square.gain, 9.);
+    assert_eq!(square.seed, Some(19));
+    assert_eq!(square.algorithms, NumericalPolicy::NATIVE);
+    for profile in ["ngspice", "xyce", "ltspice", "qspice"] {
+        assert_eq!(read(profile, "3**2"), square, "{profile}");
+    }
+    assert_eq!(read("qspice", "3^2"), square);
+    let xor = read("ltspice", "3^2");
+    assert_ne!(xor.operation, square.operation);
+    assert_eq!(xor.gain, 0.);
+    assert_eq!(xor.algorithms, square.algorithms);
+}
