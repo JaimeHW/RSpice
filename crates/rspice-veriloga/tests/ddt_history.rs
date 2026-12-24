@@ -399,19 +399,12 @@ fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
     let loaded = decode(&words).unwrap();
     assert_eq!(saved, loaded);
     resumed.validate_checkpoint_state(&loaded).unwrap();
-    // Version 16 has the same derivative history layout. Without absdelay
-    // sites it can resume with every accepted companion bit intact.
-    assert!(saved.accepted.delay_buffers.is_empty());
-    words[0] = 16;
-    let migrated = decode(&words).unwrap();
-    assert_eq!(migrated.to_words(), saved.to_words());
-    resumed.validate_checkpoint_state(&migrated).unwrap();
-    resumed.apply_validated_checkpoint_state(&migrated);
-    words[0] = 15;
+    resumed.apply_validated_checkpoint_state(&loaded);
+    words[0] -= 1;
     assert!(
         decode(&words)
             .unwrap_err()
-            .contains("unsupported runtime Verilog-A state version 15")
+            .contains("unsupported runtime Verilog-A state version")
     );
     let mut wrong_size = loaded.clone();
     wrong_size.ddt_history = Default::default();

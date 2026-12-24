@@ -13285,7 +13285,8 @@ mod tests {
             .find(|line| line.starts_with("generated_veriloga_state xgen1 "))
             .expect("generated checkpoint header");
         let mut fields = header.split_whitespace().collect::<Vec<_>>();
-        fields[7] = "6";
+        let unknown_version = (GENERATED_PERSISTENT_STATE_VERSION + 1).to_string();
+        fields[7] = &unknown_version;
         let err = TransientCheckpoint::from_text(&text.replacen(header, &fields.join(" "), 1))
             .expect_err("unknown generated persistent-state versions must fail closed");
         assert!(
