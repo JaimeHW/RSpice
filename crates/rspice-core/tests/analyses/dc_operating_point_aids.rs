@@ -11,7 +11,7 @@ use rspice_core::notice::{EngineNotice, NoticeCollector};
 /// singular system; ngspice-46 also fails its direct Newton here and finds
 /// the operating point by dynamic GMIN stepping. QSPICE and LTspice shunt
 /// each channel with GMIN and solve it by the direct Newton, as the default
-/// dialect does, so the deck runs in the ngspice dialect.
+/// policy does. Select the ngspice numerical policy to exercise recovery.
 fn stack_deck() -> String {
     let mut deck = String::from(
         "twenty diode-connected NMOS fed by a current source\n\
@@ -60,7 +60,11 @@ const NGSPICE_STACK_VOLTAGES: [f64; 20] = [
 fn the_direct_newton_fails_and_gmin_stepping_finds_the_operating_point_before_source_stepping() {
     let netlist = Netlist::parse(&stack_deck()).expect("the deck parses");
 
-    let ngspice = || SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice);
+    let ngspice = || {
+        SimulationConfig::default()
+            .with_spice_dialect(SpiceDialect::Ngspice)
+            .with_numerical_policy(rspice_core::config::NumericalPolicy::NGSPICE)
+    };
     let mut direct_only = ngspice();
     let aids = &mut direct_only.convergence_config;
     aids.gmin_stepping = false;
