@@ -1740,8 +1740,11 @@ impl Engine {
             configured_backend_is_explicit || environment_backend_is_explicit,
             &mut solver_options,
         );
-        StaticMatrix::from_triplets_with_options(size, size, &triplets, solver_options)
-            .map_err(SimulationError::Solver)
+        let mut matrix =
+            StaticMatrix::from_triplets_with_options(size, size, &triplets, solver_options)
+                .map_err(SimulationError::Solver)?;
+        matrix.set_team(self.solve_team());
+        Ok(matrix)
     }
 
     /// An operating point that holds a floating `.IC` or `.NODESET` group

@@ -1726,6 +1726,9 @@ impl KluSolver {
                 n
             )));
         }
+        if matches!(&self.replay, Replay::Planned(plan) if plan.shares_solves()) {
+            return self.solve_planned(b, out);
+        }
         let x = &mut self.work;
 
         // Permute b into pivot space: pivot position k reads original row.
@@ -1797,6 +1800,29 @@ impl KluSolver {
             out[col as usize] = zj;
         }
         Ok(())
+    }
+
+    fn solve_planned(&mut self, b: &[Value], out: &mut Vec<Value>) -> Result<(), SolverError> {
+        resize_fallible(out, self.n, 0.0)?;
+        let Replay::Planned(mut plan) = std::mem::take(&mut self.replay) else {
+            return Err(SolverError::SingularMatrix);
+        };
+        let reciprocals = self.use_diag_recip && !self.direct_diagonal_division;
+        let outcome = plan.solve(
+            &self.pattern(),
+            &subtrees::Solve {
+                row_perm: &self.row_perm,
+                row_scale: &self.row_scale,
+                l_vals: &self.l_vals,
+                u_vals: &self.u_vals,
+                u_diag_recip: reciprocals.then_some(&self.u_diag_recip),
+            },
+            b,
+            out,
+            &mut self.team.lock(),
+        );
+        self.replay = Replay::Planned(plan);
+        outcome
     }
 
     /// Solve `A^T x = b` with the current factorization. The transposed

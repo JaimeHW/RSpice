@@ -171,6 +171,33 @@ struct Part {
     contributions: Vec<Lanes>,
     solved: Vec<Lanes>,
     outcome: Result<Pivots, SolverError>,
+    substitution: Substitution,
+}
+
+/// What forward and back substitution need of a set of columns.
+#[derive(Debug, Default)]
+struct Substitution {
+    /// Local rows of the columns' L entries, and of their U entries that
+    /// belong to the set, with where each column's begin.
+    l_rows: Vec<u32>,
+    l_ranges: Vec<u32>,
+    above: Vec<Step>,
+    above_ranges: Vec<u32>,
+    /// A part's rows in the top's columns: the top's number of the column,
+    /// the own row, and the slot.
+    across: Vec<(u32, u32, u32)>,
+    unknowns: Vec<Value>,
+    finite: bool,
+}
+
+/// Finished factors and the scaling of the equations, to solve with.
+pub(super) struct Solve<'a> {
+    pub row_perm: &'a [u32],
+    pub row_scale: &'a [Value],
+    pub l_vals: &'a [Value],
+    pub u_vals: &'a [Value],
+    /// Reciprocal pivots, unless the pivots themselves are to divide.
+    pub u_diag_recip: Option<&'a [Value]>,
 }
 
 /// Up to [`PANEL`] neighbouring columns of the top.
@@ -203,6 +230,7 @@ struct Top {
     largest: Vec<Largest>,
     /// Whether the later updates of each block stayed finite.
     finite: Vec<bool>,
+    substitution: Substitution,
 }
 
 /// The pattern-only part of a shared refactorization, and its storage.
@@ -356,11 +384,21 @@ fn elimination_tree(pattern: &Pattern<'_>) -> Result<Vec<u32>, SolverError> {
     Ok(parent)
 }
 
+/// A U value of the top's columns in a part's rows.
+struct ShareStep {
+    block: u32,
+    lane: u32,
+    /// The top's number of the column.
+    column: u32,
+    /// Pivot position of the row.
+    source: u32,
+    slot: u32,
+}
+
 /// A step or an entry of the top's columns that belongs to a part.
 #[derive(Default)]
 struct Share {
-    /// Block, lane, source column by pivot position, slot.
-    steps: Vec<(u32, u32, u32, u32)>,
+    steps: Vec<ShareStep>,
     /// Block, lane, matrix value, row by pivot position.
     entries: Vec<(u32, u32, u32, u32)>,
 }
@@ -451,6 +489,146 @@ impl TreePlan {
     }
 }
 
+impl TreePlan {
+    /// Whether solving with the factors is shared as well.
+    pub(super) fn shares_solves(&self) -> bool {
+        self.parts.len() > 1
+    }
+
+    /// Solve `A x = b` for `out`, with the arithmetic of the factorization:
+    /// every part by itself up to the top, the top, and back down.
+    pub(super) fn solve(
+        &mut self,
+        pattern: &Pattern<'_>,
+        solve: &Solve<'_>,
+        b: &[Value],
+        out: &mut [Value],
+        team: &mut WorkerTeam,
+    ) -> Result<(), SolverError> {
+        team.for_each_mut(&mut self.parts, |_, part| {
+            let own = &mut part.substitution;
+            own.load(&part.columns, solve, b);
+            own.forward(&part.columns, pattern, solve);
+        });
+        let top = &mut self.top;
+        let above = &mut top.substitution;
+        above.load(&top.columns, solve, b);
+        for part in &self.parts {
+            let below = &part.substitution.unknowns[part.columns.len()..];
+            for (&row, contribution) in part.border.iter().zip(below) {
+                above.unknowns[row as usize] += contribution;
+            }
+        }
+        above.forward(&top.columns, pattern, solve);
+        above.backward(&top.columns, pattern, solve);
+        let above = &*above;
+        team.for_each_mut(&mut self.parts, |_, part| {
+            let own = &mut part.substitution;
+            for &(column, row, slot) in &own.across {
+                own.unknowns[row as usize] -=
+                    above.unknowns[column as usize] * solve.u_vals[slot as usize];
+            }
+            own.backward(&part.columns, pattern, solve);
+        });
+        let sets = (self.parts.iter())
+            .map(|part| (&part.columns, &part.substitution))
+            .chain([(&top.columns, &top.substitution)]);
+        for (columns, set) in sets {
+            if !set.finite {
+                return Err(SolverError::Overflow);
+            }
+            for (&column, &unknown) in columns.iter().zip(&set.unknowns) {
+                out[pattern.col_perm[column as usize] as usize] = unknown;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Substitution {
+    /// `place` gives the local rows of `columns`, of which there are `size`;
+    /// of a column's U rows those that `belong` to the set are its own.
+    fn new(
+        pattern: &Pattern<'_>,
+        columns: &[u32],
+        place: &[u32],
+        size: usize,
+        belong: impl Fn(u32) -> bool,
+    ) -> Result<Self, SolverError> {
+        let mut set = Self {
+            l_ranges: vec![0],
+            above_ranges: vec![0],
+            ..Self::default()
+        };
+        for &column in columns {
+            let rows = &pattern.l_rows[pattern.l_span(column as usize)];
+            reserve_for(&mut set.l_rows, rows.len())?;
+            set.l_rows
+                .extend(rows.iter().map(|&row| place[row as usize]));
+            set.l_ranges.push(narrow(set.l_rows.len())?);
+            for slot in pattern.u_span(column as usize) {
+                let row = pattern.u_rows[slot];
+                if belong(row) {
+                    reserve_for(&mut set.above, 1)?;
+                    set.above.push(Step {
+                        column: place[row as usize],
+                        slot: narrow(slot)?,
+                    });
+                }
+            }
+            set.above_ranges.push(narrow(set.above.len())?);
+        }
+        resize_fallible(&mut set.unknowns, size, 0.0)?;
+        Ok(set)
+    }
+
+    /// The scaled right-hand side of the set's own rows, and nothing yet in
+    /// the rows beyond them.
+    fn load(&mut self, columns: &[u32], solve: &Solve<'_>, b: &[Value]) {
+        self.finite = true;
+        let (own, beyond) = self.unknowns.split_at_mut(columns.len());
+        for (unknown, &column) in own.iter_mut().zip(columns) {
+            let row = solve.row_perm[column as usize] as usize;
+            *unknown = b[row] * solve.row_scale[row];
+            self.finite &= unknown.is_finite();
+        }
+        beyond.fill(0.0);
+    }
+
+    fn forward(&mut self, columns: &[u32], pattern: &Pattern<'_>, solve: &Solve<'_>) {
+        let unknowns = self.unknowns.as_mut_slice();
+        for (local, &column) in columns.iter().enumerate() {
+            let known = unknowns[local];
+            if known != 0.0 {
+                let rows = self.l_ranges[local] as usize..self.l_ranges[local + 1] as usize;
+                let values = &solve.l_vals[pattern.l_span(column as usize)];
+                for (&row, &l) in self.l_rows[rows].iter().zip(values) {
+                    unknowns[row as usize] -= known * l;
+                }
+            }
+        }
+    }
+
+    fn backward(&mut self, columns: &[u32], pattern: &Pattern<'_>, solve: &Solve<'_>) {
+        let unknowns = self.unknowns.as_mut_slice();
+        for (local, &column) in columns.iter().enumerate().rev() {
+            let known = match solve.u_diag_recip {
+                Some(reciprocals) => unknowns[local] * reciprocals[column as usize],
+                None => unknowns[local] / solve.u_vals[pattern.u_span(column as usize).end],
+            };
+            unknowns[local] = known;
+            self.finite &= known.is_finite();
+            if known != 0.0 {
+                let steps =
+                    self.above_ranges[local] as usize..self.above_ranges[local + 1] as usize;
+                for step in &self.above[steps] {
+                    unknowns[step.column as usize] -= known * solve.u_vals[step.slot as usize];
+                }
+            }
+        }
+    }
+}
+
 /// Run `work` as compiled for 256-bit vectors where the processor has them.
 /// AVX2 has no fused multiply-add, so the arithmetic is the portable build's.
 #[inline(always)]
@@ -532,6 +710,12 @@ impl Part {
             Kernel::Sparse(Sparse::new(pattern, &columns, place, size)?)
         };
 
+        let mut substitution = Substitution::new(pattern, &columns, place, size, |_| true)?;
+        reserve_for(&mut substitution.across, share.steps.len())?;
+        (substitution.across).extend((share.steps.iter()).map(|step| {
+            let own = place[step.source as usize];
+            (step.column, own, step.slot)
+        }));
         let mut part = Self {
             columns,
             border: of_top,
@@ -543,6 +727,7 @@ impl Part {
             contributions: Vec::new(),
             solved: Vec::new(),
             outcome: Ok(Pivots::default()),
+            substitution,
         };
         part.list_visits(share, &mut kernel, place)?;
         if let Kernel::Blocks { blocks, .. } = &kernel {
@@ -567,8 +752,8 @@ impl Part {
         let own = self.columns.len();
         let mut entries = share.entries.as_slice();
         let (mut sources, mut seen) = (Vec::new(), vec![NO_SLOT; self.border.len()]);
-        for steps in share.steps.chunk_by(|a, b| a.0 == b.0) {
-            let block = steps[0].0;
+        for steps in share.steps.chunk_by(|a, b| a.block == b.block) {
+            let block = steps[0].block;
             let entries_begin = narrow(self.entries.len())?;
             let count = entries.iter().take_while(|entry| entry.0 == block).count();
             for &(_, lane, value, row) in entries.split_off(..count).unwrap_or_default() {
@@ -590,8 +775,9 @@ impl Part {
                 Kernel::Sparse(sparse) => {
                     for lane in 0..LANES as u32 {
                         ranges[lane as usize] = narrow(sparse.steps.len())?;
-                        for &(_, _, source, slot) in steps.iter().filter(|step| step.1 == lane) {
-                            let column = place[source as usize];
+                        for step in steps.iter().filter(|step| step.lane == lane) {
+                            let column = place[step.source as usize];
+                            let slot = step.slot;
                             sparse.steps.push(Step { column, slot });
                             let (begin, end, _) = sparse.l_columns[column as usize];
                             (sparse.l_rows[begin as usize..end as usize].iter())
@@ -602,9 +788,9 @@ impl Part {
                     ranges[LANES] = narrow(sparse.steps.len())?;
                 }
                 Kernel::Blocks { blocks, .. } => {
-                    for &(_, lane, source, slot) in steps {
-                        let source = place[source as usize];
-                        if blocks.note_source(source as usize, lane as usize, slot) {
+                    for step in steps {
+                        let source = place[step.source as usize];
+                        if blocks.note_source(source as usize, step.lane as usize, step.slot) {
                             sources.push(source);
                         }
                     }
@@ -1051,7 +1237,13 @@ impl Top {
                     let slot = narrow(slot)?;
                     let part = part_of[row as usize];
                     if part != TOP {
-                        (shares[part as usize].steps).push((index as u32, lane as u32, row, slot));
+                        shares[part as usize].steps.push(ShareStep {
+                            block: index as u32,
+                            lane: lane as u32,
+                            column: block.first + lane as u32,
+                            source: row,
+                            slot,
+                        });
                         continue;
                     }
                     let source = place[row as usize];
@@ -1094,6 +1286,9 @@ impl Top {
             top.updates.extend(later);
             panel.updates = begin..top.updates.len() as u32;
         }
+        top.substitution = Substitution::new(pattern, &columns, place, size, |row| {
+            part_of[row as usize] == TOP
+        })?;
         let blocks_len = blocks.blocks.len();
         resize_fallible(&mut top.work, size.saturating_mul(blocks_len), [0.0; LANES])?;
         resize_fallible(&mut top.largest, blocks_len, Largest::default())?;
@@ -1374,7 +1569,8 @@ mod tests {
     }
 
     /// Shared factors multiply back to the matrix as closely as the column
-    /// loop's do, and are the same bits for every size of team.
+    /// loop's do, their solutions satisfy it as closely, and both are the
+    /// same bits for every size of team.
     #[test]
     fn shared_factors_are_accurate_and_do_not_depend_on_the_team() {
         for (name, matrix, filled) in [
@@ -1398,7 +1594,24 @@ mod tests {
                     plan.parts.iter().all(|part| blocks(part) == filled),
                     "{name}"
                 );
-                let bits = factors(&shared);
+                let values = scaled(&matrix.2, 3);
+                let mut bits = factors(&shared);
+                let b: Vec<Value> = (0..n).map(|row| (row % 11) as Value - 5.0).collect();
+                let mut solution = Vec::new();
+                shared.solve(&b, &mut solution).unwrap();
+                bits.extend(solution.iter().map(|value| value.to_bits()));
+                let (mut left, mut gross) = (b.clone(), vec![0.0; n]);
+                for column in 0..n {
+                    for entry in matrix.0[column]..matrix.0[column + 1] {
+                        let product = values[entry] * solution[column];
+                        left[matrix.1[entry]] -= product;
+                        gross[matrix.1[entry]] += product.abs();
+                    }
+                }
+                for (row, (left, gross)) in left.iter().zip(&gross).enumerate() {
+                    let bound = 64.0 * Value::EPSILON * (gross + b[row].abs());
+                    assert!(left.abs() <= bound, "{name}: {left:e} over {bound:e}");
+                }
                 if expected.is_empty() {
                     expected = bits;
                 } else {
@@ -1407,7 +1620,6 @@ mod tests {
 
                 // |A - LU| <= gamma |L||U| holds for elimination in any order
                 // of its sums, gamma counting the sums' rounding.
-                let values = scaled(&matrix.2, 3);
                 columns.refactor(&values).unwrap();
                 for solver in [&columns, &shared] {
                     let pattern = solver.pattern();

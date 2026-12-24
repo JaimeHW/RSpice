@@ -15,7 +15,7 @@
 
 use std::ops::Range;
 
-use rspice_matrix::WorkerTeam;
+use rspice_matrix::SharedTeam;
 
 use super::*;
 use crate::NodeId;
@@ -34,9 +34,9 @@ const DEVICES_PER_LIMIT: usize = 64;
 const ROWS_PER_BATCH: usize = 512;
 /// Matrix values assembled as one piece of work.
 const VALUES_PER_BATCH: usize = 4096;
-/// Transistors that keep one more thread busy.
-#[cfg(feature = "parallel")]
-const DEVICES_PER_WORKER: usize = 32;
+/// Transistors from which sharing their load saves more than handing it out
+/// costs.
+const WORTH_SHARING: usize = 64;
 
 /// Relative to a row's summed products, twice the rounding floor the
 /// assembled system's residual test grants it: beyond this, that test would
@@ -121,7 +121,7 @@ struct SparseRows {
 
 /// The load of one transient. See the module's documentation.
 pub(super) struct Bsim4TransientLoad {
-    team: WorkerTeam,
+    team: SharedTeam,
 
     // The transistors' places, fixed for the run.
     placements: Vec<Placement>,
@@ -386,7 +386,11 @@ impl Bsim4TransientLoad {
             outside: None,
         };
         Some(Self {
-            team: WorkerTeam::new(Self::workers(engine, devices.len())),
+            team: if devices.len() < WORTH_SHARING {
+                SharedTeam::default()
+            } else {
+                matrix.team().clone()
+            },
             orders: vec![StampOrder::new(); devices.len()],
             states: vec![Bsim4ChargeState::default(); devices.len()],
             outcomes: vec![settled; devices.len().div_ceil(DEVICES_PER_BATCH)],
@@ -421,23 +425,6 @@ impl Bsim4TransientLoad {
             residual: vec![0.0; size],
             residual_formed: false,
         })
-    }
-
-    /// The threads that share a load. A run that is itself one of several on
-    /// a worker pool keeps to its own thread.
-    #[cfg(feature = "parallel")]
-    fn workers(engine: &Engine, devices: usize) -> usize {
-        if rayon::current_thread_index().is_some() {
-            return 1;
-        }
-        engine
-            .parallel_worker_count(devices.div_ceil(DEVICES_PER_WORKER))
-            .min(8)
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    fn workers(_engine: &Engine, _devices: usize) -> usize {
-        1
     }
 
     /// Take up an attempted step of `dt` to `time`.
@@ -558,78 +545,80 @@ impl Bsim4TransientLoad {
             pieces.push(Piece::Capacitors { first, currents });
         }
 
-        self.team.for_each_mut(&mut pieces, |_, piece| match piece {
-            Piece::Devices {
-                first,
-                devices,
-                orders,
-                states,
-                values,
-                affine,
-                products,
-                currents,
-                outcome,
-            } => {
-                **outcome = BatchOutcome {
-                    converged: true,
-                    unlimited: true,
-                    charged: true,
-                    outside: None,
-                };
-                values.fill(0.0);
-                affine.fill(0.0);
-                products.fill(0.0);
-                let origin = placements[*first];
-                for (local, device) in devices.iter_mut().enumerate() {
-                    let index = *first + local;
-                    let (from, to) = (placements[index], placements[index + 1]);
-                    let own_rows = from.rows - origin.rows..to.rows - origin.rows;
-                    let own_values =
-                        from.positions - origin.positions..to.positions - origin.positions;
-                    device.update(solution);
-                    outcome.converged &= device.is_converged(criteria);
-                    outcome.unlimited &= device.is_linearized_at(solution);
-                    let own_positions = &positions[from.positions..to.positions];
-                    let mut stamper = DeviceStamper {
-                        first_row: from.rows,
-                        rows: &rows[from.rows..to.rows],
-                        positions: own_positions,
-                        order: &mut orders[local],
-                        cursor: 0,
-                        values: &mut values[own_values.clone()],
-                        affine: &mut affine[own_rows],
-                        outside: &mut outcome.outside,
+        self.team
+            .lock()
+            .for_each_mut(&mut pieces, |_, piece| match piece {
+                Piece::Devices {
+                    first,
+                    devices,
+                    orders,
+                    states,
+                    values,
+                    affine,
+                    products,
+                    currents,
+                    outcome,
+                } => {
+                    **outcome = BatchOutcome {
+                        converged: true,
+                        unlimited: true,
+                        charged: true,
+                        outside: None,
                     };
-                    device.stamp_nonlinear(solution, &mut stamper, &mut []);
-                    let state = Engine::stamp_bsim4_companion(
-                        device,
-                        index,
-                        solution,
-                        step,
-                        history,
-                        false,
-                        &mut stamper,
-                    );
-                    outcome.charged &= state.is_some();
-                    states[local] = state.unwrap_or_default();
-                    for (position, value) in own_positions.iter().zip(&values[own_values]) {
-                        products[position.row as usize - origin.rows] +=
-                            value * solution[position.column as usize];
+                    values.fill(0.0);
+                    affine.fill(0.0);
+                    products.fill(0.0);
+                    let origin = placements[*first];
+                    for (local, device) in devices.iter_mut().enumerate() {
+                        let index = *first + local;
+                        let (from, to) = (placements[index], placements[index + 1]);
+                        let own_rows = from.rows - origin.rows..to.rows - origin.rows;
+                        let own_values =
+                            from.positions - origin.positions..to.positions - origin.positions;
+                        device.update(solution);
+                        outcome.converged &= device.is_converged(criteria);
+                        outcome.unlimited &= device.is_linearized_at(solution);
+                        let own_positions = &positions[from.positions..to.positions];
+                        let mut stamper = DeviceStamper {
+                            first_row: from.rows,
+                            rows: &rows[from.rows..to.rows],
+                            positions: own_positions,
+                            order: &mut orders[local],
+                            cursor: 0,
+                            values: &mut values[own_values.clone()],
+                            affine: &mut affine[own_rows],
+                            outside: &mut outcome.outside,
+                        };
+                        device.stamp_nonlinear(solution, &mut stamper, &mut []);
+                        let state = Engine::stamp_bsim4_companion(
+                            device,
+                            index,
+                            solution,
+                            step,
+                            history,
+                            false,
+                            &mut stamper,
+                        );
+                        outcome.charged &= state.is_some();
+                        states[local] = state.unwrap_or_default();
+                        for (position, value) in own_positions.iter().zip(&values[own_values]) {
+                            products[position.row as usize - origin.rows] +=
+                                value * solution[position.column as usize];
+                        }
+                    }
+                    for ((current, affine), product) in
+                        currents.iter_mut().zip(&**affine).zip(&**products)
+                    {
+                        *current = affine - product;
                     }
                 }
-                for ((current, affine), product) in
-                    currents.iter_mut().zip(&**affine).zip(&**products)
-                {
-                    *current = affine - product;
+                Piece::Resistors { first, currents } => {
+                    resistor_currents(resistors, *first, solution, currents);
                 }
-            }
-            Piece::Resistors { first, currents } => {
-                resistor_currents(resistors, *first, solution, currents);
-            }
-            Piece::Capacitors { first, currents } => {
-                capacitor_currents(capacitors, *first, solution, step, currents);
-            }
-        });
+                Piece::Capacitors { first, currents } => {
+                    capacitor_currents(capacitors, *first, solution, step, currents);
+                }
+            });
         circuit.add_device_evaluation(clock);
     }
 
@@ -667,16 +656,18 @@ impl Bsim4TransientLoad {
         let mut ranges: Vec<_> = (self.value_ranges.iter())
             .map(|range| (range, take(&mut rest, range.values.len())))
             .collect();
-        self.team.for_each_mut(&mut ranges, |_, (range, values)| {
-            values.copy_from_slice(&base[range.values.clone()]);
-            for entry in range.touched.clone() {
-                let own = touched_start[entry] as usize..touched_start[entry + 1] as usize;
-                let value = &mut values[touched[entry] as usize - range.values.start];
-                for &position in &touched_positions[own] {
-                    *value += device_values[position as usize];
+        self.team
+            .lock()
+            .for_each_mut(&mut ranges, |_, (range, values)| {
+                values.copy_from_slice(&base[range.values.clone()]);
+                for entry in range.touched.clone() {
+                    let own = touched_start[entry] as usize..touched_start[entry + 1] as usize;
+                    let value = &mut values[touched[entry] as usize - range.values.start];
+                    for &position in &touched_positions[own] {
+                        *value += device_values[position as usize];
+                    }
                 }
-            }
-        });
+            });
         // A stamp the pattern has no place for is the matrix's error to
         // report, as it is for a stamp made directly.
         for (row, column) in self.outcomes.iter().filter_map(|outcome| outcome.outside) {
@@ -705,6 +696,7 @@ impl Bsim4TransientLoad {
             .map(|residual| (residual, Balance::Within))
             .collect();
         self.team
+            .lock()
             .for_each_mut(&mut batches, |batch, (residual, balance)| {
                 for (local, residual) in residual.iter_mut().enumerate() {
                     let row = batch * ROWS_PER_BATCH + local;
@@ -837,7 +829,7 @@ impl Bsim4TransientLoad {
         };
         let (states, tested) = (&self.states, &self.tested_charges);
         let mut limits = vec![None; states.len().div_ceil(DEVICES_PER_LIMIT)];
-        self.team.for_each_mut(&mut limits, |batch, limit| {
+        self.team.lock().for_each_mut(&mut limits, |batch, limit| {
             let first = batch * DEVICES_PER_LIMIT;
             *limit = (first..states.len().min(first + DEVICES_PER_LIMIT))
                 .filter_map(|index| {
