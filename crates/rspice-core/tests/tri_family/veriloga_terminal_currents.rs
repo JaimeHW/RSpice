@@ -1480,6 +1480,10 @@ fn a_deck_naming_every_device_current_is_metered_in_linear_time() {
     .expect("bug_507 parses");
     let engine = Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        // The archived Xyce 7.10 solar cell uses SPICE3 k/q. With SI
+        // constants the diode bias shift changes the differences between
+        // neighboring node voltages measured by the resistor currents.
+        diode_constants: rspice_core::config::DiodeConstants::Spice3,
         ..SimulationConfig::default()
     });
     let abort = Deadline(Instant::now());
