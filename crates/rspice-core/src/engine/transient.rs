@@ -32,7 +32,7 @@ pub use shell_codec::{TRANSIENT_SHELL_ANNOTATION, decode_transient_shell, encode
 pub use sink_route::{SinkTransient, TransientLeadPower};
 // Only the unit tests below construct these records directly; the
 // production paths in this module receive them already built.
-use crate::circuit::{SolutionDependentCompanionStep, SourceTimeSide};
+use crate::circuit::{AnalogEventLanding, SolutionDependentCompanionStep, SourceTimeSide};
 #[cfg(test)]
 use crate::device::DistributedRlgc;
 use crate::device::semiconductor::{
@@ -258,10 +258,9 @@ fn xyce_iteration_retry_timestep(rejected_dt: Value, hard_min_dt: Value, max_dt:
     (rejected_dt * 0.125).clamp(hard_min_dt, max_dt)
 }
 
-/// The exact target the stepper lands on next, whether a Verilog-A analog
-/// event owns it rather than a discrete activation
-/// ([`BreakpointLanding::AnalogModelEvent`]), and whether a discrete activation
-/// is among the instants it serves.
+/// The exact target the stepper lands on next, what its point holds of the
+/// Verilog-A analog events that own it (`None` where only discrete activations
+/// do), and whether a discrete activation is among the instants it serves.
 ///
 /// `origin` is the fresh run's fold at time zero, where an HDL activation
 /// inside the floor is landed too (`circuit::ActivationLanes::origin_landing`).
@@ -272,7 +271,7 @@ fn accepted_veriloga_event_time(
     hard_min_dt: Value,
     (stop_time, max_step): (Value, Value),
     next_breakpoint: Option<Value>,
-) -> Result<(Option<Value>, bool, bool), SimulationError> {
+) -> Result<(Option<Value>, Option<AnalogEventLanding>, bool), SimulationError> {
     // The HDL lane below answers with the first activation the analog side
     // can see, which the wheel finds by running ahead of this point.
     circuit.run_hdl_ahead(hdl_reach(accepted_time, stop_time, max_step))?;
@@ -317,7 +316,7 @@ fn accepted_veriloga_event_time(
         .chain(activation)
         .reduce(Value::min)
     else {
-        return Ok((None, false, false));
+        return Ok((None, None, false));
     };
     // One instant, one landing. The analog event, the discrete activation and
     // the next breakpoint are folded by the rule the physical clocks are
@@ -354,15 +353,16 @@ fn accepted_veriloga_event_time(
                 .reduce(Value::min))
         },
     )?;
+    let landing =
+        landed_veriloga_event_time(floor_grid, target, accepted_time, hard_min_dt, stop_time)?;
+    let held = analog_event
+        .filter(|event| *event <= target)
+        .map(|_| circuit.veriloga_event_landing(landing))
+        .transpose()
+        .map_err(SimulationError::Circuit)?;
     Ok((
-        Some(landed_veriloga_event_time(
-            floor_grid,
-            target,
-            accepted_time,
-            hard_min_dt,
-            stop_time,
-        )?),
-        analog_event.is_some_and(|event| event <= target),
+        Some(landing),
+        held,
         activation.is_some_and(|activation| activation <= target),
     ))
 }
@@ -6643,9 +6643,9 @@ impl Engine {
         // It is reconstructed from t=0/checkpoint state below and replaced
         // only after another atomic Verilog-A acceptance.
         let mut pending_veriloga_event_time: Option<Value> = None;
-        // Whether that target is a Verilog-A analog event, whose body runs in
-        // the solve that lands on it, rather than a discrete activation.
-        let mut pending_analog_model_event = false;
+        // What the point at that target holds of the Verilog-A analog events
+        // that own it; `None` where only discrete activations do.
+        let mut pending_analog_model_event: Option<AnalogEventLanding> = None;
         // Whether a discrete activation is among the instants that target
         // serves: the fold reached it from one.
         let mut pending_landing_serves_activation = false;
@@ -10038,7 +10038,7 @@ impl Engine {
             let landing_only = exact_device_event_time.is_some_and(|time| {
                 Some(time) == pending_veriloga_event_time
                     && pending_landing_serves_activation
-                    && !pending_analog_model_event
+                    && pending_analog_model_event.is_none()
                     && breakpoints.lands_without_restart(time)
             });
             let landed_device_event = exact_device_event_time.is_some() && !landing_only;
@@ -10051,7 +10051,7 @@ impl Engine {
                         stop_time: tstop,
                         model_event: exact_device_event_time
                             .filter(|time| Some(*time) == pending_veriloga_event_time)
-                            .map(|_| pending_analog_model_event),
+                            .and(pending_analog_model_event),
                     },
                 )
             } else {
@@ -10367,7 +10367,7 @@ impl Engine {
                             super::analog_tasks::TransientModelCandidate {
                                 finish: None,
                                 refinement_time: None,
-                                analog_event_root: false,
+                                analog_event_root: None,
                                 discontinuity: false,
                             }
                         };
@@ -10379,7 +10379,7 @@ impl Engine {
                         for event in [code_model_event, conduction_change].into_iter().flatten() {
                             if model_candidate.refinement_time.is_none_or(|root| event < root) {
                                 model_candidate.refinement_time = Some(event);
-                                model_candidate.analog_event_root = false;
+                                model_candidate.analog_event_root = None;
                             }
                         }
                         // A root the solver cannot separate from the accepted
@@ -10422,7 +10422,7 @@ impl Engine {
                             // The root lies before this candidate's end: the
                             // bracket the step after an unresolved landing
                             // resumes in.
-                            if model_candidate.analog_event_root {
+                            if model_candidate.analog_event_root.is_some() {
                                 veriloga_chase_root_bound = Some(match veriloga_chase_root_bound {
                                     Some(bound) if bound > accepted_time => {
                                         bound.min(candidate_time)
@@ -10542,6 +10542,30 @@ impl Engine {
                                 step_trap_order,
                             );
                             timestep.force_step(refinement_dt);
+                            restore_rejected_transient_nonlinear_state!();
+                            total_middle_nanos += $phase_start.elapsed().as_nanos();
+                            continue;
+                        }
+                        // A crossing whose root is an event landing itself is
+                        // found by the landing's own solve, not before it.
+                        // Where its module turned with it, the landing holds
+                        // the change after all, and the same step is solved
+                        // again at the order such a landing takes.
+                        if landed_device_event
+                            && breakpoint_landing == BreakpointLanding::Smooth
+                            && pending_analog_model_event == Some(AnalogEventLanding::LeftLimit)
+                            && Self::step_trapezoidal_order(
+                                run_method,
+                                trap_order,
+                                Self::breakpoint_landing_forces_order_one(
+                                    self.config.spice_dialect,
+                                    BreakpointLanding::AnalogModelEvent,
+                                ),
+                            ) < step_trap_order
+                            && circuit.veriloga_candidate_holds_event_change()
+                        {
+                            pending_analog_model_event = Some(AnalogEventLanding::MayHoldChange);
+                            timestep.force_step(dt);
                             restore_rejected_transient_nonlinear_state!();
                             total_middle_nanos += $phase_start.elapsed().as_nanos();
                             continue;

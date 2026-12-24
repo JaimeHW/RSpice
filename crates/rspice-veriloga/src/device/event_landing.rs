@@ -92,6 +92,14 @@ impl VerilogADevice {
     pub fn equations_step_in_place(&self) -> bool {
         self.facts.in_place_steps(&self.model).equations
     }
+
+    /// Whether the evaluation just made found an analog event at its own point
+    /// and an equation can have turned with it there. A crossing whose root
+    /// falls on a landing chosen for something else is known only so: it asks
+    /// for no refinement.
+    pub fn found_event_in_place(&self) -> bool {
+        self.context.deferred_an_event() && self.equations_step_in_place()
+    }
 }
 
 /// How a value of one trial moves as its endpoint nears the landing.

@@ -16,17 +16,20 @@ pub(super) enum BreakpointLanding {
     /// left limit; a built-in D/A converter holds its level from before an
     /// edge on the edge's own point. A mixed module processes digital events
     /// separately from the incoming solve, so their assignments act on the
-    /// outgoing step. Ramps, PWL corners and converter transitions only
-    /// turn there. Whatever changes at the breakpoint changes in the step
-    /// that leaves it, so the landing interval is smooth.
+    /// outgoing step. A Verilog-A `timer`, `cross` or `above` body runs after
+    /// the solve of its own point, and an `absdelay` arrival is read there at
+    /// its left limit. Ramps, PWL corners, converter transitions and the
+    /// corners of `transition`, `slew` and `zi_*` only turn there. Whatever
+    /// changes at the breakpoint changes in the step that leaves it, so the
+    /// landing interval is smooth.
     Smooth,
-    /// A Verilog-A analog event owns the landing point: a `timer`, a
-    /// `cross`/`above` root, a scheduled `transition`/`zi_*` corner, or the
-    /// stop time of a deck where a `@(final_step)` body writes a value a
-    /// contribution reads (`CircuitData::veriloga_final_step_feeds_equations`).
-    /// A timer or crossing runs in the deferred event pass. Its breakpoint
-    /// shares this channel with corners that may affect the landing solve,
-    /// so the stepper conservatively uses order one for the whole channel.
+    /// A Verilog-A analog event whose change the landing solve can hold
+    /// ([`AnalogEventLanding::MayHoldChange`]): the module reads a condition
+    /// on time or on the solution outside the event's body, a `transition` or
+    /// `zi_*` sample there has no duration, or the landing lies past a corner.
+    /// The stop time of a deck where a `@(final_step)` body writes a value a
+    /// contribution reads (`CircuitData::veriloga_final_step_feeds_equations`)
+    /// is one too: that body runs in the solve itself.
     AnalogModelEvent,
     /// A corner of a behavioral expression's own clock owns the landing point:
     /// a B-source or capacitor expression of `time`, or a switch's control
@@ -45,10 +48,9 @@ pub(super) enum BreakpointLanding {
 pub(super) struct LandingClock {
     pub(super) step_time: Value,
     pub(super) stop_time: Value,
-    /// `Some` when the step lands on the exact target of the Verilog-A and
-    /// discrete event lanes, holding whether an analog event owns that target
-    /// rather than a discrete activation.
-    pub(super) model_event: Option<bool>,
+    /// What the landing holds of the Verilog-A analog events that own it;
+    /// `None` when none does, as where a discrete activation is landed.
+    pub(super) model_event: Option<AnalogEventLanding>,
 }
 
 /// Pre-resolved matrix slots for one two-terminal companion branch.
@@ -643,7 +645,7 @@ impl Engine {
         breakpoints: &BreakpointManager,
         clock: LandingClock,
     ) -> BreakpointLanding {
-        if clock.model_event == Some(true) {
+        if clock.model_event == Some(AnalogEventLanding::MayHoldChange) {
             return BreakpointLanding::AnalogModelEvent;
         }
         if clock.step_time == clock.stop_time && circuit.veriloga_final_step_feeds_equations() {

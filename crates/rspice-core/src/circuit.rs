@@ -123,7 +123,7 @@ mod net_kind;
 mod passive_leads;
 mod resistor_conditioning;
 mod scheduler;
-pub(crate) use scheduler::{Activation, ActivationLanes, ModelDiscontinuity};
+pub(crate) use scheduler::{Activation, ActivationLanes, AnalogEventLanding, ModelDiscontinuity};
 mod xspice_dispatch;
 pub(crate) use net_kind::{NetKind, NetKinds};
 mod nonlinear;

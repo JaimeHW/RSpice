@@ -30,6 +30,7 @@ mod coupled_tests;
 mod published_nets;
 pub(super) use published_nets::PublishedHdlNets;
 
+use super::AnalogEventLanding;
 use super::converter_findings::{ThresholdFinding, ThresholdFindingKind};
 use super::external_models::{XspiceCompanionPolicy, XspiceDigitalBindings};
 use super::scheduler::{Candidate, MAX_BOUNDARY_SETTLE_PASSES, TrialKind, named, shared_error};
@@ -121,7 +122,11 @@ impl MixedInspectionRecord {
 #[derive(Default)]
 pub(super) struct AnalogRefinement {
     pub time: Option<Value>,
-    pub crossing: bool,
+    crossing: bool,
+    /// Some device with a root in the interval can turn in the solve that
+    /// lands on it. Two devices that watch one signal compute one root a few
+    /// ulps apart, so every such device counts, not the earliest alone.
+    turns_in_place: bool,
 }
 
 impl AnalogRefinement {
@@ -137,6 +142,7 @@ impl AnalogRefinement {
             self.time = Some(time);
             self.crossing = true;
         }
+        self.turns_in_place |= root.is_some() && device.equations_step_in_place();
         if let Some(time) = corner
             && self.time.is_none_or(|previous| time < previous)
         {
@@ -144,6 +150,13 @@ impl AnalogRefinement {
             self.crossing = false;
         }
         Ok(root.is_some() || corner.is_some())
+    }
+
+    /// What the landing on [`Self::time`] holds of the crossing it is a root
+    /// of; `None` where it is a transition's corner.
+    pub fn event(&self) -> Option<AnalogEventLanding> {
+        self.crossing
+            .then(|| AnalogEventLanding::holding_if(self.turns_in_place))
     }
 }
 
@@ -162,7 +175,7 @@ fn record_inspection(
     if refinement.is_some() {
         return Some(MixedCandidateInspection {
             refinement,
-            analog_event_root: false,
+            analog_event_root: None,
             discontinuity: false,
         });
     }
@@ -186,7 +199,7 @@ fn record_inspection(
     }
     Some(MixedCandidateInspection {
         refinement: refinement.time,
-        analog_event_root: refinement.crossing,
+        analog_event_root: refinement.event(),
         discontinuity,
     })
 }
@@ -197,10 +210,10 @@ pub(crate) struct MixedCandidateInspection {
     /// The earliest root strictly inside the candidate's interval that the
     /// solver is asked to land on.
     pub(crate) refinement: Option<Value>,
-    /// Whether that root is an analog block's own `cross`/`above` event, whose
-    /// body runs in the solve that lands on it, rather than an A/D converter's
-    /// threshold crossing, which only the discrete half reads.
-    pub(crate) analog_event_root: bool,
+    /// What a landing on that root holds, where it is an analog block's own
+    /// `cross`/`above` event; `None` for an A/D converter's threshold
+    /// crossing, which only the discrete half reads.
+    pub(crate) analog_event_root: Option<AnalogEventLanding>,
     /// Some host's electrical change at the candidate cannot be compared with
     /// smooth history (its `candidate_discontinuity`).
     pub(crate) discontinuity: bool,
@@ -1665,7 +1678,7 @@ impl CircuitData {
             if refinement.is_some() {
                 return Ok(MixedCandidateInspection {
                     refinement,
-                    analog_event_root: false,
+                    analog_event_root: None,
                     discontinuity: false,
                 });
             }
@@ -1719,7 +1732,7 @@ impl CircuitData {
             }
             Ok(MixedCandidateInspection {
                 refinement: refinement.time,
-                analog_event_root: refinement.crossing,
+                analog_event_root: refinement.event(),
                 discontinuity,
             })
         })()

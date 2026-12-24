@@ -1,6 +1,7 @@
 //! Host delivery and model completion at public analysis boundaries.
 
 use super::{Engine, SimulationError};
+use crate::circuit::AnalogEventLanding;
 use crate::{
     AbortSignal, CircuitData, ModelFinish, ModelFinishPoint, ModelFinishSource, ModelFinishTask,
 };
@@ -9,10 +10,10 @@ use rspice_veriloga_runtime::{AnalogTaskArgument, AnalogTaskEvent, AnalogTaskKin
 pub(super) struct TransientModelCandidate {
     pub finish: Option<ModelFinish>,
     pub refinement_time: Option<f64>,
-    /// `refinement_time` is a Verilog-A analog event's own root (`cross`,
-    /// `above`), whose body runs in the solve that lands on it, rather than a
-    /// mixed module's A/D threshold crossing.
-    pub analog_event_root: bool,
+    /// What a landing on `refinement_time` holds, where that is a Verilog-A
+    /// analog event's own root (`cross`, `above`); `None` for a mixed module's
+    /// A/D threshold crossing.
+    pub analog_event_root: Option<AnalogEventLanding>,
     pub discontinuity: bool,
 }
 
@@ -595,7 +596,7 @@ impl Engine {
         recorded: Option<crate::circuit::MixedInspectionRecord>,
     ) -> Result<TransientModelCandidate, SimulationError> {
         let point = ModelFinishPoint::Transient { time };
-        let (refinement_time, analog_crossing) = circuit
+        let (refinement_time, analog_event) = circuit
             .veriloga_event_refinement_time()
             .map_err(SimulationError::Circuit)?;
         let mut candidate = None;
@@ -637,7 +638,7 @@ impl Engine {
             )
         };
         #[cfg(not(feature = "veriloga"))]
-        let (mixed_refinement_time, mixed_event_root, mixed_discontinuity) = (None, false, false);
+        let (mixed_refinement_time, mixed_event_root, mixed_discontinuity) = (None, None, false);
         #[cfg(not(feature = "veriloga"))]
         let _ = (
             abort,
@@ -658,10 +659,16 @@ impl Engine {
             .flatten()
             .reduce(f64::min);
         // On a tie the analog event's body runs at the landing all the same.
-        let analog_event_root = refinement_time.is_some_and(|root| {
-            (analog_crossing && analog_refinement_time == Some(root))
-                || (mixed_event_root && mixed_refinement_time == Some(root))
-        });
+        // Roots a few ulps apart are one crossing, so both halves say what the
+        // landing holds, whichever root it takes.
+        let analog_event_root = [
+            (analog_event, analog_refinement_time),
+            (mixed_event_root, mixed_refinement_time),
+        ]
+        .into_iter()
+        .any(|(event, root)| event.is_some() && root == refinement_time)
+        .then(|| analog_event.max(mixed_event_root))
+        .flatten();
         if candidate.is_some() && refinement_time.is_none() {
             circuit
                 .validate_nonmixed_model_acceptance()

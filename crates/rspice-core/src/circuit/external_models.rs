@@ -5425,10 +5425,13 @@ impl CircuitData {
     }
 
     /// Earliest interior root or transition corner requested by the final
-    /// evaluation, and whether a crossing body will run at that time.
-    pub(crate) fn veriloga_event_refinement_time(&self) -> Result<(Option<Value>, bool), String> {
+    /// evaluation, and what a landing there holds of the crossing whose body
+    /// runs at that time, if one does.
+    pub(crate) fn veriloga_event_refinement_time(
+        &self,
+    ) -> Result<(Option<Value>, Option<super::AnalogEventLanding>), String> {
         #[cfg(not(feature = "veriloga"))]
-        return Ok((None, false));
+        return Ok((None, None));
 
         #[cfg(feature = "veriloga")]
         {
@@ -5441,7 +5444,7 @@ impl CircuitData {
                     )
                 })?;
             }
-            Ok((refinement.time, refinement.crossing))
+            Ok((refinement.time, refinement.event()))
         }
     }
 
@@ -5464,6 +5467,19 @@ impl CircuitData {
             let _ = step_start;
             false
         }
+    }
+
+    /// Whether the candidate just evaluated found a Verilog-A event at its own
+    /// point and can hold the event's change
+    /// (`VerilogADevice::found_event_in_place`).
+    pub(crate) fn veriloga_candidate_holds_event_change(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        {
+            self.veriloga_analog_devices()
+                .any(|device| device.found_event_in_place())
+        }
+        #[cfg(not(feature = "veriloga"))]
+        false
     }
 
     /// Earliest instant strictly between `accepted` and `candidate` where some
@@ -5517,6 +5533,33 @@ impl CircuitData {
         }
 
         Ok(earliest)
+    }
+
+    /// What the point at `landing` holds of the runtime events
+    /// [`Self::veriloga_transient_event_time`] answers with that are due by
+    /// it. The most cautious of them decides.
+    pub(crate) fn veriloga_event_landing(
+        &self,
+        landing: Value,
+    ) -> Result<super::AnalogEventLanding, String> {
+        #[cfg(feature = "veriloga")]
+        for device in self.veriloga_analog_devices() {
+            let held = device.try_transient_event_time().and_then(|target| {
+                Ok(target.is_some_and(|target| target <= landing)
+                    && device.landing_can_hold_event_change(landing)?)
+            });
+            if held.map_err(|error| {
+                format!(
+                    "Verilog-A device '{}' event landing failed: {error}",
+                    device.name
+                )
+            })? {
+                return Ok(super::AnalogEventLanding::MayHoldChange);
+            }
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = landing;
+        Ok(super::AnalogEventLanding::LeftLimit)
     }
 
     /// The earliest activation any scheduler the engine lands points for has

@@ -39,6 +39,32 @@ fn activation_at(seconds: Value) -> Option<Instant> {
     Instant::from_seconds(seconds)
 }
 
+/// What the point a step lands on holds of the Verilog-A analog events due
+/// there, the more cautious last, so the larger of two is what a point both
+/// are due at holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AnalogEventLanding {
+    /// The left limit: every change the events make acts from the step that
+    /// leaves the point.
+    LeftLimit,
+    /// Possibly their change
+    /// (`VerilogADevice::landing_can_hold_event_change`).
+    #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+    MayHoldChange,
+}
+
+impl AnalogEventLanding {
+    /// [`Self::MayHoldChange`] where `held`, otherwise [`Self::LeftLimit`].
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn holding_if(held: bool) -> Self {
+        if held {
+            Self::MayHoldChange
+        } else {
+            Self::LeftLimit
+        }
+    }
+}
+
 /// What an accepted point's models did to the equations the analog solver
 /// integrates, loosest first, so the larger of two is what a point that saw
 /// both did.
