@@ -113,7 +113,8 @@ fn sampled(
             .iter()
             .zip(&shifted.injections)
             .all(|(injection, other)| injection.gain.im == 0.0 && other.gain == injection.gain);
-    if !steady && !(process.affine_gains && analysis == "pnoise") {
+    let folded = process.affine_gains && analysis == "pnoise";
+    if !(steady || folded) {
         return Err(refused(
             process,
             analysis,
