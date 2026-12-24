@@ -4033,7 +4033,10 @@ mod tests {
         // stops 1.8e-6 V short of the root (the IS it solves is 1.99985e-14),
         // inside its Newton tolerance; RSpice solves the root.
         assert_eq!(points.len(), 2);
-        for (point, expected) in points.iter().zip([6.294409821228587e-01, 6.126602046208569e-01]) {
+        for (point, expected) in points
+            .iter()
+            .zip([6.294409821228587e-01, 6.126602046208569e-01])
+        {
             let actual = point
                 .result
                 .try_voltage_named("2")

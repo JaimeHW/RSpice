@@ -576,10 +576,11 @@ X5 n5 n1 vdd inv
 fn input_profile_keeps_resolved_experiment_separate_from_provenance() {
     use rspice_core::config::NumericalPolicy;
     use rspice_core::{Engine, Netlist};
+    type ResolvedModel = (String, String, Vec<(String, f64)>);
     #[derive(Debug, PartialEq)]
     struct Experiment {
         topology: Vec<(String, Vec<String>, String)>,
-        models: Vec<(String, String, Vec<(String, f64)>)>,
+        models: Vec<ResolvedModel>,
         initial: Vec<(String, Option<String>, f64)>,
         commands: Vec<String>,
         measurements: Vec<(String, String)>,

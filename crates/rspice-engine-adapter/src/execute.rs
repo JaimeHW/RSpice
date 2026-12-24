@@ -716,8 +716,7 @@ mod cloud_limit_tests {
             "cloud\n.options rspice_dialect=xyce\nR1 out 0 1k\n.op\n.end\n",
             &rspice_core::NoAbort,
         )
-        .err()
-        .expect("the wire has no override warning channel");
+        .expect_err("the wire has no override warning channel");
         let super::EngineResponse::Failed {
             failure_code,
             failure_detail,

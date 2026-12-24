@@ -757,7 +757,8 @@ fn level1_junction_current(branch: &str, temp_c: f64, k_over_q: f64) -> f64 {
 #[test]
 fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
     use rspice_core::engine::SpiceDialect;
-    let cases: [(&str, f64, &[(&str, f64)]); 2] = [
+    type TemperatureCase<'a> = (&'a str, f64, &'a [(&'a str, f64)]);
+    let cases: [TemperatureCase<'_>; 2] = [
         (
             LEVEL1_AT_100,
             100.0,
