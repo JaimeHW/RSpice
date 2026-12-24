@@ -9,10 +9,55 @@ use crate::netlist::{SpiceInputProfile, SpiceProfileDeclaration};
 pub(crate) struct Declaration {
     pub(crate) profile: Option<SpiceInputProfile>,
     source_line: usize,
+    repeat_line: usize,
+    statistics_line: usize,
     line: usize,
     pub(super) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistics: Option<StatisticalParamMode>,
     pub(super) repeat: Option<crate::netlist::ExpTrainDialect>,
+}
+
+impl Declaration {
+    /// A prepared study re-reads its executable snapshot as a single deck.
+    /// Without the source events, a child's setting becomes a root option.
+    /// Accept equivalent declarations and refuse any change of reading.
+    pub(crate) fn check_text_expansion(
+        self,
+        root: Self,
+        path: &std::path::Path,
+    ) -> Result<(), ParseError> {
+        let profile = root.profile.unwrap_or_default();
+        let source = root.source.or(profile.source());
+        let repeat = root.repeat.unwrap_or(profile.repeat());
+        let conflict = if self.profile.is_some_and(|local| local != profile) {
+            Some(("RSPICE_DIALECT", self.line))
+        } else if self.source.is_some() && self.source != source {
+            Some(("RSPICE_SOURCE", self.source_line))
+        } else if self.repeat.is_some_and(|local| local != repeat) {
+            Some(("RSPICE_EXP_REPEAT", self.repeat_line))
+        } else if self.statistics.is_some() && self.statistics != root.statistics {
+            Some(("RSPICE_STATISTICS", self.statistics_line))
+        } else if self.profile.is_some()
+            && (self.source.or(profile.source()) != source
+                || self.repeat.unwrap_or(profile.repeat()) != repeat)
+        {
+            // An explicit profile resets any inherited source/repeat overrides.
+            Some(("RSPICE_DIALECT", self.line))
+        } else {
+            None
+        };
+        if let Some((key, line)) = conflict {
+            return Err(ParseError::UnsupportedCapability {
+                origin: NetlistSourceLocation::in_file(path, line),
+                capability: "netlist.scoped_input_expansion",
+                instance: None,
+                detail: format!(
+                    "{key} changes the reading of this include. A single expanded text deck cannot preserve that file's scope. Use rspice run on the original deck or use one input profile throughout."
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn expression_dialect(dialect: SpiceDialect) -> ExpressionDialect {
@@ -220,10 +265,12 @@ fn scan_declaration(
                     }
                     "RSPICE_EXP_REPEAT" => {
                         declared.repeat = exp_train_dialect_named(value);
+                        declared.repeat_line = line;
                         None
                     }
                     "RSPICE_STATISTICS" => {
                         declared.statistics = statistical_mode_named(value);
+                        declared.statistics_line = line;
                         None
                     }
                     _ => SpiceInputProfile::named(value),

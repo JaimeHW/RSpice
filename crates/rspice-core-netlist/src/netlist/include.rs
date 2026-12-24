@@ -1359,7 +1359,9 @@ impl IncludeProcessor {
     /// The text is a deck in its own right, read again without its path, so
     /// a native Spectre root, which has no title line, is given its title as
     /// its first line: read that way, the text reads as the root reads with
-    /// its path, and no statement is taken for a title.
+    /// its path, and no statement is taken for a title. An included file that
+    /// changes the input profile needs a source-aware parse. Refuse to turn
+    /// its local option into a global one in an executable text snapshot.
     pub fn expand_content_rewriting(
         &mut self,
         content: &str,
@@ -1424,7 +1426,17 @@ impl IncludeProcessor {
                 lines.push(&NetlistSourceLocation::in_file(current_path, 0));
             }
         }
+        let mut root = None;
         for item in &expanded.items {
+            if let ExpandedSourceItem::EnterSource { path, declaration } = item {
+                if let Some(root) = root {
+                    if let Some(declaration) = declaration {
+                        declaration.check_text_expansion(root, path)?;
+                    }
+                } else {
+                    root = Some(declaration.unwrap_or_default());
+                }
+            }
             if let ExpandedSourceItem::Line { text, origin } = item {
                 let rewritten = rewrite(origin, text);
                 let text = rewritten.as_deref().unwrap_or(text);
@@ -2943,6 +2955,52 @@ mod tests {
         );
         assert_eq!(offered.len(), plain.lines().count(), "{offered:?}");
         assert_eq!(processor.resolved_dependencies().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn executable_snapshots_refuse_to_promote_local_input_options() {
+        let dir = unique_include_temp_dir("snapshot-grammar");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("study.cir");
+        let library = dir.join("parts.lib");
+        let deck = "study\n.lib parts.lib tt\n.param p={log(100)}\n.end\n";
+        for marker in [
+            "rspice_dialect=xyce",
+            "rspice_source=ltspice",
+            "rspice_exp_repeat=ltspice",
+            "rspice_statistics=nominal",
+        ] {
+            std::fs::write(
+                &library,
+                format!(".lib tt\n.options reltol=1e-3\n+ {marker}\nR1 a 0 1k\n.endl tt\n"),
+            )
+            .unwrap();
+            let parsed = crate::netlist::Netlist::parse_with_path(deck, &root).unwrap();
+            assert_eq!(parsed.params.get("p"), Some(100f64.ln()));
+            let error = IncludeProcessor::new(&dir)
+                .expand_content_rewriting(deck, &root, &mut |_, _| None)
+                .unwrap_err();
+            let ParseError::UnsupportedCapability {
+                origin, capability, ..
+            } = error
+            else {
+                panic!("expected unsupported scope for {marker}: {error}");
+            };
+            assert_eq!(capability, "netlist.scoped_input_expansion");
+            assert!(origin.path.unwrap().ends_with("parts.lib"));
+            assert_eq!(origin.line, 3);
+        }
+        // Empty or equivalent child settings and unread sections are safe.
+        std::fs::write(&library,
+            ".lib ff\n.options rspice_dialect=ltspice\n.endl ff\n.lib tt\n.options rspice_dialect=xyce\n.endl tt\n"
+        ).unwrap();
+        let same = deck.replace("study\n", "study\n.options rspice_dialect=xyce\n");
+        let text = IncludeProcessor::new(&dir)
+            .expand_content_rewriting(&same, &root, &mut |_, _| None)
+            .unwrap();
+        let parsed = crate::netlist::Netlist::parse(&text).unwrap();
+        assert_eq!(parsed.params.get("p"), Some(2.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
