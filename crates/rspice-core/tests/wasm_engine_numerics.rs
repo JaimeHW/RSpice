@@ -1550,8 +1550,10 @@ fn small_private_bjt_transient_ramp_in_wasm() {
 
 #[wasm_bindgen_test]
 fn bjt_nonlinear_transient_scaling_in_wasm() {
+    // The exact accepted-grid comparison targets the OneStep controller.
     let mut config = rspice_core::engine::SimulationConfig::default()
-        .with_spice_dialect(rspice_core::engine::SpiceDialect::Xyce);
+        .with_spice_dialect(rspice_core::engine::SpiceDialect::Xyce)
+        .with_numerical_policy(rspice_core::config::NumericalPolicy::XYCE);
     config.convergence_config.gmin_target = 0.0;
     config.convergence_config.junction_gmin_target = 0.0;
     config.convergence_config.voltage_abstol = 1e-12;
@@ -1782,11 +1784,18 @@ fn extreme_flicker_density_and_mos_port_noise_in_wasm() {
 
 #[wasm_bindgen_test]
 fn classic_mos_signed_flicker_and_xyce_law_in_wasm() {
+    use rspice_core::config::MosNoiseModel;
     use rspice_core::engine::{SimulationConfig, SpiceDialect};
     let abort = rspice_core::abort_signal::NoAbort;
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-        let engine =
-            rspice_core::Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+    for (dialect, law) in [
+        (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+        (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
+    ] {
+        let engine = rspice_core::Engine::new(SimulationConfig {
+            mos_noise_model: law,
+            ..SimulationConfig::default().with_spice_dialect(dialect)
+        });
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for nlev in [0, 2] {
                 for (af, ef) in [(-0.5, -0.25), (0.0, 0.0), (1.3, 1.2)] {
@@ -1813,7 +1822,7 @@ fn classic_mos_signed_flicker_and_xyce_law_in_wasm() {
                         )
                         .unwrap();
                     let cox = 3.9 * 8.854_214_871e-12 / 20e-9;
-                    let expected = if dialect == SpiceDialect::Xyce {
+                    let expected = if law == MosNoiseModel::FixedCurrent {
                         5e-24 * (16e-6_f64).powf(af) / (1000.0 * 2e-12 * cox * cox)
                     } else if nlev == 0 {
                         5e-24 * (16e-6_f64).powf(af) / (1000.0_f64.powf(ef) * 1e-12 * cox)
@@ -1824,7 +1833,7 @@ fn classic_mos_signed_flicker_and_xyce_law_in_wasm() {
                         - quiet[0].current_correlation[0][0].re;
                     assert!(
                         (actual - expected).abs() < expected * 2e-7,
-                        "{dialect:?} NLEV={nlev} AF={af}: {actual:e} vs {expected:e}"
+                        "{dialect:?} {law:?} NLEV={nlev} AF={af}: {actual:e} vs {expected:e}"
                     );
                 }
             }
