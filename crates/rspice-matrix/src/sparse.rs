@@ -5061,7 +5061,9 @@ impl StaticMatrix {
             && self.stamping_error.is_none()
             && values_bitwise_equal(&self.klu_factored_values, &self.values)
             && (self.klu.as_mut()).is_some_and(|factors| {
-                !factors.pivots_lost_digits(&self.values) && factors.solve(rhs, solution).is_ok()
+                !factors.pivots_lost_digits(&self.values)
+                    && (factors.goes_by_steps() && factors.solve_in_steps(rhs, solution)
+                        || factors.solve(rhs, solution).is_ok())
             })
     }
 
@@ -5203,7 +5205,6 @@ impl StaticMatrix {
         if !self.steps_allowed
             || factorization != FactorizationRequest::Automatic
             || self.stamping_error.is_some()
-            || self.phase_times.is_some()
             || self.partial_pivots.is_some()
             || backend.search_is_due()
             || rhs.len() != self.nrows
@@ -5211,15 +5212,26 @@ impl StaticMatrix {
         {
             return false;
         }
-        if !keep_values(&mut self.klu_factored_values, &self.values)
-            && !backend.replay_in_steps(&self.values, miss == CertificateMiss::ReturnToNewton)
-        {
-            self.klu_factored_values.clear();
-            return false;
+        let timing = self.phase_times.is_some();
+        let started = phase_clock(timing);
+        if !keep_values(&mut self.klu_factored_values, &self.values) {
+            if !backend.replay_in_steps(&self.values, miss == CertificateMiss::ReturnToNewton) {
+                self.klu_factored_values.clear();
+                return false;
+            }
+            if let Some(times) = self.phase_times.as_mut() {
+                times.factor += phase_elapsed(started);
+                times.refactorizations += 1;
+            }
         }
+        let started = phase_clock(timing);
         if !backend.solve_in_steps(rhs, solution) {
             return false;
         }
+        if let Some(times) = self.phase_times.as_mut() {
+            times.solve += phase_elapsed(started);
+        }
+        let started = phase_clock(timing);
         if !backend.steps_leave_within(&self.values, rhs, PLAINLY_WITHIN)
             && !componentwise_backward_error_with_layout(
                 &self.csc,
@@ -5236,6 +5248,9 @@ impl StaticMatrix {
             .is_ok_and(BackwardError::accepted)
         {
             return false;
+        }
+        if let Some(times) = self.phase_times.as_mut() {
+            times.certificate += phase_elapsed(started);
         }
         self.unsettled_correction.clear();
         self.refined_from_rounded_sums = false;
