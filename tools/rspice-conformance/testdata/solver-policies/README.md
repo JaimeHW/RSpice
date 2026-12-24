@@ -94,3 +94,56 @@ The original `BUG_518_SON/bug518.cir` drives two center-tapped transformers from
 For an independent check, let `e = n × Vprimary` for each secondary half. Here `n = 10` for the Core and `n = sqrt(399)` for the linear transformer. From top to bottom the load resistances are 100 Ω, 100 Ω and 1 Ω. The two winding drops and terminal KCL imply a top voltage of `(2 − 3/102) × e` and a tap voltage of `(1 − 3/102) × e`. At `3c9e8b2011`, a direct native debug run through 20 ms with a 0.4 ms ceiling produced 406 samples. The worst absolute voltage errors at those samples were below 5.7e−14 V on the Core terminals and 1.2e−12 V on the linear control. These checks constrain the secondary voltages only. They do not establish the accuracy of every internal magnetic state.
 
 Separately, a debug case runner built with `--no-default-features --features circuit-suites` at `3c9e8b2011` passed the unmodified `static_prn_tran` contract with zero mismatches under `reference`, `native`, `native-nonlinear` and `native-timestep`. All four comparisons used interpolation. These later probes are separate from the release matrices.
+
+## Physical check for diode recovery on coupled lines
+
+The `ltra_model_validation` integration test drives two lossy lines
+into a diode with stored charge. With charge-only timestep control, the
+terminal voltage continued alternating long after the charge was depleted.
+The native solution with a 100 ps ceiling missed the 7.3 ns sample by
+82 mV. After 7.6 ns the peak deviation from 2.709 V was 566 mV.
+Switching to Gear suppressed the oscillation. The native trapezoidal
+fix keeps voltage error control active in circuits with a transmission
+line and a diode.
+
+The same CLI deck under Xyce input rules gave the following results
+after the fix. Voltages at 7.0 and 7.3 ns use linear interpolation.
+The final column uses all accepted points from 7.6 through 9 ns.
+
+| Maximum step | Samples | V at 7.0 ns | V at 7.3 ns | Peak deviation from 2.709 V |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 ps | 390 | 3.109742 | 3.408616 | 1.597 mV |
+| 30 ps | 538 | 3.110045 | 3.408395 | 1.596 mV |
+| 10 ps | 1,083 | 3.110011 | 3.408648 | 1.596 mV |
+| 5 ps | 1,965 | 3.110014 | 3.408844 | 1.596 mV |
+
+The LTspice 26.1.1 observations in the fixture are 3.1097 V and
+3.3966 V. All four runs meet the original 10 mV and 20 mV limits
+respectively. The remaining difference near recovery is about 12 mV.
+The larger sample count is the cost of resolving the transition.
+
+## Physical check for continuous measurements
+
+`MEASURE_CONT/FindWhenTestTran.cir` and `MEASURE_CONT/DerivTestTran.cir`
+report different live values on the vendor's grid in both release trials.
+The live signal holds its previous value until a sample brackets the next
+event. A pointwise comparison of two such traces can therefore disagree
+even if the interpolated crossing times are identical.
+
+The CLI integration test
+`continuous_crossings_follow_the_signal_on_each_accepted_grid`
+replays the original decks with native stepping, first at the default
+ceiling and then at 3.3 µs. For each accepted row it checks the live
+measurement against the piecewise linear input. It separately checks
+the exact event sequence in the run summary, including all four values.
+The original negative controls in both decks still fail verification,
+as intended.
+
+| Deck | Crossings of 0.2 V, ms | Expected derivative, V/s |
+| --- | --- | --- |
+| FindWhenTestTran | 0.625, 4, 6.25, 8.75 | Not requested |
+| DerivTestTran | 0.625, 4, 6.2, 8.7 | 160, −200, 500/3, −2000/13 |
+
+These independent tests leave the PRN comparisons and their thresholds
+unchanged. They establish event timing and reporting on the tested
+grids. Other waveform differences in the release trial remain open.
