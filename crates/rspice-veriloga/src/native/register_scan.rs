@@ -160,6 +160,9 @@ pub(super) fn publishes_its_operand(op: NativeOp) -> bool {
 /// Whether a backend hands `op`'s operands to its helper in an array, one
 /// place at a time, and so needs no register for one that is in memory.
 pub(super) fn marshals_its_operands(op: NativeOp) -> bool {
+    if let NativeOp::SpiceCall(call) = op {
+        return call.passes_an_operand_array();
+    }
     matches!(
         op,
         NativeOp::SumProductsDiv(_)
@@ -931,21 +934,57 @@ pub(crate) fn tangled_program_for_test(seed: u64) -> Program {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{RegisterAllocation, RegisterBank};
+    use super::super::{
+        BlockId, BuilderTerminator, NativeOp, ProgramBuilder, RegisterAllocation, RegisterBank,
+        ValueType,
+    };
     use super::{assert_places_hold_their_values, tangled_program_for_test};
+    use crate::jit::spice::{Knots, SpiceCall, SpiceFunction, TableFunction};
+
+    /// Windows and System V on x64, AArch64, and a small bank.
+    const BANKS: [RegisterBank; 4] = [
+        RegisterBank::with_callee_saved_from(16, 6)
+            .reaching(16)
+            .writing_out(),
+        RegisterBank::with_callee_saved_from(16, 16)
+            .reaching(16)
+            .writing_out(),
+        RegisterBank::all_caller_saved(15),
+        RegisterBank::with_callee_saved_from(10, 6).reaching(10),
+    ];
+
+    /// A table's derivative over seven computed knots reads as many values as
+    /// x64 has registers, and a call on System V leaves none of them in one.
+    #[test]
+    fn a_call_on_an_operand_array_needs_no_register_for_each_operand() {
+        let function = SpiceFunction::Table(TableFunction::TableDerivative, Knots::Operands);
+        let call = SpiceCall::new(function, 16).expect("a value, its derivative and seven knots");
+        let entry = BlockId::new(0).expect("block");
+        let mut builder = ProgramBuilder::new(&[Vec::new()]).expect("builder");
+        builder.begin_block(entry).expect("begin block");
+        let mut push = |op, operands: &[_]| {
+            builder
+                .push(op, operands, ValueType::F64)
+                .expect("instruction")
+        };
+        let operands: Vec<_> = (0..call.arity())
+            .map(|index| push(NativeOp::LoadVariable(index), &[]))
+            .collect();
+        let result = push(NativeOp::SpiceCall(call), &operands);
+        builder
+            .end_block(BuilderTerminator::Return(result))
+            .expect("end block");
+        let program = builder.finish(entry, entry).expect("program");
+        for bank in BANKS {
+            let allocation = RegisterAllocation::build(&program, bank)
+                .unwrap_or_else(|error| panic!("{bank:?}: {error}"));
+            assert_places_hold_their_values(&program, bank, &allocation, &[]);
+        }
+    }
 
     #[test]
     fn every_read_of_a_tangled_program_finds_its_value() {
-        for bank in [
-            RegisterBank::with_callee_saved_from(16, 6)
-                .reaching(16)
-                .writing_out(),
-            RegisterBank::with_callee_saved_from(16, 16)
-                .reaching(16)
-                .writing_out(),
-            RegisterBank::all_caller_saved(15),
-            RegisterBank::with_callee_saved_from(10, 6).reaching(10),
-        ] {
+        for bank in BANKS {
             for seed in 0..512 {
                 let program = tangled_program_for_test(seed * 7 + 1);
                 let allocation = RegisterAllocation::build(&program, bank)

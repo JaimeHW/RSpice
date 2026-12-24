@@ -69,11 +69,7 @@ pub(crate) fn operand_array_call(
         }));
     }
     if let NativeOp::SpiceCall(call) = op {
-        // A register helper and the inline extended-range operations are
-        // emitted by each backend; everything else goes through the array.
-        if call.uses_register_helper()
-            || matches!(call.function(), crate::jit::spice::SpiceFunction::Scaled(_))
-        {
+        if !call.passes_an_operand_array() {
             return Ok(None);
         }
         return Ok(Some(OperandArrayCall {

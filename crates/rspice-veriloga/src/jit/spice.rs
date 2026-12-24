@@ -705,6 +705,14 @@ impl SpiceCall {
         matches!(self.function, SpiceFunction::Op(_)) && self.arity <= 2
     }
 
+    /// Whether a native backend hands the operands over in an array, one
+    /// place at a time: every call but a register helper's and the
+    /// extended-range operations, which are emitted inline.
+    #[cfg(feature = "native")]
+    pub(crate) fn passes_an_operand_array(self) -> bool {
+        !self.uses_register_helper() && !matches!(self.function, SpiceFunction::Scaled(_))
+    }
+
     /// The function code and operand count in one word, as the native
     /// operand-array helper receives them.
     #[cfg(feature = "native")]
