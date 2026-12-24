@@ -235,6 +235,16 @@ enum VoltageConstraintProjectionState {
 struct VoltageConstraintProjection {
     constraints: Vec<VoltageConstraintTopology>,
     components: Vec<VoltageConstraintProjectionComponent>,
+    /// The node every source holds, in the order of the sources, where each
+    /// has its other side grounded.
+    held_nodes: Option<Vec<HeldNode>>,
+}
+
+/// A node that one source holds at `sign` times its value.
+#[derive(Debug, Clone, Copy)]
+struct HeldNode {
+    node: NodeId,
+    sign: Value,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1038,9 +1048,19 @@ impl VoltageSources {
             });
         }
 
+        let held_nodes = (constraints.iter())
+            .map(
+                |constraint| match (constraint.node_pos, constraint.node_neg) {
+                    (node, 0) => Some(HeldNode { node, sign: 1.0 }),
+                    (0, node) => Some(HeldNode { node, sign: -1.0 }),
+                    _ => None,
+                },
+            )
+            .collect();
         Ok(VoltageConstraintProjection {
             constraints,
             components,
+            held_nodes,
         })
     }
 
@@ -2145,9 +2165,48 @@ impl VoltageSources {
         solution: &mut [Value],
         values: &[Value],
     ) -> Result<bool, CircuitError> {
+        if let Some(changed) = self.set_held_nodes(solution, values) {
+            return Ok(changed);
+        }
         self.project_constraint_components(solution, |source_index| {
             values.get(source_index).copied()
         })
+    }
+
+    /// [`Self::project_constraint_components`] where every source holds one
+    /// node against ground. None, with `solution` untouched, where one does
+    /// not or a value is missing or not finite.
+    fn set_held_nodes(&self, solution: &mut [Value], values: &[Value]) -> Option<bool> {
+        let VoltageConstraintProjectionState::Ready(projection) = &self.constraint_projection
+        else {
+            return None;
+        };
+        let held = projection.held_nodes.as_deref()?;
+        let sources = self.node_pos.iter().zip(&self.node_neg);
+        if held.len() != self.names.len()
+            || values.len() != held.len()
+            || sources.len() != held.len()
+            || !held.iter().zip(sources).zip(values).all(
+                |((held, (&node_pos, &node_neg)), value)| {
+                    node_pos + node_neg == held.node
+                        && (if held.sign > 0.0 { node_neg } else { node_pos }) == 0
+                        && value.is_finite()
+                        && (solution.get(held.node - 1)).is_some_and(|before| before.is_finite())
+                },
+            )
+        {
+            return None;
+        }
+        let mut changed = false;
+        for (held, value) in held.iter().zip(values) {
+            let node = &mut solution[held.node - 1];
+            // A negative zero becomes a positive one, as in the sum from
+            // ground.
+            let projected = 0.0 + held.sign * value;
+            changed |= projection_changed(*node, projected);
+            *node = projected;
+        }
+        Some(changed)
     }
 
     /// Enforce operating-point voltage-source constraints.
@@ -3496,6 +3555,46 @@ mod tests {
             assert_eq!(solution[1].to_bits(), (-4.0_f64).to_bits());
             assert_eq!((solution[0] - solution[1]).to_bits(), 0.0_f64.to_bits());
         }
+    }
+
+    #[test]
+    fn a_node_held_against_ground_takes_the_value_the_forest_gives() {
+        let mut sources = VoltageSources::new();
+        sources.add("v1".to_string(), 2, 0, 1, 0.0);
+        sources.add("v2".to_string(), 0, 1, 2, 0.0);
+        sources.add("v3".to_string(), 0, 4, 3, 0.0);
+        sources
+            .finalize_constraint_projection(4)
+            .expect("grounded sources finalize");
+        for before in [[0.25, 5.0, 7.0, 0.0], [-3.0, 5.0, 7.0, 0.0]] {
+            let values = [5.0, 3.0, 0.0];
+            let (mut held, mut projected) = (before, before);
+            let changed = sources.set_held_nodes(&mut held, &values);
+            let expected = sources
+                .project_constraint_components(&mut projected, |source| Some(values[source]))
+                .expect("the forest projects");
+            assert_eq!(changed, Some(expected));
+            assert_eq!(held.map(Value::to_bits), projected.map(Value::to_bits));
+        }
+
+        // What the forest refuses is left to it, untouched.
+        let mut solution = [0.0, 1.0, 2.0, 3.0];
+        for values in [&[1.0, Value::NAN, 0.0][..], &[1.0, 2.0]] {
+            assert_eq!(sources.set_held_nodes(&mut solution, values), None);
+            assert_eq!(solution, [0.0, 1.0, 2.0, 3.0]);
+        }
+        sources.node_neg[1] = 3;
+        assert_eq!(
+            sources.set_held_nodes(&mut solution, &[1.0, 2.0, 3.0]),
+            None
+        );
+        sources.node_neg[1] = 1;
+        sources.add("v4".to_string(), 3, 4, 4, 0.0);
+        assert_eq!(sources.set_held_nodes(&mut solution, &[1.0; 4]), None);
+        sources
+            .finalize_constraint_projection(4)
+            .expect("the added source finalizes");
+        assert_eq!(sources.set_held_nodes(&mut solution, &[1.0; 4]), None);
     }
 
     #[test]
