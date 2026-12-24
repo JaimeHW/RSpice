@@ -36,8 +36,8 @@ const DEVICES_PER_BATCH: usize = 32;
 /// accepted, as one piece of work.
 const TRANSISTORS_PER_BATCH: usize = 256;
 /// Devices from which sharing their load saves more than handing it out
-/// costs.
-const WORTH_SHARING: usize = 512;
+/// costs, also where most of them repeat what they had.
+const WORTH_SHARING: usize = 1536;
 
 /// A matrix value takes a device's conductance with its sign turned where
 /// this bit is set.
@@ -315,6 +315,12 @@ impl NetworkLoad {
             balances: vec![Balance::Within; size.div_ceil(ROWS_PER_BATCH)],
             residual_formed: false,
         })
+    }
+
+    /// The threads the load is shared among, if it is. Work beside a load that
+    /// is not would keep them watching for more all through the run.
+    pub(super) fn team(&self) -> Option<&SharedTeam> {
+        self.team.as_ref()
     }
 
     /// Take up an attempted step of `dt` to `time`.

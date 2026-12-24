@@ -10276,7 +10276,11 @@ impl Engine {
             }
             let mut rejected_attempt_nonlinear_state = if circuit.has_nonlinear_devices() {
                 if let Some(mut snapshot) = rejected_attempt_nonlinear_state_scratch.take() {
-                    circuit.share_transient_trial_state_snapshot(&mut snapshot, matrix.team());
+                    circuit.share_transient_trial_state_snapshot(
+                        &mut snapshot,
+                        matrix.team(),
+                        network_load.as_ref().and_then(NetworkLoad::team),
+                    );
                     Some(snapshot)
                 } else {
                     Some(circuit.transient_trial_state_snapshot())

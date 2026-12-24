@@ -1271,7 +1271,7 @@ impl CircuitData {
         &self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
         include_fixed_reactive_stores: bool,
-        team: Option<&rspice_matrix::SharedTeam>,
+        classic_mos_team: Option<&rspice_matrix::SharedTeam>,
     ) {
         let snapshot = &mut *snapshot.0;
         if include_fixed_reactive_stores || self.capacitors.has_solution_dependent_values() {
@@ -1302,7 +1302,7 @@ impl CircuitData {
         self.diodes
             .nonlinear_state_snapshot_into(&mut snapshot.diodes);
         self.bjts.nonlinear_state_snapshot_into(&mut snapshot.bjts);
-        match team {
+        match classic_mos_team {
             Some(team) => {
                 (self.mosfets).share_nonlinear_state_snapshot_into(&mut snapshot.mosfets, team);
             }
@@ -1352,17 +1352,19 @@ impl CircuitData {
         self.refresh_nonlinear_state_snapshot_impl(snapshot, false, None);
     }
 
-    /// [`Self::refresh_transient_trial_state_snapshot`] with the classic MOS
-    /// and the BSIM4 transistors' part shared among `team`.
+    /// [`Self::refresh_transient_trial_state_snapshot`] with the BSIM4
+    /// transistors' part shared among `team`, and the classic MOS
+    /// transistors' among `classic_mos_team`.
     pub(crate) fn share_transient_trial_state_snapshot(
         &mut self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
         team: &rspice_matrix::SharedTeam,
+        classic_mos_team: Option<&rspice_matrix::SharedTeam>,
     ) {
         let mut live = std::mem::take(&mut self.bsim4v8);
         let mut kept = std::mem::take(&mut snapshot.0.bsim4v8);
         kept.share_clone_from(&mut live, team);
-        self.refresh_nonlinear_state_snapshot_impl(snapshot, false, Some(team));
+        self.refresh_nonlinear_state_snapshot_impl(snapshot, false, classic_mos_team);
         self.bsim4v8 = live;
         snapshot.0.bsim4v8 = kept;
     }

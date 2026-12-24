@@ -454,7 +454,7 @@ impl Mosfets {
         team: &rspice_matrix::SharedTeam,
     ) {
         const DEVICES_PER_BATCH: usize = 256;
-        if self.devices.len() <= DEVICES_PER_BATCH || self.devices.len() != states.len() {
+        if self.devices.len() != states.len() {
             self.nonlinear_state_snapshot_into(states);
             return;
         }
