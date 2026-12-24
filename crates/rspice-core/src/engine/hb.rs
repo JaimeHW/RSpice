@@ -380,6 +380,14 @@ fn hb_resolved_simulation_identity(config: &super::SimulationConfig) -> String {
     ] {
         hb_identity_field(&mut hasher, name, value.as_bytes());
     }
+    let policy = config.resolved_numerical_policy();
+    if policy != crate::config::NumericalPolicy::legacy(config.spice_dialect) {
+        hb_identity_field(
+            &mut hasher,
+            "numerical_policy",
+            format!("{policy:?}").as_bytes(),
+        );
+    }
     hasher.finalize().to_hex().to_string()
 }
 

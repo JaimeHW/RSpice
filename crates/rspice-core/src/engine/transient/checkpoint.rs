@@ -1179,6 +1179,12 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     hash_field(&mut hasher, "digital_delay_type", config.digital_delay_type);
     hash_field(&mut hasher, "integration_method", config.integration_method);
     hash_field(&mut hasher, "spice_dialect", config.spice_dialect);
+    // The legacy digest already encodes the original solver choice. Keep
+    // those checkpoints readable, but reject a change of any algorithm.
+    let policy = config.resolved_numerical_policy();
+    if policy != crate::config::NumericalPolicy::legacy(config.spice_dialect) {
+        hash_field(&mut hasher, "numerical_policy", policy);
+    }
     hash_field(
         &mut hasher,
         "xyce_tra_interpolation",

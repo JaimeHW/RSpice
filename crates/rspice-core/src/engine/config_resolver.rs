@@ -132,9 +132,7 @@ pub fn resolve_simulation_config(
     let mut transient_nonlinear_nox = base.transient_nonlinear_nox;
     let mut transient_nonlinear_near_convergence = base.transient_nonlinear_near_convergence;
     let mut transient_nonlinear_small_update = base.transient_nonlinear_small_update;
-    let mut transient_lte_reference = base
-        .transient_lte_reference
-        .unwrap_or_else(|| base.spice_dialect.default_transient_lte_reference());
+    let mut transient_lte_reference = base.resolved_transient_lte_reference();
     let mut transient_new_bp_stepping = base.transient_new_bp_stepping;
     let mut ramptime = base.ramptime;
     let mut digital_delay_type = base.digital_delay_type;
@@ -453,7 +451,7 @@ pub fn resolve_simulation_config(
         if base.transient_lte_reference.is_none()
             && netlist_options.is_none_or(|options| options.transient_lte_reference.is_none())
         {
-            transient_lte_reference = dialect.default_transient_lte_reference();
+            transient_lte_reference = resolved.resolved_transient_lte_reference();
         }
     }
     if let Some(model) = overrides.jfet_level2_model {
@@ -761,6 +759,60 @@ mod tests {
                 ))
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn numerical_policy_is_independent_of_dialect_and_preserves_explicit_controls() {
+        use crate::config::NumericalPolicy;
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            let options = NetlistSimulationOptions {
+                spice_dialect: Some(dialect),
+                ..Default::default()
+            };
+            for (policy, reference, trtol) in [
+                (
+                    NumericalPolicy::NATIVE,
+                    TransientLteReference::PredictorLocal,
+                    2.0,
+                ),
+                (
+                    NumericalPolicy::NGSPICE,
+                    TransientLteReference::PredictorLocal,
+                    7.0,
+                ),
+                (
+                    NumericalPolicy::XYCE,
+                    TransientLteReference::PointGlobal,
+                    1.0,
+                ),
+            ] {
+                let base = SimulationConfig::default().with_numerical_policy(policy);
+                let resolved =
+                    resolve_simulation_config(&base, Some(&options), &Default::default());
+                assert_eq!(resolved.spice_dialect, dialect);
+                assert_eq!(resolved.resolved_numerical_policy(), policy);
+                assert_eq!(resolved.resolved_transient_lte_reference(), reference);
+                assert_eq!(resolved.resolved_transient_trtol(), trtol);
+
+                let overrides = SimulationConfigOverrides {
+                    spice_dialect: Some(SpiceDialect::Xyce),
+                    transient_lte_reference: Some(TransientLteReference::SignalLocal),
+                    transient_lte_reltol: Some(7e-7),
+                    ..Default::default()
+                };
+                let explicit = resolve_simulation_config(&base, Some(&options), &overrides);
+                assert_eq!(explicit.resolved_numerical_policy(), policy);
+                assert_eq!(
+                    explicit.resolved_transient_lte_reference(),
+                    TransientLteReference::SignalLocal
+                );
+                assert_eq!(explicit.transient_lte_reltol, Some(7e-7));
+            }
         }
     }
 

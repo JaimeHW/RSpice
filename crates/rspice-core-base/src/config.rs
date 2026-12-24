@@ -712,11 +712,7 @@ impl SpiceDialect {
     /// has no such factor.
     #[must_use]
     pub const fn default_trtol(self) -> Value {
-        match self {
-            Self::BestAvailable => crate::constants::TRTOL,
-            Self::Ngspice => 7.0,
-            Self::Xyce => 1.0,
-        }
+        NumericalPolicy::legacy(self).timestep.default_trtol()
     }
 
     /// The pair a Verilog-A model's `$vt` reads under this dialect, which is
@@ -744,10 +740,9 @@ impl SpiceDialect {
 
     /// Default transient LTE reference policy for this compatibility dialect.
     pub fn default_transient_lte_reference(self) -> TransientLteReference {
-        match self {
-            Self::Xyce => TransientLteReference::PointGlobal,
-            Self::BestAvailable | Self::Ngspice => TransientLteReference::PredictorLocal,
-        }
+        NumericalPolicy::legacy(self)
+            .timestep
+            .default_lte_reference()
     }
 }
 
@@ -761,6 +756,99 @@ pub enum JfetLevel2Model {
     ParkerSkellern,
     /// Xyce modified-Shockley level-2 JFET model.
     XyceModifiedShockley,
+}
+
+/// Linear-system arithmetic and factorization. An explicit backend still wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixPolicy {
+    Native,
+    AmesosKlu,
+}
+
+/// Newton tests, step limiting and continuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonlinearPolicy {
+    Native,
+    Ngspice,
+    Xyce,
+}
+
+/// Time integration, local error control and scheduling of breakpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimestepPolicy {
+    Native,
+    Ngspice,
+    Xyce,
+}
+
+impl TimestepPolicy {
+    #[must_use]
+    pub const fn default_trtol(self) -> Value {
+        match self {
+            Self::Native => crate::constants::TRTOL,
+            Self::Ngspice => 7.0,
+            Self::Xyce => 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_lte_reference(self) -> TransientLteReference {
+        match self {
+            Self::Xyce => TransientLteReference::PointGlobal,
+            Self::Native | Self::Ngspice => TransientLteReference::PredictorLocal,
+        }
+    }
+}
+
+/// Periodic initialization and residual policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodicPolicy {
+    Native,
+    Xyce,
+}
+
+/// Numerical algorithms for one resolved experiment. Qualification runs can
+/// vary one axis without changing the model, stimuli, capture or measurements.
+/// The legacy profiles reproduce existing algorithms for comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumericalPolicy {
+    pub matrix: MatrixPolicy,
+    pub nonlinear: NonlinearPolicy,
+    pub timestep: TimestepPolicy,
+    pub periodic: PeriodicPolicy,
+}
+
+impl NumericalPolicy {
+    pub const NATIVE: Self = Self {
+        matrix: MatrixPolicy::Native,
+        nonlinear: NonlinearPolicy::Native,
+        timestep: TimestepPolicy::Native,
+        periodic: PeriodicPolicy::Native,
+    };
+
+    pub const NGSPICE: Self = Self {
+        nonlinear: NonlinearPolicy::Ngspice,
+        timestep: TimestepPolicy::Ngspice,
+        ..Self::NATIVE
+    };
+
+    pub const XYCE: Self = Self {
+        matrix: MatrixPolicy::AmesosKlu,
+        nonlinear: NonlinearPolicy::Xyce,
+        timestep: TimestepPolicy::Xyce,
+        periodic: PeriodicPolicy::Xyce,
+    };
+
+    /// Compatibility bridge for callers that have not selected a policy.
+    /// Keep the existing defaults during qualification of the common solver.
+    #[must_use]
+    pub const fn legacy(dialect: SpiceDialect) -> Self {
+        match dialect {
+            SpiceDialect::BestAvailable => Self::NATIVE,
+            SpiceDialect::Ngspice => Self::NGSPICE,
+            SpiceDialect::Xyce => Self::XYCE,
+        }
+    }
 }
 
 /// Simulation configuration
@@ -814,6 +902,9 @@ pub struct SimulationConfig {
     pub integration_method: crate::numerics::integration::IntegrationMethod,
     /// Broad SPICE compatibility policy used by config resolution.
     pub spice_dialect: SpiceDialect,
+    /// An explicit policy survives deck interpretation and replay. If absent,
+    /// retain the previous defaults until the native policy is qualified.
+    pub numerical_policy: Option<NumericalPolicy>,
     /// Explicit GP transient phase law; independent of evaluator dialect.
     pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
@@ -921,7 +1012,7 @@ pub struct SimulationConfig {
     /// (`+4`); `Some(false)` makes it fail (`-4`).
     pub transient_nonlinear_small_update: Option<bool>,
     /// Reference magnitude policy for normalized transient LTE control.
-    /// `None` selects the active [`SpiceDialect`]'s default policy.
+    /// `None` selects the active [`TimestepPolicy`] default.
     pub transient_lte_reference: Option<TransientLteReference>,
     /// Xyce `NEWBPSTEPPING` policy.
     ///
@@ -1168,11 +1259,38 @@ impl SimulationConfig {
         self
     }
 
+    /// Choose solver algorithms before resolving deck and caller controls.
+    /// Explicit tolerances and authored settings retain their precedence.
+    #[must_use]
+    pub fn with_numerical_policy(mut self, policy: NumericalPolicy) -> Self {
+        self.numerical_policy = Some(policy);
+        self
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn resolved_numerical_policy(&self) -> NumericalPolicy {
+        match self.numerical_policy {
+            Some(policy) => policy,
+            None => NumericalPolicy::legacy(self.spice_dialect),
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn resolved_transient_lte_reference(&self) -> TransientLteReference {
+        self.transient_lte_reference.unwrap_or_else(|| {
+            self.resolved_numerical_policy()
+                .timestep
+                .default_lte_reference()
+        })
+    }
+
     /// Effective Xyce minimum-step count for each breakpoint-to-breakpoint
     /// span. `ERROPTION=1` makes the metadata default of ten active only when
     /// the deck omitted `MINTIMESTEPSBP`; an authored zero disables it.
     pub fn effective_transient_min_steps_between_breakpoints(&self) -> Option<usize> {
-        if self.spice_dialect != SpiceDialect::Xyce {
+        if self.resolved_numerical_policy().timestep != TimestepPolicy::Xyce {
             return None;
         }
         match self.transient_min_steps_between_breakpoints {
@@ -1188,7 +1306,9 @@ impl SimulationConfig {
     /// Reset dialect-controlled device selections to follow the current dialect.
     pub fn apply_spice_dialect(&mut self) {
         self.jfet_level2_model = JfetLevel2Model::DialectDefault;
-        self.transient_lte_reference = None;
+        if self.numerical_policy.is_none() {
+            self.transient_lte_reference = None;
+        }
     }
 
     /// Resolve the concrete evaluator for `NJF`/`PJF LEVEL=2`.
@@ -1204,9 +1324,12 @@ impl SimulationConfig {
     /// one does not apply under its dialect.
     #[must_use]
     pub fn resolved_transient_trtol(&self) -> Value {
-        match (self.spice_dialect, self.transient_trtol) {
-            (SpiceDialect::BestAvailable | SpiceDialect::Ngspice, Some(trtol)) => trtol,
-            (dialect, _) => dialect.default_trtol(),
+        match (
+            self.resolved_numerical_policy().timestep,
+            self.transient_trtol,
+        ) {
+            (TimestepPolicy::Native | TimestepPolicy::Ngspice, Some(trtol)) => trtol,
+            (timestep, _) => timestep.default_trtol(),
         }
     }
 }
@@ -1439,6 +1562,7 @@ impl Default for SimulationConfig {
             digital_delay_type: None,
             integration_method: crate::numerics::integration::IntegrationMethod::Trapezoidal,
             spice_dialect: SpiceDialect::BestAvailable,
+            numerical_policy: None,
             gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,
