@@ -2209,6 +2209,18 @@ impl VoltageSources {
         })
     }
 
+    /// [`Self::enforce_voltage_constraints_on_side`] with every source's value
+    /// at that time already taken.
+    pub(crate) fn enforce_voltage_constraint_values(
+        &self,
+        solution: &mut [Value],
+        values: &[Value],
+    ) -> Result<bool, CircuitError> {
+        self.project_constraint_components(solution, |source_index| {
+            values.get(source_index).copied()
+        })
+    }
+
     /// Enforce operating-point voltage-source constraints.
     ///
     /// Combined sources such as `DC 1.2 AC 1 SIN(...)` use their explicit DC
