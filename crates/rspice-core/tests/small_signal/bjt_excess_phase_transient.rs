@@ -508,7 +508,7 @@ fn gp_delay_shorter_than_the_minimum_step_runs_as_no_delay() {
         let base = result.try_voltage_waveform_named("b").unwrap();
         let collector = result.try_branch_current_waveform_named("vc").unwrap();
         // IC = IS*(exp(VBE/VT) - 1) apart from the reverse leakage of IS.
-        let transport = |base: f64| base / (8.617_333_262e-5 * 300.15);
+        let transport = |base: f64| base / (super::K_OVER_Q * 300.15);
         for (row, (&base_voltage, &current)) in base.iter().zip(collector).enumerate() {
             let expected = collector[0] * (transport(base_voltage) - transport(base[0])).exp();
             assert!(

@@ -1,5 +1,6 @@
 //! Native diode physical charge, finite currents and accepted restart state.
 use super::*;
+use crate::K_OVER_Q;
 use rspice_core::CurrentImpulseOwner;
 use rspice_core::engine::TransientStartupMode;
 
@@ -30,14 +31,7 @@ fn gp_diode_charge_jumps_preserve_finite_currents_startup_and_packed_restart() {
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        // Each dialect's diode reads its simulator's k/q pair: Xyce's, ngspice
-        // 46's (CODATA 2014), and QSPICE's CODATA 2018 for the default.
-        let vt = match dialect {
-            SpiceDialect::Xyce => 1.380_622_6e-23 / 1.602_191_8e-19 * 300.15,
-            SpiceDialect::Ngspice => 1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15,
-            _ => 1.380_649e-23 / 1.602_176_634e-19 * 300.15,
-        };
-        let current = |v: f64| 1e-16 * (v / vt).exp_m1();
+        let current = |v: f64| 1e-16 * (v / THERMAL_VOLTAGE).exp_m1();
         let charge = |v: f64| {
             let cj = 2e-12;
             let phi = 0.8;
@@ -352,7 +346,7 @@ fn gp_xyce_diode_injection_preserves_charge_impulses_and_finite_currents() {
         (-23.0, 0.01, 0.25, 0.5),
         (127.0, -0.01, 4.0, 3.0),
     ] {
-        let vt: f64 = (temperature + 273.15) * 1.380_622_6e-23 / 1.602_191_8e-19;
+        let vt = (temperature + 273.15) * K_OVER_Q;
         let ratio: f64 = (temperature + 273.15) / 300.15;
         let saturation = 1e-14 * ((ratio - 1.0) * 1.11 / vt + 3.0 * ratio.ln()).exp();
         let knee = 1e-3 * (1.0 + coefficient * (temperature - 27.0));
@@ -425,15 +419,14 @@ fn gp_xyce_diode_model_processing_preserves_current_charge_and_restart() {
     // NBV=N, EG>=.1 and bottom M<=.9, before evaluating the physical F/Q law.
     for temperature in [27.0, 127.0] {
         let temp: f64 = temperature + 273.15;
-        let k_over_q = 1.380_622_6e-23 / 1.602_191_8e-19;
-        let vt = k_over_q * temp;
+        let vt = K_OVER_Q * temp;
         let ratio = temp / 300.15;
         let isat = 1e-14 * ((ratio - 1.0) * 0.1 / (2.0 * vt) + 1.5 * ratio.ln()).exp();
         let m = 0.9;
         let shift = |t: f64| {
             1.16 - 7.02e-4 * t * t / (t + 1108.0)
                 - 1.1150877 * t / 300.15
-                - 3.0 * k_over_q * t * (t / 300.15).ln()
+                - 3.0 * K_OVER_Q * t * (t / 300.15).ln()
         };
         let pbo = 1.0 - shift(300.15);
         let phi = shift(temp) + ratio * pbo;
