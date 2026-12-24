@@ -217,7 +217,8 @@ fn invalid_sensitivity_print_keeps_existing_exports() {
 /// Xyce prints by default. Its default Newton tolerances leave the
 /// derivatives up to 1% off the converged tangent (d/dR2 = 9.01884554e-09);
 /// with `.options nonlin deltaxtol=1e-12 reltol=1e-12` it prints the values
-/// asserted here, which are the closed-form derivatives of the divider.
+/// checked here against the divider's derivatives with Xyce's k/q. Derive
+/// the CLI expectations from the same circuit with the SI thermal voltage.
 /// `DM:N` is a default the model does not author, so its column is omitted
 /// with a warning.
 #[test]
@@ -266,7 +267,35 @@ fn a_xyce_sens_card_writes_xyce_s_table_of_the_objective_and_its_derivatives() {
         .map(|value| value.parse::<f64>().unwrap())
         .collect::<Vec<_>>();
     assert!(rows.next().is_none(), "an operating point is one row");
-    let expected = [
+    // Independently solve (v-3)/R1 + v/R2 + Is expm1(v/Vt) = 0.
+    // Implicit differentiation gives dv/dp = -(dF/dp)/(dF/dv).
+    // The measured current is (v-3)/R1, including its direct derivatives.
+    let divider = |vt: f64| {
+        let (mut lo, mut hi) = (0.0, 3.0);
+        for _ in 0..64 {
+            let v = (lo + hi) * 0.5;
+            if (v - 3.0) / 2000.0 + v / 1000.0 + 1e-12 * (v / vt).exp_m1() > 0.0 {
+                hi = v;
+            } else {
+                lo = v;
+            }
+        }
+        let v = (lo + hi) * 0.5;
+        let current = (v - 3.0) / 2000.0;
+        let conductance = 1.0 / 2000.0 + 1.0 / 1000.0 + 1e-12 * (v / vt).exp() / vt;
+        let gain = 1.0 / (2000.0 * conductance);
+        [
+            0.0,
+            v,
+            current,
+            current,
+            current * (gain - 1.0) / 2000.0,
+            gain * v / 1e6,
+            (gain - 1.0) / 2000.0,
+            -gain * (v / vt).exp_m1(),
+        ]
+    };
+    let archived = [
         0.0,
         5.27108047e-01,
         -1.23644598e-03,
@@ -276,6 +305,11 @@ fn a_xyce_sens_card_writes_xyce_s_table_of_the_objective_and_its_derivatives() {
         -4.91357103e-04,
         -1.22614687e+07,
     ];
+    let xyce = divider(300.15 * 1.380_622_6e-23 / 1.602_191_8e-19);
+    for (reference, calculated) in archived.into_iter().zip(xyce) {
+        assert!((reference - calculated).abs() <= 1e-6 * calculated.abs());
+    }
+    let expected = divider(300.15 * 1.380_649e-23 / 1.602_176_634e-19);
     for ((name, actual), expected) in header.iter().zip(&values).zip(expected) {
         assert!(
             (actual - expected).abs() <= 1e-6 * expected.abs(),
