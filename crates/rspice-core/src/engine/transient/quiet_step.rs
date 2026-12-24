@@ -9,7 +9,7 @@
 //! it, it does not converge or its truncation error is too large, is left to
 //! the loop, which finds everything as that step's start left it.
 
-use super::bsim4_load::Balance;
+use super::load_rows::Balance;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::device::semiconductor::DiodeNonlinearState;
@@ -236,7 +236,10 @@ impl QuietSteps {
             .nonlinear_state_snapshot_into(&mut self.settled);
 
         let criteria = engine.transient_device_convergence_criteria();
-        let history = &*state.histories.diode;
+        let history = DeviceHistories {
+            diode: &*state.histories.diode,
+            mosfet: &*state.histories.mosfet,
+        };
         let mut iterations = 0;
         loop {
             if iterations == engine.transient_newton_iteration_budget(false) {
@@ -314,7 +317,7 @@ impl QuietSteps {
         let diode_limit = if circuit.diodes.is_empty() {
             None
         } else {
-            load.diode_truncation_limit(candidate, step, history, tolerances)
+            load.diode_truncation_limit(candidate, step, history.diode, tolerances)
                 .flatten()
                 .filter(usable)
         };

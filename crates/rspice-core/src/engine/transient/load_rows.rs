@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use rspice_matrix::SharedTeam;
+
 use super::*;
 use crate::NodeId;
 use crate::circuit::TwoTerminalStamp;
@@ -210,6 +212,25 @@ pub(super) fn take<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
     let (taken, left) = std::mem::take(rest).split_at_mut(count);
     *rest = left;
     taken
+}
+
+/// Do `work` on every piece: shared among `team`, or without one in order on
+/// the calling thread.
+#[inline]
+pub(super) fn share<T: Send>(
+    team: Option<&SharedTeam>,
+    pieces: impl Iterator<Item = T>,
+    work: impl Fn(T) + Sync,
+) {
+    let Some(team) = team else {
+        return pieces.for_each(work);
+    };
+    let mut pieces: Vec<_> = pieces.map(Some).collect();
+    team.lock().for_each_mut(&mut pieces, |_, piece| {
+        if let Some(piece) = piece.take() {
+            work(piece);
+        }
+    });
 }
 
 /// The matrix values the devices add to, and what they add to each.

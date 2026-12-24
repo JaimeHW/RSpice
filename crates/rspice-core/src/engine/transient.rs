@@ -1224,7 +1224,7 @@ mod network_load;
 mod quiet_step;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
-use network_load::{Junction, NetworkLoad};
+use network_load::{DeviceHistories, Junction, NetworkLoad};
 use quiet_step::{QuietPoint, QuietRun, QuietState, QuietSteps};
 pub(in crate::engine) mod state_capture;
 mod state_commit;
@@ -1234,6 +1234,7 @@ mod steady_state;
 mod step_control;
 mod step_proposal;
 pub(in crate::engine) mod switch_crossing;
+mod transistor_load;
 mod trapezoid_step;
 mod wave_out;
 use carried_error::CarriedErrors;
@@ -8401,16 +8402,17 @@ impl Engine {
         // A classic-MOS/ordinary-RC transient has a run-invariant linear
         // network. Retain it once and extend it with per-attempt source and
         // capacitor terms below instead of rebuilding it per Newton iterate.
-        let mut classic_mos_stamp_cache = (self.config.spice_dialect != SpiceDialect::Xyce
-            && circuit.has_cacheable_classic_mos_transient_base())
-        .then(|| {
-            self.initialize_classic_mos_transient_stamp_cache(
-                &circuit,
-                &mut matrix,
-                &mut rhs,
-                transient_baseline_diag_gmin,
-            )
-        });
+        let classic_mos_only = self.config.spice_dialect != SpiceDialect::Xyce
+            && circuit.has_cacheable_classic_mos_transient_base();
+        let mut classic_mos_stamp_cache =
+            (classic_mos_only && !circuit.has_network_transient_load()).then(|| {
+                self.initialize_classic_mos_transient_stamp_cache(
+                    &circuit,
+                    &mut matrix,
+                    &mut rhs,
+                    transient_baseline_diag_gmin,
+                )
+            });
         if classic_mos_stamp_cache
             .as_ref()
             .is_some_and(residual::ClassicMosTransientStampCache::supports_compact_companion_stamps)
@@ -9254,6 +9256,7 @@ impl Engine {
                     method,
                     IntegrationMethod::Trapezoidal | IntegrationMethod::Gear2
                 ) && network_load.is_some()
+                    && circuit.mosfets.is_empty()
                     && native_predictor_local
                     && locked_grid.is_none()
                     && model_min_dt == 0.0
@@ -10985,7 +10988,10 @@ impl Engine {
                 } else if let Some(load) = network_load.as_mut().filter(|_| loads_network) {
                     load.assemble(
                         &mut circuit,
-                        &diode_history,
+                        DeviceHistories {
+                            diode: &diode_history,
+                            mosfet: &mosfet_history,
+                        },
                         self.transient_device_convergence_criteria(),
                         &new_solution,
                         &mut matrix,
@@ -11261,7 +11267,7 @@ impl Engine {
                     capture_transient_merit_rollback(
                         &circuit,
                         &vbic_snapshot_cache,
-                        classic_mos_stamp_cache.is_some(),
+                        classic_mos_only,
                         &mut last_stamped_rollback,
                     );
                     total_merit_nanos += merit_phase_start.elapsed().as_nanos();
@@ -11551,7 +11557,7 @@ impl Engine {
                                 capture_transient_merit_rollback(
                                     &circuit,
                                     &vbic_snapshot_cache,
-                                    classic_mos_stamp_cache.is_some(),
+                                    classic_mos_only,
                                     &mut last_stamped_rollback,
                                 );
                                 total_merit_nanos += seed_start.elapsed().as_nanos();
@@ -11771,7 +11777,7 @@ impl Engine {
                             capture_transient_merit_rollback(
                                 &circuit,
                                 &vbic_snapshot_cache,
-                                classic_mos_stamp_cache.is_some(),
+                                classic_mos_only,
                                 &mut last_stamped_rollback,
                             );
                             total_merit_nanos += seed_start.elapsed().as_nanos();
@@ -11800,7 +11806,10 @@ impl Engine {
                             {
                                 load.evaluate(
                                     &mut circuit,
-                                    &diode_history,
+                                    DeviceHistories {
+                                        diode: &diode_history,
+                                        mosfet: &mosfet_history,
+                                    },
                                     self.transient_device_convergence_criteria(),
                                     &new_solution,
                                 );
@@ -12081,7 +12090,7 @@ impl Engine {
                                 capture_transient_merit_rollback(
                                     &circuit,
                                     &vbic_snapshot_cache,
-                                    classic_mos_stamp_cache.is_some(),
+                                    classic_mos_only,
                                     &mut last_stamped_rollback,
                                 );
                             }
@@ -12641,7 +12650,23 @@ impl Engine {
                 && !suppress_gate_charge
                 && !circuit.mosfets.is_empty()
             {
-                let limit = if cached_mosfet_truncation_limit_valid {
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                let loaded = network_load.as_ref().and_then(|load| {
+                    load.mosfet_truncation_limit(
+                        &new_solution,
+                        truncation_step,
+                        &mosfet_history,
+                        tolerances,
+                    )
+                });
+                let limit = if let Some(limit) = loaded {
+                    limit
+                } else if cached_mosfet_truncation_limit_valid {
                     cached_mosfet_truncation_limit
                 } else if mosfet_companion_terms_valid
                     && mosfet_companion_charges_scratch.len() == circuit.mosfets.devices.len()
@@ -12661,12 +12686,7 @@ impl Engine {
                         &new_solution,
                         truncation_step,
                         &mosfet_history,
-                        NgspiceTruncationTolerances {
-                            reltol: transient_lte_reltol,
-                            current_abstol: self.current_abstol(),
-                            charge_abstol: self.charge_abstol(),
-                            trtol: self.transient_trtol(),
-                        },
+                        tolerances,
                         Some((&mut mosfet_caps_scratch, mosfet_caps_valid)),
                     )
                 }

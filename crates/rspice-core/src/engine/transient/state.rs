@@ -2121,6 +2121,119 @@ impl Engine {
         }
     }
 
+    /// The gate-source, gate-drain, gate-bulk, source junction and drain
+    /// junction charges of classic MOS transistor `idx` at the branch voltages
+    /// `(vgs, vds, vbs)`, one step of `dt` after `history`, and half of each
+    /// Meyer capacitance there. A gate charge moves by the mean of the
+    /// capacitances at the two ends of the step times the voltage; a junction
+    /// has its exact charge.
+    pub(super) fn mosfet_charge_branches(
+        mos: &crate::device::Mosfet,
+        idx: usize,
+        (vgs, vds, vbs): (Value, Value, Value),
+        coeff: &CompanionCoefficients,
+        dt: Value,
+        history: &MosfetTransientHistory,
+        constants: Option<&crate::device::mosfet::ClassicMosTransientConstants>,
+    ) -> ([MosfetChargeBranch; 5], (Value, Value, Value)) {
+        let mut branches = [MosfetChargeBranch::default(); 5];
+        let mut halves = (0.0, 0.0, 0.0);
+        if !mos.uses_legacy_bsim() {
+            let overlap;
+            (halves, overlap) = match constants {
+                Some(constants) => (
+                    mos.transient_capacitance_halves_with_constants(vgs, vds, vbs, constants),
+                    constants.overlap_capacitances(),
+                ),
+                None => (
+                    mos.transient_capacitance_halves_at(vgs, vds, vbs),
+                    mos.overlap_capacitances(),
+                ),
+            };
+            let gates = [
+                (
+                    halves.0 + history.capgs_prev_half[idx] + overlap.0,
+                    (vgs, history.vgs_prev[idx]),
+                    BranchChargeHistory {
+                        q_prev: history.qgs_prev[idx],
+                        q_prev_prev: history.qgs_prev_prev[idx],
+                        cq_prev: history.cqgs_prev[idx],
+                    },
+                ),
+                (
+                    halves.1 + history.capgd_prev_half[idx] + overlap.1,
+                    (vgs - vds, history.vgd_prev[idx]),
+                    BranchChargeHistory {
+                        q_prev: history.qgd_prev[idx],
+                        q_prev_prev: history.qgd_prev_prev[idx],
+                        cq_prev: history.cqgd_prev[idx],
+                    },
+                ),
+                (
+                    halves.2 + history.capgb_prev_half[idx] + overlap.2,
+                    (vgs - vbs, history.vgb_prev[idx]),
+                    BranchChargeHistory {
+                        q_prev: history.qgb_prev[idx],
+                        q_prev_prev: history.qgb_prev_prev[idx],
+                        cq_prev: history.cqgb_prev[idx],
+                    },
+                ),
+            ];
+            for (branch, (capacitance, (voltage, before), history)) in
+                branches.iter_mut().zip(gates)
+            {
+                let (conductance, _, charge, current) =
+                    Self::jfet_companion_terms(coeff, dt, capacitance, voltage, before, history);
+                *branch = MosfetChargeBranch {
+                    voltage,
+                    conductance,
+                    charge,
+                    current,
+                };
+            }
+        }
+
+        let stores = constants.map_or_else(
+            || mos.body_junction_charge_mask(),
+            |constants| mos.body_junction_charge_mask_with_constants(constants),
+        );
+        let mut take_junction = |branch: usize, voltage, (exact, capacitance), history| {
+            let (conductance, _, charge, current) =
+                nonlinear_charge_companion_terms(coeff, dt, capacitance, voltage, exact, history);
+            branches[branch] = MosfetChargeBranch {
+                voltage,
+                conductance,
+                charge,
+                current,
+            };
+        };
+        if stores & 1 != 0 {
+            take_junction(
+                3,
+                mos.body_source_charge_branch_voltage(vbs),
+                mos.body_source_junction_charge_and_capacitance_at(vbs),
+                BranchChargeHistory {
+                    q_prev: history.qbs_prev[idx],
+                    q_prev_prev: history.qbs_prev_prev[idx],
+                    cq_prev: history.cqbs_prev[idx],
+                },
+            );
+        }
+        if stores & 2 != 0 {
+            take_junction(
+                4,
+                mos.body_drain_charge_branch_voltage(vds, vbs),
+                mos.body_drain_junction_charge_and_capacitance_at(vds, vbs),
+                BranchChargeHistory {
+                    q_prev: history.qbd_prev[idx],
+                    q_prev_prev: history.qbd_prev_prev[idx],
+                    cq_prev: history.cqbd_prev[idx],
+                },
+            );
+        }
+        (branches, halves)
+    }
+
     /// Charge-companion `(geq, ieq)` for one MOSFET's five reactive branches
     /// (gate-source, gate-drain, gate-bulk, body-source, body-drain) at the
     /// given iterate. Pure: no engine or device state is touched, which is
@@ -2489,6 +2602,17 @@ impl Engine {
 
         terms
     }
+}
+
+/// A charge branch of a transistor over one step. Its current is
+/// `current + conductance * (v - voltage)` at a voltage `v`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct MosfetChargeBranch {
+    /// Where the charge was taken.
+    pub(super) voltage: Value,
+    pub(super) conductance: Value,
+    pub(super) charge: Value,
+    pub(super) current: Value,
 }
 
 pub(super) type MosfetCompanionBranchTerms = [(Value, Value); 5];

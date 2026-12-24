@@ -252,6 +252,52 @@ impl Mosfet {
         }
     }
 
+    /// The static currents and slopes the last update left.
+    #[inline]
+    #[doc(hidden)]
+    pub fn classic_currents(&self) -> ClassicMosCurrents {
+        debug_assert!(self.has_branch_history);
+        let (vgs, vds, vbs) = (self.vgs, self.vds, self.vbs);
+        let (eval_vgs, eval_vds, eval_vbs) = (self.eval_vgs, self.eval_vds, self.eval_vbs);
+        let (dvgs, dvds, dvbs) = (vgs - eval_vgs, vds - eval_vds, vbs - eval_vbs);
+        let (mut channel, mut body_source, mut body_drain) = (self.id, self.ibs, self.ibd);
+        let mut limited = false;
+        if dvgs != 0.0 || dvds != 0.0 || dvbs != 0.0 {
+            // The limiter takes the branch voltages apart and adds them up
+            // again even where it leaves them alone, in at most four
+            // operations each on sums of two of them.
+            let rounding = 2.0 * Value::EPSILON * (vgs.abs() + vds.abs() + vbs.abs());
+            let moved = dvgs.abs().max(dvds.abs()).max(dvbs.abs());
+            limited = !(moved <= rounding);
+            channel += if self.polarity() * eval_vds < 0.0 {
+                self.gm * (dvgs - dvds) + self.gss * dvds + self.gmb * (dvbs - dvds)
+            } else {
+                self.gm * dvgs + self.gds * dvds + self.gmb * dvbs
+            };
+            body_source += self.gbs
+                * (self.body_source_diode_voltage(vbs) - self.body_source_diode_voltage(eval_vbs));
+            body_drain += self.gbd
+                * (self.body_drain_diode_voltage(vds, vbs)
+                    - self.body_drain_diode_voltage(eval_vds, eval_vbs));
+        }
+        // An infinite or undefined voltage is no iterate to have followed.
+        limited |= !(vgs + vds + vbs + eval_vgs + eval_vds + eval_vbs).is_finite();
+        ClassicMosCurrents {
+            channel,
+            body_source,
+            body_drain,
+            gm: self.gm,
+            gds: self.gds,
+            gmb: self.gmb,
+            gss: self.gss,
+            gbs: self.gbs,
+            gbd: self.gbd,
+            terminal: (vgs, vds, vbs),
+            evaluated: (eval_vgs, eval_vds, eval_vbs),
+            limited,
+        }
+    }
+
     #[cfg(feature = "parallel")]
     #[inline]
     #[doc(hidden)]

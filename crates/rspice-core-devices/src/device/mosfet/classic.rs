@@ -130,6 +130,13 @@ impl ClassicMosTransientConstants {
     pub fn overlap_capacitances(&self) -> (Value, Value, Value) {
         self.overlap_capacitances
     }
+
+    /// [`Mosfet::body_junction_charge_mask`] of the transistor.
+    #[inline]
+    #[doc(hidden)]
+    pub fn body_junction_charge_mask(&self) -> u8 {
+        self.body_junction_charge_mask
+    }
 }
 
 /// Compact Newton linearization consumed by the classic-MOS transient
@@ -148,6 +155,34 @@ pub struct ClassicMosCachedStaticTerms {
     ieq_bs: Value,
     gbd: Value,
     ieq_bd: Value,
+}
+
+/// The static currents of a classic MOS transistor as its last update has
+/// them, at its terminal voltages: the channel's from drain to source, the
+/// body junctions' from anode to cathode. Where the update linearized away
+/// from those voltages the currents follow its slopes to them.
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct ClassicMosCurrents {
+    pub channel: Value,
+    pub body_source: Value,
+    pub body_drain: Value,
+    /// How the channel's current rises with the gate's, the drain's and the
+    /// bulk's voltage and falls with the source's.
+    pub gm: Value,
+    pub gds: Value,
+    pub gmb: Value,
+    pub gss: Value,
+    /// The conductances of the body junctions.
+    pub gbs: Value,
+    pub gbd: Value,
+    /// `(vgs, vds, vbs)` between the terminals, and where the transistor was
+    /// evaluated.
+    pub terminal: (Value, Value, Value),
+    pub evaluated: (Value, Value, Value),
+    /// Whether limiting moved the evaluation by more than the rounding of its
+    /// own arithmetic.
+    pub limited: bool,
 }
 
 /// Immutable topology needed to accumulate one classic-MOS physical residual

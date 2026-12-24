@@ -830,7 +830,13 @@ impl Engine {
             ));
         }
         #[cfg(feature = "parallel")]
-        let mos_workers = self.classic_mos_parallel_worker_count(circuit.mosfets.devices.len());
+        let mos_workers = if (snapshots.network_load)
+            .is_some_and(|load| load.is_at(step.accepted_solution, step.dt))
+        {
+            None
+        } else {
+            self.classic_mos_parallel_worker_count(circuit.mosfets.devices.len())
+        };
         #[cfg(feature = "parallel")]
         let mos_pool = if mos_workers.is_some() {
             let instance_count = circuit.mosfets.devices.len();
@@ -1208,8 +1214,10 @@ impl Engine {
             .filter(|states| states.len() == circuit.capacitors.stamps.len());
         if let (None, Some(load), Some(capacitors)) =
             (physical_event, network_load, capacitor_accepted_states)
+            && circuit.mosfets.is_empty()
         {
-            // The load serves only circuits without any other history.
+            // The load serves only circuits without any other history but the
+            // transistors'.
             Self::commit_network_history(
                 circuit,
                 (accepted_solution, dt, coeff),
@@ -1503,6 +1511,10 @@ impl Engine {
         }
         let mosfet_gate_companion_charges = mosfet_gate_companion_charges
             .filter(|charges| charges.len() == circuit.mosfets.devices.len());
+        let loaded = network_load.filter(|load| load.is_at(accepted_solution, dt));
+        if let Some(load) = loaded {
+            load.accept_transistors(mosfet_history);
+        }
 
         // Every instance owns one disjoint element in each history vector, so
         // the model arithmetic can run in parallel without reductions or a
@@ -1514,7 +1526,7 @@ impl Engine {
             use rayon::prelude::*;
 
             let instance_count = circuit.mosfets.devices.len();
-            if let Some(worker_count) = prepared.mos_workers {
+            if let Some(worker_count) = prepared.mos_workers.filter(|_| loaded.is_none()) {
                 let chunk_size = instance_count.div_ceil(worker_count).max(1);
                 let devices = circuit.mosfets.devices.as_slice();
                 let vgs_prev_prev = mosfet_history.vgs_prev_prev.as_slice();
@@ -1787,7 +1799,7 @@ impl Engine {
         #[cfg(not(feature = "parallel"))]
         let mosfet_history_updated_in_parallel = false;
 
-        let serial_mosfet_devices = if mosfet_history_updated_in_parallel {
+        let serial_mosfet_devices = if mosfet_history_updated_in_parallel || loaded.is_some() {
             &[][..]
         } else {
             circuit.mosfets.devices.as_slice()

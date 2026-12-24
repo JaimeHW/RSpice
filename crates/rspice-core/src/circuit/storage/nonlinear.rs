@@ -451,6 +451,28 @@ impl Mosfets {
         states.extend(self.devices.iter().map(Mosfet::nonlinear_state_snapshot));
     }
 
+    /// [`Self::nonlinear_state_snapshot_into`], shared among `team`.
+    pub(crate) fn share_nonlinear_state_snapshot_into(
+        &self,
+        states: &mut Vec<crate::device::mosfet::MosfetNonlinearState>,
+        team: &rspice_matrix::SharedTeam,
+    ) {
+        const DEVICES_PER_BATCH: usize = 256;
+        if self.devices.len() <= DEVICES_PER_BATCH || self.devices.len() != states.len() {
+            self.nonlinear_state_snapshot_into(states);
+            return;
+        }
+        let mut batches: Vec<_> = (states.chunks_mut(DEVICES_PER_BATCH))
+            .zip(self.devices.chunks(DEVICES_PER_BATCH))
+            .collect();
+        team.lock()
+            .for_each_mut(&mut batches, |_, (states, devices)| {
+                for (state, device) in states.iter_mut().zip(*devices) {
+                    *state = device.nonlinear_state_snapshot();
+                }
+            });
+    }
+
     pub(crate) fn restore_nonlinear_state(
         &mut self,
         states: Vec<crate::device::mosfet::MosfetNonlinearState>,

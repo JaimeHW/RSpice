@@ -191,6 +191,7 @@ enum NonlinearStampMode {
 enum OrdinaryRcLoadFamily {
     Bsim4,
     Diode,
+    DiodeAndClassicMos,
     GummelPoon,
     GeneratedVeriloga,
 }
@@ -558,11 +559,12 @@ impl CircuitData {
     }
 
     /// Whether the residual of the transient is the sum of the currents of
-    /// resistors, capacitors, sources and any diodes: the ordinary RC network
-    /// of [`Self::has_repeatable_diode_transient_load`] with every capacitor
+    /// resistors, capacitors, sources and any diodes and classic MOS
+    /// transistors: the ordinary RC network of
+    /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
     /// carrying its own charge current.
-    pub(crate) fn has_diode_network_transient_load(&self) -> bool {
-        self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::Diode)
+    pub(crate) fn has_network_transient_load(&self) -> bool {
+        self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::DiodeAndClassicMos)
             && self.capacitors.prescribed.is_none()
             && (self.capacitors.ic_branch_indices.iter()).all(Option::is_none)
     }
@@ -594,11 +596,19 @@ impl CircuitData {
         #[cfg(not(feature = "veriloga"))]
         let has_dynamic_veriloga = false;
 
-        (family == OrdinaryRcLoadFamily::Diode || self.diodes.is_empty())
+        let diodes = matches!(
+            family,
+            OrdinaryRcLoadFamily::Diode | OrdinaryRcLoadFamily::DiodeAndClassicMos
+        );
+        // Legacy BSIM's coupled charges are not branches between terminals.
+        let classic_mos = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
+            && !(self.mosfets.devices.iter()).any(crate::device::Mosfet::uses_legacy_bsim);
+
+        (diodes || self.diodes.is_empty())
             && (family == OrdinaryRcLoadFamily::GummelPoon || self.bjts.is_empty())
             && (family == OrdinaryRcLoadFamily::GeneratedVeriloga || !has_generated_veriloga)
             && !self.capacitors.has_solution_dependent_values()
-            && self.mosfets.is_empty()
+            && (classic_mos || self.mosfets.is_empty())
             && self.b3soi.is_empty()
             && self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
@@ -1261,6 +1271,7 @@ impl CircuitData {
         &self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
         include_fixed_reactive_stores: bool,
+        team: Option<&rspice_matrix::SharedTeam>,
     ) {
         let snapshot = &mut *snapshot.0;
         if include_fixed_reactive_stores || self.capacitors.has_solution_dependent_values() {
@@ -1291,8 +1302,12 @@ impl CircuitData {
         self.diodes
             .nonlinear_state_snapshot_into(&mut snapshot.diodes);
         self.bjts.nonlinear_state_snapshot_into(&mut snapshot.bjts);
-        self.mosfets
-            .nonlinear_state_snapshot_into(&mut snapshot.mosfets);
+        match team {
+            Some(team) => {
+                (self.mosfets).share_nonlinear_state_snapshot_into(&mut snapshot.mosfets, team);
+            }
+            None => (self.mosfets).nonlinear_state_snapshot_into(&mut snapshot.mosfets),
+        }
         snapshot.b3soi.clone_from(&self.b3soi);
         snapshot.b3soi_fd.clone_from(&self.b3soi_fd);
         snapshot.b3soi_pd.clone_from(&self.b3soi_pd);
@@ -1334,11 +1349,11 @@ impl CircuitData {
         &self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
     ) {
-        self.refresh_nonlinear_state_snapshot_impl(snapshot, false);
+        self.refresh_nonlinear_state_snapshot_impl(snapshot, false, None);
     }
 
-    /// [`Self::refresh_transient_trial_state_snapshot`] with the BSIM4
-    /// transistors' part shared among `team`.
+    /// [`Self::refresh_transient_trial_state_snapshot`] with the classic MOS
+    /// and the BSIM4 transistors' part shared among `team`.
     pub(crate) fn share_transient_trial_state_snapshot(
         &mut self,
         snapshot: &mut NonlinearDeviceStateSnapshot,
@@ -1347,7 +1362,7 @@ impl CircuitData {
         let mut live = std::mem::take(&mut self.bsim4v8);
         let mut kept = std::mem::take(&mut snapshot.0.bsim4v8);
         kept.share_clone_from(&mut live, team);
-        self.refresh_transient_trial_state_snapshot(snapshot);
+        self.refresh_nonlinear_state_snapshot_impl(snapshot, false, Some(team));
         self.bsim4v8 = live;
         snapshot.0.bsim4v8 = kept;
     }

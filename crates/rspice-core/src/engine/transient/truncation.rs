@@ -418,7 +418,7 @@ impl NgspiceChargeTruncationContext {
     }
 
     #[inline]
-    fn mosfet_gate_limit_from_cached_charges_and_overlap(
+    pub(super) fn mosfet_gate_limit_from_cached_charges_and_overlap(
         &self,
         idx: usize,
         charges: &MosfetGateCompanionCharges,
