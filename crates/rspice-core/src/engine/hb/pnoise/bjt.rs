@@ -315,7 +315,7 @@ impl<'a> NativeNoiseWaveforms<'a> {
             }
             Engine::append_classic_mos_noise_sources(
                 device,
-                engine.config.spice_dialect,
+                engine.config.mos_noise_model,
                 &mut self.elementary,
                 &mut self.temperatures,
             )?;

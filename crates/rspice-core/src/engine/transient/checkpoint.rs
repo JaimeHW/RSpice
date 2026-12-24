@@ -1165,6 +1165,7 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     hasher.update(b"rspice-transient-resolved-config-v135\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
     hash_field(&mut hasher, "classic_mos_model", config.classic_mos_model);
+    hash_field(&mut hasher, "mos_noise_model", config.mos_noise_model);
     hash_field(
         &mut hasher,
         "foreign_event_tick",

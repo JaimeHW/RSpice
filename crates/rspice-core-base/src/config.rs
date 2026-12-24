@@ -684,6 +684,16 @@ pub enum SpiceDialect {
     Xyce,
 }
 
+/// Thermal and flicker equations for MOS levels 1, 2, 3 and 6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MosNoiseModel {
+    /// Use the model's NLEV selector, including NLEV=3 channel noise.
+    #[default]
+    Nlev,
+    /// Xyce's fixed drain-current law, independent of NLEV.
+    FixedCurrent,
+}
+
 /// Normalization for input-referred noise. Both choices keep the full AC
 /// solution in the output and use the same device noise spectra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -962,6 +972,8 @@ pub struct SimulationConfig {
     pub classic_mos_model: ClassicMosModel,
     /// Gain used to normalize the output noise spectrum.
     pub noise_reference: NoiseReference,
+    /// Classic MOS noise law used by ordinary, transient and periodic analyses.
+    pub mos_noise_model: MosNoiseModel,
     /// Explicit GP transient phase law; independent of evaluator dialect.
     pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
@@ -1759,6 +1771,7 @@ impl Default for SimulationConfig {
             diode_constants: DiodeConstants::Si,
             classic_mos_model: ClassicMosModel::Native,
             noise_reference: NoiseReference::UnitSource,
+            mos_noise_model: MosNoiseModel::Nlev,
             gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,

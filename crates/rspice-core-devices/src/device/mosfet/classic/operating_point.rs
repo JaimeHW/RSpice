@@ -110,7 +110,7 @@ impl Mosfet {
     /// analyses. GDSNOI participates only in ngspice MOS1/2/3 NLEV=3.
     pub(crate) fn channel_noise_parameters(
         &self,
-        dialect: crate::config::SpiceDialect,
+        law: crate::config::MosNoiseModel,
     ) -> Result<(Value, Option<Value>), &'static str> {
         if self.legacy_bsim_model.is_some() {
             return Ok((2.0 / 3.0, None));
@@ -119,13 +119,13 @@ impl Mosfet {
         if !gamma.is_finite() || gamma < 0.0 {
             return Err("MOS channel noise requires finite nonnegative TNOIA/NOIA and GAMMA_NOISE");
         }
-        if dialect != crate::config::SpiceDialect::Xyce
+        if law != crate::config::MosNoiseModel::FixedCurrent
             && matches!(self.level, 1 | 2 | 3 | 6)
             && !(0..=3).contains(&self.nlev)
         {
             return Err("MOS noise requires integer NLEV in 0..=3");
         }
-        let nlev3 = dialect != crate::config::SpiceDialect::Xyce
+        let nlev3 = law != crate::config::MosNoiseModel::FixedCurrent
             && matches!(self.level, 1..=3)
             && self.nlev == 3;
         if nlev3 && (!self.gdsnoi.is_finite() || self.gdsnoi < 0.0) {
@@ -138,9 +138,9 @@ impl Mosfet {
     #[doc(hidden)]
     pub fn channel_noise_conductance(
         &self,
-        dialect: crate::config::SpiceDialect,
+        law: crate::config::MosNoiseModel,
     ) -> Result<Value, &'static str> {
-        let (gamma, nlev3) = self.channel_noise_parameters(dialect)?;
+        let (gamma, nlev3) = self.channel_noise_parameters(law)?;
         let conductance = if let Some(gdsnoi) = nlev3 {
             let p = self.polarity();
             let vds_m = p * self.eval_vds;
@@ -202,11 +202,11 @@ impl Mosfet {
     #[doc(hidden)]
     pub fn flicker_noise_source_terms(
         &self,
-        dialect: crate::config::SpiceDialect,
+        law: crate::config::MosNoiseModel,
     ) -> Result<Option<FlickerNoiseTerms>, &'static str> {
         use crate::numerics::product_binary_normalization;
-        let xyce =
-            dialect == crate::config::SpiceDialect::Xyce && matches!(self.level, 1 | 2 | 3 | 6);
+        let xyce = law == crate::config::MosNoiseModel::FixedCurrent
+            && matches!(self.level, 1 | 2 | 3 | 6);
         let fixed_current_law = xyce || self.level == 9;
         if self.legacy_bsim_model.is_none() && !fixed_current_law && !(0..=3).contains(&self.nlev) {
             return Err("MOS noise requires integer NLEV in 0..=3");
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn channel_noise_parameters_reject_active_invalid_controls() {
-        use crate::config::SpiceDialect;
+        use crate::config::MosNoiseModel;
         use std::collections::HashMap;
         for level in [1, 2, 3, 6, 9] {
             for name in ["TNOIA", "NOIA", "GAMMA_NOISE", "GDSNOI"] {
@@ -337,14 +337,14 @@ mod tests {
                         HashMap::from([("LEVEL".into(), level as Value), ("NLEV".into(), 3.0)]);
                     params.insert(name.into(), value);
                     let mos = Mosfet::new_nmos("M1".into(), 1, 2, 0, 3).with_params(&params);
-                    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-                        let result = mos.channel_noise_parameters(dialect);
+                    for law in [MosNoiseModel::Nlev, MosNoiseModel::FixedCurrent] {
+                        let result = mos.channel_noise_parameters(law);
                         let ignored =
-                            name == "GDSNOI" && (level > 3 || dialect == SpiceDialect::Xyce);
+                            name == "GDSNOI" && (level > 3 || law == MosNoiseModel::FixedCurrent);
                         assert_eq!(
                             result.is_ok(),
                             ignored,
-                            "L{level} {name}={value} {dialect:?}: {result:?}"
+                            "L{level} {name}={value} {law:?}: {result:?}"
                         );
                     }
                 }
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn mos_noise_parameters_retain_authored_exponents_and_reject_active_invalid_values() {
-        use crate::config::SpiceDialect;
+        use crate::config::MosNoiseModel;
         use std::collections::HashMap;
         for level in [1, 2, 3, 4, 5, 6, 9] {
             for (name, values) in [
@@ -377,7 +377,7 @@ mod tests {
                         _ => mos.ef,
                     };
                     assert_eq!(retained.to_bits(), value.to_bits(), "L{level} {name}");
-                    let result = mos.flicker_noise_source_terms(SpiceDialect::Ngspice);
+                    let result = mos.flicker_noise_source_terms(MosNoiseModel::Nlev);
                     if name == "KF"
                         || (!value.is_finite() && (name != "EF" || !matches!(level, 4 | 5 | 9)))
                     {
@@ -399,7 +399,7 @@ mod tests {
             let mos = Mosfet::new_nmos("M1".into(), 1, 2, 0, 0)
                 .with_params(&std::collections::HashMap::from([("NLEV".into(), value)]));
             assert!(
-                mos.flicker_noise_source_terms(crate::config::SpiceDialect::Ngspice)
+                mos.flicker_noise_source_terms(crate::config::MosNoiseModel::Nlev)
                     .unwrap_err()
                     .contains("NLEV")
             );
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn mos_flicker_normalization_preserves_representable_products() {
-        use crate::config::SpiceDialect;
+        use crate::config::MosNoiseModel;
         for (nlev, kf, multiplicity, length, width, gm, expected) in [
             (0, 1e-300, 1.0, 1e-200, 1e-200, 1.0, 1e100),
             (1, 1e200, 1e200, 1e100, 1e100, 1.0, 1e200),
@@ -424,7 +424,7 @@ mod tests {
             mos.cox = 1.0;
             mos.gm = gm;
             let terms = mos
-                .flicker_noise_source_terms(SpiceDialect::Ngspice)
+                .flicker_noise_source_terms(MosNoiseModel::Nlev)
                 .unwrap()
                 .unwrap();
             let coefficient = libm::scalbn(terms.coefficient, terms.binary_scale);

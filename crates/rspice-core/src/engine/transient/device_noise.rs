@@ -126,7 +126,7 @@ use crate::circuit::device_noise::{
     InjectedNoiseSource, NoiseInjection, NoiseShaping, NoiseTrain, ShapedNoise,
     TransientDeviceNoise,
 };
-use crate::config::SpiceDialect;
+use crate::config::MosNoiseModel;
 use crate::engine::noise::CollectedNoiseSources;
 use crate::engine::{Engine, SimulationError, UnsupportedCapabilityError};
 use crate::identity::AnalysisKind;
@@ -432,7 +432,7 @@ pub(in crate::engine) struct TransientNoiseRenderPlan {
 /// The run-local half of transient noise: everything needed to refresh the
 /// amplitudes the circuit stamps.
 pub(super) struct TransientNoiseRuntime {
-    dialect: SpiceDialect,
+    mos_noise_model: MosNoiseModel,
     ambient_temperature: Value,
     scale: Value,
     grid: NoiseGrid,
@@ -672,7 +672,8 @@ impl TransientNoiseRuntime {
             return Ok(());
         }
         if !self.entries.is_empty() {
-            let collected = Engine::try_collect_noise_sources(circuit, solution, self.dialect)?;
+            let collected =
+                Engine::try_collect_noise_sources(circuit, solution, self.mos_noise_model)?;
             self.apply_native(circuit, &collected.elementary, time)?;
         }
         if self.tracks_processes {
@@ -1503,7 +1504,8 @@ impl Engine {
             circuit,
             crate::engine::CapabilityAnalysis::TranNoise,
         )?;
-        let native = Self::try_collect_noise_sources(circuit, solution, self.config.spice_dialect)?;
+        let native =
+            Self::try_collect_noise_sources(circuit, solution, self.config.mos_noise_model)?;
         if !native.correlated.is_empty() {
             let mut named: Vec<String> = native
                 .correlated
@@ -1585,7 +1587,7 @@ impl Engine {
         };
         let run_seed = config.seed.or(options_seed).unwrap_or(DEFAULT_NOISE_SEED);
         let mut runtime = TransientNoiseRuntime {
-            dialect: self.config.spice_dialect,
+            mos_noise_model: self.config.mos_noise_model,
             ambient_temperature: self.config.temperature,
             scale: config.scale,
             grid,

@@ -437,13 +437,10 @@ fn flicker_noise_follows_the_devices_af_ef_law_in_time() {
 
     // The oracle is the mechanism's own density, evaluated through the
     // same public accessor `.NOISE` uses.
-    let collected = Engine::try_collect_noise_sources(
-        &circuit,
-        &solution,
-        crate::config::SpiceDialect::BestAvailable,
-    )
-    .expect("the catalog collects")
-    .elementary;
+    let collected =
+        Engine::try_collect_noise_sources(&circuit, &solution, crate::config::MosNoiseModel::Nlev)
+            .expect("the catalog collects")
+            .elementary;
     let source = collected
         .iter()
         .find(|source| {

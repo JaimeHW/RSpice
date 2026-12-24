@@ -229,16 +229,18 @@ impl Engine {
 
     pub(in crate::engine) fn append_classic_mos_noise_sources(
         mos: &crate::device::Mosfet,
-        dialect: crate::config::SpiceDialect,
+        mos_noise_model: crate::config::MosNoiseModel,
         noise_sources: &mut Vec<NoiseSource>,
         absolute_temperatures: &mut std::collections::HashMap<
             crate::analysis::NoiseSourceIdentity,
             Value,
         >,
     ) -> Result<(), SimulationError> {
-        let conductance = mos.channel_noise_conductance(dialect).map_err(|reason| {
-            SimulationError::Circuit(format!("Noise source '{}:ID': {reason}", mos.name))
-        })?;
+        let conductance = mos
+            .channel_noise_conductance(mos_noise_model)
+            .map_err(|reason| {
+                SimulationError::Circuit(format!("Noise source '{}:ID': {reason}", mos.name))
+            })?;
         if conductance != 0.0 {
             let label = format!("{}:ID", mos.name);
             let resistance = Self::noise_resistance_from_conductance(&label, conductance)?
@@ -264,9 +266,11 @@ impl Engine {
         }
 
         // The device selects its family's flicker law and normalization.
-        let flicker = mos.flicker_noise_source_terms(dialect).map_err(|reason| {
-            SimulationError::Circuit(format!("Noise source '{}:FN': {reason}", mos.name))
-        })?;
+        let flicker = mos
+            .flicker_noise_source_terms(mos_noise_model)
+            .map_err(|reason| {
+                SimulationError::Circuit(format!("Noise source '{}:FN': {reason}", mos.name))
+            })?;
         if let Some(flicker) = flicker {
             let mut source = NoiseSource::flicker_with_frequency_exponent(
                 mos.name.clone(),
@@ -1799,7 +1803,7 @@ impl Engine {
         let collected = Self::try_collect_noise_sources(
             circuit,
             dc_solution,
-            crate::config::SpiceDialect::BestAvailable,
+            crate::config::MosNoiseModel::Nlev,
         )
         .unwrap_or_else(|err| panic!("{err}"));
         (collected.elementary, collected.correlated)
@@ -2440,24 +2444,24 @@ impl Engine {
     pub(in crate::engine) fn try_collect_noise_sources(
         circuit: &CircuitData,
         dc_solution: &[Value],
-        dialect: crate::config::SpiceDialect,
+        mos_noise_model: crate::config::MosNoiseModel,
     ) -> Result<CollectedNoiseSources, SimulationError> {
-        Self::try_collect_noise_sources_at_bjt_states(circuit, dc_solution, dialect, &[])
+        Self::try_collect_noise_sources_at_bjt_states(circuit, dc_solution, mos_noise_model, &[])
     }
 
     pub(in crate::engine) fn try_collect_noise_sources_at_bjt_states(
         circuit: &CircuitData,
         dc_solution: &[Value],
-        dialect: crate::config::SpiceDialect,
+        mos_noise_model: crate::config::MosNoiseModel,
         bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
     ) -> Result<CollectedNoiseSources, SimulationError> {
-        Self::collect_noise_schedule(circuit, dc_solution, dialect, bjt_snapshots, false)
+        Self::collect_noise_schedule(circuit, dc_solution, mos_noise_model, bjt_snapshots, false)
     }
 
     fn collect_noise_schedule(
         circuit: &CircuitData,
         dc_solution: &[Value],
-        dialect: crate::config::SpiceDialect,
+        mos_noise_model: crate::config::MosNoiseModel,
         bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
         frequency_sweep: bool,
     ) -> Result<CollectedNoiseSources, SimulationError> {
@@ -3069,7 +3073,7 @@ impl Engine {
         for mos in &circuit.mosfets.devices {
             Self::append_classic_mos_noise_sources(
                 mos,
-                dialect,
+                mos_noise_model,
                 &mut noise_sources,
                 &mut absolute_temperatures,
             )?;
@@ -3633,7 +3637,7 @@ impl Engine {
         } = Self::collect_noise_schedule(
             &circuit,
             &dc_solution,
-            engine.config.spice_dialect,
+            engine.config.mos_noise_model,
             &[],
             true,
         )?;
@@ -4541,7 +4545,7 @@ mod tests {
             let error = match Engine::try_collect_noise_sources(
                 &circuit,
                 &vec![0.0; circuit.matrix_size()],
-                crate::config::SpiceDialect::BestAvailable,
+                crate::config::MosNoiseModel::Nlev,
             ) {
                 Ok(_) => panic!("misaligned {label} unexpectedly passed validation"),
                 Err(error) => error,
@@ -4574,20 +4578,23 @@ mod tests {
     }
 
     fn collected_noise_sources_for_deck(deck: &str) -> Vec<crate::analysis::NoiseSource> {
-        collected_noise_sources_for_deck_with_dialect(
+        collected_noise_sources_for_deck_with_law(
             deck,
             crate::config::SpiceDialect::BestAvailable,
+            crate::config::MosNoiseModel::Nlev,
         )
     }
 
-    fn collected_noise_sources_for_deck_with_dialect(
+    fn collected_noise_sources_for_deck_with_law(
         deck: &str,
         dialect: crate::config::SpiceDialect,
+        law: crate::config::MosNoiseModel,
     ) -> Vec<crate::analysis::NoiseSource> {
         let netlist = Netlist::parse(deck).expect("noise catalog fixture parses");
         // Keep solver conditioning out of the deliberately sub-attoampere
         // device operating points. Numerical GMIN is not physical noise.
         let mut config = crate::engine::SimulationConfig::default().with_spice_dialect(dialect);
+        config.mos_noise_model = law;
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config).resolved_for_netlist(&netlist);
@@ -4604,7 +4611,7 @@ mod tests {
         if circuit.has_nonlinear_devices() {
             circuit.update_nonlinear(&solution);
         }
-        Engine::try_collect_noise_sources(&circuit, &solution, engine.config.spice_dialect)
+        Engine::try_collect_noise_sources(&circuit, &solution, engine.config.mos_noise_model)
             .expect("noise catalog collects")
             .elementary
     }
@@ -4767,7 +4774,7 @@ mod tests {
         let collected = Engine::try_collect_noise_sources(
             &circuit,
             &vec![0.0; circuit.matrix_size()],
-            crate::config::SpiceDialect::BestAvailable,
+            crate::config::MosNoiseModel::Nlev,
         )
         .expect("physical RSHUNT sources collect");
         assert!(collected.correlated.is_empty());
@@ -7406,10 +7413,16 @@ R2 OUT 0 1k
     }
 
     #[test]
-    fn classic_mos_flicker_uses_signed_exponents_terminal_current_and_dialect_laws() {
+    fn classic_mos_flicker_uses_signed_exponents_terminal_current_and_explicit_laws() {
         use crate::Value;
+        use crate::config::MosNoiseModel;
         use crate::config::{SimulationConfig, SpiceDialect};
-        for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        for (dialect, law) in [
+            (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+            (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+            (SpiceDialect::Ngspice, MosNoiseModel::FixedCurrent),
+            (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
+        ] {
             for level in [1, 2, 3, 6, 9] {
                 if dialect == SpiceDialect::Xyce && level == 9 {
                     continue;
@@ -7444,14 +7457,15 @@ R2 OUT 0 1k
                     let cox = 3.9 * 8.854_214_871e-12 / 20e-9;
                     for nlev in 0..=3 {
                         for (af, ef) in [(-0.5, -0.25), (0.0, 0.0), (1.3, 1.2)] {
-                            let sources = collected_noise_sources_for_deck_with_dialect(
+                            let sources = collected_noise_sources_for_deck_with_law(
                                 &deck(1.4, &format!("KF=1e-24 AF={af} EF={ef} NLEV={nlev}")),
                                 dialect,
+                                law,
                             );
                             let source = mechanism(&sources, "M1", "FN").unwrap();
                             for f in [0.1_f64, 1000.0, 1e6] {
                                 let ng_width = if level == 3 { 1.8e-6 } else { 2e-6 };
-                                let expected = if dialect == SpiceDialect::Xyce || level == 9 {
+                                let expected = if law == MosNoiseModel::FixedCurrent || level == 9 {
                                     let width = if level == 9 { 1.8e-6 } else { 2e-6 };
                                     5e-24 * id.powf(af) / (f * width * 0.8e-6 * cox * cox)
                                 } else {
@@ -7484,24 +7498,31 @@ R2 OUT 0 1k
 
     #[test]
     fn classic_mos_flicker_retains_the_reference_current_floor_at_cutoff() {
+        use crate::config::MosNoiseModel;
         use crate::config::SpiceDialect;
-        for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        for (dialect, law) in [
+            (SpiceDialect::Ngspice, MosNoiseModel::Nlev),
+            (SpiceDialect::Xyce, MosNoiseModel::Nlev),
+            (SpiceDialect::Ngspice, MosNoiseModel::FixedCurrent),
+            (SpiceDialect::Xyce, MosNoiseModel::FixedCurrent),
+        ] {
             for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
                 for nlev in 0..=3 {
                     for af in [-0.5, 0.0, 1.0] {
-                        let sources = collected_noise_sources_for_deck_with_dialect(
+                        let sources = collected_noise_sources_for_deck_with_law(
                             &format!(
                                 "MOS cutoff noise\nVG g 0 {}\nM1 0 g 0 0 mm W=2u L=1u M=5\n.model mm {kind}(VTO=1 TOX=20n KF=1e-24 NLEV={nlev} AF={af} EF=0)\n.end\n",
                                 -p
                             ),
                             dialect,
+                            law,
                         );
                         let source = mechanism(&sources, "M1", "FN");
-                        if dialect == SpiceDialect::Ngspice && nlev >= 2 {
+                        if law == MosNoiseModel::Nlev && nlev >= 2 {
                             assert!(source.is_none(), "zero gm disables the gm-squared law");
                         } else {
                             let cox = 3.9 * 8.854_214_871e-12 / 20e-9;
-                            let expected = if dialect == SpiceDialect::Xyce {
+                            let expected = if law == MosNoiseModel::FixedCurrent {
                                 5e-24 * (1e-38_f64).powf(af) / (1000.0 * 2e-12 * cox * cox)
                             } else {
                                 5e-24 * (1e-38_f64).powf(af)
@@ -7586,7 +7607,7 @@ R2 OUT 0 1k
                         let Err(error) = Engine::try_collect_noise_sources(
                             &circuit,
                             &vec![0.0; circuit.matrix_size()],
-                            engine.config.spice_dialect,
+                            engine.config.mos_noise_model,
                         ) else {
                             panic!("L{level} {params}: invalid active flicker noise was accepted");
                         };

@@ -224,7 +224,7 @@ impl Engine {
         } = Self::collect_noise_schedule(
             &circuit,
             &dc_solution,
-            self.config.spice_dialect,
+            self.config.mos_noise_model,
             &[],
             true,
         )?;

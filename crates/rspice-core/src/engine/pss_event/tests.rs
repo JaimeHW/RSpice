@@ -2656,7 +2656,7 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
     )
     .expect("PNOISE reproduces the orbit");
     let defaults = SimulationConfig::default();
-    let catalog = super::pnoise::NoiseCatalog::new(defaults.spice_dialect, defaults.temperature);
+    let catalog = super::pnoise::NoiseCatalog::new(defaults.mos_noise_model, defaults.temperature);
     let timed = orbit
         .forced_period_with_noise(
             AnalysisKind::PNoise,

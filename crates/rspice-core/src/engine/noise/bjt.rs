@@ -476,7 +476,7 @@ mod tests {
         let collected = Engine::try_collect_noise_sources(
             &circuit,
             &solution,
-            crate::config::SpiceDialect::Ngspice,
+            crate::config::MosNoiseModel::Nlev,
         )
         .unwrap();
         let source = collected

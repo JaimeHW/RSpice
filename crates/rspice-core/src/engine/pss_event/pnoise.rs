@@ -73,7 +73,7 @@ use super::{EVENT_CARRIER, halvings, hertz, significant, three_figures};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
-use crate::config::SpiceDialect;
+use crate::config::MosNoiseModel;
 #[cfg(feature = "veriloga-builtins-base")]
 use crate::engine::transient::device_noise::processes::generated_noise_processes;
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
@@ -378,16 +378,16 @@ impl CatalogSource {
 /// does its channel noise, so a point may read fewer: it reads the others as
 /// zero.
 pub(super) struct NoiseCatalog {
-    dialect: SpiceDialect,
+    mos_noise_model: MosNoiseModel,
     temperature: Value,
     sources: std::cell::RefCell<Vec<CatalogSource>>,
     slots: std::cell::RefCell<std::collections::HashMap<CatalogSource, usize>>,
 }
 
 impl NoiseCatalog {
-    pub(super) fn new(dialect: SpiceDialect, temperature: Value) -> Self {
+    pub(super) fn new(mos_noise_model: MosNoiseModel, temperature: Value) -> Self {
         Self {
-            dialect,
+            mos_noise_model,
             temperature,
             sources: std::cell::RefCell::new(Vec::new()),
             slots: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -426,7 +426,7 @@ impl NoiseCatalog {
         circuit: &CircuitData,
         solution: &[Value],
     ) -> Result<Vec<PointNoise>, SimulationError> {
-        let collected = Engine::try_collect_noise_sources(circuit, solution, self.dialect)?;
+        let collected = Engine::try_collect_noise_sources(circuit, solution, self.mos_noise_model)?;
         if let Some(pair) = collected.correlated.first() {
             let device = &pair.identity.device;
             return Err(refusal(
@@ -1665,7 +1665,7 @@ impl Engine {
             super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::PNoise)?;
         let start = &rebuilt.start;
         let reltol = prepared.mesh_tolerance.0;
-        let catalog = NoiseCatalog::new(self.config.spice_dialect, self.config.temperature);
+        let catalog = NoiseCatalog::new(self.config.mos_noise_model, self.config.temperature);
         let retained = Some(operating_point.analysis());
         let totals =
             |period: &NoisePeriod, offsets: &[Value]| -> Result<Vec<Value>, SimulationError> {

@@ -868,7 +868,7 @@ impl Engine {
             } = Self::try_collect_noise_sources_at_bjt_states(
                 &circuit,
                 &solution,
-                self.config.spice_dialect,
+                self.config.mos_noise_model,
                 circuit.bjt_noise_snapshots(),
             )?;
             let bjt_projection = super::noise::BjtNoiseProjection::new(
