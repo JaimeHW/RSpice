@@ -82,7 +82,8 @@ fn run_script(deck: &Path, dialect: Option<&str>) -> Result<(), String> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
     command
         .current_dir(&*dir)
-        .args(["--quiet", "run", &name, "-o", "result.csv", "-f", "csv"]);
+        .args(["--quiet", "run", &name, "-o", "result.csv", "-f", "csv"])
+        .args(["--deck-output-dir", "."]);
     let mut reason = None;
     match dialect {
         Some(dialect) => {

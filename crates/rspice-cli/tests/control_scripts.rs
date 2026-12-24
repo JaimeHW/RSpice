@@ -22,10 +22,9 @@ fn document(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(path).expect("published control data")).unwrap()
 }
 
-/// ngspice `> file` and `>> file` write a command's output to a file in the
-/// deck's directory; a file outside it is refused before anything is written.
+/// Each command writes to a name relative to the approved directory.
 #[test]
-fn control_redirection_writes_files_in_the_decks_directory() {
+fn control_redirection_requires_a_selected_output_directory() {
     let dir = test_dir("control-redirection");
     let deck = dir.join("redirect.cir");
     std::fs::write(
@@ -34,8 +33,19 @@ fn control_redirection_writes_files_in_the_decks_directory() {
          echo more >> out.txt\n.endc\n.end\n",
     )
     .unwrap();
-    passed(&run(&deck, &dir.join("result.csv"), &[]));
-    let text = std::fs::read_to_string(dir.join("out.txt")).unwrap();
+    let denied = run(&deck, &dir.join("blocked.csv"), &[]);
+    assert!(!denied.status.success(), "{denied:?}");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("--deck-output-dir"),
+        "{denied:?}"
+    );
+    assert!(!dir.join("out.txt").exists());
+    let exports = dir.join("exports");
+    std::fs::create_dir(&exports).unwrap();
+    let selected = ["--deck-output-dir", exports.to_str().unwrap()];
+    passed(&run(&deck, &dir.join("result.csv"), &selected));
+    assert!(!dir.join("out.txt").exists());
+    let text = std::fs::read_to_string(exports.join("out.txt")).unwrap();
     assert_eq!(text, "hello\nmore\n");
 
     let escape = dir.join("escape.cir");
@@ -44,15 +54,16 @@ fn control_redirection_writes_files_in_the_decks_directory() {
         "escape\nV1 in 0 1\nR1 in 0 1k\n.control\necho hello > ../escaped.txt\n.endc\n.end\n",
     )
     .unwrap();
-    let out = run(&escape, &dir.join("escape.csv"), &[]);
+    let out = run(&escape, &dir.join("escape.csv"), &selected);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("outside the deck's directory"), "{stderr}");
-    assert!(!dir.parent().unwrap().join("escaped.txt").exists());
+    assert!(
+        stderr.contains("outside the selected output directory"),
+        "{stderr}"
+    );
+    assert!(!dir.join("escaped.txt").exists());
 
-    let outside = std::path::absolute(dir.parent().unwrap())
-        .unwrap()
-        .join("absolute-escape.txt");
+    let outside = std::path::absolute(dir.join("absolute-escape.txt")).unwrap();
     let absolute = dir.join("absolute.cir");
     std::fs::write(
         &absolute,
@@ -62,16 +73,17 @@ fn control_redirection_writes_files_in_the_decks_directory() {
         ),
     )
     .unwrap();
-    let out = run(&absolute, &dir.join("absolute.csv"), &[]);
+    let out = run(&absolute, &dir.join("absolute.csv"), &selected);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("outside the deck's directory"), "{stderr}");
+    assert!(
+        stderr.contains("outside the selected output directory"),
+        "{stderr}"
+    );
     assert!(!outside.exists());
 }
 
-/// `write` puts its raw file in the deck's directory, and is a destination
-/// like any other: neither `-o` nor the deck can be written over, and a path
-/// that leaves the directory is refused by name.
+/// Explicit export permission still protects input files and caller outputs.
 #[test]
 fn control_write_publishes_a_raw_file_under_the_run_ownership_rules() {
     let dir = test_dir("control-write");
@@ -80,21 +92,26 @@ fn control_write_publishes_a_raw_file_under_the_run_ownership_rules() {
 
     let deck = dir.join("write.cir");
     std::fs::write(&deck, script("write out.raw v(in)")).unwrap();
-    passed(&run(&deck, &dir.join("result.csv"), &[]));
+    let denied = run(&deck, &dir.join("blocked.csv"), &[]);
+    assert!(!denied.status.success(), "{denied:?}");
+    assert!(!dir.join("out.raw").exists());
+    assert!(!dir.join("blocked.op-001.csv").exists());
+    let selected = ["--deck-output-dir", dir.to_str().unwrap()];
+    passed(&run(&deck, &dir.join("result.csv"), &selected));
     let raw = std::fs::read(dir.join("out.raw")).unwrap();
     assert!(raw.starts_with(b"Title: write\n"));
     assert!(raw.windows(8).any(|window| window == b"Binary:\n"));
 
     let claimed = dir.join("claimed.cir");
     std::fs::write(&claimed, script("write claimed.csv")).unwrap();
-    let out = run(&claimed, &dir.join("claimed.csv"), &[]);
+    let out = run(&claimed, &dir.join("claimed.csv"), &selected);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("collides with"), "{stderr}");
 
     let tagged = dir.join("tagged.cir");
     std::fs::write(&tagged, script("write tagged.op-001.csv")).unwrap();
-    let out = run(&tagged, &dir.join("tagged.csv"), &[]);
+    let out = run(&tagged, &dir.join("tagged.csv"), &selected);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("collides with"), "{stderr}");
@@ -102,7 +119,15 @@ fn control_write_publishes_a_raw_file_under_the_run_ownership_rules() {
     let source = dir.join("source.cir");
     std::fs::write(&source, script("write source.cir")).unwrap();
     let authored = std::fs::read(&source).unwrap();
-    let out = run(&source, &dir.join("source.csv"), &[]);
+    let out = run(
+        &source,
+        &dir.join("source.csv"),
+        &[
+            "--deck-output-dir",
+            dir.to_str().unwrap(),
+            "--replace-deck-files",
+        ],
+    );
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("would overwrite source"), "{stderr}");
@@ -110,11 +135,77 @@ fn control_write_publishes_a_raw_file_under_the_run_ownership_rules() {
 
     let escape = dir.join("escape.cir");
     std::fs::write(&escape, script("write ../escaped.raw")).unwrap();
-    let out = run(&escape, &dir.join("escape.csv"), &[]);
+    let out = run(&escape, &dir.join("escape.csv"), &selected);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("outside the deck's directory"), "{stderr}");
+    assert!(
+        stderr.contains("outside the selected output directory"),
+        "{stderr}"
+    );
     assert!(!dir.parent().unwrap().join("escaped.raw").exists());
+}
+
+#[test]
+fn appendwrite_requires_replacement_and_overwrite_discards_the_prefix() {
+    let dir = test_dir("control-append");
+    let deck = dir.join("append.cir");
+    let output = dir.join("existing.txt");
+    let selected = ["--deck-output-dir", dir.to_str().unwrap()];
+    let replace = [
+        "--deck-output-dir",
+        dir.to_str().unwrap(),
+        "--replace-deck-files",
+    ];
+    let script = |commands: &str| {
+        format!("append\nV1 in 0 1\nR1 in 0 1k\n.control\n{commands}\n.endc\n.end\n")
+    };
+    std::fs::write(&output, b"prefix\n").unwrap();
+    std::fs::write(
+        &deck,
+        script("echo first > new.txt\necho second >> existing.txt"),
+    )
+    .unwrap();
+    for opts in [&[][..], &selected[..]] {
+        let denied = run(&deck, &dir.join("blocked.csv"), opts);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"prefix\n");
+        assert!(!dir.join("new.txt").exists());
+    }
+    passed(&run(&deck, &dir.join("ok.csv"), &replace));
+    assert_eq!(std::fs::read(&output).unwrap(), b"prefix\nsecond\n");
+    std::fs::write(
+        &deck,
+        script("echo old >> existing.txt\necho fresh > existing.txt\necho last >> existing.txt"),
+    )
+    .unwrap();
+    passed(&run(&deck, &dir.join("ok.csv"), &replace));
+    assert_eq!(std::fs::read(&output).unwrap(), b"fresh\nlast\n");
+}
+
+#[test]
+fn redirected_print_and_wrdata_share_control_export_policy() {
+    let dir = test_dir("control-print");
+    for command in ["print v(in) > print.txt", "wrdata print.txt v(in)"] {
+        let deck = dir.join("print.cir");
+        std::fs::write(
+            &deck,
+            format!(
+                "print\nV1 in 0 1\nR1 in 0 1k\n.control\ndc V1 0 2 1\n{command}\n.endc\n.end\n"
+            ),
+        )
+        .unwrap();
+        let denied = run(&deck, &dir.join("blocked.csv"), &[]);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(!dir.join("print.txt").exists());
+        assert!(!dir.join("blocked.dc-001.csv").exists());
+        passed(&run(
+            &deck,
+            &dir.join("ok.csv"),
+            &["--deck-output-dir", dir.to_str().unwrap()],
+        ));
+        assert!(!std::fs::read(dir.join("print.txt")).unwrap().is_empty());
+        std::fs::remove_file(dir.join("print.txt")).unwrap();
+    }
 }
 
 /// A block the script never closes invalidates the entire request, even if
@@ -148,8 +239,6 @@ fn control_unclosed_block_fails_before_the_first_command() {
     );
 }
 
-/// `cd $inputdir` (ngspice frontend/inp.c:589) moves to the deck's own
-/// directory, so the file lands beside the deck.
 /// ngspice plots a complex vector's real part on a rectangular grid
 /// (frontend/plotting/graf.c:1048), so an AC `plot v(out)` draws
 /// 1 / (1 + (wRC)^2) for an RC low-pass rather than stopping the script.
@@ -216,7 +305,7 @@ fn a_plot_is_bounded_by_the_result_value_cap() {
 }
 
 #[test]
-fn control_cd_to_inputdir_writes_beside_the_deck() {
+fn control_cd_cannot_redirect_exports_to_an_absolute_input_directory() {
     let dir = test_dir("control-inputdir");
     let deck = dir.join("inputdir.cir");
     std::fs::write(
@@ -225,11 +314,15 @@ fn control_cd_to_inputdir_writes_beside_the_deck() {
          .endc\n.end\n",
     )
     .unwrap();
-    passed(&run(&deck, &dir.join("result.csv"), &[]));
-    assert_eq!(
-        std::fs::read_to_string(dir.join("beside.txt")).unwrap(),
-        "there\n"
+    let exports = dir.join("exports");
+    std::fs::create_dir(&exports).unwrap();
+    let result = run(
+        &std::path::absolute(&deck).unwrap(),
+        &dir.join("result.csv"),
+        &["--deck-output-dir", exports.to_str().unwrap()],
     );
+    assert!(!result.status.success(), "{result:?}");
+    assert!(!dir.join("beside.txt").exists());
 }
 
 #[test]
