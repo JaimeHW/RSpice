@@ -497,6 +497,8 @@ pub struct StaticMatrix {
     klu_correction_scratch: Vec<Value>,
     /// See [`Self::unsettled_correction`]; empty when the last solve settled.
     unsettled_correction: Vec<Value>,
+    /// See [`Self::refined_from_rounded_sums`].
+    refined_from_rounded_sums: bool,
     /// Whether a real solve has failed on a singular system.
     found_singular_system: bool,
     /// Whether `values` and `values_lo` together are the exact sums of every
@@ -612,6 +614,11 @@ pub enum RemainderTracking {
 }
 
 impl RemainderTracking {
+    /// Whether an assembly keeps them for the solves that refine its answer.
+    fn serves_refinement(self) -> bool {
+        !matches!(self, Self::Off | Self::Measured)
+    }
+
     fn keep_for_measurement(&mut self) {
         if *self == Self::Off {
             *self = Self::Measured;
@@ -2870,6 +2877,7 @@ impl StaticMatrix {
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
             unsettled_correction: Vec::new(),
+            refined_from_rounded_sums: false,
             found_singular_system: false,
             holds_exact_sums: false,
             add_sequences: Default::default(),
@@ -3062,6 +3070,7 @@ impl StaticMatrix {
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
             unsettled_correction: Vec::new(),
+            refined_from_rounded_sums: false,
             found_singular_system: false,
             holds_exact_sums: false,
             add_sequences: Default::default(),
@@ -3191,6 +3200,7 @@ impl StaticMatrix {
         self.pivot_searches += 1;
         self.holds_exact_sums = false;
         self.unsettled_correction.clear();
+        self.refined_from_rounded_sums = false;
         if !self.tracks_remainders() {
             self.values_lo.fill(0.0);
         }
@@ -4977,6 +4987,7 @@ impl StaticMatrix {
     pub fn close_newton_solve(&mut self) {
         self.partial_pivots = None;
         self.unsettled_correction.clear();
+        self.refined_from_rounded_sums = false;
     }
 
     /// How far the last real solve's answer was still moving when its
@@ -4992,6 +5003,15 @@ impl StaticMatrix {
     /// A caller that needs the answer to a tolerance must hold this to it.
     pub fn unsettled_correction(&self) -> Option<&[Value]> {
         (!self.unsettled_correction.is_empty()).then_some(&self.unsettled_correction)
+    }
+
+    /// Whether the last real solve refined its answer against the rounded sums
+    /// of the stamps. Its pivots lost their digits to cancellation in an
+    /// assembly that kept no remainders, so the sums have lost as many, and the
+    /// answer can be off by as much however well it settled. The remainders are
+    /// kept from there on, and the next assembly's answer is refined from them.
+    pub fn refined_from_rounded_sums(&self) -> bool {
+        self.refined_from_rounded_sums
     }
 
     /// From now on, answer a real solve whose refinement does not settle, or
@@ -5079,6 +5099,7 @@ impl StaticMatrix {
     ) -> Result<(), SolverError> {
         let n = self.nrows;
         self.unsettled_correction.clear();
+        self.refined_from_rounded_sums = false;
         self.check_stamping_error()?;
 
         if n != rhs.len() || self.ncols != rhs.len() {
@@ -5772,6 +5793,7 @@ impl StaticMatrix {
         solution: &mut Vec<Value>,
     ) -> Option<BackwardError> {
         self.unsettled_correction.clear();
+        let remainders_kept = self.remainders.serves_refinement();
         if self.remainders == RemainderTracking::Measured {
             self.latch_remainders();
         }
@@ -5812,6 +5834,7 @@ impl StaticMatrix {
                 },
             )
         });
+        self.refined_from_rounded_sums |= !remainders_kept && factors.fresh_pivots_lost_digits();
         if error.is_none() {
             partial.release();
         }
@@ -5854,6 +5877,7 @@ impl StaticMatrix {
             residual_row_nnz_scratch,
             klu_correction_scratch,
             unsettled_correction,
+            refined_from_rounded_sums,
             pivot_searches,
             newton_certificate_misses,
             phase_times,
@@ -5986,6 +6010,7 @@ impl StaticMatrix {
         // own answer, as Xyce does, and Newton follows Xyce's path with it: it
         // is measured, for the test that accepts an iterate, and not refined.
         let lost_digits = backend.pivots_lost_digits(factor_values);
+        let remainders_kept = remainders.serves_refinement();
         if lost_digits {
             latch_remainders(remainders, values_lo, holds_exact_sums);
         }
@@ -6020,6 +6045,7 @@ impl StaticMatrix {
                 unsettled_correction,
                 operation,
             );
+            *refined_from_rounded_sums = !remainders_kept;
             log::debug!(
                 "Circuit LU refined a solve of {n} unknowns whose pivots lost digits to cancellation: {steps} steps, last componentwise correction {correction:.3e}"
             );
@@ -6214,6 +6240,8 @@ impl StaticMatrix {
                 {
                     *solution = fresh;
                     *unsettled_correction = unsettled;
+                    *refined_from_rounded_sums |=
+                        !remainders_kept && backend.fresh_pivots_lost_digits();
                     candidate_error = error;
                 }
                 return Ok(if candidate_error.accepted() {
@@ -6252,6 +6280,7 @@ impl StaticMatrix {
                 solution.copy_from_slice(klu_correction_scratch);
                 unsettled_correction.clear();
                 if backend.fresh_pivots_lost_digits() {
+                    *refined_from_rounded_sums |= !remainders_kept;
                     measure_unrefined_solution(
                         backend,
                         backend_operation,
@@ -6293,6 +6322,7 @@ impl StaticMatrix {
         }
 
         self.unsettled_correction.clear();
+        self.refined_from_rounded_sums = false;
         let mut eliminated = rhs.to_vec();
         let factors = DenseFactors::eliminate(self.to_dense_real(), &mut eliminated)?;
         let solution = self.certify_dense_solution(rhs, factors.back_substitute(&eliminated)?)?;
@@ -11388,8 +11418,6 @@ mod tests {
         .unwrap();
         let mut solution = Vec::new();
         matrix.solve_newton_into(&rhs, &mut solution).unwrap();
-        // As the first solve that lost digits leaves it.
-        matrix.latch_remainders();
         let mut wrong = 0;
         for step in 0..40 {
             let link = 1e15 * 1.2_f64.powi(step);
@@ -11404,9 +11432,11 @@ mod tests {
             }
             let solved = matrix.solve_newton_into(&rhs, &mut solution);
             assert!(matrix.partial_pivots.is_some());
+            // The first solve that loses digits has the remainders kept.
+            assert_eq!(matrix.refined_from_rounded_sums(), step == 0);
             let first = rhs.len() - 4;
             let misses = |voltage: &Value| (voltage - answer).abs() > 1e-3 * answer + 1e-6;
-            if solved.is_err() || !solution[first..first + 3].iter().any(misses) {
+            if step == 0 || solved.is_err() || !solution[first..first + 3].iter().any(misses) {
                 continue;
             }
             wrong += 1;

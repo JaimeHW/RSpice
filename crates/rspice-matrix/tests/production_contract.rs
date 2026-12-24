@@ -498,6 +498,36 @@ fn wrong_answers_are_reported(name: &str, options: SolverOptions, dense: bool) {
     );
 }
 
+/// The sums of links of 1000 S keep the resistors' digits, so the matrix stops
+/// keeping remainders. The first solve after the links have grown goes by sums
+/// that lost those digits, and settles there, percents off. It says so, and
+/// the next assembly is solved from the remainders.
+#[test]
+fn an_answer_refined_from_rounded_sums_says_so_once() {
+    let mut matrix = linked_divider_matrix();
+    let mut solution = Vec::new();
+    let rhs = stamp_linked_divider(&mut matrix, 1e3);
+    matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+    assert!(!misses_the_divider(&solution) && !matrix.refined_from_rounded_sums());
+    let mut wrong = 0;
+    for mantissa in 1..=9 {
+        let mut matrix = linked_divider_matrix();
+        stamp_linked_divider(&mut matrix, 1e3);
+        matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+        for first in [true, false] {
+            stamp_linked_divider(&mut matrix, Value::from(mantissa) * 1e11);
+            matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+            assert_eq!(matrix.refined_from_rounded_sums(), first);
+            assert!(matrix.unsettled_correction().is_none_or(|moving| {
+                moving.iter().all(|moving| *moving <= 1e-3 * 0.6875 + 1e-6)
+            }));
+            assert!(first || !misses_the_divider(&solution), "{solution:?}");
+            wrong += usize::from(misses_the_divider(&solution));
+        }
+    }
+    assert!(wrong > 0, "the rounded sums always gave the answer");
+}
+
 /// Equal conductances tie node 0 to +1 V and node 1 to -1 V and both to node
 /// 2, so node 2 is at 0 V. One side is stamped in two parts, which leaves
 /// rounding there. Its first correction is as large as what it reads, and
