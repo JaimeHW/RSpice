@@ -1790,6 +1790,9 @@ pub struct BehavioralCurrentSource {
     /// The expression value the most recent finite linearization formed
     /// that affine term from.
     linearized_value: Value,
+    /// The time of that linearization, while the inputs held are still its
+    /// own and they and the time make the value alone.
+    linearized_at: Option<Value>,
     /// The latest stamp's record, then the one before it.
     stamps: [StampRecord; 2],
     /// Circuit temperature in degrees Celsius, surfaced as `temper`.
@@ -1835,6 +1838,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials,
             linearized_affine,
             linearized_value,
+            linearized_at,
             stamps,
             temperature,
             frequency,
@@ -1863,6 +1867,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials: branch_partials.clone(),
             linearized_affine: *linearized_affine,
             linearized_value: *linearized_value,
+            linearized_at: *linearized_at,
             stamps: stamps.clone(),
             temperature: *temperature,
             frequency: *frequency,
@@ -1894,6 +1899,7 @@ impl Clone for BehavioralCurrentSource {
             branch_partials,
             linearized_affine,
             linearized_value,
+            linearized_at,
             stamps,
             temperature,
             frequency,
@@ -1921,6 +1927,7 @@ impl Clone for BehavioralCurrentSource {
         self.branch_partials.clone_from(branch_partials);
         self.linearized_affine = *linearized_affine;
         self.linearized_value = *linearized_value;
+        self.linearized_at = *linearized_at;
         self.stamps.clone_from(stamps);
         self.temperature = *temperature;
         self.frequency = *frequency;
@@ -2036,6 +2043,7 @@ impl BehavioralCurrentSource {
             branch_partials: Vec::new(),
             linearized_affine: 0.0,
             linearized_value: 0.0,
+            linearized_at: None,
             stamps: Default::default(),
             temperature: crate::constants::kelvin_to_celsius(crate::constants::TEMP_REFERENCE),
             frequency: 0.0,
@@ -2108,6 +2116,7 @@ impl BehavioralCurrentSource {
 
     #[inline]
     fn refresh_expression_inputs(&mut self, solution: &[Value]) {
+        self.linearized_at = None;
         for (idx, binding) in self.node_bindings.iter().enumerate() {
             self.node_values[idx] = binding
                 .and_then(|global_idx| solution.get(global_idx).copied())
@@ -2120,12 +2129,26 @@ impl BehavioralCurrentSource {
         }
     }
 
-    /// Evaluate the expression with current circuit solution.
+    /// Whether the inputs held are those of `solution`.
+    fn holds_inputs_of(&self, solution: &[Value]) -> bool {
+        (self.node_bindings.iter().zip(&self.node_values))
+            .chain(self.branch_bindings.iter().zip(&self.branch_values))
+            .all(|(binding, held)| {
+                let value = binding.and_then(|idx| solution.get(idx).copied());
+                value.unwrap_or(0.0).to_bits() == held.to_bits()
+            })
+    }
+
+    /// Evaluate the expression with current circuit solution, or answer with
+    /// the value it was linearized at there.
     pub fn evaluate(
         &mut self,
         solution: &[Value],
         time: Value,
     ) -> Result<Value, BehavioralEvaluationError> {
+        if self.linearized_at == Some(time) && self.holds_inputs_of(solution) {
+            return Ok(self.linearized_value);
+        }
         self.refresh_expression_inputs(solution);
         let value = self.evaluate_with_cached_inputs(time);
         if !value.is_finite() {
@@ -2251,11 +2274,13 @@ impl BehavioralCurrentSource {
 
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
     pub fn set_temperature(&mut self, temperature: Value) {
+        self.linearized_at = None;
         self.temperature = temperature;
         self.refresh_moduli();
     }
 
     pub fn set_frequency(&mut self, frequency: Value) {
+        self.linearized_at = None;
         self.frequency = frequency;
     }
 
@@ -2276,6 +2301,7 @@ impl BehavioralCurrentSource {
     }
 
     pub fn set_gmin(&mut self, gmin: Value) {
+        self.linearized_at = None;
         self.gmin = gmin;
     }
 
@@ -2294,6 +2320,7 @@ impl BehavioralCurrentSource {
     /// Set dialect-specific expression-function semantics.
     pub fn set_expression_dialect(&mut self, dialect: ExpressionDialect) {
         self.constant_partials.forget();
+        self.linearized_at = None;
         self.expression_dialect = dialect;
         self.refresh_moduli();
     }
@@ -2510,6 +2537,7 @@ impl BehavioralCurrentSource {
         }
         self.linearized_affine = affine;
         self.linearized_value = f0;
+        self.linearized_at = (self.program.sdt_count == 0).then_some(time);
         Ok(affine)
     }
 
@@ -3455,6 +3483,39 @@ mod tests {
             .expect_err("overflowing current affine product must fail closed");
         assert!(current_error.to_string().contains("node affine product"));
         assert!(current_error.to_string().contains("BI_AFFINE"));
+    }
+
+    /// A current read where the source was linearized is the linearized one,
+    /// and is worked out anew once anything the expression reads is another.
+    #[test]
+    fn a_current_read_anew_follows_all_that_its_expression_reads() {
+        let expression = "V(ctrl)*(1+time)+temper+1e12*gmin";
+        let mut source = BehavioralCurrentSource::new("BI_READ".to_string(), 2, 0, expression)
+            .expect("behavioral current expression parses");
+        source
+            .bind_references(
+                |name| (name == "ctrl").then_some(1),
+                |_| BehavioralBranchResolution::MissingDevice,
+            )
+            .expect("current-source control binds");
+        source.set_temperature(20.0);
+        source.set_gmin(1e-12);
+        let read = |source: &mut BehavioralCurrentSource, at: Value, time| {
+            source
+                .evaluate(&[at, 0.0], time)
+                .expect("current is finite")
+        };
+        source
+            .linearize_expression(&[2.0, 0.0], 1.0)
+            .expect("linearizes");
+        assert_eq!(read(&mut source.clone(), 2.0, 1.0), 25.0);
+        assert_eq!(read(&mut source.clone(), 3.0, 1.0), 27.0);
+        assert_eq!(read(&mut source.clone(), 2.0, 2.0), 27.0);
+        let mut warmer = source.clone();
+        warmer.set_temperature(30.0);
+        assert_eq!(read(&mut warmer, 2.0, 1.0), 35.0);
+        source.set_gmin(2e-12);
+        assert_eq!(read(&mut source, 2.0, 1.0), 26.0);
     }
 
     /// The memristor rate `5e7*v - 2.5e7*(|v+1.6| - |v-1.6|)` is exactly 0
