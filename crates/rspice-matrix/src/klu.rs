@@ -983,7 +983,9 @@ impl KluSolver {
         // that threshold pivoting selected a numerically damaging sequence.
         if !self.growth_retry_disabled && damaging_growth(self.diagnostics.reciprocal_pivot_growth)
         {
+            let confirmed = self.pivots_confirmed;
             self.factor_with_pivot_tolerance(values, 1.0, false)?;
+            self.pivots_confirmed &= confirmed;
         }
         Ok(())
     }

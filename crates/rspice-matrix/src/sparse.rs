@@ -4627,9 +4627,10 @@ impl StaticMatrix {
     /// keeps them, and except for a finite candidate that
     /// misses only the componentwise backward-error certificate after
     /// same-factor refinement: Circuit LU re-pivots once when the reused
-    /// pivots show damaging growth, and the candidate then goes back to the
-    /// Newton iteration, whose convergence and residual tests judge the
-    /// iterate. Such a miss never falls back to faer; faer still answers when
+    /// pivots show damaging growth, in a column order that suits any pivots
+    /// if the ordinary order cannot hold them, and the better candidate then
+    /// goes back to the Newton iteration, whose convergence and residual tests
+    /// judge the iterate. Such a miss never falls back to faer; faer still answers when
     /// Circuit LU itself fails. [`Self::newton_certificate_misses`] counts the
     /// candidates returned this way.
     pub fn solve_newton_into(
@@ -5218,9 +5219,37 @@ impl StaticMatrix {
             self.record_newton_candidate(error);
             return Ok(true);
         }
-        let last_resort =
-            self.solve_with_ordinary_pivots(rhs, solution, operation, factorization, miss, false)?;
-        Ok(matches!(last_resort, OrdinaryPivots::Answered))
+        // Neither can: rebuild the ordinary factors with maximum partial
+        // pivots, whatever they fill.
+        let rebuilt =
+            self.solve_with_ordinary_pivots(rhs, &mut fresh, operation, factorization, miss, false);
+        let Some(kept) = candidate else {
+            let answered = matches!(rebuilt?, OrdinaryPivots::Answered);
+            if answered {
+                *solution = fresh;
+            }
+            return Ok(answered);
+        };
+        // A finite candidate stands when the rebuilt factors do no better.
+        if !matches!(rebuilt, Ok(OrdinaryPivots::Answered)) {
+            self.record_newton_candidate(kept);
+        } else if componentwise_backward_error_with_layout(
+            &self.csc,
+            &self.residual_layout,
+            &self.values,
+            &fresh,
+            rhs,
+            &mut self.residual_scratch,
+            &mut self.residual_gross_scratch,
+            &mut self.residual_compensation_scratch,
+            &mut self.residual_row_nnz_scratch,
+            operation,
+        )
+        .is_ok_and(|error| error.acceptance_ratio < kept.acceptance_ratio)
+        {
+            *solution = fresh;
+        }
+        Ok(true)
     }
 
     /// Note what a Newton iteration was handed: a miss of the certificate is

@@ -100,9 +100,12 @@ backward-error bound; a finite but inaccurate candidate is refined or
 rejected. `solve_newton_into` is the one exception: after refinement, and one
 re-pivot when reused pivots show damaging growth, it returns such a candidate
 to the Newton iteration, whose convergence and residual tests judge it, and
-counts it in `newton_certificate_misses`. Finiteness is checked again at every
-solve boundary, including after unchecked hot-path stamping, and a `CscIndex`
-from another topology is refused rather than written.
+counts it in `newton_certificate_misses`. A Jacobian that the ordinary column
+order cannot factor on pivots near the diagonal, and those after it until their
+pivots settle, are factored in an order whose fill is bounded for any pivots.
+Finiteness is checked again at every solve boundary, including after unchecked
+hot-path stamping, and a `CscIndex` from another topology is refused rather
+than written.
 
 ## Feature flags
 
