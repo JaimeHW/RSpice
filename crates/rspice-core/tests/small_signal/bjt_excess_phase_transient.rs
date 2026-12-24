@@ -496,34 +496,76 @@ fn gp_phase_cancellation_does_not_contaminate_a_later_run() {
     }
 }
 
+/// A delay no double can add to a clock past zero is no delay: the collector
+/// follows the base through the transport equation. Every event it carries
+/// arrives less than one minimum step after the point that launched it, lands
+/// one minimum step on, and passes nothing on.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_unresolvable_transport_arrival_is_not_coalesced_or_silently_removed() {
+fn gp_delay_shorter_than_the_minimum_step_runs_as_no_delay() {
     let source = deck("TF=1n PTF=1e-200");
-    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice));
-    let error = engine
-        .run_tran(&source, 2e-9, 4e-12)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("phase arrival") && error.contains("minimum step"),
-        "{error}"
-    );
-    // The Weil approximation carries a finite filter state, not a physical
-    // delayed event. Its scaled coefficients also cover this zero-delay limit.
-    let engine = Engine::new(SimulationConfig {
-        gp_transient_phase_model: rspice_core::GpTransientPhaseModel::NgspiceWeil,
-        ..SimulationConfig::default()
-    });
-    let result = engine.run_tran(&source, 2e-9, 4e-12).unwrap();
-    assert_eq!(result.time.last(), Some(&2e-9));
-    assert!(
-        result
-            .branch_currents
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
-    );
+    for model in [
+        rspice_core::GpTransientPhaseModel::ExactDelay,
+        rspice_core::GpTransientPhaseModel::NgspiceWeil,
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            gp_transient_phase_model: model,
+            ..SimulationConfig::default()
+        });
+        let result = engine.run_tran(&source, 2e-9, 4e-12).unwrap();
+        assert_eq!(result.time.last(), Some(&2e-9));
+        let base = result.try_voltage_waveform_named("b").unwrap();
+        let collector = result.try_branch_current_waveform_named("vc").unwrap();
+        // IC = IS*(exp(VBE/VT) - 1) apart from the reverse leakage of IS.
+        let transport = |base: f64| base / (8.617_333_262e-5 * 300.15);
+        for (row, (&base_voltage, &current)) in base.iter().zip(collector).enumerate() {
+            let expected = collector[0] * (transport(base_voltage) - transport(base[0])).exp();
+            assert!(
+                (current - expected).abs() <= 1e-6 * expected.abs(),
+                "{model:?} at {:e} s: {current:e} against {expected:e}",
+                result.time[row]
+            );
+        }
+    }
+}
+
+/// An event that reaches a collector disturbs the whole circuit, the
+/// transistor's own base included, and the base passes it to the collector
+/// again one delay later. What it carries shrinks each time, and once it is
+/// below the tolerance the stored current is held to, it ends. A collector
+/// node without charge, or one behind a quasi-saturation resistance, never
+/// smoothed the event into one that needs no timepoint, and the run landed on
+/// every multiple of the delay up to its end.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn gp_delayed_events_end_once_they_carry_nothing() {
+    let (corner, stop) = (2e-9, 200e-9);
+    let tf = 2.2e-10;
+    let run = |parameters: &str| {
+        let source = Netlist::parse(&format!(
+            "Delayed events\nVCC v 0 3\nRC v c 275\nRB i b 10k\n\
+             VI i 0 PWL(0 10.9 {corner:e} 10.9 2.5n -9.1)\nQ1 c b 0 model\n\
+             .model model NPN IS=8.5e-15 BF=234 VAF=124 IKF=.15 BR=4 RB=10 RC=.5 CJE=4.5p\n\
+             + TF={tf:e} XTF=5 ITF=.1 VTF=5 {parameters}\n.end\n"
+        ))
+        .unwrap();
+        Engine::default().run_tran(&source, stop, 1e-9).unwrap()
+    };
+    for collector in [
+        "",
+        "CJC=3.5p TR=.2u RCO=5 VO=2 GAMMA=4e-9",
+        "RCO=5 VO=2 GAMMA=4e-9",
+    ] {
+        let instantaneous = run(collector).time.len();
+        for phase in [30.0_f64, 0.001] {
+            let delayed = run(&format!("{collector} PTF={phase}")).time.len();
+            let echoes = (stop - corner) / (30.0_f64.to_radians() * tf);
+            assert!(
+                (delayed as f64) < instantaneous as f64 + 0.5 * echoes,
+                "{collector} PTF={phase}: {delayed} points, {instantaneous} without a delay"
+            );
+        }
+    }
 }
 
 /// Two transistors whose base steps reach their collectors at one instant,

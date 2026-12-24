@@ -25,6 +25,9 @@ pub(in crate::engine::transient) enum PhysicalEventOrders<'a> {
         /// (`numerics::integration::coincides_before`): the scheduler lands
         /// them all here and each is processed here as a cause.
         landing_from: Value,
+        /// The longest step the solver may take, which bounds how much of a
+        /// corner a step across its delayed arrival can cut off.
+        longest_step: Value,
     },
 }
 
@@ -39,6 +42,57 @@ pub(super) fn interval_reaches(accepted: Value, dt: Value, time: Value) -> bool 
 pub(super) struct ClassifiedOrders {
     pub orders: Vec<Option<DelayEventOrder>>,
     pub continuous: bool,
+    /// Set where the event is judged from its causes, and passes on only what
+    /// it changed.
+    pub passage: Option<Passage>,
+}
+
+/// What an event has to do to a device's forward current to reach its
+/// collector as an event of its own.
+///
+/// Every device's input is part of the one circuit an event disturbs, so
+/// without a test each arrival is an event that arrives again one delay later,
+/// for the rest of the run, long after what it carries has shrunk below any
+/// tolerance: a transmission line's reflections are judged the same way
+/// (`TransmissionLine::event_launches`).
+#[derive(Clone, Copy)]
+pub(super) struct Passage {
+    /// Whether the run holds more than curvature that has been delayed once:
+    /// a source or line event, or an arrival with a jump or a corner.
+    fresh: bool,
+    longest_step: Value,
+}
+
+impl Passage {
+    /// Whether an event of `order` that moved a forward current of magnitude
+    /// `scale` by `jump` in value and by `turn` in slope is one the delayed
+    /// current has to land on. A step across the arrival takes the current for
+    /// a straight line, so it is wrong by the jump, or by a quarter of what
+    /// the turn moves over the longest step. A jump has to exceed what the
+    /// current is itself held to; a turn, like any other error of that
+    /// straight line, also what its junction voltage is
+    /// (`PhaseInterpolationBudget`). An event certified smoother than a corner
+    /// carries only curvature, which step control measures wherever it starts:
+    /// it is passed on where it first appears and not again.
+    pub(super) fn launches(
+        self,
+        order: DelayEventOrder,
+        scale: Value,
+        jump: Value,
+        turn: Value,
+        tolerance: bjt::interpolation::PhaseInterpolationTolerance,
+    ) -> bool {
+        if smoother_than_a_corner(order) {
+            return self.fresh;
+        }
+        let current = tolerance.reltol * scale + tolerance.abstol;
+        !(jump.abs() <= current
+            && 0.25 * turn.abs() * self.longest_step <= current.max(tolerance.input_referred))
+    }
+}
+
+fn smoother_than_a_corner(order: DelayEventOrder) -> bool {
+    matches!(order, DelayEventOrder::AtLeast(n) if n > 1)
 }
 
 fn continuous(order: DelayEventOrder) -> bool {
@@ -93,6 +147,7 @@ pub(super) fn classify(
                 })
                 .collect(),
             continuous: false,
+            passage: None,
         });
     }
     if let PhysicalEventOrders::Declared(orders) = &step.phase_events {
@@ -102,12 +157,14 @@ pub(super) fn classify(
         return Ok(ClassifiedOrders {
             orders: orders.to_vec(),
             continuous: false,
+            passage: None,
         });
     }
     let PhysicalEventOrders::FromCauses {
         sources,
         accepted_time,
         landing_from,
+        longest_step,
     } = &step.phase_events
     else {
         unreachable!()
@@ -130,6 +187,7 @@ pub(super) fn classify(
     }
     let mut has_cause = false;
     let mut has_unknown = false;
+    let mut fresh = false;
     // Smooth B-equations have identical sides at fixed coordinates. Nodal
     // voltage/current dependence belongs to F and its Jacobian; switched/stateful
     // providers still need their own event causes and certificates.
@@ -154,6 +212,7 @@ pub(super) fn classify(
             }
             has_cause = true;
             has_unknown |= event.order == DelayEventOrder::Unknown;
+            fresh = true;
             match event.owner {
                 PhysicalSourceOwner::Voltage(index) => {
                     if index >= circuit.voltage_sources.len() {
@@ -187,6 +246,7 @@ pub(super) fn classify(
         |event| {
             has_cause = true;
             has_unknown |= event.order == DelayEventOrder::Unknown;
+            fresh |= !smoother_than_a_corner(event.order);
             let (p, n) = sampler.models()[event.device_index]
                 .legacy_forward_transport_nodes()
                 .ok_or_else(|| failure("physical GP arrival has no current port"))?;
@@ -213,6 +273,7 @@ pub(super) fn classify(
             }
             has_cause = true;
             has_unknown = true;
+            fresh = true;
             invariant = false;
             propagated = propagated.merge(DelayEventOrder::Unknown);
         }
@@ -303,13 +364,17 @@ pub(super) fn classify(
         DelayEventOrder::AtLeast(0)
     };
     Ok(ClassifiedOrders {
-        // Conservative circuit-wide dependency: every GP input retains
-        // the physical event. Independent subcircuits can be refined later.
+        // Any GP input can depend on the event; what it did to each of them
+        // decides which retain it (`Passage`).
         orders: sampler
             .models()
             .iter()
             .map(|model| (model.legacy_excess_phase_delay() != 0.0).then_some(order))
             .collect(),
         continuous: invariant,
+        passage: Some(Passage {
+            fresh,
+            longest_step: *longest_step,
+        }),
     })
 }

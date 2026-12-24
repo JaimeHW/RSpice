@@ -275,6 +275,57 @@ fn rate(rates: &[Option<Value>], node: usize) -> Result<Value, SimulationError> 
         .ok_or_else(|| failure("device storage requires an unresolved coordinate rate"))
 }
 
+/// The slope of a device's forward current just before an event: from the
+/// incoming rates where the event was solved for them, and otherwise the slope
+/// an event at the previous point left with. After an ordinary point it is the
+/// slope of the interval's chord, which is long enough to resolve one: only an
+/// event is followed by a step near the solver's floor.
+fn incoming_input_slope(
+    model: &crate::device::Bjt,
+    step: &PhysicalEventStep<'_>,
+    incoming: Option<&charge_event::ChargeEventState>,
+    phase: EventPhase<'_>,
+    previous: Option<Value>,
+) -> Result<Value, SimulationError> {
+    if let Some(state) = incoming {
+        let internal = model.mna_internal_state_at_solution(step.incoming);
+        let input = model
+            .legacy_forward_transport_branch(&internal)
+            .ok_or_else(|| failure("missing GP input equation"))?;
+        let terminals = [
+            model.node_collector,
+            model.node_base,
+            model.node_emitter,
+            model.node_substrate,
+        ];
+        let rates = (0..BJT_INTERNAL_STATE_DIM)
+            .map(|node| model.mna_internal_node(node))
+            .chain(terminals)
+            .map(|node| rate(&state.coordinate_rates, node));
+        let slope = input
+            .d_internal
+            .into_iter()
+            .chain(input.d_external)
+            .zip(rates)
+            .filter(|(derivative, _)| *derivative != 0.0)
+            .map(|(derivative, rate)| rate.map(|rate| (derivative, rate)))
+            .collect::<Result<Vec<_>, _>>();
+        // The incoming equations can leave a rate open.
+        if let Ok(terms) = slope {
+            return sum(terms.into_iter());
+        }
+    }
+    if let Some(slope) = previous {
+        return Ok(slope);
+    }
+    let (time, value) = phase
+        .history
+        .accepted_samples()
+        .next_back()
+        .ok_or_else(|| failure("missing GP history anchor"))?;
+    Ok((phase.endpoint - value) / (step.time - time))
+}
+
 impl PreparedPhysicalEvent {
     pub(in crate::engine::transient) fn state(&self) -> &charge_event::ChargeEventState {
         &self.state
@@ -647,6 +698,7 @@ impl Engine {
             abort,
         )?;
         let windings = prepare_windings(circuit, &state.solution, options, abort)?;
+        let budget = self.phase_interpolation_budget();
         let mut values = Vec::with_capacity(circuit.bjts.len());
         let mut left_limits = Vec::with_capacity(circuit.bjts.len());
         for (index, model) in sampler.models().iter().enumerate() {
@@ -762,17 +814,41 @@ impl Engine {
                         model.name
                     )));
                 }
-                let event = selected.map(|order| AcceptedBjtPhaseEvent {
-                    left_limit: phase.endpoint,
-                    order,
-                });
+                let input_limit =
+                    crate::device::Bjt::legacy_forward_transport_input(&input, &internal);
+                let launches = |order| -> Result<bool, SimulationError> {
+                    let Some(passage) = classified.passage else {
+                        return Ok(true);
+                    };
+                    let incoming_slope = incoming_input_slope(
+                        model,
+                        &step,
+                        incoming_state.as_ref(),
+                        phase,
+                        history.phase_outgoing_slopes[index],
+                    )?;
+                    Ok(passage.launches(
+                        order,
+                        forward.abs().max(phase.endpoint.abs()),
+                        forward - phase.endpoint,
+                        outgoing_slope - incoming_slope,
+                        budget.tolerance(input_limit),
+                    ))
+                };
+                let event = match selected {
+                    Some(order) if launches(order)? => Some(AcceptedBjtPhaseEvent {
+                        left_limit: phase.endpoint,
+                        order,
+                    }),
+                    _ => None,
+                };
                 let delay = model.legacy_excess_phase_delay();
                 let sample = AcceptedBjtPhaseSample {
                     outgoing_slope: Some(outgoing_slope),
                     current: forward,
                     delay,
                     event,
-                    input: crate::device::Bjt::legacy_forward_transport_input(&input, &internal),
+                    input: input_limit,
                 };
                 if startup {
                     sample

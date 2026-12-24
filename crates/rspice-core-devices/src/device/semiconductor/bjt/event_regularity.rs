@@ -48,11 +48,8 @@ impl Bjt {
 
     #[doc(hidden)]
     pub fn legacy_event_locally_c1(&self, solution: &[Value]) -> bool {
-        // The quasi-saturation epi branch switches law at Vrci = 0
-        // (bjtload.c:508), which this chart does not certify.
         if !self.uses_legacy_gummel_poon()
             || !self.mna_promoted()
-            || self.legacy_quasi_saturation().is_some()
             || self.avc1 != 0.0
             || !self.is.is_finite()
             || self.is <= 0.0
@@ -63,6 +60,16 @@ impl Bjt {
         let p = self.polarity();
         let vbe = p * (internal[IDX_VBI] - internal[IDX_VEI]);
         let vbc = p * (internal[IDX_VBI] - internal[IDX_VCI]);
+        if self.legacy_quasi_saturation().is_some() {
+            // The quasi-saturation epi branch switches law at Vrci = 0
+            // (bjtload.c:508) and is smooth on either side of it, away from
+            // the bound of its two doping factors' exponential.
+            let vrci = p * (internal[IDX_VCX] - internal[IDX_VCI]);
+            let bound = crate::constants::MAX_EXP_ARG * self.vt;
+            if !vrci.is_finite() || vrci == 0.0 || !(vbc < bound && vbc - vrci < bound) {
+                return false;
+            }
+        }
         if !vbe.is_finite() || !vbc.is_finite() || (self.tf != 0.0 && vbe == 0.0) {
             // The two diffusion-charge formulas meet at VBE=0 but their
             // tangents need not agree when the base-charge factor differs.

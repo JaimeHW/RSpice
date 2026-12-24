@@ -29,6 +29,7 @@ fn causal_event_orders_current_ramp_gains_continuous_rate_only_through_storage()
                             sources: &sources,
                             accepted_time: 0.0,
                             landing_from: 1.0,
+                            longest_step: Value::INFINITY,
                         },
                     },
                     &options(),
@@ -114,26 +115,30 @@ fn causal_event_orders_delayed_corners_retain_incidence_and_constitutive_limits(
                 .unwrap();
             *phase = replacement;
             let before = history.clone();
+            let step = || PhysicalEventStep {
+                diode_history: &EMPTY_DIODES,
+                integration_coefficients: None,
+                incoming: &incoming,
+                time: delay,
+                dt: delay - accepted_time,
+                phase_events: PhysicalEventOrders::FromCauses {
+                    sources: &sources,
+                    accepted_time,
+                    landing_from: delay,
+                    longest_step: Value::INFINITY,
+                },
+            };
+            let sampler =
+                PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options(), &NoAbort)
+                    .unwrap();
+            let topology = sampler
+                .topology(delay, SourceTimeSide::RightLimit, &options(), &NoAbort)
+                .unwrap();
+            let classified =
+                orders::classify(&circuit, &history, &step(), &sampler, &topology, &NoAbort)
+                    .unwrap();
             let point = engine
-                .prepare_physical_event(
-                    &circuit,
-                    &history,
-                    PhysicalEventStep {
-                        diode_history: &EMPTY_DIODES,
-                        integration_coefficients: None,
-                        incoming: &incoming,
-                        time: delay,
-                        dt: delay - accepted_time,
-                        phase_events: PhysicalEventOrders::FromCauses {
-                            sources: &sources,
-                            accepted_time,
-                            landing_from: delay,
-                        },
-                    },
-                    &options(),
-                    1e-20,
-                    &NoAbort,
-                )
+                .prepare_physical_event(&circuit, &history, step(), &options(), 1e-20, &NoAbort)
                 .unwrap();
             assert_eq!(history, before);
             let expected = match (storage, declared) {
@@ -151,16 +156,15 @@ fn causal_event_orders_delayed_corners_retain_incidence_and_constitutive_limits(
             } else {
                 expected
             };
-            assert_eq!(
-                point.bjt.values[0]
-                    .phase_sample
-                    .unwrap()
-                    .event
-                    .unwrap()
-                    .order,
-                expected
+            assert_eq!(classified.orders[0], Some(expected));
+            // Curvature that has been delayed once is not delayed again.
+            let rough = matches!(
+                declared,
+                DelayEventOrder::Unknown | DelayEventOrder::AtLeast(1)
             );
-            if declared == DelayEventOrder::AtLeast(2) {
+            let retained = point.bjt.values[0].phase_sample.unwrap().event;
+            assert_eq!(retained.map(|event| event.order), rough.then_some(expected));
+            if declared == DelayEventOrder::AtLeast(1) {
                 let mut solution = point.state.solution.clone();
                 accept(
                     &engine,
@@ -202,6 +206,7 @@ fn causal_event_orders_simultaneous_voltage_corner_limits_current_smoothing() {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1.0,
+                    longest_step: Value::INFINITY,
                 },
             },
             &options(),

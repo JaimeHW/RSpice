@@ -21,29 +21,6 @@ pub(in crate::engine::transient) struct PhaseArrival {
     pub order: DelayEventOrder,
 }
 
-impl PhaseArrival {
-    /// A delay shorter than the solver's floor delivers every event it carries
-    /// within one floor of the point that launched it, and the event the
-    /// landing launches in turn one floor later, for as long as the circuit
-    /// passes events on: that run advances at the floor and is refused.
-    pub(in crate::engine::transient) fn ensure_resolvable(
-        self,
-        circuit: &crate::CircuitData,
-        accepted: Value,
-        minimum: Value,
-    ) -> Result<(), SimulationError> {
-        let device = &circuit.bjts.devices[self.device_index];
-        let delay = device.legacy_excess_phase_delay();
-        if delay < minimum && self.time - accepted < minimum {
-            return Err(SimulationError::Circuit(format!(
-                "BJT '{}' phase arrival {:.17e} s follows accepted time {accepted:.17e} s after an excess-phase delay of {delay:.17e} s, shorter than the minimum step {minimum:.17e} s",
-                device.name, self.time
-            )));
-        }
-        Ok(())
-    }
-}
-
 /// The clocks one device reads the incoming side of a landed event at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine::transient) struct IncomingClocks {

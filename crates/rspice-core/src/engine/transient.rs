@@ -9225,7 +9225,7 @@ impl Engine {
                 if !has_bjt_delay_history {
                     return Ok(None);
                 }
-                let arrival = bjt::arrival::next(
+                Ok(bjt::arrival::next(
                     &circuit,
                     &bjt_history,
                     t,
@@ -9233,11 +9233,8 @@ impl Engine {
                     tstop,
                     self.config.integration_method,
                     abort,
-                )?;
-                if let Some(arrival) = arrival {
-                    arrival.ensure_resolvable(&circuit, t, timestep.hard_min_dt())?;
-                }
-                Ok(arrival.map(|arrival| arrival.time))
+                )?
+                .map(|arrival| arrival.time))
             };
             let next_source_event = |after: Value| {
                 physical_sources
@@ -13457,6 +13454,7 @@ impl Engine {
                                     sources: physical_sources.as_ref().expect("physical source owner"),
                                     accepted_time: step_started_at,
                                     landing_from: physical_landing.map_or(t, |landing| landing.from),
+                                    longest_step: max_step,
                                 },
                             },
                             &physical_options, physical_flux_tolerance, abort,
@@ -14358,6 +14356,7 @@ impl Engine {
                                 sources: physical_sources.as_ref().expect("physical source owner"),
                                 accepted_time: step_started_at,
                                 landing_from: physical_landing.map_or(t, |landing| landing.from),
+                                longest_step: max_step,
                             },
                     },
                     &physical_options,

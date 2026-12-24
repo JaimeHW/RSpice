@@ -24,6 +24,7 @@ pub(super) fn prepare(
         sources,
         accepted_time,
         landing_from,
+        ..
     } = &step.phase_events
         && (!accepted_time.is_finite()
             || *accepted_time < 0.0

@@ -22,6 +22,7 @@ fn integrated_event_does_not_erase_a_real_subtolerance_current_jump() {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1e-9,
+                    longest_step: Value::INFINITY,
                 },
             },
             &options(),
@@ -60,6 +61,7 @@ fn integration_reference_requires_unchanged_authored_forcing_and_an_integration_
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1e-9,
+                    longest_step: Value::INFINITY,
                 },
             };
             assert!(
