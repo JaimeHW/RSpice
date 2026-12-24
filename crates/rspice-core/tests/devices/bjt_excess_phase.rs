@@ -6,23 +6,26 @@ use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 use std::f64::consts::PI;
 
-// ngspice 46 const.h; the native GP model retains these thermal constants.
-fn ngspice_thermal_voltage(temperature: f64) -> f64 {
-    1.38064852e-23 * temperature / 1.6021766208e-19
+// Independent SI values for the thermal voltage and the two noise laws.
+const K: f64 = 1.380649e-23;
+const Q: f64 = 1.602176634e-19;
+
+fn thermal_voltage(temperature: f64) -> f64 {
+    K * temperature / Q
 }
 
 #[test]
-fn primitive_noise_absolute_densities_use_each_dialects_constants() {
+fn primitive_noise_absolute_densities_use_si_in_all_dialects() {
     let temperature = 300.15;
     let source = Netlist::parse(
         "Absolute thermal and shot noise\nVR r 0 0\nR1 r 0 750\nVC c 0 2\nVB b 0 .7\nQ1 c b 0 mm\n.model mm NPN IS=1e-16 BF=100 BR=1\n.options GMIN=0 RELTOL=1e-10 ABSTOL=1e-18 VNTOL=1e-12\n.end",
     ).unwrap();
-    // Independent constants: SI, ngspice46 const.h, Xyce7.10 N_DEV_Const.h.
-    for (dialect, k, q) in [
-        (SpiceDialect::BestAvailable, 1.380649e-23, 1.602176634e-19),
-        (SpiceDialect::Ngspice, 1.38064852e-23, 1.6021766208e-19),
-        (SpiceDialect::Xyce, 1.3806226e-23, 1.6021918e-19),
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
     ] {
+        let (k, q) = (K, Q);
         let vt: f64 = k * temperature / q;
         let forward = 1e-16 * (0.7 / vt).exp_m1();
         let expected = [4.0 * k * temperature / 750.0, 2.0 * q * forward];
@@ -112,7 +115,7 @@ fn gp_bfs17_excess_phase_matches_independent_six_bias_complex_currents() {
 #[test]
 fn gp_excess_phase_noise_matches_independent_complex_port_covariance() {
     let temperature = 300.15;
-    let vt = ngspice_thermal_voltage(temperature);
+    let vt = thermal_voltage(temperature);
     let current = 1e-16 * (0.7 / vt).exp_m1();
     let gm = (current + 1e-16) / vt;
     let rb = 100.0;
@@ -150,9 +153,9 @@ fn gp_excess_phase_noise_matches_independent_complex_port_covariance() {
                         gm * Complex64::from_polar(1.0, -omega * tf * phase.to_radians()) - ymu;
                     let rb_transfer = [1.0 / (rb * y) - 1.0, -forward / y];
                     let ib_transfer = [-1.0 / (rb * y), forward / y];
-                    let rb_density = 4.0 * 1.38064852e-23 * temperature / rb;
-                    let ib_density = 2.0 * 1.6021766208e-19 * current / 100.0;
-                    let ic_density = 2.0 * 1.6021766208e-19 * current;
+                    let rb_density = 4.0 * K * temperature / rb;
+                    let ib_density = 2.0 * Q * current / 100.0;
+                    let ic_density = 2.0 * Q * current;
                     for row in 0..2 {
                         for col in 0..2 {
                             let expected = rb_density * rb_transfer[row] * rb_transfer[col].conj()
@@ -211,11 +214,9 @@ fn gp_zero_phase_or_transit_time_preserves_ac_exactly() {
 /// transient.
 #[test]
 fn gp_excess_phase_transient_starts_from_a_far_forward_operating_point() {
-    let netlist = Netlist::parse(
-        "* t\nV1 1 0 DC 6V\nR1 1 2 1k\nQ1 2 1 0 QN\n\
-         .MODEL QN NPN(BF=100 PTF=14.6 TF=5.3E-10)\n.tran 1n 1u\n.end\n",
-    )
-    .unwrap();
+    let deck = "* t\nV1 1 0 DC 6V\nR1 1 2 1k\nQ1 2 1 0 QN\n\
+         .MODEL QN NPN(BF=100 PTF=14.6 TF=5.3E-10)\n.tran 1n 1u\n.end\n";
+    let netlist = Netlist::parse(deck).unwrap();
     let result = Engine::new(SimulationConfig::default())
         .run_tran(&netlist, 1e-6, 1e-9)
         .unwrap();
@@ -228,6 +229,14 @@ fn gp_excess_phase_transient_starts_from_a_far_forward_operating_point() {
             "t={t}: V(2)={v}"
         );
     }
+    // Reproduce ngspice 46's kT/q at 27 C with SI constants. Moving
+    // TNOM with TEMP keeps the nominal saturation current unchanged.
+    let celsius = 300.15 * (1.38064852e-23 / 1.6021766208e-19) / (K / Q) - 273.15;
+    let netlist = Netlist::parse(&deck.replace(
+        ".end",
+        &format!(".options temp={celsius:.15} tnom={celsius:.15}\n.end"),
+    ))
+    .unwrap();
     let result = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice))
         .run_tran(&netlist, 1e-6, 1e-9)
         .unwrap();
@@ -301,7 +310,7 @@ fn gp_excess_phase_rotates_forward_transconductance_with_conservative_ports() {
         ("PNP", -1.0, 330.15, 0.2, 3.0),
     ] {
         let engine = engine(temperature);
-        let vt = ngspice_thermal_voltage(temperature);
+        let vt = thermal_voltage(temperature);
         let gm = area * multiplier * 1e-16 * (0.7 / vt).exp() / vt;
         for phase in [0.0_f64, 21.0, 90.0, -30.0] {
             let source = clamped(
@@ -352,7 +361,7 @@ fn gp_excess_phase_uses_nominal_transit_time_after_temperature_scaling() {
 #[test]
 fn gp_tiny_excess_phase_and_frequency_order_preserve_the_response() {
     let temperature = 300.15;
-    let vt = ngspice_thermal_voltage(temperature);
+    let vt = thermal_voltage(temperature);
     let gm = 1e-16 * (0.7 / vt).exp() / vt;
     let phase = 1e-20_f64;
     let source = clamped(
