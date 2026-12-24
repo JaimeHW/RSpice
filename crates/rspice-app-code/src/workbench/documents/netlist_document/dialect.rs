@@ -68,46 +68,31 @@ pub(crate) fn shown_source_in(
     })
 }
 
-/// The option and value that declare `dialect`; RSpice is declared by
-/// neither.
-const fn declaration(dialect: Dialect) -> Option<(&'static str, &'static str)> {
-    match dialect {
-        Dialect::RSpice => None,
-        Dialect::Ngspice => Some((DIALECT_OPTION, "ngspice")),
-        Dialect::Ltspice => Some((SOURCE_OPTION, "ltspice")),
-        Dialect::Qspice => Some((SOURCE_OPTION, "qspice")),
-    }
-}
-
-/// The name of `dialect`.
+/// Names used on the chip and in its menu.
 pub(crate) const fn dialect_name(dialect: Dialect) -> MessageId {
     match dialect {
-        Dialect::RSpice => MessageId::NetlistDialectRspice,
+        Dialect::Rspice => MessageId::NetlistDialectRspice,
         Dialect::Ngspice => MessageId::NetlistDialectNgspice,
+        Dialect::Xyce => MessageId::NetlistDialectXyce,
         Dialect::Ltspice => MessageId::NetlistDialectLtspice,
         Dialect::Qspice => MessageId::NetlistDialectQspice,
     }
 }
 
-/// The option whose value picks the device models and number reading.
-const DIALECT_OPTION: &str = "rspice_dialect";
-/// The option whose value names the program a deck was written for.
-const SOURCE_OPTION: &str = "rspice_source";
-
-/// The name of `reading`, as the chip shows it.
 pub(crate) const fn reading_name(reading: DeckReading) -> MessageId {
     match reading {
-        DeckReading::Declared(dialect) => dialect_name(dialect),
-        DeckReading::XyceDevices => MessageId::NetlistDialectXyceDevices,
+        DeckReading::Declared { dialect, .. } => dialect_name(dialect),
         DeckReading::Spectre => MessageId::NetlistDialectSpectre,
     }
 }
 
-/// What the chip says of `reading` under the pointer.
 pub(crate) const fn reading_detail(reading: DeckReading) -> MessageId {
     match reading {
-        DeckReading::Declared(_) => MessageId::NetlistDialectDetail,
-        DeckReading::XyceDevices => MessageId::NetlistDialectXyceDetail,
+        DeckReading::Declared {
+            dialect: Dialect::Xyce,
+            ..
+        } => MessageId::NetlistDialectXyceDetail,
+        DeckReading::Declared { .. } => MessageId::NetlistDialectDetail,
         DeckReading::Spectre => MessageId::NetlistDialectSpectreDetail,
     }
 }
@@ -165,67 +150,6 @@ impl DeckEdit {
     }
 }
 
-/// One `rspice_dialect=` or `rspice_source=` assignment on an options card.
-#[derive(Debug, Clone)]
-struct Declaration {
-    /// The physical line it is on, from zero.
-    line: usize,
-    option: &'static str,
-    /// From the option's name to the end of its value, in the line.
-    assignment: Range<usize>,
-    /// The value, in the line.
-    value: Range<usize>,
-}
-
-/// The `.options` cards of a root deck, each as its range of physical lines
-/// (the `.options` line and its `+` lines), and the dialect declarations on
-/// them, read where the engine reads cards: not on the title line, not in a
-/// comment.
-fn options_cards(deck: &str) -> (Vec<Range<usize>>, Vec<Declaration>) {
-    let mut cards: Vec<Range<usize>> = Vec::new();
-    let mut declarations = Vec::new();
-    let mut in_options = false;
-    for (line, text) in deck.split('\n').enumerate().skip(1) {
-        let code = code_of(text);
-        let trimmed = code.trim_start();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let indent = code.len() - trimmed.len();
-        let fields_at = if trimmed.starts_with('+') {
-            if !in_options {
-                continue;
-            }
-            if let Some(card) = cards.last_mut() {
-                card.end = line + 1;
-            }
-            indent + 1
-        } else {
-            let head = trimmed.split_whitespace().next().unwrap_or_default();
-            in_options = OPTIONS_SPELLINGS
-                .iter()
-                .any(|spelling| head.eq_ignore_ascii_case(spelling));
-            if !in_options {
-                continue;
-            }
-            cards.push(line..line + 1);
-            indent + head.len()
-        };
-        declarations.extend(assignments(&code[fields_at..]).into_iter().map(
-            |(option, assignment, value)| Declaration {
-                line,
-                option,
-                assignment: assignment.start + fields_at..assignment.end + fields_at,
-                value: value.start + fields_at..value.end + fields_at,
-            },
-        ));
-    }
-    (cards, declarations)
-}
-
-/// Every spelling of the options card the engine reads.
-const OPTIONS_SPELLINGS: [&str; 4] = [".options", ".option", ".opt", ".opts"];
-
 /// A line's text before its comment, by the engine's rule for a SPICE deck.
 fn code_of(line: &str) -> &str {
     let line = line.strip_suffix('\r').unwrap_or(line);
@@ -233,126 +157,53 @@ fn code_of(line: &str) -> &str {
     &line[..end]
 }
 
-/// Each `rspice_dialect=` and `rspice_source=` assignment among `fields`:
-/// the option, the whole assignment and the value, as byte ranges.
-fn assignments(fields: &str) -> Vec<(&'static str, Range<usize>, Range<usize>)> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(start) = fields[at..].find(|character: char| !character.is_whitespace()) {
-        let name_start = at + start;
-        let name_end = fields[name_start..]
-            .find(|character: char| character.is_whitespace() || character == '=')
-            .map_or(fields.len(), |end| name_start + end);
-        let after_name = &fields[name_end..];
-        let equals = name_end + (after_name.len() - after_name.trim_start().len());
-        if !fields[equals..].starts_with('=') {
-            at = name_end;
-            continue;
-        }
-        let value_area = &fields[equals + 1..];
-        let value_start = equals + 1 + (value_area.len() - value_area.trim_start().len());
-        let value_end = fields[value_start..]
-            .find(char::is_whitespace)
-            .map_or(fields.len(), |end| value_start + end);
-        let name = &fields[name_start..name_end];
-        if let Some(option) = [DIALECT_OPTION, SOURCE_OPTION]
-            .into_iter()
-            .find(|option| name.eq_ignore_ascii_case(option))
-            && value_end > value_start
-        {
-            found.push((option, name_start..value_end, value_start..value_end));
-        }
-        at = value_end.max(equals + 1);
-    }
-    found
+/// A marker should never suggest a change to an explicit choice, including
+/// a legacy source-only choice or an invalid declaration the author must fix.
+fn declares_dialect(deck: &str) -> bool {
+    rspice_core::netlist::root_spice_declarations(deck)
+        .is_none_or(|fields| fields.profile.is_some() || fields.source.is_some())
 }
 
-/// Whether the root deck `deck` declares a dialect at all.
-pub(crate) fn declares_dialect(deck: &str) -> bool {
-    !options_cards(deck).1.is_empty()
-}
-
-/// The one edit that makes the root deck `deck` declare `dialect`: the
-/// declaration rewritten where it stands, `.options` with it added after the
-/// title line, or, for RSpice, the declaration taken out, with its card when
-/// nothing else is on it. Any other declaration goes. `None` when the deck
-/// declares just that.
+/// One undoable edit. Replace only values at the physical offsets the
+/// parser read. Preserve separate source, statistics and repeat options.
 pub(crate) fn declare(deck: &str, dialect: Dialect) -> Option<DeckEdit> {
-    let (cards, declarations) = options_cards(deck);
-    let wanted = declaration(dialect);
-    // The declaration kept, and what of it is rewritten to what.
-    let kept = wanted.and_then(|(option, value)| {
-        match declarations
-            .iter()
-            .position(|declaration| declaration.option == option)
+    let fields = rspice_core::netlist::root_spice_declarations(deck)?;
+    if fields.profile == Some(dialect) || !DeckReading::accepts(fields.source, dialect) {
+        return None;
+    }
+    let value = dialect.name();
+    if !fields.values().is_empty() {
+        let mut after = deck.to_owned();
+        for range in fields.values().iter().rev() {
+            after.replace_range(range.clone(), value);
+        }
+        // An indented .options line becomes a comment under Xyce. Put
+        // the declaration in column one when that would hide the edit.
+        if dialect != Dialect::Xyce
+            || rspice_core::netlist::root_spice_declarations(&after).is_some()
         {
-            Some(index) => Some((index, declarations[index].value.clone(), value.to_owned())),
-            None => declarations.first().map(|declaration| {
-                (
-                    0,
-                    declaration.assignment.clone(),
-                    format!("{option}={value}"),
-                )
-            }),
+            return DeckEdit::between(deck, &after);
         }
-    });
-    let mut lines: Vec<String> = deck.split('\n').map(str::to_owned).collect();
-    for (index, declaration) in declarations.iter().enumerate().rev() {
-        let line = &mut lines[declaration.line];
-        match &kept {
-            Some((kept, range, text)) if *kept == index => line.replace_range(range.clone(), text),
-            _ => line.replace_range(removal(line, &declaration.assignment), ""),
-        }
+    } else if dialect == Dialect::Rspice && fields.source.is_none() {
+        return None;
     }
-    // A card left with nothing on it goes, and so does an empty `+` line.
-    let empty = |line: &str| {
-        let code = code_of(line).trim_start();
-        let rest = code.strip_prefix('+').unwrap_or_else(|| {
-            code.split_once(char::is_whitespace)
-                .map_or("", |(_, rest)| rest)
-        });
-        rest.trim().is_empty()
-    };
-    let mut gone = vec![false; lines.len()];
-    for card in &cards {
-        if card.clone().all(|line| empty(&lines[line])) {
-            gone[card.clone()].fill(true);
-        } else {
-            for line in card.clone().skip(1) {
-                gone[line] = empty(&lines[line]);
-            }
-        }
-    }
-    let mut after: Vec<&str> = lines
-        .iter()
-        .zip(&gone)
-        .filter(|(_, gone)| !**gone)
-        .map(|(line, _)| line.as_str())
-        .collect();
-    let added;
-    if kept.is_none()
-        && let Some((option, value)) = wanted
-    {
-        let ending = if lines[0].ends_with('\r') { "\r" } else { "" };
-        added = format!(".options {option}={value}{ending}");
-        after.insert(1, &added);
-    }
-    DeckEdit::between(deck, &after.join("\n"))
-}
-
-/// The stretch of `line` that taking out `assignment` removes: it, and the
-/// blanks after it, or before it when nothing follows it.
-fn removal(line: &str, assignment: &Range<usize>) -> Range<usize> {
-    let blank = |character: char| character == ' ' || character == '\t';
-    let tail = &line[assignment.end..];
-    let after = tail.len() - tail.trim_start_matches(blank).len();
-    let follows = !tail[after..].trim_end_matches('\r').is_empty();
-    if follows {
-        assignment.start..assignment.end + after
+    let card = format!(".options rspice_dialect={value}");
+    let masked = if fields.values().is_empty() {
+        None
     } else {
-        let head = &line[..assignment.start];
-        head.trim_end_matches(blank).len()..assignment.end + after
-    }
+        Some(rspice_core::netlist::mask_overridden_spice_dialect(
+            deck, &card,
+        )?)
+    };
+    let base = masked.as_deref().unwrap_or(deck);
+    let after = match base.split_once('\n') {
+        Some((title, rest)) => {
+            let ending = if title.ends_with('\r') { "\r\n" } else { "\n" };
+            format!("{title}\n{card}{ending}{rest}")
+        }
+        None => format!("{base}\n{card}"),
+    };
+    DeckEdit::between(deck, &after)
 }
 
 /// What a deck that declares no dialect says of the program that wrote it.
@@ -403,7 +254,7 @@ mod tests {
     /// How the engine reads the SPICE deck `deck`.
     fn checked(deck: &str) -> DeckReading {
         let netlist = rspice_core::Netlist::parse(deck).expect("the deck parses");
-        DeckReading::of(&netlist.options, false)
+        DeckReading::of(&netlist, deck, false)
     }
 
     fn named(reading: DeckReading) -> String {
@@ -417,97 +268,110 @@ mod tests {
             ("", "RSpice"),
             (".options rspice_dialect=best_available", "RSpice"),
             (".options rspice_dialect=ngspice", "ngspice"),
-            (".OPTION RSPICE_SOURCE=LTSPICE", "LTspice"),
-            (".options rspice_source=qspice", "QSPICE"),
-            (".options rspice_dialect=xyce", "Xyce devices"),
+            (".OPTION RSPICE_SOURCE=LTSPICE", "LTspice (partial)"),
+            (".options rspice_source=qspice", "QSPICE (partial)"),
+            (".options rspice_dialect=ltspice", "LTspice (partial)"),
+            (".options rspice_dialect=qspice", "QSPICE (partial)"),
+            (".options rspice_dialect=xyce", "Xyce"),
+            (".options rspice_dialect=xyce rspice_source=ltspice", "Xyce"),
+            (
+                ".options rspice_dialect=ngspice rspice_source=qspice",
+                "ngspice",
+            ),
+            (
+                ".options rspice_dialect=rspice rspice_source=qspice",
+                "RSpice",
+            ),
         ] {
             assert_eq!(named(checked(&deck(options))), name, "{options}");
         }
         let messages = MessageCatalog::new(UiTextLocale::EnglishUnitedStates);
-        assert_eq!(
-            messages.text(reading_detail(checked(&deck(
-                ".options rspice_dialect=xyce"
-            )))),
-            "Xyce expression syntax is read only by rspice run --spice-dialect xyce"
-        );
+        let xyce = checked(&deck(".options rspice_dialect=xyce"));
+        assert!(xyce.choosable());
+        assert!(messages.text(reading_detail(xyce)).contains("logical XOR"));
     }
 
     #[test]
     fn a_spectre_deck_is_read_as_spectre_and_offers_no_choice() {
-        let options = rspice_core::netlist::SimulationOptions::default();
-        let reading = DeckReading::of(&options, true);
+        let reading = DeckReading::empty(true);
         assert_eq!(reading, DeckReading::Spectre);
         assert_eq!(named(reading), "Spectre");
         assert!(!reading.choosable());
-        assert!(DeckReading::XyceDevices.choosable());
     }
 
     #[test]
-    fn a_choice_rewrites_one_declaration_in_place() {
+    fn a_choice_rewrites_only_active_dialect_values_in_place() {
         for (deck, dialect, after) in [
             (
                 "amp\nR1 a 0 1k\n",
                 Dialect::Ltspice,
-                "amp\n.options rspice_source=ltspice\nR1 a 0 1k\n",
+                "amp\n.options rspice_dialect=ltspice\nR1 a 0 1k\n",
             ),
             (
                 "amp\r\nR1 a 0 1k\r\n",
                 Dialect::Ngspice,
                 "amp\r\n.options rspice_dialect=ngspice\r\nR1 a 0 1k\r\n",
             ),
-            ("amp", Dialect::Qspice, "amp\n.options rspice_source=qspice"),
+            (
+                "amp",
+                Dialect::Qspice,
+                "amp\n.options rspice_dialect=qspice",
+            ),
             (
                 "amp\n.options reltol=1e-4 rspice_dialect=ngspice\n",
                 Dialect::Ltspice,
-                "amp\n.options reltol=1e-4 rspice_source=ltspice\n",
+                "amp\n.options reltol=1e-4 rspice_dialect=ltspice\n",
             ),
             (
-                "amp\n.OPTIONS RSPICE_SOURCE = LTSPICE\n",
+                "amp\n.OPTIONS RSPICE_DIALECT = LTSPICE\n",
                 Dialect::Qspice,
-                "amp\n.OPTIONS RSPICE_SOURCE = qspice\n",
+                "amp\n.OPTIONS RSPICE_DIALECT = qspice\n",
             ),
             (
-                "amp\n.options rspice_dialect=ngspice\n.options rspice_source=ltspice\n",
-                Dialect::Qspice,
-                "amp\n.options rspice_source=qspice\n",
+                "amp\n.options rspice_dialect=ngspice ; why\n.options rspice_source=ltspice\n",
+                Dialect::Rspice,
+                "amp\n.options rspice_dialect=rspice ; why\n.options rspice_source=ltspice\n",
             ),
             (
-                "amp\n.options rspice_dialect=ngspice\nR1 a 0 1k\n",
-                Dialect::RSpice,
-                "amp\nR1 a 0 1k\n",
-            ),
-            (
-                "amp\n.options rspice_dialect=ngspice ; why\n",
-                Dialect::RSpice,
-                "amp\n",
-            ),
-            (
-                "amp\n.options reltol=1e-4 rspice_dialect=ngspice\n",
-                Dialect::RSpice,
-                "amp\n.options reltol=1e-4\n",
-            ),
-            (
-                "amp\n.options\n+ rspice_dialect=ngspice\n+ reltol=1e-4\n",
-                Dialect::RSpice,
-                "amp\n.options\n+ reltol=1e-4\n",
+                "amp\n.options\n+ rspice_dialect ; why\n+ = ngspice\n+ reltol=1e-4\n",
+                Dialect::Xyce,
+                "amp\n.options\n+ rspice_dialect ; why\n+ = xyce\n+ reltol=1e-4\n",
             ),
             (
                 "amp\n* .options rspice_dialect=ngspice\n",
                 Dialect::Ngspice,
                 "amp\n.options rspice_dialect=ngspice\n* .options rspice_dialect=ngspice\n",
             ),
+            (
+                "amp\n.lib tt\n.options rspice_dialect=xyce\n.endl tt\n.end\n",
+                Dialect::Ngspice,
+                "amp\n.options rspice_dialect=ngspice\n.lib tt\n.options rspice_dialect=xyce\n.endl tt\n.end\n",
+            ),
         ] {
             let edit = declare(deck, dialect).expect("the deck changes");
             assert_eq!(edit.applied_to(deck), after, "{deck:?} to {dialect:?}");
         }
         assert_eq!(
-            declare("amp\n.options rspice_source=ltspice\n", Dialect::Ltspice),
+            declare("amp\n.options rspice_dialect=LTSPICE\n", Dialect::Ltspice),
             None
         );
         assert_eq!(
-            declare("amp\n* .options rspice_source=ltspice\n", Dialect::RSpice),
+            declare("amp\n* .options rspice_source=ltspice\n", Dialect::Rspice),
             None
         );
+    }
+
+    #[test]
+    fn profile_edits_protect_separate_source_repeat_and_statistics_options() {
+        let settings =
+            ".options rspice_source=ltspice rspice_exp_repeat=ltspice rspice_statistics=nominal";
+        let deck = format!("amp\n{settings}\nR1 a 0 1k\n.op\n.end\n");
+        assert_eq!(declare(&deck, Dialect::Qspice), None);
+        for dialect in [Dialect::Ngspice, Dialect::Xyce, Dialect::Rspice] {
+            let chosen = declare(&deck, dialect).unwrap().applied_to(&deck);
+            assert!(chosen.contains(settings));
+            assert_eq!(checked(&chosen).dialect(), Some(dialect));
+        }
     }
 
     #[test]
@@ -515,18 +379,24 @@ mod tests {
         for deck in [
             "amp\nR1 a 0 1k\n.op\n.end\n",
             "amp\n.options reltol=1e-4 rspice_dialect=xyce\nR1 a 0 1k\n.op\n.end\n",
-            "amp\n.options rspice_source=ltspice\n+ reltol=1e-4\nR1 a 0 1k\n.op\n.end\n",
+            "amp\n.options rspice_dialect=ltspice\n+ reltol=1e-4\nR1 a 0 1k\n.op\n.end\n",
+            "amp\n.options rspice_dialect=ngspice\n.opts rspice_dialect=NGSPICE\nR1 a 0 1k\n.op\n.end\n",
+            "amp\n .options rspice_dialect=ngspice\nR1 a 0 1k\n.op\n.end\n",
         ] {
-            for dialect in Dialect::CHOICES {
+            for dialect in DeckReading::CHOICES {
                 let chosen = declare(deck, dialect)
                     .map_or_else(|| deck.to_owned(), |edit| edit.applied_to(deck));
                 assert_eq!(
-                    checked(&chosen),
-                    DeckReading::Declared(dialect),
+                    checked(&chosen).dialect(),
+                    Some(dialect),
                     "{deck:?} as {dialect:?}: {chosen:?}"
                 );
             }
         }
+        let source = "amp\n.param p={3^2}\nR1 a 0 1k\n.op\n.end\n";
+        let chosen = declare(source, Dialect::Xyce).unwrap().applied_to(source);
+        let parsed = rspice_core::Netlist::parse(&chosen).unwrap();
+        assert_eq!(parsed.params.get("p"), Some(0.0));
     }
 
     #[test]
@@ -545,7 +415,7 @@ mod tests {
             .applied_to(ltspice);
         assert_eq!(
             read,
-            "* C:\\sim\\amp.asc\n.options rspice_source=ltspice\nR1 a 0 1k\n.backanno\n.end\n"
+            "* C:\\sim\\amp.asc\n.options rspice_dialect=ltspice\nR1 a 0 1k\n.backanno\n.end\n"
         );
         assert_eq!(hint(&read), None);
 

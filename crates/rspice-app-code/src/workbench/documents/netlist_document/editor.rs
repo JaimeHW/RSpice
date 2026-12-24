@@ -1599,7 +1599,7 @@ impl SourceCheck {
                 Vec::new(),
                 Some(Vec::new()),
                 Some(rspice_core::netlist::RootReading::default()),
-                Some(DeckReading::of(&Default::default(), spectre)),
+                Some(DeckReading::empty(spectre)),
                 Some(CheckedIncludes::default()),
             )
         } else {
@@ -2201,7 +2201,7 @@ fn parse_findings(
                 diagnostics,
                 Some(harvest_symbols(&netlist, messages)),
                 Some(lines),
-                Some(DeckReading::of(&netlist.options, spectre)),
+                Some(DeckReading::of(&netlist, buffer, spectre)),
                 Some(checked_includes(&netlist)),
             )
         }

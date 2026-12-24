@@ -6,7 +6,7 @@ use egui::{Response, Ui};
 use crate::workbench::MessageCatalog;
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::netlist_document::dialect::{
-    DeckReading, Dialect, declare, dialect_name, reading_detail, reading_name, shown_source_in,
+    DeckReading, declare, dialect_name, reading_detail, reading_name, shown_source_in,
 };
 use crate::workbench::documents::netlist_document::{
     NetlistDocumentState, active_netlist_source_is_editable_in, editor_id_in,
@@ -59,27 +59,36 @@ pub fn dialect_menu(
     netlist: &NetlistDocumentState,
     messages: MessageCatalog,
 ) {
-    let Some(reading) = netlist.diagnostics.reading() else {
+    let Some(DeckReading::Declared { dialect, source }) = netlist.diagnostics.reading() else {
         return;
     };
-    let names = Dialect::CHOICES.map(|dialect| messages.text(dialect_name(dialect)));
+    let names = DeckReading::CHOICES.map(|dialect| messages.text(dialect_name(dialect)));
     let names = names.each_ref().map(String::as_str);
     // As wide as its widest row, and never narrower than the cell.
     let width = names
         .iter()
         .map(|name| crate::ui::widgets::MenuRow::radio(name, false).width(ui))
         .fold(response.rect.width(), f32::max);
-    // A reading no choice names, as Xyce's devices, fills no row.
-    let chosen = Dialect::CHOICES
-        .iter()
-        .position(|dialect| reading == DeckReading::Declared(*dialect))
-        .unwrap_or(usize::MAX);
     let picked = crate::ui::widgets::menu_popup(response)
         .width(width)
-        .show(|ui| crate::ui::widgets::menu_radio_rows(ui, &names, chosen, false))
-        .and_then(|shown| shown.inner)
-        .and_then(|index| Dialect::CHOICES.get(index).copied())
-        .filter(|dialect| reading != DeckReading::Declared(*dialect));
+        .show(|ui| {
+            let mut picked = None;
+            for (choice, name) in DeckReading::CHOICES.into_iter().zip(names) {
+                let allowed = DeckReading::accepts(source, choice);
+                let row = crate::ui::widgets::MenuRow::radio(name, dialect == choice)
+                    .enabled(allowed)
+                    .show(ui);
+                if !allowed {
+                    row.on_disabled_hover_text(
+                        messages.text(crate::workbench::MessageId::NetlistDialectSourceConflict),
+                    );
+                } else if row.clicked() && choice != dialect {
+                    picked = Some(choice);
+                }
+            }
+            picked
+        })
+        .and_then(|shown| shown.inner);
     let Some(picked) = picked else {
         return;
     };

@@ -66,7 +66,10 @@ fn dialect_hint_band(
     {
         return None;
     }
-    let program = messages.text(dialect_name(hint.dialect));
+    let program = messages.text(match hint.dialect {
+        Dialect::Ltspice => MessageId::NetlistDialectLtspiceProgram,
+        dialect => dialect_name(dialect),
+    });
     let line = hint.line.to_string();
     let mut read = false;
     let mut dismiss = false;
@@ -84,8 +87,8 @@ fn dialect_hint_band(
         ui.spacing_mut().item_spacing.x = HINT_BUTTON_GAP;
         ui.label(with_card(ui, &sentence, hint.marker));
         ui.add_space(HINT_BUTTON_GAP);
-        let read_label =
-            messages.format(MessageId::NetlistDialectHintRead, &[("program", &program)]);
+        let label = messages.text(dialect_name(hint.dialect));
+        let read_label = messages.format(MessageId::NetlistDialectHintRead, &[("program", &label)]);
         let dismiss_label = messages.text(MessageId::NetlistDialectHintDismiss);
         let read_button = Button::new(&read_label).compact();
         let dismiss_button = Button::new(&dismiss_label).compact();
@@ -235,7 +238,7 @@ mod tests {
             "{shown:?}"
         );
         assert_eq!(
-            press(&context, deck, "Read as LTspice"),
+            press(&context, deck, "Read as LTspice (partial)"),
             Some(Dialect::Ltspice)
         );
         assert_eq!(press(&context, deck, "Dismiss"), None);
@@ -402,10 +405,10 @@ mod tests {
                     .any(|(text, _)| text == "Written by LTspice? .backanno on line 3."),
                 "{shown:?}"
             );
-            let _ = press(&context, &mut harness, "Read as LTspice");
+            let _ = press(&context, &mut harness, "Read as LTspice (partial)");
             assert_eq!(
                 harness.model.simulation.source.netlist_content,
-                "* amp.asc\n.options rspice_source=ltspice\nR1 a 0 1k\n.backanno\n.end\n"
+                "* amp.asc\n.options rspice_dialect=ltspice\nR1 a 0 1k\n.backanno\n.end\n"
             );
         }
     }

@@ -204,65 +204,90 @@ impl Diagnostic {
     }
 }
 
-/// A dialect a deck can declare: how the engine reads its cards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Dialect {
-    /// No declaration: the engine's own reading.
-    RSpice,
-    /// `.options rspice_dialect=ngspice`: ngspice's device models and number
-    /// suffixes.
-    Ngspice,
-    /// `.options rspice_source=ltspice`: LTspice's defaults for what a card
-    /// leaves out.
-    Ltspice,
-    /// `.options rspice_source=qspice`: QSPICE's defaults for what a card
-    /// leaves out.
-    Qspice,
-}
+use rspice_core::netlist::SourceSimulator;
+pub use rspice_core::netlist::SpiceInputProfile as Dialect;
 
-impl Dialect {
-    /// Every dialect a deck can be given, in the order they are offered.
-    pub const CHOICES: [Self; 4] = [Self::RSpice, Self::Ngspice, Self::Ltspice, Self::Qspice];
-}
-
-/// How the engine reads a deck, as its last check found.
+/// How the engine read a deck at its last check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeckReading {
-    Declared(Dialect),
-    /// `.options rspice_dialect=xyce`: Xyce's device models. Xyce's
-    /// expression syntax is read only by `rspice run --spice-dialect xyce`.
-    XyceDevices,
-    /// The Spectre front end reads it: the file's `.scs` name or a
-    /// `simulator lang=` line decides, not a choice.
+    Declared {
+        dialect: Dialect,
+        /// An explicit RSPICE_SOURCE stays independent when the profile changes.
+        source: Option<SourceSimulator>,
+    },
+    /// Spectre syntax is selected by the source file or a simulator lang= line.
     Spectre,
 }
 
 impl DeckReading {
-    /// The reading of a source whose check found `options`, read by the
-    /// Spectre front end when `spectre`. A deck that names two programs is
-    /// read with both; the program it was written for names it.
-    #[must_use]
-    pub const fn of(options: &rspice_core::netlist::SimulationOptions, spectre: bool) -> Self {
-        use rspice_core::SpiceDialect;
-        use rspice_core::netlist::SourceSimulator;
+    /// Order of the input profiles in the editor.
+    pub const CHOICES: [Dialect; 5] = [
+        Dialect::Rspice,
+        Dialect::Ngspice,
+        Dialect::Xyce,
+        Dialect::Ltspice,
+        Dialect::Qspice,
+    ];
 
+    #[must_use]
+    pub const fn empty(spectre: bool) -> Self {
         if spectre {
-            return Self::Spectre;
-        }
-        match (options.spice_dialect, options.source_simulator) {
-            (Some(SpiceDialect::Xyce), _) => Self::XyceDevices,
-            (_, Some(SourceSimulator::Ltspice)) => Self::Declared(Dialect::Ltspice),
-            (_, Some(SourceSimulator::Qspice)) => Self::Declared(Dialect::Qspice),
-            (Some(SpiceDialect::Ngspice), _) => Self::Declared(Dialect::Ngspice),
-            _ => Self::Declared(Dialect::RSpice),
+            Self::Spectre
+        } else {
+            Self::Declared {
+                dialect: Dialect::Rspice,
+                source: None,
+            }
         }
     }
 
-    /// Whether another dialect can be chosen for a deck read so: a Spectre
-    /// deck's is its file's to say.
+    /// Preserve legacy source-only labels. Where a profile was specified,
+    /// display the one the parser resolved, even with a separate source marker.
+    #[must_use]
+    pub fn of(netlist: &rspice_core::Netlist, text: &str, spectre: bool) -> Self {
+        if spectre {
+            return Self::Spectre;
+        }
+        let overlay = netlist.ast_overlay();
+        let source = netlist
+            .options
+            .source_simulator
+            .and_then(|_| rspice_core::netlist::root_spice_declarations(text)?.source);
+        let dialect = if overlay.caller_profile.is_some()
+            || overlay.profile_declarations.iter().any(|field| field.root)
+        {
+            overlay.input_profile
+        } else {
+            match source {
+                Some(SourceSimulator::Ltspice) => Dialect::Ltspice,
+                Some(SourceSimulator::Qspice) => Dialect::Qspice,
+                _ => overlay.input_profile,
+            }
+        };
+        Self::Declared { dialect, source }
+    }
+
+    #[must_use]
+    pub const fn dialect(self) -> Option<Dialect> {
+        match self {
+            Self::Declared { dialect, .. } => Some(dialect),
+            Self::Spectre => None,
+        }
+    }
+
     #[must_use]
     pub const fn choosable(self) -> bool {
-        !matches!(self, Self::Spectre)
+        self.dialect().is_some()
+    }
+
+    /// LTspice and QSPICE profiles must agree with a separate RSPICE_SOURCE.
+    #[must_use]
+    pub fn accepts(source: Option<SourceSimulator>, dialect: Dialect) -> bool {
+        match (source, dialect) {
+            (Some(source), Dialect::Ltspice) => source == SourceSimulator::Ltspice,
+            (Some(source), Dialect::Qspice) => source == SourceSimulator::Qspice,
+            _ => true,
+        }
     }
 }
 

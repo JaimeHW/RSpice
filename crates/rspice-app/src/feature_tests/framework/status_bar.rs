@@ -909,12 +909,29 @@ fn the_dialect_cell_declares_the_dialect_picked() {
         .find(|(label, _)| label == "RSpice")
         .unwrap_or_else(|| panic!("the bar names the deck's dialect: {cells:?}"));
     let opened = click(&ctx, &mut app, dialect.center());
+    for expected in [
+        "RSpice",
+        "ngspice",
+        "Xyce",
+        "LTspice (partial)",
+        "QSPICE (partial)",
+    ] {
+        assert!(
+            opened
+                .platform_output
+                .accesskit_update
+                .iter()
+                .flat_map(|update| update.nodes.iter())
+                .any(|(_, node)| node.label() == Some(expected)),
+            "missing {expected}"
+        );
+    }
     let ltspice = opened
         .platform_output
         .accesskit_update
         .iter()
         .flat_map(|update| update.nodes.iter())
-        .find(|(_, node)| node.label() == Some("LTspice"))
+        .find(|(_, node)| node.label() == Some("LTspice (partial)"))
         .and_then(|(_, node)| node.bounds())
         .expect("the menu lists LTspice");
     let at = egui::pos2(
@@ -932,5 +949,5 @@ fn the_dialect_cell_declares_the_dialect_picked() {
         .source
         .netlist_content
         .to_string();
-    assert!(deck.contains("rspice_source=ltspice"), "{deck}");
+    assert!(deck.contains("rspice_dialect=ltspice"), "{deck}");
 }

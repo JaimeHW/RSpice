@@ -1521,7 +1521,7 @@ fn a_dialect_choice_is_one_edit_that_one_undo_takes_back() {
     use crate::workbench::framework::requests::{SourceEditorRequest, StandardCommand};
 
     let source = "amp\nR1 a 0 1k\n.op\n.end\n";
-    let declared = "amp\n.options rspice_source=ltspice\nR1 a 0 1k\n.op\n.end\n";
+    let declared = "amp\n.options rspice_dialect=ltspice\nR1 a 0 1k\n.op\n.end\n";
     for (frames, after) in [(3, declared), (4, source)] {
         let harness = drawn_deck("amp.cir", source, frames, |frame, context, editor_id| {
             if frame == 1 {
