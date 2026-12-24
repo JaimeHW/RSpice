@@ -136,10 +136,25 @@ pub(super) struct Traversal {
     /// in the chart of the period's start, where it does not wrap: the peak
     /// of its unwrapped integral.
     pub(super) angle_peaks: Vec<Value>,
+    /// How far rounding may leave each `idtmod`'s own multiplier from one in
+    /// the recurrence of these steps where nothing pulls its phase back
+    /// ([`AngleTrack::multiplier_rounding`]); zero for a code model's angle.
+    pub(super) angle_roundings: Vec<Value>,
+}
+
+/// One step of an `idtmod`'s integral.
+#[derive(Clone, Copy, Debug)]
+struct AngleStep {
+    end: Value,
+    /// The integral's mean rate over the step.
+    rate: Value,
+    /// How far the integral's rounding may move the rate the step's formula
+    /// reads at its end.
+    rounding: Value,
 }
 
 /// An angle followed over a traversal's accepted points.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct AngleTrack {
     /// The model's reading at the last accepted point, within one turn.
     last: Option<Value>,
@@ -150,6 +165,8 @@ struct AngleTrack {
     unwrapped: Value,
     /// The largest magnitude of `unwrapped`.
     peak: Value,
+    /// The steps of an `idtmod`'s integral.
+    steps: Vec<AngleStep>,
 }
 
 impl AngleTrack {
@@ -174,14 +191,60 @@ impl AngleTrack {
     }
 
     /// Follow the angle to `integral`, a reading that is unwrapped already
-    /// (an `idtmod`'s integral since its origin was reset).
-    fn follow(&mut self, integral: Value) {
-        if self.last.is_none() {
-            self.first = integral;
+    /// (an `idtmod`'s integral since its origin was reset), at `time`, which
+    /// `step` reached.
+    fn follow(&mut self, integral: Value, time: Value, step: Option<&AcceptedStep>) {
+        let last = *self.last.get_or_insert(integral);
+        let before = self.steps.last();
+        if let Some(step) = step
+            && before.is_none_or(|before| before.end < time)
+        {
+            // `(g·Δ_k + v₂·Δ_{k−1})/h − i₁·ẏ_{k−1}`, each `Δ` the difference
+            // of two readings half an ulp off.
+            let ulp = Value::EPSILON * integral.abs().max(last.abs());
+            let formula = step.coefficients;
+            let read = formula.coeff_g.abs() + formula.coeff_v_n_minus_1.abs();
+            let carried = before.map_or(0.0, |before| before.rounding);
+            self.steps.push(AngleStep {
+                end: time,
+                rate: (integral - last) / step.step,
+                rounding: read * ulp / step.step + formula.coeff_i_n.abs() * carried,
+            });
         }
         self.last = Some(integral);
         self.unwrapped = integral;
         self.peak = self.peak.max(integral.abs());
+    }
+
+    /// How far rounding may leave the multiplier of an `idtmod`'s phase from
+    /// one in the recurrence of its steps where nothing pulls the phase back.
+    ///
+    /// A step hands the phase on to an ulp. A change at `τ` that the phase
+    /// dates moves by `1/ẏ(τ)` for a unit of phase, and the recurrence
+    /// takes the phase back by its rate before `τ` and on by its rate after
+    /// it: on the step into `τ`, the step out of it, and the one after that,
+    /// whose start moves with it. The rates cancel but for their rounding.
+    fn multiplier_rounding(&self, events: &[ObservedEvent]) -> Value {
+        let mut dated: Vec<usize> = events
+            .iter()
+            .map(|event| self.steps.partition_point(|step| step.end < event.before))
+            .collect();
+        dated.dedup();
+        let moved: Value = dated
+            .into_iter()
+            .filter_map(|into| {
+                let reading: Value = self
+                    .steps
+                    .iter()
+                    .skip(into)
+                    .take(3)
+                    .map(|step| step.rounding)
+                    .sum();
+                Some(reading / self.steps.get(into)?.rate.abs())
+            })
+            .filter(|moved| moved.is_finite())
+            .sum();
+        self.steps.len() as Value * Value::EPSILON + moved
     }
 }
 
@@ -425,7 +488,8 @@ impl Orbit<'_> {
                             track.read(instance.accepted_state(angle.slot), angle.modulus);
                         }
                         AngleOwner::VerilogA(_) => {
-                            track.follow(self.basis.idtmod_integral(angle, circuit, 0.0)?);
+                            let integral = self.basis.idtmod_integral(angle, circuit, 0.0)?;
+                            track.follow(integral, time, step);
                         }
                     }
                 }
@@ -471,6 +535,11 @@ impl Orbit<'_> {
                 }
             })
             .collect();
+        let angle_roundings = turning
+            .borrow()
+            .iter()
+            .map(|track| track.multiplier_rounding(&events))
+            .collect();
         Ok(Traversal {
             end,
             z_end,
@@ -481,6 +550,7 @@ impl Orbit<'_> {
             peaks: peaks.into_inner(),
             turns,
             angle_peaks: turning.borrow().iter().map(|track| track.peak).collect(),
+            angle_roundings,
         })
     }
 
@@ -946,10 +1016,11 @@ impl Orbit<'_> {
     }
 
     /// Each angle's index, with how far from one its own multiplier may read
-    /// and still be one: `1e-12` where `Φ` is the recurrence's. Differences
-    /// read an `idtmod`'s multiplier no finer than the rounding the traversal's
-    /// steps leave in its end, an ulp of its unwrapped peak per step, over the
-    /// difference's step.
+    /// and still be one: `1e-12`, or an `idtmod`'s own rounding where that is
+    /// more. The recurrence rounds the phase's rate where a change moves
+    /// ([`AngleTrack::multiplier_rounding`]). Differences read the multiplier
+    /// no finer than the rounding the traversal's steps leave in the phase's
+    /// end, an ulp of its unwrapped peak per step, over the difference's step.
     fn free_resolutions(
         &self,
         z: &[Value],
@@ -962,8 +1033,11 @@ impl Orbit<'_> {
             .iter()
             .enumerate()
             .map(|(place, angle)| {
-                let resolution = match angle.owner {
-                    AngleOwner::VerilogA(_) if !exact => {
+                let rounding = match angle.owner {
+                    AngleOwner::VerilogA(_) if exact => {
+                        traversal.angle_roundings.get(place).copied().unwrap_or(0.0)
+                    }
+                    AngleOwner::VerilogA(_) => {
                         let peak = traversal
                             .angle_peaks
                             .get(place)
@@ -971,11 +1045,11 @@ impl Orbit<'_> {
                             .unwrap_or(0.0)
                             .max(z[angle.index].abs());
                         let step = FD_STEP * CoordinateUnit::Angle.scale(z[angle.index]);
-                        (steps * Value::EPSILON * peak / step).max(1.0e-12)
+                        steps * Value::EPSILON * peak / step
                     }
-                    _ => 1.0e-12,
+                    AngleOwner::CodeModel(_) => 0.0,
                 };
-                (angle.index, resolution)
+                (angle.index, rounding.max(1.0e-12))
             })
             .collect()
     }

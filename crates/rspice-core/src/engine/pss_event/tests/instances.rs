@@ -1066,3 +1066,68 @@ fn a_comparator_with_a_detector_each_way_changes_state_twice_a_period() {
         "the output's mean is {mean}, not 0.5 to {allowed:e}"
     );
 }
+
+/// A phase that nothing pulls back repeats from any start, so the PSS keeps
+/// the one the stabilization handed over, and noise in the phase's input,
+/// which is zero in a steady state, does not change it: the recurrence states
+/// the noisy module's period, the quiet one's is differenced, and both are the
+/// same orbit.
+///
+/// The phase is `f₀·t` from zero, a whole number of turns at the period's
+/// start. The stabilization's ten turns round it by an ulp of them a step, and
+/// the sine by 2π times that. Everything else the quiet run corrects by
+/// differences, which read a column to an ulp over their step a point.
+#[test]
+fn noise_in_a_free_phase_leaves_the_steady_state_as_it_was() {
+    let start = |name: &str, noise: &str| {
+        let model = module(
+            name,
+            &format!(
+                "module {name}(out);\n\
+                 inout out;\n\
+                 electrical out;\n\
+                 analog V(out) <+ sin(6.283185307179586\n\
+                 * idtmod(100.0e3{noise}, 0.0, 1.0, 0.0));\n\
+                 endmodule\n"
+            ),
+        );
+        let netlist = Netlist::parse(&format!(
+            "a free-running phase closes a switch\n\
+                 xv vco {name}\n\
+                 rv vco 0 1k\n\
+                 vd d 0 dc 1\n\
+                 s1 d sw vco 0 swm\n\
+                 rs sw 0 1k\n\
+                 eb g 0 sw 0 1\n\
+                 rf g f 10k\n\
+                 cf f 0 1n\n\
+                 .model swm sw vt=0 vh=0.1 ron=1 roff=1meg\n\
+                 .va \"{model}\" {name}\n.end\n"
+        ))
+        .expect("the deck parses");
+        let config = PssConfig::new(100.0e3).with_tstab(100.0e-6);
+        let point = Engine::new(SimulationConfig::default())
+            .run_pss_operating_point_with_abort(&netlist, config, &NoAbort)
+            .expect("the orbit certifies");
+        let result = &point.analysis().result;
+        let read = |node| waveform(result, node)[0];
+        (
+            point.analysis().recurrence_confirmed,
+            result.time.len() as Value,
+            [read("vco"), read("f")],
+        )
+    };
+    let (exact, points, noisy) = start("free_noisy", " + white_noise(1.0, \"fm\")");
+    let (differenced, _, quiet) = start("free_quiet", "");
+    assert!(exact && !differenced);
+    eprintln!("{points} points, V(vco) and V(f): {noisy:?} with noise, {quiet:?} without");
+    let ulps = points * Value::EPSILON;
+    for sine in [noisy[0], quiet[0]] {
+        assert!(
+            sine.abs() <= 2.0 * std::f64::consts::PI * 10.0 * 10.0 * ulps,
+            "{sine:e}"
+        );
+    }
+    let apart = (noisy[1] - quiet[1]).abs();
+    assert!(apart <= ulps / 1.0e-4, "V(f) is {apart:e} apart");
+}
