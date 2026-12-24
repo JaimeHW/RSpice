@@ -1079,7 +1079,8 @@ impl Diode {
         (vte, vcrit)
     }
 
-    fn limited_linearization(&self, vd_raw: Value) -> (Value, Value, Value) {
+    #[doc(hidden)]
+    pub fn limited_linearization(&self, vd_raw: Value) -> (Value, Value, Value) {
         let (vte, vcrit) = self.limiter_thermal_and_critical_voltages();
 
         // dioload.c's MODEINITJCT arms assign the junction voltage outright
@@ -2179,6 +2180,17 @@ impl Diode {
     /// `DIOf3` (diotemp.c evaluates them from the adjusted junction
     /// potential).
     pub fn junction_charge_and_capacitance(&self, vd: Value) -> (Value, Value) {
+        self.charge_and_capacitance_beside(vd, || self.stamped_current_and_conductance(vd))
+    }
+
+    /// [`Self::junction_charge_and_capacitance`] at `vd`, where the junction
+    /// law's current and conductance are what `conduction` gives.
+    #[doc(hidden)]
+    pub fn charge_and_capacitance_beside(
+        &self,
+        vd: Value,
+        conduction: impl FnOnce() -> (Value, Value),
+    ) -> (Value, Value) {
         let mut qd = 0.0;
         let mut capd = 0.0;
         // A split RSW sidewall stores only its own depletion charge; the
@@ -2218,7 +2230,7 @@ impl Diode {
             // continuation conductance. Excluding gmin here would stamp its
             // static current but omit d/dt(TT*gmin*vd) from the same physical
             // lead current.
-            let (id, gd) = self.stamped_current_and_conductance(vd);
+            let (id, gd) = conduction();
             qd += self.tt * id;
             capd += self.tt * gd;
         }
@@ -2523,12 +2535,22 @@ impl Diode {
     fn current_and_conductance_with_gmin(&self, vd: Value, gmin: Value) -> (Value, Value) {
         let limit = self.junction_conductance_limit();
         if limit.is_finite() && vd > 0.0 {
-            let (current, conductance) = past_conductance_limit(
-                |v| self.junction_law_with_gmin(v, 0.0),
-                |v| self.qspice_knee_conductance(v),
-                vd,
-                limit,
-            );
+            // The knee's conductance and the law are two readings of the same
+            // terms, and nearly every bias is below the knee.
+            let terms = self.current_components_before_knees(vd, 0.0);
+            let (current, conductance) = if self.qspice_knee_conductance_of(terms) > limit {
+                past_conductance_limit(
+                    |v| self.junction_law_with_gmin(v, 0.0),
+                    |v| {
+                        let terms = self.current_components_before_knees(v, 0.0);
+                        self.qspice_knee_conductance_of(terms)
+                    },
+                    vd,
+                    limit,
+                )
+            } else {
+                self.junction_law_of(vd, terms, 0.0)
+            };
             return if gmin == 0.0 {
                 (current, conductance)
             } else {
@@ -2562,13 +2584,13 @@ impl Diode {
     /// knee QSPICE's IS=1e-14, IKF=1e-3 diode rises at 1e6 S from 1.53807 V,
     /// where the law's conductance is half that, and draws 4.48780e6 A at
     /// 6 V, which the knee of the law's own conductance (1.574 V) puts 1e4 A
-    /// lower.
-    fn qspice_knee_conductance(&self, vd: Value) -> Value {
+    /// lower. `terms` are [`Self::current_components_before_knees`].
+    fn qspice_knee_conductance_of(&self, terms: [(Value, Value); 3]) -> Value {
         let [
             (bottom_i, bottom_g),
             (sidewall_i, sidewall_g),
             (_, recombination_g),
-        ] = self.current_components_before_knees(vd, 0.0);
+        ] = terms;
         let knee = self.forward_knee_current;
         let factor = if knee > 0.0 && bottom_i > 0.0 {
             if bottom_i > knee {
@@ -2592,11 +2614,22 @@ impl Diode {
         if let Some(idealized) = self.idealized {
             return idealized.current_and_conductance(vd, self.junction_gmin);
         }
+        self.junction_law_of(vd, self.current_components_before_knees(vd, gmin), gmin)
+    }
+
+    /// The junction law at `vd`, whose [`Self::current_components_before_knees`]
+    /// are `terms`.
+    fn junction_law_of(
+        &self,
+        vd: Value,
+        terms: [(Value, Value); 3],
+        gmin: Value,
+    ) -> (Value, Value) {
         let [
             (bottom_i, bottom_g),
             (sidewall_i, sidewall_g),
             (recombination_i, recombination_g),
-        ] = self.current_components_before_knees(vd, gmin);
+        ] = terms;
         let (mut bottom_i, mut bottom_g) = self.apply_high_injection_knee(vd, bottom_i, bottom_g);
         if !self.ngspice_dialect {
             bottom_i += recombination_i;
@@ -2680,7 +2713,8 @@ impl Diode {
     /// The candidate cache owns the model current at zero continuation
     /// conductance. A changed GMIN therefore cannot stale it. Xyce's active
     /// forward knee is the one non-affine GMIN path and must reevaluate F/G.
-    fn candidate_stamped_current_and_conductance(&self, vd: Value) -> (Value, Value) {
+    #[doc(hidden)]
+    pub fn candidate_stamped_current_and_conductance(&self, vd: Value) -> (Value, Value) {
         let gmin = self.stamped_junction_gmin();
         if gmin != 0.0 && self.xyce_forward_injection(vd) {
             self.stamped_current_and_conductance(vd)
