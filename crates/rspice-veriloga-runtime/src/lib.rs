@@ -44,6 +44,7 @@ mod noise_frequency;
 mod periodic;
 pub mod polynomial;
 pub mod random;
+pub mod rate_limit;
 pub mod real_net;
 mod simparam;
 pub mod spice_expr;

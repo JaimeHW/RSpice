@@ -10894,6 +10894,7 @@ impl Engine {
             let mut converged = size == 0;
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             circuit.forget_solved_module_charges();
+            circuit.begin_newton_solve();
             // Solver-owned count for this attempted timepoint. DampedNewton's
             // `nlStep_` is one-based; NOX iteration zero is the predictor
             // before any linear solve. The outer transient attempt counter is
@@ -11151,7 +11152,28 @@ impl Engine {
                 // performs neither globalization matrix-vector product.
                 if globalization_active && _iter > 0 {
                     let merit_phase_start = DiagnosticTimer::start(diagnostic_timing_enabled);
-                    let current_merit = if uses_direct_device_correction {
+                    if merit_backtrack.is_none() {
+                        merit_cycle_detected |=
+                            globalization::NewtonMeritBacktrack::repeats_two_cycle(
+                                &penultimate_stamped_iterate,
+                                &last_stamped_iterate,
+                                &new_solution,
+                            );
+                    }
+                    // With a rate-limited output on its line the stamp is not
+                    // the circuit's own, and its residual judges no step: a
+                    // search ends at this iterate, and the next one has no
+                    // merit to be compared with. An iterate that comes back
+                    // even so is a cycle the line does not break, and is
+                    // damped like any other.
+                    let unjudged = circuit.stands_on_a_rate_limit_line() && !merit_cycle_detected;
+                    if unjudged {
+                        merit_backtrack = None;
+                        last_stamped_merit = Value::INFINITY;
+                    }
+                    let current_merit = if unjudged {
+                        None
+                    } else if uses_direct_device_correction {
                         self.direct_operating_point_residual_norm(
                             &circuit,
                             &matrix,
@@ -11162,14 +11184,6 @@ impl Engine {
                         self.residual_inf_norm(&circuit, &mut matrix, &new_solution, &rhs)
                     }
                     .unwrap_or(Value::INFINITY);
-                    if merit_backtrack.is_none() {
-                        merit_cycle_detected |=
-                            globalization::NewtonMeritBacktrack::repeats_two_cycle(
-                                &penultimate_stamped_iterate,
-                                &last_stamped_iterate,
-                                &new_solution,
-                            );
-                    }
                     if let Some((mut search, rollback)) = merit_backtrack.take() {
                         match search.judge(current_merit) {
                             globalization::BacktrackAction::Trial(trial) => {
@@ -11264,6 +11278,7 @@ impl Engine {
                             )
                         };
                     let device_converged = core_trial_converged(&circuit)
+                        && !circuit.stands_on_a_rate_limit_line()
                         && (!enforce_device_convergence
                             || !circuit.has_nonlinear_devices()
                             || circuit
@@ -11434,7 +11449,7 @@ impl Engine {
                 });
                 match solve_result {
                     Ok(()) => {
-                        circuit.xspice_output_iterates.next_iterate();
+                        circuit.next_newton_iterate();
                         let sol = &mut linear_solution;
                         had_solver_candidate = true;
                         // Finite candidates are qualified by device and residual checks.
@@ -11631,6 +11646,7 @@ impl Engine {
                                 )
                             };
                             let device_converged = core_trial_converged(&circuit)
+                                && !circuit.stands_on_a_rate_limit_line()
                                 && (!enforce_device_convergence
                                     || !circuit.has_nonlinear_devices()
                                     || circuit.nonlinear_converged(
@@ -12048,14 +12064,18 @@ impl Engine {
                                 // restamped candidate the globalization base;
                                 // accepted one-solve points avoid both merit
                                 // matrix-vector products entirely.
+                                // On a line it has no merit; see above.
                                 last_stamped_iterate.clone_from(&new_solution);
-                                last_stamped_merit = self
-                                    .residual_inf_norm(
-                                        &circuit,
-                                        &mut matrix,
-                                        &last_stamped_iterate,
-                                        &rhs,
-                                    )
+                                last_stamped_merit = (!circuit.stands_on_a_rate_limit_line())
+                                    .then(|| {
+                                        self.residual_inf_norm(
+                                            &circuit,
+                                            &mut matrix,
+                                            &last_stamped_iterate,
+                                            &rhs,
+                                        )
+                                    })
+                                    .flatten()
                                     .unwrap_or(Value::INFINITY);
                                 capture_transient_merit_rollback(
                                     &circuit,
@@ -12090,6 +12110,8 @@ impl Engine {
                     }
                 }
             }
+
+            circuit.end_newton_solve();
 
             let postloop_phase_start = DiagnosticTimer::start(diagnostic_timing_enabled);
             if !converged {

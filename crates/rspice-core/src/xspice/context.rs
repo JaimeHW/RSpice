@@ -2623,8 +2623,8 @@ impl CmContext {
     /// The value and slope to stamp for a rate-limited output of a model that
     /// declares [`super::CodeModel::limits_output_rate`].
     ///
-    /// `output` is what the model computed for output `element` at `input`,
-    /// with its slope. `line` is the straight line the output follows while
+    /// `output` is what the model computed for output `element`, with its
+    /// slope. `line` is the straight line the output follows while
     /// nothing holds it, taken at the same input. In a Newton trial that has
     /// just stepped over the line this is the line; everywhere else, and in
     /// every accepted step, it is `output`. The model keeps its state from
@@ -2632,13 +2632,12 @@ impl CmContext {
     pub(crate) fn rate_limited_tangent(
         &mut self,
         element: usize,
-        input: Value,
         output: (Value, Value),
         line: (Value, Value),
     ) -> (Value, Value) {
         let time = self.time;
         match &mut self.rate_limit_iterates.0 {
-            Some(iterates) => iterates.linearize(element, time, input, output, line),
+            Some(iterates) => iterates.linearize(element, time, output, line),
             None => output,
         }
     }

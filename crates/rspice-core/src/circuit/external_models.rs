@@ -289,7 +289,8 @@ pub(crate) struct XspiceOutputIterates {
     have_previous: bool,
     /// Where the rate-limited outputs stood at the last iterate. A joint
     /// trial with a Verilog design keeps these too, though it records no
-    /// outputs here.
+    /// outputs here. An image of the circuit's nonlinear state does hold them:
+    /// a line search returns to it and goes on with the same solve.
     rate_limited: crate::xspice::RateLimitIterates,
 }
 
@@ -307,15 +308,15 @@ impl XspiceOutputIterates {
         self.have_previous = false;
     }
 
-    /// A solve has moved the trial to its next Newton iterate.
-    pub(crate) fn next_iterate(&mut self) {
-        self.rate_limited.next_iterate();
+    /// Where the rate-limited outputs stand, for an image of the circuit.
+    pub(crate) fn rate_limits(&self) -> &crate::xspice::RateLimitRecords {
+        self.rate_limited.records()
     }
 
-    /// Whether the last iterate put a rate-limited output on its line
-    /// ([`crate::xspice::RateLimitIterates::any_on_line`]).
-    pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
-        self.rate_limited.any_on_line()
+    /// Return to an image of the circuit. It holds no outputs.
+    pub(crate) fn roll_back(&mut self, rate_limits: crate::xspice::RateLimitRecords) {
+        self.forget_outputs();
+        self.rate_limited.roll_back(rate_limits);
     }
 
     /// Whether every recorded output moved less than `criteria` allows
@@ -5050,6 +5051,31 @@ impl CircuitData {
         for device in self.veriloga_devices.iter_mut() {
             device.settle_solved_charges();
         }
+    }
+
+    /// The Newton solve of a time step begins. Until [`Self::end_newton_solve`]
+    /// a rate-limited output that steps over its window is linearized on the
+    /// line inside it ([`rspice_veriloga_runtime::rate_limit`]).
+    pub(crate) fn begin_newton_solve(&mut self) {
+        self.xspice_output_iterates.rate_limited.clear();
+    }
+
+    /// The linear system has been solved: what is evaluated from here on is
+    /// the next Newton iterate, until the next solve.
+    pub(crate) fn next_newton_iterate(&mut self) {
+        self.xspice_output_iterates.rate_limited.next_iterate();
+    }
+
+    /// The Newton solve of a time step is over, converged or not: every model
+    /// is evaluated as it is.
+    pub(crate) fn end_newton_solve(&mut self) {
+        self.xspice_output_iterates.rate_limited.clear();
+    }
+
+    /// Whether the last evaluation put a rate-limited output on its line. The
+    /// stamped system is not the circuit's own there, so it proves nothing.
+    pub(crate) fn stands_on_a_rate_limit_line(&self) -> bool {
+        self.xspice_output_iterates.rate_limited.any_on_line()
     }
 
     /// Prepare runtime-compiled Verilog-A devices for a transient timepoint.

@@ -1,41 +1,9 @@
-//! Newton's path across the window of a rate-limited output.
-//!
-//! Such an output moves at most `rate * step` away from its accepted value.
-//! Inside that window it follows its input along a straight line. Outside it
-//! is held at the edge it has reached, and there it has no slope. A range the
-//! model gives the same output is an edge like the others: an output that
-//! rests at its range has a window that reaches from there to its rate.
-//!
-//! The window closes in with the step, so a shorter step does not help a solve
-//! that misses it. An iterate held at one edge knows nothing of the line and
-//! lands beyond the other edge; the next one lands beyond the first again.
-//! Below some step the two edges lie within the solver's tolerances, and
-//! whichever the solve happens to be on is accepted: the output then zigzags
-//! from one accepted point to the next.
-//!
-//! Two iterates in a row on opposite sides of the line have stepped over it.
-//! The second is linearized on the line instead of on the edge it came out at,
-//! and it does not count as converged, because the line is not the model's
-//! output there. The iterate after that one starts from the line.
+//! The Newton iterates of rate-limited code model outputs; the rule they obey
+//! is [`rspice_veriloga_runtime::rate_limit`]'s.
 
 use crate::Value;
+use rspice_veriloga_runtime::rate_limit::RateLimitIterate;
 use std::cmp::Ordering;
-
-/// Where one rate-limited output stood at the last Newton iterate.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RateLimitIterate {
-    /// The iterate it was evaluated at ([`RateLimitIterates::next_iterate`]).
-    iterate: u64,
-    /// The candidate point it was evaluated at. Another point is another
-    /// window, so an iterate of one says nothing about the other.
-    time: Value,
-    input: Value,
-    /// The line compared with the output: `Equal` on the line, `Greater` when
-    /// the output is held below it, `Less` when it is held above it.
-    side: Ordering,
-    /// This iterate was linearized on the line.
-    on_line: bool,
-}
 
 /// What one instance's rate-limited outputs left at their last evaluation,
 /// lent to it for the next one.
@@ -62,13 +30,11 @@ impl Clone for RateLimitLoan {
 }
 
 impl LentRateLimitIterates {
-    /// The tangent to stamp for output `element` at `input`, and what the next
-    /// iterate needs to know of this one.
+    /// The tangent to stamp for output `element`, and what the next iterate
+    /// needs to know of this one.
     ///
     /// `output` is the model's output and slope, `line` the value and slope of
-    /// the straight line at the same input. One iterate may be evaluated more
-    /// than once, to prove it and to stamp it, and each time the answer is the
-    /// same: what is proved is what is stamped. The next solve makes another
+    /// the straight line at the same input. The next solve makes another
     /// iterate even where it leaves this input as it was, as it does when a
     /// source sets the input. That one starts from the line, so it gets the
     /// model's output, and no output stays on its line for ever.
@@ -76,33 +42,23 @@ impl LentRateLimitIterates {
         &mut self,
         element: usize,
         time: Value,
-        input: Value,
         output: (Value, Value),
         line: (Value, Value),
     ) -> (Value, Value) {
         if self.outputs.len() <= element {
             self.outputs.resize(element + 1, None);
         }
-        let iterate = self.iterate;
-        let last = self.outputs[element].filter(|last| last.time.to_bits() == time.to_bits());
         let side = line.0.partial_cmp(&output.0).unwrap_or(Ordering::Equal);
-        let on_line = last.is_some_and(|last| {
-            if last.iterate == iterate && last.input.to_bits() == input.to_bits() {
-                last.on_line
-            } else {
-                side != Ordering::Equal && last.side == side.reverse()
-            }
-        });
-        self.outputs[element] = Some(RateLimitIterate {
-            iterate,
-            time,
-            input,
-            side: if on_line { Ordering::Equal } else { side },
-            on_line,
-        });
-        if on_line { line } else { output }
+        let iterate = RateLimitIterate::after(self.outputs[element], self.iterate, time, side);
+        self.outputs[element] = Some(iterate);
+        if iterate.on_line() { line } else { output }
     }
 }
+
+/// Where the rate-limited outputs of the instances stood, by instance index,
+/// ascending. Only instances of models that declare
+/// [`super::CodeModel::limits_output_rate`] have an entry.
+pub(crate) type RateLimitRecords = Vec<(usize, Vec<Option<RateLimitIterate>>)>;
 
 /// The last Newton iterate of every rate-limited output of a circuit.
 ///
@@ -113,9 +69,7 @@ pub(crate) struct RateLimitIterates {
     /// Counts the solves, so that two evaluations between which there was one
     /// are known for two iterates.
     iterate: u64,
-    /// By instance index, ascending. Only instances of models that declare
-    /// [`super::CodeModel::limits_output_rate`] have an entry.
-    instances: Vec<(usize, Vec<Option<RateLimitIterate>>)>,
+    instances: RateLimitRecords,
 }
 
 impl RateLimitIterates {
@@ -152,6 +106,16 @@ impl RateLimitIterates {
         }
     }
 
+    /// Where the outputs stand, for an image of the circuit.
+    pub(crate) fn records(&self) -> &RateLimitRecords {
+        &self.instances
+    }
+
+    /// Return to an image. The solve goes on, so its count of iterates stays.
+    pub(crate) fn roll_back(&mut self, records: RateLimitRecords) {
+        self.instances = records;
+    }
+
     /// Whether an output was linearized on its line at the last iterate, so
     /// that the stamped system is not the circuit's own there.
     pub(crate) fn any_on_line(&self) -> bool {
@@ -159,7 +123,7 @@ impl RateLimitIterates {
             .iter()
             .flat_map(|(_, iterates)| iterates)
             .flatten()
-            .any(|iterate| iterate.on_line)
+            .any(|iterate| iterate.on_line())
     }
 }
 
@@ -178,7 +142,7 @@ mod tests {
             let output = input.clamp(0.8, 1.1);
             let slope = if output == input { 1.0 } else { 0.0 };
             let mut lent = self.0.lend(4);
-            let tangent = lent.linearize(0, time, input, (output, slope), (input, 1.0));
+            let tangent = lent.linearize(0, time, (output, slope), (input, 1.0));
             self.0.put_back(lent);
             tangent
         }
@@ -241,6 +205,29 @@ mod tests {
         assert_eq!(follower.next(2.0, -5.0), (0.8, 0.0));
         follower.0.clear();
         assert_eq!(follower.next(2.0, 5.0), (1.1, 0.0));
+    }
+
+    /// A line search goes back to the image of the last iterate and evaluates
+    /// points no solve has led to. The iterate it leaves is compared with the
+    /// one Newton stood on before the search, whatever it probed.
+    #[test]
+    fn a_line_search_moves_no_iterate_on_and_loses_none() {
+        let mut follower = Follower::default();
+        assert_eq!(follower.next(1.0, 5.0), (1.1, 0.0));
+        let image = follower.0.records().clone();
+        assert_eq!(follower.next(1.0, -5.0), (-5.0, 1.0));
+        for probe in [-3.0, 4.0, -2.0] {
+            follower.0.roll_back(image.clone());
+            let tangent = if probe < 0.0 {
+                (probe, 1.0)
+            } else {
+                (1.1, 0.0)
+            };
+            assert_eq!(follower.at(1.0, probe), tangent);
+        }
+        // The search ended on the line, so the next iterate starts from it.
+        assert_eq!(follower.next(1.0, 5.0), (1.1, 0.0));
+        assert_eq!(follower.next(1.0, -5.0), (-5.0, 1.0));
     }
 
     /// Every trial evaluation copies its model's context first.

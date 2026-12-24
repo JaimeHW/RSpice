@@ -750,7 +750,7 @@ impl CodeModel for SlewRateFollower {
             )
         };
         // The follower's line is its input.
-        let tangent = ctx.rate_limited_tangent(0, input, (output, partial), (input, 1.0));
+        let tangent = ctx.rate_limited_tangent(0, (output, partial), (input, 1.0));
 
         if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
             if ctx.is_dc() || ctx.time == 0.0 {

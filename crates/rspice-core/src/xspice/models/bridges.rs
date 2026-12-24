@@ -2397,7 +2397,6 @@ impl CodeModel for BidiBridge {
             let pair = ctx.port_vector_node_pair("a", index).unwrap_or((0, 0));
             let (current, partial) = ctx.rate_limited_tangent(
                 index,
-                voltage,
                 (analog_drive.current, analog_drive.partial),
                 analog_drive.line,
             );

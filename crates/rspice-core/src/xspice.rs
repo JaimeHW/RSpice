@@ -66,7 +66,9 @@ mod instance;
 pub(crate) mod logic_map;
 mod metadata;
 mod rate_limit;
-pub(crate) use rate_limit::{LentRateLimitIterates, RateLimitIterates, RateLimitLoan};
+pub(crate) use rate_limit::{
+    LentRateLimitIterates, RateLimitIterates, RateLimitLoan, RateLimitRecords,
+};
 mod registry;
 // Exact counters for the settle loop's dispatch and copy-on-write structures,
 // read by the `engine::xspice_settle_ratchet` CI ratchet. Rank 9 because its

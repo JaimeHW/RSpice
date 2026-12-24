@@ -158,6 +158,9 @@ struct NonlinearDeviceStateImage {
     // `SharedXspiceEventValues` and `SharedXspiceEventQueue`.
     xspice_event_values: SharedXspiceEventValues,
     xspice_event_queue: SharedXspiceEventQueue,
+    // Where the rate-limited outputs of the code models stood in the Newton
+    // solve. A line search goes back to it before each point it tries.
+    xspice_rate_limits: crate::xspice::RateLimitRecords,
     #[cfg(feature = "veriloga")]
     veriloga_devices: crate::device::veriloga::VerilogADevices,
     #[cfg(feature = "veriloga-builtins-base")]
@@ -1224,6 +1227,7 @@ impl CircuitData {
             ),
             xspice_event_values: self.scheduler.xspice_event_values.clone(),
             xspice_event_queue: self.scheduler.xspice_event_queue.clone(),
+            xspice_rate_limits: self.xspice_output_iterates.rate_limits().clone(),
             #[cfg(feature = "veriloga")]
             veriloga_devices,
             #[cfg(feature = "veriloga-builtins-base")]
@@ -1314,6 +1318,9 @@ impl CircuitData {
         snapshot
             .xspice_event_queue
             .clone_from(&self.scheduler.xspice_event_queue);
+        snapshot
+            .xspice_rate_limits
+            .clone_from(self.xspice_output_iterates.rate_limits());
         #[cfg(feature = "veriloga")]
         snapshot.veriloga_devices.clone_from(&self.veriloga_devices);
         #[cfg(feature = "veriloga-builtins-base")]
@@ -1471,9 +1478,10 @@ impl CircuitData {
             .restore_image(snapshot.xspice_instances);
         self.scheduler.xspice_event_values = snapshot.xspice_event_values;
         self.scheduler.xspice_event_queue = snapshot.xspice_event_queue;
-        // The recorded iterates were the rejected attempt's, and the attempt
+        // The recorded outputs were the rejected attempt's, and the attempt
         // that replaces it starts with no previous iterate of its own.
-        self.xspice_output_iterates.clear();
+        self.xspice_output_iterates
+            .roll_back(snapshot.xspice_rate_limits);
         #[cfg(feature = "veriloga")]
         {
             self.veriloga_devices.roll_back(snapshot.veriloga_devices);
