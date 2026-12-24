@@ -207,6 +207,9 @@ pub struct Vdmos {
     ngspice_texp1: Value,
     /// True when both RQ and VQ select ngspice's quasi-saturation branch.
     ngspice_qs_given: bool,
+    /// The Jacobian carries how the drift resistance changes with the drain
+    /// voltage. ngspice's leaves it out, in AC and noise as well.
+    differentiates_drift_resistance: bool,
     /// Linear and quadratic drain-resistance temperature coefficients.
     ngspice_trd1: Value,
     ngspice_trd2: Value,
@@ -514,6 +517,7 @@ impl Vdmos {
             ngspice_texp0_given: false,
             ngspice_texp1: 0.3,
             ngspice_qs_given: false,
+            differentiates_drift_resistance: true,
             ngspice_trd1: 0.0,
             ngspice_trd2: 0.0,
             ngspice_trg1: 0.0,
@@ -786,6 +790,7 @@ impl Vdmos {
             self.ngspice_texp0_given = false;
             self.ngspice_texp1 = 0.3;
             self.ngspice_qs_given = false;
+            self.differentiates_drift_resistance = dialect != crate::config::SpiceDialect::Ngspice;
             self.ngspice_trd1 = 0.0;
             self.ngspice_trd2 = 0.0;
             self.ngspice_trg1 = 0.0;
@@ -1838,29 +1843,61 @@ impl Vdmos {
     /// drift resistance depend on the external drain-source voltage in
     /// forward mode (`vdmosload.c`, after D'Alessandro, Frisina and Rinaldi):
     /// `rd = RD + RQ·vds/(vds + |VQ|)`, with `1/RD` again in reverse mode or
-    /// where that law leaves no positive resistance. ngspice re-evaluates it
-    /// at every load from the previous iterate and stamps it as a plain
-    /// conductance, so the converged operating point, the small-signal stamp
-    /// and the resistor's thermal noise all use its value at the solution.
+    /// where that law leaves no positive resistance. The resistor's thermal
+    /// noise uses its value at the solution.
     /// ngspice also adds `GMIN` here; beside a conductance of at least
     /// `1/(RD + RQ)` that is a relative change below 1e-9 for any drain
     /// resistance under 1 kΩ, and it is left out.
     fn drain_conductance_at(&self, voltages: &[Value], forward: bool) -> Value {
         if self.uses_ngspice_quasi_saturation() && forward {
-            let voltage = |node: NodeId| {
-                if node == 0 {
-                    0.0
-                } else {
-                    voltages.get(node - 1).copied().unwrap_or(Value::NAN)
-                }
-            };
-            let vds = self.polarity() * (voltage(self.drain) - voltage(self.source));
+            let vds = self.polarity() * self.external_drain_source_voltage(voltages);
             let rd = self.rd + self.rq * (vds / (vds + self.vq.abs()));
             if rd > 0.0 {
                 return 1.0 / rd;
             }
         }
         1.0 / self.rd
+    }
+
+    /// How the current through the series drain resistor changes with the
+    /// external drain-source voltage while its own drop, `drop`, stays: the
+    /// part [`Self::drain_conductance_at`] adds under quasi-saturation, where
+    /// the resistance itself grows with that voltage. ngspice re-evaluates the
+    /// resistance at every load and stamps it as a plain conductance. The
+    /// operating point it converges to is the same, but its small-signal
+    /// output conductance is too high: at `RQ=2 VQ=1` it is 0.733 S where the
+    /// slope of its own DC curve is 0.461 S.
+    fn drift_resistance_transconductance(
+        &self,
+        voltages: &[Value],
+        forward: bool,
+        drop: Value,
+    ) -> Value {
+        if !(self.differentiates_drift_resistance
+            && self.uses_ngspice_quasi_saturation()
+            && forward)
+        {
+            return 0.0;
+        }
+        let vds = self.polarity() * self.external_drain_source_voltage(voltages);
+        let reach = vds + self.vq.abs();
+        if self.rd + self.rq * (vds / reach) <= 0.0 {
+            return 0.0;
+        }
+        let conductance = self.drain_conductance_at(voltages, forward);
+        -self.polarity() * drop * conductance * conductance * self.rq * self.vq.abs()
+            / (reach * reach)
+    }
+
+    fn external_drain_source_voltage(&self, voltages: &[Value]) -> Value {
+        let voltage = |node: NodeId| {
+            if node == 0 {
+                0.0
+            } else {
+                voltages.get(node - 1).copied().unwrap_or(Value::NAN)
+            }
+        };
+        voltage(self.drain) - voltage(self.source)
     }
 
     /// What ngspice's VDMOS noise (`vdmos/vdmosnoi.c`) is evaluated from at
@@ -3856,6 +3893,16 @@ impl Vdmos {
             matrix.stamp(dd, di, -gd);
             matrix.stamp(di, dd, -gd);
             matrix.stamp(di, di, gd);
+            let slope = self.drift_resistance_transconductance(voltages, forward, vdd - vdi);
+            if slope != 0.0 {
+                let ieq = -slope * self.external_drain_source_voltage(voltages);
+                matrix.stamp(dd, d, slope);
+                matrix.stamp(dd, s, -slope);
+                matrix.stamp(di, d, -slope);
+                matrix.stamp(di, s, slope);
+                matrix.stamp_rhs(dd, -ieq);
+                matrix.stamp_rhs(di, ieq);
+            }
         }
         let shunt = self.drain_source_conductance();
         if shunt > 0.0 {

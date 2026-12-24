@@ -2982,6 +2982,49 @@ fn ngspice_vdmos_quasi_saturation_requires_rd_and_freezes_it_in_ac() {
     }
 }
 
+/// The drift resistance grows with the drain voltage, and outside ngspice's
+/// dialect the small-signal conductance follows: it is the slope of the DC
+/// curve.
+#[test]
+fn vdmos_small_signal_conductance_is_the_slope_of_its_quasi_saturated_curve() {
+    let engine = Engine::default();
+    for (channel, sign) in [("", 1.0), ("PCHAN", -1.0)] {
+        for (drain, resistances) in [
+            (0.6, "RD=0.3 RS=0.2 RQ=6 VQ=80"),
+            (1.0, "RD=1n RQ=2 VQ=1"),
+            (5.0, "RD=0.3 RS=0.2 RQ=2 VQ=3 LAMBDA=2m"),
+            // In reverse the resistance is RD alone.
+            (-0.5, "RD=0.3 RS=0.2 RQ=2 VQ=3"),
+        ] {
+            let deck = |v: f64| {
+                Netlist::parse(&format!(
+                    "VDMOS output conductance\nV1 d 0 DC {} AC 1\nV2 g 0 {}\nM1 d g 0 0 vd\n\
+                     .model vd VDMOS({channel} VTO={sign} KP=1 {resistances})\n.end\n",
+                    sign * v,
+                    sign * 4.0
+                ))
+                .unwrap()
+            };
+            let current = |v| {
+                -sign
+                    * engine
+                        .run_dc_op(&deck(v))
+                        .unwrap()
+                        .branch_current_named("V1")
+                        .unwrap()
+            };
+            let h = 1e-3;
+            let slope = (current(drain + h) - current(drain - h)) / (2.0 * h);
+            let ac = engine.run_ac(&deck(drain), &[1.0]).unwrap();
+            let conductance = -ac_branch_current_named(&ac[0], "V1").re;
+            assert!(
+                (conductance - slope).abs() <= 1e-4 * slope.abs(),
+                "{channel} {resistances} at {drain} V: {conductance} S, slope {slope} S"
+            );
+        }
+    }
+}
+
 #[test]
 fn ngspice_vdmos_quasi_saturation_noise_matches_the_ngspice46_oracle() {
     assert_vdmos_noise_matches_ngspice46(
