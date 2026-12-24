@@ -255,6 +255,7 @@ impl QuietSteps {
         let QuietRun {
             method,
             tolerances,
+            linear,
             solved_at_once,
             ..
         } = self.run;
@@ -363,13 +364,16 @@ impl QuietSteps {
                 candidate.copy_from_slice(solved);
                 break;
             }
-            let settled = engine.transient_newton_update_convergence_met(
-                candidate,
-                solved,
-                circuit.num_nodes(),
-                None,
-                *iterations,
-            );
+            // The system a linear circuit solved is the one its answer is held
+            // to.
+            let settled = linear
+                || engine.transient_newton_update_convergence_met(
+                    candidate,
+                    solved,
+                    circuit.num_nodes(),
+                    None,
+                    *iterations,
+                );
             candidate.copy_from_slice(solved);
             let judged = settled && self.run.enforce_device_convergence;
             load.evaluate(circuit, history, judged.then_some(criteria), candidate);

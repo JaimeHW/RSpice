@@ -11665,10 +11665,12 @@ impl Engine {
 
                         if is_strictly_linear_transient && !uses_inductor_correction {
                             // An absolute solve is exact for an ordinary linear
-                            // deck once it has settled. Correction-form inductive
-                            // solves still run the normal fixed-point/status check
-                            // so a second small correction can remove forward error
-                            // from an ill-conditioned companion row.
+                            // deck once it has settled. A correction-form inductive
+                            // solve has its residual tested below, and one that
+                            // was not loaded in one pass runs the normal fixed-
+                            // point/status check too, so a second small correction
+                            // can remove forward error from an ill-conditioned
+                            // companion row.
                             new_solution.copy_from_slice(sol);
                             if self.newton_solve_settled(&circuit, &mut matrix, &new_solution) {
                                 converged = true;
@@ -11698,6 +11700,10 @@ impl Engine {
                                 transient_newton_update_weights.as_deref(),
                                 _iter.saturating_add(1),
                             );
+                        // The system a linear circuit solved is the one its
+                        // answer is held to.
+                        update_converged_for_acceptance |=
+                            is_strictly_linear_transient && loads_network;
                         if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
                             update_converged_for_acceptance =
                                 load.update_ends_iteration(update_converged_for_acceptance, || {
