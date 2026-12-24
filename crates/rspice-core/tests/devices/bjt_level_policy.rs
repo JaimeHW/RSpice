@@ -30,6 +30,22 @@ fn reference_k_over_q(dialect: SpiceDialect) -> f64 {
     }
 }
 
+// Match a recorded model's thermal voltage at its original Celsius setting.
+// For these DC and AC fixtures the temperature laws depend on kT/q and
+// T/TNOM. Scale both absolute temperatures, including any explicit model
+// reference temperature, to preserve those two quantities under SI.
+fn matched_celsius(dialect: SpiceDialect, celsius: f64) -> f64 {
+    (celsius + 273.15) * (reference_k_over_q(dialect) / SI_K_OVER_Q) - 273.15
+}
+
+fn matched_nominal_deck(deck: &str, dialect: SpiceDialect) -> String {
+    if dialect == SpiceDialect::BestAvailable {
+        return deck.to_owned();
+    }
+    let c = matched_celsius(dialect, 27.0);
+    deck.replace(".end", &format!(".options TEMP={c:.15} TNOM={c:.15}\n.end"))
+}
+
 #[cfg(all(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-vbic13-3t-et",
@@ -235,7 +251,7 @@ fn gp_reverse_saturation_current_takes_area_once_as_qspice_does() {
              .model qn npn is=1e-16 bf=100\n.op\n.end\n"
         );
         let config = SimulationConfig::default().with_spice_dialect(dialect);
-        -branch_current_with_config(&deck, "ve", config)
+        -branch_current_with_config(&matched_nominal_deck(&deck, dialect), "ve", config)
     };
     let single = 0.129_353_643_705_306;
     for (instance, expected) in [
@@ -616,8 +632,7 @@ fn legacy_gummel_poon_c2_c4_and_tref_follow_each_dialects_meaning() {
         ("vb4", -1.800_236_301_85e-11),
         ("vc4", -1.791_686_408_12e-9),
     ];
-    // BestAvailable keeps the exact SI k/q, which moves these junction
-    // currents about 5e-6 from ngspice's CODATA 2014 pair. RSpice's nodal
+    // Also check the unadjusted deck with native defaults. RSpice's nodal
     // conditioning floor is off so the 1.8e-11 A TREF base current is not
     // shifted by its 1e-15 S shunt.
     for (dialect, rel_tol) in [
@@ -626,6 +641,10 @@ fn legacy_gummel_poon_c2_c4_and_tref_follow_each_dialects_meaning() {
     ] {
         let mut config = SimulationConfig::default().with_spice_dialect(dialect);
         config.convergence_config.gmin_target = 0.0;
+        let deck = matched_nominal_deck(&deck, dialect).replace(
+            "tref=60",
+            &format!("tref={:.15}", matched_celsius(dialect, 60.0)),
+        );
         for (branch, expected) in ngspice {
             assert_rel_close(
                 &format!("{dialect:?} i({branch})"),
@@ -639,7 +658,7 @@ fn legacy_gummel_poon_c2_c4_and_tref_follow_each_dialects_meaning() {
     // Xyce 7.10 reads C2/C4 as SPICE2 multipliers of IS (N_DEV_BJT.C
     // `Model::processParams`), so C2=C4=1e3 with IS=1e-16 is ISE=ISC=1e-13:
     // I(VB2) = -5.864223417760e-09, I(VB3) = -1.777509681125e-07.
-    let xyce_deck = leakage_alias_deck("1e3", "1e3");
+    let xyce_deck = matched_nominal_deck(&leakage_alias_deck("1e3", "1e3"), SpiceDialect::Xyce);
     let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
     config.convergence_config.gmin_target = 0.0;
     for (branch, expected) in [
@@ -682,13 +701,16 @@ fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
               .model qt npn(is=1e-16 bf=100 vaf=50 rc=5 rco=100 gamma=1e-11 vo=5 quasimod=1 tnom=50)\n\
               .op\n\
               .end\n";
-    // BestAvailable keeps the exact SI k/q, about 1e-5 from ngspice's
-    // CODATA 2014 pair at these junction biases.
+    // Test nominal ngspice-46 kT/q and unadjusted SI biases separately.
     for (dialect, rel_tol) in [
         (SpiceDialect::Ngspice, 1.0e-6),
         (SpiceDialect::BestAvailable, 5.0e-5),
     ] {
         let config = SimulationConfig::default().with_spice_dialect(dialect);
+        let dc = matched_nominal_deck(dc, dialect).replace(
+            "tnom=50",
+            &format!("tnom={:.15}", matched_celsius(dialect, 50.0)),
+        );
         for (branch, expected) in [
             ("vc1", -1.873_825_169_21e-2),
             ("vc2", -1.179_438_960_41e-2),
@@ -698,7 +720,7 @@ fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
         ] {
             assert_rel_close(
                 &format!("{dialect:?} i({branch})"),
-                branch_current_with_config(dc, branch, config.clone()),
+                branch_current_with_config(&dc, branch, config.clone()),
                 expected,
                 rel_tol,
             );
@@ -717,7 +739,8 @@ fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
               .model qd npn(is=1e-16 bf=100 vaf=50 rc=5 rco=100 gamma=1e-11 vo=5 qco=1e-12)\n\
               .model qe npn(is=1e-16 bf=100 vaf=50 rc=5 rco=100 gamma=1e-11 vo=5)\n\
               .end\n";
-    let netlist = Netlist::parse(ac).expect("deck parses");
+    let netlist =
+        Netlist::parse(&matched_nominal_deck(ac, SpiceDialect::Ngspice)).expect("deck parses");
     let point = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice))
         .run_ac(&netlist, &[1.0e7])
         .expect("ac converges")
@@ -778,7 +801,11 @@ fn gummel_poon_quasi_saturation_follows_one_law_in_both_directions() {
     ] {
         assert_rel_close(
             &format!("i(vc) at {collector} V"),
-            branch_current_with_config(&deck(0.8, collector), "vc", config.clone()),
+            branch_current_with_config(
+                &matched_nominal_deck(&deck(0.8, collector), config.spice_dialect),
+                "vc",
+                config.clone(),
+            ),
             expected,
             rel_tol,
         );
@@ -2432,7 +2459,7 @@ fn legacy_temperature_controls_and_cryogenic_currents_preserve_the_equations() {
         ),
         (SpiceDialect::Xyce, 3.0, 1.11, -196.15, 1.0, 0.9, None),
     ] {
-        let temp = temperature + 273.15;
+        let temp: f64 = temperature + 273.15;
         let response = |vt: f64| {
             let ratio = temp / 300.15;
             let log_factor = (ratio - 1.0) * energy / vt + exponent * ratio.ln();
