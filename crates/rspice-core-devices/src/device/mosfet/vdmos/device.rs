@@ -1733,14 +1733,24 @@ impl Vdmos {
         };
 
         if old_vds_m >= 0.0 {
-            vgs_m = dev_fetlim(vgs_m, old_vgs_m, von_m);
-            vds_m = vgs_m - vgd_initial_m;
+            let limited = dev_fetlim(vgs_m, old_vgs_m, von_m);
+            // `vgs - (vgs - vds)` is `vds` only to the rounding of `vgs`: a
+            // gate at kilovolts would never count as unlimited.
+            if limited != vgs_m {
+                vgs_m = limited;
+                vds_m = vgs_m - vgd_initial_m;
+            }
             vds_m = dev_limvds(vds_m, old_vds_m);
         } else {
             let vgd_m = dev_fetlim(vgd_initial_m, old_vgd_m, von_m);
-            vds_m = vgs_m - vgd_m;
-            vds_m = -dev_limvds(-vds_m, -old_vds_m);
-            vgs_m = vgd_m + vds_m;
+            if vgd_m != vgd_initial_m {
+                vds_m = vgs_m - vgd_m;
+            }
+            let limited = -dev_limvds(-vds_m, -old_vds_m);
+            if vgd_m != vgd_initial_m || limited != vds_m {
+                vds_m = limited;
+                vgs_m = vgd_m + vds_m;
+            }
         }
 
         let vt = self.body_junction_thermal_voltage();
@@ -4552,6 +4562,21 @@ mod tests {
             "the next iteration advances: {}",
             vdmos.eval_vgs
         );
+    }
+
+    /// An amplifier can hold a gate at kilovolts. Such an iterate, repeated,
+    /// is one no limiter touches, whichever way the channel points.
+    #[test]
+    fn a_settled_iterate_at_kilovolts_is_not_limited() {
+        for drain in [0.3, -0.3] {
+            let mut vdmos = xyce_level18_test_device(VdmosType::NVdmos);
+            let iterate = [drain, -100_000.026_775_988, 0.0, drain];
+            for _ in 0..40 {
+                vdmos.update(&iterate);
+            }
+            assert!(!vdmos.limiter_applied, "drain at {drain} V");
+            assert_eq!(vdmos.eval_vds, drain);
+        }
     }
 
     /// `DEVICE VOLTLIM=0` (Xyce `voltageLimiterFlag`, N_DEV_VDMOS.C:2836)
