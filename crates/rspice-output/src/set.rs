@@ -138,6 +138,7 @@ where
 pub struct StagedArtifact {
     destination: PathBuf,
     prepared: PreparedAtomicArtifact,
+    create_new: bool,
 }
 
 impl StagedArtifact {
@@ -146,8 +147,17 @@ impl StagedArtifact {
     pub fn from_prepared(prepared: PreparedAtomicArtifact) -> Self {
         Self {
             destination: prepared.destination.clone(),
+            create_new: false,
             prepared,
         }
+    }
+
+    /// Install this member only if its destination is still absent at commit.
+    /// An existing file is never opened, copied, moved or replaced.
+    #[must_use]
+    pub fn create_new(mut self) -> Self {
+        self.create_new = true;
+        self
     }
 
     /// Copy a staged member into a combined output without publishing the
@@ -228,6 +238,7 @@ struct SetMember {
     prepared: Option<PreparedAtomicArtifact>,
     predecessor: Predecessor,
     committed: bool,
+    create_new: bool,
 }
 
 impl SetMember {
@@ -237,6 +248,7 @@ impl SetMember {
             prepared: Some(staged.prepared),
             predecessor: Predecessor::Absent,
             committed: false,
+            create_new: staged.create_new,
         }
     }
 }
@@ -344,6 +356,9 @@ impl AtomicArtifactSet {
 
         for index in 0..members.len() {
             hooks.enter_member(index);
+            if members[index].create_new {
+                continue;
+            }
             let capture = hooks
                 .check(FaultPoint::SetPredecessor)
                 .and_then(|()| capture_predecessor(&members[index].destination));
@@ -396,7 +411,13 @@ impl AtomicArtifactSet {
                     destination_state: DestinationState::Unchanged,
                     source,
                 })
-                .and_then(|()| prepared.commit_impl::<io::Error, _>(hooks));
+                .and_then(|()| {
+                    if members[index].create_new {
+                        prepared.commit_new()
+                    } else {
+                        prepared.commit_impl::<io::Error, _>(hooks)
+                    }
+                });
             match result {
                 Ok(()) => members[index].committed = true,
                 Err(source) => {
@@ -734,6 +755,26 @@ mod tests {
             set.adopt(staged)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_create_new_collision_preserves_the_winner_and_rolls_back_prior_members() {
+        let directory = TestDirectory::new("new-member-race");
+        let paths = member_paths(&directory, 3);
+        std::fs::write(&paths[0], b"original").unwrap();
+        let mut set = AtomicArtifactSet::new();
+        set.stage(&paths[0], |out| out.write_all(b"renewal"))
+            .unwrap();
+        for path in &paths[1..] {
+            let staged = StagedArtifact::stage(path, |out| out.write_all(b"new")).unwrap();
+            set.adopt(staged.create_new()).unwrap();
+        }
+        std::fs::write(&paths[2], b"winner").unwrap();
+        assert!(set.commit().is_err());
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"original");
+        assert!(!paths[1].exists());
+        assert_eq!(std::fs::read(&paths[2]).unwrap(), b"winner");
+        assert_no_snapshots(&directory);
     }
 
     #[test]
