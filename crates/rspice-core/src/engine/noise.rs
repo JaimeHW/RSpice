@@ -3325,10 +3325,9 @@ impl Engine {
     /// Run input-referred noise analysis using case-insensitive SPICE node
     /// names. Ground aliases resolve to node zero. The circuit is built only
     /// once; name resolution and analysis use the same canonical topology.
-    /// BestAvailable and Ngspice refer noise to a unit excitation at the
-    /// selected independent source, with other AC drives suppressed. Xyce
-    /// uses the full authored AC output phasor. Every dialect retains the
-    /// ordinary AC node voltages and branch currents in the result.
+    /// The default gain is measured with a unit excitation at the selected
+    /// source alone. NoiseReference::AcOutput uses all authored AC drives.
+    /// Both modes retain ordinary AC voltages and branch currents.
     #[allow(clippy::too_many_arguments)]
     pub fn run_noise_named_with_input_source_and_abort(
         &self,
@@ -3769,11 +3768,9 @@ impl Engine {
         let input_quantity = input_reference.as_ref().map(|input| input.quantity);
         let has_input_source = input_reference.is_some();
 
-        // Retain the ordinary AC phasors for observations in every dialect.
-        // Input referral is a separate contract: Xyce 7.10 uses this full AC
-        // output; ngspice 46 and BestAvailable use the selected unit source.
+        // The observed AC phasors are independent of noise normalization.
         let ac_excitation_rhs = Self::build_ac_excitation_rhs(&circuit);
-        let noise_dialect = engine.config.spice_dialect;
+        let noise_reference = engine.config.noise_reference;
 
         // Solve one frequency using caller-owned workspaces. Keeping every
         // mutable cache/work vector explicit lets the sequential path reuse a
@@ -3883,7 +3880,7 @@ impl Engine {
             }
 
             let input_gain_sq = if let Some(input) = &input_reference {
-                let gain = if noise_dialect == crate::engine::SpiceDialect::Xyce {
+                let gain = if noise_reference == crate::config::NoiseReference::AcOutput {
                     Self::differential_noise_output_complex(
                         ac_solution,
                         output_pos,

@@ -57,8 +57,9 @@ fn unit_voltage_referral_ignores_authored_amplitudes_phases_and_other_drives() {
         (SpiceDialect::BestAvailable, 1.380649e-23),
         (
             SpiceDialect::Ngspice,
-            PhysicalConstants::NGSPICE_46.boltzmann,
+            PhysicalConstants::CODATA_2018.boltzmann,
         ),
+        (SpiceDialect::Xyce, PhysicalConstants::CODATA_2018.boltzmann),
     ] {
         for (amplitude, phase, other) in [(0.0, 0.0, 0.0), (2.0, -40.0, 7e-4), (2e-6, 170.0, 3e-4)]
         {
@@ -86,8 +87,9 @@ fn unit_current_referral_uses_both_terminals_and_preserves_ampere_density() {
         (SpiceDialect::BestAvailable, 1.380649e-23),
         (
             SpiceDialect::Ngspice,
-            PhysicalConstants::NGSPICE_46.boltzmann,
+            PhysicalConstants::CODATA_2018.boltzmann,
         ),
+        (SpiceDialect::Xyce, PhysicalConstants::CODATA_2018.boltzmann),
     ] {
         for terminals in ["ref out", "out ref"] {
             for (amplitude, phase) in [(0.0, 0.0), (2e-6, 83.0), (7.0, -170.0)] {
@@ -124,7 +126,11 @@ fn hierarchical_inputs_use_unit_transfer_even_when_full_ac_output_cancels() {
         let deck = format!(
             "Cancelled ordinary AC\nX1 out ref input\nVREF ref 0 0\n.subckt input out ref\n{devices}\n.ends\n.end\n"
         );
-        for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
             for point in noise(&engine(dialect), &deck, source) {
                 relative(point.input_gain_squared, gain);
                 assert!(point.input_referred_density > 0.0);
@@ -160,10 +166,14 @@ fn current_referral_includes_two_unclamped_input_terminals() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn xyce_referral_keeps_full_differential_ac_response() {
+fn explicit_ac_output_referral_keeps_full_differential_ac_response() {
     let deck = "Xyce differential noise\nVIN in ref DC 0 AC 2 30\nVREF ref 0 DC 0 AC 0.3 60\nITRIM out ref DC 0 AC 700u -40\nR1 in out 1k\nC1 out ref 1u\n.end\n";
+    let ac_reference = Engine::new(SimulationConfig {
+        noise_reference: rspice_core::config::NoiseReference::AcOutput,
+        ..SimulationConfig::default()
+    });
     for source in ["VIN", "ITRIM"] {
-        for point in noise(&engine(SpiceDialect::Xyce), deck, source) {
+        for point in noise(&ac_reference, deck, source) {
             let index = |name: &str| {
                 point
                     .node_names

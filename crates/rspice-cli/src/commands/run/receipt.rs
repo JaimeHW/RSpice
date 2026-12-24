@@ -258,6 +258,7 @@ fn settings(
             },
             "diode_constants":format!("{:?}",effective.diode_constants),
             "classic_mos_model":format!("{:?}",effective.classic_mos_model),
+            "noise_reference":format!("{:?}",effective.noise_reference),
             "max_iterations":effective.max_iterations,"transient_max_iterations":effective.transient_max_iterations,
             "dc_transfer_max_iterations":effective.dc_transfer_max_iterations,
             "min_timestep":effective.min_timestep,"max_timestep":effective.max_timestep,

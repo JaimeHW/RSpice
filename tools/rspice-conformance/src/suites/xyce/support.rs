@@ -3898,6 +3898,7 @@ impl XyceTestRunner {
             max_iterations: defaults.max_iterations.max(1200),
             convergence_config,
             classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
+            noise_reference: rspice_core::config::NoiseReference::AcOutput,
             numerical_policy: Some(policy),
             spice_dialect: SpiceDialect::Xyce,
             integration_method: rspice_core::numerics::integration::IntegrationMethod::TrapGear,

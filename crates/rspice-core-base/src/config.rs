@@ -684,6 +684,17 @@ pub enum SpiceDialect {
     Xyce,
 }
 
+/// Normalization for input-referred noise. Both choices keep the full AC
+/// solution in the output and use the same device noise spectra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoiseReference {
+    /// Transfer from a unit excitation at the named source alone.
+    #[default]
+    UnitSource,
+    /// Use the actual differential AC output with all authored drives active.
+    AcOutput,
+}
+
 /// Current and threshold equations of the classic level 1, 2 and 3 MOS models.
 /// Geometry and model parameter spellings are resolved by the input reader.
 /// Reference harnesses can explicitly request a different junction law.
@@ -949,6 +960,8 @@ pub struct SimulationConfig {
     pub diode_constants: DiodeConstants,
     /// Equation family for classic level 1 through 3 MOSFETs.
     pub classic_mos_model: ClassicMosModel,
+    /// Gain used to normalize the output noise spectrum.
+    pub noise_reference: NoiseReference,
     /// Explicit GP transient phase law; independent of evaluator dialect.
     pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
@@ -1745,6 +1758,7 @@ impl Default for SimulationConfig {
             numerical_policy: None,
             diode_constants: DiodeConstants::Si,
             classic_mos_model: ClassicMosModel::Native,
+            noise_reference: NoiseReference::UnitSource,
             gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,
