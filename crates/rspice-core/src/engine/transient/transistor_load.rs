@@ -3,7 +3,6 @@
 //! what the truncation error and the accepted history take from that.
 
 use super::load_rows::take;
-use super::state::MosfetChargeBranch;
 use super::*;
 use crate::NodeId;
 use crate::device::mosfet::ClassicMosTransientConstants;
@@ -46,7 +45,9 @@ impl Terminals {
 /// gate to bulk, and the source and drain junctions, in that order wherever
 /// this file lists them.
 const BRANCHES: usize = 5;
+const GATE_BRANCHES: usize = 3;
 const BULK_TO_SOURCE: usize = 3;
+const BULK_TO_DRAIN: usize = 4;
 
 /// What a transistor carries at an iterate, and how that rises with the
 /// voltages.
@@ -56,8 +57,9 @@ struct Linearization {
     /// Its transconductance, its output and bulk conductances and its source
     /// diagonal, as [`Mosfet::channel_stamp_terms`] places them.
     channel_slopes: [Value; 4],
-    /// The conductance and current of each of the [`BRANCHES`].
-    branches: [(Value, Value); BRANCHES],
+    /// The conductance of each of the [`BRANCHES`], and what it carries.
+    conductances: [Value; BRANCHES],
+    currents: [Value; BRANCHES],
 }
 
 /// The charges of a transistor at an iterate, taken where its Newton limiter
@@ -65,10 +67,110 @@ struct Linearization {
 #[derive(Clone, Copy, Default)]
 pub(super) struct TransistorCharges {
     /// Half of each Meyer capacitance; the next step averages with them.
-    halves: [Value; 3],
-    branches: [MosfetChargeBranch; BRANCHES],
+    halves: [Value; GATE_BRANCHES],
+    /// The voltage each charge was taken at, the charge, and what the branch
+    /// carries there.
+    voltages: [Value; BRANCHES],
+    charges: [Value; BRANCHES],
+    flows: [Value; BRANCHES],
     /// What each branch carries at the terminals' own voltages.
     currents: [Value; BRANCHES],
+}
+
+/// The accepted points a step starts from, as the charges of a run of
+/// transistors saw them.
+#[derive(Clone, Copy)]
+struct ChargesBefore<'a> {
+    /// Of each gate branch, half its Meyer capacitance, its voltage, its
+    /// charge there and a point earlier, and its charge current.
+    gates: [[&'a [Value]; GATE_BRANCHES]; 5],
+    /// Of each body junction, its charge, that a point earlier, and its charge
+    /// current.
+    junctions: [[&'a [Value]; BRANCHES - GATE_BRANCHES]; 3],
+}
+
+impl<'a> ChargesBefore<'a> {
+    /// Of the first `count` transistors of `history`.
+    #[inline(always)]
+    fn of(history: &'a MosfetTransientHistory, count: usize) -> Self {
+        let first = |column: &'a Vec<Value>| &column[..count];
+        Self {
+            gates: [
+                [
+                    first(&history.capgs_prev_half),
+                    first(&history.capgd_prev_half),
+                    first(&history.capgb_prev_half),
+                ],
+                [
+                    first(&history.vgs_prev),
+                    first(&history.vgd_prev),
+                    first(&history.vgb_prev),
+                ],
+                [
+                    first(&history.qgs_prev),
+                    first(&history.qgd_prev),
+                    first(&history.qgb_prev),
+                ],
+                [
+                    first(&history.qgs_prev_prev),
+                    first(&history.qgd_prev_prev),
+                    first(&history.qgb_prev_prev),
+                ],
+                [
+                    first(&history.cqgs_prev),
+                    first(&history.cqgd_prev),
+                    first(&history.cqgb_prev),
+                ],
+            ],
+            junctions: [
+                [first(&history.qbs_prev), first(&history.qbd_prev)],
+                [first(&history.qbs_prev_prev), first(&history.qbd_prev_prev)],
+                [first(&history.cqbs_prev), first(&history.cqbd_prev)],
+            ],
+        }
+    }
+}
+
+/// The conductances and currents of `N` branches over `step`, whose charges
+/// are `charge` at its end and rise by `slope` there, after what `before` has:
+/// the charges at the start, those a point earlier, and the currents at the
+/// start. [`nonlinear_charge_companion_terms`] of each.
+#[inline(always)]
+fn companions<const N: usize>(
+    step: EvaluationStep<'_>,
+    slope: [Value; N],
+    charge: [Value; N],
+    [last, second_last, last_current]: [[Value; N]; 3],
+) -> ([Value; N], [Value; N]) {
+    let (coeff, dt) = (step.coeff, step.dt);
+    let conductance = slope.map(|slope| coeff.coeff_g * slope / dt);
+    let mut current: [Value; N] =
+        std::array::from_fn(|branch| coeff.coeff_g * (charge[branch] - last[branch]) / dt);
+    if coeff.needs_two_history {
+        for branch in 0..N {
+            let earlier = second_last[branch] - last[branch];
+            current[branch] -= coeff.coeff_v_n_minus_1 * earlier / dt;
+        }
+    }
+    if coeff.coeff_i_n != 0.0 {
+        for branch in 0..N {
+            current[branch] -= coeff.coeff_i_n * last_current[branch];
+        }
+    }
+    let finite = (0..N).all(|branch| (conductance[branch] + current[branch]).is_finite());
+    if finite {
+        return (conductance, current);
+    }
+    // A product that overflows may have a quotient that does not.
+    let terms: [_; N] = std::array::from_fn(|branch| {
+        let history = BranchChargeHistory {
+            q_prev: last[branch],
+            q_prev_prev: second_last[branch],
+            cq_prev: last_current[branch],
+        };
+        nonlinear_charge_companion_terms(coeff, dt, slope[branch], 0.0, charge[branch], history)
+    });
+    (terms.map(|terms| terms.0), terms.map(|terms| terms.3))
 }
 
 /// What the transistors of one piece of work reported together.
@@ -186,6 +288,7 @@ impl TransistorEvaluation<'_> {
             currents,
             settled,
         } = piece;
+        let before = ChargesBefore::of(self.history, self.places.len());
         *settled = Settled::ALL;
         // Whether all have converged is known once one has not.
         let judge = |settled: &mut Settled, device: &Mosfet| {
@@ -215,15 +318,8 @@ impl TransistorEvaluation<'_> {
                     continue;
                 }
             }
-            *kept = self.places[index].evaluate(
-                index,
-                device,
-                step,
-                self.history,
-                charges,
-                slopes,
-                currents,
-            );
+            *kept = self.places[index]
+                .evaluate(index, device, step, &before, charges, slopes, currents);
             judge(settled, device);
             settled.unlimited &= *kept != Kept::Nothing;
         }
@@ -274,12 +370,13 @@ impl TransistorPlace {
             Mosfet::channel_stamp_terms(self.nodes, 1.0, 4.0, 16.0, 64.0, 0.0);
         let mut slopes = [0.0; SLOPES];
         let mut currents = [0.0; TERMINALS];
+        let branches = [gate(256.0), gate(1024.0), gate(4096.0), 16384.0, 65536.0];
         self.place(
             Linearization {
                 channel: 1.0,
                 channel_slopes: [gm, gds, gmb, gss],
-                branches: [gate(256.0), gate(1024.0), gate(4096.0), 16384.0, 65536.0]
-                    .map(|value| (value, value)),
+                conductances: branches,
+                currents: branches,
             },
             &mut slopes,
             &mut currents,
@@ -301,7 +398,7 @@ impl TransistorPlace {
         index: usize,
         mos: &mut Mosfet,
         step: EvaluationStep<'_>,
-        history: &MosfetTransientHistory,
+        before: &ChargesBefore<'_>,
         charges: &mut TransistorCharges,
         slopes: &mut [Value; SLOPES],
         currents: &mut [Value; TERMINALS],
@@ -313,19 +410,8 @@ impl TransistorPlace {
             mos.update_with_classic_transient_constants(step.solution, &self.constants)
         };
         let through = mos.classic_currents();
-        charges.halves = Engine::mosfet_charge_branches(
-            mos,
-            index,
-            through.evaluated,
-            onset,
-            step.coeff,
-            step.dt,
-            history,
-            Some(&self.constants),
-            &mut charges.branches,
-        )
-        .into();
-        charges.currents = charges.branches.map(|branch| branch.current);
+        let (mut found, mut conductances) =
+            self.charges(index, mos, through.evaluated, onset, step, before);
         if through.terminal != through.evaluated {
             let (vgs, vds, vbs) = through.terminal;
             let at_terminals = [
@@ -335,26 +421,25 @@ impl TransistorPlace {
                 mos.body_source_charge_branch_voltage(vbs),
                 mos.body_drain_charge_branch_voltage(vds, vbs),
             ];
-            for ((current, branch), voltage) in
-                (charges.currents.iter_mut().zip(&charges.branches)).zip(at_terminals)
-            {
-                *current += branch.conductance * (voltage - branch.voltage);
+            for branch in 0..BRANCHES {
+                let moved = at_terminals[branch] - found.voltages[branch];
+                found.currents[branch] += conductances[branch] * moved;
             }
         }
+        *charges = found;
 
-        let mut branches = [(0.0, 0.0); BRANCHES];
-        for ((carried, branch), &current) in
-            (branches.iter_mut().zip(&charges.branches)).zip(&charges.currents)
-        {
-            if branch.conductance > 0.0 {
-                *carried = (branch.conductance, current);
+        let mut carried = found.currents;
+        for branch in 0..BRANCHES {
+            let conducts = conductances[branch] > 0.0;
+            if !conducts {
+                conductances[branch] = 0.0;
+                carried[branch] = 0.0;
             }
         }
-        let [.., body_source, body_drain] = &mut branches;
-        body_source.0 += through.gbs;
-        body_source.1 += through.body_source;
-        body_drain.0 += through.gbd;
-        body_drain.1 += through.body_drain;
+        conductances[BULK_TO_SOURCE] += through.gbs;
+        carried[BULK_TO_SOURCE] += through.body_source;
+        conductances[BULK_TO_DRAIN] += through.gbd;
+        carried[BULK_TO_DRAIN] += through.body_drain;
         let (gm, gds, gmb, gss, _) = Mosfet::channel_stamp_terms(
             self.nodes,
             through.gm,
@@ -367,7 +452,8 @@ impl TransistorPlace {
             Linearization {
                 channel: through.channel,
                 channel_slopes: [gm, gds, gmb, gss],
-                branches,
+                conductances,
+                currents: carried,
             },
             slopes,
             currents,
@@ -379,6 +465,100 @@ impl TransistorPlace {
         }
     }
 
+    /// The charges of `mos`, transistor `index`, at the branch voltages
+    /// `(vgs, vds, vbs)`, one `step` after `before`, and the conductances of
+    /// the branches that hold them. A gate charge moves by the mean of the
+    /// capacitances at the two ends of the step times the voltage; a junction
+    /// has its exact charge. `onset` are the transistor's onset and saturation
+    /// voltages at the bias, where an update found them.
+    #[inline(always)]
+    fn charges(
+        &self,
+        index: usize,
+        mos: &Mosfet,
+        (vgs, vds, vbs): (Value, Value, Value),
+        onset: Option<(Value, Value)>,
+        step: EvaluationStep<'_>,
+        before: &ChargesBefore<'_>,
+    ) -> (TransistorCharges, [Value; BRANCHES]) {
+        let gate_voltages = [vgs, vgs - vds, vgs - vbs];
+        let mut conductances = [0.0; BRANCHES];
+        let mut found = TransistorCharges::default();
+        for branch in 0..GATE_BRANCHES {
+            found.voltages[branch] = gate_voltages[branch];
+        }
+        if self.constants.gate_stores_charge() {
+            let constants = &self.constants;
+            let halves: [Value; GATE_BRANCHES] = mos
+                .transient_capacitance_halves_with_constants(vgs, vds, vbs, constants, onset)
+                .into();
+            let overlap: [Value; GATE_BRANCHES] = constants.overlap_capacitances().into();
+            let [half, voltage, last @ .., last_current] =
+                (before.gates).map(|columns| columns.map(|column| column[index]));
+            let capacitance = std::array::from_fn(|branch| {
+                let sum = halves[branch] + half[branch] + overlap[branch];
+                if sum > 0.0 && sum < Value::INFINITY {
+                    sum
+                } else {
+                    0.0
+                }
+            });
+            let charge = std::array::from_fn(|branch| {
+                let moved = gate_voltages[branch] - voltage[branch];
+                last[0][branch] + capacitance[branch] * moved
+            });
+            let (conductance, flow) =
+                companions(step, capacitance, charge, [last[0], last[1], last_current]);
+            for branch in 0..GATE_BRANCHES {
+                // Without a capacitance the branch keeps its charge.
+                let moves = conductance[branch] != 0.0;
+                found.charges[branch] = if moves {
+                    charge[branch]
+                } else {
+                    last[0][branch]
+                };
+                found.flows[branch] = if moves { flow[branch] } else { 0.0 };
+                conductances[branch] = conductance[branch];
+            }
+            found.halves = halves;
+        }
+
+        let stores = self.constants.body_junction_charge_mask();
+        if stores != 0 {
+            let stores = [stores & 1 != 0, stores & 2 != 0];
+            let voltage = [
+                mos.body_source_charge_branch_voltage(vbs),
+                mos.body_drain_charge_branch_voltage(vds, vbs),
+            ];
+            let [source, drain] = [
+                if stores[0] {
+                    mos.body_source_junction_charge_and_capacitance_at(vbs)
+                } else {
+                    (0.0, 0.0)
+                },
+                if stores[1] {
+                    mos.body_drain_junction_charge_and_capacitance_at(vds, vbs)
+                } else {
+                    (0.0, 0.0)
+                },
+            ];
+            let (charge, capacitance) = ([source.0, drain.0], [source.1, drain.1]);
+            let last = (before.junctions).map(|columns| columns.map(|column| column[index]));
+            let (conductance, flow) = companions(step, capacitance, charge, last);
+            for (junction, stores) in stores.into_iter().enumerate() {
+                if stores {
+                    let branch = GATE_BRANCHES + junction;
+                    conductances[branch] = conductance[junction];
+                    found.voltages[branch] = voltage[junction];
+                    found.charges[branch] = charge[junction];
+                    found.flows[branch] = flow[junction];
+                }
+            }
+        }
+        found.currents = found.flows;
+        (found, conductances)
+    }
+
     /// The currents out of the terminals' nodes and how they rise with the
     /// terminals' voltages, of what the channel and the branches carry.
     #[inline(always)]
@@ -388,35 +568,39 @@ impl TransistorPlace {
         slopes: &mut [Value; SLOPES],
         currents: &mut [Value; TERMINALS],
     ) {
-        let mut branches = carried.branches;
-        for (branch, tied) in branches.iter_mut().zip(self.tied) {
-            if tied {
-                *branch = (0.0, 0.0);
-            }
-        }
-        let [gs, gd, gb, bs, bd] = branches;
+        let own = |values: [Value; BRANCHES]| -> [Value; BRANCHES] {
+            std::array::from_fn(|branch| {
+                if self.tied[branch] {
+                    0.0
+                } else {
+                    values[branch]
+                }
+            })
+        };
+        let [gs, gd, gb, bs, bd] = own(carried.conductances);
+        let [igs, igd, igb, ibs, ibd] = own(carried.currents);
         let [gm, gds, gmb, gss] = carried.channel_slopes;
         *slopes = [
             // Out of the drain's node.
-            gds + gd.0 + bd.0,
-            gm - gd.0,
+            gds + gd + bd,
+            gm - gd,
             -gss,
-            gmb - bd.0,
+            gmb - bd,
             // Out of the gate's.
-            -gd.0,
-            gs.0 + gd.0 + gb.0,
-            -gs.0,
-            -gb.0,
+            -gd,
+            gs + gd + gb,
+            -gs,
+            -gb,
             // Out of the source's.
             -gds,
-            -gm - gs.0,
-            gss + gs.0 + bs.0,
-            -gmb - bs.0,
+            -gm - gs,
+            gss + gs + bs,
+            -gmb - bs,
             // Out of the bulk's.
-            -bd.0,
-            -gb.0,
-            -bs.0,
-            gb.0 + bs.0 + bd.0,
+            -bd,
+            -gb,
+            -bs,
+            gb + bs + bd,
         ];
 
         let [drain, _, source, _] = self.nodes;
@@ -432,12 +616,12 @@ impl TransistorPlace {
                 -through
             }
         };
-        let (into_source, into_drain) = (out_of_bulk(bs.1), out_of_bulk(bd.1));
+        let (into_source, into_drain) = (out_of_bulk(ibs), out_of_bulk(ibd));
         *currents = [
-            channel - gd.1 - into_drain,
-            gs.1 + gd.1 + gb.1,
-            -channel - gs.1 - into_source,
-            into_source + into_drain - gb.1,
+            channel - igd - into_drain,
+            igs + igd + igb,
+            -channel - igs - into_source,
+            into_source + into_drain - igb,
         ];
 
         // The usual transistor has its bulk on its source: one terminal, whose
@@ -486,11 +670,11 @@ pub(super) fn least_gate_allowance(
                 // A charge limits the step where it has a capacitance, if of
                 // nothing; one without end does not.
                 *charge = if capacitance.is_finite() && capacitance >= 0.0 {
-                    found.branches[branch].charge
+                    found.charges[branch]
                 } else {
                     Value::INFINITY
                 };
-                *current = found.branches[branch].current;
+                *current = found.flows[branch];
             }
             least = least.min(context.least_allowance(
                 &charge[..count],
@@ -571,25 +755,23 @@ impl<'a> HistoryPart<'a> {
     /// Accept what the transistors at `places` found.
     pub(super) fn accept(&mut self, places: &[TransistorPlace], found: &[TransistorCharges]) {
         for (index, (place, charges)) in places.iter().zip(found).enumerate() {
-            let (gates, junctions) = charges.branches.split_at(3);
-            for (([voltage, charge, current, kept], branch), half) in
-                (self.gates.iter_mut().zip(gates)).zip(charges.halves)
-            {
-                voltage[index] = branch.voltage;
-                charge[index] = branch.charge;
-                current[index] = branch.current;
-                kept[index] = half;
+            for (branch, [voltage, charge, current, half]) in self.gates.iter_mut().enumerate() {
+                voltage[index] = charges.voltages[branch];
+                charge[index] = charges.charges[branch];
+                current[index] = charges.flows[branch];
+                half[index] = charges.halves[branch];
             }
             let stores = place.constants.body_junction_charge_mask();
-            for (junction, ([voltage, voltage_before, charge, charge_before, current], branch)) in
-                (self.junctions.iter_mut().zip(junctions)).enumerate()
+            for (junction, [voltage, voltage_before, charge, charge_before, current]) in
+                self.junctions.iter_mut().enumerate()
             {
                 if stores & (1 << junction) != 0 {
+                    let branch = GATE_BRANCHES + junction;
                     voltage_before[index] = voltage[index];
-                    voltage[index] = branch.voltage;
+                    voltage[index] = charges.voltages[branch];
                     charge_before[index] = charge[index];
-                    charge[index] = branch.charge;
-                    current[index] = branch.current;
+                    charge[index] = charges.charges[branch];
+                    current[index] = charges.flows[branch];
                 }
             }
             self.displacement[index] = charges.currents;

@@ -1886,17 +1886,7 @@ impl Engine {
                 }
             }
             let mut branches = [MosfetChargeBranch::default(); 5];
-            Self::mosfet_charge_branches(
-                mos,
-                idx,
-                bias,
-                None,
-                coeff,
-                dt,
-                history,
-                None,
-                &mut branches,
-            );
+            Self::mosfet_charge_branches(mos, idx, bias, coeff, dt, history, &mut branches);
             // The first three are the gate's.
             let first = if suppress_gate_charge { 3 } else { 0 };
             for (branch, slots) in branches.iter().zip(&slots[idx]).skip(first) {
@@ -1915,44 +1905,24 @@ impl Engine {
 
     /// The gate-source, gate-drain, gate-bulk, source junction and drain
     /// junction charges of classic MOS transistor `idx` at the branch voltages
-    /// `(vgs, vds, vbs)`, one step of `dt` after `history`, and half of each
-    /// Meyer capacitance there. A gate charge moves by the mean of the
-    /// capacitances at the two ends of the step times the voltage; a junction
-    /// has its exact charge. `onset` are the transistor's onset and saturation
-    /// voltages at the bias, where an update found them. `branches` keeps
-    /// what it has of a charge the transistor does not hold.
+    /// `(vgs, vds, vbs)`, one step of `dt` after `history`. A gate charge moves
+    /// by the mean of the capacitances at the two ends of the step times the
+    /// voltage; a junction has its exact charge. `branches` keeps what it has
+    /// of a charge the transistor does not hold.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mosfet_charge_branches(
         mos: &crate::device::Mosfet,
         idx: usize,
         (vgs, vds, vbs): (Value, Value, Value),
-        onset: Option<(Value, Value)>,
         coeff: &CompanionCoefficients,
         dt: Value,
         history: &MosfetTransientHistory,
-        constants: Option<&crate::device::mosfet::ClassicMosTransientConstants>,
         branches: &mut [MosfetChargeBranch; 5],
-    ) -> (Value, Value, Value) {
-        let mut halves = (0.0, 0.0, 0.0);
-        if constants.is_some_and(|constants| !constants.gate_stores_charge()) {
-            for (branch, voltage) in branches.iter_mut().zip([vgs, vgs - vds, vgs - vbs]) {
-                branch.voltage = voltage;
-            }
-        } else if !mos.uses_legacy_bsim() {
-            let overlap;
-            (halves, overlap) = match constants {
-                Some(constants) => (
-                    mos.transient_capacitance_halves_with_constants(
-                        vgs, vds, vbs, constants, onset,
-                    ),
-                    constants.overlap_capacitances(),
-                ),
-                None => (
-                    mos.transient_capacitance_halves_at(vgs, vds, vbs),
-                    mos.overlap_capacitances(),
-                ),
-            };
+    ) {
+        if !mos.uses_legacy_bsim() {
+            let halves = mos.transient_capacitance_halves_at(vgs, vds, vbs);
+            let overlap = mos.overlap_capacitances();
             let gates = [
                 (
                     halves.0 + history.capgs_prev_half[idx] + overlap.0,
@@ -1985,28 +1955,23 @@ impl Engine {
             for (branch, (capacitance, (voltage, before), history)) in
                 branches.iter_mut().zip(gates)
             {
-                let (conductance, _, charge, current) =
+                let (conductance, _, _, current) =
                     Self::jfet_companion_terms(coeff, dt, capacitance, voltage, before, history);
                 *branch = MosfetChargeBranch {
                     voltage,
                     conductance,
-                    charge,
                     current,
                 };
             }
         }
 
-        let stores = constants.map_or_else(
-            || mos.body_junction_charge_mask(),
-            crate::device::mosfet::ClassicMosTransientConstants::body_junction_charge_mask,
-        );
+        let stores = mos.body_junction_charge_mask();
         let mut take_junction = |branch: usize, voltage, (exact, capacitance), history| {
-            let (conductance, _, charge, current) =
+            let (conductance, _, _, current) =
                 nonlinear_charge_companion_terms(coeff, dt, capacitance, voltage, exact, history);
             branches[branch] = MosfetChargeBranch {
                 voltage,
                 conductance,
-                charge,
                 current,
             };
         };
@@ -2034,7 +1999,6 @@ impl Engine {
                 },
             );
         }
-        halves
     }
 
     pub(super) fn integrate_mosfet_gate_charges(
@@ -2257,7 +2221,6 @@ pub(super) struct MosfetChargeBranch {
     /// Where the charge was taken.
     pub(super) voltage: Value,
     pub(super) conductance: Value,
-    pub(super) charge: Value,
     pub(super) current: Value,
 }
 

@@ -64,17 +64,7 @@ impl Engine {
                 );
             }
             let mut branches = [MosfetChargeBranch::default(); 5];
-            Self::mosfet_charge_branches(
-                mos,
-                index,
-                bias,
-                None,
-                coeff,
-                dt,
-                history,
-                None,
-                &mut branches,
-            );
+            Self::mosfet_charge_branches(mos, index, bias, coeff, dt, history, &mut branches);
             let ports = [
                 (mos.node_gate, mos.node_source),
                 (mos.node_gate, mos.node_drain),
