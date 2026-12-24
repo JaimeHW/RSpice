@@ -5732,58 +5732,66 @@ r1 a 0 rmod
         )
         .expect("deck parses");
         let frequencies = [17.0, 2.5e6];
-        let engine = Engine::new(crate::SimulationConfig {
-            spice_dialect: crate::SpiceDialect::Xyce,
-            ..crate::SimulationConfig::default()
-        });
-        let ac = engine
-            .run_ac(&netlist, &frequencies)
-            .expect("AC analysis runs");
-        let noise = engine
-            .run_noise_named_with_input_source_and_abort(
-                &netlist,
-                "OUT",
-                Some("0"),
-                "vin",
-                &frequencies,
-                300.15,
-                &crate::abort_signal::NoAbort,
-            )
-            .expect("named noise analysis runs");
+        use crate::config::NoiseReference;
+        for reference in [NoiseReference::UnitSource, NoiseReference::AcOutput] {
+            let engine = Engine::new(crate::SimulationConfig {
+                noise_reference: reference,
+                spice_dialect: crate::SpiceDialect::Xyce,
+                ..crate::SimulationConfig::default()
+            });
+            let ac = engine
+                .run_ac(&netlist, &frequencies)
+                .expect("AC analysis runs");
+            let noise = engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "OUT",
+                    Some("0"),
+                    "vin",
+                    &frequencies,
+                    300.15,
+                    &crate::abort_signal::NoAbort,
+                )
+                .expect("named noise analysis runs");
 
-        assert_eq!(noise.len(), ac.len());
-        for (noise_point, ac_point) in noise.iter().zip(&ac) {
-            assert_eq!(noise_point.frequency, ac_point.frequency);
-            assert_eq!(noise_point.node_names, ac_point.node_names);
-            assert_eq!(noise_point.branch_names, ac_point.branch_names);
-            assert_eq!(noise_point.voltages.len(), ac_point.voltages.len());
-            assert_eq!(noise_point.currents.len(), ac_point.currents.len());
-            for (actual, expected) in noise_point.voltages.iter().zip(&ac_point.voltages) {
+            assert_eq!(noise.len(), ac.len());
+            for (noise_point, ac_point) in noise.iter().zip(&ac) {
+                assert_eq!(noise_point.frequency, ac_point.frequency);
+                assert_eq!(noise_point.node_names, ac_point.node_names);
+                assert_eq!(noise_point.branch_names, ac_point.branch_names);
+                assert_eq!(noise_point.voltages.len(), ac_point.voltages.len());
+                assert_eq!(noise_point.currents.len(), ac_point.currents.len());
+                for (actual, expected) in noise_point.voltages.iter().zip(&ac_point.voltages) {
+                    assert!(
+                        (*actual - *expected).norm() <= 1e-13 * expected.norm().max(1.0),
+                        "retained voltage {actual:?} differs from AC {expected:?}"
+                    );
+                }
+                for (actual, expected) in noise_point.currents.iter().zip(&ac_point.currents) {
+                    assert!(
+                        (*actual - *expected).norm() <= 1e-13 * expected.norm().max(1.0),
+                        "retained current {actual:?} differs from AC {expected:?}"
+                    );
+                }
+
+                let output_index = noise_point
+                    .node_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case("out"))
+                    .expect("output name retained");
+                let gain_sq = match reference {
+                    // Suppress ITRIM and drive VIN at unity for input referral.
+                    NoiseReference::UnitSource => (2.0_f64 / 3.0).powi(2),
+                    NoiseReference::AcOutput => noise_point.voltages[output_index].norm_sqr(),
+                };
+                assert!(gain_sq > 0.0);
+                let expected_input_density = noise_point.output_noise_density / gain_sq;
                 assert!(
-                    (*actual - *expected).norm() <= 1e-13 * expected.norm().max(1.0),
-                    "retained voltage {actual:?} differs from AC {expected:?}"
+                    (noise_point.input_referred_density - expected_input_density).abs()
+                        <= 1e-13 * expected_input_density.max(f64::MIN_POSITIVE),
+                    "unexpected input density for {reference:?}"
                 );
             }
-            for (actual, expected) in noise_point.currents.iter().zip(&ac_point.currents) {
-                assert!(
-                    (*actual - *expected).norm() <= 1e-13 * expected.norm().max(1.0),
-                    "retained current {actual:?} differs from AC {expected:?}"
-                );
-            }
-
-            let output_index = noise_point
-                .node_names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case("out"))
-                .expect("output name retained");
-            let gain_sq = noise_point.voltages[output_index].norm_sqr();
-            assert!(gain_sq > 0.0);
-            let expected_input_density = noise_point.output_noise_density / gain_sq;
-            assert!(
-                (noise_point.input_referred_density - expected_input_density).abs()
-                    <= 1e-13 * expected_input_density.max(f64::MIN_POSITIVE),
-                "input-referred density must use the full ordinary AC output phasor"
-            );
         }
     }
 
