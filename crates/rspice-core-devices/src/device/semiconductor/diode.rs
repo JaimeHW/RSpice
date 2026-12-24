@@ -25,6 +25,10 @@ const BREAKDOWN_EXP_ARG_MAX: Value = 100.0;
 /// argument of 500: BV=5, IBV=1e-10 draws IBV*exp(500)*(1+x-500) from
 /// -17.93 V on, -1.136011e209 A at -20 V and -1.198926e210 A at -40 V.
 const QSPICE_BREAKDOWN_EXP_ARG_MAX: Value = 500.0;
+/// Below this the exponential is zero in a double: half the smallest one is
+/// `exp(-745.13)`. A junction far from breakdown asks for `exp(-38600)`, on
+/// which a mathematics library takes its slow path for an underflow.
+const EXP_ARG_OF_ZERO: Value = -746.0;
 
 /// Oxide permittivity used by the LEVEL=3 metal/poly overlap capacitances
 /// (ngspice const.h `CONSTepsSiO2`).
@@ -339,9 +343,13 @@ impl ResolvedDiodeJunction {
         };
         let term = |knee_current: Value, emission_voltage: Value| {
             let argument = -(breakdown_voltage + voltage) / emission_voltage;
+            let zero_bias_argument = -breakdown_voltage / emission_voltage;
+            if argument.max(zero_bias_argument) < EXP_ARG_OF_ZERO {
+                return (0.0, 0.0);
+            }
             let (exponential, derivative) =
                 Diode::limited_exp(argument, QSPICE_BREAKDOWN_EXP_ARG_MAX);
-            let at_zero_bias = (-breakdown_voltage / emission_voltage).exp();
+            let at_zero_bias = zero_bias_argument.exp();
             let normalized = -voltage / emission_voltage;
             let rise = if normalized.abs() < 0.5 {
                 at_zero_bias * normalized.exp_m1()
@@ -682,6 +690,9 @@ pub struct Diode {
     /// The last stamp's pnjlim clamped the junction; a limited step forces
     /// another Newton iteration (ngspice `Check` semantics).
     limited: std::cell::Cell<bool>,
+    /// The emission voltage and saturation current whose critical voltage was
+    /// last asked for, and that voltage.
+    critical_voltage: std::cell::Cell<[Value; 3]>,
     /// Junction voltage used by the last nonlinear stamp.
     last_stamp_vd: std::cell::Cell<Value>,
     /// Current used by the last nonlinear stamp, with junction gmin folded in.
@@ -946,6 +957,7 @@ impl Diode {
             junction_history_valid: std::cell::Cell::new(false),
             last_limited_vd: std::cell::Cell::new(0.0),
             limited: std::cell::Cell::new(false),
+            critical_voltage: std::cell::Cell::new([Value::NAN; 3]),
             last_stamp_vd: std::cell::Cell::new(0.0),
             last_stamp_id: std::cell::Cell::new(0.0),
             last_stamp_gd: std::cell::Cell::new(0.0),
@@ -1081,8 +1093,14 @@ impl Diode {
             ),
         };
         let vte = emission * self.vt;
+        let [of_vte, of_saturation, vcrit] = self.critical_voltage.get();
+        if of_vte == vte && of_saturation == saturation {
+            return (vte, vcrit);
+        }
         let vcrit = vte * (vte / (std::f64::consts::SQRT_2 * saturation.max(1e-300))).ln();
-        (vte, vcrit.max(0.0))
+        let vcrit = vcrit.max(0.0);
+        self.critical_voltage.set([vte, saturation, vcrit]);
+        (vte, vcrit)
     }
 
     #[doc(hidden)]
@@ -3123,6 +3141,9 @@ impl Diode {
     }
 
     fn limited_exp(arg: Value, max_arg: Value) -> (Value, Value) {
+        if arg < EXP_ARG_OF_ZERO {
+            return (0.0, 0.0);
+        }
         if arg <= max_arg {
             let exp_arg = arg.exp();
             return (exp_arg, exp_arg);
@@ -3381,6 +3402,34 @@ impl NonlinearDevice for Diode {
 
 #[cfg(test)]
 mod tests {
+
+    /// Leaving out the exponentials that are zero changes no bit of a law,
+    /// at either side of the bias where a breakdown term begins to count.
+    #[test]
+    fn a_vanished_exponential_is_zero_to_the_last_bit() {
+        assert_eq!(EXP_ARG_OF_ZERO.exp().to_bits(), 0);
+        let (saturation, emission) = (76.9e-12, 1.45 * 0.02585);
+        let (knee, breakdown, breakdown_emission) = (5.0e-6, 100.0, 0.02585);
+        let mut junction =
+            ResolvedDiodeJunction::new(saturation, emission, Some(breakdown), breakdown_emission);
+        junction.ltspice_breakdown_current = Some(knee);
+        for step in -4040..40 {
+            let voltage = 0.025 * Value::from(step);
+            let argument = voltage / emission;
+            let forward = if argument.abs() < 0.5 {
+                argument.exp_m1()
+            } else {
+                argument.exp() - 1.0
+            };
+            let reverse = (-(breakdown + voltage) / breakdown_emission).exp();
+            let current = saturation * forward - knee * reverse;
+            let conductance =
+                saturation / emission * argument.exp() + knee / breakdown_emission * reverse;
+            let found = junction.current_and_conductance(voltage);
+            assert_eq!(found.0.to_bits(), current.to_bits(), "{voltage} V");
+            assert_eq!(found.1.to_bits(), conductance.to_bits(), "{voltage} V");
+        }
+    }
 
     #[test]
     fn exponential_current_retains_small_signal_and_range() {
