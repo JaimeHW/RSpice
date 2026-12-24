@@ -2163,34 +2163,49 @@ Rl amp 0 1k
         );
     }
 
-    /// A chain of inverters large enough to be shared among threads.
+    /// Chains of inverters large enough to be shared among threads: one of MOS
+    /// transistors, one of bipolar.
     #[test]
     #[cfg(feature = "parallel")]
     fn the_number_of_threads_changes_nothing() {
-        let stages = WORTH_SHARING.div_ceil(2) + 40;
-        let mut deck = String::from(
+        let mut complementary = String::from(
             "Inverter chain\n\
              Vdd supply 0 5\nVin n0 0 PULSE(0 5 .1n .1n .1n 2n 5n)\n\
              .model n NMOS LEVEL=1 VTO=.8 KP=60u GAMMA=.5 TOX=40n CGSO=.3n CGDO=.3n CJ=.3m\n\
              .model p PMOS LEVEL=1 VTO=-.8 KP=25u GAMMA=.4 TOX=40n CGSO=.3n CGDO=.3n CJ=.4m\n",
         );
-        for stage in 0..stages {
+        for stage in 0..WORTH_SHARING.div_ceil(2) + 40 {
             let next = stage + 1;
-            deck += &format!(
+            complementary += &format!(
                 "Mn{stage} n{next} n{stage} 0 0 n W=10u L=2u AD=20p AS=20p\n\
                  Mp{stage} n{next} n{stage} supply supply p W=20u L=2u AD=40p AS=40p\n\
                  Cw{stage} n{next} 0 10f\n"
             );
         }
-        let netlist = Netlist::parse(&(deck + ".end\n")).expect("deck parses");
-        let run = |workers| {
-            let mut engine = Engine::default();
-            engine.config.resource_limits.max_parallel_workers = workers;
-            let result = engine
-                .run_tran(&netlist, 1e-9, 1e-10)
-                .expect("run completes");
-            (result.time, result.voltages)
-        };
-        assert_eq!(run(1), run(4));
+        let mut bipolar = String::from(
+            "Resistor-transistor chain\n\
+             Vcc supply 0 3\nVin n0 0 PULSE(0 3 .1n .1n .1n 2n 5n)\n\
+             .model q NPN IS=1e-16 BF=100 VAF=50 IKF=5m CJE=80f CJC=50f CJS=40f TF=30p TR=1n\n",
+        );
+        for stage in 0..WORTH_SHARING + 40 {
+            let next = stage + 1;
+            bipolar += &format!(
+                "Rb{stage} n{stage} b{stage} 5k\n\
+                 Rc{stage} supply n{next} 2k\n\
+                 Q{stage} n{next} b{stage} 0 0 q\n"
+            );
+        }
+        for deck in [complementary, bipolar] {
+            let netlist = Netlist::parse(&(deck + ".end\n")).expect("deck parses");
+            let run = |workers| {
+                let mut engine = Engine::default();
+                engine.config.resource_limits.max_parallel_workers = workers;
+                let result = engine
+                    .run_tran(&netlist, 1e-9, 1e-10)
+                    .expect("run completes");
+                (result.time, result.voltages)
+            };
+            assert_eq!(run(1), run(4));
+        }
     }
 }
