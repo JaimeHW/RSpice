@@ -1957,6 +1957,31 @@ struct NormalRows<'a> {
 }
 
 impl NormalRows<'_> {
+    /// Whether [`Self::backward_error`] is sure to accept every row, by a
+    /// bound that takes no division and no count of the nonzeros. It says
+    /// nothing about rows it does not vouch for.
+    ///
+    /// A row of `n` nonzeros is accepted where its residual over its
+    /// denominator, and `4*(n + 1)` rounding units for how both were formed,
+    /// come to at most `64*(n + 1)` units. A residual within 59 units of its
+    /// denominator leaves one to spare even at `n = 0`. A term that is not
+    /// finite leaves a residual that is not, which is within nothing.
+    fn plainly_accepted(&self) -> bool {
+        const WITHIN: Value = 59.0 * Value::EPSILON;
+        let layout = self.layout;
+        (layout.row_ptr.windows(2).zip(self.rhs)).all(|(row, &rhs)| {
+            let own = row[0]..row[1];
+            let (mut residual, mut denominator) = (rhs, rhs.abs());
+            for (&index, &unknown) in (layout.csc_idx[own.clone()].iter()).zip(&layout.col_idx[own])
+            {
+                let term = self.values[index] * self.solution[unknown];
+                residual -= term;
+                denominator += term.abs();
+            }
+            denominator.is_finite() && residual.abs() <= WITHIN * denominator
+        })
+    }
+
     /// The worst error of `rows`, whose residuals, denominators and counts of
     /// nonzeros the slices take.
     fn backward_error(
@@ -5572,6 +5597,20 @@ impl StaticMatrix {
                 solution,
                 operation,
             );
+            return Ok(OrdinaryPivots::Answered);
+        }
+        // Most solves of a small system pass by a wide margin.
+        let rows = NormalRows {
+            layout: residual_layout,
+            values,
+            solution,
+            rhs,
+            denominator_floor: None,
+        };
+        if operation == RealSolveOp::Normal
+            && residual_layout.batches.len() <= 2
+            && rows.plainly_accepted()
+        {
             return Ok(OrdinaryPivots::Answered);
         }
         let mut backward_error = match componentwise_backward_error_impl(
@@ -11510,6 +11549,73 @@ mod tests {
                 [true, false, false, false, false],
                 "{operation:?}"
             );
+        }
+    }
+
+    /// The bound that spares a small system its certificate vouches only for
+    /// what the certificate accepts, near the edge and at either end of the
+    /// range too, and vouches for every solve that is good to a few units.
+    #[test]
+    fn a_plainly_accepted_system_is_one_the_certificate_accepts() {
+        // Rows of no, one, two and three nonzeros; the first is a stored zero.
+        let pattern = [
+            (0, 0, 0.0),
+            (1, 1, 1.0),
+            (2, 1, 1.0),
+            (2, 2, -1.0),
+            (3, 0, 1.0),
+            (3, 2, 1.0),
+            (3, 3, 1.0),
+        ];
+        let matrix = StaticMatrix::from_triplets(4, 4, &pattern).unwrap();
+        let judge = |solution: &[Value], rhs: &[Value]| {
+            let plainly = NormalRows {
+                layout: &matrix.residual_layout,
+                values: &matrix.values,
+                solution,
+                rhs,
+                denominator_floor: None,
+            }
+            .plainly_accepted();
+            let certified = fast_componentwise_backward_error(
+                None,
+                &matrix.csc,
+                Some(&matrix.residual_layout),
+                &matrix.values,
+                solution,
+                rhs,
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                RealSolveOp::Normal,
+            )
+            .is_ok_and(BackwardError::accepted);
+            assert!(certified || !plainly, "{solution:?} {rhs:?}");
+            (plainly, certified)
+        };
+        let mut left_open = 0;
+        for scale in [5e-324, 3e-310, 2.3e-308, 1e-290, 1.0, 1e300, 5e307] {
+            let solution = [0.25, 3.0, 0.5, 2.0].map(|x: Value| x * scale);
+            let rhs = [0.0, 3.0, 2.5, 2.75].map(|b: Value| b * scale);
+            assert!(judge(&solution, &rhs).1);
+            for row in 0..4 {
+                for units in -600_i32..=600 {
+                    let mut rhs = rhs;
+                    rhs[row] += rhs[row] * Value::from(units) * Value::EPSILON;
+                    let (plainly, certified) = judge(&solution, &rhs);
+                    left_open += u32::from(certified && !plainly);
+                    if scale == 1.0 && units.abs() <= 50 {
+                        assert!(plainly, "row {row}, {units} units");
+                    }
+                }
+            }
+        }
+        assert!(left_open > 0, "the sweep never reached the bound's edge");
+        for odd in [Value::NAN, Value::INFINITY, Value::NEG_INFINITY, 1.7e308] {
+            assert!(!judge(&[0.25, odd, 0.5, 2.0], &[0.0, 3.0, 2.5, 2.75]).0);
+            assert!(!judge(&[0.25, 3.0, 0.5, 2.0], &[0.0, odd, 2.5, 2.75]).0);
+            assert!(!judge(&[0.25, 3.0, 0.5, 2.0], &[odd, 3.0, 2.5, 2.75]).0);
         }
     }
 
