@@ -39,6 +39,7 @@ mod passivity;
 mod tests;
 
 use self::arrivals::{Arrivals, Found};
+use self::passivity::Standing;
 use crate::abort_signal::AbortSignal;
 use num_complex::Complex64;
 use rspice_matrix::HouseholderQr;
@@ -411,13 +412,8 @@ pub fn fit(
             outcome
         }
     };
-    let Attempt {
-        model,
-        report,
-        reached,
-        ..
-    } = outcome;
-    if reached {
+    let (model, report) = outcome.proved(samples, options, abort)?;
+    if options.order.is_some() || report.worst_error <= 1.0 {
         Ok((model, report))
     } else {
         Err(FitError::NotReached {
@@ -609,19 +605,18 @@ fn quieter(arrivals: &[Arrivals], scale: f64) -> Vec<Arrivals> {
 
 /// One fit of the samples, its passivity settled.
 struct Attempt {
+    problem: Problem,
     model: RationalModel,
+    /// How the final model stands against passivity.
+    standing: Standing,
     /// Whether the limit on the order kept the search from an order it would
     /// have tried. Where it did not, this is what a search without one gives.
     limited: bool,
-    /// The final model's errors and passivity.
+    /// The final model's errors; its passivity is not told before it is proved.
     report: FitReport,
     /// The final model's largest error at a sample as a share of its
     /// tolerance, or of its noise where that is more.
     miss: f64,
-    /// Whether the final model is within the tolerance, or the fixed order
-    /// asked for was used.
-    reached: bool,
-    passive_data: bool,
     /// Whether the fit, before passivity was settled, met the tolerance it
     /// was asked for.
     fitted: bool,
@@ -633,33 +628,27 @@ impl Attempt {
     /// Within the tolerance, and passive where `options` and the data ask
     /// for it.
     fn serves(&self, options: &FitOptions) -> bool {
-        self.miss <= 1.0 && (self.within() || !options.enforce_passivity || !self.passive_data)
+        self.miss <= 1.0
+            && (self.within() || !options.enforce_passivity || !self.problem.passive_data)
     }
 
     /// Passive, or made so, within the tolerance.
     fn within(&self) -> bool {
-        self.miss <= 1.0
-            && matches!(
-                self.report.passivity,
-                ModelPassivity::Passive | ModelPassivity::Enforced { .. }
-            )
+        self.miss <= 1.0 && !matches!(self.standing, Standing::Gains { .. })
     }
 
     /// Whether a tighter fit has nothing to better: sound, or free to gain.
     fn needs_no_other(&self, options: &FitOptions) -> bool {
-        self.sound() || !options.enforce_passivity || !self.passive_data
+        self.sound() || !options.enforce_passivity || !self.problem.passive_data
     }
 
     /// [`Self::within`], at the data's own DC value.
     fn sound(&self) -> bool {
-        self.within()
-            && !matches!(
-                self.report.passivity,
-                ModelPassivity::Enforced {
-                    dc_change: Some(_),
-                    ..
-                }
-            )
+        let moved = match self.standing {
+            Standing::Changed { dc_change, .. } => dc_change.is_some(),
+            _ => false,
+        };
+        self.within() && !moved
     }
 
     /// Whether this attempt's model is the better: passive within the
@@ -671,7 +660,7 @@ impl Attempt {
             (
                 !attempt.within(),
                 !attempt.sound(),
-                matches!(attempt.report.passivity, ModelPassivity::NotPassive { .. }),
+                matches!(attempt.standing, Standing::Gains { .. }),
                 attempt.miss > 1.0,
             )
         };
@@ -684,6 +673,39 @@ impl Attempt {
         } else {
             self.miss < other.miss
         }
+    }
+
+    /// The model, put to the last search of its gain, and its report against
+    /// `options`.
+    fn proved(
+        self,
+        samples: &Samples<'_>,
+        options: &FitOptions,
+        abort: &dyn AbortSignal,
+    ) -> Result<(RationalModel, FitReport), FitError> {
+        let (mut model, mut report) = (self.model, self.report);
+        let (standing, scaled) =
+            passivity::prove(&self.problem, &mut model, self.standing, options, abort)?;
+        if scaled {
+            report = measure(samples, options, Extraction::None, &model);
+        }
+        report.passivity = match standing {
+            Standing::Quiet(_) => ModelPassivity::Passive,
+            Standing::Changed { dc_change, .. } => ModelPassivity::Enforced {
+                change: report.worst_error,
+                dc_change,
+            },
+            Standing::Gains {
+                worst_singular_value,
+                frequency_hz,
+                kept_out,
+            } => ModelPassivity::NotPassive {
+                worst_singular_value,
+                frequency_hz,
+                kept_out,
+            },
+        };
+        Ok((model, report))
     }
 }
 
@@ -816,36 +838,22 @@ fn attempt_at(
         Err(FitError::NotReached { model, .. }) => *model,
         Err(error) => return Err(error),
     };
-    let Some((passivity, gain)) = passivity::settle(&problem, &mut model, options, below, abort)?
+    let Some((standing, gain)) = passivity::settle(&problem, &mut model, options, below, abort)?
     else {
         return Ok(Tried::Further { limited });
     };
-    let report = FitReport {
-        passivity,
-        ..measure(samples, measured, Extraction::None, &model)
-    };
+    let report = measure(samples, measured, Extraction::None, &model);
     let miss = match extraction {
         Extraction::Each(..) => measure(samples, measured, judged, &model).worst_error,
         _ => report.worst_error,
     };
-    let report = match report.passivity {
-        ModelPassivity::Enforced { dc_change, .. } => FitReport {
-            passivity: ModelPassivity::Enforced {
-                change: report.worst_error,
-                dc_change,
-            },
-            ..report
-        },
-        _ => report,
-    };
-    let reached = options.order.is_some() || report.worst_error <= 1.0;
     Ok(Tried::Model(Box::new(Attempt {
+        problem,
         model,
+        standing,
         limited,
         report,
         miss,
-        reached,
-        passive_data: problem.passive_data,
         fitted,
         gain,
     })))

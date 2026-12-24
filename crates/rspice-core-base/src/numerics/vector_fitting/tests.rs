@@ -577,7 +577,7 @@ fn a_gain_between_two_turns_of_a_delay_is_found() {
         &NoAbort,
     );
     let Ok(Some((
-        ModelPassivity::NotPassive {
+        passivity::Standing::Gains {
             worst_singular_value,
             frequency_hz,
             ..
