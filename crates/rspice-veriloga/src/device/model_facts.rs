@@ -33,6 +33,7 @@ pub(super) struct ModelFacts {
     final_step_feeds_equations: OnceLock<bool>,
     in_place_steps: OnceLock<InPlaceSteps>,
     plain_evaluation: OnceLock<bool>,
+    linear_equations: OnceLock<Option<super::LinearEquations>>,
     /// Required noise-gain variables.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(super) noise_gain_live_variables: OnceLock<Arc<[bool]>>,
@@ -52,6 +53,7 @@ impl ModelFacts {
             final_step_feeds_equations: OnceLock::new(),
             in_place_steps: OnceLock::new(),
             plain_evaluation: OnceLock::new(),
+            linear_equations: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")
@@ -181,6 +183,13 @@ impl ModelFacts {
                     .iter()
                     .all(|stamp| stamp.limiter_correction.is_none())
         })
+    }
+
+    /// See [`super::LinearEquations::prove`].
+    pub(super) fn linear_equations(&self, model: &CompiledModel) -> Option<super::LinearEquations> {
+        *self
+            .linear_equations
+            .get_or_init(|| super::LinearEquations::prove(model, self))
     }
 
     /// Whether a `@(final_step)` body can change the module's equations

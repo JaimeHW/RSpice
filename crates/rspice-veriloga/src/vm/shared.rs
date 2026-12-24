@@ -22,6 +22,15 @@ pub(crate) fn share<T: ?Sized>(own: &mut Arc<T>, source: &Arc<T>) {
     }
 }
 
+impl<T> Shared<T> {
+    /// Whether this is the very value `holder` holds. While it is held a
+    /// writer takes a value of its own, so it is also as it was then.
+    #[inline]
+    pub(crate) fn is_held_by(&self, holder: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &holder.0)
+    }
+}
+
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
@@ -70,7 +79,9 @@ mod tests {
         let mut second = Shared::from(vec![0.0]);
         second.clone_from(&first);
         assert!(std::ptr::eq(first.as_ptr(), second.as_ptr()));
+        assert!(second.is_held_by(&first));
         second[0] = 3.0;
+        assert!(!second.is_held_by(&first));
         assert_eq!(*first, [1.0, 2.0]);
         assert_eq!(*second, [3.0, 2.0]);
     }

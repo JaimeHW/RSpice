@@ -35,6 +35,7 @@
 mod ddt_history;
 mod delay;
 mod event_landing;
+mod linear;
 mod model_facts;
 mod pole_zero;
 mod rate_limit;
@@ -44,6 +45,7 @@ mod setup;
 mod verified_artifact;
 pub use ddt_history::DdtHistory;
 pub use delay::DelayDriver;
+pub use linear::{FixedStampInputs, LinearEquations};
 pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
 pub(crate) use setup::SetupValue;
 #[cfg(any(feature = "native", feature = "wasm-jit"))]

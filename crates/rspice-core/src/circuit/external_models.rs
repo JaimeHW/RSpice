@@ -5010,7 +5010,7 @@ impl CircuitData {
         self.generated_veriloga_devices.forget_solved_charges();
         #[cfg(feature = "veriloga")]
         {
-            for device in self.veriloga_devices.iter_mut() {
+            for device in self.veriloga_devices.iter_charged_mut() {
                 device.forget_solved_charges();
             }
             for host in &mut self.mixed_signal_hosts {
@@ -5029,7 +5029,7 @@ impl CircuitData {
         self.generated_veriloga_devices.hold_solved_charges();
         #[cfg(feature = "veriloga")]
         {
-            for device in self.veriloga_devices.iter_mut() {
+            for device in self.veriloga_devices.iter_charged_mut() {
                 device.hold_solved_charges();
             }
             for host in &mut self.mixed_signal_hosts {
@@ -5048,7 +5048,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga-builtins-base")]
         self.generated_veriloga_devices.settle_solved_charges();
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_devices.iter_mut() {
+        for device in self.veriloga_devices.iter_charged_mut() {
             device.settle_solved_charges();
         }
     }

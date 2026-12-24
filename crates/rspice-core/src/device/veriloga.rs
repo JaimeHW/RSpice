@@ -21,6 +21,7 @@ pub use rspice_veriloga::{
     codegen::StampLocation,
 
     device::DeviceBuilder,
+    device::FixedStampInputs,
     device::JacobianEntry,
     // One `ddt` operand's charge and accepted history, as the transient step
     // controller's charge-truncation walk consumes them.
@@ -237,6 +238,99 @@ struct Instances {
     point: Option<AnalysisPoint>,
     /// Where every instance was last evaluated, until the next edit.
     evaluated: LastEvaluation,
+    fixed: FixedStamps,
+}
+
+/// The stamps of the instances whose equations no unknown and no step changes
+/// ([`VerilogADevice::stamp_is_fixed`]), each from one evaluation.
+///
+/// Such an instance is not evaluated at the points it is stamped or accepted
+/// at: it holds nothing anything reads that depends on one. What makes a kept
+/// stamp stale is listed at [`FixedStampInputs`]; they are compared after
+/// every edit of an instance, before the next stamp.
+#[derive(Debug, Default)]
+struct FixedStamps {
+    /// One per instance, `None` where every stamp is an evaluation.
+    kept: Vec<Option<KeptStamp>>,
+    matrix: Vec<(usize, usize, Value)>,
+    sources: Vec<(usize, Value)>,
+    /// Whether no instance was edited since `kept` was compared.
+    compared: bool,
+}
+
+#[derive(Debug)]
+struct KeptStamp {
+    inputs: FixedStampInputs,
+    matrix: std::ops::Range<usize>,
+    sources: std::ops::Range<usize>,
+}
+
+/// The matrix entries `(row, column, value)` and the sources `(row, value)` of
+/// one stamp.
+type StampParts<'a> = (&'a [(usize, usize, Value)], &'a [(usize, Value)]);
+
+impl FixedStamps {
+    /// Bring `kept` up to date with `devices`, solved for `unknowns`.
+    fn refresh(&mut self, devices: &mut [VerilogADevice], unknowns: usize) {
+        if std::mem::replace(&mut self.compared, true) {
+            return;
+        }
+        let stand = self.kept.len() == devices.len()
+            && std::iter::zip(&self.kept, &*devices).all(|(kept, device)| match kept {
+                Some(kept) => device.stamp_is_fixed() && device.stands_on(&kept.inputs),
+                None => !device.stamp_is_fixed(),
+            });
+        if stand {
+            return;
+        }
+        let mut last = std::mem::take(self);
+        self.compared = true;
+        let zero = vec![0.0; unknowns];
+        for (index, device) in devices.iter_mut().enumerate() {
+            if !device.stamp_is_fixed() {
+                self.kept.push(None);
+                continue;
+            }
+            let (matrix, sources) = (self.matrix.len(), self.sources.len());
+            let stands = (last.kept.get_mut(index))
+                .and_then(Option::take)
+                .filter(|kept| device.stands_on(&kept.inputs));
+            let inputs = if let Some(kept) = stands {
+                self.matrix.extend_from_slice(&last.matrix[kept.matrix]);
+                self.sources.extend_from_slice(&last.sources[kept.sources]);
+                Some(kept.inputs)
+            } else {
+                // An instance with no value at zero is evaluated where it is
+                // stamped, and what is wrong with it is told from there.
+                device
+                    .try_fixed_stamp(
+                        &zero,
+                        |row, column, value| self.matrix.push((row, column, value)),
+                        |row, value| self.sources.push((row, value)),
+                    )
+                    .is_ok()
+                    .then(|| device.fixed_stamp_inputs())
+            };
+            if inputs.is_none() {
+                self.matrix.truncate(matrix);
+                self.sources.truncate(sources);
+            }
+            self.kept.push(inputs.map(|inputs| KeptStamp {
+                inputs,
+                matrix: matrix..self.matrix.len(),
+                sources: sources..self.sources.len(),
+            }));
+        }
+    }
+
+    /// The entries and sources kept for instance `index`.
+    fn get(&self, index: usize) -> Option<StampParts<'_>> {
+        let kept = self.kept.get(index)?.as_ref()?;
+        Some((
+            &self.matrix[kept.matrix.clone()],
+            &self.sources[kept.sources.clone()],
+        ))
+    }
 }
 
 /// What an instance refused, with the instance's name.
@@ -294,6 +388,7 @@ impl Clone for Instances {
             point,
             // A copy is evaluated on its own.
             evaluated: _,
+            fixed: _,
         } = self;
         Self {
             devices: devices.clone(),
@@ -302,6 +397,7 @@ impl Clone for Instances {
             stimulus: stimulus.clone(),
             point: *point,
             evaluated: LastEvaluation::default(),
+            fixed: FixedStamps::default(),
         }
     }
 
@@ -313,6 +409,7 @@ impl Clone for Instances {
             stimulus,
             point,
             evaluated: _,
+            fixed: _,
         } = source;
         self.devices.clone_from(devices);
         self.small_signal.clone_from(small_signal);
@@ -320,11 +417,19 @@ impl Clone for Instances {
         self.stimulus.clone_from(stimulus);
         self.point = *point;
         self.evaluated.stands = false;
+        self.fixed.compared = false;
     }
 }
 
 impl Instances {
     fn edit(&mut self) -> &mut Vec<VerilogADevice> {
+        self.fixed.compared = false;
+        self.evaluating()
+    }
+
+    /// As [`Self::edit`], for a caller that only evaluates the instances or
+    /// moves on what a `ddt` left: nothing a kept stamp is made from.
+    fn evaluating(&mut self) -> &mut Vec<VerilogADevice> {
         self.small_signal.forget();
         self.noise.forget();
         self.stimulus.forget();
@@ -354,7 +459,8 @@ impl Instances {
     }
 
     /// Evaluate at `solution` every instance that is not already as an
-    /// evaluation there leaves it.
+    /// evaluation there leaves it. One whose stamp is kept has nothing to
+    /// evaluate.
     fn evaluate(&mut self, solution: &[Value]) -> Result<(), InstanceError> {
         let evaluate = |device: &mut VerilogADevice| {
             device
@@ -362,14 +468,22 @@ impl Instances {
                 .map_err(|error| (device.name.to_string(), error))
         };
         if !self.evaluated.stands_at(solution) {
-            self.edit().iter_mut().try_for_each(evaluate)?;
+            self.fixed.refresh(&mut self.devices, solution.len());
+            self.evaluating();
+            for (index, device) in self.devices.iter_mut().enumerate() {
+                if self.fixed.get(index).is_none() {
+                    evaluate(device)?;
+                }
+            }
             self.note_evaluation(solution);
             return Ok(());
         }
         #[cfg(debug_assertions)]
         for (index, device) in self.devices.iter().enumerate() {
             assert!(
-                self.evaluated.unrepeatable.contains(&index) || device.evaluation_stands(solution),
+                self.evaluated.unrepeatable.contains(&index)
+                    || self.fixed.get(index).is_some()
+                    || device.evaluation_stands(solution),
                 "a second evaluation of '{}' at one point differs from the first",
                 device.name
             );
@@ -883,14 +997,29 @@ impl VerilogADevices {
         }
     }
 
+    /// The instances whose module integrates a charge or a flux, for the
+    /// circuit to move on what each integral holds of the solved balance.
+    pub(crate) fn iter_charged_mut(&mut self) -> impl Iterator<Item = &mut VerilogADevice> {
+        self.devices
+            .evaluating()
+            .iter_mut()
+            .filter(|device| device.dynamic_charge_count() > 0)
+    }
+
     /// Update voltages for all devices
     pub fn update_all_voltages(&mut self, circuit_voltages: &[Value]) {
         // Evaluated there, every instance holds these voltages already.
         if self.devices.evaluated.stands_at(circuit_voltages) {
             return;
         }
-        for device in self.devices.edit() {
-            device.update_all_voltages(circuit_voltages);
+        self.devices
+            .fixed
+            .refresh(&mut self.devices.devices, circuit_voltages.len());
+        self.devices.evaluating();
+        for (index, device) in self.devices.devices.iter_mut().enumerate() {
+            if self.devices.fixed.get(index).is_none() {
+                device.update_all_voltages(circuit_voltages);
+            }
         }
     }
 
@@ -916,7 +1045,30 @@ impl VerilogADevices {
                 .first()
                 .is_some_and(|device| !device.takes_time_step());
         if !self.newton_models_current {
-            for device in self.devices.edit() {
+            let instances = &mut self.devices;
+            instances.evaluating();
+            instances
+                .fixed
+                .refresh(&mut instances.devices, circuit_voltages.len());
+            for (index, device) in instances.devices.iter_mut().enumerate() {
+                if let Some((matrix, sources)) = instances.fixed.get(index) {
+                    #[cfg(debug_assertions)]
+                    if let Some(difference) =
+                        device.fixed_stamp_disagreement(circuit_voltages, matrix, sources)
+                    {
+                        panic!(
+                            "the stamp kept for '{}' is stale: {difference}",
+                            device.name
+                        );
+                    }
+                    for &(row, column, value) in matrix {
+                        matrix_add(row, column, value);
+                    }
+                    for &(row, value) in sources {
+                        rhs_add(row, value);
+                    }
+                    continue;
+                }
                 device
                     .try_stamp_with_mode(circuit_voltages, &mut matrix_add, &mut rhs_add, mode)
                     .map_err(|error| stamp_failure(device, circuit_voltages, &error))?;
@@ -1362,13 +1514,20 @@ mod repeated_evaluation_tests {
     use rspice_veriloga::vm::{IntegrationCoefficients, VerilogAEvaluationMode};
 
     fn instance(name: &str, body: &str) -> VerilogADevice {
-        let source = format!(
-            "module m(p, n); inout p, n; electrical p, n; analog I(p, n) <+ {body}; endmodule"
-        );
+        compiled(
+            name,
+            &format!(
+                "module m(p, n); inout p, n; electrical p, n; parameter real r = 1.0;
+                analog I(p, n) <+ {body}; endmodule"
+            ),
+        )
+    }
+
+    fn compiled(name: &str, source: &str) -> VerilogADevice {
         let compiler = Compiler::default();
-        let model = compiler.compile(&source).expect("compile the fixture");
+        let model = compiler.compile(source).expect("compile the fixture");
         let artifact = compiler
-            .compile_canonical_ir(&source)
+            .compile_canonical_ir(source)
             .expect("canonical IR of the fixture");
         let mut device =
             VerilogADevice::try_new_with_canonical_ir(name, model, &artifact, &[1, 0]).unwrap();
@@ -1600,6 +1759,160 @@ mod repeated_evaluation_tests {
                 devices.validate_timestep_acceptance().unwrap();
                 devices.apply_validated_timestep_acceptance();
             }
+        }
+    }
+
+    fn step(devices: &mut VerilogADevices, point: f64) -> Stamp {
+        let mut stamp = (Vec::new(), Vec::new());
+        devices
+            .try_stamp_all_with_mode(
+                &[point],
+                |row, column, value| stamp.0.push((row, column, value.to_bits())),
+                |row, value| stamp.1.push((row, value)),
+                VerilogAEvaluationMode::NewtonLimited,
+            )
+            .unwrap();
+        stamp
+    }
+
+    type Stamp = (Vec<(usize, usize, u64)>, Vec<(usize, f64)>);
+
+    /// The instances stamped from one evaluation, and no others: a module
+    /// that integrates, reads the time, keeps an unknown in a variable, waits,
+    /// filters or limits is evaluated wherever it is stamped.
+    #[test]
+    fn only_a_module_no_unknown_and_no_step_changes_keeps_its_stamp() {
+        for (body, kept) in [
+            ("V(p, n) / 1.0e3", true),
+            ("1.0e-3 * V(p, n) - 2.0e-3 * (V(p, n) - 1.0)", true),
+            (
+                "$simparam(\"gmin\", 0.0) * V(p, n) + 1.0e-6 * $temperature",
+                true,
+            ),
+            ("analysis(\"tran\") ? 1.0e-3 * V(p, n) : 0.0", true),
+            ("$param_given(r) ? 2.0e-3 : V(p, n) / exp(r)", true),
+            ("(V(p, n) > 0.0 ? 1.0e-3 : 2.0e-3) * 0.5", false),
+            ("2.0e-3", true),
+            ("1.0e-3 * V(p, n) + ddt(1.0e-12 * V(p, n))", false),
+            ("idt(1.0e-3 * V(p, n), 0.0)", false),
+            ("1.0e-3 * V(p, n) + $abstime", false),
+            ("1.0e-3 * V(p, n) * V(p, n)", false),
+            ("V(p, n) > 0.0 ? 1.0e-3 * V(p, n) : 0.0", false),
+            ("1.0e-3 * exp(V(p, n))", false),
+            ("1.0e-3 * abs(V(p, n))", false),
+            ("1.0e-3 * slew(V(p, n), 1.0e8, -1.0e8)", false),
+            ("1.0e-3 * transition(V(p, n) > 0.25, 0.0, 1.0e-9)", false),
+            ("1.0e-3 * absdelay(V(p, n), 1.0e-9)", false),
+            ("1.0e-3 * laplace_nd(V(p, n), {1.0}, {1.0, 1.0e-9})", false),
+            ("1.0e-3 * $limit(V(p, n), \"pnjlim\", 0.025, 0.6)", false),
+        ] {
+            let mut devices = VerilogADevices::new();
+            devices.add(instance("x1", body));
+            assert_eq!(devices.devices.devices[0].stamp_is_fixed(), kept, "{body}");
+            if kept {
+                step(&mut devices, 0.3);
+                assert!(devices.devices.fixed.get(0).is_some(), "{body}");
+            }
+        }
+    }
+
+    /// Everything the stamp of a linear module is made from, changed one at a
+    /// time: the next stamp is what an instance evaluated there finds, to the
+    /// rounding of its source, and a copy put back brings the old one back.
+    #[test]
+    fn a_kept_stamp_follows_everything_it_is_made_from() {
+        let source = "module m(p, n); inout p, n; electrical p, n;
+            parameter real r = 1000.0; parameter real i0 = 0.0;
+            analog begin
+                I(p, n) <+ V(p, n) / r * (1.0 + 1.0e-3 * $temperature) * $mfactor;
+                I(p, n) <+ i0 + $vt + $simparam(\"gmin\", 0.0) * V(p, n);
+                I(p, n) <+ $param_given(i0) ? 1.0e-3 : 2.0e-3;
+                I(p, n) <+ analysis(\"tran\") ? 3.0e-3 : 4.0e-3;
+                if (analysis(\"static\")) I(p, n) <+ 5.0e-3;
+            end
+            endmodule";
+        let mut devices = VerilogADevices::new();
+        devices.add(compiled("x1", source));
+        let mut gmin = rspice_veriloga_runtime::GeneratedSimulationParameters::new();
+        gmin.set_gmin(1.0e-3);
+        type Change = Box<dyn Fn(&mut VerilogADevice)>;
+        let changes: [(&str, Change); 9] = [
+            ("nothing", Box::new(|_| {})),
+            (
+                "a parameter",
+                Box::new(|device| assert!(device.set_parameter("r", 500.0))),
+            ),
+            (
+                "a parameter given",
+                Box::new(|device| assert!(device.set_parameter("i0", 4.0e-3))),
+            ),
+            (
+                "the temperature",
+                Box::new(|device| device.set_temperature(400.0)),
+            ),
+            (
+                "the thermal voltage",
+                Box::new(|device| device.try_set_thermal_voltage_per_kelvin(1.0e-4).unwrap()),
+            ),
+            (
+                "gmin",
+                Box::new(move |device| device.set_simulation_parameters(gmin)),
+            ),
+            (
+                "the multiplicity",
+                Box::new(|device| device.set_multiplicity(3.0)),
+            ),
+            (
+                "the last step",
+                Box::new(|device| device.try_set_analysis_step(false, true).unwrap()),
+            ),
+            (
+                "the time and the step",
+                Box::new(|device| {
+                    device.try_set_time(7.0e-9).unwrap();
+                    device.try_set_timestep(0.3e-9).unwrap();
+                }),
+            ),
+        ];
+        for (name, change) in &changes {
+            let before = devices.clone();
+            let first = step(&mut devices, 0.3);
+            devices.iter_mut().for_each(change);
+            let found = step(&mut devices, 0.7);
+            assert!(devices.devices.fixed.get(0).is_some(), "{name}");
+            let mut evaluated = (Vec::new(), Vec::new());
+            devices.devices.devices[0]
+                .clone()
+                .try_stamp(
+                    &[0.7],
+                    |row, column, value| evaluated.0.push((row, column, value.to_bits())),
+                    |row, value| evaluated.1.push((row, value)),
+                )
+                .unwrap();
+            assert_eq!(found.0, evaluated.0, "{name}");
+            assert_eq!(found.1.len(), evaluated.1.len(), "{name}");
+            for ((row, kept), (evaluated_row, value)) in found.1.iter().zip(&evaluated.1) {
+                assert_eq!(row, evaluated_row, "{name}");
+                // The evaluated source is what is left of the current less the
+                // conductances' share of it: a handful of sums, each rounded
+                // to half a unit of the last place of these terms.
+                let terms = (evaluated.0.iter())
+                    .filter(|entry| entry.0 == *row)
+                    .map(|entry| (f64::from_bits(entry.2) * 0.7).abs())
+                    .sum::<f64>()
+                    + kept.abs();
+                assert!(
+                    (kept - value).abs() <= 8.0 * f64::EPSILON * terms,
+                    "{name}: {kept} for {value}"
+                );
+            }
+            assert_eq!(
+                found == first,
+                ["nothing", "the last step", "the time and the step"].contains(name),
+                "{name}"
+            );
+            devices.roll_back(before);
+            assert_eq!(step(&mut devices, 0.7), first, "{name} taken back");
         }
     }
 }
