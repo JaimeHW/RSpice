@@ -73,10 +73,17 @@ struct LuWorkspace {
 /// checks. Each row retains ascending-column order, exactly matching the
 /// arithmetic order of the former column-major scatter walk.
 struct ResidualLayout {
+    ncols: usize,
     row_ptr: Vec<usize>,
     col_idx: Vec<usize>,
     csc_idx: Vec<usize>,
+    /// Bounds of the rows a thread takes at a time: about
+    /// [`ENTRIES_PER_BATCH`] entries.
+    batches: Vec<usize>,
 }
+
+/// Entries that keep a thread busy for as long as handing them out pays.
+const ENTRIES_PER_BATCH: usize = 2048;
 
 impl ResidualLayout {
     fn from_csc(csc: &SymbolicSparseColMat<usize>) -> Self {
@@ -102,12 +109,54 @@ impl ResidualLayout {
                 csc_idx[position] = index;
             }
         }
+        let mut batches = vec![0];
+        let mut first = 0;
+        for row in 1..nrows {
+            if row_ptr[row] - row_ptr[first] >= ENTRIES_PER_BATCH {
+                batches.push(row);
+                first = row;
+            }
+        }
+        batches.push(nrows);
         Self {
+            ncols: csc.ncols(),
             row_ptr,
             col_idx,
             csc_idx,
+            batches,
         }
     }
+
+    /// The rows of each batch with their part of `values`.
+    fn split<'a>(
+        &'a self,
+        mut values: &'a mut [Value],
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, &'a mut [Value])> {
+        self.batches.windows(2).map(move |bounds| {
+            let (own, rest) = std::mem::take(&mut values).split_at_mut(bounds[1] - bounds[0]);
+            values = rest;
+            (bounds[0]..bounds[1], own)
+        })
+    }
+}
+
+/// Run `work` where a fused multiply-add is one instruction instead of a call
+/// that computes the same bits. No other operation is fused.
+#[inline(always)]
+fn with_fused_multiply_add<R>(work: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2,fma")]
+        fn fused<R>(work: impl FnOnce() -> R) -> R {
+            work()
+        }
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: the processor has both features the call requires.
+            return unsafe { fused(work) };
+        }
+    }
+    work()
 }
 
 //=============================================================================
@@ -413,9 +462,6 @@ pub struct StaticMatrix {
     /// but keeping its buffer makes even ill-scaled repeated solves allocation
     /// free after the first accepted system.
     klu_correction_scratch: Vec<Value>,
-    /// Low component of the double-double Newton correction RHS. The high
-    /// component is written directly into the caller-owned output buffer.
-    correction_rhs_lo_scratch: Vec<Value>,
     /// The positions [`Self::add`] found in the last assembly of the live
     /// values and of a probe's, in call order.
     add_sequences: [AddSequence; 2],
@@ -1294,6 +1340,7 @@ fn componentwise_backward_error(
     operation: RealSolveOp,
 ) -> Result<BackwardError, SolverError> {
     componentwise_backward_error_impl(
+        None,
         csc,
         None,
         values,
@@ -1351,6 +1398,7 @@ fn componentwise_backward_error_with_layout_and_floors(
     operation: RealSolveOp,
 ) -> Result<BackwardError, SolverError> {
     componentwise_backward_error_impl(
+        None,
         csc,
         Some(residual_layout),
         values,
@@ -1367,6 +1415,7 @@ fn componentwise_backward_error_with_layout_and_floors(
 
 #[allow(clippy::too_many_arguments)]
 fn componentwise_backward_error_impl(
+    team: Option<&crate::SharedTeam>,
     csc: &SymbolicSparseColMat<usize>,
     residual_layout: Option<&ResidualLayout>,
     values: &[Value],
@@ -1390,6 +1439,7 @@ fn componentwise_backward_error_impl(
         ));
     }
     let fast = fast_componentwise_backward_error(
+        team,
         csc,
         residual_layout,
         values,
@@ -1624,8 +1674,77 @@ fn refine_cancelled_solution(
 /// accepted only when its rounding-error upper bound still fits inside the
 /// shared backward-error tolerance; borderline systems fall through to the
 /// double-double implementation below.
+/// The equations `values * solution = rhs`, row by row.
+struct NormalRows<'a> {
+    layout: &'a ResidualLayout,
+    values: &'a [Value],
+    solution: &'a [Value],
+    rhs: &'a [Value],
+    denominator_floor: Option<&'a [Value]>,
+}
+
+impl NormalRows<'_> {
+    /// The worst error of `rows`, whose residuals, denominators and counts of
+    /// nonzeros the slices take.
+    fn backward_error(
+        &self,
+        rows: std::ops::Range<usize>,
+        residual: &mut [Value],
+        denominator: &mut [Value],
+        row_nnz: &mut [usize],
+    ) -> Result<BackwardError, SolverError> {
+        let layout = self.layout;
+        let mut error: Value = 0.0;
+        let mut acceptance_ratio: Value = 0.0;
+        for (local, row) in rows.enumerate() {
+            let rhs_value = self.rhs[row];
+            if !rhs_value.is_finite() {
+                return Err(SolverError::Overflow);
+            }
+            let mut row_residual = rhs_value;
+            let mut row_denominator = rhs_value.abs();
+            let mut nonzeros = 0usize;
+            for position in layout.row_ptr[row]..layout.row_ptr[row + 1] {
+                let value = self.values[layout.csc_idx[position]];
+                let x = self.solution[layout.col_idx[position]];
+                let term = value * x;
+                let magnitude = value.abs() * x.abs();
+                if !term.is_finite() || !magnitude.is_finite() {
+                    return Err(SolverError::Overflow);
+                }
+                if value != 0.0 {
+                    nonzeros = nonzeros.saturating_add(1);
+                }
+                row_residual -= term;
+                row_denominator = (row_denominator + magnitude).min(Value::MAX);
+            }
+            residual[local] = row_residual;
+            denominator[local] = row_denominator;
+            row_nnz[local] = nonzeros;
+
+            let safe1 = (nonzeros.saturating_add(1) as Value) * Value::MIN_POSITIVE;
+            let residual_abs = row_residual.abs();
+            if !residual_abs.is_finite() || !row_denominator.is_finite() {
+                return Err(SolverError::Overflow);
+            }
+            let rounding_bound = 4.0 * (nonzeros.saturating_add(1) as Value) * Value::EPSILON;
+            let scale = row_denominator.max(self.denominator_floor.map_or(0.0, |floor| floor[row]));
+            let row_error = residual_abs / scale.max(safe1);
+            let certified_error = row_error + rounding_bound;
+            error = error.max(row_error);
+            acceptance_ratio =
+                acceptance_ratio.max(certified_error / backward_error_tolerance(nonzeros));
+        }
+        Ok(BackwardError {
+            componentwise: error,
+            acceptance_ratio,
+        })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fast_componentwise_backward_error(
+    team: Option<&crate::SharedTeam>,
     csc: &SymbolicSparseColMat<usize>,
     residual_layout: Option<&ResidualLayout>,
     values: &[Value],
@@ -1659,51 +1778,41 @@ fn fast_componentwise_backward_error(
         residual.resize(nrows, 0.0);
         denominator.resize(nrows, 0.0);
         row_nnz.resize(nrows, 0);
-        let mut error: Value = 0.0;
-        let mut acceptance_ratio: Value = 0.0;
-        for row in 0..nrows {
-            let rhs_value = rhs[row];
-            if !rhs_value.is_finite() {
-                return Err(SolverError::Overflow);
-            }
-            let mut row_residual = rhs_value;
-            let mut row_denominator = rhs_value.abs();
-            let mut nonzeros = 0usize;
-            for position in layout.row_ptr[row]..layout.row_ptr[row + 1] {
-                let value = values[layout.csc_idx[position]];
-                let x = solution[layout.col_idx[position]];
-                let term = value * x;
-                let magnitude = value.abs() * x.abs();
-                if !term.is_finite() || !magnitude.is_finite() {
-                    return Err(SolverError::Overflow);
-                }
-                if value != 0.0 {
-                    nonzeros = nonzeros.saturating_add(1);
-                }
-                row_residual -= term;
-                row_denominator = (row_denominator + magnitude).min(Value::MAX);
-            }
-            residual[row] = row_residual;
-            denominator[row] = row_denominator;
-            row_nnz[row] = nonzeros;
-
-            let safe1 = (nonzeros.saturating_add(1) as Value) * Value::MIN_POSITIVE;
-            let residual_abs = row_residual.abs();
-            if !residual_abs.is_finite() || !row_denominator.is_finite() {
-                return Err(SolverError::Overflow);
-            }
-            let rounding_bound = 4.0 * (nonzeros.saturating_add(1) as Value) * Value::EPSILON;
-            let scale = row_denominator.max(denominator_floor.map_or(0.0, |floor| floor[row]));
-            let row_error = residual_abs / scale.max(safe1);
-            let certified_error = row_error + rounding_bound;
-            error = error.max(row_error);
-            acceptance_ratio =
-                acceptance_ratio.max(certified_error / backward_error_tolerance(nonzeros));
+        let rows = NormalRows {
+            layout,
+            values,
+            solution,
+            rhs,
+            denominator_floor,
+        };
+        let Some(team) = team.filter(|_| layout.batches.len() > 2) else {
+            return rows.backward_error(0..nrows, residual, denominator, row_nnz);
+        };
+        let mut nonzeros = row_nnz.as_mut_slice();
+        let mut batches: Vec<_> = (layout.split(residual).zip(layout.split(denominator)))
+            .map(|((rows, residual), (_, denominator))| {
+                let (own, rest) = std::mem::take(&mut nonzeros).split_at_mut(rows.len());
+                nonzeros = rest;
+                let unknown = Err(SolverError::Overflow);
+                (rows, residual, denominator, own, unknown)
+            })
+            .collect();
+        team.lock().for_each_mut(
+            &mut batches,
+            |_, (range, residual, denominator, nonzeros, outcome)| {
+                *outcome = rows.backward_error(range.clone(), residual, denominator, nonzeros);
+            },
+        );
+        let mut worst = BackwardError {
+            componentwise: 0.0,
+            acceptance_ratio: 0.0,
+        };
+        for (.., outcome) in batches {
+            let batch = outcome?;
+            worst.componentwise = worst.componentwise.max(batch.componentwise);
+            worst.acceptance_ratio = worst.acceptance_ratio.max(batch.acceptance_ratio);
         }
-        return Ok(BackwardError {
-            componentwise: error,
-            acceptance_ratio,
-        });
+        return Ok(worst);
     }
 
     residual.resize(nrows, 0.0);
@@ -2019,33 +2128,27 @@ fn compensated_componentwise_backward_error(
     })
 }
 
-struct CorrectionRhsWorkspace<'a> {
-    correction: &'a mut Vec<Value>,
-    low_components: &'a mut Vec<Value>,
-}
-
+/// `rhs - values * iterate`, every row accumulated as a double-double
+/// expansion.
+///
 /// `values_lo` holds the stamps' rounding remainders while the matrix keeps
 /// them: a residual of the rounded sums alone misses the conductance a large
 /// diagonal rounded away, and Newton settles on that rounded circuit however
 /// exactly it solves for each correction.
+#[allow(clippy::too_many_arguments)]
 fn fill_correction_rhs(
-    csc: &SymbolicSparseColMat<usize>,
+    team: &crate::SharedTeam,
+    layout: &ResidualLayout,
     values: &[Value],
     values_lo: Option<&[Value]>,
     rhs: &[Value],
     iterate: &[Value],
-    workspace: CorrectionRhsWorkspace<'_>,
+    correction: &mut Vec<Value>,
 ) -> Result<(), SolverError> {
-    let CorrectionRhsWorkspace {
-        correction,
-        low_components: correction_lo,
-    } = workspace;
-    let (nrows, ncols) = (csc.nrows(), csc.ncols());
+    let (nrows, ncols) = (layout.row_ptr.len() - 1, layout.ncols);
     if rhs.len() != nrows || iterate.len() != ncols {
         return Err(SolverError::InvalidCircuit(format!(
-            "Correction system requires RHS/iterate dimensions {} and {}, got {} and {}",
-            nrows,
-            ncols,
+            "Correction system requires RHS/iterate dimensions {nrows} and {ncols}, got {} and {}",
             rhs.len(),
             iterate.len()
         )));
@@ -2054,52 +2157,58 @@ fn fill_correction_rhs(
         return Err(SolverError::Overflow);
     }
 
-    correction.clear();
-    correction.extend_from_slice(rhs);
-    correction_lo.resize(nrows, 0.0);
-    correction_lo.fill(0.0);
-    let col_ptr = csc.col_ptr();
-    let row_idx = csc.row_idx();
-    for col in 0..ncols {
-        let x = iterate[col];
-        for index in col_ptr[col]..col_ptr[col + 1] {
-            let value = values[index];
-            if !value.is_finite() {
-                return Err(SolverError::Overflow);
+    let fill = |rows: std::ops::Range<usize>, correction: &mut [Value]| {
+        let mut finite = true;
+        for (row, correction) in rows.zip(correction) {
+            let positions = layout.row_ptr[row]..layout.row_ptr[row + 1];
+            let columns = &layout.col_idx[positions.clone()];
+            let indices = &layout.csc_idx[positions];
+            let (mut hi, mut lo) = (rhs[row], 0.0);
+            for (&column, &index) in columns.iter().zip(indices) {
+                let (value, x) = (values[index], iterate[column]);
+                let product_hi = (-value) * x;
+                let product_lo = (-value).mul_add(x, -product_hi);
+                let sum = hi + product_hi;
+                let virtual_addend = sum - hi;
+                let sum_error = (hi - (sum - virtual_addend)) + (product_hi - virtual_addend);
+                let tail = lo + product_lo + sum_error;
+                hi = sum + tail;
+                lo = tail - (hi - sum);
             }
-            let row = row_idx[index];
-            let product_hi = (-value) * x;
-            let product_lo = (-value).mul_add(x, -product_hi);
-            let sum = correction[row] + product_hi;
-            let virtual_addend = sum - correction[row];
-            let sum_error =
-                (correction[row] - (sum - virtual_addend)) + (product_hi - virtual_addend);
-            let tail = correction_lo[row] + product_lo + sum_error;
-            let refined = sum + tail;
-            correction_lo[row] = tail - (refined - sum);
-            correction[row] = refined;
-        }
-    }
-    if let Some(values_lo) = values_lo {
-        // Each remainder is below its sum's last bit, so its product joins
-        // the low component directly.
-        for col in 0..ncols {
-            let x = iterate[col];
-            for index in col_ptr[col]..col_ptr[col + 1] {
-                let remainder = values_lo[index];
-                if remainder != 0.0 {
-                    correction_lo[row_idx[index]] -= remainder * x;
+            if let Some(values_lo) = values_lo {
+                // Each remainder is below its sum's last bit, so its product
+                // joins the low component directly.
+                for (&column, &index) in columns.iter().zip(indices) {
+                    let remainder = values_lo[index];
+                    if remainder != 0.0 {
+                        lo -= remainder * iterate[column];
+                    }
                 }
             }
+            // A value that is not finite leaves a sum that is not.
+            *correction = hi + lo;
+            finite &= correction.is_finite();
         }
+        finite
+    };
+    correction.resize(nrows, 0.0);
+    let finite = if layout.batches.len() > 2 {
+        let mut batches: Vec<_> = (layout.split(correction))
+            .map(|(rows, correction)| (rows, correction, false))
+            .collect();
+        team.lock()
+            .for_each_mut(&mut batches, |_, (rows, correction, finite)| {
+                *finite = with_fused_multiply_add(|| fill(rows.clone(), correction));
+            });
+        batches.iter().all(|(.., finite)| *finite)
+    } else {
+        with_fused_multiply_add(|| fill(0..nrows, correction))
+    };
+    if finite {
+        Ok(())
+    } else {
+        Err(SolverError::Overflow)
     }
-    for (hi, &lo) in correction.iter_mut().zip(correction_lo.iter()) {
-        *hi += lo;
-    }
-    if correction.iter().any(|value| !value.is_finite()) {
-        return Err(SolverError::Overflow);
-    }
-    Ok(())
 }
 
 impl StaticMatrix {
@@ -2167,7 +2276,6 @@ impl StaticMatrix {
             residual_row_nnz_scratch: Vec::new(),
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
-            correction_rhs_lo_scratch: Vec::new(),
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
@@ -2353,7 +2461,6 @@ impl StaticMatrix {
             residual_row_nnz_scratch: Vec::new(),
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
-            correction_rhs_lo_scratch: Vec::new(),
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
@@ -4299,26 +4406,22 @@ impl StaticMatrix {
     ) -> Result<Vec<Value>, SolverError> {
         self.check_stamping_error()?;
         let mut correction = Vec::with_capacity(self.nrows);
-        let mut correction_lo = Vec::with_capacity(self.nrows);
         fill_correction_rhs(
-            self.csc.as_ref(),
+            &self.team,
+            &self.residual_layout,
             &self.values,
             self.residual_reads_remainders()
                 .then_some(self.values_lo.as_slice()),
             rhs,
             iterate,
-            CorrectionRhsWorkspace {
-                correction: &mut correction,
-                low_components: &mut correction_lo,
-            },
+            &mut correction,
         )?;
         Ok(correction)
     }
 
     /// Allocation-free form of [`Self::correction_rhs`].
     ///
-    /// `correction` and the matrix-owned double-double low component retain
-    /// their capacity across Newton iterations.
+    /// `correction` retains its capacity across Newton iterations.
     pub fn correction_rhs_into(
         &mut self,
         rhs: &[Value],
@@ -4334,15 +4437,13 @@ impl StaticMatrix {
             .residual_reads_remainders()
             .then_some(self.values_lo.as_slice());
         fill_correction_rhs(
-            self.csc.as_ref(),
+            &self.team,
+            &self.residual_layout,
             &self.values,
             values_lo,
             rhs,
             iterate,
-            CorrectionRhsWorkspace {
-                correction,
-                low_components: &mut self.correction_rhs_lo_scratch,
-            },
+            correction,
         )
     }
 
@@ -4864,12 +4965,14 @@ impl StaticMatrix {
             );
             return Ok(true);
         }
-        let mut backward_error = match componentwise_backward_error_with_layout(
+        let mut backward_error = match componentwise_backward_error_impl(
+            Some(team),
             csc,
-            residual_layout,
+            Some(residual_layout),
             values,
             solution,
             rhs,
+            None,
             residual_scratch,
             residual_gross_scratch,
             residual_compensation_scratch,
@@ -9264,7 +9367,7 @@ mod tests {
     }
 
     #[test]
-    fn correction_rhs_into_reuses_both_double_double_buffers() {
+    fn correction_rhs_into_reuses_its_buffer() {
         let mut matrix = StaticMatrix::from_triplets(
             2,
             2,
@@ -9278,14 +9381,75 @@ mod tests {
             .unwrap();
         assert_eq!(correction, vec![0.75, -0.25]);
         let output_capacity = correction.capacity();
-        let low_capacity = matrix.correction_rhs_lo_scratch.capacity();
 
         matrix
             .correction_rhs_into(&[12.0, 16.0], &[1.5, 4.5], &mut correction)
             .unwrap();
         assert_eq!(correction, vec![1.5, -0.5]);
         assert_eq!(correction.capacity(), output_capacity);
-        assert_eq!(matrix.correction_rhs_lo_scratch.capacity(), low_capacity);
+    }
+
+    /// The certificate and the correction right-hand side are the same bits
+    /// for every size of team, and a row that overflows refuses both.
+    #[test]
+    fn passes_over_the_rows_do_not_depend_on_the_team() {
+        let n = 3000;
+        let mut triplets = Vec::new();
+        for row in 0..n {
+            for step in [0, 1, 7, 40] {
+                let column = (row * 3 + step * step) % n;
+                let value = 1.0 / (1 + (row * 31 + step * 17) % 97) as Value - 0.3;
+                triplets.push((row, column, value));
+            }
+        }
+        let mut matrix = StaticMatrix::from_triplets(n, n, &triplets).unwrap();
+        assert!(matrix.residual_layout.batches.len() > 4);
+        let iterate: Vec<Value> = (0..n).map(|row| (row % 13) as Value / 7.0 - 0.9).collect();
+        let rhs: Vec<Value> = (0..n).map(|row| (row % 29) as Value / 11.0).collect();
+
+        let check = |matrix: &mut StaticMatrix, workers: usize| {
+            let team = crate::SharedTeam::new(workers);
+            matrix.set_team(team.clone());
+            let (mut correction, mut residual, mut denominator) = (vec![], vec![], vec![]);
+            let mut nonzeros = Vec::new();
+            let corrected = matrix.correction_rhs_into(&rhs, &iterate, &mut correction);
+            let error = fast_componentwise_backward_error(
+                (workers > 1).then_some(&team),
+                &matrix.csc,
+                Some(&matrix.residual_layout),
+                &matrix.values,
+                &iterate,
+                &rhs,
+                None,
+                &mut residual,
+                &mut denominator,
+                &mut nonzeros,
+                RealSolveOp::Normal,
+            );
+            let bits = |values: Vec<Value>| -> Vec<u64> {
+                values.into_iter().map(Value::to_bits).collect()
+            };
+            let error = error.map(|error| {
+                (
+                    error.componentwise.to_bits(),
+                    error.acceptance_ratio.to_bits(),
+                )
+            });
+            let vectors = (bits(correction), bits(residual), bits(denominator));
+            (corrected.is_ok(), error.ok(), vectors, nonzeros)
+        };
+        let expected = check(&mut matrix, 1);
+        assert!(expected.0 && expected.1.is_some());
+        for workers in [2, 5] {
+            assert!(check(&mut matrix, workers) == expected);
+        }
+        let last = matrix.values.len() - 1;
+        matrix.values[last] = Value::MAX;
+        matrix.values[0] = Value::INFINITY;
+        for workers in [1, 3] {
+            let refused = check(&mut matrix, workers);
+            assert!(!refused.0 && refused.1.is_none());
+        }
     }
 
     #[test]
@@ -10470,6 +10634,7 @@ mod tests {
             for (column, &ratio) in ratios.iter().enumerate() {
                 let span = column * 3..column * 3 + 3;
                 match fast_componentwise_backward_error(
+                    None,
                     &matrix.csc,
                     Some(&matrix.residual_layout),
                     &matrix.values,
