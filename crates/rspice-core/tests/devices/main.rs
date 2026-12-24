@@ -30,6 +30,7 @@ mod electronic_load;
 mod functional_parts;
 mod generic_switch;
 mod hfet2_native;
+mod hot_diodes;
 mod inductor_geometry;
 mod inductor_transient;
 #[allow(clippy::excessive_precision)]

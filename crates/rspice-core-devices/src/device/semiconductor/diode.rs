@@ -1065,6 +1065,12 @@ impl Diode {
     /// RSW sidewall limits on `NS·vt` and its own `tVcritSW`, and the bottom
     /// junction it leaves behind on the bottom saturation current alone
     /// (diotemp.c:201-207, dioload.c:303-304).
+    ///
+    /// A saturation current past `vte/sqrt(2)` amperes puts the bias of
+    /// largest curvature below zero. The limiters take the logarithm of any
+    /// candidate above `Vcrit` coming from a bias at or below zero, so they
+    /// answered an infinite voltage to a junction at rest. Such a junction is
+    /// limited from zero bias up, as the BJT's is.
     fn limiter_thermal_and_critical_voltages(&self) -> (Value, Value) {
         let (emission, saturation) = match self.sidewall_role {
             DiodeSidewallRole::Combined => (self.n, self.vcrit_saturation_current()),
@@ -1076,7 +1082,7 @@ impl Diode {
         };
         let vte = emission * self.vt;
         let vcrit = vte * (vte / (std::f64::consts::SQRT_2 * saturation.max(1e-300))).ln();
-        (vte, vcrit)
+        (vte, vcrit.max(0.0))
     }
 
     #[doc(hidden)]
@@ -3687,6 +3693,30 @@ mod tests {
             second > vcrit && second < 5.0,
             "the second iterate must limit away from tVcrit={vcrit}, found {second}"
         );
+    }
+
+    /// Past `vte/sqrt(2)` amperes of saturation current `tVcrit` is negative,
+    /// and a junction at rest came back from the limiter at minus infinity.
+    #[test]
+    fn a_junction_that_conducts_siemens_at_rest_is_limited_from_zero_bias() {
+        for xyce in [false, true] {
+            for is in [1.0, 1.0e10, 1.0e30] {
+                let mut diode = test_diode();
+                diode.set_xyce_compatibility(xyce);
+                diode.is = is;
+                diode.n = 0.1;
+                let label = format!("IS={is:e}, Xyce {xyce}");
+                let (opening, _, _) = diode.limited_linearization(-0.5);
+                assert_eq!(opening, 0.0, "{label} opens at zero bias");
+                for raw in [0.0, -1.0e-3, -5.0, 0.0, 1.0e-17, 0.4, 5.0, 0.0] {
+                    let (vd, id, gd) = diode.limited_linearization(raw);
+                    assert!(
+                        vd.is_finite() && id.is_finite() && gd.is_finite(),
+                        "{label} at {raw} V: vd={vd}, id={id}, gd={gd}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
