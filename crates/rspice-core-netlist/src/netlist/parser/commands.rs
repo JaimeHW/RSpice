@@ -9360,7 +9360,12 @@ R1 a 0 1k
                 },
             )
             .unwrap_or_else(|error| panic!("{dialect:?}: {error}"));
-            for (name, expected) in [("A", 6.0), ("B", 10.0), ("C", 4.0)] {
+            // Xyce reads x^2+1 as x XOR (2+1).
+            let b = match dialect {
+                crate::config::ExpressionDialect::Ngspice => 10.0,
+                crate::config::ExpressionDialect::Xyce => 0.0,
+            };
+            for (name, expected) in [("A", 6.0), ("B", b), ("C", 4.0)] {
                 let value = netlist.params.get(name).expect("parameter is defined");
                 assert!(
                     (value - expected).abs() < 1e-12,

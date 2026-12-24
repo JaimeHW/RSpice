@@ -354,7 +354,8 @@ impl ParameterResolver {
         params: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedExpression, ParameterResolutionError> {
-        let parsed = parse_expression_with_abort(expression, abort)
+        let parsed = params
+            .parse_expression_with_abort(expression, abort)
             .map_err(ExpressionEvaluationError::from)?;
         let mut program = PreparedExpression::compile_with_abort(&parsed, params, abort)?;
         let mut authoritative = HashSet::new();

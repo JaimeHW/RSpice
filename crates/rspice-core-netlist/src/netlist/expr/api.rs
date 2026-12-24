@@ -5,6 +5,7 @@
 //! and evaluate in one call for one-shot use. Each comes in a real-valued
 //! form and a `_complex` form; the real form takes the real component.
 
+use super::parser::OperatorSyntax;
 use super::*;
 
 //=============================================================================
@@ -13,18 +14,36 @@ use super::*;
 
 /// Parse a SPICE expression string into an AST
 pub fn parse_expression(input: &str) -> Result<Expr, ExprError> {
-    if let Some(parsed) = ParseMemo::recall(input) {
+    parse_with_syntax(input, OperatorSyntax::Spice)
+}
+
+impl ParamContext {
+    pub(crate) fn parse_expression(&self, input: &str) -> Result<Expr, ExprError> {
+        parse_with_syntax(input, self.operator_syntax())
+    }
+
+    pub(crate) fn parse_expression_with_abort(
+        &self,
+        input: &str,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<Expr, ParseExpressionWithAbortError> {
+        parse_with_syntax_and_abort(input, self.operator_syntax(), abort)
+    }
+}
+
+fn parse_with_syntax(input: &str, syntax: OperatorSyntax) -> Result<Expr, ExprError> {
+    if let Some(parsed) = ParseMemo::recall(input, syntax) {
         return parsed;
     }
-    let mut parser = ExprParser::new(input);
+    let mut parser = ExprParser::new(input).with_syntax(syntax);
     let parsed = parser.parse();
-    ParseMemo::retain(input, &parsed);
+    ParseMemo::retain(input, syntax, &parsed);
     parsed
 }
 
 /// The parse of every distinct expression text read while a [`ParseMemo`]
-/// scope is open on this thread, for each way of reading number suffixes.
-type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 2];
+/// scope is open on this thread, for each way of reading operators and suffixes.
+type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 4];
 
 thread_local! {
     static PARSED_TEXTS: std::cell::RefCell<Option<ParsedTexts>> =
@@ -36,7 +55,7 @@ thread_local! {
 /// Expanding a hierarchy evaluates one subcircuit body's value expressions
 /// once per instance; parsing the same text again for each instance made the
 /// parse, not the evaluation, most of a large hierarchical deck's expansion.
-/// A parse depends only on the text and on how this thread reads number
+/// A parse depends only on the text, operators and number
 /// suffixes, so a remembered parse is the parse. The memo is this thread's
 /// alone and is dropped with the outermost scope.
 pub(crate) struct ParseMemo {
@@ -57,21 +76,21 @@ impl ParseMemo {
         Self { outermost }
     }
 
-    fn recall(input: &str) -> Option<Result<Expr, ExprError>> {
+    fn recall(input: &str, syntax: OperatorSyntax) -> Option<Result<Expr, ExprError>> {
         let suffixes = usize::from(crate::spice_number::reading_numbers_as_ngspice());
         PARSED_TEXTS.with(|texts| {
             texts
                 .borrow()
                 .as_ref()
-                .and_then(|texts| texts[suffixes].get(input).cloned())
+                .and_then(|texts| texts[2 * syntax as usize + suffixes].get(input).cloned())
         })
     }
 
-    fn retain(input: &str, parsed: &Result<Expr, ExprError>) {
+    fn retain(input: &str, syntax: OperatorSyntax, parsed: &Result<Expr, ExprError>) {
         let suffixes = usize::from(crate::spice_number::reading_numbers_as_ngspice());
         PARSED_TEXTS.with(|texts| {
             if let Some(texts) = texts.borrow_mut().as_mut() {
-                texts[suffixes].insert(input.into(), parsed.clone());
+                texts[2 * syntax as usize + suffixes].insert(input.into(), parsed.clone());
             }
         });
     }
@@ -97,15 +116,23 @@ pub fn parse_expression_with_abort(
     input: &str,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<Expr, ParseExpressionWithAbortError> {
-    if let Some(parsed) = ParseMemo::recall(input) {
+    parse_with_syntax_and_abort(input, OperatorSyntax::Spice, abort)
+}
+
+fn parse_with_syntax_and_abort(
+    input: &str,
+    syntax: OperatorSyntax,
+    abort: &dyn crate::abort_signal::AbortSignal,
+) -> Result<Expr, ParseExpressionWithAbortError> {
+    if let Some(parsed) = ParseMemo::recall(input, syntax) {
         return parsed.map_err(ParseExpressionWithAbortError::Parse);
     }
-    let mut parser = ExprParser::with_abort(input, abort);
+    let mut parser = ExprParser::with_abort(input, abort).with_syntax(syntax);
     let result = parser.parse();
     if parser.was_aborted() {
         Err(ParseExpressionWithAbortError::Aborted)
     } else {
-        ParseMemo::retain(input, &result);
+        ParseMemo::retain(input, syntax, &result);
         result.map_err(ParseExpressionWithAbortError::Parse)
     }
 }
@@ -117,7 +144,9 @@ pub fn parse_xyce_expression_with_abort(
     input: &str,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<Expr, ParseExpressionWithAbortError> {
-    let mut parser = ExprParser::with_abort(input, abort).with_colon_identifiers();
+    let mut parser = ExprParser::with_abort(input, abort)
+        .with_syntax(OperatorSyntax::Xyce)
+        .with_colon_identifiers();
     let result = parser.parse();
     if parser.was_aborted() {
         Err(ParseExpressionWithAbortError::Aborted)
@@ -157,13 +186,13 @@ pub fn parse_control_expression_with_abort(
 
 /// Parse and evaluate a SPICE expression with the given context
 pub fn eval_expression(input: &str, ctx: &ParamContext) -> Result<Value, ExprError> {
-    let expr = parse_expression(input)?;
+    let expr = ctx.parse_expression(input)?;
     evaluate(&expr, ctx)
 }
 
 /// Parse and evaluate a SPICE expression, preserving complex values.
 pub fn eval_expression_complex(input: &str, ctx: &ParamContext) -> Result<ComplexValue, ExprError> {
-    let expr = parse_expression(input)?;
+    let expr = ctx.parse_expression(input)?;
     evaluate_complex(&expr, ctx)
 }
 
@@ -182,7 +211,7 @@ pub fn eval_expression_complex_with_abort(
     ctx: &ParamContext,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<ComplexValue, ExpressionEvaluationError> {
-    let expr = parse_expression_with_abort(input, abort)?;
+    let expr = ctx.parse_expression_with_abort(input, abort)?;
     evaluate_complex_with_functions_and_abort(
         &expr,
         ctx,
@@ -210,7 +239,7 @@ pub(crate) fn eval_expression_complex_with_probe_and_resolver(
     resolver: &mut impl FnMut(&str) -> Result<Option<ComplexValue>, ExprError>,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<ComplexValue, ExpressionEvaluationError> {
-    let expr = parse_expression_with_abort(input, abort)?;
+    let expr = ctx.parse_expression_with_abort(input, abort)?;
     // A function not yet defined is also a forward reference. Conservatively
     // probe calls (and grouping) before a prefix can draw from the live stream.
     if input.contains('(') || expression_needs_forward_reference_probe(&expr, ctx) {
@@ -230,7 +259,7 @@ pub(crate) fn eval_expression_complex_with_probe_and_resolver(
 /// functions and retained bindings are conservatively probed because their
 /// bodies can hide both forward references and statistical calls.
 pub(crate) fn needs_forward_reference_probe(expression: &str, params: &ParamContext) -> bool {
-    let Ok(parsed) = parse_expression(expression) else {
+    let Ok(parsed) = params.parse_expression(expression) else {
         return false;
     };
     expression_needs_forward_reference_probe(&parsed, params)
@@ -302,9 +331,9 @@ mod parse_memo_tests {
             let _inner = ParseMemo::enter();
             parse_expression("r*2").expect("parses");
         }
-        assert!(ParseMemo::recall("r*2").is_some());
+        assert!(ParseMemo::recall("r*2", OperatorSyntax::Spice).is_some());
         drop(outer);
-        assert!(ParseMemo::recall("r*2").is_none());
+        assert!(ParseMemo::recall("r*2", OperatorSyntax::Spice).is_none());
     }
 }
 

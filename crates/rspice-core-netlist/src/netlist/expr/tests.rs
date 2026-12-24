@@ -978,6 +978,119 @@ fn a_deck_s_simulator_decides_how_a_function_s_probe_operands_read() {
 }
 
 #[test]
+fn operator_grammar_is_part_of_the_parse_memo_and_matches_xyce_710() {
+    let _memo = ParseMemo::enter();
+    let plain = ParamContext::new();
+    let mut xyce = ParamContext::new();
+    xyce.set_expression_dialect(ExpressionDialect::Xyce);
+    assert_eq!(eval_with(&plain, "3^2"), 9.0);
+    // XyceNF 7.10, .PARAM p={...} and B out 0 V={...} agree on all cases.
+    for (input, expected) in [
+        ("3^2", 0.0),
+        ("-1^1", 1.0),
+        ("-1^0", 0.0),
+        ("1e-25^0", 1.0),
+        ("0^0", 0.0),
+        ("1+2^1", 0.0),
+        ("1^2+1", 0.0),
+        ("1^0==0", 0.0),
+        ("1|0^1", 1.0),
+        ("1|1&0", 0.0),
+        ("2**3**2", 512.0),
+        ("-3**2", -9.0),
+        ("2**-3**2", 1.0 / 512.0),
+    ] {
+        let value = eval_expression_complex_with_abort(input, &xyce, &crate::abort_signal::NoAbort)
+            .unwrap();
+        assert_eq!(value, ComplexValue::from(expected), "{input}");
+        assert_eq!(eval_with(&xyce, input), expected, "{input}");
+    }
+    assert_eq!(eval_with(&plain, "3^2"), 9.0);
+    assert_eq!(eval_with(&plain, "2**3**2"), 64.0);
+    assert_eq!(eval_with(&plain, "1|1&0"), 1.0);
+}
+
+fn check_behavioral_value_and_slope(
+    input: &str,
+    params: &ParamContext,
+    cases: &[(Value, Value, Value)],
+) {
+    use crate::expr::behavioral_derivative::{
+        BehavioralDerivativeContext, DerivativeTarget, eval_behavioral_expr_with_derivative,
+    };
+    let flattened = prepare_behavioral_expression_preserving_spelling_with_abort(
+        input,
+        params,
+        &crate::abort_signal::NoAbort,
+    )
+    .unwrap();
+    // Flattening and circuit construction may both process a source.
+    let prepared = prepare_behavioral_expression(&flattened, params).unwrap();
+    assert!(!prepared.contains('^'), "{prepared}");
+    let ast = crate::expr::parse_expression_strict(&prepared).unwrap();
+    let program = crate::expr::compile(&ast);
+    assert_eq!(program.node_map.len(), 1, "{prepared}");
+    let mut vm = crate::expr::Vm::new();
+    for &(v, expected, slope) in cases {
+        let values = [v];
+        let mut point = crate::expr::Context::dc(&values, &[]);
+        point.expression_dialect = params.expression_dialect();
+        let actual = vm.execute(&program, &point);
+        assert_eq!(actual, expected, "V(in)={v}, {prepared}");
+        let (value, derivative) = eval_behavioral_expr_with_derivative(
+            &ast,
+            &BehavioralDerivativeContext {
+                program: &program,
+                node_values: &values,
+                branch_values: &[],
+                time: 0.0,
+                frequency: 0.0,
+                temperature: 27.0,
+                gmin: 0.0,
+                expression_dialect: params.expression_dialect(),
+                logarithm_domain: point.logarithm_domain(),
+                target: DerivativeTarget::Node(0),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (value, derivative.binary64()),
+            (expected, slope),
+            "{prepared}"
+        );
+    }
+}
+
+#[test]
+fn xyce_caret_and_power_agree_in_parameter_function_and_behavioral_programs() {
+    let deck = crate::netlist::Netlist::parse_with_options(
+        "Xyce operators\n.func f(x) {x^1}\n.param p={f(3)} k={2**3**2}\n\
+         Vin in 0 3\nB1 out 0 V={f(V(in))+V(in)**2}\n.op\n.end\n",
+        crate::netlist::NetlistParseOptions {
+            expression_dialect: ExpressionDialect::Xyce,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(deck.params.get("p"), Some(0.0));
+    assert_eq!(deck.params.get("k"), Some(512.0));
+    let crate::netlist::ElementKind::BehavioralVoltage { expression, .. } = &deck.elements[1].kind
+    else {
+        panic!("expected a B source");
+    };
+    check_behavioral_value_and_slope(
+        expression,
+        &deck.params,
+        &[(-3.0, 10.0, -6.0), (0.25, 0.0625, 0.5), (3.0, 9.0, 6.0)],
+    );
+    check_behavioral_value_and_slope(
+        "V(in)^0",
+        &deck.params,
+        &[(-3.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.25, 1.0, 0.0)],
+    );
+}
+
+#[test]
 fn xyce_i0_user_function_is_not_a_current_probe_accessor() {
     let options = crate::netlist::NetlistParseOptions {
         expression_dialect: ExpressionDialect::Xyce,

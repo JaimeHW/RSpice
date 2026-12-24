@@ -18,6 +18,23 @@ type Parsed = (Expr, usize);
 // Expression Parser
 //=============================================================================
 
+/// Resolve operators when reading an expression. The resulting tree has
+/// a single meaning for all evaluators, including the behavioral VM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum OperatorSyntax {
+    Spice,
+    Xyce,
+}
+
+impl ParamContext {
+    pub(super) fn operator_syntax(&self) -> OperatorSyntax {
+        match self.expression_dialect() {
+            crate::config::ExpressionDialect::Xyce => OperatorSyntax::Xyce,
+            crate::config::ExpressionDialect::Ngspice => OperatorSyntax::Spice,
+        }
+    }
+}
+
 /// Parser for SPICE expressions
 pub(in crate::netlist::expr) struct ExprParser<'a> {
     input: &'a str,
@@ -27,6 +44,7 @@ pub(in crate::netlist::expr) struct ExprParser<'a> {
     parse_depth: usize,
     control_vectors: bool,
     colon_identifiers: bool,
+    syntax: OperatorSyntax,
 }
 
 impl<'a> ExprParser<'a> {
@@ -39,6 +57,7 @@ impl<'a> ExprParser<'a> {
             parse_depth: 0,
             control_vectors: false,
             colon_identifiers: false,
+            syntax: OperatorSyntax::Spice,
         }
     }
 
@@ -54,7 +73,13 @@ impl<'a> ExprParser<'a> {
             parse_depth: 0,
             control_vectors: false,
             colon_identifiers: false,
+            syntax: OperatorSyntax::Spice,
         }
+    }
+
+    pub(super) fn with_syntax(mut self, syntax: OperatorSyntax) -> Self {
+        self.syntax = syntax;
+        self
     }
 
     /// Read a `:` inside a name as part of it, as Xyce's expression lexer does
@@ -207,7 +232,7 @@ impl<'a> ExprParser<'a> {
     /// unary signs bind below power, and ngspice control `not` below addition.
     fn prefixes(&mut self, pending: &mut Operators) -> Result<(), ExprError> {
         let exponent = matches!(pending.top, Some(Pending::Binary(_, BinOpKind::Pow, _)));
-        let sign = if exponent {
+        let sign = if exponent && self.syntax == OperatorSyntax::Spice {
             BinaryLevel::Exponent
         } else {
             BinaryLevel::Prefix
@@ -230,8 +255,8 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    /// Fold through the next operator's level (all binary operators, including
-    /// power, associate left). Each prefix and each exponent holds one extra
+    /// Fold through the next operator's level. Xyce power associates right,
+    /// so its equal level stays pending. Prefixes and exponents hold an extra
     /// grammar level until its operand is complete.
     fn reduce(
         &mut self,
@@ -244,6 +269,11 @@ impl<'a> ExprParser<'a> {
         let lowest = next.map_or(BinaryLevel::Or, |(_, level)| level);
         while let Some(top) = pending.top.as_ref() {
             match top {
+                Pending::Binary(_, _, BinaryLevel::Power)
+                    if lowest == BinaryLevel::Power && self.syntax == OperatorSyntax::Xyce =>
+                {
+                    break;
+                }
                 Pending::Unary(_, level) | Pending::Binary(_, _, level) if *level >= lowest => {}
                 _ => break,
             }
@@ -261,7 +291,17 @@ impl<'a> ExprParser<'a> {
                         None => value,
                     }
                 }
-                Pending::Binary((left, depth), op, _) => {
+                Pending::Binary(left, op, level) => {
+                    // ExpressionParser.yxx and astcomp.h in Xyce 7.10:
+                    // ^ is XOR of the positive real parts. Both subtrees
+                    // are evaluated once. Comparisons already have zero
+                    // derivative in the scalar, vector and compiled paths.
+                    let (left, depth) = if level == BinaryLevel::Xor {
+                        value = boolean_operand(value, 0.0)?;
+                        boolean_operand(left, 0.0)?
+                    } else {
+                        left
+                    };
                     if op == BinOpKind::Pow {
                         self.parse_depth -= 1;
                     }
@@ -321,8 +361,10 @@ impl<'a> ExprParser<'a> {
 
     /// Consume one binary operator. The caller restores the cursor on a non-operator.
     fn binary_operator(&mut self) -> Option<(BinOpKind, BinaryLevel)> {
+        let syntax = self.syntax;
         let level = |op| match op {
             BinOpKind::Or => BinaryLevel::Or,
+            BinOpKind::And if syntax == OperatorSyntax::Xyce => BinaryLevel::Or,
             BinOpKind::And => BinaryLevel::And,
             BinOpKind::Add | BinOpKind::Sub => BinaryLevel::Additive,
             BinOpKind::Mod => BinaryLevel::Modulo,
@@ -358,6 +400,9 @@ impl<'a> ExprParser<'a> {
             '+' => BinOpKind::Add,
             '-' => BinOpKind::Sub,
             '%' => BinOpKind::Mod,
+            '^' if syntax == OperatorSyntax::Xyce => {
+                return Some((BinOpKind::Ne, BinaryLevel::Xor));
+            }
             '^' => BinOpKind::Pow,
             '*' if self.consume('*') => BinOpKind::Pow,
             '*' => BinOpKind::Mul,
@@ -922,11 +967,40 @@ enum Pending {
     Else(Parsed, Parsed),
 }
 
+fn boolean_operand((value, depth): Parsed, threshold: Value) -> Result<Parsed, ExprError> {
+    // A comparison or a previous XOR already returns exactly zero or one.
+    if matches!(
+        &value,
+        Expr::BinOp {
+            op: BinOpKind::Eq
+                | BinOpKind::Ne
+                | BinOpKind::Gt
+                | BinOpKind::Ge
+                | BinOpKind::Lt
+                | BinOpKind::Le
+                | BinOpKind::And
+                | BinOpKind::Or,
+            ..
+        }
+    ) {
+        return Ok((value, depth));
+    }
+    ExprParser::checked((
+        Expr::BinOp {
+            op: BinOpKind::Gt,
+            left: Box::new(value),
+            right: Box::new(Expr::Number(threshold)),
+        },
+        depth + 1,
+    ))
+}
+
 /// Loosest first, including the two binding strengths of a sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BinaryLevel {
     Or,
     And,
+    Xor,
     Comparison,
     WordNot,
     Additive,

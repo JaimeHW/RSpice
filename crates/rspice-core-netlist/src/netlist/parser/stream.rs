@@ -3,7 +3,6 @@ use super::*;
 use crate::netlist::expr::{
     ExprError, ExpressionEvaluationError, PreparedExpression, PreparedProgress,
     eval_expression_complex_with_abort, normalize_xyce_expression_result,
-    parse_expression_with_abort,
 };
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -255,7 +254,8 @@ impl TokenStream<'_> {
             return Err(ExprError::UndefinedParam(name.clone()));
         }
         let operand = bindings.operands.entry(key).or_insert_with(|| {
-            match parse_expression_with_abort(expression, abort)
+            match params
+                .parse_expression_with_abort(expression, abort)
                 .map_err(ExpressionEvaluationError::from)
                 .and_then(|expr| PreparedExpression::compile_with_abort(&expr, params, abort))
             {
@@ -390,7 +390,8 @@ impl TokenStream<'_> {
         expression: &str,
         params: &ParamContext,
     ) -> Result<PreparedExpression, ExprError> {
-        parse_expression_with_abort(expression, self.abort)
+        params
+            .parse_expression_with_abort(expression, self.abort)
             .map_err(ExpressionEvaluationError::from)
             .and_then(|expression| {
                 PreparedExpression::compile_with_abort(&expression, params, self.abort)

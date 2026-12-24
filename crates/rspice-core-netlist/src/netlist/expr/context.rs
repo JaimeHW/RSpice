@@ -955,7 +955,7 @@ impl ParamContext {
             return eval_expression_complex_with_abort(expression, self, abort)
                 .map(|value| (value, None));
         }
-        let expression = parse_expression_with_abort(expression, abort)?;
+        let expression = self.parse_expression_with_abort(expression, abort)?;
         let mut prepared = PreparedExpression::compile_with_abort(&expression, self, abort)?;
         let mut dependency_error = None;
         let (value, direction) = prepared.evaluate_parameter_direction_with(
@@ -1294,7 +1294,7 @@ impl ParamContext {
         if !self.expression_references_spectre_statistics(expression) {
             return Ok(None);
         }
-        let program = PreparedExpression::compile(&parse_expression(expression)?, self)?;
+        let program = PreparedExpression::compile(&self.parse_expression(expression)?, self)?;
         let mut bindings = std::collections::BTreeMap::new();
         let mut coordinates = BTreeSet::new();
         let mut depth = 1;

@@ -3271,7 +3271,7 @@ fn strict_output_validation_expression(
                     BinOpKind::Mul => "*",
                     BinOpKind::Div => "/",
                     BinOpKind::Mod => "%",
-                    BinOpKind::Pow => "^",
+                    BinOpKind::Pow => "**",
                     BinOpKind::Gt => ">",
                     BinOpKind::Lt => "<",
                     BinOpKind::Ge => ">=",

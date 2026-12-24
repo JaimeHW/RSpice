@@ -1018,7 +1018,7 @@ impl<'a> PreparedExpressionBuilder<'a> {
         while let Some((program, body)) = self.pending_functions.pop_front() {
             let root = match body {
                 PendingBody::Source(source) => {
-                    let body = parse_expression(&source)?;
+                    let body = self.ctx.parse_expression(&source)?;
                     self.compile_node(program, &body)?
                 }
                 PendingBody::Tree(body) => self.compile_node(program, body)?,
@@ -1528,7 +1528,7 @@ impl<'a> ExpressionEvaluator<'a> {
         let body = if let Some(body) = self.body_cache.get(&func.name) {
             body.clone()
         } else {
-            let body = parse_expression(&func.body)?;
+            let body = self.ctx.parse_expression(&func.body)?;
             self.body_cache.insert(func.name.clone(), body.clone());
             body
         };

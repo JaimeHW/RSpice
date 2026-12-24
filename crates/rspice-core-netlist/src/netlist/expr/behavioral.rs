@@ -9,7 +9,7 @@
 use super::{
     BinOpKind, Expr as NetExpr, ParamContext, ParameterResolutionError, ParameterResolver,
     ParseExpressionWithAbortError as NetExpressionParseWithAbortError, UnaryOpKind,
-    parse_expression as parse_net_expr, parse_expression_with_abort as parse_net_expr_with_abort,
+    parse_expression as parse_net_expr,
 };
 use crate::{
     Value,
@@ -408,7 +408,7 @@ pub fn expand_output_user_functions_with_abort(
     let expression = expand_spice_poly_expression(expression, abort)?;
     let mut probe_protector = ProbeProtector::with_protected_identifiers(protected_identifiers);
     let protected_expression = probe_protector.protect_with_abort(&expression, abort)?;
-    let parsed = match parse_net_expr_with_abort(&protected_expression, abort) {
+    let parsed = match params.parse_expression_with_abort(&protected_expression, abort) {
         Ok(expression) => expression,
         Err(NetExpressionParseWithAbortError::Aborted) => {
             return Err(BehavioralPreparationError::Aborted);
@@ -513,16 +513,25 @@ fn prepare_behavioral_expression_impl(
     let mut probe_protector = ProbeProtector::default();
     let protected_expression = probe_protector.protect_with_abort(&expression, abort)?;
 
+    // The strict behavioral compiler reads canonical operators. Preserve
+    // grouping and lower XOR even when no parameters or functions changed.
+    let lower_operators = params.operator_syntax() != super::parser::OperatorSyntax::Spice
+        && (protected_expression.contains(['^', '&', '|']) || protected_expression.contains("**"));
+
     // Keep legacy behavior when the permissive parser cannot parse a
     // non-standard expression; strict parser will still validate later.
-    let parsed = match parse_net_expr_with_abort(&protected_expression, abort) {
+    let parsed = match params.parse_expression_with_abort(&protected_expression, abort) {
         Ok(expr) => expr,
         Err(NetExpressionParseWithAbortError::Aborted) => {
             return Err(BehavioralPreparationError::Aborted);
         }
+        Err(NetExpressionParseWithAbortError::Parse(error)) if lower_operators => {
+            return Err(BehavioralPreparationError::Semantic(error.to_string()));
+        }
         Err(NetExpressionParseWithAbortError::Parse(_)) => return Ok(expression),
     };
-    let canonical_original = preserve_unchanged_spelling.then(|| serialize_expr(&parsed));
+    let canonical_original =
+        (preserve_unchanged_spelling && !lower_operators).then(|| serialize_expr(&parsed));
 
     let expanded = {
         let mut expander = FunctionExpander::new(params, &mut probe_protector, abort);
@@ -1308,16 +1317,17 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                                     )
                                     .into());
                                 }
-                                let parsed = if let Some(cached) =
-                                    self.parameter_body_cache.get(&key)
-                                {
-                                    cached.clone()
-                                } else {
-                                    let protected = self
-                                        .probe_protector
-                                        .protect_with_abort(expression, self.abort)?;
-                                    let parsed =
-                                        match parse_net_expr_with_abort(&protected, self.abort) {
+                                let parsed =
+                                    if let Some(cached) = self.parameter_body_cache.get(&key) {
+                                        cached.clone()
+                                    } else {
+                                        let protected = self
+                                            .probe_protector
+                                            .protect_with_abort(expression, self.abort)?;
+                                        let parsed = match self
+                                            .params
+                                            .parse_expression_with_abort(&protected, self.abort)
+                                        {
                                             Ok(parsed) => parsed,
                                             Err(NetExpressionParseWithAbortError::Aborted) => {
                                                 return Err(BehavioralPreparationError::Aborted);
@@ -1333,10 +1343,10 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                                                 .into());
                                             }
                                         };
-                                    self.parameter_body_cache
-                                        .insert(key.clone(), parsed.clone());
-                                    parsed
-                                };
+                                        self.parameter_body_cache
+                                            .insert(key.clone(), parsed.clone());
+                                        parsed
+                                    };
                                 self.parameter_stack.push((key.clone(), expression_kind));
                                 tasks.push(Task::ExitParameter(key, expression_kind));
                                 tasks.push(Task::Expand(parsed, depth + 1));
@@ -1474,20 +1484,22 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                         let protected_body = self
                             .probe_protector
                             .protect_with_abort(&expanded_body, self.abort)?;
-                        let parsed_body =
-                            match parse_net_expr_with_abort(&protected_body, self.abort) {
-                                Ok(parsed) => parsed,
-                                Err(NetExpressionParseWithAbortError::Aborted) => {
-                                    return Err(BehavioralPreparationError::Aborted);
-                                }
-                                Err(NetExpressionParseWithAbortError::Parse(error)) => {
-                                    return Err(format!(
-                                        "Failed to parse .FUNC {} body '{}': {}",
-                                        func_name, func_def.body, error
-                                    )
-                                    .into());
-                                }
-                            };
+                        let parsed_body = match self
+                            .params
+                            .parse_expression_with_abort(&protected_body, self.abort)
+                        {
+                            Ok(parsed) => parsed,
+                            Err(NetExpressionParseWithAbortError::Aborted) => {
+                                return Err(BehavioralPreparationError::Aborted);
+                            }
+                            Err(NetExpressionParseWithAbortError::Parse(error)) => {
+                                return Err(format!(
+                                    "Failed to parse .FUNC {} body '{}': {}",
+                                    func_name, func_def.body, error
+                                )
+                                .into());
+                            }
+                        };
                         self.body_cache
                             .insert(func_name.clone(), parsed_body.clone());
                         parsed_body
@@ -2355,7 +2367,7 @@ pub(super) fn serialize_expr(expr: &NetExpr) -> String {
                     BinOpKind::Mul => "*",
                     BinOpKind::Div => "/",
                     BinOpKind::Mod => "%",
-                    BinOpKind::Pow => "^",
+                    BinOpKind::Pow => "**",
                     BinOpKind::Gt => ">",
                     BinOpKind::Lt => "<",
                     BinOpKind::Ge => ">=",

@@ -2709,7 +2709,15 @@ mod tests {
             context.set_expression_dialect(dialect);
             context.set("p", 3.0);
             for (expression, scalar) in [
-                ("2^p", 8.0),
+                (
+                    "2^p",
+                    if dialect == ExpressionDialect::Xyce {
+                        0.0
+                    } else {
+                        8.0
+                    },
+                ),
+                ("2**p", 8.0),
                 ("5%p", 2.0),
                 ("1<p", 1.0),
                 ("3==p", 1.0),
