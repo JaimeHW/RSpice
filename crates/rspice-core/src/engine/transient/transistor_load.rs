@@ -128,6 +128,109 @@ pub(super) struct EvaluationStep<'a> {
     pub(super) solution: &'a [Value],
 }
 
+/// The transistors of one piece of work, the first of which is number `first`,
+/// and the part of the load's arrays it fills.
+pub(super) struct TransistorPiece<'a> {
+    pub(super) first: usize,
+    pub(super) devices: &'a mut [Mosfet],
+    pub(super) charges: &'a mut [TransistorCharges],
+    pub(super) kept: &'a mut [Kept],
+    pub(super) slopes: &'a mut [[Value; SLOPES]],
+    pub(super) currents: &'a mut [[Value; TERMINALS]],
+    pub(super) settled: &'a mut Settled,
+}
+
+/// What every piece of an evaluation reads.
+#[derive(Clone, Copy)]
+pub(super) struct TransistorEvaluation<'a> {
+    /// Of each transistor.
+    pub(super) places: &'a [TransistorPlace],
+    pub(super) terminals: &'a [Terminals],
+    /// Of each node, ground first, whether its voltage changed.
+    pub(super) moved: &'a [bool],
+    /// Whether the step's criteria accept a transistor at rest.
+    pub(super) rest_converges: bool,
+    pub(super) step: EvaluationStep<'a>,
+    pub(super) history: &'a MosfetTransientHistory,
+}
+
+impl TransistorEvaluation<'_> {
+    /// Evaluate the transistors of `piece`, as compiled for a processor with
+    /// AVX2 where it is one. AVX2 has no fused multiply-add, so the arithmetic
+    /// is the portable build's.
+    pub(super) fn run(&self, piece: TransistorPiece<'_>) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[target_feature(enable = "avx2")]
+            fn wide(evaluation: &TransistorEvaluation<'_>, piece: TransistorPiece<'_>) {
+                evaluation.run_as_compiled(piece);
+            }
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: the processor has AVX2, the one requirement of the
+                // call.
+                return unsafe { wide(self, piece) };
+            }
+        }
+        self.run_as_compiled(piece);
+    }
+
+    #[inline(always)]
+    fn run_as_compiled(&self, piece: TransistorPiece<'_>) {
+        let step = self.step;
+        let TransistorPiece {
+            first,
+            devices,
+            charges,
+            kept,
+            slopes,
+            currents,
+            settled,
+        } = piece;
+        *settled = Settled::ALL;
+        // Whether all have converged is known once one has not.
+        let judge = |settled: &mut Settled, device: &Mosfet| {
+            settled.converged = settled.converged
+                && (step.criteria).is_some_and(|criteria| device.is_converged(criteria));
+        };
+        for ((((index, device), charges), kept), (slopes, currents)) in (first..)
+            .zip(devices)
+            .zip(charges)
+            .zip(kept)
+            .zip(slopes.iter_mut().zip(currents))
+        {
+            if *kept != Kept::Nothing && self.terminals[index].are_still(self.moved) {
+                // The same voltages in the same step. All that can change is
+                // the iterate before, which convergence is judged against.
+                if *kept == Kept::All {
+                    // Asked of a copy: the update would leave the transistor's
+                    // currents, slopes and history as they are, but not its
+                    // count of updates made at this iterate.
+                    debug_assert!(device.clone().repeat_update(step.solution).is_some());
+                    settled.converged &= self.rest_converges;
+                    continue;
+                }
+                if let Some(at_rest) = device.repeat_update(step.solution) {
+                    *kept = Kept::unlimited(at_rest);
+                    judge(settled, device);
+                    continue;
+                }
+            }
+            *kept = self.places[index].evaluate(
+                index,
+                device,
+                step,
+                self.history,
+                charges,
+                slopes,
+                currents,
+            );
+            judge(settled, device);
+            settled.unlimited &= *kept != Kept::Nothing;
+        }
+        settled.foretold = settled.converged;
+    }
+}
+
 impl TransistorPlace {
     pub(super) fn of(mos: &Mosfet) -> Self {
         let nodes = [
@@ -190,11 +293,10 @@ impl TransistorPlace {
     /// Move `mos`, transistor `index`, to the step's solution, and take its
     /// `charges` there. `slopes` and `currents` take the linearization: the
     /// currents out of the terminals' nodes, and how they rise with the
-    /// terminals' voltages. Returns what another evaluation can keep, and
-    /// whether the transistor had converged, where that was to be judged.
+    /// terminals' voltages. Returns what another evaluation can keep.
     #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(super) fn evaluate(
+    #[inline(always)]
+    fn evaluate(
         &self,
         index: usize,
         mos: &mut Mosfet,
@@ -203,7 +305,7 @@ impl TransistorPlace {
         charges: &mut TransistorCharges,
         slopes: &mut [Value; SLOPES],
         currents: &mut [Value; TERMINALS],
-    ) -> (Kept, bool) {
+    ) -> Kept {
         let repeated = mos.repeat_update(step.solution);
         let onset = if repeated.is_some() {
             None
@@ -270,13 +372,11 @@ impl TransistorPlace {
             slopes,
             currents,
         );
-        let kept = if through.limited {
+        if through.limited {
             Kept::Nothing
         } else {
             Kept::unlimited(repeated == Some(true))
-        };
-        let converged = (step.criteria).is_some_and(|criteria| mos.is_converged(criteria));
-        (kept, converged)
+        }
     }
 
     /// The currents out of the terminals' nodes and how they rise with the

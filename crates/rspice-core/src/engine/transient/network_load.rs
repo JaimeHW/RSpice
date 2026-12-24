@@ -23,13 +23,13 @@ use super::load_rows::{
 };
 use super::transistor_load::{
     EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, Terminals, TransistorCharges,
-    TransistorPlace, least_gate_allowance,
+    TransistorEvaluation, TransistorPiece, TransistorPlace, least_gate_allowance,
 };
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
 use crate::device::semiconductor::PreparedDiode;
-use crate::device::{Diode, Mosfet, NonlinearConvergenceCriteria, NonlinearDevice};
+use crate::device::{Diode, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
 
 /// Diodes or transistors evaluated as one piece of work: some microseconds,
@@ -210,15 +210,7 @@ enum Piece<'a> {
         currents: &'a mut [Value],
         settled: &'a mut Settled,
     },
-    Transistors {
-        first: usize,
-        devices: &'a mut [Mosfet],
-        charges: &'a mut [TransistorCharges],
-        kept: &'a mut [Kept],
-        slopes: &'a mut [Value],
-        currents: &'a mut [Value],
-        settled: &'a mut Settled,
-    },
+    Transistors(TransistorPiece<'a>),
 }
 
 /// `sum` and `value` added, with the rounding remainder (Knuth's TwoSum).
@@ -551,8 +543,15 @@ impl NetworkLoad {
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (inductors, inductions) = (&circuit.inductors, &self.inductions);
-        let (transistors, terminals, moved) = (&self.transistors, &self.terminals, &self.moved);
         let prepared = &self.prepared;
+        let evaluation = TransistorEvaluation {
+            places: &self.transistors,
+            terminals: &self.terminals,
+            moved: &self.moved,
+            rest_converges,
+            step,
+            history: history.mosfet,
+        };
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
 
         let mut currents = self.currents.as_mut_slice();
@@ -605,15 +604,15 @@ impl NetworkLoad {
             .zip(firsts(DEVICES_PER_BATCH))
             .map(
                 |((((((devices, charges), kept), slopes), currents), settled), first)| {
-                    Piece::Transistors {
+                    Piece::Transistors(TransistorPiece {
                         first,
                         devices,
                         charges,
                         kept,
-                        slopes,
-                        currents,
+                        slopes: slopes.as_chunks_mut().0,
+                        currents: currents.as_chunks_mut().0,
                         settled,
-                    }
+                    })
                 },
             );
         // The transistors first: theirs are the longest pieces.
@@ -696,58 +695,7 @@ impl NetworkLoad {
                     conductances.copy_from_slice(&[of_charge, conductance]);
                 }
             }
-            Piece::Transistors {
-                first,
-                devices,
-                charges,
-                kept,
-                slopes,
-                currents,
-                settled,
-            } => {
-                *settled = Settled::ALL;
-                let slopes = slopes.as_chunks_mut::<SLOPES>().0;
-                let currents = currents.as_chunks_mut::<TERMINALS>().0;
-                for ((((index, device), charges), kept), (slopes, currents)) in (first..)
-                    .zip(devices)
-                    .zip(charges)
-                    .zip(kept)
-                    .zip(slopes.iter_mut().zip(currents))
-                {
-                    if *kept != Kept::Nothing && terminals[index].are_still(moved) {
-                        // The same voltages in the same step. All that can
-                        // change is the iterate before, which convergence is
-                        // judged against.
-                        if *kept == Kept::All {
-                            // Asked of a copy: the update would leave the
-                            // transistor's currents, slopes and history as
-                            // they are, but not its count of updates made at
-                            // this iterate.
-                            debug_assert!(device.clone().repeat_update(solution).is_some());
-                            settled.converged &= rest_converges;
-                            continue;
-                        }
-                        if let Some(at_rest) = device.repeat_update(solution) {
-                            *kept = Kept::unlimited(at_rest);
-                            settled.converged &=
-                                criteria.is_some_and(|criteria| device.is_converged(criteria));
-                            continue;
-                        }
-                    }
-                    let converged;
-                    (*kept, converged) = transistors[index].evaluate(
-                        index,
-                        device,
-                        step,
-                        history.mosfet,
-                        charges,
-                        slopes,
-                        currents,
-                    );
-                    settled.converged &= converged;
-                    settled.unlimited &= *kept != Kept::Nothing;
-                }
-            }
+            Piece::Transistors(piece) => evaluation.run(piece),
         });
         circuit.add_device_evaluation(clock);
     }
