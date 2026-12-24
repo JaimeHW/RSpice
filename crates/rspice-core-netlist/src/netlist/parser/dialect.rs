@@ -791,6 +791,31 @@ mod tests {
     }
 
     #[test]
+    fn mixed_behavioral_sources_keep_local_operators_without_rewriting_probes() {
+        let deck = "title\n.inc local.inc\n.end\n";
+        let netlist = with_sources(
+            deck,
+            None,
+            &[(
+                "local.inc",
+                "B1 a 0 V={log(100)+(3^2)}\nB2 b 0 I={log(100)+V(a)}\n.options rspice_dialect=xyce\n",
+            )],
+        );
+        let ElementKind::BehavioralVoltage { expression, .. } = &netlist.elements[0].kind else {
+            panic!("missing behavioral voltage");
+        };
+        assert_eq!(eval_expression(expression, &netlist.params).unwrap(), 2.0);
+        let ElementKind::BehavioralCurrent { expression, .. } = &netlist.elements[1].kind else {
+            panic!("missing behavioral current");
+        };
+        let upper = expression.to_ascii_uppercase();
+        assert!(
+            upper.contains("LOG10") && upper.contains("V(A)"),
+            "{expression}"
+        );
+    }
+
+    #[test]
     fn functions_keep_the_reading_of_their_source() {
         let deck =
             "title\n.inc functions.inc\n.param a={decimal(100)} b={decimal(log(100))}\n.end\n";

@@ -691,6 +691,9 @@ pub(super) fn process_line_with_abort(
                 line_num,
             )?;
             for element in &mut subckt_elements {
+                state
+                    .root_reading
+                    .bind_behavioral(&mut element.kind, &frame.local_params);
                 crate::netlist::source_defaults::bind_local_defaults(
                     &mut element.kind,
                     frame.local_params.source_rules,
@@ -788,6 +791,9 @@ pub(super) fn process_line_with_abort(
         line_num,
     )?;
     for element in &mut state.elements[first_new_element..] {
+        state
+            .root_reading
+            .bind_behavioral(&mut element.kind, &state.params);
         crate::netlist::source_defaults::bind_local_defaults(
             &mut element.kind,
             state.params.source_rules,

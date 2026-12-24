@@ -46,6 +46,16 @@ impl ExpressionReading {
         }
     }
 
+    pub(crate) fn bind_behavioral(self, kind: &mut super::ElementKind, params: &ParamContext) {
+        if let super::ElementKind::BehavioralVoltage { expression, .. }
+        | super::ElementKind::BehavioralCurrent { expression, .. } = kind
+            && (self.expressions != params.expression_dialect()
+                || self.ltspice_operators != params.ltspice_operators())
+        {
+            params.capture_source_expression(expression);
+        }
+    }
+
     pub(crate) fn install(self, params: &mut ParamContext) {
         params.set_expression_dialect(self.expressions);
         params.set_ltspice_operators(self.ltspice_operators);
