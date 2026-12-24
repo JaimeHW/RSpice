@@ -551,6 +551,7 @@ fn xyce_nlnearconv_accepts_the_mos2_nand_near_converged_edge() {
     let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
         &SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
             numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
             ..SimulationConfig::default()
         },
@@ -593,11 +594,12 @@ mstrike vdd g q vdd pch w=100u l=2u as=0.01p ad=0.01p
 #[test]
 fn the_xyce_zero_start_settles_a_latch_where_xyce_does_and_crosses_its_strike() {
     let netlist = Netlist::parse(STRUCK_LATCH).unwrap();
-    let engine = Engine::new(
-        SimulationConfig::default()
-            .with_spice_dialect(SpiceDialect::Xyce)
-            .with_numerical_policy(rspice_core::config::NumericalPolicy::XYCE),
-    );
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Xyce,
+        classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
+        numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
+        ..Default::default()
+    });
     // Xyce 7.10, `Xyce latch.cir` with `.print tran precision=12 v(qb) v(q) v(fb)`.
     let xyce_start = [("qb", 4.999997925822), ("q", 3.637040550404e-4)];
     let xyce_end = [

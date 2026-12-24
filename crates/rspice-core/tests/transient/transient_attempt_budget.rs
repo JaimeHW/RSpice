@@ -69,6 +69,7 @@ fn xyce_mos3_inverter_converges_through_vds_zero() {
     .expect("MOS3 inverter deck parses");
     let engine = Engine::new(SimulationConfig {
         spice_dialect: SpiceDialect::Xyce,
+        classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
         numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
         ..SimulationConfig::default()
     });
@@ -134,6 +135,7 @@ fn xyce_policy_integrates_with_one_step_trapezoidal_by_default() {
         let engine = Engine::new(rspice_core::engine::resolve_simulation_config(
             &SimulationConfig {
                 spice_dialect: SpiceDialect::Xyce,
+                classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
                 numerical_policy: Some(rspice_core::config::NumericalPolicy::XYCE),
                 integration_method,
                 ..SimulationConfig::default()
