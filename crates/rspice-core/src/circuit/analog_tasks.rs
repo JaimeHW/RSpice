@@ -67,7 +67,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         if self
             .veriloga_devices
-            .iter()
+            .iter_waiting()
             .any(|device| device.has_point_analog_tasks())
         {
             return true;
@@ -144,7 +144,7 @@ impl CircuitData {
         kind: AnalogTaskKind,
     ) -> Result<Option<AnalogTaskEvent<'_>>, String> {
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_devices.iter() {
+        for device in self.veriloga_devices.iter_waiting() {
             if let Some(event) = device
                 .first_candidate_analog_task(kind)
                 .map_err(|error| error.to_string())?
@@ -218,7 +218,7 @@ impl CircuitData {
                 .map_err(|error| error.to_string())?;
         }
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_devices.iter_mut() {
+        for device in self.veriloga_devices.iter_waiting_mut() {
             device.visit_accepted_analog_tasks(consume);
         }
         #[cfg(feature = "veriloga-builtins-base")]

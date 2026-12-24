@@ -5240,7 +5240,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             let mut arrival = false;
-            for device in self.veriloga_analog_devices() {
+            for device in self.veriloga_waiting_devices() {
                 arrival |= device.delay_arrives_at(time).map_err(|error| {
                     crate::SimulationError::Circuit(format!(
                         "Verilog-A delay arrival in '{}': {error}",
@@ -5336,7 +5336,7 @@ impl CircuitData {
     /// (`MixedSignalHost::read_step_completion`).
     #[cfg(feature = "veriloga")]
     pub(crate) fn veriloga_event_step_completions(&self) -> impl Iterator<Item = Value> + '_ {
-        self.veriloga_devices.iter().filter_map(|device| {
+        self.veriloga_devices.iter_waiting().filter_map(|device| {
             device
                 .accepted_event_step()
                 .map(|time| time + crate::xspice::models::OFFICIAL_BRIDGE_TIMING_MIN)
@@ -5348,7 +5348,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         let discontinuity = self
             .veriloga_devices
-            .iter()
+            .iter_waiting()
             .any(rspice_veriloga::device::VerilogADevice::discontinuity_rising);
         #[cfg(not(feature = "veriloga"))]
         let discontinuity = false;
@@ -5368,7 +5368,7 @@ impl CircuitData {
         {
             let mut tightest: Option<Value> = None;
             #[cfg(feature = "veriloga")]
-            for device in self.veriloga_analog_devices() {
+            for device in self.veriloga_waiting_devices() {
                 let instance = &device.name;
                 let Some(bound) = device.try_transient_bound_step().map_err(|error| {
                     format!("Verilog-A device '{instance}' timestep bound failed: {error}")
@@ -5394,19 +5394,39 @@ impl CircuitData {
         return false;
 
         #[cfg(feature = "veriloga")]
-        self.veriloga_analog_devices()
+        self.veriloga_devices
+            .iter_charged()
+            .chain(self.mixed_signal_analog_devices())
             .any(|device| device.ringing_ddt_slots().next().is_some())
+    }
+
+    #[cfg(feature = "veriloga")]
+    fn mixed_signal_analog_devices(
+        &self,
+    ) -> impl Iterator<Item = &rspice_veriloga::device::VerilogADevice> {
+        self.mixed_signal_hosts
+            .iter()
+            .map(|host| host.analog_device())
+    }
+
+    /// Those of [`Self::veriloga_analog_devices`] whose module may have an
+    /// event, a delay or a request for the time step.
+    #[cfg(feature = "veriloga")]
+    fn veriloga_waiting_devices(
+        &self,
+    ) -> impl Iterator<Item = &rspice_veriloga::device::VerilogADevice> {
+        self.veriloga_devices
+            .iter_waiting()
+            .chain(self.mixed_signal_analog_devices())
     }
 
     #[cfg(feature = "veriloga")]
     pub(crate) fn veriloga_analog_devices(
         &self,
     ) -> impl Iterator<Item = &rspice_veriloga::device::VerilogADevice> {
-        self.veriloga_devices.iter().chain(
-            self.mixed_signal_hosts
-                .iter()
-                .map(|host| host.analog_device()),
-        )
+        self.veriloga_devices
+            .iter()
+            .chain(self.mixed_signal_analog_devices())
     }
 
     /// The device `index` of [`Self::veriloga_analog_devices`].
@@ -5436,7 +5456,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             let mut refinement = super::mixed_signal::AnalogRefinement::default();
-            for device in self.veriloga_devices.iter() {
+            for device in self.veriloga_devices.iter_waiting() {
                 refinement.inspect(device).map_err(|error| {
                     format!(
                         "Verilog-A device '{}' event refinement failed: {error}",
@@ -5459,7 +5479,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             !self
-                .veriloga_analog_devices()
+                .veriloga_waiting_devices()
                 .any(|device| device.cross_event_fired_since(step_start))
         }
         #[cfg(not(feature = "veriloga"))]
@@ -5474,7 +5494,7 @@ impl CircuitData {
     pub(crate) fn veriloga_equations_step_in_place(&self) -> bool {
         #[cfg(feature = "veriloga")]
         {
-            self.veriloga_analog_devices()
+            self.veriloga_waiting_devices()
                 .any(|device| device.equations_step_in_place())
         }
         #[cfg(not(feature = "veriloga"))]
@@ -5487,7 +5507,7 @@ impl CircuitData {
     pub(crate) fn veriloga_candidate_holds_event_change(&self) -> bool {
         #[cfg(feature = "veriloga")]
         {
-            self.veriloga_analog_devices()
+            self.veriloga_waiting_devices()
                 .any(|device| device.found_event_in_place())
         }
         #[cfg(not(feature = "veriloga"))]
@@ -5528,7 +5548,7 @@ impl CircuitData {
         #[cfg(not(feature = "veriloga"))]
         let earliest: Option<Value> = None;
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_analog_devices() {
+        for device in self.veriloga_waiting_devices() {
             let instance = &device.name;
             let Some(target) = device.try_transient_event_time().map_err(|error| {
                 format!("Verilog-A device '{instance}' event scheduling failed: {error}")
@@ -5555,7 +5575,7 @@ impl CircuitData {
         landing: Value,
     ) -> Result<super::AnalogEventLanding, String> {
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_analog_devices() {
+        for device in self.veriloga_waiting_devices() {
             let held = device.try_transient_event_time().and_then(|target| {
                 Ok(target.is_some_and(|target| target <= landing)
                     && device.landing_can_hold_event_change(landing)?)
@@ -5612,7 +5632,7 @@ impl CircuitData {
         let mut owner: Option<(Option<ScheduleOwner<'_>>, Value)> = None;
         #[cfg(feature = "veriloga")]
         {
-            let analog = self.veriloga_devices.iter().flat_map(|device| {
+            let analog = self.veriloga_devices.iter_waiting().flat_map(|device| {
                 device
                     .try_transient_event_time()
                     .ok()

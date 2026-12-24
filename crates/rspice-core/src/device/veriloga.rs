@@ -239,6 +239,20 @@ struct Instances {
     /// Where every instance was last evaluated, until the next edit.
     evaluated: LastEvaluation,
     fixed: FixedStamps,
+    walks: std::sync::OnceLock<StepWalks>,
+}
+
+/// The instances the walks of a time step have something to do for, by the
+/// place each has in the collection. What they are asked is a fact of their
+/// module, so it holds until an instance is added or replaced.
+#[derive(Debug)]
+struct StepWalks {
+    /// Those with an event, limiter, filter, delay, task or step request.
+    waiting: Vec<usize>,
+    /// Those accepting a step moves something on in.
+    keeping: Vec<usize>,
+    /// Those that integrate a charge or a flux.
+    charged: Vec<usize>,
 }
 
 /// The stamps of the instances whose equations no unknown and no step changes
@@ -389,6 +403,7 @@ impl Clone for Instances {
             // A copy is evaluated on its own.
             evaluated: _,
             fixed: _,
+            walks: _,
         } = self;
         Self {
             devices: devices.clone(),
@@ -398,6 +413,7 @@ impl Clone for Instances {
             point: *point,
             evaluated: LastEvaluation::default(),
             fixed: FixedStamps::default(),
+            walks: Default::default(),
         }
     }
 
@@ -410,6 +426,7 @@ impl Clone for Instances {
             point,
             evaluated: _,
             fixed: _,
+            walks: _,
         } = source;
         self.devices.clone_from(devices);
         self.small_signal.clone_from(small_signal);
@@ -418,18 +435,53 @@ impl Clone for Instances {
         self.point = *point;
         self.evaluated.stands = false;
         self.fixed.compared = false;
+        self.walks.take();
     }
 }
 
+/// `devices` at the places `at`, which ascend.
+fn at_places<'a>(
+    devices: &'a mut [VerilogADevice],
+    at: &'a [usize],
+) -> impl Iterator<Item = &'a mut VerilogADevice> {
+    let (mut rest, mut passed) = (devices.iter_mut(), 0);
+    at.iter().filter_map(move |&place| {
+        let device = rest.nth(place - passed);
+        passed = place + 1;
+        device
+    })
+}
+
 impl Instances {
-    fn edit(&mut self) -> &mut Vec<VerilogADevice> {
+    /// The instances themselves, to add, remove or replace.
+    fn members(&mut self) -> &mut Vec<VerilogADevice> {
+        self.edit();
+        self.walks.take();
+        &mut self.devices
+    }
+
+    fn walks(&self) -> &StepWalks {
+        let places = |asked: &dyn Fn(&VerilogADevice) -> bool| {
+            (self.devices.iter().enumerate())
+                .filter(|(_, device)| asked(device))
+                .map(|(place, _)| place)
+                .collect()
+        };
+        self.walks.get_or_init(|| StepWalks {
+            waiting: places(&|device| !device.asks_nothing_of_a_step()),
+            keeping: places(&VerilogADevice::keeps_accepted_state),
+            charged: places(&|device| device.dynamic_charge_count() > 0),
+        })
+    }
+
+    fn edit(&mut self) -> &mut [VerilogADevice] {
         self.fixed.compared = false;
         self.evaluating()
     }
 
     /// As [`Self::edit`], for a caller that only evaluates the instances or
     /// moves on what a `ddt` left: nothing a kept stamp is made from.
-    fn evaluating(&mut self) -> &mut Vec<VerilogADevice> {
+    fn evaluating(&mut self) -> &mut [VerilogADevice] {
         self.small_signal.forget();
         self.noise.forget();
         self.stimulus.forget();
@@ -645,7 +697,7 @@ impl VerilogADevices {
         self.source_corner = live.source_corner;
         let held = self.held.get_or_insert_default();
         held.clear();
-        let devices = self.devices.edit();
+        let devices = self.devices.members();
         for (index, device) in live.devices.iter().enumerate() {
             if device.attempt_leaves_nothing() {
                 continue;
@@ -712,7 +764,7 @@ impl VerilogADevices {
         if device.limits_output_rate() {
             self.rate_limited.push(self.devices.len());
         }
-        self.devices.edit().push(device);
+        self.devices.members().push(device);
     }
 
     /// A step's solve begins; see [`rspice_veriloga_runtime::rate_limit`].
@@ -930,7 +982,8 @@ impl VerilogADevices {
     }
 
     pub(crate) fn validate_timestep_acceptance(&self) -> Result<(), String> {
-        for device in self.devices.iter() {
+        for &place in &self.devices.walks().keeping {
+            let device = &self.devices[place];
             device.validate_advance_state().map_err(|error| {
                 format!(
                     "Verilog-A device '{}' timestep acceptance failed: {error}",
@@ -945,12 +998,18 @@ impl VerilogADevices {
     /// prepared without mutating this live collection.
     pub(crate) fn install_prepared_analysis_continuation(&mut self, devices: Vec<VerilogADevice>) {
         debug_assert_eq!(devices.len(), self.devices.len());
-        *self.devices.edit() = devices;
+        *self.devices.members() = devices;
     }
 
     pub(crate) fn apply_validated_timestep_acceptance(&mut self) {
         self.source_corner = (false, false);
-        for device in self.devices.edit() {
+        self.devices.walks();
+        self.devices.evaluating();
+        let Instances { devices, walks, .. } = &mut self.devices;
+        for device in at_places(
+            devices,
+            walks.get().map_or(&[][..], |walks| &walks.keeping[..]),
+        ) {
             device.apply_validated_advance_state();
         }
     }
@@ -1000,10 +1059,35 @@ impl VerilogADevices {
     /// The instances whose module integrates a charge or a flux, for the
     /// circuit to move on what each integral holds of the solved balance.
     pub(crate) fn iter_charged_mut(&mut self) -> impl Iterator<Item = &mut VerilogADevice> {
-        self.devices
-            .evaluating()
-            .iter_mut()
-            .filter(|device| device.dynamic_charge_count() > 0)
+        self.devices.evaluating();
+        self.devices.walks();
+        let Instances { devices, walks, .. } = &mut self.devices;
+        at_places(
+            devices,
+            walks.get().map_or(&[][..], |walks| &walks.charged[..]),
+        )
+    }
+
+    pub(crate) fn iter_charged(&self) -> impl Iterator<Item = &VerilogADevice> {
+        (self.devices.walks().charged.iter()).map(|&place| &self.devices[place])
+    }
+
+    /// The instances whose module may have an event, a delay, a task or a
+    /// request for the time step: all a walk that looks for one has to ask.
+    pub(crate) fn iter_waiting(&self) -> impl Iterator<Item = &VerilogADevice> {
+        (self.devices.walks().waiting.iter()).map(|&place| &self.devices[place])
+    }
+
+    /// As [`Self::iter_waiting`]. Where there is none, nothing is edited.
+    pub(crate) fn iter_waiting_mut(&mut self) -> impl Iterator<Item = &mut VerilogADevice> {
+        if !self.devices.walks().waiting.is_empty() {
+            self.devices.edit();
+        }
+        let Instances { devices, walks, .. } = &mut self.devices;
+        at_places(
+            devices,
+            walks.get().map_or(&[][..], |walks| &walks.waiting[..]),
+        )
     }
 
     /// Update voltages for all devices
@@ -1017,7 +1101,10 @@ impl VerilogADevices {
             .refresh(&mut self.devices.devices, circuit_voltages.len());
         self.devices.evaluating();
         for (index, device) in self.devices.devices.iter_mut().enumerate() {
-            if self.devices.fixed.get(index).is_none() {
+            // An evaluation of such a module loads the unknowns itself, and
+            // nothing asks it for them in between.
+            let next_loads = device.asks_nothing_of_a_step() && device.takes_time_step();
+            if !next_loads && self.devices.fixed.get(index).is_none() {
                 device.update_all_voltages(circuit_voltages);
             }
         }
@@ -1759,6 +1846,51 @@ mod repeated_evaluation_tests {
                 devices.validate_timestep_acceptance().unwrap();
                 devices.apply_validated_timestep_acceptance();
             }
+        }
+    }
+
+    /// Each walk of a time step visits the instances it has something to do
+    /// for, in their order, also after another instance joined them.
+    #[test]
+    fn a_walk_of_a_step_visits_the_instances_it_asks_something_of() {
+        let mut devices = VerilogADevices::new();
+        for (name, body) in [
+            ("x1", "1.0e-3 * V(p, n)"),
+            ("x2", "ddt(1.0e-12 * V(p, n))"),
+            ("x3", "transition(V(p, n) > 0.25, 0.0, 1.0e-9)"),
+            (
+                "x4",
+                "1.0e-3 * slew(V(p, n), 1.0e8, -1.0e8) + ddt(1.0e-12 * V(p, n))",
+            ),
+            ("x5", "idt(1.0e-3 * V(p, n), 0.0)"),
+            ("x6", "ddt(2.0e-12 * V(p, n))"),
+        ] {
+            devices.add(instance(name, body));
+            // The lists stand until the next instance.
+            assert!(devices.devices.walks().keeping.len() <= devices.len());
+        }
+        let names = |walk: Vec<&VerilogADevice>| {
+            walk.iter()
+                .map(|device| device.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(devices.iter_waiting().collect()), ["x3", "x4"]);
+        assert_eq!(names(devices.iter_charged().collect()), ["x2", "x4", "x6"]);
+        assert_eq!(devices.devices.walks().keeping, [1, 2, 3, 4, 5]);
+        for walk in [
+            devices
+                .iter_waiting_mut()
+                .map(|device| device.name.to_string())
+                .collect::<Vec<_>>(),
+            devices
+                .iter_charged_mut()
+                .map(|device| device.name.to_string())
+                .collect::<Vec<_>>(),
+        ] {
+            assert!(
+                walk == ["x3", "x4"] || walk == ["x2", "x4", "x6"],
+                "{walk:?}"
+            );
         }
     }
 
