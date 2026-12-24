@@ -3079,7 +3079,9 @@ impl Engine {
                         })?,
                         None => 0.0,
                     };
-                    Ok(diode.stamped_conduction_current(voltage) + displacement_current)
+                    // The load's own evaluation where it was of this bias.
+                    let (conducted, _) = diode.candidate_stamped_current_and_conductance(voltage);
+                    Ok(conducted + displacement_current)
                 };
                 // The anode current also feeds a split RSW sidewall.
                 junction_current(branch.index)?
