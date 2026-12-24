@@ -54,6 +54,7 @@ mod set;
 #[cfg(test)]
 mod transaction_properties;
 
+pub use early_flush::EarlyFlush;
 pub use recovery::{
     MAX_RECOVERY_ENTRIES, StagingRecovery, process_liveness, recover_stale_artifacts,
 };
@@ -68,8 +69,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
-
-use early_flush::EarlyFlush;
 
 /// Stable marker used to identify an RSpice staging artifact.
 pub const STAGING_MARKER: &str = ".rspice-output-";
@@ -272,7 +271,7 @@ impl AtomicArtifactFile {
         let artifact = Self {
             destination: destination.to_path_buf(),
             file: Some(file),
-            early_flush: EarlyFlush::default(),
+            early_flush: EarlyFlush::at(staging_path.clone()),
             cleanup: StagingCleanup::new(staging_path),
         };
 
@@ -324,13 +323,6 @@ impl AtomicArtifactFile {
     fn synchronize(&mut self) -> io::Result<()> {
         self.early_flush.finish()?;
         self.open_file_mut()?.sync_all()
-    }
-
-    /// Have the `bytes` just written flushed with those before them, once there are enough.
-    fn wrote(&mut self, bytes: usize) {
-        if let Ok(stage) = self.cleanup.path() {
-            self.early_flush.wrote(stage, bytes);
-        }
     }
 
     fn open_file_mut(&mut self) -> io::Result<&mut File> {
@@ -402,7 +394,7 @@ impl PreparedAtomicArtifact {
 impl Write for AtomicArtifactFile {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         let bytes = self.open_file_mut()?.write(buffer)?;
-        self.wrote(bytes);
+        self.early_flush.wrote(bytes);
         Ok(bytes)
     }
 
@@ -412,7 +404,7 @@ impl Write for AtomicArtifactFile {
 
     fn write_vectored(&mut self, buffers: &[io::IoSlice<'_>]) -> io::Result<usize> {
         let bytes = self.open_file_mut()?.write_vectored(buffers)?;
-        self.wrote(bytes);
+        self.early_flush.wrote(bytes);
         Ok(bytes)
     }
 }
