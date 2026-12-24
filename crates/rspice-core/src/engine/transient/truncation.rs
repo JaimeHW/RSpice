@@ -3236,12 +3236,7 @@ impl Engine {
         // meets the analog solution keeps them there too; the transient loop
         // asks that once per run (see
         // `mixed_crossings_hold_node_voltage_estimator`).
-        // The charge walk cannot bound the voltage of a recovering
-        // junction when it empties into a delayed line. A near-zero TT
-        // charge can coexist with large alternating terminal voltages.
-        // Keep the voltage predictor active across that transition.
         if Self::xspice_state_escapes_device_truncation(circuit)
-            || (!circuit.diodes.is_empty() && !circuit.tlines.is_empty())
             || !circuit.coupled_inductor_pairs.is_empty()
             || !circuit.multi_winding_transformers.is_empty()
             || !circuit.jiles_atherton_inductors.is_empty()

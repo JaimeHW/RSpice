@@ -6320,8 +6320,18 @@ impl Engine {
         // startup timestep to capture fast bias settling before transitioning
         // to larger steps.
         let has_bjts = !circuit.bjts.devices.is_empty();
-        let mixed_crossings_hold_estimator =
-            Self::mixed_crossings_hold_node_voltage_estimator(&circuit);
+        // An emptying diode can have almost no stored charge while the
+        // line still drives a large alternating terminal voltage. Keep the
+        // voltage predictor for recovery. A purely resistive clamp has no
+        // such history and must be allowed to follow a sharp line arrival.
+        // This is a topology property, so scan the devices once per run.
+        let keep_voltage_estimator = Self::mixed_crossings_hold_node_voltage_estimator(&circuit)
+            || (!circuit.tlines.is_empty()
+                && circuit
+                    .diodes
+                    .devices
+                    .iter()
+                    .any(|d| d.has_charge_storage()));
         let (_startup_div, min_div) = Self::startup_timestep_divisors(has_bjts);
         let tran_step_hint = netlist.analyses.iter().find_map(|analysis| match analysis {
             AnalysisCommand::Tran { step, .. } if step.is_finite() && *step > 0.0 => Some(*step),
@@ -9204,7 +9214,7 @@ impl Engine {
                     && model_min_dt == 0.0
                     && initial_solution_mode != startup::InitialSolutionMode::LinearizedSeed
                     && !prefer_dense_solver
-                    && !mixed_crossings_hold_estimator
+                    && !keep_voltage_estimator
                     && !has_exact_transient_history
                     && physical_sources.is_none()
                     && conduction_changes.is_none()
@@ -12895,7 +12905,7 @@ impl Engine {
                     &circuit,
                     mosfet_truncation_limit,
                 );
-            let defer_voltage_lte_to_ngspice_device_truncation = !mixed_crossings_hold_estimator
+            let defer_voltage_lte_to_ngspice_device_truncation = !keep_voltage_estimator
                 && Self::ngspice_device_truncation_covers_transient_lte(
                     &circuit,
                     capacitor_truncation_limit,
