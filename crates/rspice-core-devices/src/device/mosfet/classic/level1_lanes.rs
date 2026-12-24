@@ -471,7 +471,7 @@ mod tests {
             through.gbd,
         ];
         Some((
-            updated.all_converged(criteria),
+            updated.settled(criteria)[1],
             card.capacitance_halves(&updated).map(Four::to_array),
             currents.map(Four::to_array),
         ))
