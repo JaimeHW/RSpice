@@ -9262,10 +9262,11 @@ impl Engine {
             };
         }
         // Runs over a locked grid are told apart by less than an iterate taken
-        // for the solution may leave, and repeat bit for bit the run whose
-        // captured state they start from: in both the iterates come to rest.
-        let ends_where_solved =
-            enforce_device_convergence && locked_grid.is_none() && state_capture.is_none();
+        // for the solution may leave, and repeat bit for bit the run that laid
+        // the grid out: in both the iterates come to rest.
+        let ends_where_solved = enforce_device_convergence
+            && locked_grid.is_none()
+            && !state_capture.is_some_and(state_capture::TransientStateCapture::is_repeated);
         if let Some(load) = network_load.as_mut() {
             load.allow_kept_factors(
                 ends_where_solved

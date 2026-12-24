@@ -83,6 +83,11 @@ pub(in crate::engine) struct TransientStateCapture<'a> {
     /// A checkpoint interruption observes the accepted grid. A checkpoint
     /// scheduled at the same instant already retains its continuation.
     checkpoint_only: bool,
+    /// Segments over a locked grid repeat the run from its captured states,
+    /// over its own steps and bit for bit. Theirs is the iterate that comes
+    /// to rest, not the first near enough to the solution, so the run's is
+    /// too.
+    repeated: bool,
     captured: RefCell<Vec<CapturedTransientState>>,
     /// The live image a segment starts from, in place of an operating point
     /// or a checkpoint: the run continues the circuit the image holds.
@@ -126,6 +131,11 @@ impl<'a> TransientStateCapture<'a> {
         let mut capture = Self::new(times, tstop)?;
         capture.checkpoint_only = true;
         Ok(capture)
+    }
+
+    /// Whether segments from the captured states repeat the run.
+    pub(super) fn is_repeated(&self) -> bool {
+        self.repeated
     }
 
     pub(super) fn checkpoint_stop(&self) -> Option<Value> {
@@ -178,6 +188,7 @@ impl<'a> TransientStateCapture<'a> {
             times,
             stops_at_last,
             checkpoint_only: false,
+            repeated: false,
             captured: RefCell::new(Vec::with_capacity(times.len())),
             start: None,
             built: RefCell::new(None),
@@ -431,6 +442,9 @@ impl Engine {
     /// building it again. The sources take their default timing from
     /// `sources`, when given, rather than from the run's step and stop time.
     ///
+    /// The run is one that segments from its captured states repeat, so its
+    /// every iterate comes to rest.
+    ///
     /// Returns every accepted time beside the captured states. The run
     /// keeps none of its waveforms: its callers read only the states it
     /// captures and where it stepped, so it holds no result of the caller's
@@ -446,6 +460,7 @@ impl Engine {
     ) -> Result<(Vec<Value>, Vec<CapturedTransientState>), SimulationError> {
         validate_transient_window(tstop, max_step)?;
         let mut capture = TransientStateCapture::through_stop(times, tstop)?;
+        capture.repeated = true;
         capture.observer = Some(observer);
         capture.built = RefCell::new(built);
         capture.sources = sources;
@@ -909,8 +924,9 @@ mod tests {
         }
     }
 
-    /// A run that captures its state at 2.25 us and stops at 4 us, and the
-    /// segment from that image over the run's later accepted times and steps:
+    /// A run to be repeated that captures its state at 2.25 us and stops at
+    /// 4 us, and the segment from that image over the run's later accepted
+    /// times and steps:
     /// (the run and its last capture, the segment and its end, the index of
     /// the image's time in the run).
     fn segment_of_its_own_run(
@@ -925,13 +941,16 @@ mod tests {
             let engine = Engine::default();
             let (tstop, max_step) = (4.0e-6, 1.0e-8);
             let times = [2.25e-6, tstop];
+            let mut capture =
+                TransientStateCapture::new(&times, tstop).expect("the times are valid");
+            capture.repeated = true;
             let (run, mut captured) = engine
-                .run_tran_capturing_states(
+                .run_tran_with_state_capture(
                     &netlist,
                     tstop,
                     max_step,
                     TransientStartupMode::OperatingPoint,
-                    &times,
+                    capture,
                     &NoAbort,
                 )
                 .expect("the captured run converges");
@@ -1266,28 +1285,25 @@ mod tests {
         let netlist = Netlist::parse(PULSE_DECK).expect("the deck parses");
         let (tstop, max_step) = (5.0e-6, 1.0e-8);
         let times = [1.0e-6, 3.0e-6];
-        let (retained, retained_states) = Engine::default()
-            .run_tran_capturing_states_to_stop(
+        let retaining = |engine: &Engine| {
+            let mut capture = TransientStateCapture::through_stop(&times, tstop)?;
+            capture.repeated = true;
+            engine.run_tran_with_state_capture(
                 &netlist,
                 tstop,
                 max_step,
                 TransientStartupMode::OperatingPoint,
-                &times,
+                capture,
                 &NoAbort,
             )
-            .expect("the retained run converges");
+        };
+        let (retained, retained_states) =
+            retaining(&Engine::default()).expect("the retained run converges");
         let mut config = crate::engine::SimulationConfig::default();
         config.resource_limits.max_result_values =
             Engine::transient_result_value_count(&retained) - 1;
         let limited = Engine::new(config);
-        let refused = limited.run_tran_capturing_states_to_stop(
-            &netlist,
-            tstop,
-            max_step,
-            TransientStartupMode::OperatingPoint,
-            &times,
-            &NoAbort,
-        );
+        let refused = retaining(&limited);
         assert!(
             matches!(
                 refused,
@@ -1316,8 +1332,8 @@ mod tests {
         assert_eq!(states.len(), retained_states.len());
         let bits = |solution: &[Value]| solution.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         for (observed, retained) in states.iter().zip(&retained_states) {
-            assert_eq!(observed.time.to_bits(), retained.0.time.to_bits());
-            assert_eq!(bits(&observed.solution), bits(&retained.0.solution));
+            assert_eq!(observed.time.to_bits(), retained.time.to_bits());
+            assert_eq!(bits(&observed.solution), bits(&retained.solution));
         }
     }
 
