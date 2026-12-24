@@ -5002,9 +5002,47 @@ fn legacy_junction_capacitance_temperature_matches_spice_references() {
                         .unwrap();
                     let current = ac[0].currents[column];
                     let actual = -current.im / (std::f64::consts::TAU * 1e6 * 3.0 * m);
-                    // Ngspice uses older k/q constants; RSpice intentionally
-                    // uses current SI constants outside the Xyce dialect.
+                    // The Xyce BE and BC shifts contain a kT/q term. First
+                    // reproduce the source-derived reference at its own k/q,
+                    // then require the identical charge law at the SI value.
+                    // Xyce's substrate junction retains nominal parameters.
                     let tolerance = if dialect == Ngspice { 3e-8 } else { 2e-12 };
+                    let expected = if dialect == Xyce && name != "VSC" {
+                        let (potential, zero_bias, grading) = if name == "VBE" {
+                            (0.83, 2e-12, 0.37)
+                        } else {
+                            (0.68, 3e-12, 0.41)
+                        };
+                        let capacitance = |k_over_q: f64| {
+                            let temp: f64 = temperature + 273.15;
+                            let nominal = tnom + 273.15;
+                            let ratio = temp / 300.15;
+                            let gap = 1.16 - 7.02e-4 * temp * temp / (temp + 1108.0);
+                            let shift =
+                                gap - ratio * 1.115_087_7 - 3.0 * k_over_q * temp * ratio.ln();
+                            let zero = (potential - shift) * 300.15 / nominal;
+                            let mapped = (potential - shift) * temp / nominal + shift;
+                            let factor =
+                                |v, t| 1.0 + grading * (4e-4 * (t - 300.15) - (v - zero) / zero);
+                            // FC=.4, with the linear tangent above the join.
+                            let x = bias / mapped;
+                            let scale = if x < 0.4 {
+                                (1.0 - x).powf(-grading)
+                            } else {
+                                (0.6 + grading * (x - 0.4)) / 0.6_f64.powf(1.0 + grading)
+                            };
+                            zero_bias * scale * factor(mapped, temp) / factor(potential, nominal)
+                        };
+                        assert_rel_close(
+                            name,
+                            capacitance(reference_k_over_q(Xyce)),
+                            expected,
+                            tolerance,
+                        );
+                        capacitance(SI_K_OVER_Q)
+                    } else {
+                        expected
+                    };
                     assert!(
                         (actual - expected).abs() < expected * tolerance,
                         "{dialect:?} {kind} {name} TNOM={tnom} TEMP={temperature} V={bias} M={m}: {actual:e} vs {expected:e}"
