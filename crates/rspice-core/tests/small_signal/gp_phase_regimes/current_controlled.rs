@@ -21,13 +21,8 @@ fn gp_constant_bias_current_fanout_preserves_resistive_output_and_restart() {
         config.integration_method = IntegrationMethod::BackwardEuler;
         config.convergence_config.gmin_target = 0.0;
         let engine = Engine::new(config);
-        // Refine the first-order Xyce trajectory to the same 10-pA oracle
-        // gate. Its coarse-grid RL error is unchanged by adding this fanout.
-        let max_step = if dialect == SpiceDialect::Xyce {
-            25e-15
-        } else {
-            2e-12
-        };
+        // All input profiles use the native controller for the RL trajectory.
+        let max_step = 2e-12;
         for polarity in [1.0, -1.0] {
             for threshold in [2.0, 1000.0] {
                 let source = Netlist::parse(&format!(
