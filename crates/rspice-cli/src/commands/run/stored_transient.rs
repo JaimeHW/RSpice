@@ -682,8 +682,9 @@ fn publication_lock(target: &Path) -> Result<StoreLock, CliError> {
     StoreLock::acquire(target).map_err(failed)
 }
 
-/// Delete each store in `folder` that a run of a process now gone left under its private name:
-/// one whose lock any process can take, since its writer holds its lock from before it makes it.
+/// Delete each store in `folder` that a run of a process now gone left under its private name, and
+/// the lock file of one it had not made or had already moved: those whose lock any process can
+/// take, since a store's writer holds its lock from before it makes it.
 fn sweep_left_stores(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
@@ -691,10 +692,12 @@ fn sweep_left_stores(folder: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !(name.starts_with(".rspice-store-") && name.ends_with(".rsr")) {
+        let store = name.strip_suffix(".lock").unwrap_or(&name);
+        if !(store.starts_with(".rspice-store-") && store.ends_with(".rsr")) {
             continue;
         }
-        let dir = entry.path();
+        let dir = folder.join(store);
+        // The lock's file goes when the lock is let go of.
         if let Ok(Some(_lock)) = StoreLock::try_acquire(&dir) {
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -3194,17 +3197,10 @@ impl RunStore {
         // The output's folder may not be made yet: its store's lock is taken there first.
         std::fs::create_dir_all(&folder).map_err(|error| CliError::output_error(&folder, error))?;
         let dir = folder.join(name);
-        let lock = StoreLock::try_acquire(&dir)
-            .map_err(|error| CliError::output_error(&StoreLock::file_for(&dir), error))?
-            .ok_or_else(|| {
-                CliError::output_error(
-                    &dir,
-                    std::io::Error::new(
-                        std::io::ErrorKind::ResourceBusy,
-                        "a new results store's private name is in use",
-                    ),
-                )
-            })?;
+        // Only another run's sweep can hold the lock of a name no other run uses, and it lets go
+        // of it at once.
+        let lock = StoreLock::acquire(&dir)
+            .map_err(|error| CliError::output_error(&StoreLock::file_for(&dir), error))?;
         let store = StoreDir::new(&dir);
         store.create().map_err(|error| store_error(&dir, error))?;
         Ok(Self {

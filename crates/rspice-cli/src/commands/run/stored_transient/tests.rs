@@ -638,15 +638,21 @@ fn a_killed_runs_private_store_is_swept_by_the_next_run() {
         std::fs::create_dir_all(store.join("runs")).unwrap();
         std::fs::write(store.join(StoreDir::segment_name(0)), b"rows of a run").unwrap();
     }
-    // The killed run's lock file stays behind, unlocked.
-    std::fs::write(rspice_results_store::StoreLock::file_for(&dead), b"").unwrap();
+    // The killed run's lock file stays behind, unlocked, as does that of a run killed before it
+    // made its store.
+    let unmade = dir.join(".rspice-store-4000002-0.rsr");
+    for store in [&dead, &unmade] {
+        std::fs::write(rspice_results_store::StoreLock::file_for(store), b"").unwrap();
+    }
     let held = rspice_results_store::StoreLock::try_acquire(&live)
         .unwrap()
         .expect("nobody holds it");
     let (_, _, store) = first_segment(&dir);
     assert!(store.is_dir());
     assert!(!dead.exists(), "the killed run's store is swept");
-    assert!(!rspice_results_store::StoreLock::file_for(&dead).exists());
+    for store in [&dead, &unmade] {
+        assert!(!rspice_results_store::StoreLock::file_for(store).exists());
+    }
     assert!(live.is_dir(), "a live run's store is left");
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
