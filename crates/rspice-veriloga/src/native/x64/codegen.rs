@@ -8129,8 +8129,6 @@ mod tests {
 
     #[test]
     fn generated_value_leaf_applies_constant_lhs_arithmetic_at_full_xmm_stack_depth() {
-        let temp_sub_rsp = sub_rsp_bytes(ROUND_TEMP_FRAME_BYTES);
-        let temp_add_rsp = add_rsp_bytes(ROUND_TEMP_FRAME_BYTES);
         let cases = [
             ("sub", Instruction::Sub, 4.0_f64, 10.0_f64 - 4.0_f64),
             ("div", Instruction::Div, 4.0_f64, 10.0_f64 / 4.0_f64),
@@ -8155,13 +8153,10 @@ mod tests {
                 !bytes.starts_with(&[0x41, 0x54, 0x41, 0x55]),
                 "constant LHS arithmetic should stay helper-free at full XMM stack depth"
             );
-            assert!(
-                !contains_bytes(&bytes, &temp_sub_rsp),
+            assert_eq!(
+                frames_inside(&program, &bytes, ROUND_TEMP_FRAME_BYTES),
+                (0, 0),
                 "{name} should use an allocator-provided scratch register"
-            );
-            assert!(
-                !contains_bytes(&bytes, &temp_add_rsp),
-                "{name} should not create an instruction-local spill frame"
             );
 
             let memory = ExecutableMemory::allocate(&bytes)
@@ -8725,12 +8720,9 @@ mod tests {
         assert_eq!(program.max_stack_depth(), XMM_STACK.len());
         let bytes =
             compile_value_function(&program).expect("compile full-stack dynamic variable leaf");
-        assert!(
-            !contains_bytes(&bytes, &sub_rsp_bytes(DYNAMIC_READ_FRAME_BYTES)),
-            "liveness allocation should avoid the instruction-local dynamic-read spill frame"
-        );
-        assert!(
-            !contains_bytes(&bytes, &add_rsp_bytes(DYNAMIC_READ_FRAME_BYTES)),
+        assert_eq!(
+            frames_inside(&program, &bytes, DYNAMIC_READ_FRAME_BYTES),
+            (0, 0),
             "dynamic-read operands should use their allocated homes"
         );
 
@@ -13262,13 +13254,10 @@ mod tests {
             !bytes.starts_with(&[0x41, 0x54, 0x41, 0x55]),
             "full-stack constant LHS min/max should remain helper-free"
         );
-        assert!(
-            !contains_bytes(&bytes, &sub_rsp_bytes(ROUND_TEMP_FRAME_BYTES)),
+        assert_eq!(
+            frames_inside(&program, &bytes, ROUND_TEMP_FRAME_BYTES),
+            (0, 0),
             "allocated scratch should avoid saving the dynamic RHS in an instruction-local frame"
-        );
-        assert!(
-            !contains_bytes(&bytes, &add_rsp_bytes(ROUND_TEMP_FRAME_BYTES)),
-            "allocated scratch should avoid an instruction-local min/max restore"
         );
 
         let memory =
@@ -13445,13 +13434,10 @@ mod tests {
         let program = native_program(EntryKind::StampValue, instructions, 0);
         assert_eq!(program.max_stack_depth(), XMM_STACK.len());
         let bytes = compile_value_function(&program).expect("compile full-stack floor leaf");
-        assert!(
-            !contains_bytes(&bytes, &sub_rsp_bytes(ROUND_TEMP_FRAME_BYTES)),
+        assert_eq!(
+            frames_inside(&program, &bytes, ROUND_TEMP_FRAME_BYTES),
+            (0, 0),
             "liveness allocation should keep floor scratch in a register"
-        );
-        assert!(
-            !contains_bytes(&bytes, &add_rsp_bytes(ROUND_TEMP_FRAME_BYTES)),
-            "floor should not create an instruction-local spill restore"
         );
 
         let memory = ExecutableMemory::allocate(&bytes).expect("allocate full-stack floor leaf");
@@ -14560,6 +14546,32 @@ mod tests {
         } else {
             assert_eq!(actual.to_bits(), expected.to_bits(), "{context}");
         }
+    }
+
+    /// How many stack frames of `size` bytes the body of `program`'s `code`
+    /// takes, and how many it gives back.
+    ///
+    /// The function's own frame, taken on entry and given back on return, is
+    /// not one of them, and can be as large: where the host ABI has no XMM
+    /// register to preserve, it holds the spill slots alone.
+    fn frames_inside(program: &NativeProgram, code: &[u8], size: i32) -> (usize, usize) {
+        let ssa =
+            crate::native::x64::ir::Program::lower_executable(program).expect("lower value SSA");
+        let allocation =
+            crate::native::x64::ir::RegisterAllocation::build(&ssa, super::X64_VALUE_BANK)
+                .expect("allocate value SSA");
+        let own = super::checked_local_frame_bytes(&[
+            super::allocation_spill_frame_bytes(&allocation).expect("spill frame"),
+            super::callee_saved_xmm_frame_bytes(super::callee_saved_xmm_count_for_allocation(
+                &allocation,
+            )),
+        ])
+        .expect("value function frame");
+        let own = usize::from(own == size);
+        (
+            count_bytes(code, &sub_rsp_bytes(size)) - own,
+            count_bytes(code, &add_rsp_bytes(size)) - own,
+        )
     }
 
     fn sub_rsp_bytes(value: i32) -> Vec<u8> {
