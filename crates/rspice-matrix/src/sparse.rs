@@ -5236,14 +5236,13 @@ impl StaticMatrix {
                 .partial_pivots
                 .as_ref()
                 .is_some_and(|lu| lu.in_charge())
+            && let Some(error) = self.solve_with_partial_pivots(rhs, solution)
         {
-            if let Some(error) = self.solve_with_partial_pivots(rhs, solution) {
-                self.record_newton_candidate(error);
-                return Ok(true);
-            }
-            // They cannot factor this Jacobian. The ordinary factors decide
-            // whether anything can.
+            self.record_newton_candidate(error);
+            return Ok(true);
         }
+        // Where those pivots are in charge and cannot factor this Jacobian,
+        // the ordinary factors decide whether anything can.
         let candidate = match self.solve_with_ordinary_pivots(
             rhs,
             solution,

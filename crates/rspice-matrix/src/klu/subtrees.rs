@@ -965,14 +965,15 @@ fn load_columns(
     work: &mut [Lanes],
 ) -> Result<Largest, SolverError> {
     let mut largest = Largest::default();
-    for lane in 0..block.width as usize {
+    let lanes = largest.input.iter_mut().take(block.width as usize);
+    for (lane, largest) in lanes.enumerate() {
         let column = block.first as usize + lane;
         let span = entry_ranges[column] as usize..entry_ranges[column + 1] as usize;
         for entry in &entries[span] {
             let index = entry.value as usize;
             let scaled = scaled_entry(input.values[index], input.entry_scale[index])?;
             work[entry.row as usize][lane] = scaled;
-            largest.input[lane] = larger(largest.input[lane], scaled.abs());
+            *largest = larger(*largest, scaled.abs());
         }
     }
     Ok(largest)
@@ -1601,9 +1602,9 @@ mod tests {
                 shared.solve(&b, &mut solution).unwrap();
                 bits.extend(solution.iter().map(|value| value.to_bits()));
                 let (mut left, mut gross) = (b.clone(), vec![0.0; n]);
-                for column in 0..n {
-                    for entry in matrix.0[column]..matrix.0[column + 1] {
-                        let product = values[entry] * solution[column];
+                for (entries, unknown) in matrix.0.windows(2).zip(&solution) {
+                    for entry in entries[0]..entries[1] {
+                        let product = values[entry] * unknown;
                         left[matrix.1[entry]] -= product;
                         gross[matrix.1[entry]] += product.abs();
                     }
