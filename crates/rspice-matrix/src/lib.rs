@@ -29,7 +29,7 @@ pub use dense_qr::HouseholderQr;
 pub use klu::{KluDiagnostics, KluNumericCheckpoint, KluSolver};
 pub use sparse::{
     ComplexMatrix, ComplexTransposeBackwardErrorReport, CscIndex, CscPatternToken,
-    LinearSolvePhaseTimes, RemainderTracking, SparseLuSolver, StaticMatrix,
+    LinearSolvePhaseTimes, RemainderTracking, SolverMark, SparseLuSolver, StaticMatrix,
     StaticMatrixSolverCheckpoint, TripletMatrix,
     analyze_complex_transpose_solution_by_entry_visitor,
     certify_complex_transpose_solution_by_entry_visitor,

@@ -294,6 +294,23 @@ impl MatrixStampError {
     }
 }
 
+/// Where a matrix's solver stands between two solves: which pivots it has and
+/// whether its factors replay them. Two equal marks around a series of solves
+/// say that the next solve is what it would have been without them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SolverMark {
+    pivot_searches: u64,
+    replays_pivots: bool,
+    remainders: RemainderTracking,
+}
+
+impl SolverMark {
+    /// Whether the solver had the same pivots at both marks.
+    pub fn same_pivots(self, other: Self) -> bool {
+        self.pivot_searches == other.pivot_searches
+    }
+}
+
 /// Portable state of a real sparse solver between accepted solves.
 ///
 /// The exact CSC pattern and resolved options identify the target. KLU's
@@ -484,6 +501,9 @@ pub struct StaticMatrix {
     add_sequence: usize,
     /// First attempted stamp outside the frozen sparsity pattern.
     stamping_error: Option<MatrixStampError>,
+    /// How often a numeric factorization has left other pivots than the ones
+    /// before it.
+    pivot_searches: u64,
     /// Newton candidates returned without the backward-error certificate.
     newton_certificate_misses: NewtonCertificateMisses,
     /// Per-phase solve times, kept only after [`Self::enable_phase_timing`].
@@ -977,6 +997,12 @@ fn factor_newton_iterate(
         Err(SolverError::Overflow) => Err(SolverError::PivotGrowth),
         factored => factored,
     }
+}
+
+/// Whether a numeric action has left the backend other pivots than it found:
+/// a search's, or none after a failure.
+fn pivots_replaced(backend: &crate::KluSolver, action: KluNumericAction) -> bool {
+    action != KluNumericAction::Reuse && !backend.replays_pivots()
 }
 
 /// What the factors that keep their pivots near the diagonal made of a system.
@@ -2609,6 +2635,7 @@ impl StaticMatrix {
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
+            pivot_searches: 0,
             newton_certificate_misses: NewtonCertificateMisses::default(),
             phase_times: None,
         }
@@ -2795,6 +2822,7 @@ impl StaticMatrix {
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
+            pivot_searches: 0,
             newton_certificate_misses: NewtonCertificateMisses::default(),
             phase_times: None,
         })
@@ -2915,9 +2943,41 @@ impl StaticMatrix {
         self.klu_factored_values = restored.klu_factored_values;
         self.klu_oriented_values = restored.klu_oriented_values;
         self.remainders = checkpoint.remainders;
+        self.pivot_searches += 1;
         if !self.tracks_remainders() {
             self.values_lo.fill(0.0);
         }
+        Ok(())
+    }
+
+    /// Where the solver stands.
+    pub fn solver_mark(&self) -> SolverMark {
+        SolverMark {
+            pivot_searches: self.pivot_searches,
+            replays_pivots: (self.klu.as_ref()).is_some_and(crate::KluSolver::replays_pivots),
+            remainders: self.remainders,
+        }
+    }
+
+    /// Take the solver back to where it stood at `mark`, with the pivots that
+    /// `pivots` captured since they were searched for. Solves the caller gives
+    /// up then leave no trace in the ones after them.
+    pub fn return_solver_to(
+        &mut self,
+        mark: SolverMark,
+        pivots: &StaticMatrixSolverCheckpoint,
+    ) -> Result<(), SolverError> {
+        self.restore_solver_checkpoint(pivots)?;
+        if mark.replays_pivots {
+            // The factors of the mark are gone, and the next solve replays its
+            // pivots on its own values.
+            self.klu_factored_values.clear();
+        }
+        self.remainders = mark.remainders;
+        if !self.tracks_remainders() {
+            self.values_lo.fill(0.0);
+        }
+        self.pivot_searches = mark.pivot_searches;
         Ok(())
     }
 
@@ -4274,6 +4334,7 @@ impl StaticMatrix {
             residual_compensation_scratch,
             residual_row_nnz_scratch,
             block_acceptance_scratch,
+            pivot_searches,
             ..
         } = self;
         let n = *nrows;
@@ -4304,13 +4365,15 @@ impl StaticMatrix {
             klu_factored_values.clear();
             return if faithful { Err(error) } else { Ok(false) };
         }
-        if let Err(error) = apply_klu_numeric_action(
+        let factored = apply_klu_numeric_action(
             backend,
             factor_values,
             action,
             solver_options.circuit_lu_robustness,
             false,
-        ) {
+        );
+        *pivot_searches += u64::from(pivots_replaced(backend, action));
+        if let Err(error) = factored {
             klu_factored_values.clear();
             return if faithful { Err(error) } else { Ok(false) };
         }
@@ -5343,6 +5406,7 @@ impl StaticMatrix {
             residual_compensation_scratch,
             residual_row_nnz_scratch,
             klu_correction_scratch,
+            pivot_searches,
             newton_certificate_misses,
             phase_times,
             ..
@@ -5399,11 +5463,9 @@ impl StaticMatrix {
                 Ok(OrdinaryPivots::Refused)
             };
         }
-        let factored = if any_pivots && action != KluNumericAction::Reuse {
-            match factor_newton_iterate(backend, factor_values) {
-                Err(SolverError::PivotGrowth) => return Ok(OrdinaryPivots::Unsuited(None)),
-                factored => factored,
-            }
+        let newton = any_pivots && action != KluNumericAction::Reuse;
+        let factored = if newton {
+            factor_newton_iterate(backend, factor_values)
         } else {
             apply_klu_numeric_action(
                 backend,
@@ -5413,6 +5475,10 @@ impl StaticMatrix {
                 miss == CertificateMiss::ReturnToNewton,
             )
         };
+        *pivot_searches += u64::from(pivots_replaced(backend, action));
+        if newton && matches!(factored, Err(SolverError::PivotGrowth)) {
+            return Ok(OrdinaryPivots::Unsuited(None));
+        }
         if let Some(times) = phase_times.as_mut() {
             times.factor += phase_elapsed(factor_started);
             if factored.is_ok() {
@@ -5633,6 +5699,7 @@ impl StaticMatrix {
         // has the smaller backward error.
         if backend.reused_pivots_show_damaging_growth(factor_values) {
             let repivot_started = phase_clock(timing);
+            *pivot_searches += 1;
             if any_pivots {
                 let repivoted = backend.factor_refusing_growth(factor_values);
                 if let Some(times) = phase_times.as_mut() {
@@ -8679,6 +8746,42 @@ fn solve_gauss_extended(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Solves that are given up leave no trace, whether the factors they found
+    /// were a pivot search's own or replayed its pivots.
+    #[test]
+    fn a_solver_returned_to_its_mark_goes_on_as_without_the_detour() {
+        let entries = [(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)];
+        let rhs = [0.7, -0.3];
+        for replayed in [false, true] {
+            for next in [4.0, 3.7, 0.9] {
+                let run = |detour: bool| {
+                    let mut matrix = StaticMatrix::from_triplets(2, 2, &entries).unwrap();
+                    matrix.solve(&rhs).unwrap();
+                    let pivots = matrix.capture_solver_checkpoint().unwrap();
+                    if replayed {
+                        for first in [2.9, 4.0] {
+                            matrix.values_mut()[0] = first;
+                            matrix.solve(&rhs).unwrap();
+                        }
+                    }
+                    let mark = matrix.solver_mark();
+                    if detour {
+                        // The stored pivot vanishes, and others are searched for.
+                        matrix.values_mut()[0] = 0.0;
+                        matrix.solve(&rhs).unwrap();
+                        assert!(!matrix.solver_mark().same_pivots(mark));
+                        matrix.return_solver_to(mark, &pivots).unwrap();
+                    }
+                    matrix.values_mut()[0] = next;
+                    let solution = matrix.solve(&rhs).unwrap();
+                    let bits: Vec<u64> = solution.iter().map(|value| value.to_bits()).collect();
+                    (bits, matrix.capture_solver_checkpoint().unwrap())
+                };
+                assert_eq!(run(true), run(false), "{replayed} {next}");
+            }
+        }
+    }
 
     #[test]
     fn solver_checkpoint_preserves_reuse_refactor_and_transpose_results() {
