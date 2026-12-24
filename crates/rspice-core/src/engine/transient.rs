@@ -17964,7 +17964,7 @@ D1 D 0 DMOD
             .expect("out waveform exists")[0];
         assert_eq!(held.to_bits(), 0.5f64.to_bits());
 
-        let thermal_voltage = 0.025_864_186_384_551_46;
+        let thermal_voltage = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
         let diode_current = 1.0e-12 * ((out / thermal_voltage).exp() - 1.0);
         let kcl = out / 1.0e3 + (out - held) / 10.0 + diode_current;
         assert!(
