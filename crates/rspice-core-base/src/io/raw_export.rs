@@ -513,6 +513,10 @@ pub fn write_raw_plot<W: Write + ?Sized>(
     write_raw_plot_with_steps(writer, layout, format, false, number, &mut value)
 }
 
+/// Bytes of a binary plot's values handed to its writer at once: a call for each value would cost
+/// more than reading it. A whole number of real and of complex values.
+const GATHERED_BYTES: usize = 8 << 10;
+
 /// The points of a plot, as a raw writer asks for them.
 pub trait RawPoints {
     /// Variable `variable` of point `point`, and its imaginary half.
@@ -562,15 +566,21 @@ pub fn write_raw_plot_with_steps<W: Write + ?Sized>(
             } else {
                 points.write_first(layout.points, &mut writer)?
             };
+            let mut gathered = Vec::with_capacity(GATHERED_BYTES);
             for point in written..layout.points {
                 for variable in 0..variables {
                     let (re, im) = points.value(point, variable);
-                    writer.write_all(&re.to_le_bytes())?;
+                    gathered.extend_from_slice(&re.to_le_bytes());
                     if layout.complex {
-                        writer.write_all(&im.to_le_bytes())?;
+                        gathered.extend_from_slice(&im.to_le_bytes());
+                    }
+                    if gathered.len() >= GATHERED_BYTES {
+                        writer.write_all(&gathered)?;
+                        gathered.clear();
                     }
                 }
             }
+            writer.write_all(&gathered)?;
         }
         RawFormat::Ascii => {
             writeln!(writer, "Values:")?;
@@ -1068,6 +1078,22 @@ mod export_tests {
             .map(|flags| String::from_utf8(flags.to_vec()).expect("flags are UTF-8"))
             .expect("the plot has a Flags: line");
         (flags, parse_raw_reader(&mut Cursor::new(bytes)).ok())
+    }
+
+    #[test]
+    fn a_plot_longer_than_what_is_written_at_once_keeps_every_value() {
+        let points = GATHERED_BYTES / 8 + 3;
+        let scale: Vec<f64> = (0..points).map(|point| point as f64).collect();
+        let signal: Vec<_> = scale.iter().map(|at| (0.5 - at, 0.25 * at)).collect();
+        for complex in [false, true] {
+            let (_, parsed) = written_plot(RawFormat::Binary, complex, false, &scale, &signal);
+            let parsed = parsed.expect("read the plot back");
+            assert_eq!(parsed.waveforms[1].x, scale);
+            let real: Vec<_> = signal.iter().map(|value| value.0).collect();
+            assert_eq!(parsed.waveforms[1].y, real);
+            let imaginary = complex.then(|| signal.iter().map(|value| value.1).collect());
+            assert_eq!(parsed.waveforms[1].y_imag, imaginary);
+        }
     }
 
     #[test]
