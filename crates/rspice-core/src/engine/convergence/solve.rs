@@ -3468,13 +3468,10 @@ impl Engine {
             },
         ) {
             Some(solution) => solution,
-            None if self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce
-                && circuit.has_xyce_core_inductors() =>
-            {
-                // Xyce permits a zero-valued transient source in parallel with
-                // an inductor-backed Core winding.  The ordinary DC-short
-                // startup matrix is intentionally singular because that
-                // branch current is not a DC observable.  Reuse the
+            None if circuit.has_xyce_core_inductors() => {
+                // A zero-valued transient source in parallel with a Core
+                // winding leaves its initial current underdetermined.
+                // The ordinary DC-short matrix is singular. Reuse the
                 // simulator's canonical current-seeded transient startup
                 // equations for the nonlinear operating-point walk so the
                 // seed remains deterministic without weakening ordinary DC
@@ -3849,9 +3846,11 @@ impl Engine {
                 Ok(()) => {}
                 Err(err)
                     if !use_transient_current_seed
-                        && self.config.resolved_numerical_policy().nonlinear
-                            == NonlinearPolicy::Xyce
-                        && circuit.has_xyce_core_inductors() =>
+                        && circuit.has_xyce_core_inductors()
+                        && matches!(
+                            err,
+                            SimulationError::Solver(crate::solver::SolverError::SingularMatrix)
+                        ) =>
                 {
                     // The regular transient operating-point equations retain
                     // ideal inductor shorts.  If that matrix is singular,

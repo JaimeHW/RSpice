@@ -20144,6 +20144,29 @@ D1 D 0 DMOD
     }
 
     #[test]
+    fn core_startup_seeds_the_parallel_winding_without_erasing_a_load_current() {
+        use crate::config::NumericalPolicy;
+        let deck = Netlist::parse(
+            "Parallel source and Core winding\n\
+             Vdrive p 0 SIN(0 1 120)\nLp p 0 10\nLs s 0 100\nK1 Lp Ls 1 CM\n\
+             .model CM CORE C=0.001\nRs s 0 100\n\
+             Lparallel p 0 2u\nVbias b 0 5\nRbias b c 100\nLbias c 0 1m\n\
+             .print tran V(p) V(s) I(Lp) I(Lbias)\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::new(
+            crate::SimulationConfig::default()
+                .with_spice_dialect(SpiceDialect::Xyce)
+                .with_numerical_policy(NumericalPolicy::NATIVE),
+        );
+        let trace = engine.run_tran(&deck, 1e-6, 1e-7).unwrap();
+        let primary = trace.try_branch_current_waveform_named("LP").unwrap();
+        let bias = trace.try_branch_current_waveform_named("LBIAS").unwrap();
+        assert_eq!(primary[0], 0.);
+        assert!((bias[0] - 0.05).abs() < 1e-12, "{}", bias[0]);
+    }
+
+    #[test]
     fn numerical_policy_applies_shared_device_and_iteration_limits() {
         use crate::config::NumericalPolicy;
         for policy in [
