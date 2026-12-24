@@ -59,14 +59,18 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use rspice_core::abort_signal::AbortSignal;
-use rspice_core::engine::{SimulationConfig, SpiceDialect};
+use rspice_core::engine::SimulationConfig;
+#[cfg(test)]
+use rspice_core::engine::SpiceDialect;
 use rspice_core::execution::bounded_io::{BoundedAbortWriter, BoundedWriteFailure};
 use rspice_core::execution::{
     AnalysisKind as PlannedAnalysisKind, AxisAssignment, AxisKind, DeckPlan, MaterializedAnalysis,
     MaterializedRunError, ResultCoordinate, ResultNamespaces, RunAxisValue, RunCoordinate,
     StepAxisTarget, TopologyFingerprint,
 };
-use rspice_core::netlist::SmallSignalStateSource;
+use rspice_core::netlist::{
+    NetlistParseOptions, ParseWithAbortError, SmallSignalStateSource, SpiceInputProfile,
+};
 use rspice_core::{Engine, Netlist, SimulationError};
 use rspice_output::AtomicArtifactSet;
 #[cfg(test)]
@@ -108,6 +112,48 @@ mod response;
 /// the reader's own deck is.
 fn cloud_limits() -> rspice_core::ResourceLimits {
     rspice_core::ResourceLimits::default()
+}
+
+// The wire contract has a single input profile and no channel for a
+// caller-override warning. Refuse an incompatible request instead of
+// silently executing a different circuit from the one the deck requested.
+const CLOUD_PROFILE: SpiceInputProfile = SpiceInputProfile::Ngspice;
+
+fn parse_cloud_deck(source: &str, abort: &dyn AbortSignal) -> Result<Netlist, Execution> {
+    let netlist = Netlist::parse_validated_with_options_and_abort(
+        source,
+        NetlistParseOptions {
+            resource_limits: cloud_limits(),
+            spice_profile: Some(CLOUD_PROFILE),
+            ..Default::default()
+        },
+        abort,
+    )
+    .map_err(|error| match error {
+        ParseWithAbortError::Aborted => failure_execution(&SimulationError::Aborted),
+        ParseWithAbortError::Parse(error) => Execution::failed(
+            "netlist.parse_error",
+            &format!("The netlist could not be parsed: {error}"),
+        ),
+    })?;
+    if let Some(declared) = netlist
+        .ast_overlay()
+        .profile_declarations
+        .iter()
+        .find(|declared| declared.profile != CLOUD_PROFILE)
+    {
+        return Err(Execution::failed(
+            "netlist.unsupported_dialect",
+            &format!(
+                "Line {} requests RSPICE_DIALECT={}. This cloud worker accepts {} decks only. Run this deck with rspice run or convert it to {} syntax.",
+                declared.origin.line,
+                declared.profile.name(),
+                CLOUD_PROFILE.name(),
+                CLOUD_PROFILE.name()
+            ),
+        ));
+    }
+    Ok(netlist)
 }
 
 pub use deadline::{
@@ -238,23 +284,14 @@ fn execute_bounded(
         CircuitContent::Deck { expanded_netlist } => expanded_netlist,
     };
 
-    // Parsed under the cloud's own limits, which the validated parse ships.
-    let netlist = match Netlist::parse_validated(expanded_netlist) {
+    let netlist = match parse_cloud_deck(expanded_netlist, abort) {
         Ok(netlist) => netlist,
-        Err(error) => {
-            return Execution::failed(
-                "netlist.parse_error",
-                &format!("The netlist could not be parsed: {error}"),
-            );
-        }
+        Err(failure) => return failure,
     };
 
-    // Production solver configuration, pinned to the ngspice dialect the
-    // published netlist grammar targets and to the cloud's own limits. This
-    // is the exact configuration the release conformance covers; changing it
-    // is an engine_build change.
+    // Match the parser's circuit interpretation and the cloud's fixed limits.
     let engine = Engine::new(SimulationConfig {
-        spice_dialect: SpiceDialect::Ngspice,
+        spice_dialect: CLOUD_PROFILE.dialect(),
         resource_limits: cloud_limits(),
         ..SimulationConfig::default()
     });
@@ -661,6 +698,38 @@ fn fft_schema_signature(netlist: &Netlist) -> Vec<String> {
 
 #[cfg(test)]
 mod cloud_limit_tests {
+    #[test]
+    fn cloud_parser_pins_the_published_ngspice_grammar() {
+        for declaration in ["", ".options rspice_dialect=ngspice\n"] {
+            let source =
+                format!("cloud\n{declaration}.param load=1x\nR1 out 0 {{load}}\n.op\n.end\n");
+            let deck = super::parse_cloud_deck(&source, &rspice_core::NoAbort)
+                .unwrap_or_else(|_| panic!("ngspice input parses"));
+            assert_eq!(deck.ast_overlay().input_profile, super::CLOUD_PROFILE);
+            assert_eq!(deck.params.get("load"), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn a_conflicting_cloud_profile_does_not_publish_a_run() {
+        let failure = super::parse_cloud_deck(
+            "cloud\n.options rspice_dialect=xyce\nR1 out 0 1k\n.op\n.end\n",
+            &rspice_core::NoAbort,
+        )
+        .err()
+        .expect("the wire has no override warning channel");
+        let super::EngineResponse::Failed {
+            failure_code,
+            failure_detail,
+        } = failure.response
+        else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(failure_code, "netlist.unsupported_dialect");
+        assert!(failure_detail.contains("RSPICE_DIALECT=xyce"));
+        assert!(failure.artifacts.is_empty());
+    }
+
     /// A cloud run is held to the engine's shipped limits, whatever machine
     /// it lands on: a 64 MB deck and 250,000 devices. The machine sizing a
     /// desktop run gets lives in `rspice-simulation`, which this adapter

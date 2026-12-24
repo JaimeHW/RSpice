@@ -90,7 +90,9 @@ The request's `analysis.kind` selects one family by a wire name listed in
 `family::REQUEST_KINDS`, and every authored card of that family runs at every
 coordinate of the deck's `.STEP` and `.TEMP` axes. Directive parameters come
 from the deck, which is parsed in the ngspice dialect, so the request digest
-covers the whole simulation definition. `family::REFUSED_REQUEST_KINDS` lists
+covers the whole simulation definition. A conflicting `RSPICE_DIALECT` is
+refused with `netlist.unsupported_dialect`. The worker accepts one profile
+across the expanded deck and its bound includes. `family::REFUSED_REQUEST_KINDS` lists
 the names this build recognizes and refuses, each with the reason the response
 carries. A mixed-signal deck is requested as `transient`, and `fourier`, `fft`
 and `port_noise` results are published by requesting the `transient` or
