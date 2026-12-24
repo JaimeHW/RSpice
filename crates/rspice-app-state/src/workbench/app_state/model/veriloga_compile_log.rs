@@ -173,7 +173,11 @@ fn compile_line(record: &ProjectSourceQualificationRecord) -> String {
     };
     match record.disposition {
         ProjectSourceQualificationDisposition::Failed => format!(
-            "Compile of {module} failed{took}{stages}: {}",
+            "Compile of {module}{} failed{took}{stages}: {}",
+            match record.trigger {
+                ProjectSourceCompileTrigger::Compile => "",
+                ProjectSourceCompileTrigger::Run => " for a run",
+            },
             counted(record.error_count.max(1), "error", "errors")
         ),
         ProjectSourceQualificationDisposition::Passed => {
@@ -187,7 +191,7 @@ fn compile_line(record: &ProjectSourceQualificationRecord) -> String {
                 advice.push(counted(record.warning_count, "warning", "warnings"));
             }
             if notes > 0 {
-                advice.push(counted(notes, "note", "notes"));
+                advice.push(counted(notes, "info", "info"));
             }
             if advice.is_empty() {
                 format!("{compiled}{took}{stages}")

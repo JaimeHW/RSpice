@@ -6,6 +6,7 @@
 
 use egui::Ui;
 use rspice_app_state::veriloga_library::BuiltinVerilogAModel;
+use rspice_ui_kit::accessibility::finding_counts_and_info;
 use rspice_ui_kit::panels::{section_header, section_header_words};
 
 use crate::state::{CellViewRef, ViewType};
@@ -110,10 +111,10 @@ pub fn project_library(
                     let summary = receipt.result.summary();
                     (
                         None,
-                        Some(format!(
-                            "{} errors \u{00b7} {} advisories",
+                        Some(finding_counts_and_info(
                             summary.critical + summary.errors,
-                            summary.warnings + summary.info
+                            summary.warnings,
+                            summary.info,
                         )),
                     )
                 }
