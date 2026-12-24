@@ -130,6 +130,11 @@ impl WorkerTeam {
         self.workers
     }
 
+    /// Whether there has been work to share.
+    pub fn has_started(&self) -> bool {
+        !self.threads.is_empty()
+    }
+
     /// Start the team's threads. Where the system refuses one the team stays
     /// smaller; a team of one runs its work on the caller.
     fn start(&mut self) {

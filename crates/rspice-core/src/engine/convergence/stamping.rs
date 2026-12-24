@@ -453,10 +453,10 @@ mod tests {
     use super::*;
 
     /// A 64-stage BSIM4 inverter chain (128 instances) reaches its operating
-    /// point with the device updates on the worker pool, as the transient
-    /// update of the same population does.
+    /// point with the device updates shared among the matrix's team, as the
+    /// transient load of the same population is.
     #[test]
-    fn a_large_bsim4_population_updates_on_the_worker_pool_at_the_operating_point() {
+    fn a_large_bsim4_population_shares_its_updates_at_the_operating_point() {
         let mut deck = String::from(concat!(
             "bsim4 chain\n",
             ".subckt inv in out vdd\n",
@@ -494,6 +494,7 @@ mod tests {
             "o64 = {}",
             solution[last - 1]
         );
-        assert!(engine.device_update_pool_started());
+        let team = matrix.team().lock();
+        assert!(team.has_started() || team.workers() == 1);
     }
 }
