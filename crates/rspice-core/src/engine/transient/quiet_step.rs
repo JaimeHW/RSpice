@@ -14,7 +14,7 @@ use super::load_rows::Balance;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::device::SwitchNonlinearState;
-use crate::device::semiconductor::DiodeNonlinearState;
+use crate::device::semiconductor::{DiodeNonlinearState, JunctionStand};
 use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
 
 /// What a run settled before its first step.
@@ -113,8 +113,10 @@ pub(super) struct QuietSteps {
     run: QuietRun,
     /// The solution indices of the nonlinear devices' terminals.
     terminals: Vec<usize>,
-    /// Every diode and switch as the last accepted point left it.
+    /// Every diode, bipolar transistor and switch as the last accepted point
+    /// left it.
     settled: Vec<DiodeNonlinearState>,
+    bipolars: Vec<JunctionStand>,
     switches: Vec<SwitchNonlinearState>,
     /// Where the solver stood before the first solve of the step being tried,
     /// once there is one.
@@ -129,6 +131,7 @@ impl QuietSteps {
             run,
             terminals,
             settled: Vec::new(),
+            bipolars: Vec::new(),
             switches: Vec::new(),
             solver: None,
             pivots: None,
@@ -224,6 +227,9 @@ impl QuietSteps {
     fn return_devices(&mut self, circuit: &mut CircuitData) {
         let settled = std::mem::take(&mut self.settled);
         circuit.diodes.restore_nonlinear_state(settled);
+        for (bjt, stand) in circuit.bjts.devices.iter_mut().zip(&self.bipolars) {
+            bjt.return_to(stand);
+        }
         circuit.restore_switch_states(&self.switches);
         circuit.behavioral_sources.forget_exact_constraints();
     }
@@ -321,10 +327,13 @@ impl QuietSteps {
         circuit
             .diodes
             .nonlinear_state_snapshot_into(&mut self.settled);
+        self.bipolars.clear();
+        (self.bipolars).extend(circuit.bjts.devices.iter().map(crate::device::Bjt::stand));
         circuit.switch_states_into(&mut self.switches);
 
         let criteria = engine.transient_device_convergence_criteria();
         let history = DeviceHistories {
+            bjt: &*state.histories.bjt,
             diode: &*state.histories.diode,
             mosfet: &*state.histories.mosfet,
         };
@@ -450,12 +459,19 @@ impl QuietSteps {
                 .flatten()
                 .filter(usable)
         };
+        let bipolar_limit = if circuit.bjts.is_empty() {
+            None
+        } else {
+            load.bipolar_truncation_limit(candidate, truncation, history.bjt, tolerances)
+                .flatten()
+                .filter(usable)
+        };
         // Without it the loop weighs the step by its estimate of the voltages.
         if !Engine::ngspice_device_truncation_covers_transient_lte(
             circuit,
             capacitor_limit,
             inductor_limit,
-            None,
+            bipolar_limit,
             None,
             diode_limit,
             None,
@@ -478,7 +494,7 @@ impl QuietSteps {
         let limit = Engine::min_truncation_limit(
             Engine::min_truncation_limit(
                 Engine::min_truncation_limit(capacitor_limit, inductor_limit),
-                diode_limit,
+                Engine::min_truncation_limit(diode_limit, bipolar_limit),
             ),
             Engine::min_truncation_limit(
                 activity_limit,
@@ -522,6 +538,22 @@ impl QuietSteps {
                 state.candidate,
             )?;
         }
+        // The load may have them at the iterate before its sources' voltages
+        // were set.
+        let bipolars = if (state.load).holds_bipolars_at(state.candidate, step.dt) {
+            None
+        } else {
+            Some(Engine::prepare_bjt_history(
+                circuit,
+                state.histories.bjt,
+                state.candidate,
+                &step.coeff,
+                step.dt,
+                step.time,
+                None,
+                Default::default(),
+            )?)
+        };
         *state.time = step.time;
         raise_floor_to_accepted_clock(
             self.run.policy_min_dt,
@@ -535,7 +567,8 @@ impl QuietSteps {
             (state.candidate, step.dt, &step.coeff),
             &mut state.histories,
             state.capacitor_states,
-            state.load.junctions_at(state.candidate, step.dt),
+            state.load,
+            bipolars,
         );
         state.lte_estimator.record(state.candidate, step.dt);
         state.solution.clone_from(state.candidate);
@@ -723,6 +756,28 @@ C1 out 0 0.1n
 .end
 ";
 
+    const AMPLIFIER: &str = "\
+Bipolar amplifier
+VCC cc 0 12
+VIN in 0 SIN(0 10m 1meg)
+CIN in b1 10n
+RB1 cc b1 47k
+RB2 b1 0 10k
+Q1 c1 b1 e1 0 npn
+RC1 cc c1 4.7k
+RE1 e1 0 1k
+CE1 e1 0 100n
+Q2 0 c1 e2 pnp 2
+RE2 cc e2 2.2k
+COUT e2 out 10n
+RL out 0 10k
+D1 out 0 rect
+.model npn NPN IS=1e-15 BF=150 VAF=80 IKF=50m ISE=1e-13 NE=1.6 CJE=5p CJC=3p XCJC=.7 CJS=2p TF=300p XTF=2 VTF=5 ITF=50m TR=20n RB=50 RC=5 RE=.5
+.model pnp PNP IS=2e-15 BF=80 VAF=50 CJE=8p CJC=6p TF=600p TR=40n
+.model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45
+.end
+";
+
     /// A run is the same to the last bit whichever of the two loops takes its
     /// quiet steps: every accepted point, the step proposal, histories and
     /// controllers its checkpoints hold, and the count of its iterations and
@@ -748,6 +803,7 @@ C1 out 0 0.1n
             (MIXER, true),
             #[cfg(behavioral_kernels)]
             (TIMED, true),
+            (AMPLIFIER, true),
             (&overdriven, false),
             (FLOATING, true),
             (&floating_alone, true),

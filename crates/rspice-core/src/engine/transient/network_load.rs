@@ -1,6 +1,6 @@
 //! The transient load of a network of resistors, capacitors, inductors,
-//! sources, behavioral ones among them, diodes, classic MOS transistors and
-//! ideal switches.
+//! sources, behavioral ones among them, diodes, bipolar and classic MOS
+//! transistors and ideal switches.
 //!
 //! One Newton iterate asks a diode or a transistor for its linearization, the
 //! current it really carries, whether it has settled, and its charges: for
@@ -19,6 +19,7 @@ use std::ops::Range;
 use rspice_matrix::SharedTeam;
 
 use super::behavioral_load::BehavioralPlaces;
+use super::bipolar_load::{self, BipolarCharges, BipolarPiece, BipolarPlace};
 use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
     add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
@@ -100,6 +101,7 @@ const PER_JUNCTION: usize = 2;
 /// The accepted histories the devices integrate their charges from.
 #[derive(Clone, Copy)]
 pub(super) struct DeviceHistories<'a> {
+    pub(super) bjt: &'a BjtTransientHistory,
     pub(super) diode: &'a DiodeTransientHistory,
     pub(super) mosfet: &'a MosfetTransientHistory,
 }
@@ -125,7 +127,8 @@ pub(super) struct NetworkLoad {
     /// The stored columns and offsets of each matrix row.
     layout: Rows<(u32, u32)>,
     /// The currents summed in each row: resistors, then capacitors, then
-    /// diodes, then the terminals of the transistors, then the values of the
+    /// diodes, then the terminals of the MOS transistors, then the
+    /// [`bipolar_load::CURRENTS`] of each bipolar one, then the values of the
     /// behavioral sources. Between the capacitors and the diodes are the
     /// induced voltages, which the rows of the windings sum, and the switches.
     terms: Rows<u32>,
@@ -139,6 +142,7 @@ pub(super) struct NetworkLoad {
     /// The nodes of each, close together: every iterate asks of every
     /// transistor whether they moved.
     terminals: Vec<Terminals>,
+    bipolars: Vec<BipolarPlace>,
     /// See [`TransistorEvaluation::cards`].
     cards: Vec<Option<Level1Record>>,
     /// The transistors whose gates hold charge, in runs of at most
@@ -152,6 +156,7 @@ pub(super) struct NetworkLoad {
     first_switch: usize,
     first_junction: usize,
     first_terminal: usize,
+    first_bipolar: usize,
     first_behavioral: usize,
     /// Where the slopes of the behavioral sources begin among the
     /// conductances.
@@ -179,13 +184,14 @@ pub(super) struct NetworkLoad {
     /// Of each transistor.
     kept: Vec<Kept>,
     currents: Vec<Value>,
-    /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each transistor,
-    /// then the slopes of each behavioral source, then [`PER_SWITCH`] of each
-    /// switch.
+    /// [`PER_JUNCTION`] of each diode, then the [`SLOPES`] of each MOS
+    /// transistor, then the [`bipolar_load::SLOPES`] of each bipolar one, then
+    /// the slopes of each behavioral source, then [`PER_SWITCH`] of each switch.
     conductances: Vec<Value>,
     junctions: Vec<Junction>,
     charges: Vec<TransistorCharges>,
-    /// Of each batch of diodes, then of transistors.
+    bipolar_charges: Vec<BipolarCharges>,
+    /// Of each batch of diodes, then of bipolar, then of MOS transistors.
     settled: Vec<Settled>,
     /// Whether no switch changed, where the evaluation was to judge that.
     switches_settled: bool,
@@ -227,6 +233,7 @@ enum Piece<'a> {
         currents: &'a mut [Value],
         settled: &'a mut Settled,
     },
+    Bipolars(BipolarPiece<'a>),
     Transistors(TransistorPiece<'a>),
 }
 
@@ -262,8 +269,13 @@ impl NetworkLoad {
         rhs: &mut [Value],
         baseline_diag_gmin: Value,
     ) -> Option<Self> {
+        let numerical = engine.config.resolved_transient_numerical_policy();
+        if numerical.nonlinear == NonlinearPolicy::Xyce || !circuit.has_network_transient_load() {
+            return None;
+        }
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (diodes, mosfets) = (&circuit.diodes.devices, &circuit.mosfets.devices);
+        let bipolars = BipolarPlace::all(circuit)?;
         let first_induction = resistors.stamps.len() + capacitors.stamps.len();
         let first_switch = first_induction
             + circuit.inductors.branch_indices.len()
@@ -271,22 +283,17 @@ impl NetworkLoad {
         let switches = switches(circuit);
         let first_junction = first_switch + switches.len();
         let first_terminal = first_junction + diodes.len();
-        let first_behavioral = first_terminal + TERMINALS * mosfets.len();
+        let first_bipolar = first_terminal + TERMINALS * mosfets.len();
+        let first_behavioral = first_bipolar + bipolar_load::CURRENTS * bipolars.len();
         let behavioral = BehavioralPlaces::of(engine, circuit);
         let branches = first_behavioral + behavioral.len();
         let first_slope = PER_JUNCTION * diodes.len();
-        let first_behavioral_slope = first_slope + SLOPES * mosfets.len();
+        let first_bipolar_slope = first_slope + SLOPES * mosfets.len();
+        let first_behavioral_slope = first_bipolar_slope + bipolar_load::SLOPES * bipolars.len();
         let first_switched = first_behavioral_slope + behavioral.slopes();
         let conductances = first_switched + PER_SWITCH * switches.len();
         let largest = matrix.values_mut().len().max(branches).max(conductances);
-        if engine
-            .config
-            .resolved_transient_numerical_policy()
-            .nonlinear
-            == NonlinearPolicy::Xyce
-            || !circuit.has_network_transient_load()
-            || largest >= LEAVES as usize
-        {
+        if largest >= LEAVES as usize {
             return None;
         }
 
@@ -348,6 +355,12 @@ impl NetworkLoad {
                 }
             }
         }
+        for (index, bipolar) in bipolars.iter().enumerate() {
+            bipolar.add_terms(
+                &mut row_terms,
+                first_bipolar + bipolar_load::CURRENTS * index,
+            );
+        }
 
         behavioral.add_terms(&mut row_terms, first_behavioral);
 
@@ -385,6 +398,10 @@ impl NetworkLoad {
                 }
             }
         }
+        for (index, bipolar) in bipolars.iter().enumerate() {
+            let first = first_bipolar_slope + bipolar_load::SLOPES * index;
+            bipolar.add_entries(matrix, &mut entries, first, NEGATED)?;
+        }
         behavioral.add_entries(matrix, first_behavioral_slope, &mut entries)?;
 
         for (index, switch) in switches.iter().enumerate() {
@@ -413,8 +430,9 @@ impl NetworkLoad {
         }
 
         let batches = diodes.len().div_ceil(DEVICES_PER_BATCH)
+            + bipolars.len().div_ceil(DEVICES_PER_BATCH)
             + mosfets.len().div_ceil(TRANSISTORS_PER_PIECE);
-        let shares = diodes.len() + mosfets.len() >= WORTH_SHARING;
+        let shares = diodes.len() + bipolars.len() + mosfets.len() >= WORTH_SHARING;
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
             fixed,
@@ -433,10 +451,13 @@ impl NetworkLoad {
             terminals: transistors.iter().map(Terminals::of).collect(),
             cards: cards(mosfets, &transistors),
             transistors,
+            bipolar_charges: vec![BipolarCharges::default(); bipolars.len()],
+            bipolars,
             first_switch,
             behavioral,
             first_junction,
             first_terminal,
+            first_bipolar,
             first_behavioral,
             first_behavioral_slope,
             coeff: CompanionCoefficients::backward_euler(),
@@ -596,6 +617,7 @@ impl NetworkLoad {
             history: history.mosfet,
         };
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
+        let (bjts, places) = (&mut circuit.bjts.devices, &self.bipolars);
 
         let mut currents = self.currents.as_mut_slice();
         let through_resistors = take(&mut currents, resistors.stamps.len());
@@ -603,11 +625,14 @@ impl NetworkLoad {
         let induced = take(&mut currents, inductions.len());
         take(&mut currents, self.switches.len());
         let through_junctions = take(&mut currents, diodes.len());
-        let through_terminals = take(&mut currents, TERMINALS * mosfets.len());
-        let (of_junctions, slopes) =
-            (self.conductances).split_at_mut(PER_JUNCTION * through_junctions.len());
-        let (junctions_settled, transistors_settled) =
-            (self.settled).split_at_mut(diodes.len().div_ceil(DEVICES_PER_BATCH));
+        let through_mosfets = take(&mut currents, TERMINALS * mosfets.len());
+        let mut conductances = self.conductances.as_mut_slice();
+        let of_junctions = take(&mut conductances, PER_JUNCTION * diodes.len());
+        let slopes = take(&mut conductances, SLOPES * mosfets.len());
+        let bipolar_slopes = take(&mut conductances, bipolar_load::SLOPES * bjts.len());
+        let mut settled = self.settled.as_mut_slice();
+        let junctions_settled = take(&mut settled, diodes.len().div_ceil(DEVICES_PER_BATCH));
+        let bipolars_settled = take(&mut settled, bjts.len().div_ceil(DEVICES_PER_BATCH));
         let firsts = |batch: usize| (0..).step_by(batch);
         let resistor_pieces = through_resistors
             .chunks_mut(BRANCHES_PER_BATCH)
@@ -643,8 +668,8 @@ impl NetworkLoad {
             .zip(self.charges.chunks_mut(TRANSISTORS_PER_PIECE))
             .zip(self.kept.chunks_mut(TRANSISTORS_PER_PIECE))
             .zip(slopes.chunks_mut(SLOPES * TRANSISTORS_PER_PIECE))
-            .zip(through_terminals.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
-            .zip(transistors_settled)
+            .zip(through_mosfets.chunks_mut(TERMINALS * TRANSISTORS_PER_PIECE))
+            .zip(settled)
             .zip(firsts(TRANSISTORS_PER_PIECE))
             .map(
                 |((((((devices, charges), kept), slopes), currents), settled), first)| {
@@ -659,8 +684,27 @@ impl NetworkLoad {
                     })
                 },
             );
+        let bipolar_pieces = (bjts.chunks_mut(DEVICES_PER_BATCH))
+            .zip(self.bipolar_charges.chunks_mut(DEVICES_PER_BATCH))
+            .zip(bipolar_slopes.chunks_mut(bipolar_load::SLOPES * DEVICES_PER_BATCH))
+            .zip(currents.chunks_mut(bipolar_load::CURRENTS * DEVICES_PER_BATCH))
+            .zip(bipolars_settled)
+            .zip(firsts(DEVICES_PER_BATCH))
+            .map(
+                |(((((devices, charges), slopes), currents), settled), first)| {
+                    Piece::Bipolars(BipolarPiece {
+                        first,
+                        devices,
+                        charges,
+                        slopes: slopes.as_chunks_mut().0,
+                        currents: currents.as_chunks_mut().0,
+                        settled,
+                    })
+                },
+            );
         // The transistors first: theirs are the longest pieces.
-        let pieces = (transistor_pieces.chain(diode_pieces))
+        let pieces = (transistor_pieces.chain(bipolar_pieces))
+            .chain(diode_pieces)
             .chain(resistor_pieces)
             .chain(capacitor_pieces)
             .chain(induction_pieces);
@@ -739,6 +783,7 @@ impl NetworkLoad {
                     conductances.copy_from_slice(&[of_charge, conductance]);
                 }
             }
+            Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
             Piece::Transistors(piece) => evaluation.run(piece),
         });
         circuit.add_device_evaluation(clock);
@@ -937,6 +982,16 @@ impl NetworkLoad {
                 let (sum, magnitudes) = self.behavioral.products(source, slopes, solution);
                 product += if term & LEAVES == 0 { -sum } else { sum };
                 gross += magnitudes;
+            } else if let Some(current) = current.checked_sub(self.first_bipolar) {
+                const CURRENTS: usize = bipolar_load::CURRENTS;
+                let (index, current) = (current / CURRENTS, current % CURRENTS);
+                let first = PER_JUNCTION * self.junctions.len()
+                    + SLOPES * self.transistors.len()
+                    + bipolar_load::SLOPES * index;
+                let slopes = &self.conductances[first..][..bipolar_load::SLOPES];
+                let (sum, magnitudes) = self.bipolars[index].products(slopes, current, solution);
+                product += if term & LEAVES == 0 { -sum } else { sum };
+                gross += magnitudes;
             } else if let Some(terminal) = current.checked_sub(self.first_terminal) {
                 let (index, terminal) = (terminal / TERMINALS, terminal % TERMINALS);
                 let first =
@@ -1015,6 +1070,7 @@ impl NetworkLoad {
             || !self.settled.iter().all(|settled| settled.foretold)
             || self.limiter_shaped_matrix
             || !self.transistors.is_empty()
+            || !self.bipolars.is_empty()
             || self.balance(engine, circuit) != Balance::Within
         {
             return false;
@@ -1063,6 +1119,9 @@ impl NetworkLoad {
         // system the iterate was solved from as well as in its own.
         let solved_from = (!self.behavioral.is_empty()).then_some(self.previous.as_slice());
         for iterate in solved_from.into_iter().chain([solution]) {
+            if !self.bipolars.is_empty() {
+                circuit.update_bjt_static_linearizations(iterate);
+            }
             engine.stamp_transient_system_with_generated_mode(
                 circuit,
                 matrix,
@@ -1102,6 +1161,48 @@ impl NetworkLoad {
     pub(super) fn junctions_at(&self, solution: &[Value], dt: Value) -> Option<&[Junction]> {
         self.is_at(solution, dt)
             .then_some(self.junctions.as_slice())
+    }
+
+    /// Whether the last evaluation was of `solution` after a step of `dt`, and
+    /// of every bipolar transistor just there.
+    pub(super) fn holds_bipolars_at(&self, solution: &[Value], dt: Value) -> bool {
+        let first = self.junctions.len().div_ceil(DEVICES_PER_BATCH);
+        let batches = self.bipolars.len().div_ceil(DEVICES_PER_BATCH);
+        self.is_at(solution, dt)
+            && (self.settled[first..][..batches].iter()).all(|settled| settled.unlimited)
+    }
+
+    /// Have `history` take the charges and currents of every bipolar
+    /// transistor at the last evaluation, but for its steps.
+    pub(super) fn accept_bipolars(&self, circuit: &CircuitData, history: &mut BjtTransientHistory) {
+        bipolar_load::accept(
+            &circuit.bjts.devices,
+            &self.bipolars,
+            &self.bipolar_charges,
+            &self.currents[self.first_bipolar..],
+            &self.solution,
+            history,
+        );
+    }
+
+    /// [`Engine::bjt_ngspice_truncation_limit`] at `solution`, from the
+    /// charges of the last evaluation; None where they are of another iterate.
+    pub(super) fn bipolar_truncation_limit(
+        &self,
+        solution: &[Value],
+        step: TruncationStep,
+        history: &BjtTransientHistory,
+        tolerances: NgspiceTruncationTolerances,
+    ) -> Option<Option<Value>> {
+        self.holds_bipolars_at(solution, step.dt).then(|| {
+            bipolar_load::truncation_limit(
+                &self.bipolars,
+                &self.bipolar_charges,
+                step,
+                history,
+                tolerances,
+            )
+        })
     }
 
     /// Have `history`, whose gate generations have been rotated, take the
@@ -1506,12 +1607,57 @@ D1 out 0 junction
 .end
 ";
 
+    /// Bipolar transistors of either polarity with and without charges, series
+    /// resistances and a substrate, scaled, saturated and tied, beside a diode
+    /// and a MOS transistor.
+    const BIPOLAR_NETWORK: &str = "\
+Bipolar network
+Vdd supply 0 5
+Vin in 0 PULSE(0.7 1.4 20p 30p 30p 300p 700p)
+Ib supply mirror 200u
+Ijump far 0 PWL(0 0 41e-12 0 41e-12 3u 1 3u)
+Rb in base 1k
+Q1 a base 0 0 npn
+Q2 a a supply 0 pnp 2
+Q3 mirror mirror 0 plain
+Q4 tail mirror 0 0 whole M=2
+Q5 b in tail 0 whole AREA=1.5
+Q6 supply a tail 0 npn
+Q7 b b supply supply lateral
+Q8 c b supply 0 lateral
+Q9 low far 0 0 npn
+Q10 far low supply 0 pnp
+Q11 c c 0 0 whole
+Q12 supply c out 0 plain
+Rsat low supply 200k
+Rout out 0 1k
+Rc c 0 10k
+Rfar far supply 50k
+Cout out 0 50f
+Cfar far in 5f
+Ca a b 20f
+D1 0 far junction
+M1 low c 0 0 nmos W=10u L=2u
+E1 amp 0 out in 10
+Rl amp 0 1k
+.model npn NPN IS=1e-16 BF=120 VAF=60 IKF=20m ISE=1e-14 NE=1.6 BR=3 VAR=15 CJE=60f CJC=40f XCJC=.6 CJS=50f TF=20p TR=2n RB=80 RC=10 RE=1
+.model whole NPN IS=2e-16 BF=100 VAF=50 VAR=10 IKF=5m IKR=1m ISE=1e-14 NE=1.7 ISC=1e-14 NC=1.4 NF=1.02 CJE=80f VJE=.8 MJE=.35 CJC=50f VJC=.6 MJC=.3 CJS=40f VJS=.55 MJS=.4 TF=30p XTF=3 VTF=4 ITF=2m TR=1n FC=.6 RE=.5
+.model pnp PNP IS=3e-16 BF=60 VAF=40 CJE=70f CJC=60f CJS=30f TF=40p TR=3n RC=20
+.model lateral PNP IS=1e-16 BF=40 VAF=30 CJE=50f CJC=80f CJS=90f TF=1n SUBS=-1
+.model plain NPN IS=1e-16 BF=100
+.model nmos NMOS LEVEL=1 VTO=.8 KP=60u TOX=40n CGSO=.3n CGDO=.3n
+.model junction D IS=1e-14 CJO=.1p
+.end
+";
+
     /// `deck`'s circuit at its operating point, and the load of its
     /// transient.
     fn at_rest(deck: &str) -> (Engine, CircuitData, StaticMatrix, Vec<Value>, NetworkLoad) {
         let netlist = Netlist::parse(deck).expect("deck parses");
         let engine = Engine::default().resolved_for_netlist(&netlist);
-        let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
+        let mut circuit = engine
+            .build_transient_circuit_with_abort(&netlist, 1e-9, &NoAbort)
+            .expect("circuit builds");
         let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
         circuit.link_indices(&matrix);
         let settled = engine
@@ -1544,6 +1690,7 @@ D1 out 0 junction
             TRANSISTOR_NETWORK,
             #[cfg(behavioral_kernels)]
             BEHAVIORAL_NETWORK,
+            BIPOLAR_NETWORK,
         ] {
             assembles_the_general_system_of(deck, SourceTimeSide::Published);
             let [before, after] = [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
@@ -1566,6 +1713,7 @@ D1 out 0 junction
         let coeff = CompanionCoefficients::trapezoidal();
         let diode_history = Engine::initialize_diode_history(&circuit, &settled, seed);
         let mosfet_history = Engine::initialize_mosfet_history(&circuit, &settled, seed);
+        let bjt_history = Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap();
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
@@ -1576,7 +1724,7 @@ D1 out 0 junction
             xyce_one_step_order2: false,
             xyce_static_history: None,
             bsim4_trnqs_coeff: &coeff,
-            bjt_history: &Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap(),
+            bjt_history: &bjt_history,
             jfet_history: &Engine::initialize_jfet_history(&circuit, &settled, seed),
             diode_history: &diode_history,
             mosfet_history: &mosfet_history,
@@ -1598,6 +1746,7 @@ D1 out 0 junction
 
         let criteria = engine.transient_device_convergence_criteria();
         let history = DeviceHistories {
+            bjt: &bjt_history,
             diode: &diode_history,
             mosfet: &mosfet_history,
         };
@@ -1653,8 +1802,11 @@ D1 out 0 junction
                 (entries, correction, gross)
             };
             // Neither sum has a hundred terms, and none is larger than the
-            // row's own scale.
-            let rounding = 128.0 * Value::EPSILON;
+            // row's own scale. A bipolar transistor's current also has what
+            // rounding its exponent, of less than fifty, did to it, which
+            // either sum did by another two operations.
+            let exponent = if circuit.bjts.is_empty() { 0.0 } else { 50.0 };
+            let rounding = (128.0 + 4.0 * exponent) * Value::EPSILON;
             let same_residual = |expected: &[Value], own: &[Value], gross: &[Value]| {
                 for (row, (value, own)) in expected.iter().zip(own).enumerate() {
                     assert!(
@@ -1740,6 +1892,7 @@ D1 out 0 junction
         let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
         let mosfet = Engine::initialize_mosfet_history(&circuit, &settled, seed);
         let history = DeviceHistories {
+            bjt: &BjtTransientHistory::default(),
             diode: &diode,
             mosfet: &mosfet,
         };
@@ -1800,6 +1953,7 @@ D1 out 0 junction
             load.evaluate(
                 &mut circuit,
                 DeviceHistories {
+                    bjt: &BjtTransientHistory::default(),
                     diode: &diode,
                     mosfet: &history,
                 },
@@ -1848,6 +2002,109 @@ D1 out 0 junction
         assert!(limits > 0, "a charge is meant to limit a step");
     }
 
+    /// The charges of an evaluation give the truncation limit and the
+    /// accepted history the general path finds, but for rounding.
+    #[test]
+    fn bipolar_charges_match_the_general_path() {
+        let (_, mut circuit, _, settled, mut load) = at_rest(BIPOLAR_NETWORK);
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let diode = Engine::initialize_diode_history(&circuit, &settled, seed);
+        let mosfet = Engine::initialize_mosfet_history(&circuit, &settled, seed);
+        let mut history = Engine::initialize_bjt_history(&circuit, &settled, seed).unwrap();
+        let tolerances = NgspiceTruncationTolerances {
+            reltol: 1e-3,
+            current_abstol: 1e-12,
+            charge_abstol: 1e-14,
+            trtol: 7.0,
+        };
+        let coeff = CompanionCoefficients::trapezoidal();
+        let (mut limits, mut kept) = (0, 0);
+        // The last step is out of the limiters' reach.
+        for (dt, reach) in [(2e-12, 0.01), (3e-12, 0.02), (3e-12, -0.03), (1e-12, 4.0)] {
+            let solution = moved(&settled, reach);
+            let side = SourceTimeSide::Published;
+            load.begin_attempt(&circuit, 41e-12, dt, &coeff, side);
+            let histories = DeviceHistories {
+                bjt: &history,
+                diode: &diode,
+                mosfet: &mosfet,
+            };
+            // A limiter lets go of an iterate it has followed.
+            for _ in 0..3 {
+                load.evaluate(&mut circuit, histories, None, &solution)
+                    .unwrap();
+            }
+            let step = TruncationStep {
+                method: IntegrationMethod::Trapezoidal,
+                trap_order: 2,
+                dt,
+                coeff,
+            };
+            let general = Engine::bjt_ngspice_truncation_limit(
+                &circuit,
+                &solution,
+                0.0,
+                step,
+                &history,
+                &[],
+                tolerances,
+                Default::default(),
+            );
+            let prepared = Engine::prepare_bjt_history(
+                &circuit,
+                &history,
+                &solution,
+                &coeff,
+                dt,
+                0.0,
+                None,
+                Default::default(),
+            )
+            .expect("every charge is finite");
+            let mut general_history = history.clone();
+            Engine::commit_bjt_history(&mut general_history, prepared);
+            let limit = load.bipolar_truncation_limit(&solution, step, &history, tolerances);
+            if let Some(limit) = limit {
+                kept += 1;
+                // There is none after the first step.
+                assert_eq!(limit.is_some(), general.is_some());
+                if let (Some(limit), Some(general)) = (limit, general) {
+                    assert!(
+                        (limit - general).abs() <= 1e-9 * general,
+                        "{limit:e} {general:e}"
+                    );
+                    limits += usize::from(limit < 2.0 * dt);
+                }
+                load.accept_bipolars(&circuit, &mut history);
+                history.pass_step(dt);
+                assert_same_history(&history, &general_history);
+            }
+            history = general_history;
+        }
+        assert!(kept == 3 && limits > 0, "{kept} {limits}");
+    }
+
+    /// Every number of `own` is that of `general`, but for rounding.
+    #[track_caller]
+    fn assert_same_history(own: &BjtTransientHistory, general: &BjtTransientHistory) {
+        let (own, general) = (format!("{own:?}"), format!("{general:?}"));
+        let words = |text: &str| -> Vec<String> {
+            text.split([' ', ',', '[', ']', '(', ')', '{', '}'])
+                .map(str::to_owned)
+                .collect()
+        };
+        for (own, general) in words(&own).into_iter().zip(words(&general)) {
+            match (own.parse::<Value>(), general.parse::<Value>()) {
+                // A current is the difference of two charges over the step.
+                (Ok(own), Ok(general)) => assert!(
+                    (own - general).abs() <= 1e-9 * general.abs() + 1e-16,
+                    "{own:e} for {general:e}"
+                ),
+                _ => assert_eq!(own, general),
+            }
+        }
+    }
+
     /// An iterate that ends a step by its distance from the solution is that
     /// near to it, however far from it the iteration began.
     #[test]
@@ -1855,6 +2112,7 @@ D1 out 0 junction
         let (engine, circuit, mut matrix, settled, mut load) = at_rest(DIODE_NETWORK);
         let seed = ReactiveHistorySeed::SolvedBias;
         let history = DeviceHistories {
+            bjt: &BjtTransientHistory::default(),
             diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
             mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
         };

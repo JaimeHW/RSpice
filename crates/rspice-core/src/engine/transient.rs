@@ -1212,6 +1212,7 @@ pub(in crate::engine) use state::{ReactiveHistorySeed, TransientCompanionStamp};
 mod xyce_dae;
 use state::{AcceptedJunctionHistoryRestart, MosfetGateCompanionCharges};
 mod behavioral_load;
+mod bipolar_load;
 mod bsim4_load;
 mod carried_error;
 #[cfg(feature = "veriloga")]
@@ -10985,6 +10986,7 @@ impl Engine {
                     stamp_trial_or_reject!(load.assemble(
                         &mut circuit,
                         DeviceHistories {
+                            bjt: &bjt_history,
                             diode: &diode_history,
                             mosfet: &mosfet_history,
                         },
@@ -11769,6 +11771,7 @@ impl Engine {
                                     load.evaluate(
                                         &mut circuit,
                                         DeviceHistories {
+                                            bjt: &bjt_history,
                                             diode: &diode_history,
                                             mosfet: &mosfet_history,
                                         },
@@ -12391,21 +12394,32 @@ impl Engine {
                 Self::uses_ngspice_charge_truncation(&lte_estimator);
             let bjt_truncation_limit =
                 if use_ngspice_charge_truncation && !first_accepted_transient_step && has_bjts {
-                    Self::bjt_ngspice_truncation_limit(
-                        &circuit,
-                        &new_solution,
-                        step_time,
-                        truncation_step,
-                        &bjt_history,
-                        &vbic_snapshot_cache,
-                        NgspiceTruncationTolerances {
-                            reltol: transient_lte_reltol,
-                            current_abstol: self.current_abstol(),
-                            charge_abstol: self.charge_abstol(),
-                            trtol: self.transient_trtol(),
-                        },
-                        trial_phase_context,
-                    )
+                    let tolerances = NgspiceTruncationTolerances {
+                        reltol: transient_lte_reltol,
+                        current_abstol: self.current_abstol(),
+                        charge_abstol: self.charge_abstol(),
+                        trtol: self.transient_trtol(),
+                    };
+                    let kept = network_load.as_ref().and_then(|load| {
+                        load.bipolar_truncation_limit(
+                            &new_solution,
+                            truncation_step,
+                            &bjt_history,
+                            tolerances,
+                        )
+                    });
+                    kept.unwrap_or_else(|| {
+                        Self::bjt_ngspice_truncation_limit(
+                            &circuit,
+                            &new_solution,
+                            step_time,
+                            truncation_step,
+                            &bjt_history,
+                            &vbic_snapshot_cache,
+                            tolerances,
+                            trial_phase_context,
+                        )
+                    })
                     .filter(|limit| limit.is_finite() && *limit > 0.0)
                 } else {
                     None

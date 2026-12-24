@@ -203,7 +203,8 @@ impl PreparedBjtHistory {
 /// Fallible native work evaluated before any accepted history is rotated.
 #[must_use]
 pub(super) struct PreparedReactiveHistory<'engine> {
-    bjt: PreparedBjtHistory,
+    /// None where the network's load has it at the accepted solution.
+    bjt: Option<PreparedBjtHistory>,
     behavioral: crate::device::behavioral::PreparedBehavioralStep,
     #[cfg(feature = "parallel")]
     mos_workers: Option<usize>,
@@ -461,7 +462,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prepare_bjt_history(
+    pub(super) fn prepare_bjt_history(
         circuit: &crate::circuit::CircuitData,
         history: &BjtTransientHistory,
         solution: &[Value],
@@ -701,7 +702,17 @@ impl Engine {
         })
     }
 
-    fn commit_bjt_history(history: &mut BjtTransientHistory, prepared: PreparedBjtHistory) {
+    pub(super) fn commit_bjt_history(
+        history: &mut BjtTransientHistory,
+        prepared: PreparedBjtHistory,
+    ) {
+        let dt = prepared.dt;
+        Self::commit_bjt_point(history, prepared);
+        history.pass_step(dt);
+    }
+
+    /// [`Self::commit_bjt_history`] but for the width of the step.
+    fn commit_bjt_point(history: &mut BjtTransientHistory, prepared: PreparedBjtHistory) {
         for (idx, value) in prepared.values.into_iter().enumerate() {
             history.weil_phase[idx] = value.weil_phase;
             history.phase_outgoing_slopes[idx] =
@@ -752,8 +763,6 @@ impl Engine {
                 value.currents[BJT_QBCP_BRANCH_INDEX]
             };
         }
-        history.accepted_dt_prev_prev = history.accepted_dt_prev;
-        history.accepted_dt_prev = prepared.dt;
     }
 
     #[inline]
@@ -899,9 +908,13 @@ impl Engine {
                 step,
                 snapshots.bjt_phase,
             )?;
-            event.bjt.clone()
+            Some(event.bjt.clone())
+        } else if (snapshots.network_load)
+            .is_some_and(|load| load.holds_bipolars_at(step.accepted_solution, step.dt))
+        {
+            None
         } else {
-            Self::prepare_bjt_history(
+            Some(Self::prepare_bjt_history(
                 circuit,
                 histories.bjt,
                 step.accepted_solution,
@@ -910,7 +923,7 @@ impl Engine {
                 step.accepted_time,
                 snapshots.vbic_snapshots,
                 snapshots.bjt_phase,
-            )?
+            )?)
         };
         let behavioral = circuit
             .behavioral_sources
@@ -919,19 +932,21 @@ impl Engine {
         // Settling can project a different final electrical solution after
         // the stepper checked LTE. Recheck the prepared physical samples at
         // the all-device barrier, before any accepted history is advanced.
-        if let Some(control) =
-            bjt.phase_step_control(circuit, histories.bjt, self.phase_interpolation_budget())?
-        {
-            control.ensure_acceptable(circuit)?;
+        if let Some(bjt) = &bjt {
+            if let Some(control) =
+                bjt.phase_step_control(circuit, histories.bjt, self.phase_interpolation_budget())?
+            {
+                control.ensure_acceptable(circuit)?;
+            }
+            // Reserve every growing transport buffer while failure can still
+            // reject the complete all-device transaction. The commit below must
+            // not allocate after another device has advanced its accepted state.
+            bjt.reserve_phase_storage(
+                histories.bjt,
+                retained_transport_bytes,
+                &self.config.resource_limits,
+            )?;
         }
-        // Reserve every growing transport buffer while failure can still
-        // reject the complete all-device transaction. The commit below must
-        // not allocate after another device has advanced its accepted state.
-        bjt.reserve_phase_storage(
-            histories.bjt,
-            retained_transport_bytes,
-            &self.config.resource_limits,
-        )?;
         Ok(PreparedReactiveHistory {
             bjt,
             behavioral,
@@ -1142,15 +1157,17 @@ impl Engine {
     }
 
     /// [`Self::commit_reactive_history`] of a circuit whose only charges are
-    /// those of its capacitors, `capacitors`, and of its diodes, whose only
-    /// fluxes are those of its inductors, and which holds the state of no other
-    /// device than a switch.
+    /// those of its capacitors, `capacitors`, of its diodes and of its bipolar
+    /// transistors, whose only fluxes are those of its inductors, and which
+    /// holds the state of no other device than a switch. Where none of the
+    /// transistors' is prepared, `load` has it at the accepted solution.
     pub(super) fn commit_network_history(
         circuit: &mut crate::circuit::CircuitData,
         step: (&[Value], Value, &CompanionCoefficients),
         histories: &mut TransientDeviceHistories<'_>,
         capacitors: &[CapacitorAcceptedState],
-        junctions: Option<&[Junction]>,
+        load: &NetworkLoad,
+        bipolars: Option<PreparedBjtHistory>,
     ) {
         let states = capacitors
             .iter()
@@ -1163,7 +1180,12 @@ impl Engine {
             circuit.update_coupled_inductor_pair_state(step.0);
         }
         circuit.commit_accepted_nonlinear_state();
+        let junctions = load.junctions_at(step.0, step.1);
         Self::accept_diode_history(circuit, histories.diode, junctions, step);
+        match bipolars {
+            Some(prepared) => Self::commit_bjt_point(histories.bjt, prepared),
+            None => load.accept_bipolars(circuit, histories.bjt),
+        }
         histories.finish_step(step.1);
     }
 
@@ -1224,7 +1246,8 @@ impl Engine {
                 (accepted_solution, dt, coeff),
                 &mut histories,
                 capacitors,
-                load.junctions_at(accepted_solution, dt),
+                load,
+                prepared.bjt,
             );
             return;
         }
@@ -1470,7 +1493,13 @@ impl Engine {
             }
         }
 
-        Self::commit_bjt_history(bjt_history, prepared.bjt);
+        if let Some(prepared) = prepared.bjt {
+            Self::commit_bjt_history(bjt_history, prepared);
+        } else {
+            let load = network_load.expect("the load has what is not prepared");
+            load.accept_bipolars(circuit, bjt_history);
+            bjt_history.pass_step(dt);
+        }
 
         Self::accept_jfet_history(
             circuit,

@@ -559,9 +559,10 @@ impl CircuitData {
     }
 
     /// Whether the residual of the transient is the sum of the currents of
-    /// resistors, capacitors, sources and any diodes, classic MOS transistors
-    /// and switches between two resistances, and of the voltages of linear
-    /// windings: the ordinary RC network of
+    /// resistors, capacitors, sources and any diodes, classic MOS transistors,
+    /// Gummel-Poon transistors that carry what their junctions do, and switches
+    /// between two resistances, and of the voltages of linear windings: the
+    /// ordinary RC network of
     /// [`Self::has_repeatable_diode_transient_load`] with every capacitor
     /// carrying its own charge current, and any inductors, coupled in pairs or
     /// not. A behavioral source is one of the sources where it is a compiled
@@ -632,8 +633,12 @@ impl CircuitData {
         let behavioral = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
             && self.behavioral_sources.are_compiled_and_memoryless();
 
+        let bipolar = family == OrdinaryRcLoadFamily::GummelPoon
+            || family == OrdinaryRcLoadFamily::DiodeAndClassicMos
+                && (self.bjts.devices.iter()).all(|bjt| bjt.gummel_poon_card().is_some());
+
         (diodes || self.diodes.is_empty())
-            && (family == OrdinaryRcLoadFamily::GummelPoon || self.bjts.is_empty())
+            && (bipolar || self.bjts.is_empty())
             && (family == OrdinaryRcLoadFamily::GeneratedVeriloga || !has_generated_veriloga)
             && !self.capacitors.has_solution_dependent_values()
             && (classic_mos || self.mosfets.is_empty())

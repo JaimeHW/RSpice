@@ -155,6 +155,11 @@ impl Engine {
 }
 
 impl BjtTransientHistory {
+    /// Move the clock past an accepted step of `dt`.
+    pub(in crate::engine::transient) fn pass_step(&mut self, dt: Value) {
+        self.accepted_dt_prev_prev = std::mem::replace(&mut self.accepted_dt_prev, dt);
+    }
+
     pub(in crate::engine::transient) fn phase_trial(
         &self,
         index: usize,
