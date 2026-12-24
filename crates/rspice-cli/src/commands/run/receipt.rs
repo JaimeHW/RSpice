@@ -116,6 +116,7 @@ impl Plan {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    source_root: Option<Root>,
     runs: Vec<Value>,
     identities: Vec<ContentDigest>,
     parsed: BTreeMap<PathBuf, ContentDigest>,
@@ -147,6 +148,7 @@ fn report_name(args: &RunArgs, label: Option<&str>) -> String {
 }
 
 fn settings(
+    source_root: &Root,
     args: &RunArgs,
     config: &Config,
     deck: &Netlist,
@@ -154,6 +156,32 @@ fn settings(
 ) -> Value {
     let effective = deck::build_sim_config(args, config, deck);
     let conv = &effective.convergence_config;
+    let policy = effective.resolved_numerical_policy();
+    let overlay = deck.ast_overlay();
+    let profile_origin = if args.netlist_options.spice_dialect.is_some() {
+        "command_line"
+    } else if overlay
+        .profile_declarations
+        .iter()
+        .any(|declaration| declaration.root)
+    {
+        "deck"
+    } else {
+        "default"
+    };
+    let declarations = overlay
+        .profile_declarations
+        .iter()
+        .map(|declaration| {
+            let location = &declaration.origin;
+            json!({
+                "profile": declaration.profile.name(),
+                "root": declaration.root,
+                "file": location.path.as_deref().map(|path| source_root.name(path)),
+                "line": location.line,
+            })
+        })
+        .collect::<Vec<_>>();
     let mut seeds = Vec::new();
     if let Some(runs) = args.monte_carlo {
         seeds.push(json!({"trials":runs,"seed":args.seed.unwrap_or(1),"first_trial":args.mc_start.unwrap_or(0)}));
@@ -186,8 +214,23 @@ fn settings(
     };
     json!({
         "dialect":format!("{:?}",effective.spice_dialect),
+        "input_profile":{
+            "name":overlay.input_profile.name(),
+            "rule_version":1,
+            "origin":profile_origin,
+            "declarations":declarations,
+            "source_simulator":deck.options.source_simulator.map(|s|format!("{s:?}")),
+            "statistics":format!("{:?}",deck.params.statistical_mode()),
+        },
         "temperature_c":effective.temperature-273.15,"temperature_source":temp_source,
         "numerics":{
+            "policy":{
+                "matrix":format!("{:?}",policy.matrix),
+                "nonlinear":format!("{:?}",policy.nonlinear),
+                "timestep":format!("{:?}",policy.timestep),
+                "periodic":format!("{:?}",policy.periodic),
+            },
+            "diode_constants":format!("{:?}",effective.diode_constants),
             "max_iterations":effective.max_iterations,"transient_max_iterations":effective.transient_max_iterations,
             "dc_transfer_max_iterations":effective.dc_transfer_max_iterations,
             "min_timestep":effective.min_timestep,"max_timestep":effective.max_timestep,
@@ -257,7 +300,14 @@ impl Collector {
         if args.dry_run {
             args.warnings.netlist(deck, true);
         }
-        let settings = settings(args, config, deck, coordinate);
+        if self.source_root.is_none() {
+            self.source_root = Some(Root::new(&args.input)?);
+        }
+        let source_root = self
+            .source_root
+            .as_ref()
+            .expect("source root initialized above");
+        let settings = settings(source_root, args, config, deck, coordinate);
         let key = digest("rspice.cli.settings/v1", &settings);
         self.settings.entry(key).or_insert(settings);
         let mode = requested_mode_name(args).filter(|mode| *mode != "--corners");
@@ -388,7 +438,10 @@ impl Collector {
         let expected = json!({"runs":runs,"analyses":self.analyses,"assertions":self.assertions,"measurements":self.measurements,
             "measurement_targets":self.targets,"efficiency":self.efficiency,
             "total":self.assertions.saturating_add(self.measurements).saturating_add(self.efficiency)});
-        let root = Root::new(&args.input)?;
+        let root = match self.source_root {
+            Some(root) => root,
+            None => Root::new(&args.input)?,
+        };
         let dependencies =
             root.dependencies(args, config, inventory.sources, self.parsed, source)?;
         let files = config

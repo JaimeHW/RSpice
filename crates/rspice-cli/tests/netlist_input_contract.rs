@@ -227,3 +227,91 @@ fn ambiguous_command_line_bindings_are_usage_errors() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("--define"));
     }
 }
+
+#[test]
+fn explicit_profile_binds_measurement_windows_before_execution() {
+    for (declared, selected, largest) in [
+        ("xyce", "rspice", 1.5),
+        ("xyce", "best", 1.5),
+        ("xyce", "BEST_AVAILABLE", 1.5),
+        ("best_available", "xyce", 1.0),
+    ] {
+        let deck = format!(
+            "* window\nV1 1 0 1\nR1 1 0 1k\n.DC V1 1 2 1\n\
+            .MEAS DC LARGEST MAX V(1) FROM=1 TO=1.5\n.options rspice_dialect={declared}\n.end\n"
+        );
+        let summary = run_summary(&deck, &["--spice-dialect", selected], 0);
+        assert_eq!(
+            summary["runs"][0]["measurements"][0]["value"], largest,
+            "{declared} overridden by {selected}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn equivalent_declaration_and_override_produce_the_same_xyce_expression() {
+    for (card, args) in [
+        (".options rspice_dialect=xyce", &[][..]),
+        ("", &["--spice-dialect", "xyce"][..]),
+    ] {
+        let deck = format!(
+            "* equivalent inputs\nV1 a 0 0\nB1 out 0 V=log(100)\nR1 out 0 1k\n.dc V1 0 1 1\n\
+             .meas dc result MAX v(out)\n{card}\n.end\n"
+        );
+        let summary = run_summary(&deck, args, 0);
+        assert_eq!(
+            summary["runs"][0]["measurements"][0]["value"], 2.0,
+            "{summary}"
+        );
+    }
+}
+
+#[test]
+fn profile_receipt_distinguishes_root_override_and_included_declarations() {
+    let dir = test_dir("profile_origins");
+    std::fs::write(
+        dir.join("deck.cir"),
+        "* root\n.options rspice_dialect=xyce\n.include vendor.lib\nV1 a 0 1\n.op\n.end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("vendor.lib"),
+        "* local\n.options rspice_dialect=ltspice\nR1 a 0 1k\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "--isolated",
+            "run",
+            "deck.cir",
+            "--spice-dialect",
+            "qspice",
+            "--summary",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let settings = summary["reproducibility"]["settings"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let profile = &settings["input_profile"];
+    assert_eq!(profile["name"], "qspice");
+    assert_eq!(profile["rule_version"], 1);
+    assert_eq!(profile["origin"], "command_line");
+    let declared = &profile["declarations"];
+    assert_eq!(declared[0]["profile"], "xyce");
+    assert_eq!(declared[0]["root"], true);
+    assert_eq!(declared[1]["profile"], "ltspice");
+    assert_eq!(declared[1]["root"], false);
+    assert_eq!(declared[1]["file"], "vendor.lib");
+    assert_eq!(declared[1]["line"], 2);
+    for key in ["matrix", "nonlinear", "timestep", "periodic"] {
+        assert!(settings["numerics"]["policy"][key].is_string());
+    }
+}
