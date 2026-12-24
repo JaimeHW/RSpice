@@ -201,7 +201,7 @@ Rsink sink 0 1k
             &NoAbort,
         )
         .unwrap();
-    let kb = super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann;
+    let kb = crate::constants::K_BOLTZMANN;
     for (i, f) in offsets.into_iter().enumerate() {
         let expected = 0.5 * h(f) * h(f);
         close(

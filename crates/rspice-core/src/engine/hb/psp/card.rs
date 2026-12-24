@@ -64,9 +64,7 @@ impl Engine {
         let Some(reference) = reference else {
             return Ok(result);
         };
-        let boltzmann =
-            crate::engine::hb::pnoise::pnoise_physical_constants(self.config.spice_dialect)
-                .boltzmann;
+        let boltzmann = crate::constants::K_BOLTZMANN;
         let points = result
             .derive_noise_parameters_with_abort(&reference, boltzmann, abort)
             .map_err(|error| match error {

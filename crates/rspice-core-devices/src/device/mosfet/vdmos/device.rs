@@ -728,13 +728,11 @@ impl Vdmos {
         let is_xyce_level18 = params
             .get("LEVEL")
             .is_some_and(|level| level.is_finite() && (*level - 18.0).abs() <= 1.0e-9);
-        // A body diode measured at 1 mA reads QSPICE 0.655118117966 V,
-        // ngspice-46 0.655117898786 V: each simulator's own k/q. Only Xyce
-        // runs a LEVEL=18 card.
+        // Keep the UCCM LEVEL=18 equations and their built-in constants together.
         self.physical_constants = if is_xyce_level18 {
             PhysicalConstants::XYCE_7_10
         } else {
-            dialect.physical_constants()
+            PhysicalConstants::CODATA_2018
         };
         // Only the declared LEVEL selects UCCM. A VDMOS card may also
         // carry unused process parameters from another simulator.

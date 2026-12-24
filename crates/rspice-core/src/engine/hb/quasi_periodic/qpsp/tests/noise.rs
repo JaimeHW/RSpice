@@ -3,10 +3,6 @@
 use super::*;
 use crate::analysis::s_param::{PeriodicPortNoiseReference, derive_periodic_port_noise_with_abort};
 
-fn boltzmann(engine: &Engine) -> Value {
-    crate::engine::hb::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann
-}
-
 fn noisy(mut request: QpspRequest, reference: Option<QpspNoiseReference>) -> QpspRequest {
     request.noise_correlations = true;
     request.noise_reference = reference;
@@ -117,7 +113,7 @@ fn compare_noise_with_hbsp(deck: &str, solved: usize) -> (Value, Value) {
             image_sideband: Some(-1),
             ..Default::default()
         },
-        boltzmann(&engine),
+        crate::constants::K_BOLTZMANN,
         &NoAbort,
     )
     .unwrap();
@@ -203,7 +199,7 @@ P2 b 0 portnum=2 z0=50
     );
     let (netlist, engine, point) = steady(&deck, [1, 1], None);
     let temperature = engine.config.temperature;
-    let thermal = boltzmann(&engine) * temperature;
+    let thermal = crate::constants::K_BOLTZMANN * temperature;
     let lattices = qpsp(
         &netlist,
         &engine,
@@ -274,7 +270,7 @@ R2 b d 50
     );
     let (netlist, engine, point) = steady(&deck, [1, 1], None);
     let temperature = engine.config.temperature;
-    let thermal = boltzmann(&engine) * temperature;
+    let thermal = crate::constants::K_BOLTZMANN * temperature;
     let mut mixed = noisy(
         request(&[0.37e6], listed(&[[0, 0], [1, -1]])),
         Some(QpspNoiseReference {

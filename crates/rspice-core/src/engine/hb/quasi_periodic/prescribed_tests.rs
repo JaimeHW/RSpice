@@ -674,8 +674,7 @@ Ri sink 0 1k
                 &NoAbort,
             )
             .unwrap();
-        let kb =
-            super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann;
+        let kb = crate::constants::K_BOLTZMANN;
         let expected = 4.0 * kb * 300.15 * 1e3 * 4.5;
         assert!((noise.total_covariances[0].values[0].re / expected - 1.0).abs() < 2e-7);
         close(
@@ -897,8 +896,7 @@ Rz zero 0 1k
                 &NoAbort,
             )
             .unwrap();
-        let kb =
-            super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann;
+        let kb = crate::constants::K_BOLTZMANN;
         let expected = kb
             * 300.15
             * 1e3

@@ -302,7 +302,7 @@ fn run_periodic_sparameter_on_materialized(
     let port_count = ports.len();
     let result = prepared.run_with_abort(abort)?;
     let result = keep_reported_ports(result, &reported, abort)?;
-    let noise = noise::collect_noise(&result, config, engine.config().spice_dialect, abort)?;
+    let noise = noise::collect_noise(&result, config, abort)?;
     let frequencies = result.data.iter().map(|matrix| matrix.frequency).collect();
     let mut paths = Vec::with_capacity(path_count);
     for input in 0..port_count {

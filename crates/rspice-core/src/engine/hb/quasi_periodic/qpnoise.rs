@@ -147,10 +147,7 @@ impl Engine {
                 source_resistor,
                 resistance,
                 temperature,
-                boltzmann: super::super::pnoise::pnoise_physical_constants(
-                    engine.config.spice_dialect,
-                )
-                .boltzmann,
+                boltzmann: crate::constants::K_BOLTZMANN,
                 lattices,
             })
         } else {

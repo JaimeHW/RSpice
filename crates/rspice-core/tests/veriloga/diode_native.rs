@@ -12,12 +12,7 @@ fn diode_dc_preserves_resolved_currents_near_zero_bias() {
         config.convergence_config.gmin_target = 0.0;
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config);
-        let nvt = 300.15
-            * if dialect == SpiceDialect::Xyce {
-                1.3806226e-23 / 1.6021918e-19
-            } else {
-                1.38064852e-23 / 1.6021766208e-19
-            };
+        let nvt = 300.15 * (1.380649e-23 / 1.602176634e-19);
         for voltage in [-1e-20, 1e-20, -1e-200, 1e-200] {
             let deck=Netlist::parse(&format!("Small diode bias\nV1 anode 0 {voltage:e}\nD1 anode 0 DM\n.model DM D(IS=0.01)\n.end\n")).unwrap();
             let result = engine.run_dc_op(&deck).unwrap();
@@ -94,6 +89,20 @@ fn ac_branch_current(deck: &str, branch: &str, frequency: f64) -> rspice_core::C
     point.currents[index]
 }
 
+/// Archived reference rows were generated with different historical k/q
+/// pairs. Reproduce those experiments explicitly, including the constants.
+/// The independent near-zero and Verilog-A tests exercise the SI default.
+fn archived_reference(dialect: SpiceDialect) -> SimulationConfig {
+    use rspice_core::config::DiodeConstants;
+    let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    config.diode_constants = match dialect {
+        SpiceDialect::Ngspice => DiodeConstants::Codata2014,
+        SpiceDialect::Xyce => DiodeConstants::Spice3,
+        SpiceDialect::BestAvailable => DiodeConstants::Si,
+    };
+    config
+}
+
 fn op_branch_current(dialect: SpiceDialect, model_tail: &str, voltage: f64) -> f64 {
     let deck = format!(
         "* diode high-injection knee oracle\n\
@@ -105,7 +114,7 @@ fn op_branch_current(dialect: SpiceDialect, model_tail: &str, voltage: f64) -> f
          .end\n"
     );
     let netlist = Netlist::parse(&deck).expect("diode deck parses");
-    let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    let mut config = archived_reference(dialect);
     // Isolate the model-card high-injection knee from RSpice's internal
     // nodal conditioning floor; the deck already sets junction GMIN to zero.
     config.convergence_config.gmin_target = 0.0;
@@ -170,17 +179,11 @@ endmodule
     assert_close("native diode", voltage("s2"), 0.952651496962518, 1e-9, 0.0);
 }
 
-/// A Verilog-A diode's `$vt`, and `$vt(T)`, read the pair the dialect's
-/// simulator compiles Verilog-A with. In the default and Xyce dialects that is
-/// the pair the native diode beside it reads (CODATA 2018; Xyce's
-/// `CONSTKoverQ`, which its ADMS models' `adms_vt` reads), so the two carry
-/// one current. ngspice runs Verilog-A as OSDI models OpenVAF compiled, whose
-/// `$vt` reads CODATA 2010 (`hir_lower/src/expr.rs`), not ngspice's own
-/// CODATA 2014: there each half carries its own pair's current, and the
-/// Verilog-A one carries 6.4e-6 less.
+/// The native junction and both forms of `$vt` must agree for the same
+/// circuit regardless of the enclosing SPICE source.
 #[cfg(feature = "veriloga")]
 #[test]
-fn a_verilog_a_diodes_vt_reads_its_dialects_pair_beside_the_native_diode() {
+fn thermal_voltage_is_shared_by_native_and_verilog_a_diodes_across_profiles() {
     let directory = std::env::temp_dir().join(format!("rspice_vt_dialect_{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("create the module directory");
     let write = |name: &str, vt: &str| {
@@ -242,17 +245,8 @@ fn a_verilog_a_diodes_vt_reads_its_dialects_pair_beside_the_native_diode() {
     let current = |vt: f64| 1e-14 * ((0.7 / vt).exp() - 1.0);
     for (dialect, result) in results {
         let result = result.unwrap_or_else(|err| panic!("{dialect:?}: {err}"));
-        // The pair each half reads, written out rather than taken from the
-        // dialect, so a dialect that hands Verilog-A the wrong one fails.
-        let (verilog_a, native) = match dialect {
-            SpiceDialect::BestAvailable => (1.380649e-23 / 1.602176634e-19, None),
-            SpiceDialect::Ngspice => (
-                1.3806488e-23 / 1.602176565e-19,
-                Some(1.38064852e-23 / 1.6021766208e-19),
-            ),
-            SpiceDialect::Xyce => (1.3806226e-23 / 1.6021918e-19, None),
-        };
-        let native = native.unwrap_or(verilog_a);
+        let verilog_a = 1.380649e-23 / 1.602176634e-19;
+        let native = verilog_a;
         let label = |what: &str| format!("{dialect:?} {what}");
         for (name, branch) in [("$vt diode", "v1"), ("$vt($temperature) diode", "v2")] {
             assert_close(
@@ -270,23 +264,13 @@ fn a_verilog_a_diodes_vt_reads_its_dialects_pair_beside_the_native_diode() {
             1e-12,
             0.0,
         );
-        if dialect == SpiceDialect::Ngspice {
-            let apart = branch_current(&result, "v1") / branch_current(&result, "v3") - 1.0;
-            // OpenVAF's k/q is 2.4e-7 above ngspice's, so its diode carries
-            // exp(-27 * 2.4e-7) of the native one's current.
-            assert!(
-                (-7e-6..-6e-6).contains(&apart),
-                "OpenVAF's pair against ngspice's: {apart:e}"
-            );
-        } else {
-            assert_close(
-                &label("VA beside native"),
-                branch_current(&result, "v1"),
-                branch_current(&result, "v3"),
-                1e-12,
-                0.0,
-            );
-        }
+        assert_close(
+            &label("VA beside native"),
+            branch_current(&result, "v1"),
+            branch_current(&result, "v3"),
+            1e-12,
+            0.0,
+        );
         let voltage = |name: &str| {
             result
                 .try_voltage_named(name)
@@ -421,7 +405,7 @@ fn diode_tbv1_is_ngspices_tcv_in_the_ngspice_dialect() {
             1.0e-4,
         ),
     ] {
-        let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+        let result = Engine::new(archived_reference(dialect))
             .run_dc_op(&netlist)
             .expect("TBV1 deck converges");
         for (branch, expected) in ["v1", "v2"].into_iter().zip(expected) {
@@ -462,11 +446,11 @@ fn diode_rsw_puts_the_sidewall_behind_its_own_resistance_like_ngspice46() {
                 .end\n";
     let netlist = Netlist::parse(deck).expect("RSW deck parses");
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::BestAvailable] {
-        let config = SimulationConfig::default().with_spice_dialect(dialect);
+        let config = archived_reference(dialect);
         let result = Engine::new(config.clone())
             .run_dc_op(&netlist)
             .expect("RSW deck converges");
-        // The ngspice dialect reads ngspice's own CODATA 2014 pair, and its
+        // The ngspice reference uses its original CODATA 2014 pair, and its
         // forward rows meet ngspice's to 3e-12. The default dialect reads
         // QSPICE's CODATA 2018, which moves them by up to 4e-6. d4, in
         // breakdown, stands 2e-6 off ngspice's even with the pair matched,
@@ -536,7 +520,7 @@ fn diode_rsw_split_presents_one_device_carrying_the_whole_anode_current() {
     let total = 1.297_921_874_92e-2;
     let bottom = 8.848_900_214_927e-3;
     let netlist = Netlist::parse(&dc).expect("RSW deck parses");
-    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice));
+    let engine = Engine::new(archived_reference(SpiceDialect::Ngspice));
     let (result, report) = engine
         .run_dc_op_with_report(&netlist)
         .expect("RSW deck converges");
@@ -640,7 +624,7 @@ fn isr_reverse_branch_current(dialect: SpiceDialect, voltage: f64) -> f64 {
          .end\n"
     );
     let netlist = Netlist::parse(&deck).expect("ISR dialect deck parses");
-    let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    let mut config = archived_reference(dialect);
     config.convergence_config.gmin_target = 0.0;
     let result = Engine::new(config)
         .run_dc_op(&netlist)
@@ -815,7 +799,7 @@ fn diode_xyce_high_injection_matches_current_and_ac_charge_oracles() {
             let expected_i = normal / (1.0 + r).sqrt();
             let expected_g = normal_g * (1.0 + 0.5 * r) / (1.0 + r).powf(1.5);
             let deck = Netlist::parse(&format!("Xyce high injection\nV1 n 0 DC {voltage:.17e} AC 1\nD1 n 0 dm\n.model dm D(IS=1e-14 N=1 IKF=1m CJO=0 TT=2n)\n.options GMIN={gmin:.17e} RELTOL=1e-8 ABSTOL=1e-15 VNTOL=1e-12\n.end\n")).unwrap();
-            let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+            let mut config = archived_reference(SpiceDialect::Xyce);
             config.convergence_config.gmin_target = 0.0;
             let engine = Engine::new(config);
             let point = engine.run_dc_op(&deck).unwrap();
@@ -874,7 +858,7 @@ fn diode_xyce_injection_keeps_recombination_and_sidewall_outside_the_knee() {
             }
             let sidewall = if separate { "NS=1.3" } else { "" };
             let deck = Netlist::parse(&format!("Xyce composite diode\nV1 n 0 DC {v} AC 1\nD1 n 0 dm PJ=2\n.model dm D(IS=1e-14 N=1.1 IKF=1m ISR=1e-10 NR=2 JSW=3e-14 {sidewall} VJ=1 M=.5 CJO=0 TT=2n)\n.options GMIN={gmin:e} RELTOL=1e-8 ABSTOL=1e-15 VNTOL=1e-12\n.end\n")).unwrap();
-            let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+            let mut config = archived_reference(SpiceDialect::Xyce);
             config.convergence_config.gmin_target = 0.0;
             let engine = Engine::new(config);
             let point = engine.run_dc_op(&deck).unwrap();
@@ -946,7 +930,7 @@ fn diode_xyce_tikf_controls_temperature_resolved_current_and_charge() {
                     },
                 ).unwrap();
                 assert!(deck.diagnostics.is_empty());
-                let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+                let mut config = archived_reference(SpiceDialect::Xyce);
                 config.convergence_config.gmin_target = 0.0;
                 let engine = Engine::new(config);
                 let point = engine.run_dc_op(&deck).unwrap();
@@ -992,8 +976,7 @@ fn diode_xyce_scaling_preserves_injection_and_series_admittance() {
                     let series = resistance / (area * mult);
                     let supply = v + series * expected_i;
                     let deck = Netlist::parse(&format!("Xyce diode scaling\nV1 a 0 DC {supply:.17e} AC 1\nD1 a 0 dm AREA={area} M={mult}\n.model dm D(IS=1e-14 N=1 IKF=1m RS={resistance} CJO=1p VJ=1 M=0 TT=2n)\n.options GMIN={gmin} RELTOL=1e-9 ABSTOL=1e-15 VNTOL=1e-12\n.end\n")).unwrap();
-                    let mut config =
-                        SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+                    let mut config = archived_reference(SpiceDialect::Xyce);
                     config.convergence_config.gmin_target = 0.0;
                     let engine = Engine::new(config);
                     let point = engine.run_dc_op(&deck).unwrap();
@@ -1040,7 +1023,7 @@ fn diode_xyce_scaling_preserves_breakdown_voltage_and_gmin() {
                 let expected_i = mult * (-avalanche - 5.0 * gmin);
                 let expected_g = mult * (avalanche / vt + gmin);
                 let deck = Netlist::parse(&format!("Xyce breakdown scaling\nV1 a 0 DC -5 AC 1\nD1 a 0 dm AREA={area} M={mult}\n.model dm D(IS=1e-14 N=1 BV=5 IBV=1m CJO=0 TT=2n)\n.options GMIN={gmin} RELTOL=1e-9 ABSTOL=1e-15 VNTOL=1e-12\n.end\n")).unwrap();
-                let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+                let mut config = archived_reference(SpiceDialect::Xyce);
                 config.convergence_config.gmin_target = 0.0;
                 let engine = Engine::new(config);
                 let point = engine.run_dc_op(&deck).unwrap();
@@ -1076,7 +1059,7 @@ fn diode_ngspice_scaling_keeps_gmin_outside_parameter_multiplicity() {
     let normal = 3.0 * 1e-14 * (0.65 / vt).exp_m1();
     let expected = normal / (1.0 + (normal / 3e-3).sqrt()) + 1e-3 * 0.65;
     let deck = Netlist::parse("ngspice diode multiplicity\nV1 a 0 .65\nD1 a 0 dm M=3\n.model dm D(IS=1e-14 N=1 IKF=1m CJO=0)\n.options GMIN=1m\n.end\n").unwrap();
-    let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice);
+    let mut config = archived_reference(SpiceDialect::Ngspice);
     config.convergence_config.gmin_target = 0.0;
     let point = Engine::new(config).run_dc_op(&deck).unwrap();
     let actual = -branch_current(&point, "V1");
@@ -1088,7 +1071,7 @@ fn diode_xyce_scaling_gmin_matches_parallel_instances() {
     let vt: f64 = 300.15 * 1.380_622_6e-23 / 1.602_191_8e-19;
     let expected = 3.0 * (1e-14 * (0.1 / vt).exp_m1() + 1e-3 * 0.1);
     let deck = Netlist::parse("Xyce diode GMIN multiplicity\nV1 a 0 .1\nD1 a 0 dm M=3\n.model dm D(IS=1e-14 N=1 CJO=0)\n.options GMIN=1m\n.end\n").unwrap();
-    let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+    let mut config = archived_reference(SpiceDialect::Xyce);
     config.convergence_config.gmin_target = 0.0;
     let point = Engine::new(config).run_dc_op(&deck).unwrap();
     let actual = -branch_current(&point, "V1");
@@ -1131,7 +1114,7 @@ fn diode_xyce_model_default_nbv_follows_processed_emission_coefficient() {
                 let expected_i = -isat * ((5.02 - xbv) / (nbv * vt)).exp();
                 let expected_g = -expected_i / (nbv * vt);
                 let deck = Netlist::parse(&format!("Xyce processed NBV default\nV1 a 0 DC -5.02 AC 1\nD1 a 0 dm TEMP={temperature}\n.model dm D(IS=1e-14 N={n} {parameter} BV=5 IBV=1m EG=1.11 XTI=3 TNOM=27 CJO=0 TT=2n)\n.options GMIN=0\n.end\n")).unwrap();
-                let mut config = SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce);
+                let mut config = archived_reference(SpiceDialect::Xyce);
                 config.convergence_config.gmin_target = 0.0;
                 let engine = Engine::new(config);
                 let point = engine.run_dc_op(&deck).unwrap();
@@ -1193,7 +1176,7 @@ fn diode_xyce_model_activation_energy_uses_the_reference_lower_bound() {
                     expected_g += isat * (0.5 / (emission * vt)).exp() / (emission * vt);
                 }
                 let deck = Netlist::parse(&format!("Processed diode EG\nV1 a 0 DC .5 AC 1\nD1 a 0 dm TEMP={temperature} PJ=1\n.model dm D(IS=1e-14 N=1 ISR=1e-12 NR=2 JSW=2e-15 NS=1.5 M=0 EG={energy} XTI=3 TNOM=27 CJO=0 CJSW=0 TT=2n)\n.options GMIN=0\n.end\n")).unwrap();
-                let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+                let mut config = archived_reference(dialect);
                 config.convergence_config.gmin_target = 0.0;
                 let engine = Engine::new(config);
                 let point = engine.run_dc_op(&deck).unwrap();
@@ -1320,7 +1303,7 @@ fn diode_xyce_model_grading_uses_the_reference_upper_bound() {
                             }
                         }
                         let deck=Netlist::parse(&format!("Processed diode grading\nV1 a 0 DC {voltage} AC 1\nD1 a 0 dm TEMP={temperature} PJ=1\n.model dm D(LEVEL={level} IS=1e-16 N=1 ISR=1e-12 NR=2 CJO=1n VJ=1 M={authored} FC={fc} CJSW=.2n VJSW=1 MJSW=1.2 FCS=.5 EG=1.11 XTI=3 TNOM=27 TT=0)\n.options GMIN=0\n.end\n")).unwrap();
-                        let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+                        let mut config = archived_reference(dialect);
                         config.convergence_config.gmin_target = 0.0;
                         let engine = Engine::new(config);
                         let point = engine.run_dc_op(&deck).unwrap();
@@ -1383,7 +1366,7 @@ fn assert_diode_hb_depletion_oracle(
             1.380_648_52e-23 / 1.602_176_620_8e-19
         };
     let deck = Netlist::parse(&format!("Resolved diode HB charge\nV1 a 0 SIN({bias} {amplitude} {frequency})\nD1 a 0 dm\n.model dm D(IS=1e-30 N=1 CJO=1n VJ=1 M={authored_m} FC={authored_fc} TT=0)\n.options GMIN=0\n.end\n")).unwrap();
-    let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    let mut config = archived_reference(dialect);
     config.convergence_config.gmin_target = 0.0;
     let mut hb = HbConfig::new(frequency)
         .with_harmonics(7)

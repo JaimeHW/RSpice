@@ -15,7 +15,6 @@ pub(in crate::engine) struct PreparedPortNoise {
 pub(in crate::engine) struct PortNoiseLinearization {
     pub bias: Vec<Value>,
     temperature: Value,
-    dialect: crate::config::SpiceDialect,
     noise_sources: Vec<NoiseSource>,
     noise_temperatures: Vec<Option<Value>>,
     private_bjts: Vec<usize>,
@@ -218,9 +217,9 @@ impl Engine {
         )?;
         self.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let CollectedNoiseSources {
-            elementary: mut noise_sources,
+            elementary: noise_sources,
             elementary_absolute_temperatures,
-            correlated: mut correlated_noise_sources,
+            correlated: correlated_noise_sources,
             private_bjts,
         } = Self::collect_noise_schedule(
             &circuit,
@@ -229,11 +228,6 @@ impl Engine {
             &[],
             true,
         )?;
-        Self::configure_noise_physical_constants(
-            &mut noise_sources,
-            &mut correlated_noise_sources,
-            self.config.spice_dialect,
-        );
         let mut branch_matrix_indices = Vec::with_capacity(port_sources.len());
         for source_name in port_sources {
             let source_index = circuit
@@ -277,7 +271,6 @@ impl Engine {
             linearization: PortNoiseLinearization {
                 bias: dc_solution,
                 temperature,
-                dialect: self.config.spice_dialect,
                 noise_sources,
                 noise_temperatures: elementary_absolute_temperatures,
                 private_bjts,
@@ -424,7 +417,6 @@ impl PortNoiseLinearization {
                 &self.bias,
                 &self.noise_sources,
                 &self.noise_temperatures,
-                self.dialect,
             )?)
         } else {
             None

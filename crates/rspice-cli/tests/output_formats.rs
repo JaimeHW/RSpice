@@ -646,8 +646,9 @@ fn xyce_prints_temperature_coefficients_and_model_parameters_in_every_analysis()
 }
 
 /// A Xyce `.DC` sweep may name a model card's parameter; the swept value is
-/// what `.PRINT` reports for it. Xyce 7.10 prints these two points, the
-/// second 1.8e-6 V short of the root, inside its Newton tolerance.
+/// what `.PRINT` reports for it. Xyce 7.10 reference measured with both TEMP
+/// and TNOM at 27.008580646619 C, matching the SI junction voltage at 27 C.
+/// The second value differs from the root by 1.8 µV within Newton tolerance.
 #[test]
 fn xyce_dc_sweeps_a_model_parameter_and_prints_its_value() {
     let dir = test_dir("dc_model_parameter");
@@ -660,7 +661,7 @@ fn xyce_dc_sweeps_a_model_parameter_and_prints_its_value() {
     let is = common::csv_column(&text, "DMOD:IS");
     assert_eq!(v2.len(), 2, "{text}");
     assert_eq!(is.len(), 2, "{text}");
-    for (index, (expected_v2, expected_is)) in [(6.29424162e-01, 1e-14), (6.12643787e-01, 2e-14)]
+    for (index, (expected_v2, expected_is)) in [(6.29440982e-01, 1e-14), (6.12660205e-01, 2e-14)]
         .into_iter()
         .enumerate()
     {
@@ -815,12 +816,11 @@ fn xyce_prints_an_hb_resistor_and_capacitor_current() {
 
 /// A Xyce `.PRINT HB` lead accessor, `ID(M1)` ... `IE(Q1)`, reads the
 /// current into that terminal from the solved spectrum, as `I(D1)` reads a
-/// diode's. Xyce 7.10 prints, at the 100 kHz bin of this deck, these
-/// currents over V(D) (each ratio cancels the bin convention): ID(M1)
-/// -3.37902494e-2-1.06070555e-5j, IG(M1) 1.47302841e-10-6.63089803e-7j,
-/// IS(M1) 3.37902492e-2+1.12701453e-5j, I(D1) 3.32902494e-2+1.06070555e-5j,
-/// IC(Q1) -8.45207099e-4+1.17219572e-6j, IB(Q1) -8.45173265e-6-3.92718064e-6j
-/// and IE(Q1) 8.53658829e-4+2.75498492e-6j.
+/// diode's. The ratios below cancel the bin convention. Reproduce the
+/// 100 kHz reference by running Xyce 7.10 with the same deck plus
+/// `.options device TEMP=27.008580646619 TNOM=27.008580646619`.
+/// T_ref = 300.15 * (k/q)_SI / (k/q)_Xyce matches the junction thermal
+/// voltage while keeping the operating and nominal temperatures equal.
 #[test]
 fn xyce_prints_hb_lead_currents_by_their_accessors() {
     let dir = test_dir("print_hb_lead_current");
@@ -846,13 +846,13 @@ fn xyce_prints_hb_lead_currents_by_their_accessors() {
     let (v_re, v_im) = phasor("V(D)");
     let norm = v_re * v_re + v_im * v_im;
     for (name, expected) in [
-        ("id(M1)", (-3.37902494e-2, -1.06070555e-5)),
-        ("ig(M1)", (1.47302841e-10, -6.63089803e-7)),
-        ("is(M1)", (3.37902492e-2, 1.12701453e-5)),
-        ("I(D1)", (3.32902494e-2, 1.06070555e-5)),
-        ("ic(Q1)", (-8.45207099e-4, 1.17219572e-6)),
-        ("ib(Q1)", (-8.45173265e-6, -3.92718064e-6)),
-        ("ie(Q1)", (8.53658829e-4, 2.75498492e-6)),
+        ("id(M1)", (-3.37888191e-2, -1.06076593e-5)),
+        ("ig(M1)", (1.47242749e-10, -6.63044849e-7)),
+        ("is(M1)", (3.37888189e-2, 1.12707042e-5)),
+        ("I(D1)", (3.32888191e-2, 1.06076593e-5)),
+        ("ic(Q1)", (-8.44517244e-4, 1.17207178e-6)),
+        ("ib(Q1)", (-8.44483437e-6, -3.92666001e-6)),
+        ("ie(Q1)", (8.52962077e-4, 2.75458824e-6)),
     ] {
         let (i_re, i_im) = phasor(name);
         let ratio = (

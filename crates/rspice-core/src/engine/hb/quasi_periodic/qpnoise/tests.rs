@@ -107,10 +107,7 @@ fn autonomous_qpnoise_matches_rotating_oscillator_noise_and_cross_spectrum() {
     let result = engine
         .run_qpnoise_from_qpss_with_abort(&netlist, request.clone(), &point, &NoAbort)
         .unwrap();
-    let s = 4.0
-        * super::super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect)
-            .boltzmann
-        * 300.15;
+    let s = 4.0 * crate::constants::K_BOLTZMANN * 300.15;
     let mut expected_densities = vec![];
     for (i, offset) in request.frequencies_hz.iter().enumerate() {
         // In rotating coordinates, independent equal x/y noise remains
@@ -267,8 +264,7 @@ fn qpnoise_engine_multioutput_referral_figure_and_integrated_contributors_match_
     let result = engine
         .run_qpnoise_from_qpss_with_abort(&netlist, request(), &point, &NoAbort)
         .unwrap();
-    let kb = super::super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect)
-        .boltzmann;
+    let kb = crate::constants::K_BOLTZMANN;
     let qs = 4.0 * kb * 300.15 / 1000.0;
     let ql = 4.0 * kb * 300.15 / 2000.0;
     for (i, &frequency) in result.metadata.request.frequencies_hz.iter().enumerate() {

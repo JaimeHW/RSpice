@@ -672,12 +672,7 @@ impl TransientNoiseRuntime {
             return Ok(());
         }
         if !self.entries.is_empty() {
-            let mut collected = Engine::try_collect_noise_sources(circuit, solution, self.dialect)?;
-            Engine::configure_noise_physical_constants(
-                &mut collected.elementary,
-                &mut collected.correlated,
-                self.dialect,
-            );
+            let collected = Engine::try_collect_noise_sources(circuit, solution, self.dialect)?;
             self.apply_native(circuit, &collected.elementary, time)?;
         }
         if self.tracks_processes {
@@ -1508,13 +1503,7 @@ impl Engine {
             circuit,
             crate::engine::CapabilityAnalysis::TranNoise,
         )?;
-        let mut native =
-            Self::try_collect_noise_sources(circuit, solution, self.config.spice_dialect)?;
-        Self::configure_noise_physical_constants(
-            &mut native.elementary,
-            &mut native.correlated,
-            self.config.spice_dialect,
-        );
+        let native = Self::try_collect_noise_sources(circuit, solution, self.config.spice_dialect)?;
         if !native.correlated.is_empty() {
             let mut named: Vec<String> = native
                 .correlated

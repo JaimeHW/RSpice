@@ -179,9 +179,9 @@ pub const VT_REFERENCE: Value = TEMP_REFERENCE * THERMAL_VOLTAGE_PER_K;
 ///
 /// The pairs part in the fifth digit of kT/q and every junction
 /// exponentiates it: a diode's 0.655 V drop at 27 °C moves by 0.2 µV between
-/// QSPICE and ngspice and by 19 µV between QSPICE and Xyce. Which pair a
-/// device reads is therefore a dialect decision, made once by
-/// `SpiceDialect::physical_constants`. A compact model that defines its own
+/// QSPICE and ngspice and by 19 µV between QSPICE and Xyce. RSpice uses
+/// the SI pair for general device equations, noise and `$vt` in every
+/// input profile. A compact model that defines its own
 /// constants (BSIM's `KboQ`, VBIC's pair, a Verilog-A `constants.vams`) keeps
 /// them in every dialect, as every simulator that runs it does.
 #[derive(Debug, Clone, Copy, PartialEq)]

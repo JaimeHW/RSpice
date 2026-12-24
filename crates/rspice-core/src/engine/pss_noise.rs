@@ -861,9 +861,9 @@ impl Engine {
             )?;
 
             let super::noise::CollectedNoiseSources {
-                elementary: mut sources,
+                elementary: sources,
                 elementary_absolute_temperatures,
-                correlated: mut correlated_sources,
+                correlated: correlated_sources,
                 private_bjts,
             } = Self::try_collect_noise_sources_at_bjt_states(
                 &circuit,
@@ -921,11 +921,6 @@ impl Engine {
                     Ok(physical + integral)
                 };
 
-            Self::configure_noise_physical_constants(
-                &mut sources,
-                &mut correlated_sources,
-                self.config.spice_dialect,
-            );
             found_noise_source |= !sources.is_empty() || !correlated_sources.is_empty();
             let mut white = vec![0.0; evaluation_frequencies.len()];
             let mut devices: HashMap<String, Vec<Value>> = HashMap::new();

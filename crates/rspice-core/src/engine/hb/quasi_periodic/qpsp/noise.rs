@@ -326,9 +326,7 @@ impl Engine {
             ));
         }
         let reported_bands = reported_lattices.len();
-        let boltzmann =
-            crate::engine::hb::pnoise::pnoise_physical_constants(self.config.spice_dialect)
-                .boltzmann;
+        let boltzmann = crate::constants::K_BOLTZMANN;
         let mut correlations = Vec::with_capacity(offsets);
         let mut parameters = channels.map(|_| Vec::with_capacity(offsets));
         for (offset, total) in totals.into_iter().enumerate() {

@@ -8,7 +8,7 @@ use crate::analysis::quasi_periodic::{
 };
 use crate::engine::hb::pnoise::{
     NativeNoiseWaveform, NativeNoiseWaveforms, VerilogANoiseSampler,
-    checked_scaled_positive_product, pnoise_physical_constants,
+    checked_scaled_positive_product,
 };
 
 fn error(message: impl Into<String>) -> SimulationError {
@@ -245,7 +245,7 @@ impl Engine {
                 grid.clone(),
                 point.complete_spectra(),
                 self.config.temperature,
-                pnoise_physical_constants(self.config.spice_dialect),
+                crate::constants::PhysicalConstants::CODATA_2018,
                 &catalog.remaining(self),
                 abort,
             )
@@ -295,7 +295,7 @@ impl Engine {
         };
         let nodes = circuit.num_nodes();
         let ambient = self.config.temperature;
-        let kb = pnoise_physical_constants(self.config.spice_dialect).boltzmann;
+        let kb = crate::constants::K_BOLTZMANN;
         let shunt = circuit.global_shunt_conductance() - circuit.large_signal_shunt_conductance;
         if !shunt.is_finite() || shunt < 0.0 {
             return Err(error("RSHUNT conductance must be finite and nonnegative"));

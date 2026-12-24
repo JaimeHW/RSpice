@@ -45,7 +45,7 @@ impl Engine {
             ));
         }
         let temperature = self.config.temperature;
-        let physical_constants = pnoise_physical_constants(self.config.spice_dialect);
+        let physical_constants = crate::constants::PhysicalConstants::CODATA_2018;
         if !temperature.is_finite() || temperature <= 0.0 {
             return Err(SimulationError::Circuit(format!(
                 "{analysis} absolute analysis temperature must be finite and positive, got {temperature} K"
@@ -93,7 +93,7 @@ impl Engine {
                 SimulationError::Circuit("periodic noise state has no node spectra".into())
             })?;
         let temperature = self.config.temperature;
-        let physical_constants = pnoise_physical_constants(self.config.spice_dialect);
+        let physical_constants = crate::constants::PhysicalConstants::CODATA_2018;
         let k_b = physical_constants.boltzmann;
 
         // Stationary resistor thermal sources: 4kT*G between the resistor

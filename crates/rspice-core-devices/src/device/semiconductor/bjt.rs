@@ -2312,18 +2312,9 @@ impl Bjt {
     fn thermal_voltage_at(&self, temp_k: Value) -> Value {
         // The VBIC reference equations define their own k/q pair, shared by
         // ngspice vbicload.c/vbictemp.c and Xyce's generated VBIC13 vtv expression.
-        // Xyce 7.10's legacy native device package retains the SPICE
-        // constants from N_DEV_Const.h; ngspice retains the pair in const.h.
-        // Best-available mode uses current SI constants. The distinction is observable
-        // in exponential junction models and is therefore part of dialect
-        // compatibility rather than a unit-conversion approximation.
         use crate::constants::PhysicalConstants;
         let constants = if self.charge_model == BjtChargeModel::Vbic {
             PhysicalConstants::VBIC_1_3
-        } else if self.xyce_compatibility {
-            PhysicalConstants::XYCE_7_10
-        } else if self.ngspice_compatibility {
-            PhysicalConstants::NGSPICE_46
         } else {
             PhysicalConstants::CODATA_2018
         };

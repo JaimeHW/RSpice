@@ -1162,7 +1162,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     let mut hasher = blake3::Hasher::new();
     // The domain tag changes whenever the engine changes the trajectory an
     // unchanged configuration resumes, so an image from before is refused.
-    hasher.update(b"rspice-transient-resolved-config-v134\0");
+    hasher.update(b"rspice-transient-resolved-config-v135\0");
+    hash_field(&mut hasher, "diode_constants", config.diode_constants);
     #[cfg(feature = "veriloga")]
     hash_field(
         &mut hasher,

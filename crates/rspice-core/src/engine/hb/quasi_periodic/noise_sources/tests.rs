@@ -111,9 +111,7 @@ fn qpnoise_resistor_catalog_preserves_temperature_ac_resistance_flicker_and_own_
         };
         let points = noise(&engine, &netlist, &point, &sources, &outputs, vec![100.0]);
         let z = 1.0 / (1.0 / 2000.0 + 1.0 / 4000.0);
-        let kb =
-            pnoise_physical_constants(engine.resolved_for_netlist(&netlist).config.spice_dialect)
-                .boltzmann;
+        let kb = crate::constants::K_BOLTZMANN;
         // The existing ngspice-compatible resistor law uses TEMP_K + model TNOM_C.
         let white_current = 4.0 * kb * (323.15 + 27.0) / 2000.0;
         let dc_current = 0.001 * 4000.0 / 5000.0;
@@ -347,7 +345,7 @@ fn qpnoise_catalog_includes_physical_shunts_and_observes_cancellation() {
         unreachable!()
     };
     let resolved = engine.resolved_for_netlist(&netlist);
-    let constants = pnoise_physical_constants(resolved.config.spice_dialect);
+    let constants = crate::constants::PhysicalConstants::CODATA_2018;
     close(
         libm::scalbn(density[0], *binary_scale_exponent),
         4.0 * constants.boltzmann * resolved.config.temperature / 1000.0,

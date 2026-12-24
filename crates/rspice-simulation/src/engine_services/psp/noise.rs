@@ -46,7 +46,6 @@ fn mixed_entry(
 pub(super) fn collect_noise(
     result: &rspice_core::engine::PspAnalysisResult,
     config: &PspRunConfig,
-    dialect: rspice_core::engine::SpiceDialect,
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<Option<PspNoiseData>> {
     let Some(points) = &result.noise else {
@@ -57,7 +56,7 @@ pub(super) fn collect_noise(
             "periodic noise and scattering grids differ".into(),
         ));
     }
-    let boltzmann = dialect.physical_constants().boltzmann;
+    let boltzmann = rspice_core::constants::K_BOLTZMANN;
     let bands =
         usize::try_from(i64::from(result.sideband_max) - i64::from(result.sideband_min) + 1)
             .map_err(|_| {

@@ -37,7 +37,7 @@ impl Jfet {
             boltzmann,
             electron_charge: charge,
             thermal_voltage_per_kelvin: k_over_q,
-        } = self.ngspice_law_constants();
+        } = self.physical_constants;
         let vtnom = k_over_q * tnom;
         let fact1 = tnom / NG_REFTEMP;
         let kt1 = boltzmann * tnom;
@@ -102,7 +102,7 @@ impl Jfet {
             None => p.beta * (temp / tnom).powf(p.bex),
         };
         let ratio1 = temp / tnom - 1.0;
-        let vtn = temp * self.ngspice_law_constants().thermal_voltage_per_kelvin * p.n;
+        let vtn = temp * self.physical_constants.thermal_voltage_per_kelvin * p.n;
         let mut saturation = p.is * (ratio1 * p.eg / vtn).exp();
         if let Some(xti) = p.xti {
             saturation *= (ratio1 + 1.0).powf(xti);
@@ -198,19 +198,6 @@ impl Jfet {
             (ggs - leak, ggd)
         } else {
             (ggs, ggd - leak)
-        }
-    }
-
-    /// The pair ngspice's own JFET laws read: its level-1 temperature law,
-    /// the level-1 junction capacitance law and JFET2. The default dialect
-    /// runs ngspice's law for the last two, so it reads ngspice's pair with
-    /// them; the Xyce dialect reads Xyce's.
-    pub(super) fn ngspice_law_constants(&self) -> crate::constants::PhysicalConstants {
-        use crate::constants::PhysicalConstants;
-        if self.physical_constants == PhysicalConstants::XYCE_7_10 {
-            PhysicalConstants::XYCE_7_10
-        } else {
-            PhysicalConstants::NGSPICE_46
         }
     }
 

@@ -623,23 +623,6 @@ impl Engine {
         *sum = updated;
         Ok(())
     }
-    pub(in crate::engine) fn configure_noise_physical_constants(
-        sources: &mut [NoiseSource],
-        correlated_sources: &mut [CorrelatedNoisePair],
-        dialect: crate::engine::SpiceDialect,
-    ) {
-        let constants = dialect.physical_constants();
-        for source in sources {
-            // Compact models may embed their own constants. Apply the
-            // dialect default only to sources that use the generic default.
-            if source.physical_constants == crate::analysis::noise::PhysicalConstants::CODATA_2018 {
-                source.physical_constants = constants;
-            }
-        }
-        for source in correlated_sources {
-            source.physical_constants = constants;
-        }
-    }
 
     pub(in crate::engine) fn noise_source_label(
         identity: &crate::analysis::NoiseSourceIdentity,
@@ -2355,7 +2338,6 @@ impl Engine {
         dc_solution: &[Value],
         base_sources: &[NoiseSource],
         base_absolute_temperatures: &[Option<Value>],
-        dialect: crate::engine::SpiceDialect,
     ) -> Result<(Vec<NoiseSource>, Vec<Option<Value>>), SimulationError> {
         debug_assert_eq!(base_sources.len(), base_absolute_temperatures.len());
         let mut veriloga_device_names: HashSet<String> = HashSet::new();
@@ -2378,8 +2360,7 @@ impl Engine {
         if veriloga_device_names.is_empty() {
             return Ok((base_sources.to_vec(), base_absolute_temperatures.to_vec()));
         }
-        let mut veriloga_sources = Self::try_collect_veriloga_noise_sources(circuit, dc_solution)?;
-        Self::configure_noise_physical_constants(&mut veriloga_sources, &mut [], dialect);
+        let veriloga_sources = Self::try_collect_veriloga_noise_sources(circuit, dc_solution)?;
         Ok(Self::merge_refreshed_noise_sources(
             base_sources,
             base_absolute_temperatures,
@@ -2439,7 +2420,6 @@ impl Engine {
         dc_solution: &[Value],
         base_sources: &[NoiseSource],
         base_absolute_temperatures: &[Option<Value>],
-        dialect: crate::engine::SpiceDialect,
     ) -> Result<Option<ProbedNoiseSources>, SimulationError> {
         if !Self::has_veriloga_noise_devices(circuit) {
             return Ok(None);
@@ -2453,7 +2433,6 @@ impl Engine {
             dc_solution,
             base_sources,
             base_absolute_temperatures,
-            dialect,
         )
         .map(Some)
     }
@@ -3648,9 +3627,9 @@ impl Engine {
         let totals_only = spectra_only || integrate;
         engine.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let CollectedNoiseSources {
-            elementary: mut noise_sources,
+            elementary: noise_sources,
             elementary_absolute_temperatures,
-            correlated: mut correlated_noise_sources,
+            correlated: correlated_noise_sources,
             private_bjts,
         } = Self::collect_noise_schedule(
             &circuit,
@@ -3660,12 +3639,11 @@ impl Engine {
             true,
         )?;
         #[cfg(behavioral_kernels)]
-        engine.install_noise_kernels(&mut noise_sources)?;
-        Self::configure_noise_physical_constants(
-            &mut noise_sources,
-            &mut correlated_noise_sources,
-            engine.config.spice_dialect,
-        );
+        let noise_sources = {
+            let mut sources = noise_sources;
+            engine.install_noise_kernels(&mut sources)?;
+            sources
+        };
         // A lifecycle guard may expose a Verilog-A mechanism only when the
         // public sweep reaches final_step. Probe that transactional state once
         // up front so every result publishes one activation-independent
@@ -3678,7 +3656,6 @@ impl Engine {
             &dc_solution,
             &noise_sources,
             &elementary_absolute_temperatures,
-            engine.config.spice_dialect,
         )?;
         let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
             // Frequency, two densities and gain per point, plus optional RMS.
@@ -5263,31 +5240,24 @@ R2 out 0 1k
     }
 
     #[test]
-    fn xyce_noise_policy_selects_legacy_physical_constants() {
+    fn noise_uses_si_unless_the_model_supplies_constants() {
         let temperature = 300.15;
         let current = 2.5e-3;
         let resistance = 750.0;
-        let mut sources = vec![
+        let sources = [
             crate::analysis::NoiseSource::shot("Q1:IB".to_string(), 1, 0, current),
             crate::analysis::NoiseSource::thermal("R1".to_string(), 1, 0, resistance),
             crate::analysis::NoiseSource::shot("Q2:IBE".to_string(), 1, 0, current)
                 .with_physical_constants(crate::analysis::noise::PhysicalConstants::VBIC_1_3),
         ];
-        let modern_shot = sources[0].spectral_density(1.0, temperature);
-        assert_eq!(modern_shot, 2.0 * crate::constants::Q_ELECTRON * current);
 
-        Engine::configure_noise_physical_constants(
-            &mut sources,
-            &mut [],
-            crate::engine::SpiceDialect::Xyce,
-        );
         assert_eq!(
             sources[0].spectral_density(1.0, temperature),
-            2.0 * crate::constants::PhysicalConstants::XYCE_7_10.electron_charge * current
+            2.0 * crate::constants::PhysicalConstants::CODATA_2018.electron_charge * current
         );
         assert_eq!(
             sources[1].spectral_density(1.0, temperature),
-            4.0 * crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * temperature
+            4.0 * crate::constants::PhysicalConstants::CODATA_2018.boltzmann * temperature
                 / resistance
         );
         assert_eq!(
@@ -5327,7 +5297,7 @@ R2 out 0 1k
                 &crate::NoAbort,
             )
             .unwrap();
-        let four_kt = 4. * crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * 300.15;
+        let four_kt = 4. * crate::constants::PhysicalConstants::CODATA_2018.boltzmann * 300.15;
         for (i, r) in frequencies.into_iter().enumerate() {
             let z = 1000. * r / (1000. + r);
             let expected_v2 = four_kt * z;
@@ -7680,12 +7650,8 @@ R2 OUT 0 1k
                         .unwrap();
                     // Both Norton sources span AC ground and drain, so their
                     // output-PSD ratio cancels the circuit transfer impedance.
-                    // The ngspice dialect gives the resistor ngspice's Boltzmann.
                     let actual = flicker / resistor
-                        * (4.0
-                            * crate::constants::PhysicalConstants::NGSPICE_46.boltzmann
-                            * 300.15
-                            / 1000.0);
+                        * (4.0 * crate::constants::K_BOLTZMANN * 300.15 / 1000.0);
                     let cox = 3.453e-13 / (0.03 * 1e-4);
                     let expected =
                         kf * current.powf(1.3) / (result.frequency * 0.5e-6 * 1e-6 * cox * cox);

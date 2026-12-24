@@ -111,12 +111,6 @@ enum PnoiseOperatingPoint<'a> {
     HarmonicBalance(&'a HbOperatingPoint),
 }
 
-pub(super) fn pnoise_physical_constants(
-    dialect: crate::engine::SpiceDialect,
-) -> crate::analysis::noise::PhysicalConstants {
-    dialect.physical_constants()
-}
-
 fn validate_resistor_noise_metadata(circuit: &CircuitData) -> Result<(), SimulationError> {
     let count = circuit.resistors.len();
     for (label, actual) in [

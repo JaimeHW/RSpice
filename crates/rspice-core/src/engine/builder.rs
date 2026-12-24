@@ -6017,10 +6017,7 @@ fn add_planned_xspice_auto_bridge(
             selected,
             body,
             context.temperature,
-            context
-                .spice_dialect
-                .verilog_a_physical_constants()
-                .thermal_voltage_per_kelvin,
+            crate::constants::PhysicalConstants::CODATA_2018.thermal_voltage_per_kelvin,
             abort,
         );
     }
@@ -9028,9 +9025,11 @@ impl Engine {
                             scale,
                         );
                     }
-                    // The dialect is selected above, so the junction takes
-                    // its physical constants.
-                    diode.set_temperature(temp_k, tnom_k);
+                    diode.set_temperature_with_constants(
+                        temp_k,
+                        tnom_k,
+                        self.config.diode_constants.pair(),
+                    );
 
                     // RS and RSW inherit the diode's temperature. Only
                     // ngspice's dionoise.c adds nominal Celsius to an
@@ -10013,7 +10012,7 @@ impl Engine {
                         SpiceDialect::BestAvailable => MosBodyJunctionModel::Qspice,
                     });
                     mosfet.set_ngspice_dialect(self.config.spice_dialect != SpiceDialect::Xyce);
-                    mosfet.set_physical_constants(self.config.spice_dialect.physical_constants());
+                    mosfet.set_physical_constants(crate::constants::PhysicalConstants::CODATA_2018);
                     mosfet.set_fixed_intrinsic_density(
                         self.config.spice_dialect == SpiceDialect::BestAvailable,
                     );
@@ -11065,9 +11064,7 @@ impl Engine {
                                 &prepared,
                                 authored_net_names
                                     .get_or_init(|| authored_net_name_set(&flat_elements)),
-                                self.config
-                                    .spice_dialect
-                                    .verilog_a_physical_constants()
+                                crate::constants::PhysicalConstants::CODATA_2018
                                     .thermal_voltage_per_kelvin,
                                 abort,
                             )? {
@@ -11256,9 +11253,7 @@ impl Engine {
                                 })?;
                             device
                                 .try_set_thermal_voltage_per_kelvin(
-                                    self.config
-                                        .spice_dialect
-                                        .verilog_a_physical_constants()
+                                    crate::constants::PhysicalConstants::CODATA_2018
                                         .thermal_voltage_per_kelvin,
                                 )
                                 .map_err(|err| {
@@ -11300,9 +11295,7 @@ impl Engine {
                         {
                             device.set_temperature(self.config.temperature);
                             device.set_thermal_voltage_per_kelvin(
-                                self.config
-                                    .spice_dialect
-                                    .verilog_a_physical_constants()
+                                crate::constants::PhysicalConstants::CODATA_2018
                                     .thermal_voltage_per_kelvin,
                             );
                             device
@@ -12817,7 +12810,7 @@ impl Engine {
         );
         for jfet in &mut circuit.jfets {
             jfet.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
-            jfet.set_physical_constants(self.config.spice_dialect.physical_constants());
+            jfet.set_physical_constants(crate::constants::PhysicalConstants::CODATA_2018);
             jfet.set_qspice_temperature_law(
                 self.config.spice_dialect == SpiceDialect::BestAvailable,
             );

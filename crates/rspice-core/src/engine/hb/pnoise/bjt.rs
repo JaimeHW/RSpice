@@ -233,13 +233,7 @@ impl<'a> NativeNoiseWaveforms<'a> {
             if self.circuit.device_is_noiseless(&device.name) {
                 continue;
             }
-            let (sources, mut pairs) =
-                Engine::collect_bsim4_periodic_noise_sources(device, solution)?;
-            Engine::configure_noise_physical_constants(
-                &mut [],
-                &mut pairs,
-                engine.config.spice_dialect,
-            );
+            let (sources, pairs) = Engine::collect_bsim4_periodic_noise_sources(device, solution)?;
             for pair in pairs {
                 let name = Engine::noise_source_label(&pair.identity);
                 let [gamma, ctnoi, tau, multiplier] = pair.bsim4_factor_parameters();
@@ -340,11 +334,6 @@ impl<'a> NativeNoiseWaveforms<'a> {
                 &mut self.temperatures,
             )?;
         }
-        Engine::configure_noise_physical_constants(
-            &mut self.elementary,
-            &mut [],
-            engine.config.spice_dialect,
-        );
         for source in &self.elementary {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);

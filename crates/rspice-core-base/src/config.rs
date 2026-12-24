@@ -665,6 +665,29 @@ pub enum SpiceDialect {
     Xyce,
 }
 
+/// Thermal constants for archived native diode reference measurements.
+/// This independent model control is never inferred from SPICE syntax.
+/// Current SI values apply to ordinary simulation and Verilog-A built-ins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiodeConstants {
+    #[default]
+    Si,
+    Codata2014,
+    Spice3,
+}
+
+impl DiodeConstants {
+    #[must_use]
+    pub const fn pair(self) -> crate::constants::PhysicalConstants {
+        use crate::constants::PhysicalConstants;
+        match self {
+            Self::Si => PhysicalConstants::CODATA_2018,
+            Self::Codata2014 => PhysicalConstants::NGSPICE_46,
+            Self::Spice3 => PhysicalConstants::XYCE_7_10,
+        }
+    }
+}
+
 /// Transient phase operator for native Gummel–Poon TF/PTF models.
 /// Public transient APIs accept finite, nonnegative nominal phase delays.
 /// The selection is independent of the evaluator dialect.
@@ -694,16 +717,11 @@ pub enum XyceTraInterpolation {
 }
 
 impl SpiceDialect {
-    /// The physical-constant pair a device reads under this dialect:
-    /// QSPICE's (CODATA 2018) for the best-available dialect, ngspice's and
-    /// Xyce's for theirs.
+    /// Compatibility accessor. General device equations and Verilog-A
+    /// thermal voltage use the SI pair under every input profile.
     #[must_use]
     pub const fn physical_constants(self) -> crate::constants::PhysicalConstants {
-        match self {
-            Self::BestAvailable => crate::constants::PhysicalConstants::CODATA_2018,
-            Self::Ngspice => crate::constants::PhysicalConstants::NGSPICE_46,
-            Self::Xyce => crate::constants::PhysicalConstants::XYCE_7_10,
-        }
+        crate::constants::PhysicalConstants::CODATA_2018
     }
 
     /// How many times a step's estimated truncation error may exceed its
@@ -715,19 +733,11 @@ impl SpiceDialect {
         NumericalPolicy::legacy(self).timestep.default_trtol()
     }
 
-    /// The pair a Verilog-A model's `$vt` reads under this dialect, which is
-    /// the pair the dialect's simulator compiles Verilog-A with: CODATA 2018
-    /// for the best-available dialect, as its native devices read; Xyce's
-    /// own pair for Xyce, whose ADMS models read `CONSTKoverQ`; and for
-    /// ngspice, which runs Verilog-A as OSDI models OpenVAF compiled,
-    /// OpenVAF's CODATA 2010 pair rather than ngspice's native one.
+    /// Compatibility accessor. General device equations and Verilog-A
+    /// thermal voltage use the SI pair under every input profile.
     #[must_use]
     pub const fn verilog_a_physical_constants(self) -> crate::constants::PhysicalConstants {
-        match self {
-            Self::BestAvailable => crate::constants::PhysicalConstants::CODATA_2018,
-            Self::Ngspice => crate::constants::PhysicalConstants::OPENVAF,
-            Self::Xyce => crate::constants::PhysicalConstants::XYCE_7_10,
-        }
+        crate::constants::PhysicalConstants::CODATA_2018
     }
 
     /// Default evaluator for `NJF`/`PJF LEVEL=2` under this dialect.
@@ -905,6 +915,8 @@ pub struct SimulationConfig {
     /// An explicit policy survives deck interpretation and replay. If absent,
     /// retain the previous defaults until the native policy is qualified.
     pub numerical_policy: Option<NumericalPolicy>,
+    /// Optional reproduction of archived diode data at a historical k/q.
+    pub diode_constants: DiodeConstants,
     /// Explicit GP transient phase law; independent of evaluator dialect.
     pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
@@ -1563,6 +1575,7 @@ impl Default for SimulationConfig {
             integration_method: crate::numerics::integration::IntegrationMethod::Trapezoidal,
             spice_dialect: SpiceDialect::BestAvailable,
             numerical_policy: None,
+            diode_constants: DiodeConstants::Si,
             gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,
@@ -1752,41 +1765,19 @@ mod dialect_constants_tests {
     use super::SpiceDialect;
     use crate::constants::PhysicalConstants;
 
-    /// Each dialect reads its oracle's pair.
     #[test]
-    fn each_dialect_reads_its_oracles_pair() {
-        assert_eq!(
-            SpiceDialect::BestAvailable.physical_constants(),
-            PhysicalConstants::CODATA_2018
-        );
-        assert_eq!(
-            SpiceDialect::Ngspice.physical_constants(),
-            PhysicalConstants::NGSPICE_46
-        );
-        assert_eq!(
-            SpiceDialect::Xyce.physical_constants(),
-            PhysicalConstants::XYCE_7_10
-        );
-    }
-
-    /// A Verilog-A `$vt` reads the pair its dialect's simulator compiles
-    /// Verilog-A with: OpenVAF's for ngspice, not ngspice's native pair.
-    #[test]
-    fn each_dialect_gives_verilog_a_its_simulators_pair() {
-        assert_eq!(
-            SpiceDialect::BestAvailable.verilog_a_physical_constants(),
-            PhysicalConstants::CODATA_2018
-        );
-        let openvaf = SpiceDialect::Ngspice.verilog_a_physical_constants();
-        assert_eq!(openvaf, PhysicalConstants::OPENVAF);
-        assert_eq!(
-            (openvaf.boltzmann, openvaf.electron_charge),
-            (1.3806488e-23, 1.602176565e-19)
-        );
-        assert_eq!(
-            SpiceDialect::Xyce.verilog_a_physical_constants(),
-            PhysicalConstants::XYCE_7_10
-        );
+    fn general_device_and_verilog_a_constants_are_invariant() {
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            assert_eq!(dialect.physical_constants(), PhysicalConstants::CODATA_2018);
+            assert_eq!(
+                dialect.verilog_a_physical_constants(),
+                PhysicalConstants::CODATA_2018
+            );
+        }
     }
 }
 

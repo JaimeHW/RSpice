@@ -103,8 +103,7 @@ impl Engine {
             .iter()
             .position(|(name, _)| name.eq_ignore_ascii_case(&thermal_label))
             .ok_or_else(|| invalid("source resistor thermal contribution is missing"))?;
-        let boltzmann =
-            super::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann;
+        let boltzmann = crate::constants::K_BOLTZMANN;
         engine.ensure_result_shape(
             noise.frequencies.len(),
             noise.contributors.len().saturating_add(4),
@@ -429,8 +428,7 @@ mod tests {
             reference_temperature: 300.15,
             ..request()
         };
-        let boltzmann =
-            super::super::pnoise::pnoise_physical_constants(engine.config.spice_dialect).boltzmann;
+        let boltzmann = crate::constants::K_BOLTZMANN;
         for sideband in [-1, 0, 1] {
             let result = engine
                 .run_hb_noise_figure_at_sidebands_with_abort(

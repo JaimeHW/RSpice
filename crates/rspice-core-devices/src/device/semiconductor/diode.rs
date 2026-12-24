@@ -1634,22 +1634,13 @@ impl Diode {
     /// breakdown voltage used by the reverse branch. An authored TIKF
     /// scales the forward injection knee relative to the same nominal temperature.
     ///
-    /// The thermal voltage takes the physical constants of the dialect the
-    /// diode was set to ([`PhysicalConstants`]), so select the dialect first.
     /// Call once after model parameters and junction scaling are applied.
     pub fn set_temperature(&mut self, temp_kelvin: Value, default_tnom_kelvin: Value) {
-        // A LEVEL=3 card runs ngspice's law in the default dialect as well,
-        // which no other oracle runs: on GF180MCU's dnwps card at -30.98 V
-        // and 125 C, QSPICE reads 2.135389713942004e-7 A and ngspice-46
-        // 1.1185718e-4 A. It reads ngspice's constants with that law.
-        let constants = if self.xyce_dialect {
-            PhysicalConstants::XYCE_7_10
-        } else if self.reads_card_as_ngspice() {
-            PhysicalConstants::NGSPICE_46
-        } else {
-            PhysicalConstants::CODATA_2018
-        };
-        self.set_temperature_with_constants(temp_kelvin, default_tnom_kelvin, constants);
+        self.set_temperature_with_constants(
+            temp_kelvin,
+            default_tnom_kelvin,
+            PhysicalConstants::CODATA_2018,
+        );
     }
 
     /// Operating junction temperature used by the native diode equations.
@@ -4283,7 +4274,7 @@ mod tests {
         d.set_temperature(temp, tnom);
 
         // A LEVEL=3 card reads ngspice's pair in the default dialect.
-        let vtt = 10.0 * PhysicalConstants::NGSPICE_46.thermal_voltage(temp);
+        let vtt = 10.0 * PhysicalConstants::CODATA_2018.thermal_voltage(temp);
         let expected =
             jtun * (((temp / tnom) - 1.0) * 1.17 / vtt + (-25.0 / 10.0) * (temp / tnom).ln()).exp();
         assert!(
@@ -4479,22 +4470,20 @@ mod tests {
         assert!(!limited);
     }
 
-    /// The thermal voltage takes the dialect's physical constants: QSPICE's
-    /// CODATA 2018 pair by default, ngspice-46's and Xyce 7.10's in theirs.
     #[test]
-    fn each_dialect_scales_the_junction_with_its_own_physical_constants() {
-        let mut d = test_diode();
-        d.set_temperature(REFTEMP, REFTEMP);
-        assert_eq!(
-            d.vt,
-            PhysicalConstants::CODATA_2018.thermal_voltage(REFTEMP)
-        );
-        d.set_ngspice_compatibility(true);
-        d.set_temperature(REFTEMP, REFTEMP);
-        assert_eq!(d.vt, PhysicalConstants::NGSPICE_46.thermal_voltage(REFTEMP));
-        d.set_xyce_compatibility(true);
-        d.set_temperature(REFTEMP, REFTEMP);
-        assert_eq!(d.vt, PhysicalConstants::XYCE_7_10.thermal_voltage(REFTEMP));
+    fn changing_card_conventions_preserves_the_junction_thermal_voltage() {
+        for temp in [233.15, REFTEMP, 400.0] {
+            let expected = PhysicalConstants::CODATA_2018.thermal_voltage(temp);
+            let mut d = test_diode();
+            d.set_temperature(temp, REFTEMP);
+            assert_eq!(d.vt, expected);
+            d.set_ngspice_compatibility(true);
+            d.set_temperature(temp, REFTEMP);
+            assert_eq!(d.vt, expected);
+            d.set_xyce_compatibility(true);
+            d.set_temperature(temp, REFTEMP);
+            assert_eq!(d.vt, expected);
+        }
     }
 
     #[test]
