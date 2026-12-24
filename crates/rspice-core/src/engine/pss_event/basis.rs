@@ -359,7 +359,7 @@ fn probe_models(
         }) || accepted
             .slew_filters
             .iter()
-            .any(|filter| filter.next_corner_time.is_some_and(|corner| corner > time));
+            .any(|filter| filter.is_rate_limited());
         if ramping && probe.ramping.is_none() {
             probe.ramping = Some(live.name.to_string());
         }

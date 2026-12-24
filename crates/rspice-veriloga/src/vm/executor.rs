@@ -1721,7 +1721,7 @@ impl<'a> Vm<'a> {
                     .get(*filter_id)
                     .ok_or(VmError::InvalidInstruction("missing slew filter"))?;
                 if self.context.small_signal_tape.is_some() {
-                    let gain = filter.small_signal_input_gain(self.context.time);
+                    let gain = filter.small_signal_input_gain();
                     self.stack.push(gain * input_derivative);
                     return Ok(());
                 }

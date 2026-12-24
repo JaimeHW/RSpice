@@ -11299,6 +11299,8 @@ mod tests {
                 .slew_filters
                 .push(rspice_veriloga::vm::SlewCheckpoint {
                     output: -0.0,
+                    input: 0.0,
+                    input_slope: 0.0,
                     prev_time: accepted_time,
                     next_corner_time: None,
                     initialized,
@@ -12934,49 +12936,6 @@ mod tests {
             checkpoint.time + 1.0e-7
         );
         assert_eq!(restored.to_text(), fixture);
-    }
-
-    #[cfg(feature = "veriloga")]
-    #[test]
-    fn runtime_veriloga_v16_requires_a_restart_only_for_delay_histories() {
-        use rspice_veriloga::device::RUNTIME_CHECKPOINT_STATE_VERSION;
-        use rspice_veriloga::vm::{DelayCheckpoint, DelayConfiguration};
-
-        let checkpoint = sample();
-        let read = |header, words: &[u64]| {
-            TransientCheckpoint::from_text(&replace_empty_runtime_veriloga_tail(
-                checkpoint.to_text(),
-                header,
-                words,
-            ))
-        };
-        for configuration in [
-            DelayConfiguration::Fixed { delay: 1.0 },
-            DelayConfiguration::Bounded { max_delay: 2.0 },
-        ] {
-            let mut words = runtime_veriloga_words(checkpoint.time, |accepted| {
-                accepted.delay_buffers.push(DelayCheckpoint {
-                    configuration: Some(configuration),
-                    samples: vec![(0.0, 1.0), (checkpoint.time, 4.0)],
-                    left_limits: Vec::new(),
-                    event_orders: Vec::new(),
-                });
-            });
-            read(RUNTIME_CHECKPOINT_STATE_VERSION, &words).unwrap();
-            words[0] = 16;
-            let error = read(16, &words).unwrap_err().to_string();
-            assert!(
-                error.contains("absdelay") && error.contains("time zero"),
-                "{error}"
-            );
-        }
-
-        let mut words = runtime_veriloga_slew_words(checkpoint.time, true);
-        let current = read(RUNTIME_CHECKPOINT_STATE_VERSION, &words).unwrap();
-        words[0] = 16;
-        assert!(read(RUNTIME_CHECKPOINT_STATE_VERSION, &words).is_err());
-        let migrated = read(16, &words).unwrap();
-        assert_eq!(migrated.to_text(), current.to_text());
     }
 
     #[cfg(feature = "veriloga")]

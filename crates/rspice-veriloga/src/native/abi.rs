@@ -3569,7 +3569,7 @@ pub unsafe extern "C" fn rspice_slew_derivative_native(
     }
     if unsafe { small_signal_tape(ctx.small_signal_tape) }.is_some() {
         let filters = unsafe { std::slice::from_raw_parts(ctx.slew_filters, ctx.slew_filters_len) };
-        return filters[filter_id].small_signal_input_gain(ctx.time) * operands[1];
+        return filters[filter_id].small_signal_input_gain() * operands[1];
     }
     if ctx.static_dae_probe != 0 && matches!(ctx.analysis_type, 0..=4) {
         let filters = unsafe { std::slice::from_raw_parts(ctx.slew_filters, ctx.slew_filters_len) };

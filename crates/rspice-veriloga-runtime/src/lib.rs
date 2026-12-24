@@ -483,7 +483,7 @@ pub struct GeneratedVerilogARollbackState {
     pub histories: Option<Box<histories::GeneratedHistoryTrial>>,
 }
 
-pub const GENERATED_PERSISTENT_STATE_VERSION: u32 = 5;
+pub const GENERATED_PERSISTENT_STATE_VERSION: u32 = 6;
 
 /// Persistent state plus exact generated-model and instance provenance.
 #[derive(Debug, Clone, PartialEq)]

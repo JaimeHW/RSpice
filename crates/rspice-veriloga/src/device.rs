@@ -385,12 +385,16 @@ mod runtime_checkpoint_codec_tests {
                 slew_filters: vec![
                     SlewCheckpoint {
                         output: -0.0,
+                        input: 0.0,
+                        input_slope: 0.5,
                         prev_time: 1.25,
                         next_corner_time: None,
                         initialized: false,
                     },
                     SlewCheckpoint {
                         output: 3.5,
+                        input: 4.25,
+                        input_slope: -2.0,
                         prev_time: 2.5,
                         next_corner_time: Some(4.0),
                         initialized: true,
@@ -594,19 +598,21 @@ mod runtime_checkpoint_codec_tests {
         let words = checkpoint.to_words();
 
         let first_slew_initialized = words
-            .windows(5)
+            .windows(7)
             .position(|window| {
                 window
                     == [
                         2,
                         (-0.0_f64).to_bits(),
+                        0.0_f64.to_bits(),
+                        0.5_f64.to_bits(),
                         1.25_f64.to_bits(),
                         0,
                         u64::from(false),
                     ]
             })
             .expect("first slew entry has a unique serialized prefix")
-            + 4;
+            + 6;
         let mut malformed = words.clone();
         malformed[first_slew_initialized] = 2;
         assert!(
@@ -621,7 +627,7 @@ mod runtime_checkpoint_codec_tests {
             .contains("slew 0 initialized boolean tag 2 is invalid")
         );
 
-        let slew_count = first_slew_initialized - 4;
+        let slew_count = first_slew_initialized - 6;
         assert!(
             VerilogADeviceCheckpoint::from_words(
                 checkpoint.instance_name,
@@ -1277,10 +1283,8 @@ impl Clone for VerilogADevice {
 }
 
 /// The accepted-state payload's own version, independent of the outer
-/// checkpoint file format. Version 17 requires complete absdelay input
-/// corners and settled mixed-signal samples. The word layout is unchanged.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 18;
-const BEFORE_DELAY_CORNERS: u32 = 16;
+/// checkpoint file format.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 19;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1461,6 +1465,8 @@ impl VerilogADeviceCheckpoint {
         encoder.word(self.accepted.slew_filters.len() as u64);
         for state in &self.accepted.slew_filters {
             encoder.float(state.output);
+            encoder.float(state.input);
+            encoder.float(state.input_slope);
             encoder.float(state.prev_time);
             encoder.optional_float(state.next_corner_time);
             encoder.boolean(state.initialized);
@@ -1529,10 +1535,7 @@ impl VerilogADeviceCheckpoint {
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
-        if !matches!(
-            state_version,
-            BEFORE_DELAY_CORNERS | RUNTIME_CHECKPOINT_STATE_VERSION
-        ) {
+        if state_version != RUNTIME_CHECKPOINT_STATE_VERSION {
             return Err(format!(
                 "unsupported runtime Verilog-A state version {state_version}; expected version {RUNTIME_CHECKPOINT_STATE_VERSION}"
             ));
@@ -1546,13 +1549,6 @@ impl VerilogADeviceCheckpoint {
         let state_initialized = decoder.booleans("state initialization flags")?;
 
         let delay_count = decoder.length("delay buffers", 1)?;
-        // Missing arrivals cannot be reconstructed from the sampled values,
-        // even when the restored delay has no pending event in the old file.
-        if state_version == BEFORE_DELAY_CORNERS && delay_count != 0 {
-            return Err(format!(
-                "cannot resume {instance_name} from Verilog-A state version {state_version} because its absdelay history may omit input events. Rerun from time zero to create a new checkpoint."
-            ));
-        }
         let mut delay_buffers = Vec::with_capacity(delay_count);
         for index in 0..delay_count {
             let configuration = match decoder.word(&format!("delay {index} configuration"))? {
@@ -1666,11 +1662,13 @@ impl VerilogADeviceCheckpoint {
             });
         }
 
-        let slew_count = decoder.length("slew filters", 4)?;
+        let slew_count = decoder.length("slew filters", 6)?;
         let mut slew_filters = Vec::with_capacity(slew_count);
         for index in 0..slew_count {
             slew_filters.push(SlewCheckpoint {
                 output: decoder.float(&format!("slew {index} output"))?,
+                input: decoder.float(&format!("slew {index} input"))?,
+                input_slope: decoder.float(&format!("slew {index} input slope"))?,
                 prev_time: decoder.float(&format!("slew {index} previous time"))?,
                 next_corner_time: decoder
                     .optional_float(&format!("slew {index} catch-up corner"))?,

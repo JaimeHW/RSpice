@@ -686,22 +686,105 @@ impl TransitionFilter {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct SlewState {
+    /// The input itself, bit for bit, where the output follows it.
     output: f64,
+    input: f64,
+    /// How fast the input moved in the step to `prev_time`.
+    input_slope: f64,
     prev_time: f64,
-    /// Exact future time at which a rate-limited segment reaches the input
-    /// accepted at `prev_time`.  The transient engine must not step over this
-    /// corner: doing so extends the saturated slope beyond its target and
-    /// makes the result depend on the solver's otherwise-unrelated step size.
+    /// When a rate-limited output will reach its input if the input goes on as
+    /// it moved in the step to `prev_time`; `None` where the output follows,
+    /// or the input runs ahead of it. The transient engine lands on this
+    /// corner, where the output turns from its ramp onto the input.
     next_corner_time: Option<f64>,
     initialized: bool,
+}
+
+/// What an output may be short of its input by and still have reached it, in
+/// ulps of the values and of the time: the window a crossing is resolved in.
+/// An input that ramps at exactly the slew rate stays within it. Without the
+/// window rounding alone decides at every point whether such an output is
+/// limited, and each time it is, puts the next corner an ulp ahead.
+const CAUGHT_UP_ULPS: f64 = 64.0;
+
+impl SlewState {
+    /// Which edge of its window holds the output at `time`, and its value
+    /// there: `Greater` for an input above the window, `Less` for one below
+    /// it, `Equal` where the output reaches the input.
+    fn reach(&self, input: f64, time: f64, rates: SlewRateMagnitudes) -> (Ordering, f64) {
+        let step = time - self.prev_time;
+        let rate = (input - self.output) / step;
+        let (side, slope) = if rate > rates.rise {
+            (Ordering::Greater, rates.rise)
+        } else if rate < -rates.fall {
+            (Ordering::Less, -rates.fall)
+        } else {
+            return (Ordering::Equal, input);
+        };
+        let edge = self.output + slope * step;
+        let scale = self.output.abs() + edge.abs() + slope.abs() * time.abs();
+        if (input - edge).abs() <= CAUGHT_UP_ULPS * f64::EPSILON * scale {
+            return (Ordering::Equal, input);
+        }
+        (side, edge)
+    }
+
+    fn input_slope_to(&self, input: f64, time: f64) -> f64 {
+        (input - self.input) / (time - self.prev_time)
+    }
+
+    /// When an output held at `edge` on `side` at `time` reaches its input.
+    ///
+    /// The input is taken to go on at the slope of the step from this state.
+    /// One that moved away at least as fast as the output can follow has
+    /// either jumped, and stands still from now on, or it ramps, and the
+    /// output never reaches it. It ramps if it was ahead of the output
+    /// already, or moved half as fast before. An instant already announced
+    /// then stays, and no new one is added: it only gets later, and once the
+    /// input slows down its slope tells.
+    fn catch_up(
+        &self,
+        input: f64,
+        edge: f64,
+        time: f64,
+        side: Ordering,
+        rates: SlewRateMagnitudes,
+    ) -> Option<f64> {
+        let (away, rate) = match side {
+            Ordering::Greater => (1.0, rates.rise),
+            Ordering::Less => (-1.0, rates.fall),
+            Ordering::Equal => return None,
+        };
+        let slope = away * self.input_slope_to(input, time);
+        let closing = if slope < rate {
+            rate - slope
+        } else if away * (self.input - self.output) > 0.0 || 2.0 * away * self.input_slope >= slope
+        {
+            return self.next_corner_time.filter(|corner| *corner > time);
+        } else {
+            rate
+        };
+        // A catch-up nearer than `time` can resolve rounds onto `time`.
+        Some(time + (input - edge).abs() / closing)
+            .filter(|corner| corner.is_finite() && *corner > time)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlewCheckpoint {
     pub output: f64,
+    pub input: f64,
+    pub input_slope: f64,
     pub prev_time: f64,
     pub next_corner_time: Option<f64>,
     pub initialized: bool,
+}
+
+impl SlewCheckpoint {
+    /// Whether the output is still on its way to the input.
+    pub fn is_rate_limited(&self) -> bool {
+        self.output != self.input
+    }
 }
 
 /// Slew rate filter for limiting rate of change.
@@ -721,18 +804,6 @@ struct SolveIterates {
     /// The solves of the linear system so far.
     iterate: u64,
     last: Option<RateLimitIterate>,
-}
-
-/// Which edge of its window holds an output whose input asks for `rate`:
-/// `Greater` above the window, `Less` below it, `Equal` inside.
-fn held_side(rate: f64, rates: SlewRateMagnitudes) -> Ordering {
-    if rate > rates.rise {
-        Ordering::Greater
-    } else if rate < -rates.fall {
-        Ordering::Less
-    } else {
-        Ordering::Equal
-    }
 }
 
 impl SlewFilter {
@@ -837,7 +908,7 @@ impl SlewFilter {
         {
             return Err("static slew state has an invalid output or catch-up corner".into());
         }
-        let direct = state.next_corner_time.is_none();
+        let direct = state.output == state.input;
         Ok(StatefulEvaluation {
             output: if direct { input } else { state.output },
             input_coefficient: if direct { 1.0 } else { 0.0 },
@@ -876,6 +947,8 @@ impl SlewFilter {
         if !state.initialized {
             state = SlewState {
                 output: input,
+                input,
+                input_slope: 0.0,
                 prev_time: time,
                 next_corner_time: None,
                 initialized: true,
@@ -901,40 +974,21 @@ impl SlewFilter {
             );
         }
 
-        let delta = input - state.output;
-        let rate = delta / dt;
-
-        // Apply slew rate limiting.
-        let side = held_side(rate, rates);
-        let (limited_rate, input_coefficient) = match side {
-            Ordering::Greater => (rates.rise, 0.0),
-            Ordering::Less => (-rates.fall, 0.0),
-            Ordering::Equal => (rate, 1.0),
+        let (side, output) = state.reach(input, time, rates);
+        let next_corner_time = state.catch_up(input, output, time, side, rates);
+        state = SlewState {
+            output,
+            input,
+            input_slope: state.input_slope_to(input, time),
+            prev_time: time,
+            next_corner_time,
+            initialized: true,
         };
-
-        state.output += limited_rate * dt;
-        state.prev_time = time;
-        state.next_corner_time = if input_coefficient == 0.0 && state.output != input {
-            // Keep a malformed/overflowed result visible to acceptance
-            // validation instead of silently dropping an exact breakpoint.
-            // Normalized slew magnitudes are finite and strictly positive.
-            let remaining_time = (input - state.output).abs() / limited_rate.abs();
-            // A catch-up nearer than `time` can resolve rounds onto `time`
-            // itself, and there is no corner left ahead to land on: the
-            // output is within a rounding of the input. Landed on its
-            // catch-up corner, a timer-sampled ramp's slew read 5e-17 V short
-            // of its sample, 5e-23 s of catch-up at 1.6 us, where one ulp is
-            // 2e-22 s. The next evaluation follows the input.
-            let corner = time + remaining_time;
-            (corner != time).then_some(corner)
-        } else {
-            None
-        };
-        state.initialized = true;
+        let input_coefficient = if side == Ordering::Equal { 1.0 } else { 0.0 };
         (
             state,
             StatefulEvaluation {
-                output: state.output,
+                output,
                 input_coefficient,
             },
             side,
@@ -961,7 +1015,7 @@ impl SlewFilter {
         if dt <= 0.0 {
             return 0.0;
         }
-        let side = held_side((input - self.committed.output) / dt, rates);
+        let (side, _) = self.committed.reach(input, time, rates);
         let on_line = self.solve.is_some_and(|solve| {
             RateLimitIterate::after(solve.last, solve.iterate, time, side).on_line()
         });
@@ -977,6 +1031,8 @@ impl SlewFilter {
     pub fn eval_operating_point(&mut self, input: f64, time: f64) -> f64 {
         self.candidate = SlewState {
             output: input,
+            input,
+            input_slope: 0.0,
             prev_time: time,
             next_corner_time: None,
             initialized: true,
@@ -1015,6 +1071,8 @@ impl SlewFilter {
         }
         Self::validate_checkpoint(&SlewCheckpoint {
             output: self.candidate.output,
+            input: self.candidate.input,
+            input_slope: self.candidate.input_slope,
             prev_time: self.candidate.prev_time,
             next_corner_time: self.candidate.next_corner_time,
             initialized: self.candidate.initialized,
@@ -1036,14 +1094,16 @@ impl SlewFilter {
     pub fn checkpoint(&self) -> SlewCheckpoint {
         SlewCheckpoint {
             output: self.committed.output,
+            input: self.committed.input,
+            input_slope: self.committed.input_slope,
             prev_time: self.committed.prev_time,
             next_corner_time: self.committed.next_corner_time,
             initialized: self.committed.initialized,
         }
     }
 
-    /// Exact accepted catch-up corner strictly after `time`, if the latest
-    /// accepted slew segment is still rate limited.
+    /// The announced catch-up corner strictly after `time`, if the latest
+    /// accepted slew segment has one.
     pub fn next_corner_time(&self, time: f64) -> Option<f64> {
         self.committed
             .next_corner_time
@@ -1054,8 +1114,8 @@ impl SlewFilter {
     /// state into AC/noise. A still-active rate-limited segment is determined
     /// entirely by history and has zero gain from the current input; a settled
     /// or fresh operating point follows the input with unity gain.
-    pub fn small_signal_input_gain(&self, time: f64) -> f64 {
-        if self.next_corner_time(time).is_some() {
+    pub fn small_signal_input_gain(&self) -> f64 {
+        if self.committed.output != self.committed.input {
             0.0
         } else {
             1.0
@@ -1070,14 +1130,26 @@ impl SlewFilter {
     }
 
     pub fn validate_checkpoint(checkpoint: &SlewCheckpoint) -> Result<(), String> {
-        if !checkpoint.output.is_finite() || !checkpoint.prev_time.is_finite() {
+        if [
+            checkpoint.output,
+            checkpoint.input,
+            checkpoint.input_slope,
+            checkpoint.prev_time,
+        ]
+        .iter()
+        .any(|value| !value.is_finite())
+        {
             return Err("slew accepted state is not finite".into());
         }
         if checkpoint.next_corner_time.is_some_and(|corner| {
-            !corner.is_finite() || corner <= checkpoint.prev_time || !checkpoint.initialized
+            !corner.is_finite()
+                || corner <= checkpoint.prev_time
+                || !checkpoint.initialized
+                || !checkpoint.is_rate_limited()
         }) {
             return Err(
-                "slew catch-up corner must be finite, initialized, and strictly future".into(),
+                "slew catch-up corner must be finite, strictly future, and of a limited output"
+                    .into(),
             );
         }
         Ok(())
@@ -1086,6 +1158,8 @@ impl SlewFilter {
     pub fn restore_checkpoint(&mut self, checkpoint: &SlewCheckpoint) {
         self.committed = SlewState {
             output: checkpoint.output,
+            input: checkpoint.input,
+            input_slope: checkpoint.input_slope,
             prev_time: checkpoint.prev_time,
             next_corner_time: checkpoint.next_corner_time,
             initialized: checkpoint.initialized,
@@ -1423,12 +1497,11 @@ mod tests {
         assert_eq!(slew.next_corner_time(2.0), Some(4.0));
     }
 
-    /// A catch-up shorter than the evaluation time can resolve leaves no
-    /// corner: `time` plus it is `time` itself, which acceptance would refuse
-    /// as a corner that is not ahead. The output is within a rounding of the
-    /// input, and the next evaluation follows it.
+    /// An output a few ulps short of its input has reached it: `time` plus a
+    /// catch-up that short is `time` itself, which acceptance would refuse as
+    /// a corner that is not ahead.
     #[test]
-    fn slew_catch_up_below_time_resolution_leaves_no_corner() {
+    fn slew_a_rounding_short_of_its_input_follows_it() {
         let rates = SlewRateMagnitudes {
             rise: 1.0e6,
             fall: 1.0e6,
@@ -1439,15 +1512,112 @@ mod tests {
         let time: f64 = 1.6e-6;
         let reach: f64 = 1.0e6 * (time - 1.5e-6);
         let input = (0..4).fold(reach, |value, _| value.next_up());
-        let evaluation = slew.eval_with_input_coefficient(input, time, rates);
-        assert_eq!(evaluation.output, reach, "rate limited");
-        assert_eq!(evaluation.input_coefficient, 0.0);
         assert_eq!(time + (input - reach) / 1.0e6, time);
-        slew.validate_commit(time)
-            .expect("no corner on the evaluation's own instant");
+        let evaluation = slew.eval_with_input_coefficient(input, time, rates);
+        assert_eq!(evaluation.output, input);
+        assert_eq!(evaluation.input_coefficient, 1.0);
+        assert_eq!(slew.eval_derivative(input, 3.0, 4.0, 5.0, time, rates), 3.0);
+        slew.validate_commit(time).unwrap();
         slew.commit();
         assert_eq!(slew.next_corner_time(time), None);
-        assert_eq!(slew.eval(input, 1.7e-6, rates), input, "and then follows");
+        assert_eq!(slew.small_signal_input_gain(), 1.0);
+    }
+
+    /// Follow `input` from time zero to `stop` in steps of at most `step`,
+    /// landing on every corner the filter announces, as the engine does.
+    fn follow(input: impl Fn(f64) -> f64, step: f64, stop: f64) -> Vec<(f64, f64)> {
+        let mut slew = SlewFilter::default();
+        slew.eval_operating_point(input(0.0), 0.0);
+        slew.promote_operating_point_candidate();
+        let mut points = vec![(0.0, input(0.0))];
+        let mut time = 0.0;
+        while time < stop {
+            let next = (time + step).min(stop);
+            time = slew.next_corner_time(time).map_or(next, |c| c.min(next));
+            points.push((time, slew.eval(input(time), time, TEST_SLEW_RATES)));
+            slew.validate_commit(time).unwrap();
+            slew.commit();
+            assert!(points.len() < 200, "{points:?}");
+        }
+        points
+    }
+
+    /// The input leaps to 1 and then ramps down through the rising output,
+    /// which from there on falls at its own rate or follows. A ramp at
+    /// exactly that rate used to put each corner an ulp after the last one.
+    #[test]
+    fn slew_catches_a_moving_input_once_whatever_its_slope() {
+        for ratio in [0.0, 0.5, 0.9, 0.999, 1.0, 1.001, 1.01, 1.1, 1.5, 4.0] {
+            let slope = 0.5 * ratio;
+            let input = |time: f64| if time > 0.0 { 1.0 - slope * time } else { 0.0 };
+            let points = follow(input, 0.05, 6.0);
+            let meeting = 1.0 / (0.5 + slope);
+            assert!(
+                points
+                    .iter()
+                    .any(|&(time, _)| (time - meeting).abs() <= 1.0e-12),
+                "{ratio}: no point at the meeting {meeting}"
+            );
+            for &(time, output) in &points {
+                let exact = if time <= meeting {
+                    0.5 * time
+                } else {
+                    0.5 * meeting - (0.5 * (time - meeting)).min(slope * (time - meeting))
+                };
+                assert!(
+                    (output - exact).abs() <= 1.0e-12,
+                    "{ratio}: {output} at {time}, expected {exact}"
+                );
+            }
+            // The start, 120 full steps, and one more for the meeting.
+            assert!(points.len() <= 122, "{ratio}: {} points", points.len());
+        }
+    }
+
+    /// While the input runs ahead no instant is announced that the output
+    /// cannot meet, and once the input slows down its own slope tells.
+    #[test]
+    fn slew_announces_no_catch_up_with_an_input_that_runs_ahead() {
+        let mut slew = SlewFilter::default();
+        slew.eval_operating_point(0.0, 0.0);
+        slew.promote_operating_point_candidate();
+        let mut corner = |input: f64, time: f64| {
+            slew.eval(input, time, TEST_SLEW_RATES);
+            slew.commit();
+            slew.next_corner_time(time)
+        };
+        // Limited from here on: the input may have jumped to 1.
+        assert_eq!(corner(1.0, 1.0), Some(2.0));
+        // It ramps on at twice the rate.
+        assert_eq!(corner(1.5, 1.5), Some(2.0));
+        assert_eq!(corner(2.0, 2.0), None);
+        assert_eq!(corner(3.0, 3.0), None);
+        // It goes on at half the rate, stands still, and comes back.
+        assert_eq!(corner(3.25, 4.0), Some(9.0));
+        assert_eq!(corner(3.25, 5.0), Some(6.5));
+        assert_eq!(corner(3.125, 5.5), Some(6.0));
+    }
+
+    /// Following at 0.4, the input speeds up past the rate of 0.5: a ramp
+    /// that bends. From rest the same input counts as a jump.
+    #[test]
+    fn slew_announces_no_catch_up_when_a_followed_input_speeds_up() {
+        for (before, corner) in [(0.4, None), (0.0, Some(2.2))] {
+            let mut slew = SlewFilter::default();
+            slew.eval_operating_point(0.0, 0.0);
+            slew.promote_operating_point_candidate();
+            assert_eq!(slew.eval(before, 1.0, TEST_SLEW_RATES), before);
+            slew.commit();
+            slew.eval(before + 0.6, 2.0, TEST_SLEW_RATES);
+            slew.commit();
+            let announced = slew.next_corner_time(2.0);
+            assert_eq!(announced.is_some(), corner.is_some());
+            assert!(
+                announced
+                    .zip(corner)
+                    .is_none_or(|(a, b)| (a - b).abs() < 1e-12)
+            );
+        }
     }
 
     #[test]

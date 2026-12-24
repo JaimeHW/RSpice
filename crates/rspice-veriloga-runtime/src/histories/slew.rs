@@ -83,7 +83,7 @@ impl GeneratedSlew {
                 None => self.filter.eval(x, time, rates),
             }
         } else if ctx.analysis_smallsig() {
-            self.signal_gain = self.filter.small_signal_input_gain(time);
+            self.signal_gain = self.filter.small_signal_input_gain();
             direction.map_or(x, |d| self.signal_gain * d[0])
         } else {
             direction.map_or_else(|| self.filter.eval_operating_point(x, time), |d| d[0])
@@ -106,7 +106,7 @@ impl GeneratedSlew {
             return self.invalid(ctx);
         }
         if ctx.dynamic_operators_enabled() && !ctx.analysis_tran() {
-            return direction.map_or(x, |d| d[0] * self.filter.small_signal_input_gain(time));
+            return direction.map_or(x, |d| d[0] * self.filter.small_signal_input_gain());
         }
         match direction {
             Some([dx, dr, df]) => self.filter.static_dae_derivative(x, dx, dr, df, time),
@@ -123,6 +123,8 @@ impl GeneratedSlew {
             TAG,
             self.slot as f64,
             s.output,
+            s.input,
+            s.input_slope,
             s.prev_time,
             f64::from(s.initialized),
             f64::from(s.next_corner_time.is_some()),
@@ -136,6 +138,8 @@ impl GeneratedSlew {
         r.expect(self.slot as f64, "slew slot")?;
         let s = SlewCheckpoint {
             output: r.value()?,
+            input: r.value()?,
+            input_slope: r.value()?,
             prev_time: r.value()?,
             initialized: r.flag()?,
             next_corner_time: if r.flag()? { Some(r.value()?) } else { None },

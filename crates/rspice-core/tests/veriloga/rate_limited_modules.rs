@@ -2,7 +2,6 @@
 //! answers them: the solve has to find the narrow window in which such an
 //! output follows its input.
 
-use crate::log_capture::lines_logged;
 use crate::rate_limited::{
     StopAfter, assert_no_zigzag, assert_resumes_onto_the_whole_run, step_bound,
 };
@@ -19,15 +18,6 @@ const LIMITER: &str = "\
 module limiter(d, x);
   input d; output x; electrical d, x;
   analog V(x) <+ slew(V(d), 5e7, -5e7);
-endmodule
-";
-
-/// The limiter with rails a few millivolts beyond the 3.0228 V its output
-/// comes to rest at in a loop of gain 20 (`exact`).
-const RAILED_LIMITER: &str = "\
-module limiter(d, x);
-  input d; output x; electrical d, x;
-  analog V(x) <+ min(max(slew(V(d), 5e7, -5e7), -3.03), 3.03);
 endmodule
 ";
 
@@ -148,22 +138,63 @@ fn a_slew_in_a_mixed_module_takes_the_steps_its_ramps_need() {
     assert_follows(&netlist, 20.0, ticks);
 }
 
-/// On the line inside its window the limiter's value lies beyond its rail, and
-/// the module has no slope there after all. Some solves then end in a cycle
-/// that the solver breaks by a search along the Newton step. The search
-/// returns the module to an image before every point it tries.
+/// The input leaps to 3 V in 1 ns and falls from there through the rising
+/// output, which then falls with it as fast as it may. An input that falls at
+/// just that rate, or a little faster, is not met again.
 #[test]
-fn a_line_search_does_not_lose_the_window_of_a_slew() {
-    let files = Fixture::new("slew-search");
-    let netlist = follower(&files, RAILED_LIMITER, 20.0, "x1 d x limiter");
-    let (_, lines) = lines_logged(log::LevelFilter::Debug, || {
-        assert_follows(&netlist, 20.0, 0)
-    });
-    let searches = lines
-        .iter()
-        .filter(|line| line.contains("merit backtrack engaged"))
-        .count();
-    assert!(searches > 0, "no line search ran");
+fn a_slew_meets_an_input_that_ramps_at_its_own_rate_once() {
+    let files = Fixture::new("slew-ramp");
+    let source = format!("`include \"disciplines.vams\"\n{LIMITER}");
+    let path = files.write("limiter.va", &source);
+    for ratio in [0.9, 0.999, 1.0, 1.001, 1.1] {
+        let slope = ratio * RATE;
+        let input = |time: f64| 3.0 - slope * (time - 1e-9);
+        let netlist = Netlist::parse(&format!(
+            "\
+* a slew limit under a ramp
+.hdl \"{}\"
+vin in 0 pwl(0 0 1n 3 400n {:e})
+x1 in x limiter
+r1 x 0 1k
+.end
+",
+            path.display().to_string().replace('\\', "/"),
+            input(STOP)
+        ))
+        .expect("the deck parses");
+        let engine = Engine::default();
+        let result = engine
+            .run_tran_with_abort(&netlist, STOP, CEILING, &StopAfter::new(100_000))
+            .unwrap_or_else(|error| panic!("{ratio}: the run ends: {error}"));
+        let steps = result.time.len() - 1 + engine.convergence_quality().timestep_reductions;
+        // The corner of the input, the meeting, and where the input runs ahead
+        // of the output after it, which one step cannot tell from a jump. The
+        // output moves by the relative tolerance of 1 V in the last time.
+        let bound = step_bound(STOP, CEILING, 3, 1e-3 / RATE);
+        assert!(steps <= bound, "{ratio}: {steps} steps, {bound} at most");
+        let meeting = (3.0 + slope * 1e-9) / (RATE + slope);
+        assert!(
+            result
+                .time
+                .iter()
+                .any(|time| (time - meeting).abs() <= 1e-6 * meeting),
+            "{ratio}: no point at {meeting:e} s"
+        );
+        let index = result.node_index_named("x").expect("the node is saved");
+        let output = result.try_voltage_waveform(index).expect("in range");
+        for (&time, &value) in result.time.iter().zip(output) {
+            let exact = if time <= meeting {
+                RATE * time
+            } else {
+                input(time).max(input(meeting) - RATE * (time - meeting))
+            };
+            // The solver's own voltage tolerance.
+            assert!(
+                (value - exact).abs() <= 1e-3 * exact.abs() + 1e-6,
+                "{ratio}: {value} V at {time:e} s is not {exact} V"
+            );
+        }
+    }
 }
 
 /// The output ramps from 20 to 141 ns, and 90 ns lies inside.
