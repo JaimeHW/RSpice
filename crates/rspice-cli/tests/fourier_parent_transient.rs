@@ -207,7 +207,7 @@ fn each_fourier_card_is_named_and_parented_by_the_canonical_plan() {
 /// DFT) and 33.2106 % (QSPICE: the Fourier integral of the piecewise-linear
 /// waveform, which on LTspice's own waveform gives LTspice's nine-harmonic
 /// 33.1254 %). Each rule applied to its oracle's own waveform reproduces that
-/// oracle. The default dialect steps at QSPICE's TSTOP/1024 (514 steps a
+/// oracle. The native controller steps at QSPICE's TSTOP/1024 (514 steps a
 /// period, as QSPICE takes) and reads 33.2148 %; held to 1 ns by an explicit
 /// TMAX it reads the coarse window by the same rule (71 steps a period; the
 /// integral worked out from its own waveform table gives the same 33.0732 %).
@@ -232,11 +232,12 @@ fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
             .replace(".TRAN 1N 100N", ".TRAN 1N 100N 0 1N"),
     )
     .expect("write the coarse inverter deck");
-    for (dialect, deck, expected) in [
-        ("best", &deck, 33.2148),
-        ("best", &coarse, 33.0732),
-        ("ngspice", &deck, 32.8118),
-        ("xyce", &deck, 33.2192),
+    // Each THD reference uses the accepted grid of its own solver.
+    for (dialect, solver, deck, expected) in [
+        ("best", "rspice", &deck, 33.2148),
+        ("best", "rspice", &coarse, 33.0732),
+        ("ngspice", "ngspice", &deck, 32.8118),
+        ("xyce", "xyce", &deck, 33.2192),
     ] {
         let stem = deck
             .file_stem()
@@ -245,6 +246,7 @@ fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
         let dialect_stem = format!("{dialect}-{stem}");
         let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
             .args(["--quiet", "run", "--spice-dialect", dialect])
+            .args(["--solver-policy", solver])
             .arg(deck)
             .arg("--output")
             .arg(directory.join(format!("{dialect_stem}.csv")))

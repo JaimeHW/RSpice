@@ -26,15 +26,14 @@ const EXTENDED_MARKER: &str = "!extended";
 /// `rspice run` uses without `--spice-dialect`.
 const DIALECTS: [Option<&str>; 2] = [Some("ngspice"), None];
 
-/// What the default dialect runs a deck with beyond its own arguments, and
-/// the documented difference of that dialect the deck's check does not
-/// allow for. The default dialect's TMAX is TSTOP/1024
-/// (`resolve_dialect_transient_maximum_step`), ngspice's TSTEP.
+/// A deck checked under both native defaults and ngspice's own algorithms
+/// may need a tighter native timestep ceiling. The native TMAX is TSTOP/1024
+/// while ngspice uses the smaller of TSTEP and a fiftieth of the window.
 const DEFAULT_DIALECT_ARGUMENTS: &[(&str, &[&str], &str)] = &[(
     "regression/misc/resume-1.cir",
     &["--max-step", "0.2u"],
     "the deck's 2e-6 limit holds at ngspice's TMAX, its TSTEP of 0.2 us; at the default \
-     dialect's 1.95 us, trapezoidal integration of the 0.5 ms time constant after the stop \
+     controller's 1.95 us, trapezoidal integration of the 0.5 ms time constant after the stop \
      errs 2.98e-6 against the closed form, as ngspice-46 itself does at that TMAX (2.80e-6)",
 )];
 
@@ -87,7 +86,7 @@ fn run_script(deck: &Path, dialect: Option<&str>) -> Result<(), String> {
     let mut reason = None;
     match dialect {
         Some(dialect) => {
-            command.args(["--spice-dialect", dialect]);
+            command.args(["--spice-dialect", dialect, "--solver-policy", "ngspice"]);
         }
         None => {
             if let Some((_, arguments, why)) = DEFAULT_DIALECT_ARGUMENTS

@@ -1,9 +1,8 @@
 //! The CLI's transient step ceiling.
 //!
-//! Xyce never bounds the step by `.TRAN TSTEP`: an omitted `TMAX` is a tenth
-//! of the analysis window. A deck run with `--spice-dialect xyce` therefore
-//! takes the steps its error control asks for, not one per print step. No
-//! dialect has a ceiling of its own beyond the `.TRAN` card's.
+//! Xyce's timestep controller bounds an omitted TMAX at one tenth of the
+//! analysis window, independently of the print step. The ngspice controller
+//! uses the smaller of TSTEP and a fiftieth of the analysis window.
 
 mod common;
 
@@ -21,7 +20,7 @@ const RC_DECK: &str = "* RC charge\n\
      .END\n";
 
 #[test]
-fn xyce_dialect_does_not_bound_the_step_by_the_print_step() {
+fn xyce_controller_does_not_bound_the_step_by_the_print_step() {
     let dir = test_dir("xyce-ceiling");
     let deck = dir.join("rc.cir");
     let csv = dir.join("rc.csv");
@@ -31,6 +30,8 @@ fn xyce_dialect_does_not_bound_the_step_by_the_print_step() {
         "--quiet",
         "run",
         "--spice-dialect",
+        "xyce",
+        "--solver-policy",
         "xyce",
         deck.to_str().unwrap(),
         "-o",
@@ -48,7 +49,7 @@ fn xyce_dialect_does_not_bound_the_step_by_the_print_step() {
     let out = csv_column(&text, "V(out)");
     assert!(
         time.len() < 100,
-        "the Xyce dialect took {} steps where Xyce takes 60",
+        "the Xyce controller took {} steps where Xyce takes 60",
         time.len()
     );
     assert!((time[time.len() - 1] - 10.0e-3).abs() < 1.0e-12);
@@ -82,7 +83,7 @@ const SLOW_RC_DECK: &str = "* RC charge, seconds
 ";
 
 #[test]
-fn no_default_ceiling_caps_a_seconds_scale_transient() {
+fn no_frontend_ceiling_caps_a_seconds_scale_ngspice_transient() {
     let dir = test_dir("default-ceiling");
     let deck = dir.join("rc.cir");
     let csv = dir.join("rc.csv");
@@ -92,6 +93,8 @@ fn no_default_ceiling_caps_a_seconds_scale_transient() {
         "--quiet",
         "run",
         "--spice-dialect",
+        "ngspice",
+        "--solver-policy",
         "ngspice",
         deck.to_str().unwrap(),
         "-o",
