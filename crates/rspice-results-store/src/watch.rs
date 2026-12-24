@@ -27,10 +27,26 @@ pub const CLOSING_RESERVE: u64 = 1 << 20;
 
 /// The free space of the volume holding `dir`, as the operating system reports it to an
 /// unprivileged writer.
+///
+/// A run writes many small pieces, and asking takes longer than most of them. An answer of more
+/// than any drive takes in the time stands for some milliseconds.
 #[cfg(any(unix, windows))]
 pub fn volume_free_space(dir: &Path) -> FreeSpace {
+    const AMPLE: u64 = 4 << 30;
+    const STANDS: Duration = Duration::from_millis(20);
     let dir = dir.to_path_buf();
-    Arc::new(move || available_bytes(&dir))
+    let last = Mutex::new(None);
+    Arc::new(move || {
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((asked, free)) = *last
+            && Instant::elapsed(&asked) < STANDS
+        {
+            return Some(free);
+        }
+        let free = available_bytes(&dir);
+        *last = (free.filter(|&free| free >= AMPLE)).map(|free| (Instant::now(), free));
+        free
+    })
 }
 
 /// Bytes an unprivileged writer may still use on the volume holding `path`.
