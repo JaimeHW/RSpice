@@ -641,4 +641,106 @@ mod tests {
             solution[0]
         );
     }
+
+    /// A level that fails is tried again nearer the last one solved. Below the
+    /// deck's junction GMIN such levels differ by their shunt alone, and a
+    /// module reading `$simparam("gmin")` stands at that GMIN at each of them.
+    #[cfg(feature = "veriloga")]
+    #[test]
+    fn a_rescued_step_records_a_module_variable_at_the_gmin_it_ends_at() {
+        let mut config = crate::engine::SimulationConfig {
+            spice_dialect: SpiceDialect::Xyce,
+            transient_nonlinear_max_iterations: Some(5),
+            ..Default::default()
+        };
+        config.convergence_config.gmin_initial = 1e-3;
+        config.convergence_config.gmin_target = 1e-4;
+        config.convergence_config.junction_gmin_target = 6e-4;
+        let engine = Engine::new(config);
+        let netlist = Netlist::parse(
+            "rescued module\nI1 0 a DC 1m\nB1 a 0 I={1e-18*(exp(V(a)/0.08)-1)}\n.end\n",
+        )
+        .unwrap();
+        let mut circuit = engine.build_circuit(&netlist).unwrap();
+        let report = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(
+                "module conduct(p, n); inout p, n; electrical p, n; real g;
+                 analog begin g = $simparam(\"gmin\"); I(p, n) <+ 1.0e-5 * V(p, n); end
+                 endmodule",
+                None,
+            )
+            .unwrap();
+        let device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "x1",
+            report.model,
+            &report.canonical_ir,
+            &[1, 0],
+        )
+        .unwrap();
+        circuit.add_veriloga_device(device);
+        circuit
+            .veriloga_instance_modules
+            .insert("x1".into(), std::sync::Arc::new(report.canonical_ir));
+        circuit.place_veriloga_variable_reads(vec![crate::circuit::VerilogAVariableReads {
+            instance: "x1".into(),
+            variables: vec!["g".into()],
+            branches: Vec::new(),
+            aliases: Vec::new(),
+            values: Vec::new(),
+            places: None,
+        }]);
+        let mut matrix = engine.build_matrix(&circuit).unwrap();
+        circuit.link_indices(&matrix);
+        let floor =
+            engine.effective_device_junction_gmin(engine.config.convergence_config.gmin_target);
+        assert_eq!(floor, 6e-4);
+        circuit.set_semiconductor_junction_gmin(floor);
+        let coeff = CompanionCoefficients::backward_euler();
+        let ctx = residual::TransientSystemContext {
+            abort: &crate::abort_signal::NoAbort,
+            bjt_phase: Default::default(),
+            source_time_side: crate::circuit::SourceTimeSide::Published,
+            coeff: &coeff,
+            xyce_one_step: false,
+            xyce_one_step_order2: false,
+            xyce_static_history: None,
+            bsim4_trnqs_coeff: &coeff,
+            bjt_history: &Default::default(),
+            jfet_history: &Default::default(),
+            diode_history: &Default::default(),
+            mosfet_history: &Default::default(),
+            mosfet_companion_slots: &[],
+            vdmos_history: &Default::default(),
+            vdmos_companion_slots: &[],
+            b3soi_history: &Default::default(),
+            b3soi_zero_first_transient_charge_derivative: false,
+            bsim3_history: &Default::default(),
+            bsim4_history: &Default::default(),
+            suppress_gate_charge: false,
+            baseline_diag_gmin: 0.0,
+            tline_dc_refs: &[],
+            coupled_tline_refs: &[],
+            analysis_initial_step: false,
+            analysis_final_step: false,
+        };
+        let solution = engine
+            .rescue_transient_step_with_gmin_continuation(
+                &mut circuit,
+                &mut matrix,
+                &mut [0.0],
+                &[0.9901],
+                1e-9,
+                1e-9,
+                &ctx,
+                &mut [],
+                &crate::abort_signal::NoAbort,
+            )
+            .unwrap()
+            .expect("the rescue converges");
+        circuit.evaluate_veriloga_timepoint(&solution).unwrap();
+        assert_eq!(
+            circuit.veriloga_variable_observables(&solution),
+            [("x1".to_owned(), "g".to_owned(), floor)]
+        );
+    }
 }

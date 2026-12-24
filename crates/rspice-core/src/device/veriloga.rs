@@ -284,6 +284,13 @@ struct KeptStamp {
 type StampParts<'a> = (&'a [(usize, usize, Value)], &'a [(usize, Value)]);
 
 impl FixedStamps {
+    fn forget(&mut self) {
+        self.kept.clear();
+        self.matrix.clear();
+        self.sources.clear();
+        self.compared = false;
+    }
+
     /// Bring `kept` up to date with `devices`, solved for `unknowns`.
     fn refresh(&mut self, devices: &mut [VerilogADevice], unknowns: usize) {
         if std::mem::replace(&mut self.compared, true) {
@@ -434,7 +441,9 @@ impl Clone for Instances {
         self.stimulus.clone_from(stimulus);
         self.point = *point;
         self.evaluated.stands = false;
-        self.fixed.compared = false;
+        // The variables are the source's now, not those the evaluations of
+        // the stamps kept here left.
+        self.fixed.forget();
         self.walks.take();
     }
 }
