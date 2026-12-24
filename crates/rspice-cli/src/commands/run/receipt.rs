@@ -403,6 +403,8 @@ impl Collector {
         let output = json!({"format":format,"compress":args.compress||config.simulation.compress_waveforms,
             "compression_tolerance":args.compress_tol.unwrap_or(config.simulation.compression_tolerance),
             "hb_two_sided":args.hb_two_sided,
+            "deck_output_dir":args.deck_output_dir.as_deref().map(|path|root.name(path)),
+            "replace_deck_files":args.replace_deck_files,
             "xyce_output_dir":args.xyce_output_dir.as_deref().map(|path|root.name(path)),
             "expand_buses":args.expand_buses,"no_store":args.no_store,"hdl_output_bytes":args.hdl_output_bytes,
             "report_format":args.report_format.map(|f|format!("{f:?}")),"meas_format":args.meas_format.map(|f|format!("{f:?}"))});

@@ -11,7 +11,14 @@ use std::path::Path;
 const DIVIDER: &str = "divider\nV1 a 0 SIN(0 0.8 50)\nR1 a b 2\nR2 b 0 2\n";
 
 fn run(deck: &Path) -> std::process::Output {
-    run_rspice(&["--quiet", "run", deck.to_str().unwrap()])
+    run_rspice(&[
+        "--quiet",
+        "run",
+        deck.to_str().unwrap(),
+        "--deck-output-dir",
+        deck.parent().unwrap().to_str().unwrap(),
+        "--replace-deck-files",
+    ])
 }
 
 fn ok(deck: &Path) {

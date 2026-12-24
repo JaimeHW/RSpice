@@ -1,7 +1,7 @@
 //! The files a deck's `.WAVE` cards write: each a PCM `.wav` file of the transient's signals,
 //! sampled as the run accepted its points.
 //!
-//! A file lands in the deck's folder; a card whose file leaves that folder is refused before
+//! A file lands in the selected output directory; a card whose file leaves that folder is refused before
 //! the run solves anything. The files are written once the whole run has finished, each
 //! through a temporary file renamed into place, so a run that fails or is stopped leaves no
 //! file half written. A `.STEP` whose steps name one file leaves the last step's, as LTspice
@@ -41,32 +41,14 @@ impl Drop for Recording {
     }
 }
 
-/// Refuse a card whose file would land outside the deck's folder, or on a file the run reads or
+/// Refuse a card whose file would land outside the selected output directory, or on a file the run reads or
 /// writes, before the run solves anything.
 pub(super) fn check_destinations(
     netlist: &rspice_core::Netlist,
     args: &RunArgs,
 ) -> Result<(), CliError> {
     for card in &netlist.wave_files {
-        let destination =
-            match super::control::deck_directory_destination(card.file.as_str(), args)? {
-                Ok(destination) => destination,
-                Err((destination, directory)) => {
-                    return Err(CliError::InvalidArgument {
-                        message: format!(
-                            "{}: .WAVE {} resolves to {}, outside the deck's folder {}",
-                            card.origin,
-                            card.file,
-                            destination.display(),
-                            directory.display()
-                        ),
-                        suggestion: Some(
-                            "name a file inside the deck's folder, such as a bare file name"
-                                .to_owned(),
-                        ),
-                    });
-                }
-            };
+        let destination = super::deck_destination(args, card.file.as_str())?;
         if let Some(registry) = crate::commands::publish::destinations::current() {
             registry.reserve(
                 &destination,
@@ -109,15 +91,12 @@ pub(super) fn publish(args: &RunArgs, quiet: bool) -> Result<Vec<PathBuf>, CliEr
     }
     let mut written = Vec::with_capacity(latest.len());
     for file in latest {
-        let destination = match super::control::deck_directory_destination(&file.file, args)? {
-            Ok(destination) => destination,
-            // Refused before the run; a file that cannot land is never written.
-            Err(_) => continue,
-        };
+        let destination = super::deck_destination(args, &file.file)?;
         super::publish::deck_output(
             &destination,
             crate::commands::publish::destinations::Role::WAVE,
             &file.bytes,
+            args.replace_deck_files,
         )?;
         if !quiet {
             crate::console::line(format_args!("wrote {}", destination.display()))?;

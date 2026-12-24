@@ -94,6 +94,58 @@ use rspice_core::{
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// Require an existing parent below the selected root. Check the resolved
+/// parent as well as rejecting traversal and absolute paths in the card.
+fn export_destination(directory: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    let relative = rspice_core::netlist::source_path_literal_to_host_path(name);
+    let outside = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path outside the selected output directory",
+        )
+    };
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        || name.contains(':')
+    {
+        return Err(outside());
+    }
+    let root = directory.canonicalize()?;
+    let parent = root
+        .join(relative.parent().ok_or_else(outside)?)
+        .canonicalize()?;
+    if !parent.starts_with(&root) {
+        return Err(outside());
+    }
+    let path = parent.join(relative.file_name().ok_or_else(outside)?);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => Err(outside()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(path),
+    }
+}
+
+fn deck_destination(args: &RunArgs, name: &str) -> Result<PathBuf, CliError> {
+    let directory = args
+        .deck_output_dir
+        .as_deref()
+        .ok_or_else(|| CliError::InvalidArgument {
+            message: format!(
+                "The deck requests output to '{name}' without a selected output directory"
+            ),
+            suggestion: Some("Use --deck-output-dir DIR to authorize deck-directed output.".into()),
+        })?;
+    export_destination(directory, name).map_err(|error| CliError::InvalidArgument {
+        message: format!(
+            "Cannot write deck output '{name}' in {}: {error}",
+            directory.display()
+        ),
+        suggestion: Some("Use a relative file name under the selected output directory.".into()),
+    })
+}
+
 pub(super) fn cancellation_cli_error(timeout_seconds: Option<f64>) -> CliError {
     match crate::abort::reason() {
         Some(crate::abort::AbortReason::Interrupt) => CliError::Interrupted,
@@ -221,6 +273,17 @@ pub fn execute(
     args.no_store |= stdout_table(&args);
     let verbose = verbose && !quiet;
     let from_stdin = crate::commands::is_stdin(&args.input);
+    if let Some(dir) = &args.deck_output_dir
+        && !dir.is_dir()
+    {
+        return Err(CliError::InvalidArgument {
+            message: format!(
+                "--deck-output-dir requires an existing directory, got {}",
+                dir.display()
+            ),
+            suggestion: None,
+        });
+    }
     if let Some(dir) = &args.xyce_output_dir
         && (from_stdin || !dir.is_dir())
     {
@@ -625,11 +688,8 @@ fn execute_with_destinations(
     };
     if let Some(reason) = abort_reason {
         ensure_cancellation_report(&mut reports, &args.input, args.timeout, reason);
-    } else {
-        if args.xyce_output_dir.is_some()
-            && first_error.is_none()
-            && reports.iter().all(|r| r.accepted)
-        {
+    } else if first_error.is_none() && reports.iter().all(|r| r.accepted) {
+        if args.xyce_output_dir.is_some() {
             outputs.extend(xyce_files::publish(&args, config, quiet)?);
         }
         outputs.extend(bias_files::publish(&args, quiet)?);

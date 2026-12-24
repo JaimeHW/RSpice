@@ -398,20 +398,20 @@ fn same_owner(a: &rspice_core::CurrentImpulseOwner, b: &rspice_core::CurrentImpu
     }
 }
 
-/// The files a control script's redirections write, in the order it first
-/// named them. Each is published once, when the script ends, since a run
-/// claims a destination once.
+/// Commands targeting one file share a single publication in the run's
+/// transaction. A later overwrite discards all earlier appends.
+struct ControlFile {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    append_existing: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ControlFiles {
-    files: Vec<(PathBuf, Vec<u8>)>,
+    files: Vec<ControlFile>,
 }
 
 impl ControlFiles {
-    /// Record a file the script writes: `>` replaces it, `>>` appends to
-    /// it, to the bytes already on disk when this run has not written it.
-    /// A relative path names a file in the deck's directory, where ngspice
-    /// -b run from there writes it; a path that leaves that directory is
-    /// refused with the reason.
     pub(super) fn record(
         &mut self,
         path: &str,
@@ -421,129 +421,66 @@ impl ControlFiles {
         script: &ControlScriptSource,
         args: &RunArgs,
     ) -> Result<(), CliError> {
-        let destination = match control_file_destination(path, args)? {
-            Ok(destination) => destination,
-            Err(reason) => {
-                return Err(super::map_command(
-                    ControlError::new(line, ControlErrorKind::Host, reason),
-                    script,
-                    args,
-                ));
+        let destination = crate::commands::run::deck_destination(args, path).map_err(|error| {
+            // Preserve the caller-facing usage error and the source line
+            // even in reports that only retain the message.
+            let CliError::InvalidArgument {
+                message,
+                suggestion,
+            } = error
+            else {
+                return error;
+            };
+            let origin = script.origin(line).cloned().unwrap_or_else(|| {
+                rspice_core::netlist::NetlistSourceLocation::in_file(&args.input, line)
+            });
+            CliError::InvalidArgument {
+                message: format!(
+                    "{origin}: {message}. {}",
+                    suggestion.as_deref().unwrap_or_default()
+                ),
+                suggestion: None,
             }
-        };
-        publish::destinations::refuse_declared(&destination)?;
-        match self
-            .files
-            .iter_mut()
-            .find(|(known, _)| *known == destination)
-        {
-            Some((_, contents)) if append => contents.extend_from_slice(bytes),
-            Some((_, contents)) => *contents = bytes.to_vec(),
-            None => {
-                let mut contents = if append {
-                    match std::fs::read(&destination) {
-                        Ok(existing) => existing,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                        Err(error) => return Err(CliError::output_error(&destination, error)),
-                    }
-                } else {
-                    Vec::new()
-                };
-                contents.extend_from_slice(bytes);
-                self.files.push((destination, contents));
+        })?;
+        if let Some(file) = self.files.iter_mut().find(|file| file.path == destination) {
+            if !append {
+                file.bytes.clear();
+                file.append_existing = false;
             }
+            file.bytes.extend_from_slice(bytes);
+        } else {
+            self.files.push(ControlFile {
+                path: destination,
+                bytes: bytes.to_vec(),
+                append_existing: append && args.replace_deck_files,
+            });
         }
         Ok(())
     }
 
-    /// Publish every recorded file; returns their paths.
-    pub(super) fn publish(self) -> Result<Vec<PathBuf>, CliError> {
+    /// An append to an existing file needs explicit replacement permission.
+    /// Stream its prefix only after the script succeeds and the publication
+    /// layer has checked ownership, including source and option collisions.
+    pub(super) fn publish(self, args: &RunArgs) -> Result<Vec<PathBuf>, CliError> {
         let mut written = Vec::with_capacity(self.files.len());
-        for (path, contents) in self.files {
-            publish_bytes(&path, &contents)?;
-            written.push(path);
+        for file in self.files {
+            publish::control_export(&file.path, args.replace_deck_files, |writer| {
+                let failed = |error| CliError::output_error(&file.path, error);
+                if file.append_existing {
+                    match std::fs::File::open(&file.path) {
+                        Ok(mut existing) => {
+                            std::io::copy(&mut existing, writer).map_err(failed)?;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(failed(error)),
+                    }
+                }
+                writer.write_all(&file.bytes).map_err(failed)
+            })?;
+            written.push(file.path);
         }
         Ok(written)
     }
-}
-
-fn control_file_destination(
-    path: &str,
-    args: &RunArgs,
-) -> Result<Result<PathBuf, String>, CliError> {
-    Ok(
-        deck_directory_destination(path, args)?.map_err(|(destination, directory)| {
-            format!(
-                "`{path}` resolves to {}, outside the deck's directory {}; a control script \
-                 writes files only inside it",
-                destination.display(),
-                directory.display()
-            )
-        }),
-    )
-}
-
-/// Where a file a deck names goes: a relative path names a file in the deck's
-/// directory, and one that leaves it is refused with where it resolved and
-/// the directory it left.
-pub(in crate::commands::run) fn deck_directory_destination(
-    path: &str,
-    args: &RunArgs,
-) -> Result<Result<PathBuf, (PathBuf, PathBuf)>, CliError> {
-    let directory = if crate::commands::is_stdin(&args.input) {
-        PathBuf::from(".")
-    } else {
-        match args.input.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => PathBuf::from("."),
-        }
-    };
-    let directory = std::path::absolute(&directory)
-        .map_err(|error| CliError::output_error(&directory, error))?;
-    let directory = lexical(&directory);
-    // Either slash separates the name's directories, as in an `.include`.
-    let destination =
-        lexical(&directory.join(rspice_core::netlist::source_path_literal_to_host_path(path)));
-    if destination.starts_with(&directory) && destination != directory {
-        Ok(Ok(destination))
-    } else {
-        Ok(Err((destination, directory)))
-    }
-}
-
-/// Lexical normalization: `.` dropped and `..` folded into its parent, so a
-/// path that climbs out of the deck's directory no longer starts with it.
-fn lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(component);
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-pub(in crate::commands::run) fn publish_bytes(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    publish_with(path, |writer| {
-        writer
-            .write_all(bytes)
-            .map_err(|error| CliError::output_error(path, error))
-    })
-}
-
-/// Publish the artifact `write` writes at `path`.
-pub(in crate::commands::run) fn publish_with(
-    path: &Path,
-    write: impl FnOnce(&mut dyn std::io::Write) -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    publish::artifact(path, write).map_err(|error| map_atomic_output_error(path, error))
 }
 
 /// Upper bound on the bytes one sample takes in a presentation file: a JSON

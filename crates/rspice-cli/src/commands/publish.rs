@@ -361,20 +361,45 @@ where
     claimed_artifact(path, write)
 }
 
-/// Additional deck-named exports are published after coordinate transactions
-/// have finished. Never replace an existing directory entry, even if another
-/// process creates it while this run is streaming the file.
+/// Xyce sidecars never replace an existing destination.
 pub(crate) fn new_export(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
+    control_export(path, false, write)
+}
+
+pub(crate) fn control_export(
+    path: &Path,
+    replace: bool,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     destinations::refuse_declared(path)?;
     destinations::claim(path)?;
+    claimed_deck_export(path, replace, write)
+}
+
+fn claimed_deck_export(
+    path: &Path,
+    replace: bool,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let map = |error| crate::cli::map_atomic_output_error(path, error);
+    if replace {
+        return claimed_artifact(path, write).map_err(map);
+    }
+    let write = digests::observe(path, write);
+    if let Some(state) = current() {
+        let staged = StagedArtifact::stage(path, write)
+            .map_err(set_stage_error)
+            .map_err(map)?;
+        return state.adopt(staged.create_new(), false);
+    }
     let failed = |error: AtomicArtifactError<std::io::Error>| {
         CliError::output_error(path, error.into_io_error())
     };
     let mut file = rspice_output::AtomicArtifactFile::prepare(path).map_err(failed)?;
-    digests::observe(path, write)(&mut file)?;
+    write(&mut file)?;
     file.prepare_for_commit()
         .and_then(|prepared| prepared.commit_new())
         .map_err(failed)
@@ -390,19 +415,19 @@ where
     claimed_artifact(path, write)
 }
 
-/// Only an explicit .SAVEBIAS is allowed to renew a .LOADBIAS file.
+/// The destination registry separately checks bias-file renewal and aliases.
 pub(crate) fn deck_output(
     path: &Path,
     role: destinations::Role,
     bytes: &[u8],
+    replace: bool,
 ) -> Result<(), CliError> {
     destinations::claim_deck_output(path, role)?;
-    claimed_artifact(path, |writer| {
+    claimed_deck_export(path, replace, |writer| {
         writer
             .write_all(bytes)
             .map_err(|error| CliError::output_error(path, error))
     })
-    .map_err(|error| crate::cli::map_atomic_output_error(path, error))
 }
 
 pub(crate) fn claimed_artifact<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>

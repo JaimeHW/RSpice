@@ -11,7 +11,7 @@
 //! was read when the deck was, so a deck that loads and saves one file
 //! starts from the old point and leaves the new one.
 //!
-//! A file lands in the deck's folder; a card whose file leaves that folder
+//! A file lands in the selected output directory; a card whose file leaves that folder
 //! is refused before the run solves anything.
 
 use std::path::PathBuf;
@@ -50,7 +50,7 @@ impl Drop for Recording {
     }
 }
 
-/// Refuse a card whose file would land outside the deck's folder, or on a
+/// Refuse a card whose file would land outside the selected output directory, or on a
 /// file the run reads or writes, before the run solves anything.
 pub(super) fn check_destinations(
     netlist: &rspice_core::Netlist,
@@ -74,29 +74,16 @@ fn destination(card: &BiasSave, args: &RunArgs) -> Result<PathBuf, CliError> {
         return Err(CliError::InvalidArgument {
             message: format!(
                 "{}: .SAVEBIAS {} names a file by an absolute path; the file is written in \
-                 the deck's folder",
+                 the selected output directory",
                 card.origin, card.path
             ),
             suggestion: Some(
-                "name a file inside the deck's folder, such as a bare file name".to_owned(),
+                "name a file inside the selected output directory, such as a bare file name"
+                    .to_owned(),
             ),
         });
     }
-    match super::control::deck_directory_destination(&card.path, args)? {
-        Ok(destination) => Ok(destination),
-        Err((destination, directory)) => Err(CliError::InvalidArgument {
-            message: format!(
-                "{}: .SAVEBIAS {} resolves to {}, outside the deck's folder {}",
-                card.origin,
-                card.path,
-                destination.display(),
-                directory.display()
-            ),
-            suggestion: Some(
-                "name a file inside the deck's folder, such as a bare file name".to_owned(),
-            ),
-        }),
-    }
+    super::deck_destination(args, &card.path)
 }
 
 /// Where this context's points stand in the run.
@@ -326,15 +313,12 @@ pub(super) fn publish(args: &RunArgs, quiet: bool) -> Result<Vec<PathBuf>, CliEr
     }
     let mut written = Vec::with_capacity(latest.len());
     for point in latest {
-        let destination = match super::control::deck_directory_destination(&point.file, args)? {
-            Ok(destination) => destination,
-            // Refused before the run; a file that cannot land is never written.
-            Err(_) => continue,
-        };
+        let destination = super::deck_destination(args, &point.file)?;
         super::publish::deck_output(
             &destination,
             crate::commands::publish::destinations::Role::BIAS,
             point.text.as_bytes(),
+            args.replace_deck_files,
         )?;
         if !quiet {
             crate::console::line(format_args!("wrote {}", destination.display()))?;

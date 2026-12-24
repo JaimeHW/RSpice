@@ -538,6 +538,18 @@ pub struct RunArgs {
     #[arg(help_heading = "Storage and output")]
     pub xyce_output_dir: Option<PathBuf>,
 
+    /// Allow .control redirects, .WAVE and .SAVEBIAS to create files under an existing directory.
+    #[arg(long, value_name = "DIR", help_heading = "Storage and output")]
+    pub deck_output_dir: Option<PathBuf>,
+
+    /// Allow .control, .WAVE and .SAVEBIAS to replace or append existing files in that directory.
+    #[arg(
+        long,
+        requires = "deck_output_dir",
+        help_heading = "Storage and output"
+    )]
+    pub replace_deck_files: bool,
+
     /// Export negative and positive HB frequency bins, splitting each non-DC
     /// peak phasor evenly between the two conjugate bins. DC stays unchanged.
     #[arg(long, requires = "output", help_heading = "Storage and output")]

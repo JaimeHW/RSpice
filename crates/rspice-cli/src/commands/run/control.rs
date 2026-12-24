@@ -9,7 +9,6 @@ use rspice_core::execution::control::{ControlError, ControlErrorKind};
 use rspice_core::netlist::ControlScriptSource;
 
 mod output;
-pub(super) use output::deck_directory_destination;
 mod transient;
 
 pub(super) fn run(
@@ -372,7 +371,6 @@ pub(super) fn run(
                 },
             }
         }
-        outputs.extend(std::mem::take(&mut control_files).publish()?);
         let ran_transient = circuit
             .datasets()
             .iter()
@@ -420,6 +418,7 @@ pub(super) fn run(
         ctx.record_unevaluated_measurements()?;
         report_budget.admit_measurements(&ctx.measurements.borrow())?;
         measurements.extend(ctx.measurements.into_inner());
+        outputs.extend(control_files.publish(args)?);
         Ok(())
     })();
     checks.capture_hdl(&hdl_console);

@@ -894,34 +894,6 @@ impl Drop for Recording {
     }
 }
 
-/// Require an existing parent below the selected root. Check the resolved
-/// parent as well as rejecting traversal and absolute paths in the card.
-fn destination(directory: &Path, name: &str) -> std::io::Result<PathBuf> {
-    use std::path::Component;
-    let relative = rspice_core::netlist::source_path_literal_to_host_path(name);
-    let outside = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path outside the selected output directory",
-        )
-    };
-    if relative
-        .components()
-        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-        || name.contains(':')
-    {
-        return Err(outside());
-    }
-    let root = directory.canonicalize()?;
-    let parent = root
-        .join(relative.parent().ok_or_else(outside)?)
-        .canonicalize()?;
-    if !parent.starts_with(&root) {
-        return Err(outside());
-    }
-    Ok(parent.join(relative.file_name().ok_or_else(outside)?))
-}
-
 fn write(
     args: &RunArgs,
     name: &str,
@@ -938,7 +910,7 @@ fn write(
     let Some(directory) = &args.xyce_output_dir else {
         return Ok(None);
     };
-    let destination = match destination(directory, name) {
+    let destination = match super::export_destination(directory, name) {
         Ok(path) => path,
         Err(error) => {
             not_written(&error);

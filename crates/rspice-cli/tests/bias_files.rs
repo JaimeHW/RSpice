@@ -9,7 +9,14 @@ use std::path::Path;
 const DIVIDER: &str = "divider\nV1 in 0 5\nR1 in out 1k\nR2 out 0 3k\n";
 
 fn run(deck: &Path) -> std::process::Output {
-    run_rspice(&["--quiet", "run", deck.to_str().unwrap()])
+    run_rspice(&[
+        "--quiet",
+        "run",
+        deck.to_str().unwrap(),
+        "--deck-output-dir",
+        deck.parent().unwrap().to_str().unwrap(),
+        "--replace-deck-files",
+    ])
 }
 
 fn ok(deck: &Path) {
@@ -154,7 +161,7 @@ fn a_file_outside_the_deck_folder_is_refused_before_the_run_solves() {
     for (card, reason) in [
         (
             ".savebias ../up.txt".to_owned(),
-            "outside the deck's folder",
+            "outside the selected output directory",
         ),
         (
             format!(".savebias \"{}\"", absolute.display()),
@@ -277,4 +284,55 @@ fn a_loadbias_card_in_a_subcircuit_sets_its_own_nodes() {
         "{} against {expected}",
         out[last]
     );
+}
+
+#[test]
+fn deck_cards_require_explicit_write_and_replace_authority() {
+    for (card, name) in [
+        (".savebias state.inc", "state.inc"),
+        (".wave sound.wav 16 1000 V(in)", "sound.wav"),
+    ] {
+        let dir = test_dir(&format!("deck_authority_{name}"));
+        let export = dir.join("export");
+        std::fs::create_dir(&export).unwrap();
+        let deck = dir.join("input.cir");
+        let library = dir.join("vendor.inc");
+        std::fs::write(&library, format!("* included\n{card}\n")).unwrap();
+        std::fs::write(
+            &deck,
+            format!("{DIVIDER}.include vendor.inc\n.tran 1m 10m\n.end\n"),
+        )
+        .unwrap();
+        let invoke = |flags: &[&str]| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(&dir)
+                .args(["--isolated", "run", "input.cir", "--spice-dialect", "xyce"])
+                .args(flags)
+                .output()
+                .unwrap()
+        };
+        let denied = invoke(&[]);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains("--deck-output-dir"),
+            "{denied:?}"
+        );
+        assert!(!dir.join(name).exists());
+        let path = export.join(name);
+        let first = invoke(&["--deck-output-dir", "export"]);
+        assert!(first.status.success() && path.exists(), "{card}: {first:?}");
+        std::fs::write(&path, "unchanged").unwrap();
+        let denied = invoke(&["--deck-output-dir", "export"]);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+        let replace = ["--deck-output-dir", "export", "--replace-deck-files"];
+        let accepted = invoke(&replace);
+        assert!(accepted.status.success(), "{accepted:?}");
+        assert_ne!(std::fs::read(&path).unwrap(), b"unchanged");
+        std::fs::write(&path, "unchanged").unwrap();
+        std::fs::write(&deck, format!("{DIVIDER}.include vendor.inc\n.tran 1m 10m\n.meas tran missing when v(in)=55\n.end\n")).unwrap();
+        let rejected = invoke(&replace);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert_eq!(std::fs::read(path).unwrap(), b"unchanged");
+    }
 }

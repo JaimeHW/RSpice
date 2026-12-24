@@ -222,8 +222,17 @@ HSPICE `.ALTER` and `.DATA` expand into a plan of concrete decks, each parsed
 and solved independently, tagged so one run cannot overwrite another, and
 spread across workers with `-j`. `--spice-dialect` picks the expression,
 measurement and device semantics to match. Choose `ngspice`, `xyce` or
-`rspice`. The native `rspice` profile also accepts the legacy spellings
+`rspice`. Partial `ltspice` and `qspice` profiles cover
+[measured expression rules](docs/spice-expression-compatibility.md)
+and independent source defaults. The native `rspice` profile also accepts the spellings
 `best` and `BEST_AVAILABLE`.
+
+A file name in a deck or included library needs your permission to write.
+Use `--deck-output-dir results` for `.control` redirects, `.WAVE` or
+`.SAVEBIAS`. The directory and any subdirectories must already exist.
+To let these cards replace or append existing files, including renewal
+of a bias point, also pass `--replace-deck-files`. Choose this only for
+trusted decks. `.LOADBIAS` still resolves its input relative to the deck.
 
 Selecting a dialect does not authorize Xyce output files. To export Xyce
 tables, measurements and step files, use `rspice run deck.cir --spice-dialect xyce --xyce-output-dir results`.
