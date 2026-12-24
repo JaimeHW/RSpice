@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "fcbcec84b1ce17419f0e9c6a63d8a6e2a5ca86d5242712d7d23afd3d0fc5ca46",
-  "generator_digest": "6d18df4ba5c3d353ec42dca01b2e5cc90a3a1925599769e399b43c4b7e98473b",
-  "bundle_digest": "db4bbc7befc2bebb77449b20ceefe7c1ef851c67339600415f0a7d5ee3b80511",
+  "generator_digest": "8df955e844050a25c3774ca52aaa95539069fab31986a81d7dd1aaa2952b05a0",
+  "bundle_digest": "1221e58162446250f147e33583d60f67c4b4715be051cf14e561fd2297b38420",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 51652667,
+  "source_bytes": 51664813,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -1583,7 +1583,7 @@
       "feature_name": "veriloga-model-vbic13",
       "package_name": "rspice-veriloga-model-vbic13",
       "file_count": 6,
-      "source_bytes": 366274,
+      "source_bytes": 370127,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1611,7 +1611,7 @@
       "feature_name": "veriloga-model-vbic13-3t-et",
       "package_name": "rspice-veriloga-model-vbic13-3t-et",
       "file_count": 6,
-      "source_bytes": 366426,
+      "source_bytes": 370279,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1639,7 +1639,7 @@
       "feature_name": "veriloga-model-vbic13-4t",
       "package_name": "rspice-veriloga-model-vbic13-4t",
       "file_count": 6,
-      "source_bytes": 386075,
+      "source_bytes": 389930,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1667,7 +1667,7 @@
       "feature_name": "veriloga-model-vbic-4t-et-cf",
       "package_name": "rspice-veriloga-model-vbic-4t-et-cf",
       "file_count": 6,
-      "source_bytes": 162241,
+      "source_bytes": 162826,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -4257,8 +4257,8 @@
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/stamp.rs",
-      "bytes": 105976,
-      "blake3": "7fac84632cab1e257a5dc84ab1df5e75b167794af0d04741deb9104180322d67"
+      "bytes": 106561,
+      "blake3": "053fe7d9e4c407829d7c9e1a3fcf7d281bdcf4c277e3ec0f9dd622638c4e95e9"
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/state.rs",
@@ -4292,8 +4292,8 @@
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/noise.rs",
-      "bytes": 151663,
-      "blake3": "e49ca0d66cbf62dcd5113a3b05737d1b07e8a63923c9fbaf1369926f26e429de"
+      "bytes": 153995,
+      "blake3": "9a4b10c8ac4f3ca69b95321b1d6c999b2b459570f8f336a8f38d07c7787af53a"
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/outputs.rs",
@@ -4302,8 +4302,8 @@
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/stamp.rs",
-      "bytes": 147788,
-      "blake3": "1e5a219f803b9e34af227ef8edfdd6cfd67bf1f6c275ba2ddaa854fa565008f2"
+      "bytes": 149309,
+      "blake3": "94e9bf86c113b87560cd1b22591d4b839e7aa43e9ef532c84f9c9583a911a521"
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/state.rs",
@@ -4337,8 +4337,8 @@
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/noise.rs",
-      "bytes": 158582,
-      "blake3": "4a0f8e5894f0f948433ae01d7dad5ba75bc80968a494d8d3ccb533e7530c729f"
+      "bytes": 160916,
+      "blake3": "55dd59cea2747dc493fd393af31386877f8ad011698369c8b7423a8432c29e8e"
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/outputs.rs",
@@ -4347,8 +4347,8 @@
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/stamp.rs",
-      "bytes": 160456,
-      "blake3": "3feecd4f7e9f94c2f0b81776f3eb54426a7f10b315e8af62b4df23477f7e6a74"
+      "bytes": 161977,
+      "blake3": "e02373a3c605bfb31a974fab70a6d02f0e6c86b7fefa9750555c2020596188bd"
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/state.rs",
@@ -4382,8 +4382,8 @@
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/noise.rs",
-      "bytes": 151663,
-      "blake3": "e49ca0d66cbf62dcd5113a3b05737d1b07e8a63923c9fbaf1369926f26e429de"
+      "bytes": 153995,
+      "blake3": "9a4b10c8ac4f3ca69b95321b1d6c999b2b459570f8f336a8f38d07c7787af53a"
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/outputs.rs",
@@ -4392,8 +4392,8 @@
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/stamp.rs",
-      "bytes": 147788,
-      "blake3": "1e5a219f803b9e34af227ef8edfdd6cfd67bf1f6c275ba2ddaa854fa565008f2"
+      "bytes": 149309,
+      "blake3": "94e9bf86c113b87560cd1b22591d4b839e7aa43e9ef532c84f9c9583a911a521"
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/state.rs",
