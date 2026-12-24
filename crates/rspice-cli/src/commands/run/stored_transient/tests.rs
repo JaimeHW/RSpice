@@ -652,6 +652,41 @@ fn a_killed_runs_private_store_is_swept_by_the_next_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run killed while it deletes an earlier store leaves its manifest, with or without the rows,
+/// or an empty folder. The next run replaces each of these, and still nothing else.
+#[test]
+fn what_a_run_killed_while_it_deleted_a_store_leaves_is_replaced() {
+    let dir = scratch("half-deleted");
+    let (staged, target) = (dir.join("new.rsr"), dir.join("out.rsr"));
+    let segment = StoreDir::segment_name(0);
+    let make = |store: &Path, files: &[&str]| {
+        std::fs::create_dir_all(store).unwrap();
+        for file in files {
+            let path = store.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, store.as_os_str().as_encoded_bytes()).unwrap();
+        }
+    };
+    let whole = [segment.as_str(), StoreDir::MANIFEST];
+    for left in [&whole[..], &whole[1..], &[]] {
+        make(&target, left);
+        make(&staged, &whole);
+        super::place_store(&staged, &target).unwrap();
+        for file in whole {
+            let placed = std::fs::read(target.join(file)).unwrap();
+            assert_eq!(placed, staged.as_os_str().as_encoded_bytes(), "{left:?}");
+        }
+        assert!(!staged.exists());
+        std::fs::remove_dir_all(&target).unwrap();
+    }
+
+    make(&target, &["notes.txt"]);
+    make(&staged, &whole);
+    super::place_store(&staged, &target).expect_err("a folder of something else is kept");
+    assert!(target.join("notes.txt").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A run whose segment the disk does not take fails, and nothing of it is published: its outputs
 /// are written beside the flush, and must not replace an earlier run's before it succeeds.
 #[test]

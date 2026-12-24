@@ -3290,6 +3290,24 @@ impl RunStore {
     }
 }
 
+/// Delete the store at `dir`, its manifest last. A run killed meanwhile leaves a folder with a
+/// manifest or an empty one, and a later run replaces both.
+fn delete_store(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == StoreDir::MANIFEST {
+            continue;
+        }
+        // What cannot be deleted here stops the deletion of the folder, which says so.
+        let _ = if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())
+        } else {
+            std::fs::remove_file(entry.path())
+        };
+    }
+    std::fs::remove_dir_all(dir)
+}
+
 /// Move the store at `staged` to `target`, replacing an earlier results store there but nothing
 /// else. A store that cannot be placed is deleted.
 fn place_store(staged: &Path, target: &Path) -> Result<(), CliError> {
@@ -3314,7 +3332,9 @@ fn place_store(staged: &Path, target: &Path) -> Result<(), CliError> {
     };
     if target.exists() {
         let earlier_store = target.is_dir() && target.join(StoreDir::MANIFEST).is_file();
-        if !earlier_store {
+        // All that is left when a run is killed as it deletes the last of an earlier store.
+        let empty = || std::fs::read_dir(target).is_ok_and(|mut left| left.next().is_none());
+        if !earlier_store && !empty() {
             discard();
             return Err(CliError::output_error(
                 target,
@@ -3324,7 +3344,7 @@ fn place_store(staged: &Path, target: &Path) -> Result<(), CliError> {
                 ),
             ));
         }
-        if let Err(error) = std::fs::remove_dir_all(target) {
+        if let Err(error) = delete_store(target) {
             discard();
             return Err(CliError::output_error(target, error));
         }
