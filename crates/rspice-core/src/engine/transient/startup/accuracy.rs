@@ -143,8 +143,31 @@ impl FirstInterval<'_> {
                 );
             }
         }
+        // For a perfectly coupled Core the inductance matrix is proportional
+        // to N N^T. Only N^T i stores flux. Currents in its null space can
+        // redistribute instantly when a winding IC is released. Shrinking h
+        // cannot reduce that algebraic jump. Test the shared state once,
+        // with the branch absolute tolerances propagated to ampere-turns.
+        let mut shared = Vec::new();
+        if !c.xyce_core_groups.is_empty() {
+            shared.resize(c.inductors.branch_indices.len(), false);
+            for group in &c.xyce_core_groups {
+                let (mut old, mut trial, mut turns) = (0., 0., 0.);
+                for winding in &group.windings {
+                    let i = winding.inductor_index;
+                    let branch = c.num_nodes() + c.inductors.branch_indices[i] - 1;
+                    old += winding.turns * c.inductors.i_prev[i];
+                    trial += winding.turns * self.solution[branch];
+                    turns += winding.turns.abs();
+                    shared[i] = true;
+                }
+                if turns > 0. {
+                    check(old, trial, current * turns);
+                }
+            }
+        }
         for (i, &ordinal) in c.inductors.branch_indices.iter().enumerate() {
-            if c.inductors.inductances[i] > 0. {
+            if c.inductors.inductances[i] > 0. && !shared.get(i).copied().unwrap_or(false) {
                 check(
                     c.inductors.i_prev[i],
                     self.solution[c.num_nodes() + ordinal - 1],
