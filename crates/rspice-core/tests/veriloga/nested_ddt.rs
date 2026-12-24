@@ -6,7 +6,9 @@
 use std::f64::consts::PI;
 
 use rspice_core::NoAbort;
-use rspice_core::engine::{Engine, SimulationConfig, TransientResult, TransientStartupMode};
+use rspice_core::engine::{
+    Engine, SimulationConfig, TransientCheckpoint, TransientResult, TransientStartupMode,
+};
 use rspice_core::netlist::Netlist;
 
 use crate::log_capture::lines_logged;
@@ -240,7 +242,8 @@ fn noted_errors(checkpoint: &str) -> Vec<f64> {
         .collect()
 }
 
-/// The run, and what a checkpoint at each of `at` notes of the errors.
+/// The run, and what a checkpoint at each of `at` notes of the errors. Each
+/// is the same once it is read back.
 fn run_noting_errors(
     deck: &str,
     stop: f64,
@@ -259,7 +262,12 @@ fn run_noting_errors(
         .expect("the deck runs");
     let noted = captured
         .iter()
-        .map(|captured| noted_errors(&captured.checkpoint.to_text()))
+        .map(|captured| {
+            let text = captured.checkpoint.to_text();
+            let read = TransientCheckpoint::from_text(&text).expect("the checkpoint reads back");
+            assert!(read == captured.checkpoint, "at {:e} s", read.time);
+            noted_errors(&text)
+        })
         .collect();
     (result, noted)
 }

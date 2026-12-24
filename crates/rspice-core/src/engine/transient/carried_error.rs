@@ -200,7 +200,7 @@ pub(super) struct Found {
 
 /// The alternation of every charge of the runtime Verilog-A instances, in the
 /// order the truncation estimate walks them.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub(super) struct CarriedErrors {
     charges: Vec<Noted>,
     /// The lengths of the last accepted steps, the latest first; zero where
@@ -569,7 +569,12 @@ impl CarriedErrors {
     }
 
     /// Go on from a checkpoint, whose instances `circuit` already holds.
-    pub(super) fn resume(&mut self, saved: &Self, circuit: &CircuitData) -> Result<(), String> {
+    pub(super) fn resume(
+        &mut self,
+        saved: &SavedErrors,
+        circuit: &CircuitData,
+    ) -> Result<(), String> {
+        let saved = Self::from_saved(&saved.0)?;
         let charges = self.charges.len();
         let named = (saved.nests.iter())
             .flat_map(|nest| nest.inner.iter().chain([&nest.outer]))
@@ -581,7 +586,7 @@ impl CarriedErrors {
                  circuit has {charges}"
             ));
         }
-        self.clone_from(saved);
+        *self = saved;
         self.charges.resize(charges, Noted::default());
         self.switched = !switched_devices(circuit).is_empty();
         Ok(())
@@ -670,10 +675,27 @@ fn switched_devices(circuit: &CircuitData) -> Vec<usize> {
 /// The values a charge takes in a checkpoint.
 const SAVED_PER_CHARGE: usize = 10;
 
+/// What a checkpoint holds of [`CarriedErrors`], as a list of numbers. The
+/// step being tried is no part of it, and neither is whether a `ddt` is off
+/// the trapezoid, which its instance holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SavedErrors(Vec<Value>);
+
+impl SavedErrors {
+    /// The numbers of [`Self::values`], once they are read back.
+    pub(super) fn from_values(values: Vec<Value>) -> Result<Self, String> {
+        CarriedErrors::from_saved(&values)?;
+        Ok(Self(values))
+    }
+
+    pub(super) fn values(&self) -> &[Value] {
+        &self.0
+    }
+}
+
 impl CarriedErrors {
-    /// What a checkpoint holds, as a list of numbers. It is taken between two
-    /// steps, where nothing of a trial is left.
-    pub(super) fn save(&self) -> Vec<Value> {
+    /// What a checkpoint holds.
+    pub(super) fn save(&self) -> SavedErrors {
         let [last_step, older_steps @ ..] = self.steps;
         let mut saved = vec![last_step, Value::from(self.plain_steps), self.kept];
         saved.extend(older_steps);
@@ -693,13 +715,13 @@ impl CarriedErrors {
             }
             saved.extend([noted.shortest, Value::from(noted.passed_over)]);
         }
-        saved
+        SavedErrors(saved)
     }
 
     /// Read [`Self::save`] back.
     // Without the runtime there is nothing in it but what a checkpoint holds.
     #[cfg_attr(not(feature = "veriloga"), allow(clippy::needless_update))]
-    pub(super) fn from_saved(saved: &[Value]) -> Result<Self, String> {
+    fn from_saved(saved: &[Value]) -> Result<Self, String> {
         let count = |value: Value| {
             (value >= 0.0 && value <= Value::from(u8::MAX) && value.fract() == 0.0)
                 .then_some(value as u8)

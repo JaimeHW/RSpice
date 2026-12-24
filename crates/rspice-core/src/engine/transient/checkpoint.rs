@@ -110,7 +110,7 @@ use rspice_veriloga_runtime::{
 use solver_state::{read_solver_state, write_solver_state};
 use std::io::Read;
 
-use super::carried_error::CarriedErrors;
+use super::carried_error::{CarriedErrors, SavedErrors};
 use super::damped_status::XyceDampedAcceptedBoundaryCheckpoint;
 use super::history::{MosfetTransientHistory, RestoredJunctionTransientHistories};
 use super::trapezoid_step::TrapezoidStep;
@@ -405,7 +405,7 @@ pub(super) struct AcceptedIntegrationRuntimeCheckpoint {
     pub next_trapezoid_step: TrapezoidStep,
     /// What the charges of the runtime Verilog-A instances showed of errors
     /// that the trapezoid carries on.
-    pub carried_errors: CarriedErrors,
+    pub carried_errors: SavedErrors,
     pub trapgear: Option<TrapGearControllerSnapshot>,
     pub xyce_static_residual: Option<Vec<Value>>,
     pub direct_dae_accepted_q: Option<Vec<Value>>,
@@ -4148,7 +4148,7 @@ impl AcceptedIntegrationRuntimeCheckpoint {
                 .capture_accepted_boundary_checkpoint(accepted_solution)?,
             next_trap_order: input.next_trap_order,
             next_trapezoid_step: input.next_trapezoid_step,
-            carried_errors: input.carried_errors.clone(),
+            carried_errors: input.carried_errors.save(),
             trapgear: input.trapgear,
             xyce_static_residual: input.xyce_static_residual.map(<[Value]>::to_vec),
             direct_dae_accepted_q: input.direct_dae_accepted_q.map(<[Value]>::to_vec),
@@ -4517,12 +4517,12 @@ fn write_accepted_integration_runtime(
                 "accepted_integration_trapezoid_step {}\n",
                 runtime.next_trapezoid_step.name()
             ));
-            let carried = runtime.carried_errors.save();
+            let carried = runtime.carried_errors.values();
             out.push_str(&format!(
                 "accepted_integration_carried_error_values {}\n",
                 carried.len()
             ));
-            write_value_vector(out, "accepted_integration_carried_errors", &carried, abort)?;
+            write_value_vector(out, "accepted_integration_carried_errors", carried, abort)?;
             for (index, (name, values)) in [
                 (
                     "accepted_integration_xyce_static",
@@ -5144,7 +5144,7 @@ fn read_accepted_integration_runtime(
         .ok_or_else(|| "missing accepted integration carried errors".to_string())?;
     let carried_count =
         parse_count_header(carried_line, "accepted_integration_carried_error_values")?;
-    let carried_errors = CarriedErrors::from_saved(&read_fixed_runtime_values(
+    let carried_errors = SavedErrors::from_values(read_fixed_runtime_values(
         lines,
         "accepted_integration_carried_errors",
         &[carried_count],
@@ -5212,7 +5212,7 @@ fn accepted_integration_runtime_retained_value_count(
             let lte = &runtime.lte;
             let mut count = 1_usize
                 .saturating_add(1)
-                .saturating_add(runtime.carried_errors.save().len())
+                .saturating_add(runtime.carried_errors.values().len())
                 .saturating_add(policy_count(
                     runtime.resume_blockers.len(),
                     runtime.livelock_last_restart_time.is_some(),
@@ -10953,7 +10953,7 @@ mod tests {
                     },
                     next_trap_order: 2,
                     next_trapezoid_step: TrapezoidStep::Mean,
-                    carried_errors: CarriedErrors::from_saved(&[
+                    carried_errors: SavedErrors::from_values(vec![
                         2.0e-10, 3.0, 1.5e-10, 1.5e-10, 1.5e-10, 2.0e-10, 1.0e-10, 1.0, 1.0, 1.0,
                         0.0, -0.5, 0.25, -0.5, 2.0, 0.125, -0.25, 0.125, 2.0, 1.5e-10, 0.0,
                     ])
