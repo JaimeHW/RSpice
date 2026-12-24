@@ -11811,9 +11811,12 @@ impl Engine {
                                 // An iterate at the solution ends the step
                                 // before the next one shows that it stands.
                                 // One solved over the factors of another is
-                                // judged by its distance alone.
+                                // judged by its distance alone. Runs over a
+                                // locked grid are told apart by less than that
+                                // leaves, so there the iterates come to rest.
                                 let kept_factors = load.solved_over_kept_factors();
                                 let solved = enforce_device_convergence
+                                    && locked_grid.is_none()
                                     && (kept_factors
                                         || !(update_converged_for_acceptance && rests))
                                     && load.is_solved(self, &circuit, &mut matrix);
