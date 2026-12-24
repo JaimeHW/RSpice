@@ -207,3 +207,65 @@ These checks show convergence of the output timing. They leave the
 original input-voltage comparisons open. At the tightest setting the
 two level-2 runs needed 16,674 and 17,209 samples respectively, up
 from 2,946 and 3,043 on the original decks.
+
+## Digital edge order across timesteps
+
+In `DIGITAL/tff_unit_test.cir`, the last rising clock crosses 1.8 V
+at 2012 ns. The falling T input crosses 1 V at 2013⅓ ns. Taking T
+from the end of the step loses a toggle if the same step contains
+both events. RSpice now samples T at the clock crossing and starts
+the 20 ns delay there. Unit tests also cover the opposite ordering
+and coincident edges.
+
+The following checks count Q transitions through 1.5 V in both
+directions. Times use linear interpolation. The comparison with
+Xyce 7.10 used private copies with only the maximum timestep changed.
+
+| Run | Transitions | Last rising edge | End state |
+| --- | ---: | ---: | --- |
+| Xyce 7.10 default | 5 | 1634.60 ns | Low |
+| Xyce 7.10 with 5, 2, 1, 0.5 or 0.2 ns ceilings | 6 | 2035.934–2035.937 ns | High |
+| Native RSpice | 6 | 2034.590 ns | High |
+| Native RSpice, 1 ns ceiling | 6 | 2034.601 ns | High |
+| RSpice with Xyce solver settings | 6 | 2034.603 ns | High |
+
+The two programs agree on the refined toggle count. The final edge
+still differs by about 1.33 ns. The archived comparison keeps the
+original five edges and fails. The CLI regression checks for six
+transitions within the corresponding 5 ns output ramps.
+
+For `dltch_preset_clear_test.cir`, the same three RSpice runs produced
+18 transitions on Q and 20 on its companion output. The spread in
+interpolated Q edge times was at most 8 ps. This check does not resolve
+the pointwise output-voltage differences from the archive.
+
+## Release comparison after the timing and model fixes
+
+The [per-deck comparison](outcomes-current.tsv) used `83e5b29bc6`,
+the same script and limits, a release build with `-j 8`, and two
+concurrent children. The runner SHA-256 was
+`a5cc7d0a1081062f33a64197626c8d634b172f9d47986e6af54c23f268732b8a`.
+
+| Requested policy | Passed | Numeric mismatch | Error | Contract | Timeout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference | 33 | 2 | 3 | 2 | 0 |
+| Native matrix | 33 | 2 | 3 | 2 | 0 |
+| Native nonlinear | 27 | 6 | 3 | 3 | 1 |
+| Native timestep | 14 | 16 | 7 | 3 | 0 |
+| Native periodic | 33 | 2 | 3 | 2 | 0 |
+| All native | 12 | 18 | 7 | 3 | 0 |
+
+The script exited nonzero. Six reference failures involve thermal
+constants. The seventh is the flip-flop above. The same two subcircuit
+cases still change alignment under the nonlinear-only request, which
+also reaches the 90 s limit on `dcSweepNoGminScaling.cir`. The native
+request passes that DC case. A wrapper error may describe a numeric
+difference. Counts of errors cannot be read as counts of failed solves.
+
+The frozen 40 cases were selected for prior problems. They cannot
+estimate a general pass rate, and none tests periodic steady state or
+harmonic balance directly. Important open comparisons include magnetic
+history, memristor state, diode clipping, subcircuit transients, noise
+and live measurement traces. Keep the original thresholds when
+replaying them. Use independent physical checks to distinguish a
+resolution error, a numerical failure and a reference-grid difference.
