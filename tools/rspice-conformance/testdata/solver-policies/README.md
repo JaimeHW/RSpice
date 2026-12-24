@@ -104,7 +104,9 @@ The native solution with a 100 ps ceiling missed the 7.3 ns sample by
 82 mV. After 7.6 ns the peak deviation from 2.709 V was 566 mV.
 Switching to Gear suppressed the oscillation. The native trapezoidal
 fix keeps voltage error control active in circuits with a transmission
-line and a diode.
+line and a diode that stores charge. Static clamps keep the line’s
+step control. The original `LTRA/ltra2.cir` and the reduced clamp
+test cover the returning reflection at 2.33 ns.
 
 The same CLI deck under Xyce input rules gave the following results
 after the fix. Voltages at 7.0 and 7.3 ns use linear interpolation.
@@ -147,3 +149,61 @@ as intended.
 These independent tests leave the PRN comparisons and their thresholds
 unchanged. They establish event timing and reporting on the tested
 grids. Other waveform differences in the release trial remain open.
+
+## What changes when the physical constants change
+
+A separate release replay at `c4edef9469` used the same cases, budgets
+and script. The runner SHA-256 was
+`646dbf338b91c0eb596bf0f93713f28c3c970e4d0250f7f55b5ea9a0a503e528`.
+The native request passed 12 cases. The reference request passed 34.
+Both now pass the transformer and static-clamp decks. Six historical
+comparisons in the reference arm changed after adopting SI constants.
+A policy switch cannot restore a simulator's historical constants.
+
+For an independent diagnostic, equate `kT/q` by multiplying each
+absolute temperature in kelvin by
+`(1.3806226e-23 / 1.6021918e-19) / (1.380649e-23 / 1.602176634e-19)`.
+Scale temperature differences by the same factor. This gives
+26.991419598676316 °C for a measurement archived at 27 °C.
+These diagnostic runs used temporary copies and the explicit Xyce
+numerical policy. All original comparisons still run unmodified.
+
+| Observable | Xyce 7.10 archive | SI at authored temperature | SI at matched thermal voltage |
+| --- | ---: | ---: | ---: |
+| BUG_159 I(VMON1), µA | 29.7019499 | 29.70188924 | 29.70194994 |
+| NPN first temperature, maximum-bias I(VMON1), µA | 29.6613536 | 29.66129511 | 29.66135362 |
+| PNP first temperature, maximum-bias I(VMON1), µA | 20.4352027 | 20.43514973 | 20.43520265 |
+| DerivTestNoise second step, maximum AC gain | 4.922994 | 4.92294451 | 4.92299388 |
+
+The NPN and PNP pairs each have two entries in the suite. On the
+unmodified decks the absolute temperature and offset forms gave identical
+sweeps across 39 NPN points and 90 PNP points, both with native defaults
+and with the explicit Xyce solver. The BUG_159 pair also agreed exactly
+with TNOM explicitly set to 27 °C or omitted. Matching the thermal
+voltage is a diagnostic for these equations. Changing the experiment's
+temperature can affect other model terms, so the reader never applies
+this adjustment automatically.
+
+## MOS multiplicity under refinement
+
+The original BUG_372 parallel and `M=2` inverter pairs produced all 19
+output transitions on the native CLI. The largest differences in
+crossing time at 2.5 V were 18.21 ps for level 2 and 3.62 ps for level 3.
+Only the level-3 `M=2` deck explicitly requests `NEWLTE=1`. Reducing
+the maximum step alone to 2 ns did not consistently improve agreement.
+
+For the following separate tests, the two copies used the same
+`.options TIMEINT RELTOL` and `--reltol`, omitted NEWLTE, and used
+`--voltage-abstol 1e-9 --abstol 1e-14`. Times were interpolated on
+each run's own grid.
+
+| Relative tolerance | Largest level-2 shift | Largest level-3 shift |
+| ---: | ---: | ---: |
+| 1e−5 | 1.275 ps | 1.191 ps |
+| 1e−6 | 0.108 ps | 0.135 ps |
+| 1e−7 | 0.0146 ps | 0.0198 ps |
+
+These checks show convergence of the output timing. They leave the
+original input-voltage comparisons open. At the tightest setting the
+two level-2 runs needed 16,674 and 17,209 samples respectively, up
+from 2,946 and 3,043 on the original decks.
