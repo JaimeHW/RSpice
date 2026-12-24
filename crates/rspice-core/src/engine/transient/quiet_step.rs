@@ -65,14 +65,29 @@ pub(super) struct QuietPoint<'a, 'h> {
     pub(super) dt: Value,
 }
 
-/// A step found quiet and not yet accepted.
+/// A step found quiet and not yet accepted. It is written where it is read:
+/// a copy of what was just written field by field waits for each write.
 struct Candidate {
     dt: Value,
     time: Value,
     coeff: CompanionCoefficients,
-    iterations: usize,
     /// The widest step the truncation error and the diodes' movement allow.
     limit: Value,
+}
+
+/// The iterations of the steps accepted, which join the run's when the steps
+/// end, however they do.
+struct Iterations<'a> {
+    engine: &'a Engine,
+    count: usize,
+}
+
+impl Drop for Iterations<'_> {
+    fn drop(&mut self) {
+        self.engine.record_convergence(|quality| {
+            quality.total_iterations = quality.total_iterations.saturating_add(self.count);
+        });
+    }
 }
 
 pub(super) struct QuietSteps {
@@ -116,13 +131,21 @@ impl QuietSteps {
         if tests::WITHHELD.get() {
             return Ok(0);
         }
+        let mut accepted_iterations = Iterations { engine, count: 0 };
+        let mut step = Candidate {
+            dt: 0.0,
+            time: *state.time,
+            coeff: self.run.trapezoidal,
+            limit: 0.0,
+        };
         let mut taken = 0;
         while !interrupted(*state.step_attempts, *state.time)? {
-            let step = self.attempt(engine, &mut state, stop_time, &checkpoint_due)?;
-            let Some(step) = step else {
+            let quiet = self.attempt(engine, &mut state, stop_time, &checkpoint_due, &mut step)?;
+            let Some(iterations) = quiet else {
                 self.give_up(&mut state)?;
                 break;
             };
+            accepted_iterations.count += iterations;
             self.accept(engine, &mut state, &step)?;
             taken += 1;
             let goes_on = record(QuietPoint {
@@ -160,14 +183,16 @@ impl QuietSteps {
         Ok(())
     }
 
-    /// Solve the next step, or None where it is the loop's to take.
+    /// Solve the next step into `step`, in the iterations returned, or None
+    /// where it is the loop's to take.
     fn attempt(
         &mut self,
         engine: &Engine,
         state: &mut QuietState<'_, '_>,
         stop_time: Value,
         checkpoint_due: &impl Fn(Value) -> bool,
-    ) -> Result<Option<Candidate>, SimulationError> {
+        step: &mut Candidate,
+    ) -> Result<Option<usize>, SimulationError> {
         let QuietRun {
             method,
             tolerances,
@@ -303,7 +328,7 @@ impl QuietSteps {
             }
         }
 
-        let step = TruncationStep {
+        let truncation = TruncationStep {
             method,
             trap_order: 2,
             dt,
@@ -318,7 +343,7 @@ impl QuietSteps {
                 circuit,
                 candidate,
                 self.run.interpolation.filter(|_| !crosses_edge),
-                step,
+                truncation,
                 (previous_dt, before_dt),
                 tolerances,
                 Some(state.capacitor_states),
@@ -328,7 +353,7 @@ impl QuietSteps {
         let diode_limit = if circuit.diodes.is_empty() {
             None
         } else {
-            load.diode_truncation_limit(candidate, step, history.diode, tolerances)
+            load.diode_truncation_limit(candidate, truncation, history.diode, tolerances)
                 .flatten()
                 .filter(usable)
         };
@@ -367,13 +392,8 @@ impl QuietSteps {
         if Engine::should_retry_ngspice_charge_truncation(limit, dt) {
             return Ok(None);
         }
-        Ok(Some(Candidate {
-            dt,
-            time,
-            coeff,
-            iterations,
-            limit,
-        }))
+        (step.dt, step.time, step.coeff, step.limit) = (dt, time, coeff, limit);
+        Ok(Some(iterations))
     }
 
     /// Make the solved step the run's last accepted point.
@@ -386,9 +406,6 @@ impl QuietSteps {
         state.matrix.close_newton_solve();
         let circuit = &mut *state.circuit;
         *state.step_attempts = state.step_attempts.saturating_add(1);
-        engine.record_convergence(|quality| {
-            quality.total_iterations = quality.total_iterations.saturating_add(step.iterations);
-        });
         let projected = circuit
             .voltage_sources
             .enforce_voltage_constraint_values(state.candidate, state.load.source_voltages())?;
