@@ -168,8 +168,7 @@ pub(super) fn write(
             out.push(' ');
             out.push_str(&values[row].to_string());
         }
-        let linearized_at = checkpoint.bsim4_history.linearized_at.get(row);
-        let linearized_at = linearized_at.map_or(&[][..], Vec::as_slice);
+        let linearized_at = &checkpoint.bsim4_history.linearized_at[row];
         out.push_str(&format!(" {}", linearized_at.len()));
         for value in linearized_at {
             out.push_str(&format!(" {value}"));

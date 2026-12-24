@@ -712,6 +712,7 @@ impl Engine {
                     _ => rates[state],
                 });
             }
+            history.linearized_at.push(Vec::new());
             device.seed_accepted_periodic_bias(solutions[2]);
         }
         history.accepted_dt_prev = history_step;
@@ -893,7 +894,7 @@ impl Engine {
             accepted_dt_prev: 0.0,
             accepted_dt_prev_prev: 0.0,
             newton_curvature: 0.0,
-            linearized_at: Vec::new(),
+            linearized_at: vec![Vec::new(); n],
         };
         // Flat seed at the accepted point with zeroed charge currents, the
         // MODEINITTRAN state copy of b4ld.c:4611-4628. States stay

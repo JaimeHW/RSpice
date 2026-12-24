@@ -10309,6 +10309,7 @@ mod tests {
                 -0.125 * index as Value
             });
         }
+        history.bsim4_history.linearized_at.push(vec![0.25, -1.5]);
         history.bsim4_history.accepted_dt_prev = 2e-12;
         history.bsim4_history.accepted_dt_prev_prev = 3e-12;
         for encoding in [
