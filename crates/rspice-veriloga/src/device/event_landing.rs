@@ -1,0 +1,690 @@
+//! Whether the solve that lands on an analog event can already hold what the
+//! event changes.
+//!
+//! A transient trial solves the left limit of its endpoint. The body of a
+//! `timer`, `cross` or `above` found there runs after the solve
+//! ([`VerilogADevice::run_deferred_event_pass`]), a `transition` or `zi_*`
+//! ramp only starts or ends there, a `slew` only stops limiting, and an
+//! `absdelay` whose arrival is that instant reads the value before it. The
+//! interval that ends on any of them is smooth.
+//!
+//! Three things a module can do put the change into the solve itself:
+//!
+//! - An equation reads a condition on time or on the solution outside an
+//!   event body: `@(timer(t0)); if ($abstime >= t0) ...`, or the comparator
+//!   `@(cross(V(in) - th)); x = V(in) > th; V(out) <+ x;`. The condition has
+//!   turned at the event's own point.
+//! - A `transition` with no duration, or a `zi_*` sample with none, puts out
+//!   its new value at the corner.
+//! - The landing lies past a corner or an arrival, because the solver's floor
+//!   or a neighbouring breakpoint moved it: the value has passed the corner.
+
+use super::{AssignmentStep, CompiledModel, Instruction, VerilogADevice, VmError};
+use crate::codegen::{BytecodeProgram, TableInterpolation};
+
+/// What a module's code alone says about its landings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct InPlaceSteps {
+    /// An equation can step where time or the solution passes a condition.
+    equations: bool,
+    /// Some `transition` can have no duration.
+    transitions: bool,
+    /// Some `zi_*` sample can have no duration.
+    samples: bool,
+}
+
+impl VerilogADevice {
+    /// Whether the solve of the point at `landing` can hold a change of the
+    /// analog events due by it, so that the interval ending there is not
+    /// smooth. Asked at an accepted point, about the next landing.
+    pub fn landing_can_hold_event_change(&self, landing: f64) -> Result<bool, VmError> {
+        let steps = self.facts.in_place_steps(&self.model);
+        if steps.equations {
+            return Ok(true);
+        }
+        let now = self.context.time;
+        if self
+            .context
+            .transition_filters
+            .iter()
+            .filter_map(|filter| filter.next_event_time(now))
+            .any(|corner| corner < landing || (corner == landing && steps.transitions))
+        {
+            return Ok(true);
+        }
+        if steps.samples {
+            // A sample is taken within a few ulps of its instant.
+            let reached = landing + 16.0 * f64::EPSILON * landing.abs();
+            for filter in &self.context.zi_filters {
+                if filter.participates_in_transient_schedule()
+                    && filter
+                        .next_event_time(now)
+                        .map_err(|error| VmError::InvalidRuntimeOperation(error.to_string()))?
+                        <= reached
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        for buffer in &self.context.delay_buffers {
+            if !buffer.has_arrival_clock() {
+                continue;
+            }
+            let passed = (|| {
+                Ok::<_, String>(match buffer.next_discontinuity_after(now)? {
+                    Some(arrival) if arrival <= landing => {
+                        arrival < landing || !buffer.event_arrives_at(landing)?
+                    }
+                    _ => false,
+                })
+            })()
+            .map_err(VmError::InvalidRuntimeOperation)?;
+            if passed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether an equation of the module reads a condition on time or on the
+    /// solution outside an event body, so that a crossing's landing solve can
+    /// hold the change the crossing marks.
+    pub fn equations_step_in_place(&self) -> bool {
+        self.facts.in_place_steps(&self.model).equations
+    }
+}
+
+/// How a value of one trial moves as its endpoint nears the landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Motion {
+    /// Fixed for the trial: a constant, a parameter, or a value an earlier
+    /// event left.
+    Held,
+    /// Continuous in time and the solution.
+    Continuous,
+    /// Jumps where time or the solution passes a condition.
+    Stepped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Value {
+    motion: Motion,
+    known: Option<f64>,
+    /// One of the values selected into this one is the literal zero.
+    zero_arm: bool,
+    /// The instruction that computed it, or where its selection ended.
+    source: usize,
+}
+
+impl Value {
+    const HELD: Self = Self::moving(Motion::Held);
+
+    const fn moving(motion: Motion) -> Self {
+        Self {
+            motion,
+            known: None,
+            zero_arm: false,
+            source: usize::MAX,
+        }
+    }
+
+    fn constant(value: f64) -> Self {
+        Self {
+            known: Some(value),
+            zero_arm: value == 0.0,
+            ..Self::HELD
+        }
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            motion: self.motion.max(other.motion),
+            known: self.known.filter(|_| self.known == other.known),
+            zero_arm: self.zero_arm || other.zero_arm,
+            source: self.source,
+        }
+    }
+}
+
+/// The values live before one instruction, and the motion of the undecided
+/// conditions on the way to it.
+#[derive(Debug, Clone, PartialEq)]
+struct Path {
+    stack: Vec<Value>,
+    locals: Vec<Value>,
+    condition: Motion,
+}
+
+impl Path {
+    /// Where two paths meet, a value both computed the same way is that
+    /// value; any other was selected by the conditions that parted them.
+    fn meet(&mut self, other: Self, at: usize) {
+        self.condition = self.condition.max(other.condition);
+        let condition = self.condition;
+        if self.locals.len() < other.locals.len() {
+            self.locals.resize(other.locals.len(), Value::HELD);
+        }
+        let pairs = self
+            .stack
+            .iter_mut()
+            .zip(other.stack)
+            .chain(self.locals.iter_mut().zip(other.locals));
+        for (value, arm) in pairs {
+            if value.source != arm.source {
+                *value = value.join(arm);
+                value.source = at;
+                if condition > Motion::Held {
+                    value.motion = Motion::Stepped;
+                }
+            }
+        }
+    }
+}
+
+/// How an instruction's result moves with its operands.
+enum Rule {
+    /// As the fastest of its operands.
+    Follows,
+    /// Continuous on its own, however still its operands are.
+    Continuous,
+    /// Jumps where a moving operand passes some value.
+    Steps,
+    /// Jumps on its own.
+    Stepped,
+}
+
+struct Scan<'m> {
+    model: &'m CompiledModel,
+    /// `None` until an assignment gives the variable a value.
+    variables: Vec<Option<Value>>,
+    changed: bool,
+    found: InPlaceSteps,
+}
+
+impl InPlaceSteps {
+    pub(super) fn of(model: &CompiledModel) -> Self {
+        let mut variables = vec![None; model.num_variables.max(model.variable_names.len())];
+        for &slot in &model.event_state_variables {
+            if let Some(variable) = variables.get_mut(slot) {
+                *variable = Some(Value::HELD);
+            }
+        }
+        let mut scan = Scan {
+            model,
+            variables,
+            changed: true,
+            found: Self::default(),
+        };
+        // Assignments are followed without their order, to a fixed point, so
+        // every definition of a variable reaches every read of it.
+        while std::mem::take(&mut scan.changed) {
+            scan.found = Self::default();
+            scan.steps(&model.assignment_steps, Motion::Held);
+        }
+        let mut equations = model
+            .switch_branch_variables
+            .iter()
+            .any(|&slot| scan.variable(slot).motion == Motion::Stepped);
+        for stamp in &model.stamp_programs {
+            equations |= scan.program(&stamp.value_program).motion == Motion::Stepped;
+        }
+        scan.found.equations = equations;
+        scan.found
+    }
+}
+
+impl Scan<'_> {
+    fn variable(&self, slot: usize) -> Value {
+        self.variables
+            .get(slot)
+            .copied()
+            .flatten()
+            .unwrap_or(Value::HELD)
+    }
+
+    fn assign(&mut self, slot: usize, mut value: Value, condition: Motion) {
+        if condition > Motion::Held {
+            value.motion = Motion::Stepped;
+        }
+        value.zero_arm = false;
+        value.source = usize::MAX;
+        let Some(variable) = self.variables.get_mut(slot) else {
+            return;
+        };
+        let joined = variable.map_or(value, |held| held.join(value));
+        if *variable != Some(joined) {
+            *variable = Some(joined);
+            self.changed = true;
+        }
+    }
+
+    /// `condition` is the motion of the loop conditions around the steps.
+    fn steps(&mut self, steps: &[AssignmentStep], condition: Motion) {
+        for step in steps {
+            match step {
+                AssignmentStep::Assign(assignment) => {
+                    let value = self.program(&assignment.program);
+                    self.assign(assignment.var_index, value, condition);
+                }
+                AssignmentStep::AssignIndexed {
+                    base,
+                    len,
+                    index,
+                    value,
+                    ..
+                } => {
+                    let index = self.program(index).motion;
+                    let mut value = self.program(value);
+                    value.known = None;
+                    for slot in *base..base.saturating_add(*len).min(self.variables.len()) {
+                        self.assign(slot, value, condition.max(index));
+                    }
+                }
+                AssignmentStep::Loop {
+                    condition: test,
+                    body,
+                } => {
+                    let test = self.program(test).motion;
+                    self.steps(body, condition.max(test));
+                }
+                // Initialization runs before the analysis; a task is not an
+                // equation.
+                AssignmentStep::Initialization { .. } | AssignmentStep::Task(_) => {}
+            }
+        }
+    }
+
+    /// The value `program` leaves. Jumps run forward, so one pass in program
+    /// order meets every path before it goes on; a program that loops is
+    /// taken to step.
+    fn program(&mut self, program: &BytecodeProgram) -> Value {
+        let code = &program.instructions;
+        let mut paths: Vec<Option<Path>> = vec![None; code.len() + 1];
+        paths[0] = Some(Path {
+            stack: Vec::new(),
+            locals: Vec::new(),
+            condition: Motion::Held,
+        });
+        for at in 0..code.len() {
+            let Some(mut path) = paths[at].take() else {
+                continue;
+            };
+            let mut go = |target: usize, path: Path| {
+                if let Some(slot) = paths.get_mut(target) {
+                    match slot {
+                        Some(met) => met.meet(path, code.len() + target),
+                        None => *slot = Some(path),
+                    }
+                }
+            };
+            match &code[at] {
+                Instruction::Jump(skip) => go(at + 1 + skip, path),
+                Instruction::JumpIfFalse(skip) => {
+                    let Some(test) = path.stack.pop() else {
+                        return Value::moving(Motion::Stepped);
+                    };
+                    path.condition = match test.known {
+                        Some(_) => path.condition,
+                        None => path.condition.max(test.motion),
+                    };
+                    if test.known != Some(0.0) {
+                        go(at + 1, path.clone());
+                    }
+                    if test.known.is_none_or(|known| known == 0.0) {
+                        go(at + 1 + skip, path);
+                    }
+                }
+                Instruction::JumpBack(_) => return Value::moving(Motion::Stepped),
+                Instruction::StoreLocal(local) => {
+                    let Some(value) = path.stack.pop() else {
+                        return Value::moving(Motion::Stepped);
+                    };
+                    if path.locals.len() <= *local {
+                        path.locals.resize(*local + 1, Value::HELD);
+                    }
+                    path.locals[*local] = value;
+                    go(at + 1, path);
+                }
+                instruction => {
+                    let Some(mut value) = self.evaluate(instruction, &mut path) else {
+                        return Value::moving(Motion::Stepped);
+                    };
+                    value.source = at;
+                    path.stack.push(value);
+                    go(at + 1, path);
+                }
+            }
+        }
+        paths
+            .pop()
+            .flatten()
+            .and_then(|mut path| path.stack.pop())
+            .unwrap_or(Value::moving(Motion::Stepped))
+    }
+
+    /// The value one instruction pushes, with its operands taken off the
+    /// stack; `None` when they are not there.
+    fn evaluate(&mut self, instruction: &Instruction, path: &mut Path) -> Option<Value> {
+        use Instruction::*;
+        let (operands, rule) = match instruction {
+            PushConst(value) => return Some(Value::constant(*value)),
+            PushVariable(slot) => return Some(self.variable(*slot)),
+            LoadLocal(local) => return path.locals.get(*local).copied(),
+            // Fixed for the trial: parameters and the host's own values.
+            PushParam(_)
+            | PushParamGiven(_)
+            | PushTemperature
+            | PushVt
+            | PushVtPerKelvin
+            | PushMfactor
+            | PushSimParamValue(_)
+            | PushSimParamPresent(_)
+            | PushPortConnected(_) => (0, Rule::Follows),
+            // `initial_step` is over before any landing, and what a
+            // `final_step` body does at the stop time is asked separately
+            // (`VerilogADevice::final_step_feeds_equations`).
+            Analysis(id) => {
+                let step = ["__rspice_initial_step", "__rspice_final_step"]
+                    .into_iter()
+                    .any(|name| rspice_veriloga_runtime::analysis_query_id(name) == Some(*id));
+                return Some(if step {
+                    Value::constant(0.0)
+                } else {
+                    Value::HELD
+                });
+            }
+            PushTime
+            | PushVoltage(..)
+            | PushCurrent(..)
+            | PushInternalVoltage(_)
+            | PushBranchCurrent(_) => (0, Rule::Continuous),
+            // An event found in a trial does not fire in it, and small-signal
+            // noise adds nothing to it.
+            CrossState(_) => return zero(path, 5),
+            AboveState(_) | TimerState(_) => return zero(path, 4),
+            WhiteNoise => return zero(path, 1),
+            FlickerNoise => return zero(path, 2),
+            PushVariableDyn { base, len, .. } => {
+                let index = path.stack.pop()?;
+                let mut value = Value::HELD;
+                for slot in *base..base.saturating_add(*len).min(self.variables.len()) {
+                    value = value.join(self.variable(slot));
+                }
+                if index.motion > Motion::Held {
+                    value.motion = Motion::Stepped;
+                }
+                return Some(value);
+            }
+            // Discrete values are read at their left limit.
+            PushDiscreteVariableDyn { .. } | ArrayIndex { .. } => (1, Rule::Steps),
+            PushPackedVariableDyn { .. } => (2, Rule::Steps),
+            Neg
+            | Abs
+            | Sqrt
+            | Exp
+            | Log
+            | Log10
+            | Sin
+            | Cos
+            | Tan
+            | Sinh
+            | Cosh
+            | Tanh
+            | Limexp
+            | LimitedExp
+            | Asin
+            | Acos
+            | Atan
+            | Asinh
+            | Acosh
+            | Atanh
+            | IdtJacobian
+            | NamedLimiterPrevious(_)
+            | DdtState(_)
+            | RowIntegratedDdt => (1, Rule::Follows),
+            Add
+            | Sub
+            | Mul
+            | Div
+            | Pow
+            | FnPow
+            | Min
+            | Max
+            | Hypot
+            | CheckedValue
+            | DiscreteValue
+            | LimitState(_)
+            | NamedLimiterStore(_)
+            | DdtDerivativeState(_)
+            | RowIntegratedDdtDerivative => (2, Rule::Follows),
+            SumProductsDiv(terms) => (terms.checked_mul(2)?.checked_add(1)?, Rule::Follows),
+            Floor | Ceil | Not => (1, Rule::Steps),
+            Mod | Atan2 | Shl | Shr | BitAnd | BitOr | BitXor | IntegerArithmetic(_) | Gt | Lt
+            | Ge | Le | Eq | Ne | And | Or => (2, Rule::Steps),
+            IfElse => {
+                let other = path.stack.pop()?;
+                let then = path.stack.pop()?;
+                let test = path.stack.pop()?;
+                return Some(match test.known {
+                    Some(known) if known != 0.0 => then,
+                    Some(_) => other,
+                    None => {
+                        let mut value = then.join(other);
+                        if test.motion > Motion::Held {
+                            value.motion = Motion::Stepped;
+                        }
+                        value
+                    }
+                });
+            }
+            LaplaceState(_) | LaplaceStateDerivative(_) => (1, Rule::Continuous),
+            IdtState(_) | AbsDelayState(_) => (2, Rule::Continuous),
+            IdtDerivativeState(_) | AbsDelayStateMax(_) | SlewState(_) => (3, Rule::Continuous),
+            AbsDelayStateDerivative(_) | AbsDelayStateMixedDerivative(_) => (4, Rule::Continuous),
+            AbsDelayStateDerivativeMax(_) | AbsDelayStateMixedDerivativeMax(_) => {
+                (5, Rule::Continuous)
+            }
+            SlewStateDerivative(_) => (6, Rule::Continuous),
+            // The phase jumps where it wraps.
+            IdtModState(_) => (4, Rule::Stepped),
+            IdtModDerivativeState(_) => (6, Rule::Stepped),
+            LastCrossingState(_) => (2, Rule::Stepped),
+            SystemCall { operands, .. } => (usize::try_from(*operands).ok()?, Rule::Stepped),
+            SystemOutput { .. } => (1, Rule::Stepped),
+            // A ramp of some duration starts from the value before the step
+            // that asks for it, so a step of the input stops here. Both times
+            // are the `default_transition` where the expression is zero, so
+            // only a zero default leaves a ramp none.
+            TransitionState(_) => {
+                let fall = path.stack.pop()?;
+                let rise = path.stack.pop()?;
+                let delay = path.stack.pop()?;
+                let input = path.stack.pop()?;
+                let instant = rise.zero_arm || fall.zero_arm;
+                self.found.transitions |= instant;
+                return Some(Value::moving(if instant {
+                    input.motion.max(delay.motion).max(Motion::Continuous)
+                } else {
+                    Motion::Continuous
+                }));
+            }
+            TransitionStateDerivative(_) => (5, Rule::Stepped),
+            // The output holds between samples. A filter contributed directly
+            // refuses a sample with no duration as it runs.
+            ZiState(layout) => {
+                let transition = path.stack.last()?.known;
+                self.found.samples |=
+                    !layout.direct_assignment && !transition.is_some_and(|time| time > 0.0);
+                let kept = path.stack.len().checked_sub(layout.operand_count())?;
+                path.stack.truncate(kept);
+                return Some(Value::moving(Motion::Continuous));
+            }
+            ZiStateDerivative(layout) => (layout.operand_count(), Rule::Stepped),
+            TableLookup(slot) => (1, self.table_rule(*slot)),
+            TableGrid {
+                slot, dimensions, ..
+            } => (usize::from(*dimensions), self.table_rule(*slot)),
+            TableDerivativeApply(_) | TableHigherDerivativeApply(..) => (2, Rule::Steps),
+            Jump(_) | JumpIfFalse(_) | JumpBack(_) | StoreLocal(_) => return None,
+        };
+        let taken = path
+            .stack
+            .split_off(path.stack.len().checked_sub(operands)?);
+        if let Some(value) = folded(instruction, &taken) {
+            return Some(Value::constant(value));
+        }
+        let fastest = taken
+            .iter()
+            .map(|value| value.motion)
+            .max()
+            .unwrap_or(Motion::Held);
+        Some(Value::moving(match rule {
+            Rule::Follows => fastest,
+            Rule::Continuous => fastest.max(Motion::Continuous),
+            Rule::Steps if fastest == Motion::Held => Motion::Held,
+            Rule::Steps | Rule::Stepped => Motion::Stepped,
+        }))
+    }
+
+    /// A closest-point axis steps halfway between its points.
+    fn table_rule(&self, slot: usize) -> Rule {
+        let closest = |interpolation| interpolation == TableInterpolation::Discrete;
+        match self.model.lookup_tables.get(slot) {
+            Some(table)
+                if !closest(table.control.interpolation)
+                    && table.grid.as_ref().is_none_or(|grid| {
+                        !grid
+                            .controls
+                            .iter()
+                            .any(|control| closest(control.interpolation))
+                    }) =>
+            {
+                Rule::Follows
+            }
+            _ => Rule::Steps,
+        }
+    }
+}
+
+/// Take `operands` values off the stack for one that is always zero.
+fn zero(path: &mut Path, operands: usize) -> Option<Value> {
+    let kept = path.stack.len().checked_sub(operands)?;
+    path.stack.truncate(kept);
+    Some(Value::constant(0.0))
+}
+
+/// The value of a condition whose operands decide it. An event that does not
+/// fire reaches its body's guard through these.
+fn folded(instruction: &Instruction, operands: &[Value]) -> Option<f64> {
+    let truth = |value: bool| Some(f64::from(u8::from(value)));
+    match (instruction, operands) {
+        (Instruction::Not, [value]) => truth(value.known? == 0.0),
+        (Instruction::And, [a, b]) => {
+            if a.known == Some(0.0) || b.known == Some(0.0) {
+                return Some(0.0);
+            }
+            truth(a.known? != 0.0 && b.known? != 0.0)
+        }
+        (Instruction::Or, [a, b]) => truth(a.known? != 0.0 || b.known? != 0.0),
+        (Instruction::Eq, [a, b]) => truth(a.known? == b.known?),
+        (Instruction::Ne, [a, b]) => truth(a.known? != b.known?),
+        (Instruction::Gt, [a, b]) => truth(a.known? > b.known?),
+        (Instruction::Lt, [a, b]) => truth(a.known? < b.known?),
+        (Instruction::Ge, [a, b]) => truth(a.known? >= b.known?),
+        (Instruction::Le, [a, b]) => truth(a.known? <= b.known?),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CompilerOptions, VerilogACompiler};
+
+    fn steps_with(directives: &str, body: &str) -> InPlaceSteps {
+        let source = format!(
+            "`include \"disciplines.vams\"\n{directives}\nmodule m(in, out);\n inout in, out;\n \
+             electrical in, out;\n parameter real th = 0.5;\n parameter real tr = 1u;\n \
+             parameter integer mode = 1;\n real x = 0.0;\n real y = 0.0;\n real w[0:3];\n \
+             integer n = 0, i;\n analog begin\n  {body}\n end\nendmodule\n"
+        );
+        let model = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(&source, None)
+            .unwrap_or_else(|error| panic!("{body}: {error}"))
+            .model;
+        InPlaceSteps::of(&model)
+    }
+
+    fn equations(body: &str) -> bool {
+        steps_with("", body).equations
+    }
+
+    #[test]
+    fn a_value_an_event_body_leaves_does_not_step_its_own_landing() {
+        for body in [
+            "@(timer(1u)) x = 1;\n V(out) <+ x;",
+            "@(timer(0, 1u)) x = $abstime;\n V(out) <+ x;",
+            "@(cross(V(in) - th, +1)) x = V(in) > th;\n V(out) <+ x;",
+            "@(above(V(in) - th)) x = 1;\n @(initial_step) x = V(in) > th;\n V(out) <+ x;",
+            // A divider: the body's own conditions, and one on what it left.
+            "@(cross(V(in) - th, +1)) begin n = n + 1; if (n == 4) begin n = 0; x = 1 - x; end \
+             end\n V(out) <+ (n > 2) ? x : -x;",
+            "@(timer(1u) or cross(V(in) - th)) begin for (i = 0; i < 4; i = i + 1) w[i] = i; end\n \
+             V(out) <+ w[n];",
+            // A condition on a parameter decides nothing during the run.
+            "if (mode == 1) x = V(in); else x = 2*V(in);\n V(out) <+ x;",
+            // A condition no equation reads.
+            "y = V(in) > th;\n V(out) <+ V(in) + 1m*sin(6.28*$abstime);",
+        ] {
+            assert!(!equations(body), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_condition_outside_the_body_steps_the_landing() {
+        for body in [
+            "@(timer(1u)) ;\n V(out) <+ ($abstime >= 1u) ? 1 : 0;",
+            "@(timer(1u)) ;\n if ($abstime >= 1u) x = 1; else x = 0;\n V(out) <+ x;",
+            "@(cross(V(in) - th, +1)) ;\n if (V(in) > th) x = 1; else x = 0;\n V(out) <+ x;",
+            "@(cross(V(in) - th, +1)) ;\n if (V(in) > th) I(out) <+ V(out)*1m;",
+            "@(cross(V(in) - th, +1)) ;\n V(out) <+ last_crossing(V(in) - th, +1);",
+            "@(cross(V(in) - th, +1)) ;\n n = V(in);\n V(out) <+ n;",
+            "@(cross(V(in) - th, +1)) ;\n V(out) <+ w[V(in) > th];",
+            "@(cross(V(in) - th, +1)) ;\n V(out) <+ slew(V(in) > th, 1M, -1M);",
+            "@(timer(1u)) ;\n V(out) <+ idtmod(1M, 0, 1);",
+        ] {
+            assert!(equations(body), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_ramp_of_some_duration_keeps_a_step_off_the_landing() {
+        for times in ["", ", 0, 0", ", 0, 10n", ", 0, tr", ", 0, tr, 2*tr"] {
+            let body = format!(
+                "@(cross(V(in) - th, +1)) ;\n x = V(in) > th;\n V(out) <+ transition(x{times});"
+            );
+            let steps = steps_with("", &body);
+            assert_eq!(steps, InPlaceSteps::default(), "{body}");
+            // A zero default leaves a zero time as it is.
+            let steps = steps_with("`default_transition 0", &body);
+            let instant = !times.ends_with("10n");
+            assert_eq!(steps.equations, instant, "{body}");
+            assert_eq!(steps.transitions, instant, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_sample_steps_its_edge_only_without_a_transition_time() {
+        let zi = |call: &str| steps_with("", call).samples;
+        assert!(!zi("V(out) <+ zi_nd(V(in), {1.0}, {1.0}, 1u, tr, 0);"));
+        assert!(!zi(
+            "x = zi_nd(V(in), {1.0}, {1.0}, 1u, 10n, 0);\n V(out) <+ x;"
+        ));
+        assert!(zi(
+            "x = zi_nd(V(in), {1.0}, {1.0}, 1u, 0, 0);\n V(out) <+ x;"
+        ));
+        assert!(zi(
+            "x = zi_nd(V(in), {1.0}, {1.0}, 1u, tr, 0);\n V(out) <+ x;"
+        ));
+    }
+}

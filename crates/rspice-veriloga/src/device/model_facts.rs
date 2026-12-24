@@ -1,5 +1,6 @@
 //! What a compiled model alone determines about each of its instances.
 
+use super::event_landing::InPlaceSteps;
 use crate::codegen::assignment_liveness::{
     AssignmentEffects, assignment_range_live, assignment_step_is_live, mark_program_variable_reads,
     propagate_live_assignment_slots,
@@ -30,6 +31,7 @@ pub(super) struct ModelFacts {
     named_limiter_slots: OnceLock<Box<[usize]>>,
     limits_output_rate: OnceLock<bool>,
     final_step_feeds_equations: OnceLock<bool>,
+    in_place_steps: OnceLock<InPlaceSteps>,
     /// Required noise-gain variables.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(super) noise_gain_live_variables: OnceLock<Arc<[bool]>>,
@@ -47,6 +49,7 @@ impl ModelFacts {
             named_limiter_slots: OnceLock::new(),
             limits_output_rate: OnceLock::new(),
             final_step_feeds_equations: OnceLock::new(),
+            in_place_steps: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")
@@ -145,6 +148,11 @@ impl ModelFacts {
             }
             found
         })
+    }
+
+    /// What the module can step in the solve that lands on one of its events.
+    pub(super) fn in_place_steps(&self, model: &CompiledModel) -> InPlaceSteps {
+        *self.in_place_steps.get_or_init(|| InPlaceSteps::of(model))
     }
 
     /// Whether a `@(final_step)` body can change the module's equations

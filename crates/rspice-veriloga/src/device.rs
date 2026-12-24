@@ -34,6 +34,7 @@
 
 mod ddt_history;
 mod delay;
+mod event_landing;
 mod model_facts;
 mod pole_zero;
 mod rate_limit;
