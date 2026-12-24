@@ -361,6 +361,25 @@ where
     claimed_artifact(path, write)
 }
 
+/// Additional deck-named exports are published after coordinate transactions
+/// have finished. Never replace an existing directory entry, even if another
+/// process creates it while this run is streaming the file.
+pub(crate) fn new_export(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    destinations::refuse_declared(path)?;
+    destinations::claim(path)?;
+    let failed = |error: AtomicArtifactError<std::io::Error>| {
+        CliError::output_error(path, error.into_io_error())
+    };
+    let mut file = rspice_output::AtomicArtifactFile::prepare(path).map_err(failed)?;
+    digests::observe(path, write)(&mut file)?;
+    file.prepare_for_commit()
+        .and_then(|prepared| prepared.commit_new())
+        .map_err(failed)
+}
+
 /// Publish saved solver state, including an explicitly requested in-place renewal.
 pub fn checkpoint<E, F>(path: &Path, write: F) -> Result<(), AtomicArtifactError<E>>
 where
@@ -603,6 +622,20 @@ mod tests {
                 .map_err(|error| CliError::output_error(path, error))
         })
         .map_err(|error| crate::cli::map_atomic_output_error(path, error))
+    }
+
+    #[test]
+    fn concurrent_export_cannot_replace_a_file_created_during_staging() {
+        let directory = TestDirectory::new("concurrent");
+        let destination = directory.join("race.prn");
+        let result = new_export(&destination, |writer| {
+            writer.write_all(b"staged").unwrap();
+            std::fs::write(&destination, b"winner").unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"winner");
+        assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
     }
 
     #[test]

@@ -221,6 +221,16 @@ pub fn execute(
     args.no_store |= stdout_table(&args);
     let verbose = verbose && !quiet;
     let from_stdin = crate::commands::is_stdin(&args.input);
+    if let Some(dir) = &args.xyce_output_dir
+        && (from_stdin || !dir.is_dir())
+    {
+        return Err(CliError::InvalidArgument {
+            message:
+                "--xyce-output-dir requires a named input file and an existing output directory"
+                    .into(),
+            suggestion: Some("Create the destination directory before running the deck.".into()),
+        });
+    }
     if !from_stdin && !args.input.exists() {
         return Err(CliError::InputNotFound {
             path: args.input.clone(),
@@ -616,9 +626,12 @@ fn execute_with_destinations(
     if let Some(reason) = abort_reason {
         ensure_cancellation_report(&mut reports, &args.input, args.timeout, reason);
     } else {
-        // In the Xyce dialect without `-o`, the files Xyce writes beside the
-        // deck, inside the same destination policy as every other artifact.
-        outputs.extend(xyce_files::publish(&args, config, quiet)?);
+        if args.xyce_output_dir.is_some()
+            && first_error.is_none()
+            && reports.iter().all(|r| r.accepted)
+        {
+            outputs.extend(xyce_files::publish(&args, config, quiet)?);
+        }
         outputs.extend(bias_files::publish(&args, quiet)?);
         outputs.extend(wave_files::publish(&args, quiet)?);
     }

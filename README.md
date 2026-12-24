@@ -224,6 +224,12 @@ spread across workers with `-j`. `--spice-dialect` picks the expression,
 measurement and device semantics to match: `ngspice`, `xyce`, or `best` for
 RSpice's most accurate evaluator with ngspice-compatible expression syntax.
 
+Selecting a dialect does not authorize Xyce output files. To export Xyce
+tables, measurements and step files, use `rspice run deck.cir --spice-dialect xyce --xyce-output-dir results`.
+Create the directory and any subdirectories first. Use a fresh directory
+for each run. Existing files are skipped with a warning. For a single
+result, use `-o FILE` instead of `--xyce-output-dir`.
+
 Beyond plain SPICE, the parser ingests SPEF (IEEE 1481) parasitics as
 back-annotation onto a parsed netlist, ngspice code-model (A) cards, and
 Laplace-defined sources. A fail-closed Spectre front end handles the statements

@@ -1831,18 +1831,102 @@ fn analyses_without_an_event_timeline_refuse_vcd_output() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Run a deck in the Xyce dialect without `-o`, from `dir`, and return what
-/// the run printed.
+/// A file named by the deck never authorizes output, even if the same
+/// library also chooses the Xyce dialect.
+#[test]
+fn xyce_dialect_alone_never_publishes_files() {
+    let option = ".options rspice_dialect=xyce\n";
+    let print = ".print tran FILE=notes.txt v(a)\n.print tran v(a)\n";
+    for (label, flag, root, library) in [
+        ("flag", true, print, String::new()),
+        ("split", false, print, option.to_owned()),
+        ("included", false, "", format!("{option}{print}")),
+    ] {
+        let dir = test_dir(&format!("xyce_implicit_{label}"));
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "original").unwrap();
+        std::fs::write(dir.join("vendor.lib"), format!("* library\n{library}")).unwrap();
+        std::fs::write(
+            dir.join("deck.cir"),
+            format!(
+                "* output\nV1 a 0 1\nR1 a 0 1k\n.include vendor.lib\n.tran 1u 10u\n{root}.end\n"
+            ),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
+        command
+            .current_dir(&dir)
+            .args(["--isolated", "run", "deck.cir", "--no-store"]);
+        if flag {
+            command.args(["--spice-dialect", "xyce"]);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{label}: {out:?}");
+        assert_eq!(
+            std::fs::read_to_string(notes).unwrap(),
+            "original",
+            "{label}"
+        );
+        assert!(!dir.join("deck.cir.prn").exists(), "{label}");
+    }
+}
+
+#[test]
+fn xyce_export_preserves_existing_files_in_the_selected_directory() {
+    let dir = test_dir("xyce_explicit");
+    let export = dir.join("export");
+    std::fs::create_dir(&export).unwrap();
+    std::fs::write(export.join("notes.txt"), "keep").unwrap();
+    let deck = dir.join("rc.cir");
+    std::fs::write(
+        &deck,
+        "* output\nV1 a 0 1\nR1 a 0 1k\n.tran 1u 10u\n\
+        .print tran FILE=notes.txt v(a)\n.print tran v(a)\n.end\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["--isolated", "run"])
+        .arg(deck)
+        .arg("--xyce-output-dir")
+        .arg(&export)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(export.join("notes.txt")).unwrap(),
+        "keep"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("notes.txt is not written"),
+        "{out:?}"
+    );
+    assert!(export.join("rc.cir.prn").is_file());
+    assert!(!dir.join("rc.cir.prn").exists());
+}
+
+#[test]
+fn xyce_export_does_not_publish_on_failed_measurement() {
+    let dir = test_dir("xyce_rejected");
+    let deck = "* rejected\nV1 a 0 1\nR1 a 0 1k\n.tran 1u 10u\n\
+        .print tran v(a)\n.meas tran missed when v(a)=5\n.end\n";
+    let out = run_xyce_files(&dir, "rc.cir", deck, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!dir.join("rc.cir.prn").exists());
+    assert!(!dir.join("rc.cir.mt0").exists());
+}
+
+/// Opt into Xyce files in the deck's directory unless the caller selected `-o`.
 fn run_xyce_files(dir: &Path, name: &str, deck: &str, extra_args: &[&str]) -> std::process::Output {
     let deck_path = dir.join(name);
     std::fs::write(&deck_path, deck).expect("write deck");
-    Command::new(env!("CARGO_BIN_EXE_rspice"))
-        .arg("run")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rspice"));
+    cmd.arg("run")
         .arg(&deck_path)
-        .args(["--spice-dialect", "xyce"])
-        .args(extra_args)
-        .output()
-        .expect("run rspice")
+        .args(["--spice-dialect", "xyce"]);
+    if !extra_args.contains(&"-o") {
+        cmd.arg("--xyce-output-dir").arg(dir);
+    }
+    cmd.args(extra_args).output().expect("run rspice")
 }
 
 fn measure_line(text: &str, name: &str) -> f64 {
@@ -1863,7 +1947,7 @@ fn measure_line(text: &str, name: &str) -> f64 {
     value.parse().expect("number")
 }
 
-/// In the Xyce dialect without `-o`, a run writes the files Xyce writes beside
+/// With explicit Xyce output, a run writes the files Xyce writes beside
 /// the deck: the `.PRINT TRAN` table as `deck.cir.prn` in Xyce's padded
 /// layout (`Index`, then `TIME`, %.8e in 17 columns) and the measures as
 /// `deck.cir.mt0`. Xyce 7.10 on this deck: `MX = 4.999385e-01`.
@@ -1965,7 +2049,7 @@ fn xyce_writes_ac_tables_where_the_cards_name_them() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("warning: ../escape.prn is not written")
-            && stderr.contains("outside the deck's directory"),
+            && stderr.contains("outside the selected output directory"),
         "{stderr}"
     );
 }
@@ -1991,7 +2075,7 @@ fn a_backslash_in_a_print_file_separates_directories() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(r"warning: ..\escape.prn is not written")
-            && stderr.contains("outside the deck's directory"),
+            && stderr.contains("outside the selected output directory"),
         "{stderr}"
     );
 }

@@ -820,12 +820,13 @@ fn export_hb(
             }
         }
     }
-    let (frequencies, signals) =
-        if ctx.engine.config().spice_dialect == rspice_core::config::SpiceDialect::Xyce {
-            two_sided_spectrum(&frequencies, signals)
-        } else {
-            (frequencies, signals)
-        };
+    let (frequencies, signals) = if super::xyce_files::writes_files(ctx)
+        || ctx.engine.config().spice_dialect == rspice_core::config::SpiceDialect::Xyce
+    {
+        two_sided_spectrum(&frequencies, signals)
+    } else {
+        (frequencies, signals)
+    };
     let signals = crate::commands::run_signals::complex_export_signals(
         ctx.netlist,
         &ctx.engine.module_variable_units(),

@@ -402,6 +402,7 @@ impl Collector {
         let execution = json!({"requested_jobs":args.jobs,"workers":workers,"parallel":workers>1});
         let output = json!({"format":format,"compress":args.compress||config.simulation.compress_waveforms,
             "compression_tolerance":args.compress_tol.unwrap_or(config.simulation.compression_tolerance),
+            "xyce_output_dir":args.xyce_output_dir.as_deref().map(|path|root.name(path)),
             "expand_buses":args.expand_buses,"no_store":args.no_store,"hdl_output_bytes":args.hdl_output_bytes,
             "report_format":args.report_format.map(|f|format!("{f:?}")),"meas_format":args.meas_format.map(|f|format!("{f:?}"))});
         let mut metadata = json!({

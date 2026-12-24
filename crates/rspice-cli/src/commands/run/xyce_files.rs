@@ -1,4 +1,4 @@
-//! The files a run in the Xyce dialect writes beside its deck.
+//! Xyce sidecar files requested explicitly with `--xyce-output-dir`.
 //!
 //! Xyce writes each `.PRINT` table to a file named after the deck:
 //! `deck.cir.prn` for a transient or DC table, `deck.cir.FD.prn` for AC,
@@ -7,13 +7,11 @@
 //! the file `.PRINT FILE=` names, in the layout `FORMAT=` selects. It writes
 //! the measures to `deck.cir.mt0` (`.ma0` in an AC or noise run, `.ms0` in a
 //! DC sweep), one file per `.STEP` coordinate, and the value each coordinate
-//! stepped to `deck.cir.res`. A run in that dialect without `-o` writes the
-//! same files in the same layouts, so a flow built on them runs unchanged.
+//! stepped to `deck.cir.res`.
 //!
-//! They are outputs beside the run's result, not the result: a file the
-//! deck's directory refuses, or that cannot be written, is a warning, and the
-//! run's exit status stands. Every destination resolves inside the deck's
-//! directory, as a control script's files do.
+//! Only the caller can authorize this output directory. Each publication
+//! installs a new file atomically. An existing destination produces a
+//! diagnostic and remains intact.
 //!
 //! One CLI process runs one command, so every context of the run, one per
 //! `.STEP` coordinate, records into one log, and the files are written once
@@ -24,7 +22,6 @@
 use super::RunContext;
 use crate::cli::{CliError, Config, RunArgs};
 use crate::commands::export_table::{ColumnData, ExportTable};
-use rspice_core::config::SpiceDialect;
 use rspice_core::execution::RunAxisValue;
 use rspice_core::io::xyce_prn::{
     XycePrnDelimiter, XycePrnError, XycePrnFooter, XycePrnLayout, XycePrnLimits,
@@ -130,7 +127,7 @@ impl Rows {
 /// directory until the run's files are written; the file goes when this does.
 struct Staged {
     columns: Vec<String>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     /// Why the rows cannot be written, found as they were laid out.
     refused: Option<Refusal>,
 }
@@ -146,7 +143,9 @@ enum Refusal {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -187,13 +186,9 @@ fn log() -> MutexGuard<'static, Log> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether this run writes Xyce's files: the Xyce dialect, a deck read from
-/// a file, and no `-o`, which names the run's one result instead.
+/// The caller selects the export independently of the input language.
 pub(super) fn writes_files(ctx: &RunContext<'_>) -> bool {
-    ctx.engine.config().spice_dialect == SpiceDialect::Xyce
-        && ctx.args.output.is_none()
-        && ctx.args.corners.is_none()
-        && !crate::commands::is_stdin(&ctx.args.input)
+    ctx.args.xyce_output_dir.is_some()
 }
 
 /// Whether this run writes a `.PRINT` table of `kind` to a file.
@@ -371,11 +366,20 @@ fn stage(
     header.extend(columns.iter().map(|&column| xyce_name(names[column])));
     let mut staged = Staged {
         columns: header,
-        path,
+        path: None,
         refused: None,
     };
+    // A stale name in the temporary directory does not belong to this run.
+    let file = match std::fs::File::create_new(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            staged.refused = Some(Refusal::Staging(error));
+            return staged;
+        }
+    };
+    staged.path = Some(path);
     staged.refused = match XycePrnLayout::new(layout, layout, usize::MAX) {
-        Ok(laid_out) => lay_out(&laid_out, &staged.path, layout.index, columns, rows, value)
+        Ok(laid_out) => lay_out(&laid_out, file, layout.index, columns, rows, value)
             .unwrap_or_else(|error| Some(Refusal::Staging(error))),
         Err(error) => Some(Refusal::Rows(error)),
     };
@@ -386,13 +390,13 @@ fn stage(
 /// stops it.
 fn lay_out(
     layout: &XycePrnLayout<'_>,
-    path: &Path,
+    file: std::fs::File,
     index: bool,
     columns: &[usize],
     rows: usize,
     value: &mut dyn FnMut(usize, usize) -> f64,
 ) -> std::io::Result<Option<Refusal>> {
-    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut out = std::io::BufWriter::new(file);
     let mut row_values = Vec::with_capacity(columns.len() + 2);
     let mut text = String::new();
     let mut refused = None;
@@ -846,7 +850,9 @@ fn staged_sequence<'t>(
                 Some(Refusal::Staging(error)) => {
                     return Err(format!("its rows could not be staged: {error}"));
                 }
-                None => parts.push(Part::Staged(&staged.path)),
+                None => parts.push(Part::Staged(
+                    staged.path.as_deref().ok_or("missing staged table")?,
+                )),
             },
         }
     }
@@ -888,7 +894,34 @@ impl Drop for Recording {
     }
 }
 
-/// Write one file inside the deck's directory, or say why it was not.
+/// Require an existing parent below the selected root. Check the resolved
+/// parent as well as rejecting traversal and absolute paths in the card.
+fn destination(directory: &Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    let relative = rspice_core::netlist::source_path_literal_to_host_path(name);
+    let outside = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path outside the selected output directory",
+        )
+    };
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        || name.contains(':')
+    {
+        return Err(outside());
+    }
+    let root = directory.canonicalize()?;
+    let parent = root
+        .join(relative.parent().ok_or_else(outside)?)
+        .canonicalize()?;
+    if !parent.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(parent.join(relative.file_name().ok_or_else(outside)?))
+}
+
 fn write(
     args: &RunArgs,
     name: &str,
@@ -902,32 +935,25 @@ fn write(
             format_args!("warning: {name} is not written: {reason}"),
         );
     };
-    let destination = match super::control::deck_directory_destination(name, args)? {
-        Ok(destination) => destination,
-        Err((destination, directory)) => {
-            not_written(&format_args!(
-                "it resolves to {}, outside the deck's directory {}",
-                destination.display(),
-                directory.display()
-            ));
+    let Some(directory) = &args.xyce_output_dir else {
+        return Ok(None);
+    };
+    let destination = match destination(directory, name) {
+        Ok(path) => path,
+        Err(error) => {
+            not_written(&error);
             return Ok(None);
         }
     };
-    let published =
-        crate::commands::publish::destinations::refuse_declared(&destination).and_then(|()| {
-            super::control::publish_with(&destination, |writer| {
-                contents.write_to(writer, &destination)
-            })
-        });
+    let published = crate::commands::publish::new_export(&destination, |writer| {
+        contents.write_to(writer, &destination)
+    });
     if let Err(error) = published {
         not_written(&error);
         return Ok(None);
     }
     if !quiet {
-        let shown = match args.input.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
-            _ => Path::new(name).to_path_buf(),
-        };
+        let shown = directory.join(name);
         crate::console::line(format_args!("wrote {}", shown.display()))?;
     }
     Ok(Some(destination))

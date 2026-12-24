@@ -528,6 +528,12 @@ pub struct RunArgs {
     #[arg(help_heading = "Storage and output")]
     pub output: Option<PathBuf>,
 
+    /// Export Xyce .PRINT, measurement and step files to an existing directory.
+    /// Existing files are preserved. Selecting a dialect alone creates none of these files.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["output", "corners"])]
+    #[arg(help_heading = "Storage and output")]
+    pub xyce_output_dir: Option<PathBuf>,
+
     /// Output format (default: config `output.format`, else `raw`).
     /// `vcd` writes the transient's event timelines at the times they
     /// happened: one wire per digital node, one real per real event node, and
