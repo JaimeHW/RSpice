@@ -95,7 +95,8 @@ impl Engine {
         config: &crate::analysis::PssConfig,
     ) -> bool {
         !config.is_autonomous()
-            && self.config.spice_dialect != crate::SpiceDialect::Xyce
+            && self.config.resolved_numerical_policy().periodic
+                != crate::config::PeriodicPolicy::Xyce
             && admits_variational(circuit)
             && circuit.charge_coordinate_maps().is_some()
     }

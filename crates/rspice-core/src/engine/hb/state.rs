@@ -752,10 +752,7 @@ impl Engine {
 
         self.hb_initialize_transmission_line_history(&mut circuit, result, history_step, abort)?;
 
-        let lte_reference = self
-            .config
-            .transient_lte_reference
-            .unwrap_or_else(|| self.config.spice_dialect.default_transient_lte_reference());
+        let lte_reference = self.config.resolved_transient_lte_reference();
         let mut lte_estimator = LteEstimator::with_tolerances_and_reference(
             self.transient_lte_reltol(),
             self.transient_lte_abstol(),

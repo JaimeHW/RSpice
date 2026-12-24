@@ -6331,6 +6331,34 @@ mod tests {
     use crate::SimulationConfig;
 
     #[test]
+    fn numerical_policy_controls_variational_shooting_on_the_same_circuit() {
+        use crate::config::{NumericalPolicy, PeriodicPolicy, SpiceDialect};
+
+        let deck =
+            Netlist::parse("forced RC\nV1 in 0 SIN(0 1 1)\nR1 in out 1k\nC1 out 0 1u\n.end\n")
+                .unwrap();
+        let circuit = PssCircuit::new(Engine::default().build_circuit(&deck).unwrap()).unwrap();
+        let config = PssConfig::new(1.);
+        for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+            for periodic in [PeriodicPolicy::Native, PeriodicPolicy::Xyce] {
+                let policy = NumericalPolicy {
+                    periodic,
+                    ..NumericalPolicy::NATIVE
+                };
+                let engine = Engine::new(
+                    SimulationConfig::default()
+                        .with_spice_dialect(dialect)
+                        .with_numerical_policy(policy),
+                );
+                assert_eq!(
+                    engine.pss_admits_variational(&circuit, &config),
+                    periodic == PeriodicPolicy::Native
+                );
+            }
+        }
+    }
+
+    #[test]
     fn forced_descriptor_candidates_require_physical_residual_acceptance() {
         let netlist = Netlist::parse("Forced candidate certificate\nV1 in 0 SIN(1 0.5 1)\nE1 out 0 in 0 2\nC1 out 0 1u\n.end\n").unwrap();
         let engine = Engine::default();
