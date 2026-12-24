@@ -1,6 +1,7 @@
 use super::*;
 use crate::constants::PhysicalConstants;
 
+mod body_diode;
 mod periodic;
 
 //=============================================================================
@@ -1661,7 +1662,8 @@ impl Vdmos {
         };
         let p = self.polarity();
         let bulk = |v| self.xyce_level18_bulk_junction(v);
-        let d1 = |v| self.d1_current_and_conductance(v);
+        let conduction = self.body_conduction();
+        let d1 = |v| conduction.at(v);
         let vbd = |vbs: Value, vds: Value| p * (vbs - vds);
         (!self.d1_current_enabled || agrees(&d1, self.d1_vd_prev, self.d1_vd))
             && (!self.xyce_level18
@@ -2937,41 +2939,14 @@ impl Vdmos {
         }
     }
 
-    /// DEVpnjlim on the body diode against the previous iterate's junction
-    /// voltage (vdmosload.c:786-800, N_DEV_VDMOS.C:2888-2902 alike),
-    /// mirrored about the breakdown voltage when BV is given and the
-    /// junction nears it. Before the first iterate the junction sits at
-    /// vcrit, where MODEINITJCT seeds it.
+    /// The body diode's junction voltage as its limiter leaves it, and
+    /// whether that changed it.
     fn limited_d1_junction_voltage(&self, vd: Value) -> (Value, bool) {
-        if !self.voltage_limiting || !self.d1_current_enabled || !vd.is_finite() {
+        if !vd.is_finite() {
             return (vd, false);
         }
-        let vt = self.d1_thermal_voltage();
-        let isat = self.d1_temperature_adjusted_saturation_current(vt);
-        if isat <= 0.0 {
-            return (vd, false);
-        }
-        let nvt = (self.d1_n.max(1.0e-12) * vt).max(1.0e-12);
-        let vcrit = nvt * (nvt / (std::f64::consts::SQRT_2 * isat)).ln();
-        let vold = if self.d1_vd_prev.is_finite() {
-            self.d1_vd_prev
-        } else {
-            vcrit
-        };
-        if let Some(bv) = self.d1_effective_breakdown_voltage(isat, vt) {
-            let nbvt = self.d1_breakdown_thermal_voltage(vt);
-            if vd < (10.0 * nbvt - bv).min(0.0) {
-                let knee = if self.d1_breakdown_from_ibv {
-                    self.d1_ibv.max(Value::MIN_POSITIVE)
-                } else {
-                    isat
-                };
-                let vcrit = (nbvt * (nbvt / (std::f64::consts::SQRT_2 * knee)).ln()).max(0.0);
-                let (mirrored, limited) = Self::dev_pnjlim(-(vd + bv), -(vold + bv), nbvt, vcrit);
-                return (-(mirrored + bv), limited);
-            }
-        }
-        Self::dev_pnjlim(vd, vold, nvt, vcrit)
+        (self.body_limiter(&self.body_conduction()))
+            .map_or((vd, false), |limiter| limiter.limited(vd, self.d1_vd_prev))
     }
 
     #[inline]
@@ -3169,56 +3144,7 @@ impl Vdmos {
 
     #[inline]
     fn d1_current_and_conductance(&self, vd: Value) -> (Value, Value) {
-        let thermal_voltage = self.d1_thermal_voltage();
-        let isat = self.d1_temperature_adjusted_saturation_current(thermal_voltage);
-        if isat == 0.0 && self.d1_isr.max(0.0) == 0.0 {
-            return (0.0, 0.0);
-        }
-
-        let nvt = (self.d1_n.max(1.0e-12) * thermal_voltage).max(1.0e-12);
-        let (recombination_current, recombination_conductance) =
-            self.d1_recombination_current_and_conductance(vd, thermal_voltage);
-        let breakdown = self.d1_effective_breakdown_voltage(isat, thermal_voltage);
-        let nbvt = self.d1_breakdown_thermal_voltage(thermal_voltage);
-        if self.d1_breakdown_from_ibv {
-            // Both exponentials count at every bias.
-            let evd = (vd / nvt).clamp(-120.0, 120.0).exp();
-            let current = isat * (evd - 1.0) + recombination_current;
-            let conductance = isat * evd / nvt + recombination_conductance;
-            let (current, conductance) = if vd > 0.0 {
-                self.d1_high_injection_corrected(current, conductance)
-            } else {
-                (current, conductance)
-            };
-            let breakdown = breakdown.map_or(0.0, |voltage| {
-                let evrev = (-(voltage + vd) / nbvt).clamp(-120.0, 120.0).exp();
-                self.d1_ibv.max(0.0) * evrev
-            });
-            return (current - breakdown, conductance + breakdown / nbvt);
-        }
-        if vd >= -3.0 * nvt {
-            let evd = (vd / nvt).clamp(-120.0, 120.0).exp();
-            let current = isat * (evd - 1.0) + recombination_current;
-            let conductance = isat * evd / nvt + recombination_conductance;
-            self.d1_high_injection_corrected(current, conductance)
-        } else if let Some(breakdown_voltage) = breakdown
-            && vd < -breakdown_voltage
-        {
-            let evrev = (-(breakdown_voltage + vd) / nbvt)
-                .clamp(-120.0, 120.0)
-                .exp();
-            (
-                -isat * evrev + recombination_current,
-                isat * evrev / nbvt + recombination_conductance,
-            )
-        } else {
-            let arg = 3.0 * nvt / (vd * std::f64::consts::E);
-            let arg3 = arg * arg * arg;
-            (
-                -isat * (1.0 + arg3) + recombination_current,
-                isat * 3.0 * arg3 / vd + recombination_conductance,
-            )
-        }
+        self.body_conduction().at(vd)
     }
 
     #[inline]
@@ -3326,46 +3252,7 @@ impl Vdmos {
     /// can carry a finite current across a step of charge.
     #[inline]
     fn d1_depletion_charge_and_capacitance(&self, vd: Value) -> (Value, Value) {
-        let (potential, c0) = self.d1_temperature_adjusted_junction_terms();
-        Self::junction_component_charge_and_capacitance(c0, potential, self.d1_m, self.d1_fc, vd)
-    }
-
-    #[inline]
-    fn d1_high_injection_corrected(&self, current: Value, conductance: Value) -> (Value, Value) {
-        let ikf = self.d1_ikf.max(0.0);
-        let denominator = ikf + current;
-        if ikf == 0.0 || denominator <= 0.0 {
-            return (current, conductance);
-        }
-
-        let attenuation = (ikf / denominator).sqrt();
-        let corrected_conductance = attenuation * conductance * (1.0 - 0.5 * current / denominator);
-        (attenuation * current, corrected_conductance)
-    }
-
-    #[inline]
-    fn d1_recombination_current_and_conductance(
-        &self,
-        vd: Value,
-        thermal_voltage: Value,
-    ) -> (Value, Value) {
-        let isr = self.d1_isr.max(0.0);
-        if isr == 0.0 {
-            return (0.0, 0.0);
-        }
-
-        let recombination_nvt = (self.d1_nr.max(1.0e-12) * thermal_voltage).max(1.0e-12);
-        let junction_potential = self.d1_temperature_adjusted_junction_potential();
-        let grading = self.d1_m;
-        let evr = (vd / recombination_nvt).clamp(-120.0, 120.0).exp();
-        let temp = 1.0 - vd / junction_potential;
-        let arg = temp * temp;
-        let denominator = arg + 0.001;
-        let recombination_is = isr * denominator.powf(0.5 * grading);
-        let current = recombination_is * (evr - 1.0);
-        let conductance = -current * grading * temp / (junction_potential * denominator)
-            + recombination_is * evr / recombination_nvt;
-        (current, conductance)
+        self.body_depletion().at(vd)
     }
 
     /// The voltage over which the breakdown current grows e-fold: `NBV*Vt`
