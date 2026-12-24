@@ -2101,6 +2101,22 @@ impl IncludeProcessor {
             poll_parse_abort(abort, line_index)?;
             poll_parse_text(abort, line)?;
             let line_number = line_index + 1;
+            // A comment may spell a path. Preserve its source location but
+            // never resolve or open that path while expanding includes.
+            if self.expression_dialect == ExpressionDialect::Xyce
+                && super::parser::xyce_physical_line_is_comment(line)
+            {
+                if inline_sections.reading() {
+                    result.push_limited(
+                        ExpandedSourceItem::Line {
+                            text: line.to_owned(),
+                            origin: NetlistSourceLocation::in_file(current_path, line_number),
+                        },
+                        self.resource_limits.max_expanded_source_bytes,
+                    )?;
+                }
+                continue;
+            }
             let trimmed = line.trim();
             // Every card this expansion acts on is a dot card, so a model
             // library's parameter and continuation lines skip those checks.

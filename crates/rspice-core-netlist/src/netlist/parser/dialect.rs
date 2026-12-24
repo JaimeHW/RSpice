@@ -433,6 +433,14 @@ mod tests {
     }
 
     #[test]
+    fn indented_xyce_include_comments_do_not_open_paths() {
+        let deck = "title\n .include missing.inc\n.options rspice_dialect=xyce\n.end\n";
+        let netlist = parse(deck, None, true);
+        assert_eq!(netlist.parse_dialect(), SpiceDialect::Xyce);
+        assert!(netlist.included_source_paths.is_empty());
+    }
+
+    #[test]
     fn ambiguous_dialect_declarations_are_errors() {
         for (cards, why) in [
             (

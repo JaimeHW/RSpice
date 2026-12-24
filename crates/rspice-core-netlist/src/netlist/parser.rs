@@ -1459,7 +1459,7 @@ fn validate_timeint_option_aggregate(
 /// a comment. Its reader has one deliberate exception: one or more leading
 /// spaces may precede the `+` that continues the previous logical card. A tab
 /// in column one always starts a comment, including a tab followed by `+`.
-fn xyce_physical_line_is_comment(line: &str) -> bool {
+pub(crate) fn xyce_physical_line_is_comment(line: &str) -> bool {
     if line.starts_with('\t') {
         return true;
     }
