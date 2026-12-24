@@ -61,12 +61,15 @@ impl Bjt {
         let vbe = p * (internal[IDX_VBI] - internal[IDX_VEI]);
         let vbc = p * (internal[IDX_VBI] - internal[IDX_VCI]);
         if self.legacy_quasi_saturation().is_some() {
-            // The quasi-saturation epi branch switches law at Vrci = 0
-            // (bjtload.c:508) and is smooth on either side of it, away from
-            // the bound of its two doping factors' exponential.
+            // Kull's epi law is C1 throughout, away from the bound of its two
+            // doping factors' exponential. ngspice leaves it at Vrci = 0
+            // (`legacy_epi_follows_kull`).
             let vrci = p * (internal[IDX_VCX] - internal[IDX_VCI]);
             let bound = crate::constants::MAX_EXP_ARG * self.vt;
-            if !vrci.is_finite() || vrci == 0.0 || !(vbc < bound && vbc - vrci < bound) {
+            if !vrci.is_finite()
+                || (vrci == 0.0 && self.ngspice_compatibility)
+                || !(vbc < bound && vbc - vrci < bound)
+            {
                 return false;
             }
         }
@@ -210,6 +213,10 @@ impl Bjt {
         }
         let internal = self.mna_internal_state_at_solution(solution);
         if internal.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        // The epi current limit `1 + |Vrci|/VO` turns its slope at zero drop.
+        if self.legacy_quasi_saturation().is_some() && internal[IDX_VCX] == internal[IDX_VCI] {
             return false;
         }
         let p = self.polarity();

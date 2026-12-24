@@ -740,6 +740,117 @@ fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
     }
 }
 
+/// Kull's epi law holds for both directions of the collector drop, with its
+/// charge, in LTspice and QSPICE: the reference values are QSPICE's, on the
+/// same SI constants. The ngspice dialect keeps ngspice 46's resistor without
+/// charge where the intrinsic collector is above the epi node.
+#[test]
+fn gummel_poon_quasi_saturation_follows_one_law_in_both_directions() {
+    let deck = |base: f64, collector: f64| {
+        format!(
+            "* GP quasi-saturation in both directions\n\
+             .options reltol=1e-9 abstol=1e-18 vntol=1e-12 gmin=1e-16\n\
+             vb b 0 dc {base} ac 1\n\
+             vc c 0 dc {collector}\n\
+             q1 c b 0 m\n\
+             .model m npn(is=1e-15 bf=100 br=4 rco=10 vo=0.3 gamma=1e-9 qco=1e-12)\n\
+             .op\n\
+             .end\n"
+        )
+    };
+    let default = SimulationConfig::default();
+    let ngspice = SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice);
+    for (config, collector, expected, rel_tol) in [
+        (&default, -0.2, 10.863_582_597_427_502, 1.0e-8),
+        (&default, -0.1, 0.796_628_924_641_608_3, 1.0e-8),
+        (&default, -0.02, 0.037_663_361_065_042_23, 1.0e-8),
+        (&default, 0.0, 0.005_849_975_187_125_663, 1.0e-8),
+        (&default, 0.02, -0.010_326_381_254_956_468, 1.0e-8),
+        (&default, 0.1, -0.025_640_155_549_294_663, 1.0e-8),
+        (&ngspice, -0.1, 0.009_779_755_166_927_862, 1.0e-6),
+        (&ngspice, 0.1, -0.025_640_420_506_529_15, 1.0e-6),
+    ] {
+        assert_rel_close(
+            &format!("i(vc) at {collector} V"),
+            branch_current_with_config(&deck(0.8, collector), "vc", config.clone()),
+            expected,
+            rel_tol,
+        );
+    }
+    for (collector, vc, vb) in [
+        (
+            -0.1,
+            (5.502_936_693_378_285, 0.806_449_777_367_985_7),
+            (-1.138_175_421_807_311_5, -0.890_795_768_402_582_6),
+        ),
+        (
+            0.02,
+            (-0.059_200_095_281_996_656, 0.102_620_160_047_276_45),
+            (-0.020_949_284_751_566_332, -0.104_289_470_684_504_74),
+        ),
+        (
+            0.1,
+            (-0.145_182_301_880_070_7, 0.025_213_982_273_649_342),
+            (-0.003_043_125_677_217_935_6, -0.025_323_311_117_954_068),
+        ),
+    ] {
+        let netlist = Netlist::parse(&deck(0.75, collector)).expect("deck parses");
+        let point = Engine::new(default.clone())
+            .run_ac(&netlist, &[1.0e7])
+            .expect("ac converges")
+            .pop()
+            .expect("one AC point");
+        for (branch, (re, im)) in [("vc", vc), ("vb", vb)] {
+            let index = point
+                .branch_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(branch))
+                .expect("source branch");
+            let expected = rspice_core::Complex64::new(re, im);
+            let actual = point.currents[index];
+            assert!(
+                (actual - expected).norm() <= 1.0e-7 * expected.norm(),
+                "AC i({branch}) at {collector} V: {actual} against {expected}"
+            );
+        }
+    }
+}
+
+/// A transistor switched on into saturation takes its epi charge through zero
+/// collector drop, first one way by the junction's displacement current and
+/// then the other. The charge has to be continuous there for any timestep to
+/// integrate it.
+#[test]
+fn gummel_poon_quasi_saturation_charge_switches_through_zero_drop() {
+    for qco in ["1e-13", "1e-12"] {
+        let netlist = Netlist::parse(&format!(
+            "* GP quasi-saturation turn-on\n\
+             vcc v 0 -3\n\
+             rc v c 275\n\
+             rb i b 10k\n\
+             vi i 0 pwl(0 0.5 2n 0.5 2.5n -10.6)\n\
+             q1 c b 0 m\n\
+             .model m pnp(is=4.6e-15 bf=213 vaf=27.5 ikf=0.14 ise=2.8e-14 ne=1.42 br=4.9\n\
+             + rb=52 rc=0.79 re=0.023 cjc=10.3p mjc=0.53 vjc=0.5 cje=7.2p vje=0.88 mje=0.3\n\
+             + tf=0.23n tr=24.3n rco=9.67 vo=3.76 gamma=9.3e-9 qco={qco})\n\
+             .end\n"
+        ))
+        .expect("deck parses");
+        let result = Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 305.0e-9, 0.5e-9)
+            .unwrap_or_else(|error| panic!("QCO={qco}: {error}"));
+        let collector = result
+            .try_voltage_waveform_named("c")
+            .expect("collector voltage");
+        assert!(
+            (collector[0] + 3.0).abs() < 3.0e-3,
+            "QCO={qco}: off at first"
+        );
+        let last = *collector.last().unwrap();
+        assert!((-0.3..0.0).contains(&last), "QCO={qco}: saturated at last");
+    }
+}
+
 #[test]
 fn legacy_gummel_poon_does_not_stamp_vbic_parasitic_gmin_branches() {
     let deck = "* legacy GP BJT GMIN topology\n\

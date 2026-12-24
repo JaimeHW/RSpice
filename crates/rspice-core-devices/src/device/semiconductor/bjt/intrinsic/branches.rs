@@ -657,11 +657,24 @@ impl Bjt {
         (kbci, kbci_vbci, kbcx, kbcx_vbcx)
     }
 
-    /// ngspice's Gummel-Poon quasi-saturation current from the epi node to
-    /// the intrinsic collector (bjtload.c:504-561): the Kull ohmic current
-    /// limited by `1 + |Vrci|/VO` in forward epi bias, a plain RCO resistor
-    /// otherwise, each with its CKTgmin parallel on Vrci. Returns the branch
-    /// and `dIrci/dVrci`.
+    /// Whether the GP epi branch follows Kull's law at this polarity-normalized
+    /// drop. LTspice and QSPICE use the one law for both directions of the
+    /// drop. ngspice uses it for a positive drop only, and a plain RCO resistor
+    /// without charge otherwise (bjtload.c:508), so that its current has a
+    /// corner at zero drop and its QCO charge a jump there of
+    /// `QCO*sqrt(1 + GAMMA*exp(Vbc/vt))`, which no timestep can integrate.
+    pub(in crate::device::semiconductor::bjt) fn legacy_epi_follows_kull(
+        &self,
+        vrci_eff: Value,
+    ) -> bool {
+        vrci_eff > 0.0 || !self.ngspice_compatibility
+    }
+
+    /// The Gummel-Poon quasi-saturation current from the epi node to the
+    /// intrinsic collector (bjtload.c:504-561): the Kull ohmic current limited
+    /// by `1 + |Vrci|/VO` where [`Self::legacy_epi_follows_kull`], a plain RCO
+    /// resistor otherwise, each with its CKTgmin parallel on Vrci. Returns the
+    /// branch and `dIrci/dVrci`.
     fn legacy_epi_branch(
         &self,
         vcx: Value,
@@ -675,10 +688,17 @@ impl Bjt {
         let vrci = p * (vcx - vci);
         let vbci = p * (vbi - vci);
         let vbcx = p * (vbi - vcx);
-        let (irci, irci_vrci, irci_vbci, irci_vbcx) = if vrci > 0.0 {
+        let (irci, irci_vrci, irci_vbci, irci_vbcx) = if self.legacy_epi_follows_kull(vrci) {
             let (kbci, kbci_vbci, kbcx, kbcx_vbcx) = self.legacy_epi_doping_factors(vbci, vbcx);
             let rkp1 = (1.0 + kbci) / (1.0 + kbcx);
-            let rkp1_vbci = kbci_vbci / (1.0 + kbci);
+            // ngspice divides by the wrong end's factor (bjtload.c:519), which
+            // leaves its current alone and moves its AC conductance.
+            let rkp1_vbci = kbci_vbci
+                / if self.ngspice_compatibility {
+                    1.0 + kbci
+                } else {
+                    1.0 + kbcx
+                };
             let rkp1_vbcx = -(1.0 + kbci) * kbcx_vbcx / ((kbcx + 1.0) * (kbcx + 1.0));
             let xvar1 = rkp1.ln();
             let xvar1_vbci = rkp1_vbci / rkp1;
@@ -688,7 +708,7 @@ impl Bjt {
             let vcorr_vbcx = vt * (-kbcx_vbcx - xvar1_vbcx);
             let iohm = (vrci + vcorr) / rci;
             let (quot, quot_vrci) = if self.vo > 0.0 {
-                (1.0 + vrci / self.vo, 1.0 / self.vo)
+                (1.0 + vrci.abs() / self.vo, vrci.signum() / self.vo)
             } else {
                 (1.0, 0.0)
             };

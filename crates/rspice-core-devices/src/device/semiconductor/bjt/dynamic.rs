@@ -859,15 +859,15 @@ impl Bjt {
                 Self::charge_branch(charges.qbe, d_internal, base_terminal, emitter_terminal);
         }
 
-        // ngspice's GP epi charges (bjtload.c:542-559, 714-718): QCO*Kbci
-        // joins the intrinsic B-C charge and QCO*Kbcx sits between the base
-        // and the epi node, both zero unless the epi branch is forward biased.
+        // The GP epi charges (bjtload.c:542-559, 714-718): QCO*Kbci joins the
+        // intrinsic B-C charge and QCO*Kbcx sits between the base and the epi
+        // node, wherever the epi current follows the law they belong to.
         let p = self.polarity();
         let epi = self
             .legacy_quasi_saturation()
             .filter(|_| self.qco != 0.0 && Self::series_active(self.rci))
             .map(|_| {
-                if p * (internal[IDX_VCX] - internal[IDX_VCI]) > 0.0 {
+                if self.legacy_epi_follows_kull(p * (internal[IDX_VCX] - internal[IDX_VCI])) {
                     let (kbci, kbci_vbci, kbcx, kbcx_vbcx) = self.legacy_epi_doping_factors(
                         p * (internal[IDX_VBI] - internal[IDX_VCI]),
                         p * (internal[IDX_VBI] - internal[IDX_VCX]),

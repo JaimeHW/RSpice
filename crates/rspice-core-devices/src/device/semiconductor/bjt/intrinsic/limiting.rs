@@ -534,10 +534,10 @@ impl Bjt {
         // here without a previous iterate keeps the incoming collector bias,
         // which is real information ngspice would be reading out of
         // MODEINITFLOAT.
-        // `vbcx` and `vrci` have no counterpart to zero at all — this port
-        // carries no quasi-saturation epi branch, and the promoted topology's
-        // extrinsic base node is a matrix unknown rather than a junction
-        // state, so the legacy branch set is exactly `vbe`, `vbc`, `vsub`.
+        // `vbcx` and `vrci` have no counterpart to zero: the epi node of a
+        // quasi-saturation branch and the promoted topology's extrinsic base
+        // node are matrix unknowns rather than junction states, so the legacy
+        // branch set is exactly `vbe`, `vbc`, `vsub`.
         if !previous_iterate_available {
             let raw_branches = self.legacy_nonlinear_branch_voltages(raw);
             let (_vt, vcrit, _sub_vcrit) = self.legacy_limiting_parameters(state.vrth);
