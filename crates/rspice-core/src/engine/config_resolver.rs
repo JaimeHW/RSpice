@@ -971,9 +971,9 @@ mod tests {
     }
 
     #[test]
-    fn xyce_dialect_derives_point_global_lte_when_mode_is_omitted() {
+    fn xyce_controller_derives_point_global_lte_when_mode_is_omitted() {
         let base = SimulationConfig {
-            spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             ..Default::default()
         };
         assert_eq!(
@@ -1060,6 +1060,14 @@ mod tests {
         };
 
         let resolved = resolve_simulation_config(&base, Some(&options), &overrides);
+        assert_eq!(
+            resolved.resolved_numerical_policy(),
+            crate::config::NumericalPolicy::NATIVE
+        );
+        assert_eq!(
+            resolved.resolved_transient_numerical_policy().timestep,
+            crate::config::TimestepPolicy::Xyce
+        );
         assert_eq!(
             resolved.transient_error_control,
             TransientErrorControl::NonlinearIterations
@@ -1219,6 +1227,14 @@ mod tests {
                 &SimulationConfigOverrides::default(),
             );
             assert_eq!(resolved.spice_dialect, dialect);
+            assert_eq!(
+                resolved.resolved_numerical_policy(),
+                crate::config::NumericalPolicy::NATIVE
+            );
+            assert_eq!(
+                resolved.resolved_transient_lte_reference(),
+                TransientLteReference::PredictorLocal
+            );
             assert_eq!(
                 resolved.resolved_jfet_level2_model(),
                 dialect.default_jfet_level2_model()

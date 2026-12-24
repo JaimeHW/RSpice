@@ -19571,6 +19571,7 @@ D1 D 0 DMOD
         let grid = ps.map(|t| f64::from(t) * 1.0e-12);
         let result = Engine::new(SimulationConfig {
             spice_dialect: SpiceDialect::Ngspice,
+            numerical_policy: Some(crate::config::NumericalPolicy::NGSPICE),
             integration_method: IntegrationMethod::Trapezoidal,
             locked_time_grid: Some(std::sync::Arc::new(grid.to_vec())),
             ..Default::default()
@@ -19652,6 +19653,7 @@ D1 D 0 DMOD
         ];
         let engine = Engine::new(crate::SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             integration_method: IntegrationMethod::Gear2,
             transient_initial_timestep: Some(0.5e-6),
             locked_time_grid: Some(std::sync::Arc::new(grid)),
@@ -20175,7 +20177,7 @@ D1 D 0 DMOD
     }
 
     #[test]
-    fn transient_newton_iteration_budget_follows_legacy_dialect_defaults() {
+    fn transient_newton_iteration_budget_follows_nonlinear_policy_defaults() {
         // ngspice NIiter floors every Newton call to 100 iterations.
         let mut engine = Engine::default();
         assert_eq!(
@@ -20186,7 +20188,7 @@ D1 D 0 DMOD
         assert_eq!(engine.transient_newton_iteration_budget(false), 250);
         assert_eq!(engine.transient_newton_iteration_budget(true), 128);
 
-        engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
         engine.config.transient_nonlinear_max_iterations = None;
         assert_eq!(engine.transient_newton_iteration_budget(false), 20);
         engine.config.transient_nonlinear_max_iterations = Some(7);
@@ -20586,9 +20588,12 @@ D1 D 0 DMOD
             SpiceDialect::Ngspice,
             SpiceDialect::Xyce,
         ];
-        for reference in dialects {
-            let policy = NumericalPolicy::legacy(reference);
-            let baseline = run(reference, None);
+        for policy in [
+            NumericalPolicy::NATIVE,
+            NumericalPolicy::NGSPICE,
+            NumericalPolicy::XYCE,
+        ] {
+            let baseline = run(SpiceDialect::BestAvailable, Some(policy));
             assert!(baseline.time.len() > 2);
             for source in dialects {
                 let result = run(source, Some(policy));
@@ -20618,8 +20623,8 @@ D1 D 0 DMOD
         assert!(resume(NumericalPolicy::NATIVE).is_ok());
         assert!(resume(NumericalPolicy::NGSPICE).is_err());
 
-        // Same deck and requested policy, different effective controller.
-        // The legacy default does not opt into weighted corrections.
+        // Both requests opt into weighted corrections on this deck. A change
+        // to the timestep controller still invalidates the checkpoint.
         let deck = crate::Netlist::parse(
             "resume\nV1 a 0 1\nR1 a 0 1k\n.options NONLIN-TRAN DELTAXTOL=0.15\n.end\n",
         )
@@ -20633,6 +20638,15 @@ D1 D 0 DMOD
         );
         assert!(
             explicit
+                .run_tran_resume_with_abort(&deck, &checkpoint, 1.0, 0.1, &crate::NoAbort)
+                .is_ok()
+        );
+        let changed = Engine::new(crate::SimulationConfig {
+            transient_error_control: TransientErrorControl::NonlinearIterations,
+            ..crate::SimulationConfig::default().with_numerical_policy(NumericalPolicy::NATIVE)
+        });
+        assert!(
+            changed
                 .run_tran_resume_with_abort(&deck, &checkpoint, 1.0, 0.1, &crate::NoAbort)
                 .is_err()
         );
@@ -20767,6 +20781,7 @@ D1 D 0 DMOD
         .expect("deck parses");
         let engine = Engine::new(crate::SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             transient_min_steps_between_breakpoints: Some(10),
             ..Default::default()
         });
@@ -20801,6 +20816,7 @@ D1 D 0 DMOD
                 .expect("deck parses");
         let engine = Engine::new(crate::SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             transient_error_control: TransientErrorControl::NonlinearIterations,
             ..Default::default()
         });
@@ -20821,6 +20837,7 @@ D1 D 0 DMOD
         .expect("RC deck parses");
         let base = crate::SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             transient_error_control: TransientErrorControl::NonlinearIterations,
             transient_min_steps_between_breakpoints: Some(0),
             ..Default::default()
@@ -20854,6 +20871,7 @@ D1 D 0 DMOD
         .expect("deck parses");
         let engine = Engine::new(crate::SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(crate::config::NumericalPolicy::XYCE),
             transient_error_control: TransientErrorControl::NonlinearIterations,
             transient_min_steps_between_breakpoints: Some(10),
             ..Default::default()
