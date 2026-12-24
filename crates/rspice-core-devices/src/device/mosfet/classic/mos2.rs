@@ -16,15 +16,28 @@ struct Level2SurfaceShiftBias {
     dbrgdb: Value,
 }
 
-/// The geometry and oxide terms of the same shift: the fast-surface-state
-/// factor, the oxide capacitance, the effective channel length and the
-/// depletion-width coefficient.
-#[derive(Clone, Copy)]
-struct Level2SurfaceShiftGeometry {
-    factor: Value,
-    cox: Value,
+/// What the level-2 equations take from the model, the geometry and the
+/// temperature alone.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::device::mosfet::classic) struct Level2Constants {
     effective_length: Value,
+    phi: Value,
+    sqrt_phi: Value,
+    cox: Value,
+    beta: Value,
+    /// The depletion-width coefficient.
     xd: Value,
+    /// The narrow-width factor, and one more than it.
+    factor: Value,
+    eta: Value,
+    /// The gate's onset without the charge under it.
+    flat_onset: Value,
+    /// The gate overdrive from which the mobility falls.
+    critical_gate_overdrive: Value,
+    /// The effective length below which the channel is punched through.
+    punch_through_width: Value,
+    /// Whether fast surface states carry a subthreshold current.
+    fast_surface: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +99,45 @@ impl Mosfet {
     #[inline]
     pub(in crate::device::mosfet::classic) fn level2_effective_length(&self) -> Value {
         (self.l - 2.0 * self.ld).max(1.0e-12)
+    }
+
+    pub(in crate::device::mosfet::classic) fn level2_constants(&self) -> Level2Constants {
+        let effective_length = self.level2_effective_length();
+        let effective_width = self.w.max(1.0e-18);
+        let phi = self.phi.max(1.0e-12);
+        let sqrt_phi = phi.sqrt();
+        let cox = self.cox.max(0.0);
+        let oxide_cap = cox * effective_length * effective_width;
+        let xd = self.level2_depletion_width_factor();
+        let factor = if oxide_cap > 0.0 {
+            0.125 * self.mos2_narrow_factor * 2.0 * std::f64::consts::PI * EPSSIL / oxide_cap
+                * effective_length
+        } else {
+            0.0
+        };
+        Level2Constants {
+            effective_length,
+            phi,
+            sqrt_phi,
+            cox,
+            beta: self.kp * effective_width / effective_length * self.multiplicity,
+            xd,
+            factor,
+            eta: 1.0 + factor,
+            // The signed card VTO, as N_DEV_MOSFET2.C:3037.
+            flat_onset: self.polarity() * (self.vto - self.polarity() * self.gamma * sqrt_phi),
+            critical_gate_overdrive: if cox > 0.0 {
+                self.mos2_crit_field * 100.0 * EPSSIL / cox
+            } else {
+                Value::INFINITY
+            },
+            punch_through_width: if self.mos2_substrate_doping == 0.0 {
+                0.25e-6
+            } else {
+                xd * self.pb.max(1.0e-12).sqrt()
+            },
+            fast_surface: self.mos2_fast_surface_state_density != 0.0 && oxide_cap > 0.0,
+        }
     }
 
     #[inline]
@@ -160,7 +212,8 @@ impl Mosfet {
         vds: Value,
         vbs: Value,
     ) -> (Value, MosRegion, Value, Value, Value, Value) {
-        self.level2_operating_point_with_evaluation(vgs, vds, vbs).0
+        self.level2_operating_point_with_evaluation(vgs, vds, vbs, &self.level2_constants())
+            .0
     }
 
     /// [`Self::level2_operating_point`] with the evaluation it linearized.
@@ -170,6 +223,7 @@ impl Mosfet {
         vgs: Value,
         vds: Value,
         vbs: Value,
+        constants: &Level2Constants,
     ) -> (
         (Value, MosRegion, Value, Value, Value, Value),
         Mos2Evaluation,
@@ -185,7 +239,8 @@ impl Mosfet {
         let lvbs = if mode > 0.0 { vbs_m } else { vbd_m };
         let lvgs = if mode > 0.0 { vgs_m } else { vgd_m };
 
-        let (forward, forward_eval) = self.level2_forward_operating_point(lvgs, lvds, lvbs);
+        let (forward, forward_eval) =
+            self.level2_forward_operating_point(lvgs, lvds, lvbs, constants);
         let (gm, gds, gmb, gss) =
             Self::terminal_channel_derivatives(mode < 0.0, forward.gm, forward.gds, forward.gmb);
         let sanitize = |value: Value| if value.is_finite() { value } else { 0.0 };
@@ -239,7 +294,7 @@ impl Mosfet {
         let lvbs = if mode > 0.0 { vbs_m } else { vbd_m };
         let lvgs = if mode > 0.0 { vgs_m } else { vgd_m };
 
-        let forward = self.level2_forward_evaluate(lvgs, lvds, lvbs);
+        let forward = self.level2_forward_evaluate(lvgs, lvds, lvbs, &self.level2_constants());
         Mos2Evaluation {
             id: p * mode * forward.id,
             region: forward.region,
@@ -389,21 +444,32 @@ impl Mosfet {
         (-dfundg / dfunds, -dfundb / dfunds)
     }
 
-    fn level2_forward_evaluate(&self, lvgs: Value, lvds: Value, lvbs: Value) -> Mos2Evaluation {
-        let effective_length = self.level2_effective_length();
-        let effective_width = self.w.max(1.0e-18);
-        let phi = self.phi.max(1.0e-12);
-        let sqrt_phi = phi.sqrt();
+    fn level2_forward_evaluate(
+        &self,
+        lvgs: Value,
+        lvds: Value,
+        lvbs: Value,
+        constants: &Level2Constants,
+    ) -> Mos2Evaluation {
+        let &Level2Constants {
+            effective_length,
+            phi,
+            sqrt_phi,
+            cox,
+            beta,
+            xd,
+            factor,
+            eta,
+            flat_onset,
+            critical_gate_overdrive,
+            punch_through_width,
+            fast_surface,
+        } = constants;
         // Xyce retains the signed `tPhi-lvbs` value in the MOS2 equations.
         // The positive-body branch evaluates `sarg` with its rational form,
         // so clamping this term to zero changes the VMAX root and the
         // subthreshold current for forward-biased body junctions.
         let phi_min_vbs = phi - lvbs;
-        let cox = self.cox.max(0.0);
-        let oxide_cap = cox * effective_length * effective_width;
-        let beta = self.kp * effective_width / effective_length * self.multiplicity;
-        let xd = self.level2_depletion_width_factor();
-        let t_vbi = self.vto - self.polarity() * self.gamma * sqrt_phi;
 
         let sarg = if lvbs <= 0.0 {
             phi_min_vbs.sqrt()
@@ -427,14 +493,7 @@ impl Mosfet {
             -0.5 * barg * barg / (phi * sqrt_phi)
         };
 
-        let factor = if oxide_cap > 0.0 {
-            0.125 * self.mos2_narrow_factor * 2.0 * std::f64::consts::PI * EPSSIL / oxide_cap
-                * effective_length
-        } else {
-            0.0
-        };
-        let eta = 1.0 + factor;
-        let vbin = self.polarity() * t_vbi + factor * phi_min_vbs;
+        let vbin = flat_onset + factor * phi_min_vbs;
 
         let (gamasd, dgddvb) = self.level2_short_channel_gamma_with_body_derivative(
             sarg,
@@ -447,7 +506,6 @@ impl Mosfet {
         let mut von = vbin + gamasd * sarg;
         let mut vdsat = 0.0;
 
-        let fast_surface = self.mos2_fast_surface_state_density != 0.0 && oxide_cap > 0.0;
         let mut argg = 0.0;
         if fast_surface {
             if let Some((delta_von, surface_argg)) =
@@ -469,11 +527,6 @@ impl Mosfet {
         let sarg3 = sarg * sarg * sarg;
         let body = barg * barg * barg - sarg3;
 
-        let critical_gate_overdrive = if cox > 0.0 {
-            self.mos2_crit_field * 100.0 * EPSSIL / cox
-        } else {
-            Value::INFINITY
-        };
         let ufact = if vgst > critical_gate_overdrive && critical_gate_overdrive > 0.0 {
             (critical_gate_overdrive / vgst).powf(self.mos2_crit_field_exp)
         } else {
@@ -556,10 +609,6 @@ impl Mosfet {
         }
         let xleff = effective_length * clfact;
         let deltal = xlamda * lvds * effective_length;
-        let mut punch_through_width = xd * self.pb.max(1.0e-12).sqrt();
-        if self.mos2_substrate_doping == 0.0 {
-            punch_through_width = 0.25e-6;
-        }
         if xleff < punch_through_width {
             let xld = effective_length - punch_through_width;
             let denom = 1.0 + (deltal - xld) / punch_through_width;
@@ -610,23 +659,28 @@ impl Mosfet {
         lvgs: Value,
         lvds: Value,
         lvbs: Value,
+        constants: &Level2Constants,
     ) -> (Mos2ForwardOperatingPoint, Mos2Evaluation) {
+        let &Level2Constants {
+            effective_length,
+            phi,
+            sqrt_phi,
+            beta,
+            xd,
+            factor,
+            eta,
+            flat_onset,
+            critical_gate_overdrive,
+            punch_through_width,
+            fast_surface,
+            ..
+        } = constants;
         let lvgs = Dual3::variable(lvgs, 0);
         let lvds = Dual3::variable(lvds, 1);
         let lvbs = Dual3::variable(lvbs, 2);
-        let effective_length = self.level2_effective_length();
-        let effective_width = self.w.max(1.0e-18);
-        let phi = self.phi.max(1.0e-12);
-        let sqrt_phi = phi.sqrt();
         // Keep the signed Xyce `tPhi-lvbs` term; only the branch-selected
         // square-root arguments below are guarded where a root is required.
         let phi_min_vbs = Dual3::constant(phi) - lvbs;
-        let cox = self.cox.max(0.0);
-        let oxide_cap = cox * effective_length * effective_width;
-        let beta = self.kp * effective_width / effective_length * self.multiplicity;
-        let xd = self.level2_depletion_width_factor();
-        // The signed card VTO, as the current above and N_DEV_MOSFET2.C:3037.
-        let t_vbi = self.vto - self.polarity() * self.gamma * sqrt_phi;
 
         let sarg = if lvbs.value <= 0.0 {
             phi_min_vbs.sqrt()
@@ -650,20 +704,12 @@ impl Mosfet {
             -0.5 * barg.value * barg.value / (phi * sqrt_phi)
         };
 
-        let factor = if oxide_cap > 0.0 {
-            0.125 * self.mos2_narrow_factor * 2.0 * std::f64::consts::PI * EPSSIL / oxide_cap
-                * effective_length
-        } else {
-            0.0
-        };
-        let eta = 1.0 + factor;
-        let vbin = self.polarity() * t_vbi + factor * phi_min_vbs;
+        let vbin = flat_onset + factor * phi_min_vbs;
 
         let gamasd = self.level2_short_channel_gamma_dual(sarg, barg, effective_length, xd);
         let mut von = vbin + gamasd * sarg;
         let mut vdsat = Dual3::constant(0.0);
 
-        let fast_surface = self.mos2_fast_surface_state_density != 0.0 && oxide_cap > 0.0;
         let mut argg = Dual3::constant(0.0);
         if fast_surface {
             if let Some((delta_von, surface_argg)) = self.level2_fast_surface_state_shift_dual(
@@ -676,12 +722,7 @@ impl Mosfet {
                     dsrgdb,
                     dbrgdb,
                 },
-                Level2SurfaceShiftGeometry {
-                    factor,
-                    cox,
-                    effective_length,
-                    xd,
-                },
+                constants,
             ) {
                 von = von + delta_von;
                 argg = surface_argg;
@@ -697,11 +738,6 @@ impl Mosfet {
         let sarg3 = sarg * sarg * sarg;
         let body = barg * barg * barg - sarg3;
 
-        let critical_gate_overdrive = if cox > 0.0 {
-            self.mos2_crit_field * 100.0 * EPSSIL / cox
-        } else {
-            Value::INFINITY
-        };
         let ufact = if vgst.value > critical_gate_overdrive && critical_gate_overdrive > 0.0 {
             (critical_gate_overdrive / vgst).powf(self.mos2_crit_field_exp)
         } else {
@@ -862,10 +898,6 @@ impl Mosfet {
         }
         let xleff = effective_length * clfact;
         let deltal = xlamda * lvds * effective_length;
-        let mut punch_through_width = xd * self.pb.max(1.0e-12).sqrt();
-        if self.mos2_substrate_doping == 0.0 {
-            punch_through_width = 0.25e-6;
-        }
         if xleff.value < punch_through_width {
             let xld = effective_length - punch_through_width;
             let denom = 1.0 + (deltal - xld) / punch_through_width;
@@ -885,7 +917,7 @@ impl Mosfet {
 
         let beta1 = beta * ufact / clfact.max_const(1.0e-12);
         if lvds.value <= 1.0e-10 {
-            let gds = if self.mos2_fast_surface_state_density != 0.0 && oxide_cap != 0.0 {
+            let gds = if fast_surface {
                 if lvgs.value <= von.value {
                     // mos2load.c:918: the weak-inversion conductance decays
                     // below von like the subthreshold current does.
@@ -1186,7 +1218,7 @@ impl Mosfet {
         gamasd: Dual3,
         sarg: Dual3,
         bias: Level2SurfaceShiftBias,
-        geometry: Level2SurfaceShiftGeometry,
+        constants: &Level2Constants,
     ) -> Option<(Dual3, Dual3)> {
         let Level2SurfaceShiftBias {
             barg,
@@ -1195,12 +1227,15 @@ impl Mosfet {
             dsrgdb,
             dbrgdb,
         } = bias;
-        let Level2SurfaceShiftGeometry {
-            factor,
-            cox,
+        let &Level2Constants {
             effective_length,
+            phi,
+            sqrt_phi,
+            cox,
             xd,
-        } = geometry;
+            factor,
+            ..
+        } = constants;
         if self.mos2_fast_surface_state_density == 0.0 || cox <= 0.0 {
             return None;
         }
@@ -1228,8 +1263,6 @@ impl Mosfet {
             // through the short-channel gamma and depletion-width terms.
             // Preserve those canonical first derivatives so transient
             // Newton steps see the same threshold sensitivity as Xyce.
-            let phi = self.phi.max(1.0e-12);
-            let sqrt_phi = phi.sqrt();
             let phi_min_vbs = phi - lvbs;
             let d2sdb2 = if lvbs <= 0.0 {
                 0.5 * dsrgdb / phi_min_vbs
@@ -1482,12 +1515,13 @@ mod tests {
             for vbin_cutoff in [true, false] {
                 mos.set_level2_vbin_cutoff(vbin_cutoff);
                 let p = mos.polarity();
+                let constants = mos.level2_constants();
                 for gate in (0..25).map(|step| -1.0 + 0.25 * step as Value) {
                     for &drain in &drains {
                         for body in [-3.0, -1.1, -0.2, 0.0, 0.3] {
                             let (vgs, vds, vbs) = (p * gate, p * drain, p * body);
-                            let (_, carried) =
-                                mos.level2_operating_point_with_evaluation(vgs, vds, vbs);
+                            let (_, carried) = mos
+                                .level2_operating_point_with_evaluation(vgs, vds, vbs, &constants);
                             let scalar = mos.level2_evaluate(vgs, vds, vbs);
                             let bias = (vgs, vds, vbs);
                             assert_eq!(carried.id.to_bits(), scalar.id.to_bits(), "{bias:?}");

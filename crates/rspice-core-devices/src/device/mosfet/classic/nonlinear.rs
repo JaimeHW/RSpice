@@ -295,8 +295,17 @@ impl Mosfet {
         let mut onset = None;
         let (id, region, gm, gds, gmb, gss, id_eq) =
             if self.level == 2 && self.legacy_bsim_model.is_none() {
-                let (operating_point, evaluation) =
-                    self.level2_operating_point_with_evaluation(eval_vgs, eval_vds, eval_vbs);
+                let found;
+                let level2 = match constants.and_then(|constants| constants.level2.as_ref()) {
+                    Some(level2) => level2,
+                    None => {
+                        found = self.level2_constants();
+                        &found
+                    }
+                };
+                let (operating_point, evaluation) = self
+                    .level2_operating_point_with_evaluation(eval_vgs, eval_vds, eval_vbs, level2);
+                onset = Some((evaluation.von, evaluation.vdsat));
                 self.remember_level2_bias_state(eval_vgs, eval_vds, eval_vbs, &evaluation);
                 self.with_equivalent_current(eval_vgs, eval_vds, eval_vbs, operating_point)
             } else if let Some(constants) = constants {

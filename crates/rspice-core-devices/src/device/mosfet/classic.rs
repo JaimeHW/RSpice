@@ -25,7 +25,7 @@ mod current;
 mod junctions;
 mod meyer;
 mod mos2;
-use mos2::Level2BiasState;
+use mos2::{Level2BiasState, Level2Constants};
 mod mos3;
 mod nonlinear;
 mod operating_point;
@@ -132,6 +132,8 @@ pub struct ClassicMosTransientConstants {
     drain_body_vcrit: Value,
     oxide_capacitance_total: Value,
     overlap_capacitances: (Value, Value, Value),
+    /// Of a level 2 transistor.
+    level2: Option<Level2Constants>,
 }
 
 impl ClassicMosTransientConstants {

@@ -365,6 +365,7 @@ impl Mosfet {
             drain_body_vcrit: self.body_junction_vcrit(drain_body_isat),
             oxide_capacitance_total: self.oxide_capacitance_total(),
             overlap_capacitances: self.overlap_capacitances(),
+            level2: (self.level == 2).then(|| self.level2_constants()),
         }
     }
 
