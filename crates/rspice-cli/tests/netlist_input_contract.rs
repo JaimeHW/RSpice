@@ -364,6 +364,7 @@ fn same_resolved_rlc_and_solver_give_identical_accepted_points() {
     };
     // Leave every solver setting, including TMAX and tolerances, unstated.
     let native = run("rspice", "rspice", "");
+    check_rlc_waveform(&native);
     for profile in ["rspice", "ngspice", "xyce", "ltspice", "qspice"] {
         assert_eq!(run(profile, "", ""), native, "{profile} default");
     }
@@ -453,4 +454,36 @@ fn transient_receipt_explains_independent_analysis_controls() {
     assert_eq!(n["transient"]["newton_reltol_origin"], "nonlin_tran");
     assert_eq!(n["transient"]["nonlinear"], "Xyce");
     assert_eq!(settings["hdl"]["event_rounding"], "Floor");
+}
+
+/// Exact zero-state response of the 1 kΩ, 1 mH, 100 nF series circuit
+/// driven by sin(2π × 10 kHz × t). The two real poles cancel the
+/// particular solution's initial voltage and derivative.
+fn check_rlc_waveform(points: &[String]) {
+    let (r, l, c) = (1e3_f64, 1e-3_f64, 100e-9_f64);
+    let omega = std::f64::consts::TAU * 10e3;
+    let x = 1.0 - l * c * omega * omega;
+    let y = r * c * omega;
+    let denom = x * x + y * y;
+    let (re, im) = (x / denom, -y / denom);
+    let split = (r * r - 4.0 * l / c).sqrt();
+    let (p, q) = ((-r + split) / (2.0 * l), (-r - split) / (2.0 * l));
+    let a = (q * im - omega * re) / (p - q);
+    let b = -im - a;
+    let mut peak_error: f64 = 0.0;
+    let mut end = 0.0;
+    for point in points {
+        let (t, v) = point.split_once(',').unwrap();
+        let t: f64 = t.parse().unwrap();
+        let v: f64 = v.parse().unwrap();
+        let expected =
+            re * (omega * t).sin() + im * (omega * t).cos() + a * (p * t).exp() + b * (q * t).exp();
+        assert!(t.is_finite() && v.is_finite() && t >= end);
+        end = t;
+        peak_error = peak_error.max((v - expected).abs());
+    }
+    assert!((end - 100e-6).abs() < 1e-15);
+    // Keep the entire waveform within one microvolt of the analytic
+    // solution on this grid, including the startup boundary layer.
+    assert!(peak_error < 1e-6, "peak RLC error {peak_error:e} V");
 }
