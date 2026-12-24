@@ -3251,43 +3251,15 @@ impl Vdmos {
         self.d1_temperature_adjusted_junction_terms().0
     }
 
+    /// Depletion charge and capacitance of the body diode, with the junction
+    /// voltage of the device's own temperature on both sides of `FC·VJ`, as
+    /// LTspice and ngspice take it. With the nominal one below that voltage
+    /// the charge steps there at every other temperature, and no time step
+    /// can carry a finite current across a step of charge.
     #[inline]
     fn d1_depletion_charge_and_capacitance(&self, vd: Value) -> (Value, Value) {
-        let (adjusted_potential, adjusted_capacitance) =
-            self.d1_temperature_adjusted_junction_terms();
-        let c0 = adjusted_capacitance.max(0.0);
-        if c0 == 0.0 {
-            return (0.0, 0.0);
-        }
-
-        let nominal_potential = self.d1_vj.max(1.0e-12);
-        let grading = self.d1_m;
-        let fc = self.d1_fc.clamp(0.0, 0.999_999_999_999);
-        let depletion_corner = fc * adjusted_potential;
-        if vd < depletion_corner {
-            let arg = (1.0 - vd / nominal_potential).max(1.0e-18);
-            let scaling = Self::junction_depletion_scaling(arg, grading);
-            let log_arg = Self::junction_depletion_log_arg(vd, nominal_potential, arg);
-            let charge =
-                Self::junction_depletion_charge_term(c0, nominal_potential, grading, log_arg);
-            return (charge, (c0 * scaling).max(0.0));
-        }
-
-        let f2_denominator = (1.0 - fc).powf(1.0 + grading).max(1.0e-18);
-        let f3 = 1.0 - fc * (1.0 + grading);
-        let t_f1 = if (1.0 - grading).abs() < 1.0e-12 {
-            -adjusted_potential * (1.0 - fc).max(1.0e-18).ln()
-        } else {
-            adjusted_potential * (1.0 - (1.0 - fc).powf(1.0 - grading)) / (1.0 - grading)
-        };
-        let c0_over_f2 = c0 / f2_denominator;
-        let charge = c0 * t_f1
-            + c0_over_f2
-                * (f3 * (vd - depletion_corner)
-                    + (grading / (nominal_potential + nominal_potential))
-                        * (vd * vd - depletion_corner * depletion_corner));
-        let capacitance = c0_over_f2 * (f3 + grading * vd / nominal_potential);
-        (charge, capacitance.max(0.0))
+        let (potential, c0) = self.d1_temperature_adjusted_junction_terms();
+        Self::junction_component_charge_and_capacitance(c0, potential, self.d1_m, self.d1_fc, vd)
     }
 
     #[inline]
@@ -4423,6 +4395,46 @@ mod tests {
         // From zero on it grows by RQ/VQ per volt; below zero it is RD.
         assert!((resistance(1.0e-9, 0.0) - 0.3).abs() < 1.0e-8);
         assert!((resistance(-0.05, 0.0) - 0.3).abs() < 1.0e-12);
+    }
+
+    /// LTspice and ngspice-46, `.ac` at 1 MHz of `VDMOS(CJO=1n VJ=1 M=0.5
+    /// FC=0.5)` at 150 C: 0.4196 and 0.7423 nF at 5 and 1 V from drain to
+    /// source, 1.3379 nF at -0.3 V, 1.5544 at -0.45 V and 1.8166 at -0.6 V.
+    #[test]
+    fn a_hot_body_diode_stores_its_charge_without_a_step() {
+        let params = HashMap::from([
+            ("CJO".to_string(), 1.0e-9),
+            ("VJ".to_string(), 1.0),
+            ("M".to_string(), 0.5),
+            ("FC".to_string(), 0.5),
+        ]);
+        let mut vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
+            .with_params(&params, SpiceDialect::Ngspice);
+        vdmos.set_temperature(423.15, 300.15);
+
+        for (vd, nanofarads) in [
+            (-5.0, 0.4196),
+            (-1.0, 0.7423),
+            (0.3, 1.3379),
+            (0.45, 1.5544),
+            (0.6, 1.8166),
+        ] {
+            let (_, capacitance) = vdmos.d1_depletion_charge_and_capacitance(vd);
+            assert!(
+                (1.0e9 * capacitance - nanofarads).abs() < 1.0e-4,
+                "C at {vd} V: {capacitance:e}"
+            );
+        }
+
+        let knee = 0.5 * vdmos.d1_temperature_adjusted_junction_potential();
+        let (below, _) = vdmos.d1_depletion_charge_and_capacitance(knee - 1.0e-9);
+        let (above, capacitance) = vdmos.d1_depletion_charge_and_capacitance(knee + 1.0e-9);
+        let expected = 2.0e-9 * capacitance;
+        assert!(
+            (above - below - expected).abs() < 1.0e-3 * expected,
+            "charge moves by {:e} C over 2 nV at the knee, expected {expected:e}",
+            above - below
+        );
     }
 
     #[test]
