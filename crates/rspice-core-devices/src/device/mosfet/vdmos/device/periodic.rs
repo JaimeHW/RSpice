@@ -213,8 +213,7 @@ impl Vdmos {
             }
         };
         if self.rd > 1e-12 {
-            let forward = self.polarity() * vds >= 0.0;
-            linear(d, di, self.drain_conductance_at(solution, forward));
+            linear(d, di, self.drain_conductance_at(solution));
         }
         linear(d, s, self.drain_source_conductance().max(0.0));
         if self.gmin_loading.loads_in(true) {

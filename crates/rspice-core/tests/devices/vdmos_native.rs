@@ -3442,6 +3442,47 @@ fn rg_drops_the_gate_drive_between_the_terminal_and_the_internal_gate() {
     }
 }
 
+/// Turning this switch off, the discharged gate pulls the internal drain
+/// below the internal source while the drain terminal stands 40 mV above the
+/// source. ngspice-46 switches the `RQ` part of the drift resistance on in one
+/// step as the channel turns forward again, and stops there with "Timestep too
+/// small; time = 1.99426e-09; trouble with node m1#drain".
+#[test]
+fn a_switch_with_quasi_saturation_turns_off_while_its_channel_reverses() {
+    for (gate_resistance, quasi_saturation) in [
+        (35, "RQ=5 VQ=1"),
+        (10, "RQ=5 VQ=1"),
+        (35, "RQ=1 VQ=1"),
+        (35, "RQ=20 VQ=1"),
+    ] {
+        let deck = format!(
+            "Switch-off\n\
+             VDD vdd 0 30\nRL vdd d 150\n\
+             VIN in 0 PULSE(10 0 1n 1n 1n 1u 2u)\nRG in g {gate_resistance}\n\
+             M1 d g 0 sw\n\
+             .model sw VDMOS(VTO=2 KP=0.3 RD=0.3 RS=0.3 CGS=20p CGDMAX=100p\n\
+             + CGDMIN=3p A=1.6 CJO=25p IS=1p {quasi_saturation})\n\
+             .tran 0.1n 40n\n.end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("switch-off deck parses");
+        let result = Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 40e-9, 0.1e-9)
+            .unwrap_or_else(|error| panic!("{quasi_saturation}, RG={gate_resistance}: {error}"));
+        let waveform = |name: &str| result.try_voltage_waveform_named(name).expect(name);
+        let (drain, channel_drain, channel_source) =
+            (waveform("d"), waveform("M1.__dint"), waveform("M1.__sint"));
+        assert!(
+            (0..drain.len()).any(|k| drain[k] > 0.0 && channel_drain[k] < channel_source[k]),
+            "{quasi_saturation}, RG={gate_resistance}: the channel reverses under a positive drain"
+        );
+        let end = *drain.last().expect("a last row");
+        assert!(
+            (end - 30.0).abs() < 1e-3,
+            "{quasi_saturation}, RG={gate_resistance}: the switch is off at 40 ns, V(d) = {end}"
+        );
+    }
+}
+
 #[test]
 fn rg_sets_a_vdmos_switching_time_as_qspice_does() {
     // 0 -> 10 V in 5 ns at 100 ns, through RX into the gate; the drain at

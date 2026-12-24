@@ -1836,8 +1836,7 @@ impl Vdmos {
         self.ngspice_qs_given && !self.xyce_level18
     }
 
-    /// Conductance of the series drain resistor at `voltages`, whose channel
-    /// runs in forward mode when `forward`.
+    /// Conductance of the series drain resistor at `voltages`.
     ///
     /// Without quasi-saturation it is `1/RD`. With it, ngspice makes the
     /// drift resistance depend on the external drain-source voltage in
@@ -1845,12 +1844,19 @@ impl Vdmos {
     /// `rd = RD + RQ·vds/(vds + |VQ|)`, with `1/RD` again in reverse mode or
     /// where that law leaves no positive resistance. The resistor's thermal
     /// noise uses its value at the solution.
+    ///
+    /// ngspice takes the mode from the channel, inside the series resistances.
+    /// A gate that is discharged fast can hold the channel reversed while the
+    /// external voltage is still positive, and the resistance would jump as
+    /// the channel turns forward: a time step that ends inside the jump has no
+    /// solution. The external voltage's own sign decides here, where the added
+    /// part is zero. An operating point has both signs alike.
     /// ngspice also adds `GMIN` here; beside a conductance of at least
     /// `1/(RD + RQ)` that is a relative change below 1e-9 for any drain
     /// resistance under 1 kΩ, and it is left out.
-    fn drain_conductance_at(&self, voltages: &[Value], forward: bool) -> Value {
-        if self.uses_ngspice_quasi_saturation() && forward {
-            let vds = self.polarity() * self.external_drain_source_voltage(voltages);
+    fn drain_conductance_at(&self, voltages: &[Value]) -> Value {
+        let vds = self.polarity() * self.external_drain_source_voltage(voltages);
+        if self.uses_ngspice_quasi_saturation() && vds > 0.0 {
             let rd = self.rd + self.rq * (vds / (vds + self.vq.abs()));
             if rd > 0.0 {
                 return 1.0 / rd;
@@ -1867,24 +1873,19 @@ impl Vdmos {
     /// operating point it converges to is the same, but its small-signal
     /// output conductance is too high: at `RQ=2 VQ=1` it is 0.733 S where the
     /// slope of its own DC curve is 0.461 S.
-    fn drift_resistance_transconductance(
-        &self,
-        voltages: &[Value],
-        forward: bool,
-        drop: Value,
-    ) -> Value {
+    fn drift_resistance_transconductance(&self, voltages: &[Value], drop: Value) -> Value {
+        let vds = self.polarity() * self.external_drain_source_voltage(voltages);
         if !(self.differentiates_drift_resistance
             && self.uses_ngspice_quasi_saturation()
-            && forward)
+            && vds > 0.0)
         {
             return 0.0;
         }
-        let vds = self.polarity() * self.external_drain_source_voltage(voltages);
         let reach = vds + self.vq.abs();
         if self.rd + self.rq * (vds / reach) <= 0.0 {
             return 0.0;
         }
-        let conductance = self.drain_conductance_at(voltages, forward);
+        let conductance = self.drain_conductance_at(voltages);
         -self.polarity() * drop * conductance * conductance * self.rq * self.vq.abs()
             / (reach * reach)
     }
@@ -1926,14 +1927,13 @@ impl Vdmos {
         );
         // `vdmosnoi.c` takes RD's thermal noise from the drain conductance
         // the last load left, which under quasi-saturation is bias-dependent.
-        let forward = self.polarity() * vds >= 0.0;
         let d1_node = self.d1_prime_node();
         VdmosNoiseOperatingPoint {
             drain_resistor: (self.rd > 1e-12 && drain_prime != drain_drift).then(|| {
                 (
                     drain_drift,
                     drain_prime,
-                    1.0 / self.drain_conductance_at(solution, forward),
+                    1.0 / self.drain_conductance_at(solution),
                 )
             }),
             source_resistor: (self.rs > 1e-12 && source_prime != self.source).then_some((
@@ -3529,8 +3529,7 @@ impl Vdmos {
             Self::stamp_direct_rhs(rhs, d, dd, ieq);
         }
         if self.rd > 1e-12 && di != dd {
-            let forward = self.polarity() * vds_int >= 0.0;
-            let gd = self.drain_conductance_at(voltages, forward);
+            let gd = self.drain_conductance_at(voltages);
             Self::stamp_direct_conductance(matrix, dd, di, gd);
         }
         Self::stamp_direct_conductance(matrix, d, s, self.drain_source_conductance());
@@ -3887,13 +3886,12 @@ impl Vdmos {
             matrix.stamp_rhs(dd, ieq);
         }
         if self.rd > 1e-12 && di != dd {
-            let forward = self.polarity() * eval_vds >= 0.0;
-            let gd = self.drain_conductance_at(voltages, forward);
+            let gd = self.drain_conductance_at(voltages);
             matrix.stamp(dd, dd, gd);
             matrix.stamp(dd, di, -gd);
             matrix.stamp(di, dd, -gd);
             matrix.stamp(di, di, gd);
-            let slope = self.drift_resistance_transconductance(voltages, forward, vdd - vdi);
+            let slope = self.drift_resistance_transconductance(voltages, vdd - vdi);
             if slope != 0.0 {
                 let ieq = -slope * self.external_drain_source_voltage(voltages);
                 matrix.stamp(dd, d, slope);
@@ -4395,6 +4393,36 @@ mod tests {
             vdmos.kp,
             0.65 * (4.0_f64 / 3.0).powf(-1.5),
         );
+    }
+
+    /// The drift resistance under quasi-saturation does not depend on which
+    /// way the channel conducts, and grows from `RD` without a step.
+    #[test]
+    fn a_drift_resistance_does_not_jump_where_the_channel_reverses() {
+        let params = HashMap::from([
+            ("VTO".to_string(), 2.0),
+            ("KP".to_string(), 0.3),
+            ("RD".to_string(), 0.3),
+            ("RS".to_string(), 0.3),
+            ("RQ".to_string(), 5.0),
+            ("VQ".to_string(), 1.0),
+        ]);
+        let mut vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
+            .with_params(&params, SpiceDialect::Ngspice);
+        vdmos.set_internal_nodes(4, 5);
+
+        // The drain stands 50 mV above the source, the channel 1 nV to either
+        // side of zero.
+        let resistance = |vds: f64, channel: f64| {
+            1.0 / vdmos.drain_conductance_at(&[vds, 8.0, 0.0, channel, 0.0])
+        };
+        let expected = 0.3 + 5.0 * 0.05 / 1.05;
+        assert!((resistance(0.05, 1.0e-9) - expected).abs() < 1.0e-12);
+        assert!((resistance(0.05, -1.0e-9) - expected).abs() < 1.0e-12);
+
+        // From zero on it grows by RQ/VQ per volt; below zero it is RD.
+        assert!((resistance(1.0e-9, 0.0) - 0.3).abs() < 1.0e-8);
+        assert!((resistance(-0.05, 0.0) - 0.3).abs() < 1.0e-12);
     }
 
     #[test]
