@@ -60,6 +60,7 @@ mod command_parsers;
 mod commands;
 pub(crate) mod dialect;
 mod forward_params;
+mod literal_warnings;
 mod option_names;
 mod root_redefinitions;
 mod root_scans;

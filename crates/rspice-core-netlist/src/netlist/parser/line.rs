@@ -847,8 +847,8 @@ pub(super) fn parse_line(
     context: ParseLineContext<'_>,
 ) -> Result<(), ParseWithAbortError> {
     if context.parameter_direction.is_none()
-        && let Some(element) =
-            parse_literal_resistor(line, params).or_else(|| parse_literal_diode(line))
+        && let Some(element) = parse_literal_resistor(line, params, line_num, context.diagnostics)
+            .or_else(|| parse_literal_diode(line))
     {
         elements.push(element);
         return Ok(());
@@ -986,6 +986,9 @@ pub(super) fn parse_line(
                 },
                 abort,
             );
+            if parsed.is_ok() {
+                stream.emit_literal_notes(diagnostics);
+            }
             return cancellation.finish(parsed);
         }
         'R' => parse_resistor(
@@ -1245,6 +1248,9 @@ pub(super) fn parse_line(
         && let Some(label) = label
     {
         label.commit();
+    }
+    if parsed.is_ok() {
+        stream.emit_literal_notes(diagnostics);
     }
     cancellation.finish(parsed)
 }

@@ -2103,16 +2103,17 @@ pub(super) fn expect_value_capturing_direction(
         TokenKind::Number(v) => {
             let v = stream
                 .numeric_literal(&stream.peek().lexeme, *v, params)
-                .map_err(|error| ParseError::InvalidValue(error.to_string()))?
-                * sign;
+                .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
+            stream.note_literal(line_num, Some(v));
             stream.advance();
-            Ok(v)
+            Ok(v * sign)
         }
         TokenKind::Expression(expr) => {
             let expr = expr.clone();
             let value = stream
                 .numeric_expression_capturing_direction(&expr, params, direction.as_deref_mut())
                 .map_err(|e| ParseError::InvalidValue(e.to_string()))?;
+            stream.note_literal(line_num, Some(value));
             stream.advance();
             if let Some(direction) = direction {
                 *direction = std::mem::replace(direction, Ok(0.0.into())).map(|value| value * sign);
@@ -2145,6 +2146,7 @@ pub(super) fn expect_value_capturing_direction(
                 let v = stream
                     .numeric_literal(s, v, params)
                     .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
+                stream.note_literal(line_num, Some(v));
                 stream.advance();
                 Ok(v * sign)
             } else if stream.binding_numeric_values() {

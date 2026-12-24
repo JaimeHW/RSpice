@@ -13,7 +13,12 @@ use crate::netlist::{
 /// a literal and nothing follows it, the form every resistor of a generated
 /// or extracted deck takes. Any other spelling returns `None` for
 /// [`parse_resistor`] to read through the token stream.
-pub(super) fn parse_literal_resistor(line: &str, params: &ParamContext) -> Option<Element> {
+pub(super) fn parse_literal_resistor(
+    line: &str,
+    params: &ParamContext,
+    line_num: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+) -> Option<Element> {
     use crate::netlist::lexer::{is_xyce_device_name, single_token};
 
     if !line.starts_with(['R', 'r']) {
@@ -48,6 +53,7 @@ pub(super) fn parse_literal_resistor(line: &str, params: &ParamContext) -> Optio
         _ => None,
     };
     let nodes = vec![node(node_pos)?, node(node_neg)?];
+    let spelling = value;
     let value = match single_token(value)? {
         TokenKind::Number(value) => value,
         TokenKind::Ident(value) if params.get(&value).is_none() => {
@@ -55,6 +61,9 @@ pub(super) fn parse_literal_resistor(line: &str, params: &ParamContext) -> Optio
         }
         _ => return None,
     };
+    if let Some(note) = literal_warnings::warning(spelling, Some(value), line_num) {
+        diagnostics.push(note);
+    }
     Some(Element {
         name,
         kind: ElementKind::Resistor {
@@ -174,6 +183,7 @@ pub(super) fn parse_resistor(
                 consume_passive_unit_word(stream, PASSIVE_RESISTOR_UNITS);
             }
             TokenKind::Expression(_) => {
+                stream.note_literal(line_num, None);
                 if let Some(expr) = take_value_expression_string(stream, params) {
                     if !defer_simple_param_refs && let Some(resolved) = params.get(&expr) {
                         value = Some(resolved);
@@ -238,6 +248,7 @@ pub(super) fn parse_resistor(
                         }
                     }
                 } else if let Ok(v) = crate::netlist::lexer::parse_spice_value(&ident) {
+                    stream.note_literal(line_num, Some(v));
                     stream.advance();
                     value = Some(v);
                 } else {
@@ -12261,7 +12272,8 @@ mod literal_resistor_tests {
             "R3\ta  b 5MEG",
             "R4 2b c 10",
         ] {
-            let read = parse_literal_resistor(card, &params).expect("plain card");
+            let read =
+                parse_literal_resistor(card, &params, 1, &mut Vec::new()).expect("plain card");
             let parsed = through_the_token_parser(card, &params);
             assert_eq!(read.name, parsed.name, "{card}");
             assert_eq!(read.nodes, parsed.nodes, "{card}");
@@ -12284,7 +12296,10 @@ mod literal_resistor_tests {
             "C1 a b 1k",
             " R1 a b 1k",
         ] {
-            assert!(parse_literal_resistor(card, &params).is_none(), "{card}");
+            assert!(
+                parse_literal_resistor(card, &params, 1, &mut Vec::new()).is_none(),
+                "{card}"
+            );
         }
     }
 
@@ -12304,7 +12319,10 @@ mod literal_resistor_tests {
             "R1 a b 1k,2k",
             "R1 a b (1k)",
         ] {
-            assert!(parse_literal_resistor(card, &params).is_none(), "{card}");
+            assert!(
+                parse_literal_resistor(card, &params, 1, &mut Vec::new()).is_none(),
+                "{card}"
+            );
         }
     }
 

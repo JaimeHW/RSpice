@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone)]
 pub(super) struct TokenStream<'a> {
     tokens: crate::netlist::lexer::TokenStream,
+    literal_notes: Vec<ParseDiagnostic>,
     bindings: Option<Box<NumericBindings>>,
     require_real_values: bool,
     optional_numeric_failure: Option<Box<str>>,
@@ -86,6 +87,7 @@ fn numeric_expression_error(error: ExpressionEvaluationError) -> ExprError {
 /// tries each value at the cost of that value alone.
 pub(super) struct StreamMark {
     position: usize,
+    literal_notes: usize,
     bindings: Option<Box<NumericBindings>>,
     require_real_values: bool,
     optional_numeric_failure: Option<Box<str>>,
@@ -112,6 +114,7 @@ impl TokenStream<'_> {
     pub(super) fn new(tokens: Vec<crate::netlist::lexer::Token>) -> Self {
         Self {
             tokens: crate::netlist::lexer::TokenStream::new(tokens),
+            literal_notes: Vec::new(),
             bindings: None,
             require_real_values: false,
             optional_numeric_failure: None,
@@ -129,6 +132,7 @@ impl TokenStream<'_> {
     pub(super) fn with_abort(self, abort: &dyn AbortSignal) -> TokenStream<'_> {
         TokenStream {
             tokens: self.tokens,
+            literal_notes: self.literal_notes,
             bindings: self.bindings,
             require_real_values: self.require_real_values,
             optional_numeric_failure: self.optional_numeric_failure,
@@ -142,6 +146,7 @@ impl TokenStream<'_> {
     pub(super) fn mark(&self) -> StreamMark {
         StreamMark {
             position: self.tokens.checkpoint(),
+            literal_notes: self.literal_notes.len(),
             bindings: self.bindings.clone(),
             require_real_values: self.require_real_values,
             optional_numeric_failure: self.optional_numeric_failure.clone(),
@@ -151,9 +156,27 @@ impl TokenStream<'_> {
     /// Return to `mark`, as though nothing after it had been read.
     pub(super) fn return_to(&mut self, mark: StreamMark) {
         self.tokens.restore_checkpoint(mark.position);
+        self.literal_notes.truncate(mark.literal_notes);
         self.bindings = mark.bindings;
         self.require_real_values = mark.require_real_values;
         self.optional_numeric_failure = mark.optional_numeric_failure;
+    }
+
+    /// Keep speculative reads local until the grammar commits to this card.
+    pub(super) fn note_literal(&mut self, line: usize, value: Option<Value>) {
+        let spelling = match &self.peek().kind {
+            TokenKind::Expression(body) => body.as_str(),
+            _ => self.peek().lexeme.as_str(),
+        };
+        if let Some(note) = literal_warnings::warning(spelling, value, line) {
+            self.literal_notes.push(note);
+        }
+    }
+
+    pub(super) fn emit_literal_notes(&mut self, diagnostics: &mut Vec<ParseDiagnostic>) {
+        if !self.literal_notes.is_empty() {
+            diagnostics.append(&mut self.literal_notes);
+        }
     }
 
     pub(super) fn require_real_numeric_values(&mut self) {

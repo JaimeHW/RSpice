@@ -6135,6 +6135,11 @@ fn parse_param_statement_cards(
                     )
                 })
                 .flatten();
+            if parameter_override.is_none()
+                && matches!(stream.peek().kind, TokenKind::Expression(_))
+            {
+                stream.note_literal(line_num, None);
+            }
             match parse_param_assignment_value(
                 stream,
                 line_num,
