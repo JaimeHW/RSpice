@@ -2,7 +2,10 @@ use super::*;
 use crate::constants::PhysicalConstants;
 
 mod body_diode;
+mod load;
 mod periodic;
+
+pub use load::{VdmosCard, VdmosStand};
 
 //=============================================================================
 // Stamp Indices for O(1) Matrix Access
@@ -93,6 +96,17 @@ impl VdmosGminLoading {
             Self::Qspice => large_signal,
         }
     }
+}
+
+/// The voltages an iterate gives a transistor: of the internal gate and drain
+/// and of the bulk over the internal source, and from the body diode's anode
+/// to its cathode, which alone is polarity normalized.
+#[derive(Debug, Clone, Copy)]
+struct VdmosBias {
+    vgs: Value,
+    vds: Value,
+    vbs: Value,
+    junction: Value,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -403,6 +417,8 @@ pub struct Vdmos {
     pub id: Value,
     /// Body diode current
     pub id_diode: Value,
+    /// How that rises with the voltage it was taken at, `d1_vd`.
+    body_slope: Value,
     /// Instantaneous power dissipation (W)
     pub power: Value,
     /// Previous voltages for convergence
@@ -611,6 +627,7 @@ impl Vdmos {
             region: VdmosRegion::Cutoff,
             id: 0.0,
             id_diode: 0.0,
+            body_slope: Value::NAN,
             power: 0.0,
             prev_vgs: 0.0,
             prev_vds: 0.0,
@@ -1651,14 +1668,7 @@ impl Vdmos {
     /// accepts it while its current is wrong by orders of magnitude.
     fn junctions_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
         let agrees = |law: &dyn Fn(Value) -> (Value, Value), old: Value, new: Value| {
-            if !(old.is_finite() && new.is_finite()) {
-                return false;
-            }
-            let (old_current, old_conductance) = law(old);
-            let (current, _) = law(new);
-            let predicted = old_current + old_conductance * (new - old);
-            (current - predicted).abs()
-                <= criteria.rel * current.abs().max(predicted.abs()) + criteria.current_abs
+            Self::follows_tangent(criteria, (old, law(old)), (new, law(new).0))
         };
         let p = self.polarity();
         let bulk = |v| self.xyce_level18_bulk_junction(v);
@@ -2632,6 +2642,12 @@ impl Vdmos {
     /// tight RELTOL. `None` under the other laws, and for an `a` that is not
     /// positive, which keep the update by capacitance.
     pub fn gate_drain_charge_at(&self, vgd: Value) -> Option<Value> {
+        self.gate_drain_charge_and_capacitance(vgd)
+            .map(|(charge, _)| charge)
+    }
+
+    /// [`Self::gate_drain_charge_at`], and its slope.
+    fn gate_drain_charge_and_capacitance(&self, vgd: Value) -> Option<(Value, Value)> {
         let a = self.ngspice_cgd_a;
         if self.xyce_level18 || !self.ngspice_capacitance_law || !(a.is_finite() && a > 0.0) {
             return None;
@@ -2640,15 +2656,24 @@ impl Vdmos {
         let cgd_max = self.ngspice_cgd_max.max(cgd_min);
         let slope = (cgd_max - cgd_min) / (1.0 + std::f64::consts::FRAC_PI_2);
         let intercept = cgd_max - slope;
+        let overlap = self.cgd_overlap.max(0.0);
         let x = a * vgd;
         // a·∫tanh(a·v) dv = ln cosh x and a·∫atan(a·v) dv = x·atan x − ln(1 + x²)/2,
         // each zero at zero bias; ln cosh x is formed without overflow.
-        let shape = if vgd > 0.0 {
-            x + (-2.0 * x).exp().ln_1p() - std::f64::consts::LN_2
+        let (shape, rise) = if vgd > 0.0 {
+            let exponential = (-2.0 * x).exp();
+            (
+                x + exponential.ln_1p() - std::f64::consts::LN_2,
+                (1.0 - exponential) / (1.0 + exponential),
+            )
         } else {
-            x * x.atan() - 0.5 * (x * x).ln_1p()
+            let angle = x.atan();
+            (x * angle - 0.5 * (x * x).ln_1p(), angle)
         };
-        Some(slope * shape / a + (intercept + self.cgd_overlap.max(0.0)) * vgd)
+        Some((
+            slope * shape / a + (intercept + overlap) * vgd,
+            (slope * rise + intercept).max(0.0) + overlap,
+        ))
     }
 
     /// Calculate all three capacitances for given terminal voltages
@@ -3142,6 +3167,21 @@ impl Vdmos {
         )
     }
 
+    /// Whether a junction's `current` at `new` is what its tangent at `old`
+    /// foretold.
+    fn follows_tangent(
+        criteria: NonlinearConvergenceCriteria,
+        (old, (old_current, old_conductance)): (Value, (Value, Value)),
+        (new, current): (Value, Value),
+    ) -> bool {
+        if !(old.is_finite() && new.is_finite()) {
+            return false;
+        }
+        let predicted = old_current + old_conductance * (new - old);
+        (current - predicted).abs()
+            <= criteria.rel * current.abs().max(predicted.abs()) + criteria.current_abs
+    }
+
     #[inline]
     fn d1_current_and_conductance(&self, vd: Value) -> (Value, Value) {
         self.body_conduction().at(vd)
@@ -3540,6 +3580,7 @@ impl NonlinearDevice for Vdmos {
         self.region = VdmosRegion::Cutoff;
         self.id = 0.0;
         self.id_diode = 0.0;
+        self.body_slope = Value::NAN;
         self.power = 0.0;
         self.prev_vgs = 0.0;
         self.prev_vds = 0.0;
@@ -3600,20 +3641,11 @@ impl NonlinearDevice for Vdmos {
             && [vgs, vds, vbs, d1_vd_raw].map(Value::to_bits)
                 == [self.prev_vgs, self.prev_vds, self.prev_vbs, self.d1_vd_raw]
                     .map(Value::to_bits);
-        if !same_iterate {
-            self.d1_vd_prev = self.d1_vd;
-            self.vgs_prev = self.prev_vgs;
-            self.vds_prev = self.prev_vds;
-            self.vbs_prev = self.prev_vbs;
-            self.eval_vgs_prev = self.eval_vgs;
-            self.eval_vds_prev = self.eval_vds;
-            self.eval_vbs_prev = self.eval_vbs;
-            self.id_prev = self.id;
-            self.gm_prev = self.gm;
-            self.gds_prev = self.gds;
-            self.gmb_prev = self.gmb;
+        if same_iterate {
+            self.update_open = false;
+        } else {
+            self.pass_iterate();
         }
-        self.update_open = !same_iterate;
         // The OFF startup state owns the device only until Newton produces a
         // new iterate, exactly as MODEINITJCT gives way to MODEINITFLOAT after
         // ngspice's first load. The operating-point seed here is primed and
@@ -3637,49 +3669,29 @@ impl NonlinearDevice for Vdmos {
             self.limited_branch_voltages_for_eval(vgs, vds, vbs);
         let (d1_vd, d1_limited) = self.limited_d1_junction_voltage(d1_vd_raw);
 
-        self.prev_vgs = vgs;
-        self.prev_vds = vds;
-        self.prev_vbs = vbs;
-        self.eval_vgs = eval_vgs;
-        self.eval_vds = eval_vds;
-        self.eval_vbs = eval_vbs;
-        self.d1_vd_raw = d1_vd_raw;
-        self.d1_vd = d1_vd;
-        self.limiter_applied = limited || d1_limited;
-
-        let (id, region, gm, gds, gmb, id_eq) =
-            self.linearized_operating_point(eval_vgs, eval_vds, eval_vbs);
+        let channel = self.linearized_operating_point(eval_vgs, eval_vds, eval_vbs);
         let terminal = |node: NodeId| if node > 0 { voltages[node - 1] } else { 0.0 };
         let external_vds = terminal(self.drain) - terminal(self.source);
-        self.shunt_current = self.drain_source_conductance() * external_vds;
-        self.id = id;
-        self.region = region;
-        self.gm = gm;
-        self.gds = gds;
-        self.gmb = gmb;
-        self.id_eq = id_eq;
-        self.power = id * eval_vds + self.shunt_current * external_vds;
-        self.has_branch_history = true;
+        self.stand_at(
+            VdmosBias {
+                vgs,
+                vds,
+                vbs,
+                junction: d1_vd_raw,
+            },
+            VdmosBias {
+                vgs: eval_vgs,
+                vds: eval_vds,
+                vbs: eval_vbs,
+                junction: d1_vd,
+            },
+            limited || d1_limited,
+            channel,
+            (external_vds, self.drain_source_conductance() * external_vds),
+        );
 
-        // Update body-diode reporting from the same branch voltage and
-        // temperature-scaled law used by the matrix stamp. Standard VDMOS
-        // cards may place RB between the source and the diode junction, so
-        // evaluating the legacy ideal diode at external VDS can over-report
-        // current by orders of magnitude.
         if self.d1_current_enabled {
-            let vd = if self.drain > 0 {
-                voltages[self.drain - 1]
-            } else {
-                0.0
-            };
-            self.id_diode = self.d1_current_and_conductance(d1_vd).0;
-            let vs = if self.source > 0 {
-                voltages[self.source - 1]
-            } else {
-                0.0
-            };
-            let normalized_external_vds = self.polarity() * (vd - vs);
-            self.power += -normalized_external_vds * self.id_diode;
+            self.stand_at_body(self.d1_current_and_conductance(d1_vd), external_vds);
         } else if eval_vds < 0.0 {
             let vt = self.body_junction_thermal_voltage();
             let vd = -eval_vds;
@@ -3699,6 +3711,79 @@ impl NonlinearDevice for Vdmos {
     }
 
     fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        self.voltages_converged(criteria) && self.junctions_converged(criteria)
+    }
+}
+
+impl Vdmos {
+    /// Make the last iterate the one before.
+    #[inline]
+    fn pass_iterate(&mut self) {
+        self.d1_vd_prev = self.d1_vd;
+        self.vgs_prev = self.prev_vgs;
+        self.vds_prev = self.prev_vds;
+        self.vbs_prev = self.prev_vbs;
+        self.eval_vgs_prev = self.eval_vgs;
+        self.eval_vds_prev = self.eval_vds;
+        self.eval_vbs_prev = self.eval_vbs;
+        self.id_prev = self.id;
+        self.gm_prev = self.gm;
+        self.gds_prev = self.gds;
+        self.gmb_prev = self.gmb;
+        self.update_open = true;
+    }
+
+    /// Have the transistor stand at the iterate `raw`, where its limiter put
+    /// it `at` and its `channel` is what
+    /// [`Self::linearized_operating_point`] has. The voltage from the external
+    /// drain to the external source comes with the current that flows there
+    /// beside the channel.
+    #[inline]
+    fn stand_at(
+        &mut self,
+        raw: VdmosBias,
+        at: VdmosBias,
+        limited: bool,
+        channel: (Value, VdmosRegion, Value, Value, Value, Value),
+        (external_vds, shunt_current): (Value, Value),
+    ) {
+        self.prev_vgs = raw.vgs;
+        self.prev_vds = raw.vds;
+        self.prev_vbs = raw.vbs;
+        self.d1_vd_raw = raw.junction;
+        self.eval_vgs = at.vgs;
+        self.eval_vds = at.vds;
+        self.eval_vbs = at.vbs;
+        self.d1_vd = at.junction;
+        self.limiter_applied = limited;
+        (
+            self.id,
+            self.region,
+            self.gm,
+            self.gds,
+            self.gmb,
+            self.id_eq,
+        ) = channel;
+        self.shunt_current = shunt_current;
+        self.power = self.id * at.vds + shunt_current * external_vds;
+        self.has_branch_history = true;
+    }
+
+    /// Report the body diode's current, which came with its slope from the
+    /// same branch voltage and temperature-scaled law the matrix stamp uses.
+    /// Standard VDMOS cards may place RB between the source and the diode
+    /// junction, so evaluating the legacy ideal diode at external VDS can
+    /// over-report current by orders of magnitude.
+    #[inline]
+    fn stand_at_body(&mut self, (current, slope): (Value, Value), external_vds: Value) {
+        self.id_diode = current;
+        self.body_slope = slope;
+        self.power += -(self.polarity() * external_vds) * current;
+    }
+
+    /// Whether the last iterate gave the channel no other voltages than the
+    /// one before, and nothing was limited.
+    fn voltages_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
         if self.limiter_applied {
             return false;
         }
@@ -3733,14 +3818,9 @@ impl NonlinearDevice for Vdmos {
         let vgs_tol = reltol * self.prev_vgs.abs().max(self.vgs_prev.abs()) + voltage_tol;
         let vds_tol = reltol * self.prev_vds.abs().max(self.vds_prev.abs()) + voltage_tol;
         let vbs_tol = reltol * self.prev_vbs.abs().max(self.vbs_prev.abs()) + voltage_tol;
-        vgs_diff < vgs_tol
-            && vds_diff < vds_tol
-            && vbs_diff < vbs_tol
-            && self.junctions_converged(criteria)
+        vgs_diff < vgs_tol && vds_diff < vds_tol && vbs_diff < vbs_tol
     }
-}
 
-impl Vdmos {
     /// Stamp the Jacobian at `voltages`. `large_signal` loads the GMIN
     /// conductances an operating point and a transient carry; a
     /// small-signal analysis loads only those its simulator keeps there.

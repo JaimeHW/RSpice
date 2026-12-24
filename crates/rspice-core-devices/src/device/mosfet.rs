@@ -126,6 +126,7 @@ mod ac_nqs;
 pub mod b3soi;
 pub mod bsim3v3;
 pub mod bsim4v8;
+mod channel_load;
 mod classic;
 mod dual;
 mod jfet;
@@ -142,6 +143,8 @@ pub use b3soi::{B3SoiDd, B3SoiDdModel, B3SoiFd, B3SoiFdModel, B3SoiPd, B3SoiPdMo
 pub use b3soi::{B3SoiDdNodes, B3SoiPdNodes};
 pub use bsim3v3::{Bsim3v3, Bsim3v3Device, Bsim3v3EquationSet, Bsim3v3Model};
 pub use bsim4v8::{Bsim4v8, Bsim4v8Device, Bsim4v8Model};
+#[doc(hidden)]
+pub use channel_load::{BranchLoad, BranchPlace, CHANNEL_BRANCHES, ChannelLoad, ChannelNodes};
 #[doc(hidden)]
 pub use classic::{AcceptedMosfetNonlinearCheckpoint, MosBodyJunctionModel};
 #[doc(hidden)]
@@ -162,3 +165,5 @@ pub use lanes::{Choice, Lanes};
 pub use lanes::{Four, FourMask};
 pub use smooth::{SMOOTH_VOLTAGE, smooth_max, smooth_min, smooth_positive, smooth_step};
 pub use vdmos::{Vdmos, VdmosRegion, VdmosType};
+#[doc(hidden)]
+pub use vdmos::{VdmosCard, VdmosStand};

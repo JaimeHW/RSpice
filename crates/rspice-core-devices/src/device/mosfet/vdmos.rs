@@ -37,5 +37,5 @@ use crate::{NodeId, Value};
 mod device;
 mod types;
 
-pub use device::Vdmos;
+pub use device::{Vdmos, VdmosCard, VdmosStand};
 pub use types::{VdmosRegion, VdmosType};

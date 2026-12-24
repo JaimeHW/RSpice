@@ -1,0 +1,54 @@
+//! What the load of a transient takes from a transistor that is a channel and
+//! a few branches beside it, which conduct and store charge.
+
+use crate::{NodeId, Value};
+
+/// The branches such a transistor has beside its channel at most.
+pub const CHANNEL_BRANCHES: usize = 3;
+
+/// Where a branch beside the channel is, and what there is of it. Its voltage
+/// is that of its first node over its second.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BranchPlace {
+    pub nodes: [NodeId; 2],
+    pub conducts: bool,
+    pub stores: bool,
+}
+
+/// Where a transistor is connected: the drain and the source of its channel,
+/// the gate that controls that, and its branches.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChannelNodes {
+    pub channel: [NodeId; 2],
+    pub gate: NodeId,
+    pub branches: [BranchPlace; CHANNEL_BRANCHES],
+}
+
+/// A branch beside the channel at an iterate.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BranchLoad {
+    pub voltage: Value,
+    /// What the branch conducts, and how that rises with its voltage.
+    pub current: Value,
+    pub conductance: Value,
+    /// The charge, where the voltage settles it. Otherwise it moves by the
+    /// capacitance times the change of the voltage.
+    pub charge: Option<Value>,
+    pub capacitance: Value,
+}
+
+/// A transistor at an iterate.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChannelLoad {
+    /// What the channel carries from the drain to the source, and how that
+    /// rises with the voltage of the gate and of the drain over the source.
+    pub current: Value,
+    pub gm: Value,
+    pub gds: Value,
+    pub branches: [BranchLoad; CHANNEL_BRANCHES],
+    /// Whether the limiter left the transistor at the iterate itself. The
+    /// currents of one it held back lead to the iterate along its tangents.
+    pub unlimited: bool,
+    /// Whether the transistor has converged, where that was to be judged.
+    pub converged: bool,
+}
