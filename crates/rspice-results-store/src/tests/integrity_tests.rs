@@ -221,6 +221,40 @@ fn a_flipped_end_byte_opens_the_rows_as_recovered_and_names_the_byte() {
     assert_eq!(open(crashed).end_damage(), None);
 }
 
+/// The run's last flush makes `END` and the pointer that names it durable together, so a power
+/// loss can leave the pointer without all of `END`, or without any.
+#[test]
+fn an_end_that_never_reached_the_disk_opens_the_rows_as_recovered() {
+    let clean = sine_segment();
+    let end_at = u64_at(&clean, POINTERS_AT as usize + 16) as usize;
+    let mut left: Vec<Vec<u8>> = Vec::new();
+    // Each sector of it that was not written reads as zeros, or as what the disk held before.
+    let sectors = (end_at / 512..clean.len().div_ceil(512))
+        .map(|sector| (sector * 512).max(end_at)..(sector * 512 + 512).min(clean.len()));
+    for lost in sectors.chain([end_at..clean.len()]) {
+        for held in [0x00, 0xa5] {
+            let mut bytes = clean.clone();
+            bytes[lost.clone()].fill(held);
+            left.push(bytes);
+        }
+        // The file's length may not have reached the disk either.
+        left.push(clean[..lost.start].to_vec());
+    }
+    assert!(left.len() >= 6);
+    for bytes in left {
+        let reader = open(bytes);
+        assert_eq!(reader.state(), &SegmentState::Recovered);
+        assert_eq!(reader.rows(), ROWS as u64);
+        let damage = reader.end_damage().cloned().expect("END is damaged");
+        assert_eq!(damaged_at(damage), end_at as u64);
+        let whole = open(clean.clone());
+        assert_eq!(
+            reader.read_slot(0, 0, ROWS).unwrap(),
+            whole.read_slot(0, 0, ROWS).unwrap()
+        );
+    }
+}
+
 #[test]
 fn a_segment_of_an_older_format_is_refused_plainly() {
     let mut bytes = sine_segment();
