@@ -20,7 +20,7 @@ use super::load_rows::{
     add_branch_terms, add_currents, row_products, share, stored_columns, take,
 };
 use super::transistor_load::{
-    EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, TransistorCharges,
+    EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, Terminals, TransistorCharges,
     TransistorPlace,
 };
 use super::*;
@@ -88,6 +88,9 @@ pub(super) struct NetworkLoad {
     /// The anode and cathode of each diode.
     junction_nodes: Vec<[NodeId; 2]>,
     transistors: Vec<TransistorPlace>,
+    /// The nodes of each, close together: every iterate asks of every
+    /// transistor whether they moved.
+    terminals: Vec<Terminals>,
     /// The transistors whose gates hold charge.
     charged: Vec<u32>,
     /// The matrix values the devices' conductances fall on.
@@ -293,6 +296,7 @@ impl NetworkLoad {
                 .zip(&transistors)
                 .filter_map(|(index, place)| place.gate_stores_charge().then_some(index))
                 .collect(),
+            terminals: transistors.iter().map(Terminals::of).collect(),
             transistors,
             first_junction,
             first_terminal,
@@ -418,7 +422,7 @@ impl NetworkLoad {
             solution,
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
-        let (transistors, moved) = (&self.transistors, &self.moved);
+        let (transistors, terminals, moved) = (&self.transistors, &self.terminals, &self.moved);
         let (diodes, mosfets) = (&mut circuit.diodes.devices, &mut circuit.mosfets.devices);
 
         let mut currents = self.currents.as_mut_slice();
@@ -549,8 +553,7 @@ impl NetworkLoad {
                     .zip(kept)
                     .zip(slopes.iter_mut().zip(currents))
                 {
-                    let place = &transistors[index];
-                    if *kept != Kept::Nothing && place.is_still(moved) {
+                    if *kept != Kept::Nothing && terminals[index].are_still(moved) {
                         // The same voltages in the same step. All that can
                         // change is the iterate before, which convergence is
                         // judged against.
@@ -571,7 +574,7 @@ impl NetworkLoad {
                         }
                     }
                     let converged;
-                    (*kept, converged) = place.evaluate(
+                    (*kept, converged) = transistors[index].evaluate(
                         index,
                         device,
                         step,

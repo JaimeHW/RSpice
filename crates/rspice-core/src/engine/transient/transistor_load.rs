@@ -27,6 +27,21 @@ pub(super) struct TransistorPlace {
     tied: [bool; BRANCHES],
 }
 
+/// The nodes of a transistor.
+pub(super) struct Terminals([u32; TERMINALS]);
+
+impl Terminals {
+    pub(super) fn of(place: &TransistorPlace) -> Self {
+        Self(place.nodes.map(|node| node as u32))
+    }
+
+    /// Whether none of them has `moved`.
+    #[inline]
+    pub(super) fn are_still(&self, moved: &[bool]) -> bool {
+        !self.0.iter().any(|&node| moved[node as usize])
+    }
+}
+
 /// The two-terminal branches of a transistor: gate to source, gate to drain,
 /// gate to bulk, and the source and drain junctions, in that order wherever
 /// this file lists them.
@@ -255,12 +270,6 @@ impl TransistorPlace {
         };
         let converged = (step.criteria).is_some_and(|criteria| mos.is_converged(criteria));
         (kept, converged)
-    }
-
-    /// Whether none of the transistor's nodes has `moved`.
-    #[inline]
-    pub(super) fn is_still(&self, moved: &[bool]) -> bool {
-        !self.nodes.iter().any(|&node| moved[node])
     }
 
     /// The currents out of the terminals' nodes and how they rise with the
