@@ -52,14 +52,21 @@ impl TransientAnalysisConfig {
         cmd
     }
 
-    /// The solver ceiling a run of this card takes in `dialect`, as the CLI's
-    /// run of the same `.TRAN` card takes it.
+    /// Historical ceiling for callers that ask for one by name.
     pub fn resolved_maximum_step(
         &self,
         dialect: rspice_core::SpiceDialect,
     ) -> Result<f64, rspice_core::execution::TransientMaximumStepError> {
-        rspice_core::execution::resolve_dialect_transient_maximum_step(
-            dialect,
+        self.maximum_step_for_policy(rspice_core::config::NumericalPolicy::legacy(dialect).timestep)
+    }
+
+    /// The maximum step using the same controller as the actual simulation.
+    pub fn maximum_step_for_policy(
+        &self,
+        policy: rspice_core::config::TimestepPolicy,
+    ) -> Result<f64, rspice_core::execution::TransientMaximumStepError> {
+        rspice_core::execution::resolve_policy_transient_maximum_step(
+            policy,
             self.step_time,
             self.stop_time,
             Some(self.start_time),

@@ -364,8 +364,8 @@ pub fn analysis_point_count(spec: &AnalysisSpec, interval: Option<f64>) -> Optio
     {
         let step = match interval.filter(|interval| *interval > 0.0) {
             Some(interval) => interval,
-            None => rspice_core::execution::resolve_dialect_transient_maximum_step(
-                rspice_core::SpiceDialect::BestAvailable,
+            None => rspice_core::execution::resolve_policy_transient_maximum_step(
+                rspice_core::config::TimestepPolicy::Native,
                 *step_time,
                 *stop_time,
                 Some(*start_time),

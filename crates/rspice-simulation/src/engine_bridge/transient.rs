@@ -121,7 +121,12 @@ impl EngineBridge {
                 &netlist,
                 config.stop_time,
                 config
-                    .resolved_maximum_step(netlist.parse_dialect())
+                    .maximum_step_for_policy(
+                        self.engine_for_netlist(&netlist)
+                            .config()
+                            .resolved_transient_numerical_policy()
+                            .timestep,
+                    )
                     .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?,
                 start,
                 times,
@@ -148,8 +153,14 @@ impl EngineBridge {
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
+        let engine = self.engine_for_netlist(netlist);
         let max_step = config
-            .resolved_maximum_step(netlist.parse_dialect())
+            .maximum_step_for_policy(
+                engine
+                    .config()
+                    .resolved_transient_numerical_policy()
+                    .timestep,
+            )
             .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
         let prepared_netlist = netlist_for_transient_config(netlist, config, abort)?;
         let limits = self.resource_limits();
@@ -186,7 +197,7 @@ impl EngineBridge {
             )
         });
         // Collect what the deck's HDL designs print for the result.
-        let (engine, hdl_output) = self.capturing_hdl_output(&self.engine_for_netlist(netlist))?;
+        let (engine, hdl_output) = self.capturing_hdl_output(&engine)?;
         // A design's `$finish`, `$stop` or `$fatal` ends the run at its
         // accepted point; the result's checks name it.
         let model_scope = super::checks::ModelFinishScope::new(abort);

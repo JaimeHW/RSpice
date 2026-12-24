@@ -349,8 +349,12 @@ pub(crate) fn run_directive(
             max_step,
             uic,
         } => {
-            let ceiling = rspice_core::execution::resolve_dialect_transient_maximum_step(
-                engine.resolved_for_netlist(netlist).config().spice_dialect,
+            let ceiling = rspice_core::execution::resolve_policy_transient_maximum_step(
+                engine
+                    .resolved_for_netlist(netlist)
+                    .config()
+                    .resolved_transient_numerical_policy()
+                    .timestep,
                 *step,
                 *stop,
                 *start,

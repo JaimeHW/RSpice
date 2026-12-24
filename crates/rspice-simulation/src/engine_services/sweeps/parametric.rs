@@ -380,8 +380,12 @@ fn terminal_transient(
             "transient base sweep requires a transient command".to_owned(),
         ));
     };
-    let maximum_step = rspice_core::execution::resolve_dialect_transient_maximum_step(
-        netlist.parse_dialect(),
+    let maximum_step = rspice_core::execution::resolve_policy_transient_maximum_step(
+        engine
+            .resolved_for_netlist(netlist)
+            .config()
+            .resolved_transient_numerical_policy()
+            .timestep,
         step,
         stop,
         start,

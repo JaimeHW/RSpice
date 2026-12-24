@@ -43,6 +43,24 @@ pub enum TransientMaximumStepError {
     },
 }
 
+/// Compatibility API for callers explicitly requesting a historical ceiling.
+/// Simulation entry points use `resolve_policy_transient_maximum_step`.
+pub fn resolve_dialect_transient_maximum_step(
+    dialect: crate::SpiceDialect,
+    step: Value,
+    stop: Value,
+    start: Option<Value>,
+    explicit_maximum_step: Option<Value>,
+) -> Result<Value, TransientMaximumStepError> {
+    resolve_policy_transient_maximum_step(
+        crate::config::NumericalPolicy::legacy(dialect).timestep,
+        step,
+        stop,
+        start,
+        explicit_maximum_step,
+    )
+}
+
 /// Resolve the solver ceiling for a SPICE `.TRAN` request.
 ///
 /// An omitted `TSTART` is zero. An explicit positive finite `TMAX` wins; a
@@ -51,7 +69,7 @@ pub enum TransientMaximumStepError {
 /// ngspice-compatible semantics use
 /// `min(TSTEP, (TSTOP - TSTART) / 50)`, and a zero `TSTEP` (LTspice's and
 /// Xyce's "no print step") takes LTspice's and QSPICE's `TSTOP / 1024`. The
-/// ngspice dialect refuses a zero `TSTEP` when it parses the card. Every
+/// ngspice controller refuses a zero `TSTEP` when it parses the card. Every
 /// authored field is validated even when `TMAX` is explicit, so an otherwise
 /// malformed directive cannot be made to look valid by supplying a ceiling.
 pub fn resolve_transient_maximum_step(
@@ -105,35 +123,35 @@ fn binding_maximum_step(maximum_step: Value, stop: Value) -> bool {
     maximum_step <= stop
 }
 
-/// Resolve the solver ceiling for a `.TRAN` request in `dialect`.
+/// Resolve the solver ceiling for a `.TRAN` request using the selected controller.
 ///
 /// The fields are validated as [`resolve_transient_maximum_step`] does, and an
-/// explicit `TMAX` no longer than `TSTOP` wins in every dialect. An omitted
+/// explicit `TMAX` no longer than `TSTOP` wins for all controllers. An omitted
 /// one, or a longer one, is:
-/// - in the ngspice dialect, [`resolve_transient_maximum_step`]'s
+/// - in the ngspice controller, [`resolve_transient_maximum_step`]'s
 ///   `min(TSTEP, (TSTOP - TSTART) / 50)`;
-/// - in the Xyce dialect, a tenth of the simulated interval, which starts at
+/// - in the Xyce controller, a tenth of the simulated interval, which starts at
 ///   zero whatever `TSTART` is: Xyce never bounds the step by `TSTEP`, which
 ///   only seeds its first step, and `TSTART` only delays the first output
 ///   (Xyce 7.10 `N_TIA_StepErrorControl.C` `setFromTIAParams` and
 ///   `updateMaxTimeStep` take `0.1 * (finalTime - initialTime)`, and
 ///   `N_TIA_TIAParams.C` reads `TSTART` into `initialOutputTime`, never
 ///   `initialTime`);
-/// - in the default dialect, QSPICE's and LTspice's `TSTOP / 1024`, whatever
+/// - in the native controller, QSPICE's and LTspice's `TSTOP / 1024`, whatever
 ///   `TSTEP` and `TSTART` are. Both step a `.TRAN 1N 100N` inverter at
 ///   97.66 ps, and still do with `TSTEP` 0.01N or `TSTART` 50N; `TSTOP` 200N
 ///   doubles it.
-pub fn resolve_dialect_transient_maximum_step(
-    dialect: crate::SpiceDialect,
+pub fn resolve_policy_transient_maximum_step(
+    policy: crate::config::TimestepPolicy,
     step: Value,
     stop: Value,
     start: Option<Value>,
     explicit_maximum_step: Option<Value>,
 ) -> Result<Value, TransientMaximumStepError> {
     let maximum_step = resolve_transient_maximum_step(step, stop, start, explicit_maximum_step)?;
-    match dialect {
-        crate::SpiceDialect::Ngspice => Ok(maximum_step),
-        crate::SpiceDialect::Xyce => {
+    match policy {
+        crate::config::TimestepPolicy::Ngspice => Ok(maximum_step),
+        crate::config::TimestepPolicy::Xyce => {
             if explicit_maximum_step.is_some_and(|maximum| binding_maximum_step(maximum, stop)) {
                 return Ok(maximum_step);
             }
@@ -142,7 +160,7 @@ pub fn resolve_dialect_transient_maximum_step(
             // the safe answer.
             Ok((0.1 * stop).max(maximum_step))
         }
-        crate::SpiceDialect::BestAvailable => {
+        crate::config::TimestepPolicy::Native => {
             // A zero TMAX is an omitted one here too.
             if explicit_maximum_step
                 .is_some_and(|maximum| maximum > 0.0 && binding_maximum_step(maximum, stop))

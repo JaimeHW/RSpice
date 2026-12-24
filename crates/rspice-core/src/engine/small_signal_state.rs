@@ -90,6 +90,7 @@ impl StateTransientWindow {
     /// The window of the deck's first `.TRAN` card, resolved as a run of that
     /// card resolves it, so the state transient is that card's trajectory.
     pub(in crate::engine) fn of_first_transient(
+        engine: &Engine,
         netlist: &Netlist,
     ) -> Result<Option<Self>, SimulationError> {
         let Some((step, stop, start, max_step, uic)) =
@@ -106,8 +107,12 @@ impl StateTransientWindow {
         else {
             return Ok(None);
         };
-        let max_step = crate::analysis::transient::resolve_dialect_transient_maximum_step(
-            netlist.parse_dialect(),
+        let max_step = crate::analysis::transient::resolve_policy_transient_maximum_step(
+            engine
+                .resolved_for_netlist(netlist)
+                .config()
+                .resolved_transient_numerical_policy()
+                .timestep,
             step,
             stop,
             start,
@@ -367,7 +372,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Vec<StateLinearizedResult>, SimulationError> {
         let card = small_signal_card(netlist, analysis_index)?;
-        let window = StateTransientWindow::of_first_transient(netlist)?.ok_or_else(|| {
+        let window = StateTransientWindow::of_first_transient(self, netlist)?.ok_or_else(|| {
             SimulationError::Netlist(
                 "ACTIMES= linearizes around the state the deck's .TRAN card reaches, and the \
                  deck has no .TRAN card"
@@ -448,7 +453,7 @@ impl Engine {
                 )
             });
         }
-        let window = StateTransientWindow::of_first_transient(netlist)?.ok_or_else(|| {
+        let window = StateTransientWindow::of_first_transient(self, netlist)?.ok_or_else(|| {
             SimulationError::Netlist(
                 "ACTIMES= linearizes around the state the deck's .TRAN card reaches, and the \
                  deck has no .TRAN card"
@@ -496,7 +501,7 @@ impl Engine {
         if matches!(card, AnalysisCommand::Sensitivity { .. }) {
             return Err(checkpoint_sensitivity_refusal());
         }
-        let window = StateTransientWindow::of_first_transient(netlist)?.ok_or_else(|| {
+        let window = StateTransientWindow::of_first_transient(self, netlist)?.ok_or_else(|| {
             SimulationError::Netlist(
                 "CHECKPOINT= resumes the deck's .TRAN card from the checkpoint, and the deck \
                  has no .TRAN card"

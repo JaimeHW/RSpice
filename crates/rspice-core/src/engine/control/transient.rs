@@ -196,8 +196,11 @@ impl ControlCircuit {
         else {
             return Err(command_error(line, "a stop interrupts only a transient").into());
         };
-        let maximum_step = crate::analysis::transient::resolve_dialect_transient_maximum_step(
-            engine.config().spice_dialect,
+        let maximum_step = crate::analysis::transient::resolve_policy_transient_maximum_step(
+            engine
+                .config()
+                .resolved_transient_numerical_policy()
+                .timestep,
             *step,
             *tstop,
             *start,
@@ -359,10 +362,13 @@ fn default_transient(
     else {
         return Err(command_error(line, "transient runner received another analysis kind").into());
     };
-    // The dialect's ceiling, as the deck's own run, a run a `stop` interrupts and the command
+    // The controller's ceiling, as the deck's own run, a run a `stop` interrupts and the command
     // line take it: the same card runs the same steps whichever of them runs it.
-    let maximum_step = crate::analysis::transient::resolve_dialect_transient_maximum_step(
-        engine.config().spice_dialect,
+    let maximum_step = crate::analysis::transient::resolve_policy_transient_maximum_step(
+        engine
+            .config()
+            .resolved_transient_numerical_policy()
+            .timestep,
         *step,
         *stop,
         *start,

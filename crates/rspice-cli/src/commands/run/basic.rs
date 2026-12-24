@@ -791,8 +791,11 @@ pub(super) fn run_transient(
     let deck_stop = tstop;
     let tstop = ctx.args.tran_stop.unwrap_or(tstop);
     let maximum_step = |tstop| {
-        rspice_core::execution::resolve_dialect_transient_maximum_step(
-            ctx.engine.config().spice_dialect,
+        rspice_core::execution::resolve_policy_transient_maximum_step(
+            ctx.engine
+                .config()
+                .resolved_transient_numerical_policy()
+                .timestep,
             tstep,
             tstop,
             Some(tstart),
