@@ -74,6 +74,7 @@ pub(super) struct NetworkLoad {
     // The attempted step.
     coeff: CompanionCoefficients,
     dt: Value,
+    source_voltages: Vec<Value>,
     sources: Vec<Value>,
     /// The matrix without the diodes, and the capacitor gain it holds.
     base: ExactValues,
@@ -200,6 +201,7 @@ impl NetworkLoad {
             first_junction,
             coeff: CompanionCoefficients::backward_euler(),
             dt: 0.0,
+            source_voltages: Vec::with_capacity(circuit.voltage_sources.len()),
             sources: vec![0.0; size],
             base_gain: None,
             solution: Vec::with_capacity(size),
@@ -234,6 +236,11 @@ impl NetworkLoad {
             |br_ordinal| num_nodes + br_ordinal,
             source_time_side,
         );
+        self.source_voltages.clear();
+        self.source_voltages.extend(
+            (circuit.voltage_sources.branch_indices.iter())
+                .map(|&ordinal| self.sources[num_nodes + ordinal - 1]),
+        );
         circuit.current_sources.stamp_transient_rhs_on_side(
             &mut self.sources,
             time,
@@ -251,6 +258,11 @@ impl NetworkLoad {
             self.base
                 .add_two_terminal(stamp, coeff.capacitor_geq(capacitance, dt));
         }
+    }
+
+    /// The voltage of every independent voltage source at the attempted time.
+    pub(super) fn source_voltages(&self) -> &[Value] {
+        &self.source_voltages
     }
 
     /// Whether the last evaluation was of `solution` in this attempt.
@@ -499,7 +511,7 @@ impl NetworkLoad {
     /// The accuracy test of an accepted step: whether the true currents at
     /// the evaluated iterate balance in every row to within the row's
     /// tolerance.
-    fn balance(&mut self, engine: &Engine, circuit: &CircuitData) -> Balance {
+    pub(super) fn balance(&mut self, engine: &Engine, circuit: &CircuitData) -> Balance {
         debug_assert!(self.evaluated && !self.junctions_limited);
         let nodes = circuit.num_nodes();
         let (current, voltage) = (engine.current_abstol(), engine.voltage_abstol());

@@ -630,6 +630,31 @@ fn hard_min_at_clock(dialect_min_dt: Value, model_min_dt: Value, time: Value) ->
         .max(crate::numerics::integration::clock_resolution(time))
 }
 
+/// Raise the floor `own` of the dialect and the models as the clock of an
+/// accepted point needs it.
+///
+/// A floor fixed when the run started falls below what the clock resolves once
+/// the clock is large against the maximum step (`clock_resolution`); from there
+/// the floor moves with the clock's binade, as the startup floor was taken at
+/// the run's first time. It is raised as each point is accepted, so the floor
+/// at an accepted point, which its checkpoint carries in the mixed modules'
+/// copy, is the one a run resumed from that point starts with. Xyce's floor
+/// already spans ten machine epsilons of the clock and does not come here.
+fn raise_floor_to_accepted_clock(
+    own: Value,
+    time: Value,
+    timestep: &mut TimestepController,
+    circuit: &mut crate::circuit::CircuitData,
+    breakpoints: &mut BreakpointManager,
+) {
+    let floor = hard_min_at_clock(own, 0.0, time);
+    if floor > timestep.hard_min_dt() {
+        timestep.set_hard_min_dt(floor);
+        circuit.set_analog_step_floor(timestep.hard_min_dt());
+        breakpoints.set_step_floor(timestep.hard_min_dt());
+    }
+}
+
 /// Tell every code model what it counts as the current instant in the attempt
 /// about to start: an instant no further ahead than the schedule lands a step
 /// early, or than the solver floor lets a step reach
@@ -1139,7 +1164,7 @@ use state_advanced_mos::Bsim4ChargeState;
 pub(in crate::engine) use state_advanced_mos::Bsim4CompanionStep;
 use state_commit::{AcceptedReactiveSnapshots, AcceptedReactiveStep, ReactiveBreakpointScheduling};
 use state_recovery::{ForceAcceptLimits, SourceActivityRecovery};
-use step_control::{SourceActivityDeltas, StepBiasFloors};
+use step_control::StepBiasFloors;
 
 mod acceptance;
 mod breakpoints;
@@ -1197,7 +1222,7 @@ mod interpolant;
 mod network_load;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
-use network_load::NetworkLoad;
+use network_load::{Junction, NetworkLoad};
 pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
@@ -6231,6 +6256,11 @@ impl Engine {
                 &circuit,
                 requires_conservative_nonlinear_limiting,
             );
+        let source_ramp_tracking_delta = Self::source_ramp_tracking_delta(
+            &circuit,
+            self.config.transient_node_activity_bound,
+            self.config.spice_dialect,
+        );
         let enforce_device_convergence = self.transient_enforce_device_convergence();
         let has_shared_xyce_core_level2 = circuit.has_xyce_core_shared_level2();
         let uses_xyce_damped_solver =
@@ -9152,32 +9182,67 @@ impl Engine {
                 },
             )?;
         }
-        // A floor fixed when the run started falls below what the clock
-        // resolves once the clock is large against the maximum step
-        // (`clock_resolution`); from there the floor moves with the clock's
-        // binade, as the startup floor was taken at the run's first time. It is
-        // raised as each point is accepted, so the floor at an accepted point,
-        // which its checkpoint carries in the mixed modules' copy, is the one a
-        // run resumed from that point starts with. Xyce's floor already spans
-        // ten machine epsilons of the clock.
-        macro_rules! raise_floor_to_accepted_clock {
-            () => {
-                if self.config.spice_dialect != SpiceDialect::Xyce {
-                    let floor = hard_min_at_clock(dialect_min_dt, model_min_dt, t);
-                    if floor > timestep.hard_min_dt() {
-                        timestep.set_hard_min_dt(floor);
-                        circuit.set_analog_step_floor(timestep.hard_min_dt());
-                        breakpoints.set_step_floor(timestep.hard_min_dt());
-                    }
-                }
-            };
-        }
         // The run starts integrating: the sink begins with every signal the
         // set-up named and takes row 0.
         if let Some(events) = sink_events.as_mut() {
             events.declare_recorded(&mut rows, &result)?;
         }
         rows.start()?;
+        // The row of an accepted point: its values, then what the run keeps
+        // and hands on once they are written.
+        macro_rules! record_accepted_row {
+            ($circuit:expr, $solution:expr, $time:expr, $dt:expr, $sources:expr) => {
+                retained_result_values =
+                    retained_result_values.saturating_add(self.record_transient_solution_sample(
+                        &mut result,
+                        &mut rows,
+                        $circuit,
+                        TransientSample {
+                            solution: $solution,
+                            num_nodes,
+                            time: $time,
+                            step_size: $dt,
+                        },
+                        $sources,
+                        TransientCaptureRequest {
+                            current_limits: &current_limits,
+                            record_device_op_traces,
+                            saved_device_ops,
+                            capture: &capture_plan,
+                            integral_trace,
+                            waves: wave_outputs.as_ref(),
+                        },
+                    )?)
+            };
+        }
+        macro_rules! commit_accepted_row {
+            ($circuit:expr, $time:expr) => {
+                retained_result_values = self.commit_accepted_transient_point(
+                    &mut result,
+                    &rows,
+                    $circuit,
+                    $time,
+                    TransientEventCapture {
+                        changes: &mut event_changes,
+                        points: &mut event_trace_points,
+                        record_traces: record_xspice_event_traces,
+                        digital_snapshot: &mut digital_snapshot,
+                        digital_event_codes: &mut digital_event_codes,
+                        real_snapshot: &mut real_snapshot,
+                        digital_trace_indices: &mut digital_trace_indices,
+                        real_trace_indices: &mut real_trace_indices,
+                        retained_event_nodes: &capture_plan.event_nodes,
+                        sample_buses: &sample_buses,
+                        hdl_variables: &mut hdl_variables,
+                    },
+                    retained_result_values,
+                    abort,
+                )?;
+                if let Some(events) = sink_events.as_mut() {
+                    events.gathered(&mut rows, &mut result, &mut retained_result_values)?;
+                }
+            };
+        }
         // A caller's sink out of disk or memory ends the run at the accepted point whose row it
         // refused, before another step or event is taken.
         while !rows.stopped() && !transient_horizon_reached(self.config.spice_dialect, t, tstop) {
@@ -9647,40 +9712,22 @@ impl Engine {
                 exact_device_event_time.or(exact_grid_time),
             );
             if locked_grid.is_none() {
-                let recovery_cap_enabled =
-                    Self::should_apply_active_source_recovery_cap(force_accept_cooldown);
-                // Only the two caps read how far the sources move.
-                let biased_dt = if recovery_cap_enabled || nonlinear_source_ramp_cap_enabled {
-                    let expected_source_delta =
-                        Self::max_expected_source_delta(&circuit, t, candidate_step_time);
-                    let interior_source_delta = if at_breakpoint && dt.is_finite() && dt > 0.0 {
-                        Self::max_expected_source_delta(&circuit, t, t + 0.5 * dt)
-                    } else {
-                        expected_source_delta
-                    };
-                    Self::bias_transient_step_for_source_activity(
-                        dt,
-                        tstop - t,
-                        at_breakpoint,
-                        SourceActivityDeltas {
-                            expected_source_delta,
-                            interior_source_delta,
-                            source_ramp_tracking_delta: Self::source_ramp_tracking_delta(
-                                &circuit,
-                                self.config.transient_node_activity_bound,
-                                self.config.spice_dialect,
-                            ),
-                        },
-                        StepBiasFloors {
-                            practical_min_dt: practical_min,
-                            preferred_min_dt: timestep.preferred_min_dt(),
-                            recovery_cap_enabled,
-                            nonlinear_source_ramp_cap_enabled,
-                        },
-                    )
-                } else {
-                    dt.min(tstop - t)
-                };
+                let biased_dt = Self::source_biased_step(
+                    &circuit,
+                    (t, candidate_step_time),
+                    dt,
+                    tstop - t,
+                    at_breakpoint,
+                    source_ramp_tracking_delta,
+                    StepBiasFloors {
+                        practical_min_dt: practical_min,
+                        preferred_min_dt: timestep.preferred_min_dt(),
+                        recovery_cap_enabled: Self::should_apply_active_source_recovery_cap(
+                            force_accept_cooldown,
+                        ),
+                        nonlinear_source_ramp_cap_enabled,
+                    },
+                );
                 if biased_dt + 1e-30 < dt {
                     dt = biased_dt;
                     exact_device_event_time = None;
@@ -10541,11 +10588,18 @@ impl Engine {
             } else {
                 new_solution.clone_from(&solution);
             }
-            circuit.enforce_ideal_voltage_constraints_on_side(
-                &mut new_solution,
-                step_time,
-                trial_source_side,
-            )?;
+            if let Some(load) = network_load.as_ref() {
+                circuit.enforce_ideal_voltage_constraint_values(
+                    &mut new_solution,
+                    load.source_voltages(),
+                )?;
+            } else {
+                circuit.enforce_ideal_voltage_constraints_on_side(
+                    &mut new_solution,
+                    step_time,
+                    trial_source_side,
+                )?;
+            }
             for (i, value) in new_solution.iter_mut().enumerate() {
                 if !value.is_finite() {
                     *value = solution[i];
@@ -11212,11 +11266,7 @@ impl Engine {
                                     &linear_solution,
                                     transient_newton_update_weights.as_deref(),
                                 );
-                            for (correction, &iterate) in
-                                linear_solution.iter_mut().zip(&new_solution)
-                            {
-                                *correction += iterate;
-                            }
+                            Self::add_iterate(&mut linear_solution, &new_solution);
                             Ok(())
                         })
                 } else if prefer_dense_solver {
@@ -13270,7 +13320,15 @@ impl Engine {
                             .map_or(timestep.dt(), |step| step.max(timestep.dt()));
                         timestep.force_step(restart_dt.min(controller_dt).min(max_step));
                     }
-                    raise_floor_to_accepted_clock!();
+                    if self.config.spice_dialect != SpiceDialect::Xyce {
+                        raise_floor_to_accepted_clock(
+                            dialect_min_dt.max(model_min_dt),
+                            t,
+                            &mut timestep,
+                            &mut circuit,
+                            &mut breakpoints,
+                        );
+                    }
                     if !landed_device_event {
                         // A step that is not one of the chase's own landings
                         // ends it, whether or not it hit a breakpoint.
@@ -13928,28 +13986,7 @@ impl Engine {
                         ),
                     };
                     let output_start = DiagnosticTimer::start(diagnostic_timing_enabled);
-                    retained_result_values = retained_result_values.saturating_add(
-                        self.record_transient_solution_sample(
-                            &mut result,
-                            &mut rows,
-                            row_circuit,
-                            TransientSample {
-                                solution: row_solution,
-                                num_nodes,
-                                time: t,
-                                step_size: dt,
-                            },
-                            row_sources,
-                            TransientCaptureRequest {
-                                current_limits: &current_limits,
-                                record_device_op_traces,
-                                saved_device_ops,
-                                capture: &capture_plan,
-                                integral_trace,
-                                waves: wave_outputs.as_ref(),
-                            },
-                        )?,
-                    );
+                    record_accepted_row!(row_circuit, row_solution, t, dt, row_sources);
                     total_output_nanos += output_start.elapsed().as_nanos();
                     if let Some(meter) = energy.as_mut() {
                         meter.accept(
@@ -13988,30 +14025,7 @@ impl Engine {
                     }
                     published_row_is_not_restart_state = left_limit.is_some();
                     matrix.close_newton_solve();
-                    retained_result_values = self.commit_accepted_transient_point(
-                        &mut result,
-                        &rows,
-                        &mut circuit,
-                        t,
-                        TransientEventCapture {
-                            changes: &mut event_changes,
-                            points: &mut event_trace_points,
-                            record_traces: record_xspice_event_traces,
-                            digital_snapshot: &mut digital_snapshot,
-                            digital_event_codes: &mut digital_event_codes,
-                            real_snapshot: &mut real_snapshot,
-                            digital_trace_indices: &mut digital_trace_indices,
-                            real_trace_indices: &mut real_trace_indices,
-                            retained_event_nodes: &capture_plan.event_nodes,
-                            sample_buses: &sample_buses,
-                            hdl_variables: &mut hdl_variables,
-                        },
-                        retained_result_values,
-                        abort,
-                    )?;
-                    if let Some(events) = sink_events.as_mut() {
-                        events.gathered(&mut rows, &mut result, &mut retained_result_values)?;
-                    }
+                    commit_accepted_row!(&mut circuit, t);
                     // A capture that stops the run ends it once the next step
                     // is proposed and checkpointed, as ngspice pauses after a
                     // point's output and before its next delta is cut
@@ -14244,19 +14258,22 @@ impl Engine {
             }
 
             // Keep ideal source constraints exact before LTE and state updates.
-            let projected_voltage_sources =
-                if trial_source_side == crate::circuit::SourceTimeSide::Published {
-                    circuit.enforce_prescribed_transient_voltage_constraints(
-                        &mut new_solution,
-                        step_time,
-                    )?
-                } else {
-                    circuit.enforce_prescribed_transient_voltage_constraints_on_side(
-                        &mut new_solution,
-                        step_time,
-                        trial_source_side,
-                    )?
-                };
+            let projected_voltage_sources = if let Some(load) = network_load.as_ref() {
+                circuit
+                    .voltage_sources
+                    .enforce_voltage_constraint_values(&mut new_solution, load.source_voltages())?
+            } else if trial_source_side == crate::circuit::SourceTimeSide::Published {
+                circuit.enforce_prescribed_transient_voltage_constraints(
+                    &mut new_solution,
+                    step_time,
+                )?
+            } else {
+                circuit.enforce_prescribed_transient_voltage_constraints_on_side(
+                    &mut new_solution,
+                    step_time,
+                    trial_source_side,
+                )?
+            };
             if projected_voltage_sources {
                 nonlinear_state_matches_new_solution = false;
             }
@@ -14350,7 +14367,15 @@ impl Engine {
                 landing_resume = (sample_restart.is_none() && !physical_event)
                     .then_some(proposal_before_event_cut);
             }
-            raise_floor_to_accepted_clock!();
+            if self.config.spice_dialect != SpiceDialect::Xyce {
+                raise_floor_to_accepted_clock(
+                    dialect_min_dt.max(model_min_dt),
+                    t,
+                    &mut timestep,
+                    &mut circuit,
+                    &mut breakpoints,
+                );
+            }
             bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
             let method_after_step = current_integration_method(&trapgear);
             if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution {
@@ -14839,27 +14864,7 @@ impl Engine {
                 ),
             };
             let output_start = DiagnosticTimer::start(diagnostic_timing_enabled);
-            retained_result_values =
-                retained_result_values.saturating_add(self.record_transient_solution_sample(
-                    &mut result,
-                    &mut rows,
-                    row_circuit,
-                    TransientSample {
-                        solution: row_solution,
-                        num_nodes,
-                        time: t,
-                        step_size: dt,
-                    },
-                    row_sources,
-                    TransientCaptureRequest {
-                        current_limits: &current_limits,
-                        record_device_op_traces,
-                        saved_device_ops,
-                        capture: &capture_plan,
-                        integral_trace,
-                        waves: wave_outputs.as_ref(),
-                    },
-                )?);
+            record_accepted_row!(row_circuit, row_solution, t, dt, row_sources);
             total_output_nanos += output_start.elapsed().as_nanos();
             if let Some(meter) = energy.as_mut() {
                 meter.accept(
@@ -14898,30 +14903,7 @@ impl Engine {
             }
             published_row_is_not_restart_state = left_limit.is_some();
             matrix.close_newton_solve();
-            retained_result_values = self.commit_accepted_transient_point(
-                &mut result,
-                &rows,
-                &mut circuit,
-                t,
-                TransientEventCapture {
-                    changes: &mut event_changes,
-                    points: &mut event_trace_points,
-                    record_traces: record_xspice_event_traces,
-                    digital_snapshot: &mut digital_snapshot,
-                    digital_event_codes: &mut digital_event_codes,
-                    real_snapshot: &mut real_snapshot,
-                    digital_trace_indices: &mut digital_trace_indices,
-                    real_trace_indices: &mut real_trace_indices,
-                    retained_event_nodes: &capture_plan.event_nodes,
-                    sample_buses: &sample_buses,
-                    hdl_variables: &mut hdl_variables,
-                },
-                retained_result_values,
-                abort,
-            )?;
-            if let Some(events) = sink_events.as_mut() {
-                events.gathered(&mut rows, &mut result, &mut retained_result_values)?;
-            }
+            commit_accepted_row!(&mut circuit, t);
             // As on the force-accepted path: the run stops after its next
             // step is proposed and checkpointed.
             let stops_at_capture = match state_capture {
@@ -15157,12 +15139,9 @@ impl Engine {
             if !xyce_iteration_error_control
                 && !first_accepted_transient_step
                 && let Some(limit) = next_step_truncation_limit
-                && limit.is_finite()
-                && limit > 0.0
-                && limit + 1e-18 < timestep.dt()
                 && !growth_ceiling_of_an_event_cut(limit)
             {
-                timestep.force_step(limit);
+                Self::hold_next_step_to(&mut timestep, limit);
             }
             // Verilog-A `$bound_step(0)` requests the solver's smallest
             // supported step. Invalid negative/non-finite requests fail in
@@ -15212,12 +15191,9 @@ impl Engine {
                     trap_order = xyce_startup_or_restart_order(xyce_min_order);
                 }
                 if let Some(trial) = trapezoidal_order_trial
-                    && trial.limit.is_finite()
-                    && trial.limit > 0.0
-                    && trial.limit + 1e-18 < timestep.dt()
                     && !(landing_resume.is_some() && growth_ceiling_of_an_event_cut(trial.limit))
                 {
-                    timestep.force_step(trial.limit);
+                    Self::hold_next_step_to(&mut timestep, trial.limit);
                 }
             } else if current_method == IntegrationMethod::Gear2
                 && lte_estimator.uses_accepted_solution_reference()
@@ -15883,6 +15859,7 @@ mod physical_dispatch_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::step_control::SourceActivityDeltas;
     use super::*;
     use crate::engine::waveform::TransientCompressionSignal;
     use crate::{Netlist, SimulationConfig};

@@ -1120,6 +1120,45 @@ impl Engine {
         vdmos_history.accepted_dt_prev = dt;
     }
 
+    /// Accept the charge of every diode at `solution`, reached by a step of
+    /// `dt`: the one its load kept, or one taken now.
+    fn accept_diode_history(
+        circuit: &crate::circuit::CircuitData,
+        history: &mut DiodeTransientHistory,
+        junctions: Option<&[Junction]>,
+        (solution, dt, coeff): (&[Value], Value, &CompanionCoefficients),
+    ) {
+        if let Some(junctions) = junctions {
+            for (idx, junction) in junctions.iter().enumerate() {
+                let (charge, current) = (junction.charge, junction.charge_current);
+                history.accept_physical_branch(idx, junction.voltage, charge, current);
+            }
+            return;
+        }
+        for (idx, diode) in circuit.diodes.devices.iter().enumerate() {
+            let vd = Self::differential_voltage(solution, diode.node_anode, diode.node_cathode);
+            let (qd, _) = diode.junction_charge_and_capacitance(vd);
+            history.accept_branch(idx, vd, qd, coeff, dt);
+        }
+    }
+
+    /// [`Self::commit_reactive_history`] of a circuit whose only charges are
+    /// those of its capacitors, `capacitors`, and of its diodes.
+    pub(super) fn commit_network_history(
+        circuit: &mut crate::circuit::CircuitData,
+        step: (&[Value], Value, &CompanionCoefficients),
+        histories: &mut TransientDeviceHistories<'_>,
+        capacitors: &[CapacitorAcceptedState],
+        junctions: Option<&[Junction]>,
+    ) {
+        let states = capacitors
+            .iter()
+            .map(|state| (state.voltage, state.current));
+        circuit.capacitors.accept_history(states);
+        Self::accept_diode_history(circuit, histories.diode, junctions, step);
+        histories.finish_step(step.1);
+    }
+
     /// Consume preparation for this unchanged solution, integration policy and
     /// topology, on the preparing execution context. No fallible model work runs.
     #[allow(clippy::too_many_arguments)]
@@ -1127,7 +1166,7 @@ impl Engine {
         &self,
         circuit: &mut crate::circuit::CircuitData,
         step: AcceptedReactiveStep<'_>,
-        histories: TransientDeviceHistories<'_>,
+        mut histories: TransientDeviceHistories<'_>,
         snapshots: AcceptedReactiveSnapshots<'_>,
         scheduling: ReactiveBreakpointScheduling<'_>,
         sink: DynamicBreakpointSink<'_>,
@@ -1157,16 +1196,6 @@ impl Engine {
             tline_dc_refs,
             coupled_tline_refs,
         } = snapshots;
-        let TransientDeviceHistories {
-            bjt: bjt_history,
-            jfet: jfet_history,
-            diode: diode_history,
-            mosfet: mosfet_history,
-            vdmos: vdmos_history,
-            b3soi: b3soi_history,
-            bsim3: bsim3_history,
-            bsim4: bsim4_history,
-        } = histories;
         let AcceptedReactiveStep {
             accepted_solution,
             accepted_time,
@@ -1177,6 +1206,29 @@ impl Engine {
         let num_nodes = circuit.num_nodes();
         let capacitor_accepted_states = capacitor_accepted_states
             .filter(|states| states.len() == circuit.capacitors.stamps.len());
+        if let (None, Some(load), Some(capacitors)) =
+            (physical_event, network_load, capacitor_accepted_states)
+        {
+            // The load serves only circuits without any other history.
+            Self::commit_network_history(
+                circuit,
+                (accepted_solution, dt, coeff),
+                &mut histories,
+                capacitors,
+                load.junctions_at(accepted_solution, dt),
+            );
+            return;
+        }
+        let TransientDeviceHistories {
+            bjt: bjt_history,
+            jfet: jfet_history,
+            diode: diode_history,
+            mosfet: mosfet_history,
+            vdmos: vdmos_history,
+            b3soi: b3soi_history,
+            bsim3: bsim3_history,
+            bsim4: bsim4_history,
+        } = histories;
         if let Some(event) = physical_event {
             physical_event::commit_capacitors(circuit, &event.capacitors);
         } else if let Some(states) = capacitor_accepted_states
@@ -1422,23 +1474,13 @@ impl Engine {
 
         if let Some(event) = physical_event {
             physical_event::diodes::commit(diode_history, &event.diodes);
-        } else if let Some(junctions) =
-            network_load.and_then(|load| load.junctions_at(accepted_solution, dt))
-        {
-            for (idx, junction) in junctions.iter().enumerate() {
-                let (charge, current) = (junction.charge, junction.charge_current);
-                diode_history.accept_physical_branch(idx, junction.voltage, charge, current);
-            }
         } else {
-            for (idx, diode) in circuit.diodes.devices.iter().enumerate() {
-                let vd = Self::differential_voltage(
-                    accepted_solution,
-                    diode.node_anode,
-                    diode.node_cathode,
-                );
-                let (qd, _) = diode.junction_charge_and_capacitance(vd);
-                diode_history.accept_branch(idx, vd, qd, coeff, dt);
-            }
+            Self::accept_diode_history(
+                circuit,
+                diode_history,
+                network_load.and_then(|load| load.junctions_at(accepted_solution, dt)),
+                (accepted_solution, dt, coeff),
+            );
         }
         diode_history.finish_step(dt);
 

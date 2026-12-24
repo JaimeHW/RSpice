@@ -258,6 +258,40 @@ impl Engine {
         dt
     }
 
+    /// The step `dt` across `(time, end)`, shortened where a cap of `floors`
+    /// is on and the sources move further in the step than it lets them.
+    pub(super) fn source_biased_step(
+        circuit: &crate::circuit::CircuitData,
+        (time, end): (Value, Value),
+        dt: Value,
+        remaining_time: Value,
+        at_breakpoint: bool,
+        source_ramp_tracking_delta: Value,
+        floors: StepBiasFloors,
+    ) -> Value {
+        // Only the two caps read how far the sources move.
+        if !(floors.recovery_cap_enabled || floors.nonlinear_source_ramp_cap_enabled) {
+            return dt.min(remaining_time);
+        }
+        let expected_source_delta = Self::max_expected_source_delta(circuit, time, end);
+        let interior_source_delta = if at_breakpoint && dt.is_finite() && dt > 0.0 {
+            Self::max_expected_source_delta(circuit, time, time + 0.5 * dt)
+        } else {
+            expected_source_delta
+        };
+        Self::bias_transient_step_for_source_activity(
+            dt,
+            remaining_time,
+            at_breakpoint,
+            SourceActivityDeltas {
+                expected_source_delta,
+                interior_source_delta,
+                source_ramp_tracking_delta,
+            },
+            floors,
+        )
+    }
+
     #[inline]
     pub(super) fn should_apply_active_source_recovery_cap(force_accept_cooldown: usize) -> bool {
         force_accept_cooldown > 0
@@ -274,6 +308,22 @@ impl Engine {
         force_accept_cooldown: usize,
     ) -> usize {
         force_accept_cooldown.saturating_sub(1)
+    }
+
+    /// Hold the next step to a truncation limit narrower than the proposal.
+    #[inline]
+    pub(super) fn hold_next_step_to(timestep: &mut TimestepController, limit: Value) {
+        if limit.is_finite() && limit > 0.0 && limit + 1e-18 < timestep.dt() {
+            timestep.force_step(limit);
+        }
+    }
+
+    /// Turn a Newton correction into the iterate it leads to.
+    #[inline]
+    pub(super) fn add_iterate(correction: &mut [Value], iterate: &[Value]) {
+        for (correction, &iterate) in correction.iter_mut().zip(iterate) {
+            *correction += iterate;
+        }
     }
 
     #[inline]

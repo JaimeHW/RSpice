@@ -31,6 +31,70 @@ pub(super) struct TransientDeviceHistories<'a> {
     pub bsim4: &'a mut Bsim4TransientHistory,
 }
 
+impl TransientDeviceHistories<'_> {
+    /// What a row of the result at their point reads of them.
+    pub(super) fn sample_sources<'a>(
+        &'a self,
+        source_side: crate::circuit::SourceTimeSide,
+        derived_branches: &'a [DerivedTransientBranchCurrent],
+    ) -> TransientSampleSources<'a> {
+        TransientSampleSources {
+            source_side,
+            mosfet_history: self.mosfet,
+            jfet_history: self.jfet,
+            derived_branches,
+            bjt_history: self.bjt,
+            diode_history: self.diode,
+            charges: ChargeHistories {
+                vdmos: self.vdmos,
+                b3soi: self.b3soi,
+                bsim3: self.bsim3,
+                bsim4: self.bsim4,
+            },
+        }
+    }
+
+    /// Move the clock of every family past an accepted step of `dt`.
+    pub(super) fn finish_step(&mut self, dt: Value) {
+        for (previous, before) in [
+            (
+                &mut self.bjt.accepted_dt_prev,
+                &mut self.bjt.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.jfet.accepted_dt_prev,
+                &mut self.jfet.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.diode.accepted_dt_prev,
+                &mut self.diode.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.mosfet.accepted_dt_prev,
+                &mut self.mosfet.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.vdmos.accepted_dt_prev,
+                &mut self.vdmos.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.b3soi.accepted_dt_prev,
+                &mut self.b3soi.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.bsim3.accepted_dt_prev,
+                &mut self.bsim3.accepted_dt_prev_prev,
+            ),
+            (
+                &mut self.bsim4.accepted_dt_prev,
+                &mut self.bsim4.accepted_dt_prev_prev,
+            ),
+        ] {
+            *before = std::mem::replace(previous, dt);
+        }
+    }
+}
+
 /// Which startup a reactive history is being seeded for.
 ///
 /// `.TRAN ... UIC` has no operating point to seed from, so ngspice replaces it
