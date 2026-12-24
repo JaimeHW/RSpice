@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rspice_core::AbortSignal;
@@ -40,16 +41,18 @@ use rspice_results::stored_transient::{
     fill_span, instance_parameters, slot_name, slot_targets,
 };
 use rspice_results_store::{
-    FileIo, FreeSpace, Manifest, Member, SegmentReader, SegmentState, StoreDir, StoreError,
-    StoreLock, StoreSink, WatchedIo, WatchedSink,
+    FileIo, FreeSpace, Manifest, Member, SegmentIo, SegmentReader, SegmentState, StoreDir,
+    StoreError, StoreLock, StoreSink, WatchedIo, WatchedSink, sink_stop,
 };
 
 use self::row_blocks::RowBlocks;
+use self::settling::{SegmentFile, Settling, Unsettled};
 use super::context::RunContext;
 use crate::cli::{CliError, OutputFormat};
 use crate::commands::run_signals::ScalarSignal;
 
 mod row_blocks;
+mod settling;
 
 /// Store directories this process has opened, so concurrent runs never share one.
 static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
@@ -147,6 +150,9 @@ struct RunStore {
     /// its store is placed, so its output and its store are published together, never
     /// interleaved with another run's onto the same output.
     publication: Option<StoreLock>,
+    /// A new store's files on their way to the disk, once its run closed them. It is neither
+    /// moved nor deleted before they are there.
+    settling: Option<Arc<Settling>>,
 }
 
 /// One segment of a checkpointed transient.
@@ -161,11 +167,10 @@ pub(super) enum Segment<'c> {
     Resumed(&'c TransientCheckpoint),
 }
 
-/// A store open for a run: its directory, its segment file and the sink writing it.
+/// A store open for a run: its directory and the sink writing its segment file.
 struct OpenStore {
     store: RunStore,
-    segment: PathBuf,
-    sink: StoreSink<WatchedIo<FileIo>>,
+    sink: StoreSink<WatchedIo<SegmentFile>>,
     free: FreeSpace,
 }
 
@@ -177,6 +182,9 @@ struct OpenStore {
 /// the free space only warns. While it runs, a write that would leave less free space than the
 /// segment needs to close stops it at that accepted point: the segment closes over every chunk
 /// written, and the run's outputs are written for what it kept before it ends as stopped.
+///
+/// The store of a run that completed may still be on its way to the disk when this returns
+/// ([`settled`]).
 pub(super) fn run(
     ctx: &RunContext<'_>,
     tstop: f64,
@@ -191,7 +199,7 @@ pub(super) fn run(
         tstep,
         max_step,
     };
-    run_with(ctx, span, None, |sink| {
+    run_unsettled(ctx, span, None, |sink| {
         ctx.engine
             .run_tran_into_sink_with_startup_mode_and_abort(
                 ctx.netlist,
@@ -343,7 +351,24 @@ impl StoreRunEnd for Vec<TransientState> {
 /// on past it, and are dropped. The store then holds the whole run from its start, and so do the
 /// run's outputs. With `--no-store`, beside no such store, or beside another (a note says why), a
 /// resumed run writes a store of its own from the checkpoint on.
+///
+/// The store is durable when this returns, so a checkpoint is never written before the rows it
+/// continues.
 pub(super) fn run_with<T: StoreRunEnd>(
+    ctx: &RunContext<'_>,
+    span: StoreSpan,
+    resume: Option<&TransientCheckpoint>,
+    run: impl FnOnce(
+        &mut dyn rspice_core::result_sink::ResultSink,
+    ) -> Result<(SinkTransient, T), rspice_core::SimulationError>,
+) -> Result<(StoredTransient, T), CliError> {
+    let (stored, end) = run_unsettled(ctx, span, resume, run)?;
+    Ok((settled(ctx, stored, None)?, end))
+}
+
+/// [`run_with`], returning while the store of a run that completed is still on its way to the
+/// disk.
+fn run_unsettled<T: StoreRunEnd>(
     ctx: &RunContext<'_>,
     span: StoreSpan,
     resume: Option<&TransientCheckpoint>,
@@ -365,7 +390,6 @@ pub(super) fn run_with<T: StoreRunEnd>(
     };
     let OpenStore {
         mut store,
-        segment,
         sink: inner,
         free,
     } = match appended {
@@ -389,7 +413,7 @@ pub(super) fn run_with<T: StoreRunEnd>(
         end,
     ) = match run(&mut sink) {
         Ok(done) => done,
-        Err(source) => return Err(stopped_run(ctx, store, &segment, sink, source)),
+        Err(source) => return Err(stopped_run(ctx, store, sink, source)),
     };
     if !store.in_place {
         store.fingerprint = end.checkpoint_fingerprint();
@@ -415,9 +439,19 @@ pub(super) fn run_with<T: StoreRunEnd>(
             kind: std::io::ErrorKind::Other,
             message: "the results segment was not closed".to_owned(),
         })
-        .and_then(SegmentReader::open)
-        .and_then(|reader| {
-            store.save_manifest(&reader)?;
+        .and_then(|segment| {
+            let (io, flushed_by) = segment.into_parts();
+            let reader = SegmentReader::open(io)?;
+            match flushed_by {
+                None => store.save_manifest(&reader)?,
+                // Written now, before the outputs can fill the disk.
+                Some(flushed_by) => {
+                    let dir = StoreDir::new(&store.dir);
+                    let manifest = dir.stage_manifest(&store.manifest(&reader))?;
+                    let settling = Settling::start(flushed_by, dir, manifest);
+                    store.settling = Some(Arc::new(settling));
+                }
+            }
             Ok(reader)
         });
     let reader = match opened {
@@ -461,7 +495,40 @@ pub(super) fn run_with<T: StoreRunEnd>(
             held_whole_by: None,
         },
     };
+    // On a full disk the outputs wait until the store has its last bytes.
+    let stored = if stored.rows.stopped() {
+        settled(ctx, stored, None)?
+    } else {
+        stored
+    };
     Ok((stored, end))
+}
+
+/// `stored` once its store is durable. A run whose store could not be made so ends as one whose
+/// segment could not be closed or whose manifest could not be saved. `published` is the output the
+/// store is to be left beside, once the run has resolved it.
+pub(super) fn settled(
+    ctx: &RunContext<'_>,
+    stored: StoredTransient,
+    published: Option<&Path>,
+) -> Result<StoredTransient, CliError> {
+    let Err(cause) = stored.rows.store.settled() else {
+        return Ok(stored);
+    };
+    let StoredRows { store, reader, .. } = stored.rows;
+    drop(reader);
+    Err(match cause {
+        Unsettled::Manifest(error) => {
+            let failure = store_error(&store.dir, error);
+            store.discard();
+            failure
+        }
+        Unsettled::Segment(error) => {
+            let source = rspice_core::SimulationError::ResultSink(sink_stop(error));
+            let free = free_space(&store.dir);
+            unclosed_run(ctx, store, source, &free, published)
+        }
+    })
 }
 
 /// A new store for a run, under a private name beside its output.
@@ -472,7 +539,7 @@ fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
             .filter(|_| !super::stdout_table(ctx.args)),
     )?;
     let segment = store.dir.join(StoreDir::segment_name(0));
-    let io = match FileIo::create(&segment) {
+    let io = match SegmentFile::create(&segment) {
         Ok(io) => io,
         Err(error) => {
             store.discard();
@@ -483,7 +550,6 @@ fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
     let guard = disk_guard(&free, &store.dir);
     Ok(OpenStore {
         store,
-        segment,
         sink: StoreSink::new(WatchedIo::new(io, free.clone()).with_guard(guard)),
         free,
     })
@@ -563,7 +629,7 @@ fn reopen_beside_output(
         }
     }
     let free = free_space(&dir);
-    let reopened = FileIo::open_writable(&segment)
+    let reopened = SegmentFile::reopen(&segment)
         .map_err(StoreError::from)
         .and_then(|io| {
             StoreSink::appending(
@@ -579,8 +645,8 @@ fn reopen_beside_output(
                 fingerprint,
                 lock,
                 publication: None,
+                settling: None,
             },
-            segment,
             sink,
             free,
         })),
@@ -2467,6 +2533,23 @@ impl StoredRows {
         store.publish(output, keep)
     }
 
+    /// What an output of the run waits for before it is published, however the run's rows are
+    /// borrowed by then: that its store is durable. The run ends with [`settled`]'s error when it
+    /// cannot be.
+    pub(super) fn when_settled(&self) -> impl FnOnce() -> Result<(), CliError> + use<> {
+        let settling = self.store.settling.clone();
+        let dir = self.store.dir.clone();
+        move || {
+            settling.map_or(Ok(()), |settling| {
+                settling.wait().map_err(|cause| match cause {
+                    Unsettled::Segment(error) | Unsettled::Manifest(error) => {
+                        store_error(&dir, error)
+                    }
+                })
+            })
+        }
+    }
+
     /// What the store kept and its digest, for the run summary.
     pub(super) fn receipt(&self) -> SinkReceipt {
         self.receipt
@@ -3129,10 +3212,24 @@ impl RunStore {
             fingerprint: None,
             lock,
             publication: None,
+            settling: None,
         })
     }
 
+    /// Wait until the store's files are on the disk, or could not be put there. None is open for
+    /// it after this.
+    fn settled(&self) -> Result<(), Unsettled> {
+        self.settling
+            .as_ref()
+            .map_or(Ok(()), |settling| settling.wait())
+    }
+
     fn save_manifest(&self, reader: &SegmentReader<FileIo>) -> Result<(), StoreError> {
+        StoreDir::new(&self.dir).save_manifest(&self.manifest(reader))
+    }
+
+    /// The manifest that names the store's one segment, which `reader` reads.
+    fn manifest(&self, reader: &SegmentReader<FileIo>) -> Manifest {
         let (status, digest) = match reader.state() {
             SegmentState::Complete { status, digest } => (Some(status.clone()), Some(*digest)),
             SegmentState::Recovered => (None, None),
@@ -3147,7 +3244,7 @@ impl RunStore {
             checkpoint_fingerprint: self.fingerprint,
             ..Member::default()
         });
-        StoreDir::new(&self.dir).save_manifest(&manifest)
+        manifest
     }
 
     fn publish(self, output: Option<&Path>, keep: bool) -> Result<Option<PathBuf>, CliError> {
@@ -3187,6 +3284,7 @@ impl RunStore {
         if self.in_place {
             return;
         }
+        let _ = self.settled();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -3329,11 +3427,9 @@ fn store_error(dir: &Path, error: StoreError) -> CliError {
 fn stopped_run(
     ctx: &RunContext<'_>,
     store: RunStore,
-    segment: &Path,
-    sink: WatchedSink<FileIo>,
+    sink: WatchedSink<SegmentFile>,
     source: rspice_core::SimulationError,
 ) -> CliError {
-    use rspice_core::result_sink::SinkStop;
     let (refused, rows_needed) = (sink.refused(), sink.rows_needed());
     let (mut inner, free) = sink.into_parts();
     if store.in_place {
@@ -3363,6 +3459,19 @@ fn stopped_run(
             )),
         };
     }
+    unclosed_run(ctx, store, source, &free, None)
+}
+
+/// The error of a run that ended with `source` before its segment was closed and durable. One
+/// its storage stopped keeps its store beside `published`, or where its output would have gone,
+/// on the volume whose free space `free` reads; any other leaves nothing.
+fn unclosed_run(
+    ctx: &RunContext<'_>,
+    store: RunStore,
+    source: rspice_core::SimulationError,
+    free: &FreeSpace,
+    published: Option<&Path>,
+) -> CliError {
     let filled = matches!(
         source,
         rspice_core::SimulationError::ResultSink(
@@ -3376,9 +3485,14 @@ fn stopped_run(
             analysis: Some("Transient".to_string()),
         };
     }
-    let kept = FileIo::open(segment)
+    let segment = store.dir.join(StoreDir::segment_name(0));
+    let kept = FileIo::open_writable(&segment)
         .map_err(StoreError::from)
-        .and_then(SegmentReader::open)
+        .and_then(|mut segment| {
+            // What a new store's segment holds was not flushed as it was written.
+            let _ = segment.flush();
+            SegmentReader::open(segment)
+        })
         .and_then(|reader| {
             store.save_manifest(&reader)?;
             Ok(reader)
@@ -3395,8 +3509,10 @@ fn stopped_run(
         .and_then(|last| reader.read_x(last, 1).ok())
         .and_then(|x| x.first().copied());
     drop(reader);
-    let bytes = std::fs::metadata(segment).map_or(0, |meta| meta.len());
-    let output = ctx.resolve_output("tran").map(|resolved| resolved.path);
+    let bytes = std::fs::metadata(&segment).map_or(0, |meta| meta.len());
+    let output = published
+        .map(Path::to_path_buf)
+        .or_else(|| ctx.resolve_output("tran").map(|resolved| resolved.path));
     let kept_at = match store.publish(output.as_deref(), true) {
         Ok(path) => path,
         Err(error) => return error,

@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use rspice_output::{
     AtomicArtifactError, AtomicArtifactSet, AtomicArtifactSetError, CommitOperation,
-    DestinationState, StagedArtifact, write_atomic,
+    DestinationState, StagedArtifact, write_atomic, write_atomic_when,
 };
 
 use crate::cli::CliError;
@@ -349,7 +349,20 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
+    artifact_when(path, write, || Ok(()))
+}
+
+/// [`artifact`], published only once `ready` allows it: `ready` is asked before the first byte
+/// on the standard output, and before a file, staged and durable, replaces the destination or
+/// joins the open transaction.
+pub fn artifact_when<E, F, R>(path: &Path, write: F, ready: R) -> Result<(), AtomicArtifactError<E>>
+where
+    E: std::error::Error + 'static,
+    F: FnOnce(&mut dyn Write) -> Result<(), E>,
+    R: FnOnce() -> Result<(), E>,
+{
     if destinations::claim_stdout(path).map_err(joining_error)? {
+        ready().map_err(AtomicArtifactError::Write)?;
         let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
         digests::observe(path, write)(&mut writer).map_err(AtomicArtifactError::Write)?;
         return writer.flush().map_err(|source| AtomicArtifactError::Flush {
@@ -358,7 +371,7 @@ where
         });
     }
     destinations::claim(path).map_err(joining_error)?;
-    claimed_artifact(path, write)
+    claimed_artifact_when(path, write, ready)
 }
 
 /// Xyce sidecars never replace an existing destination.
@@ -435,6 +448,19 @@ where
     E: std::error::Error + 'static,
     F: FnOnce(&mut dyn Write) -> Result<(), E>,
 {
+    claimed_artifact_when(path, write, || Ok(()))
+}
+
+fn claimed_artifact_when<E, F, R>(
+    path: &Path,
+    write: F,
+    ready: R,
+) -> Result<(), AtomicArtifactError<E>>
+where
+    E: std::error::Error + 'static,
+    F: FnOnce(&mut dyn Write) -> Result<(), E>,
+    R: FnOnce() -> Result<(), E>,
+{
     #[cfg(test)]
     let write = |writer: &mut dyn Write| match OUTPUT_QUOTA.with(std::cell::Cell::get) {
         Some(left) => write(&mut QuotaWriter { writer, left }),
@@ -442,9 +468,10 @@ where
     };
     let write = digests::observe(path, write);
     match current() {
-        None => write_atomic(path, write),
+        None => write_atomic_when(path, write, ready),
         Some(state) => {
             let staged = StagedArtifact::stage(path, write).map_err(set_stage_error)?;
+            ready().map_err(AtomicArtifactError::Write)?;
             state.adopt(staged, false).map_err(joining_error)
         }
     }

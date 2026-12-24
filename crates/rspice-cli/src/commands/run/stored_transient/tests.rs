@@ -16,6 +16,9 @@ use crate::cli::{Cli, CliError, Commands, Config, FailureCategory};
 thread_local! {
     /// The size of the volume the stores this thread's runs create live on, when a test sets it.
     pub(super) static QUOTA: Cell<Option<u64>> = const { Cell::new(None) };
+    /// How the flush of the segment of a store this thread's runs create fails, when a test sets
+    /// it.
+    pub(super) static FLUSH_FAILS: Cell<Option<std::io::ErrorKind>> = const { Cell::new(None) };
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -646,6 +649,88 @@ fn a_killed_runs_private_store_is_swept_by_the_next_run() {
     assert!(!rspice_results_store::StoreLock::file_for(&dead).exists());
     assert!(live.is_dir(), "a live run's store is left");
     drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run whose segment the disk does not take fails, and nothing of it is published: its outputs
+/// are written beside the flush, and must not replace an earlier run's before it succeeds.
+#[test]
+fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
+    let dir = scratch("flush");
+    let run = |fails, extra: &[&str], card: &str| {
+        let input = dir.join("deck.cir");
+        let deck = "rc\nv1 in 0 sin(0 1 4meg)\nr1 in out 1k\nc1 out 0 1n\n.tran 1n 2u\n";
+        std::fs::write(&input, format!("{deck}{card}.end\n")).unwrap();
+        let output = dir.join("out.csv");
+        let cli = Cli::try_parse_from(
+            ["rspice", "run", input.to_str().unwrap(), "-f", "csv", "-o"]
+                .into_iter()
+                .chain([output.to_str().unwrap()])
+                .chain(extra.iter().copied()),
+        )
+        .unwrap();
+        let Commands::Run(args) = cli.command else {
+            panic!("expected the run command");
+        };
+        FLUSH_FAILS.with(|cell| cell.set(fails));
+        let ended = crate::commands::run(args, &Config::default(), false, true);
+        FLUSH_FAILS.with(|cell| cell.set(None));
+        ended
+    };
+    let contents = || -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut folders = vec![dir.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path != dir.join("deck.cir") {
+                    files.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    };
+    // One output, and a pair published together.
+    for (extra, card) in [(&[][..], ""), (&["--no-store"][..], ".fft v(out) np=64\n")] {
+        // Beside nothing, and then beside an earlier run's output and store.
+        let failed = |before: &[(PathBuf, Vec<u8>)]| {
+            let error =
+                run(Some(std::io::ErrorKind::Other), extra, card).expect_err("the flush fails");
+            assert!(
+                matches!(
+                    &error,
+                    CliError::CoreSimulationError {
+                        source: rspice_core::SimulationError::ResultSink(
+                            rspice_core::result_sink::SinkStop::Io(_)
+                        ),
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert_eq!(contents(), before, "{extra:?}");
+        };
+        failed(&contents());
+        run(None, extra, card).unwrap();
+        let earlier = contents();
+        assert!(earlier.iter().any(|(path, _)| path.ends_with("out.csv")));
+        failed(&earlier);
+    }
+
+    // A disk that turns out full at the flush keeps the store, as one that fills before does.
+    let error = run(Some(std::io::ErrorKind::StorageFull), &[], "").expect_err("the flush fails");
+    assert_eq!(error.exit_code(), ExitCode::StoppedStorageFull, "{error}");
+    let kept = StoreDir::new(dir.join("out.rsr"));
+    let manifest = kept.load_manifest().unwrap().expect("it has its manifest");
+    let segment = FileIo::open(&kept.root().join(StoreDir::segment_name(0))).unwrap();
+    let reader = SegmentReader::open(segment).unwrap();
+    let SegmentState::Complete { digest, .. } = reader.state() else {
+        panic!("the segment is closed");
+    };
+    assert_eq!(manifest.members()[0].digest, Some(*digest));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

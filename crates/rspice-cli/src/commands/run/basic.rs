@@ -1123,6 +1123,8 @@ fn finish_stored_transient(
     } else {
         publish_stored_transient(ctx, &mut stored, tstart, tstop, store)
     };
+    // A run whose store did not reach the disk ends with that, whatever became of its outputs.
+    let mut stored = super::stored_transient::settled(ctx, stored, published.as_deref())?;
     let mut keep = !ctx.args.no_store;
     match written {
         Ok(()) => {}
@@ -1872,6 +1874,10 @@ fn finish_transient_products(
             }
         };
 
+        // The table replaces an earlier run's only once this run's store is on the disk.
+        let settled = stored.as_deref().map(|stored| stored.rows.when_settled());
+        let ready = || settled.map_or(Ok(()), |settled| settled());
+
         // The table, written from the store when the plan streams it, as a single artifact or
         // with the `.FFT` spectra taken from it.
         let write_table = |writer: &mut dyn std::io::Write| -> Result<(), CliError> {
@@ -1987,7 +1993,7 @@ fn finish_transient_products(
             }
         };
         let fft_output_path = if result.fft_results.is_empty() {
-            publish::artifact(&output_path, write_table)
+            publish::artifact_when(&output_path, write_table, ready)
                 .map_err(|error| map_atomic_output_error(&output_path, error))?;
             None
         } else {
@@ -1998,6 +2004,7 @@ fn finish_transient_products(
                         message: "FFT publication was requested without a resolved output path"
                             .to_string(),
                     })?;
+            ready()?;
             write_transient_fft_output_pair(
                 &output_path,
                 write_table,
