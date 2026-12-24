@@ -12,7 +12,10 @@
 //! system, whose companion terms are far larger than the currents at a small
 //! step.
 
-use super::bsim4_load::{Balance, LEAVES, ROUNDING_IN_DOUBT, flatten};
+use super::load_rows::{
+    Balance, LEAVES, RowTolerance, Rows, add_branch_terms, add_currents, row_products,
+    stored_columns,
+};
 use super::*;
 use crate::NodeId;
 use crate::circuit::{CircuitData, TwoTerminalStamp};
@@ -48,25 +51,18 @@ struct ExactValues {
     remainders: Vec<Value>,
 }
 
-/// Rows of `(column, value)` pairs, whose values add up exactly.
-struct SparseRows {
-    start: Vec<u32>,
-    entries: Vec<(u32, Value)>,
-}
-
 /// The load of one transient. See the module's documentation.
 pub(super) struct NetworkLoad {
-    /// The constant stamps that are not resistors.
-    fixed: SparseRows,
+    /// The constant stamps that are not resistors. The values of a row add up
+    /// exactly.
+    fixed: Rows<(u32, Value)>,
     fixed_values: ExactValues,
     fixed_rhs: Vec<Value>,
     /// The stored columns and offsets of each matrix row.
-    layout_start: Vec<u32>,
-    layout: Vec<(u32, u32)>,
+    layout: Rows<(u32, u32)>,
     /// The currents summed in each row: resistors, then capacitors, then
     /// diodes.
-    term_start: Vec<u32>,
-    terms: Vec<u32>,
+    terms: Rows<u32>,
     junction_places: Vec<JunctionPlace>,
     /// The branch the first diode's current is kept at.
     first_junction: usize,
@@ -138,35 +134,18 @@ impl NetworkLoad {
         });
         let size = rhs.len();
         let stored: Vec<_> = matrix.stored_entries().collect();
-        let fixed = SparseRows::of(size, &stored, &remainders);
+        let fixed = exact_rows(size, &stored, &remainders);
         let mut fixed_values = ExactValues { values, remainders };
         for (stamp, &conductance) in resistors.stamps.iter().zip(&resistors.conductances) {
             fixed_values.add_two_terminal(stamp, conductance);
         }
-
-        let mut layout_rows = vec![Vec::new(); size];
-        for (offset, &(row, column, _)) in stored.iter().enumerate() {
-            layout_rows[row].push((column as u32, offset as u32));
-        }
-        let (layout_start, layout) = flatten(layout_rows);
 
         let mut row_terms = vec![Vec::new(); size];
         let stamps = [&resistors.stamps, &circuit.capacitors.stamps];
         let ends = stamps.into_iter().flatten();
         let ends = ends.map(|stamp| (stamp.pp.row, stamp.nn.row));
         let junction_ends = diodes.iter().map(|d| (d.node_anode, d.node_cathode));
-        for (branch, (positive, negative)) in ends.chain(junction_ends).enumerate() {
-            if positive == negative {
-                continue;
-            }
-            if positive > 0 {
-                row_terms[positive - 1].push(branch as u32 | LEAVES);
-            }
-            if negative > 0 {
-                row_terms[negative - 1].push(branch as u32);
-            }
-        }
-        let (term_start, terms) = flatten(row_terms);
+        add_branch_terms(&mut row_terms, 0, ends.chain(junction_ends));
 
         let offset = |row: NodeId, column: NodeId| {
             (row > 0 && column > 0)
@@ -193,10 +172,8 @@ impl NetworkLoad {
             base: fixed_values.clone(),
             fixed_values,
             fixed_rhs: rhs.to_vec(),
-            layout_start,
-            layout,
-            term_start,
-            terms,
+            layout: stored_columns(size, &stored),
+            terms: Rows::of(row_terms),
             junction_places,
             first_junction,
             coeff: CompanionCoefficients::backward_euler(),
@@ -370,7 +347,7 @@ impl NetworkLoad {
         }
         self.linearize_junctions(circuit);
         if !self.residual_formed {
-            self.form_residual(|_| Value::INFINITY, 0.0, 0.0);
+            self.form_residual(RowTolerance::NONE);
         }
         correction.clear();
         correction.extend_from_slice(&self.residual);
@@ -432,46 +409,16 @@ impl NetworkLoad {
     }
 
     /// Sum the residual of every row at the evaluated iterate and judge the
-    /// worst: each is to be within `abstol(row)` plus `reltol` of the row's
-    /// own currents, the scale the assembled system would give it, and is
-    /// left open while `rounding` of its products could account for the rest.
-    fn form_residual(
-        &mut self,
-        abstol: impl Fn(usize) -> Value,
-        reltol: Value,
-        rounding: Value,
-    ) -> Balance {
+    /// worst by `tolerance`.
+    fn form_residual(&mut self, tolerance: RowTolerance) -> Balance {
         let mut residual = std::mem::take(&mut self.residual);
         let mut balance = Balance::Within;
         for (row, residual) in residual.iter_mut().enumerate() {
-            let own = self.term_start[row] as usize..self.term_start[row + 1] as usize;
-            let own = &self.terms[own];
-            let mut sum = self
-                .fixed
-                .subtracted_from(self.sources[row], row, &self.solution);
-            for &term in own {
-                let current = self.currents[(term & !LEAVES) as usize];
-                sum += if term & LEAVES == 0 {
-                    current
-                } else {
-                    -current
-                };
-            }
+            let own = self.terms.row(row);
+            let fixed = subtract_products(self.sources[row], self.fixed.row(row), &self.solution);
+            let sum = add_currents(fixed, own, &self.currents);
             *residual = sum;
-            let abstol = abstol(row);
-            if sum.abs() <= abstol {
-                continue;
-            }
-            let (product, gross) = self.assembled_products(row, own);
-            let scale = product.abs().max((product + sum).abs());
-            let tolerance = abstol + reltol * scale;
-            let found = if sum.abs() <= tolerance {
-                Balance::Within
-            } else if sum.abs() > tolerance + rounding * gross {
-                Balance::Outside
-            } else {
-                Balance::Open
-            };
+            let found = tolerance.judge(row, sum, || self.assembled_products(row, own));
             balance = balance.max(found);
         }
         self.residual = residual;
@@ -483,13 +430,8 @@ impl NetworkLoad {
     /// magnitudes of those products. `own` are the currents the row sums.
     fn assembled_products(&self, row: usize, own: &[u32]) -> (Value, Value) {
         let solution = &self.solution;
-        let (mut product, mut gross) = (0.0, 0.0);
-        let stored = self.layout_start[row] as usize..self.layout_start[row + 1] as usize;
-        for &(column, offset) in &self.layout[stored] {
-            let term: Value = self.base.values[offset as usize] * solution[column as usize];
-            product += term;
-            gross += term.abs();
-        }
+        let (mut product, mut gross) =
+            row_products(self.layout.row(row), &self.base.values, solution);
         for &term in own {
             let Some(index) = ((term & !LEAVES) as usize).checked_sub(self.first_junction) else {
                 continue;
@@ -513,10 +455,7 @@ impl NetworkLoad {
     /// tolerance.
     pub(super) fn balance(&mut self, engine: &Engine, circuit: &CircuitData) -> Balance {
         debug_assert!(self.evaluated && !self.junctions_limited);
-        let nodes = circuit.num_nodes();
-        let (current, voltage) = (engine.current_abstol(), engine.voltage_abstol());
-        let abstol = |row| if row < nodes { current } else { voltage };
-        self.form_residual(abstol, engine.residual_reltol(), ROUNDING_IN_DOUBT)
+        self.form_residual(RowTolerance::of(engine, circuit.num_nodes()))
     }
 
     /// [`Self::balance`] at `solution`, the evaluated iterate. The general
@@ -611,41 +550,41 @@ impl ExactValues {
     }
 }
 
-impl SparseRows {
-    /// The nonzero `stored` entries. An entry with a rounding remainder is
-    /// followed by the remainder at the same place.
-    fn of(size: usize, stored: &[(usize, usize, Value)], remainders: &[Value]) -> Self {
-        let mut rows = vec![Vec::new(); size];
-        for (&(row, column, value), &remainder) in stored.iter().zip(remainders) {
-            for part in [value, remainder] {
-                if part != 0.0 {
-                    rows[row].push((column as u32, part));
-                }
+/// The nonzero `stored` entries of each row, by column. An entry with a
+/// rounding remainder is followed by the remainder at the same place.
+fn exact_rows(
+    size: usize,
+    stored: &[(usize, usize, Value)],
+    remainders: &[Value],
+) -> Rows<(u32, Value)> {
+    let mut rows = vec![Vec::new(); size];
+    for (&(row, column, value), &remainder) in stored.iter().zip(remainders) {
+        for part in [value, remainder] {
+            if part != 0.0 {
+                rows[row].push((column as u32, part));
             }
         }
-        let (start, entries) = flatten(rows);
-        Self { start, entries }
     }
+    Rows::of(rows)
+}
 
-    /// `value` less the products of `row` and `solution`, rounded once. The
-    /// two large products of a high gain that all but cancel leave the
-    /// difference they really have.
-    #[inline]
-    fn subtracted_from(&self, value: Value, row: usize, solution: &[Value]) -> Value {
-        let (mut sum, mut tail) = (value, 0.0);
-        let entries = self.start[row] as usize..self.start[row + 1] as usize;
-        for &(column, factor) in &self.entries[entries] {
-            let product = -(factor * solution[column as usize]);
-            let (total, remainder) = two_sum(sum, product);
-            sum = total;
-            tail += remainder;
-            // An incidence of one multiplies exactly.
-            if factor.abs() != 1.0 {
-                tail += (-factor).mul_add(solution[column as usize], -product);
-            }
+/// `value` less the products of a row's `entries` and `solution`, rounded
+/// once. The two large products of a high gain that all but cancel leave the
+/// difference they really have.
+#[inline]
+fn subtract_products(value: Value, entries: &[(u32, Value)], solution: &[Value]) -> Value {
+    let (mut sum, mut tail) = (value, 0.0);
+    for &(column, factor) in entries {
+        let product = -(factor * solution[column as usize]);
+        let (total, remainder) = two_sum(sum, product);
+        sum = total;
+        tail += remainder;
+        // An incidence of one multiplies exactly.
+        if factor.abs() != 1.0 {
+            tail += (-factor).mul_add(solution[column as usize], -product);
         }
-        sum + tail
     }
+    sum + tail
 }
 
 #[cfg(test)]
@@ -788,7 +727,7 @@ G1 0 far in out 1m
             load.evaluate(&mut fused, &diode_history, criteria, &iterate);
             assert_eq!(load.devices_converged(), converged);
             let (_, expected, gross) = assemble(GeneratedEvaluationMode::StaticProbe, &mut matrix);
-            load.form_residual(|_| Value::INFINITY, 0.0, 0.0);
+            load.form_residual(RowTolerance::NONE);
             same_residual(&expected, &load.residual, &gross);
 
             let (entries, expected, gross) =

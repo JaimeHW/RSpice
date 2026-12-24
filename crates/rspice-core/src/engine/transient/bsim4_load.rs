@@ -17,9 +17,13 @@ use std::ops::Range;
 
 use rspice_matrix::SharedTeam;
 
+use super::load_rows::{
+    BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows, across,
+    add_branch_terms, add_currents, nodes_of, row_products, stored_columns, take,
+};
 use super::*;
 use crate::NodeId;
-use crate::circuit::{CircuitData, TwoTerminalStamp};
+use crate::circuit::CircuitData;
 use crate::device::mosfet::bsim4v8::{Bsim4v8Bias, Bsim4v8JunctionBias, Bsim4v8Op};
 use crate::device::{Bsim4v8Device, MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::solver::StaticMatrix;
@@ -27,22 +31,11 @@ use crate::solver::StaticMatrix;
 /// Transistors evaluated as one piece of work: some ten microseconds, long
 /// beside handing it to a thread and short beside the whole load.
 const DEVICES_PER_BATCH: usize = 16;
-/// Resistors or capacitors whose currents are taken as one piece of work.
-const BRANCHES_PER_BATCH: usize = 1024;
 /// Transistors whose truncation error is tested as one piece of work.
 const DEVICES_PER_LIMIT: usize = 64;
-/// Residual rows summed as one piece of work.
-const ROWS_PER_BATCH: usize = 512;
-/// Matrix values assembled as one piece of work.
-const VALUES_PER_BATCH: usize = 4096;
 /// Transistors from which sharing their load saves more than handing it out
 /// costs.
 const WORTH_SHARING: usize = 64;
-
-/// Relative to a row's summed products, twice the rounding floor the
-/// assembled system's residual test grants it: beyond this, that test would
-/// not accept the row either.
-pub(super) const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
 
 /// The charge states of a transistor that carries its linearization: gate,
 /// bulk, drain, and the source and drain junctions.
@@ -58,9 +51,6 @@ const CARRIED_ERROR: Value = 1e-4;
 /// The largest part of the Newton update's tolerance that may be left to go
 /// where the last update was taken over the Jacobian of the iterate before.
 const LEFT_BY_HELD_JACOBIAN: Value = 1e-3;
-
-/// The currents of a row's terms leave the node where this bit is set.
-pub(super) const LEAVES: u32 = 1 << 31;
 
 /// The charge states a load found at a solution, for the step it was taken
 /// with.
@@ -181,28 +171,6 @@ struct BatchOutcome {
     outside: Option<(usize, usize)>,
 }
 
-/// A stretch of the matrix values and the device-touched positions in it.
-struct ValueRange {
-    values: Range<usize>,
-    touched: Range<usize>,
-}
-
-/// How a row's currents balance against its tolerance, best first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Balance {
-    Within,
-    /// Outside by no more than the rounding the assembled row would allow.
-    Open,
-    Outside,
-}
-
-/// Rows of `(column, value)` pairs.
-#[derive(Default)]
-struct SparseRows {
-    start: Vec<u32>,
-    entries: Vec<(u32, Value)>,
-}
-
 /// The Jacobian in the matrix, whose factors the solver keeps, as a stand-in
 /// for the next iterate's.
 ///
@@ -288,27 +256,22 @@ pub(super) struct Bsim4TransientLoad {
     /// and how far off its currents may be, relative to their scale.
     carries: Vec<bool>,
     carried_error: Value,
-    /// The offsets devices write to, ascending, and the positions of each.
-    touched: Vec<u32>,
-    touched_start: Vec<u32>,
-    touched_positions: Vec<u32>,
-    value_ranges: Vec<ValueRange>,
+    /// The matrix values the positions fall on.
+    entries: DeviceEntries,
 
     // The network of resistors, capacitors and constant stamps.
     /// The nodes of each resistor and each capacitor.
     resistor_nodes: Vec<[u32; 2]>,
     capacitor_nodes: Vec<[u32; 2]>,
     /// The constant stamps that are not resistors.
-    fixed: SparseRows,
+    fixed: Rows<(u32, Value)>,
     fixed_values: Vec<Value>,
     fixed_rhs: Vec<Value>,
     /// The stored columns and offsets of each matrix row.
-    layout_start: Vec<u32>,
-    layout: Vec<(u32, u32)>,
+    layout: Rows<(u32, u32)>,
     /// The currents summed in each row: device rows, then resistors, then
     /// capacitors.
-    term_start: Vec<u32>,
-    terms: Vec<u32>,
+    terms: Rows<u32>,
 
     // The attempted step.
     coeff: CompanionCoefficients,
@@ -504,23 +467,6 @@ enum Piece<'a> {
     },
 }
 
-/// Split the first `count` elements off `rest`.
-fn take<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
-    let (taken, left) = std::mem::take(rest).split_at_mut(count);
-    *rest = left;
-    taken
-}
-
-/// The voltage from the first of `nodes` to the second.
-#[inline]
-fn across(solution: &[Value], nodes: [u32; 2]) -> Value {
-    let [positive, negative] = nodes.map(|node| match node as usize {
-        0 => 0.0,
-        node => solution[node - 1],
-    });
-    positive - negative
-}
-
 impl Bsim4TransientLoad {
     /// The load of `circuit`'s transient, or None where the general assembly
     /// must serve it. `matrix` and `rhs` are scratch.
@@ -548,15 +494,11 @@ impl Bsim4TransientLoad {
         circuit.stamp_transient_linear_without_resistors_direct(matrix, rhs);
         let size = rhs.len();
         let stored: Vec<_> = matrix.stored_entries().collect();
-        let fixed = SparseRows::of(size, &stored);
+        let fixed = nonzero_rows(size, &stored);
         circuit.resistors.stamp_all_direct(matrix);
         let fixed_values = matrix.values_mut().to_vec();
 
-        let mut layout_rows = vec![Vec::new(); size];
-        for (offset, &(row, column, _)) in stored.iter().enumerate() {
-            layout_rows[row].push((column as u32, offset as u32));
-        }
-        let (layout_start, layout) = flatten(layout_rows);
+        let layout = stored_columns(size, &stored);
 
         let devices = &circuit.bsim4v8.devices;
         let mut placements = Vec::with_capacity(devices.len() + 1);
@@ -593,53 +535,23 @@ impl Bsim4TransientLoad {
         });
         row_positions.push(positions.len() as u32);
 
-        let mut order: Vec<u32> = (0..positions.len() as u32).collect();
-        order.sort_by_key(|&position| (positions[position as usize].offset, position));
-        let (mut touched, mut touched_start) = (Vec::new(), Vec::new());
-        for (index, &position) in order.iter().enumerate() {
-            let offset = positions[position as usize].offset;
-            if touched.last() != Some(&offset) {
-                touched.push(offset);
-                touched_start.push(index as u32);
-            }
-        }
-        touched_start.push(order.len() as u32);
-        let mut value_ranges = Vec::new();
-        for start in (0..fixed_values.len()).step_by(VALUES_PER_BATCH) {
-            let end = fixed_values.len().min(start + VALUES_PER_BATCH);
-            let below = |limit: usize| touched.partition_point(|&at| (at as usize) < limit);
-            value_ranges.push(ValueRange {
-                values: start..end,
-                touched: below(start)..below(end),
-            });
-        }
+        let entries = (positions.iter().zip(0..))
+            .map(|(position, index)| (position.offset, index))
+            .collect();
+        let entries = DeviceEntries::of(entries, fixed_values.len());
 
         let mut row_terms = vec![Vec::new(); size];
         for (index, &row) in rows.iter().enumerate() {
             row_terms[row as usize].push(index as u32);
         }
-        let mut branch = rows.len();
-        let stamps = [&circuit.resistors.stamps, &circuit.capacitors.stamps];
-        for stamp in stamps.into_iter().flatten() {
-            let (positive, negative) = (stamp.pp.row, stamp.nn.row);
-            if positive != negative {
-                if positive > 0 {
-                    row_terms[positive - 1].push(branch as u32 | LEAVES);
-                }
-                if negative > 0 {
-                    row_terms[negative - 1].push(branch as u32);
-                }
-            }
-            branch += 1;
-        }
-        if branch >= offset_limit {
+        let (resistors, capacitors) = (&circuit.resistors.stamps, &circuit.capacitors.stamps);
+        let branches = resistors.iter().chain(capacitors);
+        let branches = branches.map(|stamp| (stamp.pp.row, stamp.nn.row));
+        add_branch_terms(&mut row_terms, rows.len(), branches);
+        let currents = rows.len() + resistors.len() + capacitors.len();
+        if currents >= offset_limit {
             return None;
         }
-        let (term_start, terms) = flatten(row_terms);
-        let nodes_of = |stamps: &[TwoTerminalStamp]| {
-            let nodes = |stamp: &TwoTerminalStamp| [stamp.pp.row as u32, stamp.nn.row as u32];
-            stamps.iter().map(nodes).collect()
-        };
 
         let settled = BatchOutcome {
             converged: false,
@@ -659,7 +571,7 @@ impl Bsim4TransientLoad {
             values: vec![0.0; positions.len()],
             affine: vec![0.0; rows.len()],
             products: vec![0.0; rows.len()],
-            currents: vec![0.0; branch],
+            currents: vec![0.0; currents],
             tested_charges: devices.iter().map(Engine::bsim4_tested_charges).collect(),
             carries: (devices.iter())
                 .map(Bsim4v8Device::carries_linearization)
@@ -670,20 +582,15 @@ impl Bsim4TransientLoad {
             rows,
             positions,
             row_positions,
-            touched,
-            touched_start,
-            touched_positions: order,
-            value_ranges,
-            resistor_nodes: nodes_of(&circuit.resistors.stamps),
-            capacitor_nodes: nodes_of(&circuit.capacitors.stamps),
+            entries,
+            resistor_nodes: nodes_of(resistors),
+            capacitor_nodes: nodes_of(capacitors),
             fixed,
             base: fixed_values.clone(),
             fixed_values,
             fixed_rhs: rhs.to_vec(),
-            layout_start,
             layout,
-            term_start,
-            terms,
+            terms: Rows::of(row_terms),
             coeff: CompanionCoefficients::backward_euler(),
             trnqs_coeff: CompanionCoefficients::backward_euler(),
             dt: 0.0,
@@ -1064,7 +971,7 @@ impl Bsim4TransientLoad {
             self.evaluate(circuit, history, criteria, solution);
         }
         if !self.residual_formed {
-            self.form_residual(|_| Value::INFINITY, 0.0, 0.0);
+            self.form_residual(RowTolerance::NONE);
         }
         correction.clear();
         correction.extend_from_slice(&self.residual);
@@ -1085,21 +992,18 @@ impl Bsim4TransientLoad {
     }
 
     fn form_matrix(&mut self, matrix: &mut StaticMatrix) {
-        let (base, touched, touched_start) = (&self.base, &self.touched, &self.touched_start);
-        let (touched_positions, device_values) = (&self.touched_positions, &self.values);
+        let (base, entries, device_values) = (&self.base, &self.entries, &self.values);
         let mut rest = matrix.values_mut();
-        let mut ranges: Vec<_> = (self.value_ranges.iter())
+        let mut ranges: Vec<_> = (entries.ranges().iter())
             .map(|range| (range, take(&mut rest, range.values.len())))
             .collect();
         self.team
             .lock()
             .for_each_mut(&mut ranges, |_, (range, values)| {
                 values.copy_from_slice(&base[range.values.clone()]);
-                for entry in range.touched.clone() {
-                    let own = touched_start[entry] as usize..touched_start[entry + 1] as usize;
-                    let value = &mut values[touched[entry] as usize - range.values.start];
-                    for &position in &touched_positions[own] {
-                        *value += device_values[position as usize];
+                for (at, positions) in entries.within(range) {
+                    for &position in positions {
+                        values[at] += device_values[position as usize];
                     }
                 }
             });
@@ -1111,21 +1015,12 @@ impl Bsim4TransientLoad {
     }
 
     /// Sum the residual of every row at the evaluated iterate and judge the
-    /// worst: each is to be within `abstol(row)` plus `reltol` of the row's
-    /// own currents, the scale the assembled system would give it, and is
-    /// left open while `rounding` of its products could account for the rest.
-    fn form_residual(
-        &mut self,
-        abstol: impl Fn(usize) -> Value + Sync,
-        reltol: Value,
-        rounding: Value,
-    ) -> Balance {
+    /// worst by `tolerance`.
+    fn form_residual(&mut self, tolerance: RowTolerance) -> Balance {
         let (solution, sources, fixed) = (&self.solution, &self.sources, &self.fixed);
-        let (terms, term_start) = (&self.terms, &self.term_start);
-        let (layout, layout_start) = (&self.layout, &self.layout_start);
-        let (base, currents, products) = (&self.base, &self.currents, &self.products);
+        let (terms, layout, base) = (&self.terms, &self.layout, &self.base);
+        let (currents, products, values) = (&self.currents, &self.products, &self.values);
         let (positions, row_positions) = (&self.positions, &self.row_positions);
-        let values = &self.values;
         let device_rows = self.rows.len();
         let mut batches: Vec<_> = (self.residual.chunks_mut(ROWS_PER_BATCH))
             .map(|residual| (residual, Balance::Within))
@@ -1135,49 +1030,28 @@ impl Bsim4TransientLoad {
             .for_each_mut(&mut batches, |batch, (residual, balance)| {
                 for (local, residual) in residual.iter_mut().enumerate() {
                     let row = batch * ROWS_PER_BATCH + local;
-                    let own = &terms[term_start[row] as usize..term_start[row + 1] as usize];
+                    let own = terms.row(row);
                     let mut sum = sources[row];
                     for &(column, value) in fixed.row(row) {
                         sum -= value * solution[column as usize];
                     }
-                    for &term in own {
-                        let current = currents[(term & !LEAVES) as usize];
-                        sum += if term & LEAVES == 0 {
-                            current
-                        } else {
-                            -current
-                        };
-                    }
+                    let sum = add_currents(sum, own, currents);
                     *residual = sum;
-                    let abstol = abstol(row);
-                    if sum.abs() <= abstol {
-                        continue;
-                    }
-                    let (mut product, mut gross) = (0.0, 0.0);
-                    for &(column, offset) in
-                        &layout[layout_start[row] as usize..layout_start[row + 1] as usize]
-                    {
-                        let term: Value = base[offset as usize] * solution[column as usize];
-                        product += term;
-                        gross += term.abs();
-                    }
-                    let device_terms = own.iter().map(|&term| term as usize);
-                    for term in device_terms.filter(|&term| term < device_rows) {
-                        product += products[term];
-                        let own = row_positions[term] as usize..row_positions[term + 1] as usize;
-                        for (position, value) in positions[own.clone()].iter().zip(&values[own]) {
-                            gross += (value * solution[position.column as usize]).abs();
+                    let found = tolerance.judge(row, sum, || {
+                        let (mut product, mut gross) =
+                            row_products(layout.row(row), base, solution);
+                        let device_terms = own.iter().map(|&term| term as usize);
+                        for term in device_terms.filter(|&term| term < device_rows) {
+                            product += products[term];
+                            let own =
+                                row_positions[term] as usize..row_positions[term + 1] as usize;
+                            for (position, value) in positions[own.clone()].iter().zip(&values[own])
+                            {
+                                gross += (value * solution[position.column as usize]).abs();
+                            }
                         }
-                    }
-                    let scale = product.abs().max((product + sum).abs());
-                    let tolerance = abstol + reltol * scale;
-                    let found = if sum.abs() <= tolerance {
-                        Balance::Within
-                    } else if sum.abs() > tolerance + rounding * gross {
-                        Balance::Outside
-                    } else {
-                        Balance::Open
-                    };
+                        (product, gross)
+                    });
                     *balance = (*balance).max(found);
                 }
             });
@@ -1207,13 +1081,7 @@ impl Bsim4TransientLoad {
         }
         debug_assert!(self.holds(solution));
         if self.outcomes.iter().all(|outcome| outcome.unlimited) {
-            let (nodes, current, voltage) = (
-                circuit.num_nodes(),
-                engine.current_abstol(),
-                engine.voltage_abstol(),
-            );
-            let abstol = |row| if row < nodes { current } else { voltage };
-            match self.form_residual(abstol, engine.residual_reltol(), ROUNDING_IN_DOUBT) {
+            match self.form_residual(RowTolerance::of(engine, circuit.num_nodes())) {
                 Balance::Within => return Ok(true),
                 Balance::Outside => return Ok(false),
                 Balance::Open => {}
@@ -1277,33 +1145,15 @@ impl Bsim4TransientLoad {
     }
 }
 
-impl SparseRows {
-    fn of(size: usize, stored: &[(usize, usize, Value)]) -> Self {
-        let mut rows = vec![Vec::new(); size];
-        for &(row, column, value) in stored {
-            if value != 0.0 {
-                rows[row].push((column as u32, value));
-            }
+/// The nonzero `stored` entries of each row, by column.
+fn nonzero_rows(size: usize, stored: &[(usize, usize, Value)]) -> Rows<(u32, Value)> {
+    let mut rows = vec![Vec::new(); size];
+    for &(row, column, value) in stored {
+        if value != 0.0 {
+            rows[row].push((column as u32, value));
         }
-        let (start, entries) = flatten(rows);
-        Self { start, entries }
     }
-
-    fn row(&self, row: usize) -> &[(u32, Value)] {
-        &self.entries[self.start[row] as usize..self.start[row + 1] as usize]
-    }
-}
-
-/// The rows end to end, with where each begins and the end of the last.
-pub(super) fn flatten<T>(rows: Vec<Vec<T>>) -> (Vec<u32>, Vec<T>) {
-    let mut start = Vec::with_capacity(rows.len() + 1);
-    let mut entries = Vec::new();
-    start.push(0);
-    for row in rows {
-        entries.extend(row);
-        start.push(entries.len() as u32);
-    }
-    (start, entries)
+    Rows::of(rows)
 }
 
 #[cfg(test)]

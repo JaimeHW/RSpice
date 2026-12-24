@@ -1,0 +1,281 @@
+//! What the loads that evaluate every device once per iterate have in common:
+//! [`Bsim4TransientLoad`] and [`NetworkLoad`].
+//!
+//! Such a load keeps the current of every device branch and terminal. A row of
+//! the residual adds the currents of its node, and a matrix value the
+//! conductances that fall on it, each in a fixed order. The rows and the
+//! values are shared out in fixed pieces, so the number of threads changes
+//! nothing in the result.
+
+use std::ops::Range;
+
+use super::*;
+use crate::NodeId;
+use crate::circuit::TwoTerminalStamp;
+
+/// Resistors or capacitors whose currents are taken as one piece of work.
+pub(super) const BRANCHES_PER_BATCH: usize = 1024;
+/// Residual rows summed as one piece of work.
+pub(super) const ROWS_PER_BATCH: usize = 512;
+/// Matrix values assembled as one piece of work.
+const VALUES_PER_BATCH: usize = 4096;
+
+/// Relative to a row's summed products, twice the rounding floor the
+/// assembled system's residual test grants it: beyond this, that test would
+/// not accept the row either.
+pub(super) const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
+
+/// The currents of a row's terms leave the node where this bit is set.
+pub(super) const LEAVES: u32 = 1 << 31;
+
+/// How a row's currents balance against its tolerance, best first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Balance {
+    Within,
+    /// Outside by no more than the rounding the assembled row would allow.
+    Open,
+    Outside,
+}
+
+/// What each row of the residual is judged by.
+#[derive(Clone, Copy)]
+pub(super) struct RowTolerance {
+    /// The rows of nodes, which balance currents; the rest are voltages.
+    pub(super) nodes: usize,
+    pub(super) current: Value,
+    pub(super) voltage: Value,
+    pub(super) relative: Value,
+    /// The share of a row's products that rounding may account for.
+    pub(super) rounding: Value,
+}
+
+impl RowTolerance {
+    /// The one an accepted step is held to.
+    pub(super) fn of(engine: &Engine, nodes: usize) -> Self {
+        Self {
+            nodes,
+            current: engine.current_abstol(),
+            voltage: engine.voltage_abstol(),
+            relative: engine.residual_reltol(),
+            rounding: ROUNDING_IN_DOUBT,
+        }
+    }
+
+    /// One every row meets, for a residual nobody judges.
+    pub(super) const NONE: Self = Self {
+        nodes: 0,
+        current: Value::INFINITY,
+        voltage: Value::INFINITY,
+        relative: 0.0,
+        rounding: 0.0,
+    };
+
+    /// Judge a `row` whose currents add up to `sum`. It is to be within its
+    /// absolute tolerance plus the relative one of the row's own currents,
+    /// the scale the assembled system would give it, and is left open while
+    /// the rounding of its products could account for the rest. `products`
+    /// are the sum of the row's matrix entries times the solution and that of
+    /// their magnitudes.
+    #[inline]
+    pub(super) fn judge(
+        &self,
+        row: usize,
+        sum: Value,
+        products: impl FnOnce() -> (Value, Value),
+    ) -> Balance {
+        let absolute = if row < self.nodes {
+            self.current
+        } else {
+            self.voltage
+        };
+        if sum.abs() <= absolute {
+            return Balance::Within;
+        }
+        let (product, gross) = products();
+        let scale = product.abs().max((product + sum).abs());
+        let tolerance = absolute + self.relative * scale;
+        if sum.abs() <= tolerance {
+            Balance::Within
+        } else if sum.abs() > tolerance + self.rounding * gross {
+            Balance::Outside
+        } else {
+            Balance::Open
+        }
+    }
+}
+
+/// Rows of entries, end to end.
+#[derive(Default)]
+pub(super) struct Rows<T> {
+    start: Vec<u32>,
+    entries: Vec<T>,
+}
+
+impl<T> Rows<T> {
+    pub(super) fn of(rows: Vec<Vec<T>>) -> Self {
+        let mut start = Vec::with_capacity(rows.len() + 1);
+        let mut entries = Vec::new();
+        start.push(0);
+        for row in rows {
+            entries.extend(row);
+            start.push(entries.len() as u32);
+        }
+        Self { start, entries }
+    }
+
+    #[inline]
+    pub(super) fn row(&self, row: usize) -> &[T] {
+        &self.entries[self.start[row] as usize..self.start[row + 1] as usize]
+    }
+}
+
+/// The columns and offsets of the values a matrix stores in each row.
+pub(super) fn stored_columns(size: usize, stored: &[(usize, usize, Value)]) -> Rows<(u32, u32)> {
+    let mut rows = vec![Vec::new(); size];
+    for (offset, &(row, column, _)) in stored.iter().enumerate() {
+        rows[row].push((column as u32, offset as u32));
+    }
+    Rows::of(rows)
+}
+
+/// The sum of a row's products of `values` and `solution`, and that of their
+/// magnitudes.
+#[inline]
+pub(super) fn row_products(
+    columns: &[(u32, u32)],
+    values: &[Value],
+    solution: &[Value],
+) -> (Value, Value) {
+    let (mut product, mut gross) = (0.0, 0.0);
+    for &(column, offset) in columns {
+        let term: Value = values[offset as usize] * solution[column as usize];
+        product += term;
+        gross += term.abs();
+    }
+    (product, gross)
+}
+
+/// Have the rows of the two nodes each branch joins take its current, which
+/// is kept at `first` and on.
+pub(super) fn add_branch_terms(
+    row_terms: &mut [Vec<u32>],
+    first: usize,
+    branches: impl IntoIterator<Item = (NodeId, NodeId)>,
+) {
+    for (branch, (positive, negative)) in (first..).zip(branches) {
+        if positive == negative {
+            continue;
+        }
+        if positive > 0 {
+            row_terms[positive - 1].push(branch as u32 | LEAVES);
+        }
+        if negative > 0 {
+            row_terms[negative - 1].push(branch as u32);
+        }
+    }
+}
+
+/// The sum of the currents in a row's `terms` into its node, on top of `sum`.
+#[inline]
+pub(super) fn add_currents(mut sum: Value, terms: &[u32], currents: &[Value]) -> Value {
+    for &term in terms {
+        let current = currents[(term & !LEAVES) as usize];
+        sum += if term & LEAVES == 0 {
+            current
+        } else {
+            -current
+        };
+    }
+    sum
+}
+
+/// The nodes each stamp joins.
+pub(super) fn nodes_of(stamps: &[TwoTerminalStamp]) -> Vec<[u32; 2]> {
+    let nodes = |stamp: &TwoTerminalStamp| [stamp.pp.row as u32, stamp.nn.row as u32];
+    stamps.iter().map(nodes).collect()
+}
+
+/// The voltage from the first of `nodes` to the second.
+#[inline]
+pub(super) fn across(solution: &[Value], nodes: [u32; 2]) -> Value {
+    let [positive, negative] = nodes.map(|node| match node as usize {
+        0 => 0.0,
+        node => solution[node - 1],
+    });
+    positive - negative
+}
+
+/// Split the first `count` elements off `rest`.
+pub(super) fn take<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
+    let (taken, left) = std::mem::take(rest).split_at_mut(count);
+    *rest = left;
+    taken
+}
+
+/// The matrix values the devices add to, and what they add to each.
+pub(super) struct DeviceEntries {
+    /// The offsets devices add to, ascending, and where the sources of each
+    /// begin.
+    touched: Vec<u32>,
+    start: Vec<u32>,
+    sources: Vec<u32>,
+    ranges: Vec<ValueRange>,
+}
+
+/// A stretch of the matrix values and the offsets in it devices add to.
+pub(super) struct ValueRange {
+    pub(super) values: Range<usize>,
+    touched: Range<usize>,
+}
+
+impl DeviceEntries {
+    /// Of `(offset, source)` pairs into a matrix of `values`: the source, an
+    /// index of the caller's, is added to the value at the offset.
+    pub(super) fn of(mut entries: Vec<(u32, u32)>, values: usize) -> Self {
+        entries.sort_by_key(|&(offset, _)| offset);
+        let (mut touched, mut start) = (Vec::new(), Vec::new());
+        for (index, &(offset, _)) in entries.iter().enumerate() {
+            if touched.last() != Some(&offset) {
+                touched.push(offset);
+                start.push(index as u32);
+            }
+        }
+        start.push(entries.len() as u32);
+        let ranges = (0..values)
+            .step_by(VALUES_PER_BATCH)
+            .map(|first| {
+                let end = values.min(first + VALUES_PER_BATCH);
+                let below = |limit: usize| touched.partition_point(|&at| (at as usize) < limit);
+                ValueRange {
+                    values: first..end,
+                    touched: below(first)..below(end),
+                }
+            })
+            .collect();
+        Self {
+            touched,
+            start,
+            sources: entries.into_iter().map(|(_, source)| source).collect(),
+            ranges,
+        }
+    }
+
+    /// The stretches of the values, in order.
+    pub(super) fn ranges(&self) -> &[ValueRange] {
+        &self.ranges
+    }
+
+    /// Each place within `range`'s values devices add to, with the sources
+    /// of what they add.
+    #[inline]
+    pub(super) fn within<'a>(
+        &'a self,
+        range: &ValueRange,
+    ) -> impl Iterator<Item = (usize, &'a [u32])> + use<'a> {
+        let first = range.values.start;
+        range.touched.clone().map(move |entry| {
+            let sources = self.start[entry] as usize..self.start[entry + 1] as usize;
+            (self.touched[entry] as usize - first, &self.sources[sources])
+        })
+    }
+}
