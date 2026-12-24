@@ -6,13 +6,20 @@
 //! Hessenberg and `Q` orthogonal, so each solve is `(ρI − H)·y = Qᵀ·r`,
 //! `x = Q·y`: elimination with adjacent-row pivoting on `H`, O(n²) per
 //! frequency in place of a dense O(n³) factorization.
+//!
+//! A pivot counts as zero against the largest entry, which holds as long as
+//! the states are of like size. A Verilog-A module keeps states in units of
+//! its own, and the rate of a voltage that settles in a nanosecond is 1e9 V/s
+//! to a volt. A matrix with such states is balanced first, `M = D·B·D⁻¹`.
 
 use crate::{Complex64, Value};
 
-/// `M = Q·H·Qᵀ`.
+/// `M = Q·H·Qᵀ`, or `D·Q·H·Qᵀ·D⁻¹`.
 #[derive(Default)]
 pub(super) struct Monodromy {
     n: usize,
+    /// `D`, powers of two; empty when `M` was reduced as it is.
+    scales: Vec<Value>,
     /// `H`, row-major.
     hessenberg: Vec<Value>,
     /// `Q`'s reflectors `I − β·v·vᵀ` in the order they were applied, the
@@ -21,6 +28,15 @@ pub(super) struct Monodromy {
 }
 
 impl Monodromy {
+    /// Balance `matrix`, `n × n` row-major, and reduce it.
+    pub(super) fn balanced(mut matrix: Vec<Value>, n: usize) -> Self {
+        let scales = balance(&mut matrix, n);
+        Self {
+            scales,
+            ..Self::reduce(matrix, n)
+        }
+    }
+
     /// Reduce `matrix`, `n × n` row-major.
     pub(super) fn reduce(mut matrix: Vec<Value>, n: usize) -> Self {
         let mut reflectors = Vec::with_capacity(n.saturating_sub(2));
@@ -66,6 +82,7 @@ impl Monodromy {
         }
         Self {
             n,
+            scales: Vec::new(),
             hessenberg: matrix,
             reflectors,
         }
@@ -81,6 +98,7 @@ impl Monodromy {
     ) -> Option<Vec<Complex64>> {
         let n = self.n;
         let zero = Complex64::new(0.0, 0.0);
+        self.scale(&mut rhs, transposed);
         for (k, (v, beta)) in self.reflectors.iter().enumerate() {
             reflect(&mut rhs[k + 1..], v, *beta);
         }
@@ -153,8 +171,45 @@ impl Monodromy {
         for (k, (v, beta)) in self.reflectors.iter().enumerate().rev() {
             reflect(&mut rhs[k + 1..], v, *beta);
         }
+        self.scale(&mut rhs, !transposed);
         Some(rhs)
     }
+
+    /// `x ← D·x`, or `D⁻¹·x`.
+    fn scale(&self, x: &mut [Complex64], times: bool) {
+        for (value, scale) in x.iter_mut().zip(&self.scales) {
+            *value *= if times { *scale } else { scale.recip() };
+        }
+    }
+}
+
+/// Turn `matrix`, `n × n` row-major, into `D⁻¹·M·D` and return `D`, whose
+/// powers of two bring each state's row and column as near to each other as
+/// they can (Parlett and Reinsch 1969). A row or column within the rotation's
+/// own size, one, is small enough, and more would cost the state its digits.
+fn balance(matrix: &mut [Value], n: usize) -> Vec<Value> {
+    let mut scales = vec![1.0; n];
+    let mut settled = false;
+    while !settled {
+        settled = true;
+        for i in 0..n {
+            let others = || (0..n).filter(|&j| j != i);
+            let row: Value = others().map(|j| matrix[i * n + j].abs()).sum();
+            let col: Value = others().map(|j| matrix[j * n + i].abs()).sum();
+            let ratio = row.max(1.0) / col.max(1.0);
+            let scale = (0.5 * ratio.log2()).round().exp2();
+            // Each change takes a twentieth off the two sums, so they settle.
+            if row / scale + col * scale < 0.95 * (row + col) {
+                settled = false;
+                scales[i] *= scale;
+                for j in others() {
+                    matrix[i * n + j] /= scale;
+                    matrix[j * n + i] *= scale;
+                }
+            }
+        }
+    }
+    scales
 }
 
 /// `x ← (I − β·v·vᵀ)·x`.
@@ -221,6 +276,51 @@ mod tests {
                 assert!((a - b).norm() < 1.0e-12, "{a} against {b}");
             }
         }
+    }
+
+    /// The second state moves no other, as a rate that the period's first step
+    /// leaves behind. In units of their own, the largest entry leaves the
+    /// plain solve no pivot, and the balanced one answers as in like units.
+    #[test]
+    fn states_in_units_of_their_own_are_told_from_a_multiplier() {
+        let alike = [0.5, 0.0, 0.1, -0.6, 0.0, 0.3, 1.0, 0.0, 0.2];
+        let units = [1.0, 2.0_f64.powi(33), 2.0_f64.powi(-40)];
+        let matrix: Vec<Value> = (0..9)
+            .map(|index| alike[index] * units[index / 3] / units[index % 3])
+            .collect();
+        let rotation = Complex64::from_polar(1.0, 0.7);
+        let rhs = [
+            Complex64::new(1.0, -0.5),
+            Complex64::new(0.3, 0.1),
+            Complex64::new(-2.0, 1.0),
+        ];
+        let in_units = |values: &[Complex64], times: bool| -> Vec<Complex64> {
+            (values.iter().zip(units))
+                .map(|(value, unit)| if times { value * unit } else { value / unit })
+                .collect()
+        };
+        let plain = Monodromy::reduce(matrix.clone(), 3);
+        assert!(plain.solve(rotation, in_units(&rhs, true), false).is_none());
+        let balanced = Monodromy::balanced(matrix.clone(), 3);
+        for transposed in [false, true] {
+            let expected = Monodromy::reduce(alike.to_vec(), 3)
+                .solve(rotation, rhs.to_vec(), transposed)
+                .expect("regular");
+            let x = balanced
+                .solve(rotation, in_units(&rhs, !transposed), transposed)
+                .expect("regular");
+            for (a, b) in in_units(&x, transposed).iter().zip(&expected) {
+                assert!((a - b).norm() < 1.0e-12, "{a} against {b}");
+            }
+        }
+        // The first and third states have the multipliers 0.7 and 0 between
+        // them, so the first is met by a map 1/0.7 as large.
+        let larger = matrix.iter().map(|value| value / 0.7).collect();
+        assert!(
+            Monodromy::balanced(larger, 3)
+                .solve(Complex64::new(1.0, 0.0), in_units(&rhs, true), false)
+                .is_none()
+        );
     }
 
     #[test]

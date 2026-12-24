@@ -4,6 +4,8 @@ use super::*;
 use crate::engine::pss_event::instances::Declined;
 use crate::numerics::integration::IntegrationMethod;
 
+mod small_signal;
+
 /// `source` behind the disciplines, as a module file named `name`; its path.
 fn module(name: &str, source: &str) -> String {
     write_module(name, &format!("`include \"disciplines.vams\"\n{source}"))
@@ -776,25 +778,29 @@ fn a_rate_the_trapezoid_alternates_is_declined_by_name() {
     }
 }
 
-/// Where a nested `ddt` goes on by Gear's rule inside the period, its instance
-/// takes the step by two rules. The recurrence names the instance and the
-/// time, and the period map comes from differences.
-#[test]
-fn a_nested_ddt_off_the_trapezoid_is_declined_by_name() {
+/// A nested `ddt` that goes on by Gear's rule inside the period.
+fn nested_deck(name: &str) -> String {
     let model = module(
-        "va_nested_map",
+        name,
         "module va_nested(a, b);\n\
          inout a, b;\n\
          electrical a, b;\n\
          analog I(a, b) <+ 1e-20 * ddt(ddt(V(a, b) * (1.0 + V(a, b) * V(a, b))));\n\
          endmodule\n",
     );
-    let deck = format!(
+    format!(
         "nested\nv1 in 0 sin(0 1 1meg)\nx1 in 0 va_nested\nr1 in b 1k\nc1 b 0 100p\n\
          .va \"{model}\" va_nested\n.options trtol=2 reltol=1e-3\n.end\n"
-    );
+    )
+}
+
+/// Where a nested `ddt` goes on by Gear's rule inside the period, its instance
+/// takes the step by two rules. The recurrence names the instance and the
+/// time, and the period map comes from differences.
+#[test]
+fn a_nested_ddt_off_the_trapezoid_is_declined_by_name() {
     let config = PssConfig::new(1.0e6).with_tstab(2.0e-6);
-    let reason = why_declined(&deck, &config);
+    let reason = why_declined(&nested_deck("va_nested_map"), &config);
     for word in ["'x1'", "nested ddt()", "to t = ", "Gear"] {
         assert!(reason.contains(word), "{word:?} is in {reason:?}");
     }
@@ -873,79 +879,95 @@ fn why_declined(deck: &str, config: &PssConfig) -> String {
             .linearize(image, z, mesh)
             .expect("the traversal runs")
             .err();
-        let Some(Declined(Some(reason))) = declined else {
+        let Some(Declined(Some(obstacle))) = declined else {
             panic!("the recurrence is declined by name: {declined:?}");
         };
-        eprintln!("{reason}");
-        reason
+        eprintln!("{}", obstacle.sentence);
+        obstacle.sentence
     })
+}
+
+/// A module by its name and source, how the deck instantiates it, and what
+/// the recurrence says of it.
+type Unstated = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// Instances whose state the recurrence does not state.
+const UNSTATED: [Unstated; 7] = [
+    (
+        "va_saw",
+        "module va_saw(a);\ninout a;\nelectrical a;\n\
+             analog V(a) <+ idtmod(2.0e6 + 0.0 * V(a), 0.25, 1.0);\nendmodule\n",
+        "xs s va_saw\nrs s 0 1k",
+        &["'xs'", "`idtmod`", "jump", "sin(2*pi*phase)"],
+    ),
+    (
+        "va_reset",
+        "module va_reset(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
+             analog V(b) <+ idt(V(a) / 1u, 0.0, V(r) > 0.5);\nendmodule\n",
+        "xs b s r va_reset\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
+        &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
+    ),
+    (
+        // The integral stays at its initial value, where a restart
+        // changes nothing it holds.
+        "va_reset_at_rest",
+        "module va_reset_at_rest(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
+             analog V(b) <+ idt(0.0 * V(a), 0.0, V(r) > 0.5);\nendmodule\n",
+        "xs b s r va_reset_at_rest\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
+        &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
+    ),
+    (
+        "va_keep",
+        "module va_keep(a, b);\ninout a, b;\nelectrical a, b;\nreal kept;\n\
+             analog begin\nif (V(a) > 0.0) kept = V(a);\nV(b) <+ kept;\nend\nendmodule\n",
+        "xs in s va_keep\nrs s 0 1k",
+        &["'xs'", "changes `kept`", "at t = "],
+    ),
+    (
+        "va_timed",
+        "module va_timed(a);\ninout a;\nelectrical a;\n\
+             analog V(a) <+ sin(6.283185307179586e6 * $abstime);\nendmodule\n",
+        "xs s va_timed\nrs s 0 1k",
+        &["'xs'", "reads `$abstime`"],
+    ),
+    (
+        "va_crossing",
+        "module va_crossing(a, b);\ninout a, b;\nelectrical a, b;\nreal held;\n\
+             analog begin\n@(cross(V(a), +1)) held = 0.3;\nV(b) <+ held;\nend\nendmodule\n",
+        "xs in s va_crossing\nrs s 0 1k",
+        &["'xs'", "uses `cross`"],
+    ),
+    (
+        "va_ramp",
+        "module va_ramp(a, b);\ninout a, b;\nelectrical a, b;\n\
+             analog V(b) <+ transition(V(a) > 0.0, 0, 20n);\nendmodule\n",
+        "xs in s va_ramp\nrs s 0 1k",
+        &["'xs'", "uses `transition`"],
+    ),
+];
+
+/// The sampler with `instance` of the module `name`, whose source is
+/// `source`, beside it.
+fn unstated_deck(name: &str, source: &str, instance: &str) -> String {
+    let model = module(name, source);
+    sampler("c2 x 0 300p", &format!(".va \"{model}\" {name}"))
+        .replace("r2 x 0 2k\n", &format!("r2 x 0 2k\n{instance}\n"))
 }
 
 /// An instance whose state the recurrence does not state is declined, and
 /// the reason names it and what it does.
 #[test]
 fn an_instance_the_recurrence_does_not_state_is_declined_by_what_it_does() {
-    let deck = |models: &str, instance: &str| {
-        sampler("c2 x 0 300p", models).replace("r2 x 0 2k\n", &format!("r2 x 0 2k\n{instance}\n"))
-    };
-    let config = sampler_config(None);
-    let cases: [(&str, &str, &str, &[&str]); 7] = [
-        (
-            "va_saw",
-            "module va_saw(a);\ninout a;\nelectrical a;\n\
-             analog V(a) <+ idtmod(2.0e6 + 0.0 * V(a), 0.25, 1.0);\nendmodule\n",
-            "xs s va_saw\nrs s 0 1k",
-            &["'xs'", "`idtmod`", "jump", "sin(2*pi*phase)"],
-        ),
-        (
-            "va_reset",
-            "module va_reset(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
-             analog V(b) <+ idt(V(a) / 1u, 0.0, V(r) > 0.5);\nendmodule\n",
-            "xs b s r va_reset\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
-            &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
-        ),
-        (
-            // The integral stays at its initial value, where a restart
-            // changes nothing it holds.
-            "va_reset_at_rest",
-            "module va_reset_at_rest(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
-             analog V(b) <+ idt(0.0 * V(a), 0.0, V(r) > 0.5);\nendmodule\n",
-            "xs b s r va_reset_at_rest\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
-            &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
-        ),
-        (
-            "va_keep",
-            "module va_keep(a, b);\ninout a, b;\nelectrical a, b;\nreal kept;\n\
-             analog begin\nif (V(a) > 0.0) kept = V(a);\nV(b) <+ kept;\nend\nendmodule\n",
-            "xs in s va_keep\nrs s 0 1k",
-            &["'xs'", "changes `kept`", "at t = "],
-        ),
-        (
-            "va_timed",
-            "module va_timed(a);\ninout a;\nelectrical a;\n\
-             analog V(a) <+ sin(6.283185307179586e6 * $abstime);\nendmodule\n",
-            "xs s va_timed\nrs s 0 1k",
-            &["'xs'", "reads `$abstime`"],
-        ),
-        (
-            "va_crossing",
-            "module va_crossing(a, b);\ninout a, b;\nelectrical a, b;\nreal held;\n\
-             analog begin\n@(cross(V(a), +1)) held = 0.3;\nV(b) <+ held;\nend\nendmodule\n",
-            "xs in s va_crossing\nrs s 0 1k",
-            &["'xs'", "uses `cross`"],
-        ),
-        (
-            "va_ramp",
-            "module va_ramp(a, b);\ninout a, b;\nelectrical a, b;\n\
-             analog V(b) <+ transition(V(a) > 0.0, 0, 20n);\nendmodule\n",
-            "xs in s va_ramp\nrs s 0 1k",
-            &["'xs'", "uses `transition`"],
-        ),
-    ];
-    for (name, source, instance, words) in cases {
-        let model = module(name, source);
-        let deck = deck(&format!(".va \"{model}\" {name}"), instance);
-        let reason = why_declined(&deck, &config);
+    for (name, source, instance, words) in UNSTATED {
+        let reason = why_declined(
+            &unstated_deck(name, source, instance),
+            &sampler_config(None),
+        );
         for word in words {
             assert!(reason.contains(word), "{name}: {word:?} is in {reason:?}");
         }

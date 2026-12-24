@@ -35,10 +35,18 @@ mod veriloga;
 #[cfg(feature = "veriloga")]
 use veriloga::Instance;
 
-/// Why the recurrence does not state a period: a sentence that names the
-/// Verilog-A instance it cannot carry, when one is the reason.
+/// Why the recurrence does not state a period: what a Verilog-A instance
+/// does, when that is the reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Declined(pub(super) Option<String>);
+pub(super) struct Declined(pub(super) Option<Obstacle>);
+
+/// What a Verilog-A instance does that the recurrence cannot carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Obstacle {
+    pub(super) instance: String,
+    /// A sentence that names the instance, short of its full stop.
+    pub(super) sentence: String,
+}
 
 /// What the instances add to an accepted point's operators.
 #[derive(Default)]
@@ -116,6 +124,10 @@ impl Instance {
     fn slots(&self) -> Result<Vec<SlotMap>, Declined> {
         match *self {}
     }
+
+    fn constants(&self) -> std::iter::Empty<usize> {
+        match *self {}
+    }
 }
 
 /// The instances one traversal's recurrence carries, in `z`'s order.
@@ -183,6 +195,11 @@ impl Instances {
             instance.stamp(time, circuit, solution, step, &mut stamped)?;
         }
         Ok(stamped)
+    }
+
+    /// Their unknowns that nothing moves over the period.
+    pub(super) fn constants(&self) -> Vec<usize> {
+        self.list.iter().flat_map(Instance::constants).collect()
     }
 
     /// How each of their coordinates of `z` meets the recurrence, in order,

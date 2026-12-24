@@ -33,8 +33,9 @@
 //!   `Y_m = (1/T)∫x(t)·e^{−j(ω+mω₀)t}dt` over absolute time, by the
 //!   trapezoidal rule on the mesh; an input at sideband `m'` is the same
 //!   solve at `ω + m'ω₀`.
-//! - **Scope.** An orbit with runtime Verilog-A, or a small-signal stamp that
-//!   is not linear in frequency, is refused by name.
+//! - **Scope.** A Verilog-A instance that does what neither carries
+//!   ([`super::instances`]), or a small-signal stamp that is not linear in
+//!   frequency, is refused by name.
 //! - **Certification.** The sweep's endpoints and its largest response are
 //!   recomputed on the halved mesh and must agree within the analysis's
 //!   relative tolerance and the run's voltage tolerance; halving goes on
@@ -45,6 +46,7 @@ use std::cell::RefCell;
 use super::basis::CoordinateUnit;
 use super::certify::RebuiltPeriod;
 use super::forced::{ForcedPeriod, HeldBecause};
+use super::instances::Obstacle;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
@@ -90,6 +92,24 @@ pub(super) fn small_signal_refusal(
         None => error,
     }
     .into()
+}
+
+/// The refusal of what a Verilog-A instance does that the linearized period
+/// does not carry.
+pub(super) fn instance_refusal(analysis: AnalysisKind, obstacle: &Obstacle) -> SimulationError {
+    let Obstacle { instance, sentence } = obstacle;
+    let detail = match analysis {
+        AnalysisKind::Stb => format!(
+            "The loop gain cannot be measured around this steady state: {sentence}. Measure it \
+             with a small sine in a transient analysis instead."
+        ),
+        AnalysisKind::PNoise => format!("PNOISE cannot linearize this steady state: {sentence}."),
+        _ => format!(
+            "PAC cannot linearize this steady state: {sentence}. Add a small sine to the input \
+             and measure the response with a transient analysis instead."
+        ),
+    };
+    small_signal_refusal(analysis, EVENT_CARRIER, detail, Some(instance))
 }
 
 /// The name a refusal gives `analysis`.
@@ -353,20 +373,6 @@ impl Engine {
         if circuit.has_mixed_signal_hosts() {
             Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pac)?;
         }
-        #[cfg(feature = "veriloga")]
-        if let Some(device) = circuit.veriloga_devices().iter().next() {
-            let instance = device.name.to_string();
-            return Err(small_signal_refusal(
-                AnalysisKind::Pac,
-                EVENT_CARRIER,
-                format!(
-                    "PAC cannot yet linearize Verilog-A instance '{instance}' around a steady \
-                     state in which switches change. Put a built-in device model in its place \
-                     to run this PAC."
-                ),
-                Some(&instance),
-            ));
-        }
         let excitation = input_excitation(circuit, &input_name, "PAC")?;
         let node_names = circuit.node_names_sorted();
         let branch_names = circuit.branch_names_sorted();
@@ -406,7 +412,7 @@ impl Engine {
          -> Result<Option<SmallSignalPeriod>, SimulationError> {
             let Some(held) = held else {
                 return Ok(orbit
-                    .forced_period(start, z, mesh, retained)?
+                    .forced_period(AnalysisKind::Pac, start, z, mesh, retained)?
                     .map(|period| SmallSignalPeriod::Timed(Box::new(period))));
             };
             orbit
@@ -469,7 +475,22 @@ impl Engine {
         let fine = match certified(None)? {
             Some((period, _)) if period.confirmed(&orbit, (start, z), &excitation)? => period,
             _ => {
-                let held = orbit.held(start, z, &rebuilt.mesh)?;
+                let held = orbit.held(AnalysisKind::Pac, start, z, &rebuilt.mesh)?;
+                #[cfg(feature = "veriloga")]
+                if let Some(device) = circuit.veriloga_devices().iter().next() {
+                    let instance = device.name.to_string();
+                    return Err(small_signal_refusal(
+                        AnalysisKind::Pac,
+                        EVENT_CARRIER,
+                        format!(
+                            "PAC could not follow the switch changes of this steady state with \
+                             the input, and with the switches held it cannot yet linearize \
+                             Verilog-A instance '{instance}'. Put a built-in device model in \
+                             its place to run this PAC."
+                        ),
+                        Some(&instance),
+                    ));
+                }
                 certified(Some(held))?
                     .expect("the theta steps form on every mesh")
                     .0

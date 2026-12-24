@@ -1,6 +1,6 @@
 //! One runtime Verilog-A instance of the recurrence.
 
-use super::{Declined, SlotMap, Stamped, StepTolerances};
+use super::{Declined, Obstacle, SlotMap, Stamped, StepTolerances};
 use crate::device::veriloga::VerilogADevice;
 use crate::device::veriloga::framed::{
     FramedError, FramedInstance, OutputPartials, RowTolerances, wrapped,
@@ -72,7 +72,10 @@ pub(super) struct Instance {
 
 /// Decline with a sentence that starts with the instance's name.
 fn declined(name: &str, reason: impl std::fmt::Display) -> Declined {
-    Declined(Some(format!("Verilog-A instance '{name}' {reason}")))
+    Declined(Some(Obstacle {
+        instance: name.to_owned(),
+        sentence: format!("Verilog-A instance '{name}' {reason}"),
+    }))
 }
 
 fn failed(name: &str, error: &FramedError) -> Declined {
@@ -273,11 +276,15 @@ impl Instance {
     }
 
     fn own_unknowns(&self) -> impl Iterator<Item = usize> + '_ {
-        self.sites.iter().map(|site| site.unknown).chain(
-            self.kept
-                .iter()
-                .filter_map(|kept| kept.moved.as_ref().map(|moved| moved.unknown)),
-        )
+        let sites = self.sites.iter().map(|site| site.unknown);
+        sites.chain(self.constants())
+    }
+
+    /// The variables it keeps that are unknowns.
+    pub(super) fn constants(&self) -> impl Iterator<Item = usize> + '_ {
+        self.kept
+            .iter()
+            .filter_map(|kept| kept.moved.as_ref().map(|moved| moved.unknown))
     }
 
     /// Every entry its operators may fill.

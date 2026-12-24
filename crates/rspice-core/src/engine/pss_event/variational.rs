@@ -674,25 +674,29 @@ fn sample_switches(
 impl Orbit<'_> {
     /// Whether the recurrence is the exact derivative of this circuit's
     /// traversals, before any is linearized, with the code models event
-    /// shooting carries whose every move the recurrence states.
-    pub(super) fn admits_variational(&self, image: &CapturedTransientState) -> bool {
+    /// shooting carries whose every move the recurrence states; or why not.
+    pub(super) fn admits_variational(
+        &self,
+        image: &CapturedTransientState,
+    ) -> Result<(), Declined> {
+        let circuit = &image.circuit;
+        Instances::admits(circuit)?;
         // The continuous stamp alone omits the digital scheduler. Difference
         // full, signature-preserving traversals of a mixed orbit instead.
         #[cfg(feature = "veriloga")]
-        if image.circuit.has_mixed_signal_hosts() {
-            return false;
+        if circuit.has_mixed_signal_hosts() {
+            return Err(Declined::default());
         }
-        let circuit = &image.circuit;
         let coordinates = self.basis.code_model_slots().len() + self.basis.instance_slots();
         let charges = circuit.segment_takes_every_other_charge_from_its_start();
         // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
         // derivative no charge at either end carries; its law joins the
         // operators of a forced period instead.
-        self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
+        let admitted = self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
             && self.basis.dimension() == image.solution.len() + coordinates
             && charges
-            && !circuit.capacitors.has_solution_controlled_values()
-            && Instances::admits(circuit).is_ok()
+            && !circuit.capacitors.has_solution_controlled_values();
+        admitted.then_some(()).ok_or_else(Declined::default)
     }
 
     /// `Φ` at `z` by the variational recurrence of one traversal over `mesh`,
@@ -733,10 +737,8 @@ impl Orbit<'_> {
         mesh: &[Value],
         noise: Option<&NoiseCatalog>,
     ) -> Result<Result<Linearized, Declined>, SimulationError> {
-        if !self.admits_variational(image) {
-            return Ok(Err(Instances::admits(&image.circuit)
-                .err()
-                .unwrap_or_default()));
+        if let Err(declined) = self.admits_variational(image) {
+            return Ok(Err(declined));
         }
         let start = self.basis.write(image, z)?;
         let carried: Vec<usize> = start
@@ -814,6 +816,12 @@ impl Orbit<'_> {
         else {
             return Ok(Err(Declined::default()));
         };
+        let kept = instances.constants();
+        let constants = (layout.circuit..)
+            .zip(&slots)
+            .filter(|(_, slot)| matches!(slot, SlotMap::Unknown(unknown) if kept.contains(unknown)))
+            .map(|(coordinate, _)| coordinate)
+            .collect();
         let instants = steps.iter().filter(|step| step.saltation.is_some()).count();
         let c0 = std::mem::take(&mut points[0].c);
         NoiseCatalog::complete(noise, points.iter_mut().map(|point| &mut point.noise));
@@ -836,6 +844,7 @@ impl Orbit<'_> {
                 c0,
                 taken,
                 slots,
+                constants,
                 steps,
                 instants,
                 sources: sources.len(),
@@ -1533,6 +1542,8 @@ pub(super) struct Recurrence {
     /// How each coordinate of `z` a runtime Verilog-A instance holds meets
     /// the variations.
     slots: Vec<SlotMap>,
+    /// The coordinates of the period's state that nothing moves.
+    constants: Vec<usize>,
     steps: Vec<Step>,
     /// How many instants the traversal's landings date.
     instants: usize,
@@ -1637,6 +1648,16 @@ pub(super) struct Work {
 impl Recurrence {
     pub(super) fn dimension(&self) -> usize {
         self.n
+    }
+
+    /// How many of them are the circuit's own, which come first.
+    pub(super) fn circuit_dimension(&self) -> usize {
+        self.circuit
+    }
+
+    /// The coordinates of the period's state that nothing moves over it.
+    pub(super) fn constants(&self) -> &[usize] {
+        &self.constants
     }
 
     /// How many coordinates the period's state has: the circuit's unknowns,

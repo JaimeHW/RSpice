@@ -120,7 +120,7 @@ impl Engine {
         let z = operating_point.shooting_state();
         let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::Stb)?;
         let start = &rebuilt.start;
-        if !orbit.admits_variational(start) {
+        if orbit.admits_variational(start).is_err() {
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
                 EVENT_CARRIER,
@@ -142,7 +142,7 @@ impl Engine {
         let retained = Some(operating_point.analysis());
         let period_on = |mesh: &[Value]| -> Result<ForcedPeriod, SimulationError> {
             orbit
-                .forced_period(start, z, mesh, retained)?
+                .forced_period(AnalysisKind::Stb, start, z, mesh, retained)?
                 .ok_or_else(|| {
                     small_signal_refusal(
                         AnalysisKind::Stb,

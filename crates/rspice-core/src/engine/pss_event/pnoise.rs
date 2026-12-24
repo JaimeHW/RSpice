@@ -1543,8 +1543,14 @@ impl Engine {
                          held: Option<HeldBecause>|
          -> Result<Option<NoisePeriod>, SimulationError> {
             let Some(held) = held else {
-                let Some(period) =
-                    orbit.forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
+                let Some(period) = orbit.forced_period_with_noise(
+                    AnalysisKind::PNoise,
+                    start,
+                    z,
+                    mesh,
+                    retained,
+                    Some(&catalog),
+                )?
                 else {
                     return Ok(None);
                 };
@@ -1612,7 +1618,7 @@ impl Engine {
         let (fine, fine_totals) = match certified(None)? {
             Some((period, totals)) if confirmed(&period)? => (period, totals),
             _ => {
-                let held = orbit.held(start, z, &rebuilt.mesh)?;
+                let held = orbit.held(AnalysisKind::PNoise, start, z, &rebuilt.mesh)?;
                 certified(Some(held))?.expect("the theta steps form on every mesh")
             }
         };

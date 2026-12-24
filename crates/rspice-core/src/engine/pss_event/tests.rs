@@ -1,6 +1,7 @@
 use crate::abort_signal::NoAbort;
 use crate::analysis::PssConfig;
 use crate::analysis::pss::PssResult;
+use crate::identity::AnalysisKind;
 use crate::{Complex64, Engine, Netlist, SimulationConfig, Value};
 
 #[cfg(feature = "veriloga")]
@@ -776,7 +777,8 @@ c1 out 0 1n
     assert!(
         prepared
             .orbit(&netlist, &config, &NoAbort)
-            .admits_variational(&prepared.image),
+            .admits_variational(&prepared.image)
+            .is_ok(),
         "a junction charge is taken from the segment's start"
     );
     let monodromies = monodromies(deck, &config, Some(1.0e-5));
@@ -1092,7 +1094,7 @@ rl out 0 1k
     let (image, mesh) = (&prepared.image, &prepared.mesh);
     let z = prepared.basis.read(image).expect("coordinates");
     let period = orbit
-        .forced_period(image, &z, mesh, None)
+        .forced_period(AnalysisKind::Pac, image, &z, mesh, None)
         .expect("the recurrence runs")
         .expect("the recurrence is exact here");
     let out = image.circuit.get_node_by_name("out").expect("V(out)") - 1;
@@ -1950,17 +1952,14 @@ fn closed_loop_buck(engine: &Engine) -> (Netlist, crate::engine::PssOperatingPoi
 
 /// QSPICE's line-to-V(out) transfer of the closed-loop buck: a 50 mV sine on
 /// Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
+const CLOSED_LOOP_LINE: [(Value, Value); 2] = [(-9.713, 42.17), (-36.562, -167.93)];
+
 #[test]
 fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
     let engine = Engine::new(SimulationConfig::default());
     let (netlist, point) = closed_loop_buck(&engine);
     let line = converter_pac(&engine, &netlist, &point, "Vin");
-    assert_transfers(
-        "closed-loop buck line",
-        line,
-        [(-9.713, 42.17), (-36.562, -167.93)],
-        (0.03, 0.4),
-    );
+    assert_transfers("closed-loop buck line", line, CLOSED_LOOP_LINE, (0.03, 0.4));
 }
 
 /// QSPICE's loop gain of the closed-loop buck at Vprobe, `(Hz, dB, degrees)`:
@@ -1979,6 +1978,17 @@ const CLOSED_LOOP_GAIN: [(Value, Value, Value); 8] = [
     (20.0e3, -43.043, 105.87),
     (40.0e3, -61.835, 101.72),
 ];
+
+/// The loop gain at `Vprobe` over two points an octave from 625 Hz, which
+/// hold QSPICE's 1.25, 2.5, 10, 20 and 40 kHz.
+fn loop_gain_config() -> crate::analysis::stb::StbConfig {
+    let mut config = crate::analysis::stb::StbConfig::new()
+        .with_sweep(625.0, 40.0e3, 2)
+        .with_sweep_type(crate::analysis::stb::StbSweepType::Octave)
+        .with_probe("Vprobe");
+    config.carrier = crate::netlist::StbCarrier::Shooting;
+    config
+}
 
 /// `result`'s loop gain at each reference frequency it swept, against
 /// QSPICE's: within 0.2 dB and 0.6° up to 10 kHz, and above it within the
@@ -2021,19 +2031,12 @@ fn assert_loop_gains(result: &crate::engine::StbAnalysisResult) {
 /// interpolated on QSPICE's 1 kHz and 1.25 kHz points, 981 Hz and 85.82°.
 /// The margins are solved on the six-sample interpolant the Results sheets
 /// read, so the octave sweep reads 980.16 Hz and 85.830°.
-/// Two points an octave from 625 Hz hold QSPICE's 1.25, 2.5, 10, 20 and
-/// 40 kHz.
 #[test]
 fn event_stb_meets_qspice_on_a_closed_loop_bucks_loop_gain() {
     let engine = Engine::new(SimulationConfig::default());
     let (netlist, point) = closed_loop_buck(&engine);
-    let mut config = crate::analysis::stb::StbConfig::new()
-        .with_sweep(625.0, 40.0e3, 2)
-        .with_sweep_type(crate::analysis::stb::StbSweepType::Octave)
-        .with_probe("Vprobe");
-    config.carrier = crate::netlist::StbCarrier::Shooting;
     let stb = engine
-        .run_stb_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+        .run_stb_from_pss_with_abort(&netlist, loop_gain_config(), &point, &NoAbort)
         .expect("STB runs on the converter's orbit");
     assert_loop_gains(&stb);
     let phase_margin = stb
@@ -2152,21 +2155,17 @@ fn the_recurrence_carries_an_edge_two_switches_share() {
     }
 }
 
-/// PXF reads its transfer from the PAC solve, so it inherits the moving edge:
-/// the buck's control-to-output transfer as a `.PXF` card is QSPICE's.
-#[test]
-fn event_pxf_carries_a_buck_converters_moving_edge() {
-    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let point = converter_orbit(&engine, &netlist, 100.0e-6);
-    let card = crate::netlist::PxfCard {
+/// V(out) from `input` at 1 kHz and 40 kHz, as [`converter_pac`] reads it,
+/// by a `.PXF` card.
+fn transfer_card(input: &str) -> crate::netlist::PxfCard {
+    crate::netlist::PxfCard {
         sweep: crate::netlist::PeriodicSweep {
             variation: crate::netlist::FreqVariation::Lin,
             points: 2,
             start_freq: 1.0e3,
             stop_freq: 40.0e3,
         },
-        input_source: "Vc".to_owned(),
+        input_source: input.to_owned(),
         input_sideband: 0,
         output_node: "out".to_owned(),
         output_ref: None,
@@ -2175,9 +2174,18 @@ fn event_pxf_carries_a_buck_converters_moving_edge() {
         reltol: 1.0e-3,
         abstol: 1.0e-12,
         source: crate::netlist::PeriodicSourceSelector::Preceding,
-    };
+    }
+}
+
+/// PXF reads its transfer from the PAC solve, so it inherits the moving edge:
+/// the buck's control-to-output transfer as a `.PXF` card is QSPICE's.
+#[test]
+fn event_pxf_carries_a_buck_converters_moving_edge() {
+    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
     let pxf = engine
-        .run_pxf_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .run_pxf_card_from_pss_with_abort(&netlist, &transfer_card("Vc"), &point, &NoAbort)
         .expect("PXF runs on the converter's orbit");
     assert_eq!(pxf.points.len(), 2);
     let transfers = [pxf.points[0].transfer, pxf.points[1].transfer];
@@ -2409,7 +2417,7 @@ rl out 0 1k
             entries: Some((out, None)),
         };
         orbit
-            .forced_period(start, &z, mesh, None)
+            .forced_period(AnalysisKind::Pac, start, &z, mesh, None)
             .expect("the recurrence runs")
             .expect("the recurrence is exact here")
             .read(
@@ -2651,6 +2659,7 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
     let catalog = super::pnoise::NoiseCatalog::new(defaults.spice_dialect, defaults.temperature);
     let timed = orbit
         .forced_period_with_noise(
+            AnalysisKind::PNoise,
             &start,
             &event.state,
             &mesh,
@@ -3604,7 +3613,7 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_an_ota_error_
     let orbit = prepared.orbit(&netlist, &config, &NoAbort);
     let (image, mesh) = (&prepared.image, &prepared.mesh);
     assert!(
-        orbit.admits_variational(image),
+        orbit.admits_variational(image).is_ok(),
         "a memoryless OTA stores nothing a segment's start leaves behind"
     );
     let z = prepared

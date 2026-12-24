@@ -46,14 +46,16 @@
 //! the charges' rate there, which a current the rate does not carry on (one
 //! injected into that step's balance alone) subtracts.
 
+use super::instances::Declined;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
-use super::pac::{Reading, Spectra, singular_refusal};
+use super::pac::{Reading, Spectra, instance_refusal, singular_refusal};
 use super::pnoise::{NoiseCatalog, PointNoise};
 use super::variational::{Recurrence, Variations, Work};
 use crate::abort_signal::AbortSignal;
 use crate::engine::transient::state_capture::CapturedTransientState;
 use crate::engine::{PssAnalysisResult, SimulationError};
+use crate::identity::AnalysisKind;
 use crate::{Complex64, Value};
 
 /// How closely a probe through this mesh's recurrence must meet the
@@ -132,38 +134,43 @@ pub(super) enum HeldBecause {
 
 impl Orbit<'_> {
     /// Why the period from `image`, whose coordinates are `z`, over `mesh`
-    /// is held where the recurrence does not answer for it.
+    /// is held where the recurrence does not answer `analysis` for it, which
+    /// is refused where a Verilog-A instance is why.
     pub(super) fn held(
         &self,
+        analysis: AnalysisKind,
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
     ) -> Result<HeldBecause, SimulationError> {
-        Ok(if self.linearize(image, z, mesh)?.is_ok() {
-            HeldBecause::Unconfirmed
-        } else {
-            HeldBecause::Unstated
-        })
+        match self.linearize(image, z, mesh)? {
+            Ok(_) => Ok(HeldBecause::Unconfirmed),
+            Err(Declined(None)) => Ok(HeldBecause::Unstated),
+            Err(Declined(Some(obstacle))) => Err(instance_refusal(analysis, &obstacle)),
+        }
     }
 
     /// The forced period from `image`, whose coordinates are `z`, over
     /// `mesh`, with `retained` the orbit the PSS certified; `None` where the
     /// recurrence is not the period map's derivative, by its own scope or
-    /// because the PSS measured the map and found it was not.
+    /// because the PSS measured the map and found it was not. What a Verilog-A
+    /// instance does that it cannot carry is refused to `analysis`.
     pub(super) fn forced_period(
         &self,
+        analysis: AnalysisKind,
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
         retained: Option<&PssAnalysisResult>,
     ) -> Result<Option<ForcedPeriod>, SimulationError> {
-        self.forced_period_with_noise(image, z, mesh, retained, None)
+        self.forced_period_with_noise(analysis, image, z, mesh, retained, None)
     }
 
     /// [`Orbit::forced_period`], with every device noise source read at
     /// every accepted point when `noise` asks for them.
     pub(super) fn forced_period_with_noise(
         &self,
+        analysis: AnalysisKind,
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
@@ -174,8 +181,10 @@ impl Orbit<'_> {
             return Ok(None);
         }
         let retained = retained.map_or(&[][..], |orbit| &orbit.monodromy);
-        let Ok(linearized) = self.linearize_with_noise(image, z, mesh, noise)? else {
-            return Ok(None);
+        let linearized = match self.linearize_with_noise(image, z, mesh, noise)? {
+            Ok(linearized) => linearized,
+            Err(Declined(None)) => return Ok(None),
+            Err(Declined(Some(obstacle))) => return Err(instance_refusal(analysis, &obstacle)),
         };
         let period = self.config.period();
         let t0 = image.time;
@@ -191,20 +200,30 @@ impl Orbit<'_> {
         let recurrence = linearized.recurrence;
         let miss = self.retained_miss(&recurrence, z, retained)?;
         log::debug!("event PAC: the retained monodromy misses this mesh's by {miss:?}");
-        let phi = if miss.is_some_and(|miss| miss <= SAME_MAP) {
+        let mut phi = if miss.is_some_and(|miss| miss <= SAME_MAP) {
             retained.to_vec()
         } else {
             recurrence.monodromy()?
         };
+        // What nothing moves is no undamped response of the circuit, as its
+        // multiplier of one would say.
+        for &constant in recurrence.constants() {
+            phi[constant].fill(0.0);
+        }
         let n = recurrence.state_dimension();
         let flat = phi.into_iter().flatten().collect();
+        let monodromy = if self.basis.instance_slots() == 0 {
+            Monodromy::reduce(flat, n)
+        } else {
+            Monodromy::balanced(flat, n)
+        };
         Ok(Some(ForcedPeriod {
             recurrence,
             period,
             phases,
             mesh: mesh.to_vec(),
             solutions: linearized.solutions,
-            monodromy: Monodromy::reduce(flat, n),
+            monodromy,
             noise: linearized.noise,
         }))
     }
@@ -346,7 +365,7 @@ impl ForcedPeriod {
 
     /// The sidebands every reading asks for of the response to `excitation`,
     /// its inputs swept a block at a time and accumulated as the sweep
-    /// passes.
+    /// passes. A reading of every unknown is of the circuit's own.
     pub(super) fn read(
         &self,
         excitation: &[Value],
@@ -373,6 +392,7 @@ impl ForcedPeriod {
         abort: &dyn AbortSignal,
     ) -> Result<Spectra, SimulationError> {
         let n = self.recurrence.dimension();
+        let circuit = self.recurrence.circuit_dimension();
         let last = self.phases.len() - 1;
         let mut spectra = Vec::with_capacity(readings.len());
         let mut all_sizes = Vec::with_capacity(readings.len());
@@ -385,20 +405,20 @@ impl ForcedPeriod {
             let mut sums: Vec<Vec<Vec<Complex64>>> = block
                 .iter()
                 .map(|reading| {
-                    let width = reading.entries.map_or(n, |_| 2);
+                    let width = reading.entries.map_or(circuit, |_| 2);
                     vec![vec![Complex64::new(0.0, 0.0); width]; reading.count]
                 })
                 .collect();
             let entries_of = |reading: &Reading| -> Vec<usize> {
                 match reading.entries {
-                    None => (0..n).collect(),
+                    None => (0..circuit).collect(),
                     Some((out, reference)) => std::iter::once(out).chain(reference).collect(),
                 }
             };
             let entries: Vec<Vec<usize>> = block.iter().map(entries_of).collect();
             let mut sizes: Vec<Vec<Value>> = block
                 .iter()
-                .map(|reading| vec![0.0; reading.entries.map_or(n, |_| 1)])
+                .map(|reading| vec![0.0; reading.entries.map_or(circuit, |_| 1)])
                 .collect();
             self.sweep(excitation, &omegas, &start, |index, before, after| {
                 let h = self.phases[index + 1] - self.phases[index];
