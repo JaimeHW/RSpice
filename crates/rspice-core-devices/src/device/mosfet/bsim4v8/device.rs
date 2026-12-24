@@ -548,6 +548,34 @@ impl Bsim4v8Device {
         self.stamp_op(&op, bias, junction, voltages, matrix);
     }
 
+    /// Whether the last `update` took the iterate `voltages` as it stands:
+    /// limiting moved no branch voltage, so the linearization the device
+    /// holds is the physical one there.
+    pub fn is_linearized_at(&self, voltages: &[Value]) -> bool {
+        self.bias == self.raw_branch_voltages(voltages)
+            && (!self.rbody_enabled()
+                || self.raw_junction_bias(voltages) == Some(self.junction_bias))
+    }
+
+    /// Every matrix row the instance's stamps can reach, one-based and with
+    /// repeats; zero is ground.
+    pub fn stamp_nodes(&self) -> [NodeId; 12] {
+        [
+            self.node_drain_external,
+            self.node_drain,
+            self.node_gate_external,
+            self.node_gate_mid,
+            self.node_gate,
+            self.node_source_external,
+            self.node_source,
+            self.node_bulk_external,
+            self.node_bulk,
+            self.node_drain_body,
+            self.node_source_body,
+            self.node_charge_deficit,
+        ]
+    }
+
     /// Charge state at the limited bias (the same bias the conductance
     /// stamp uses — mixing raw voltages with limited-bias conductances
     /// would inject companion currents that do not cancel at convergence).

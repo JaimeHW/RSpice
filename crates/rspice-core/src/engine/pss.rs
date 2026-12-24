@@ -6102,6 +6102,7 @@ impl Engine {
                         dt,
                     },
                     bsim4_history,
+                    None,
                 );
                 // The step's own companion rule is still installed: the
                 // charges and companion currents accepted are this step's.

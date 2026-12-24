@@ -1438,6 +1438,130 @@ pub(in crate::engine) struct Bsim4TransientHistory {
 }
 
 impl Bsim4TransientHistory {
+    /// Each charge state's accepted charge, the two before it and the current
+    /// that integrated it, in [`Bsim4ChargeState`] order.
+    pub(super) fn states(&self) -> [[&[Value]; 4]; 8] {
+        [
+            [
+                &self.qg_prev,
+                &self.qg_prev_prev,
+                &self.qg_prev_prev_prev,
+                &self.cqg_prev,
+            ],
+            [
+                &self.qgmid_prev,
+                &self.qgmid_prev_prev,
+                &self.qgmid_prev_prev_prev,
+                &self.cqgmid_prev,
+            ],
+            [
+                &self.qb_prev,
+                &self.qb_prev_prev,
+                &self.qb_prev_prev_prev,
+                &self.cqb_prev,
+            ],
+            [
+                &self.qd_prev,
+                &self.qd_prev_prev,
+                &self.qd_prev_prev_prev,
+                &self.cqd_prev,
+            ],
+            [
+                &self.qbs_prev,
+                &self.qbs_prev_prev,
+                &self.qbs_prev_prev_prev,
+                &self.cqbs_prev,
+            ],
+            [
+                &self.qbd_prev,
+                &self.qbd_prev_prev,
+                &self.qbd_prev_prev_prev,
+                &self.cqbd_prev,
+            ],
+            [
+                &self.qcheq_prev,
+                &self.qcheq_prev_prev,
+                &self.qcheq_prev_prev_prev,
+                &self.cqcheq_prev,
+            ],
+            [
+                &self.qcdump_prev,
+                &self.qcdump_prev_prev,
+                &self.qcdump_prev_prev_prev,
+                &self.cqcdump_prev,
+            ],
+        ]
+    }
+
+    /// Shift every charge state back one accepted step and store `states`,
+    /// one per device, as the newest, reached with a step of `dt`.
+    pub(super) fn accept(&mut self, states: &[Bsim4ChargeState], dt: Value) {
+        for (index, [prev, prev_prev, oldest, current]) in self.states_mut().into_iter().enumerate()
+        {
+            std::mem::swap(oldest, prev_prev);
+            std::mem::swap(prev_prev, prev);
+            for ((charge, integrated), state) in prev.iter_mut().zip(current).zip(states) {
+                *charge = state.charges[index];
+                *integrated = state.currents[index];
+            }
+        }
+        self.accepted_dt_prev_prev = self.accepted_dt_prev;
+        self.accepted_dt_prev = dt;
+    }
+
+    fn states_mut(&mut self) -> [[&mut Vec<Value>; 4]; 8] {
+        [
+            [
+                &mut self.qg_prev,
+                &mut self.qg_prev_prev,
+                &mut self.qg_prev_prev_prev,
+                &mut self.cqg_prev,
+            ],
+            [
+                &mut self.qgmid_prev,
+                &mut self.qgmid_prev_prev,
+                &mut self.qgmid_prev_prev_prev,
+                &mut self.cqgmid_prev,
+            ],
+            [
+                &mut self.qb_prev,
+                &mut self.qb_prev_prev,
+                &mut self.qb_prev_prev_prev,
+                &mut self.cqb_prev,
+            ],
+            [
+                &mut self.qd_prev,
+                &mut self.qd_prev_prev,
+                &mut self.qd_prev_prev_prev,
+                &mut self.cqd_prev,
+            ],
+            [
+                &mut self.qbs_prev,
+                &mut self.qbs_prev_prev,
+                &mut self.qbs_prev_prev_prev,
+                &mut self.cqbs_prev,
+            ],
+            [
+                &mut self.qbd_prev,
+                &mut self.qbd_prev_prev,
+                &mut self.qbd_prev_prev_prev,
+                &mut self.cqbd_prev,
+            ],
+            [
+                &mut self.qcheq_prev,
+                &mut self.qcheq_prev_prev,
+                &mut self.qcheq_prev_prev_prev,
+                &mut self.cqcheq_prev,
+            ],
+            [
+                &mut self.qcdump_prev,
+                &mut self.qcdump_prev_prev,
+                &mut self.qcdump_prev_prev_prev,
+                &mut self.cqcdump_prev,
+            ],
+        ]
+    }
+
     pub(super) fn columns(&self) -> [(&'static str, &Vec<Value>); 32] {
         [
             ("qg_prev", &self.qg_prev),

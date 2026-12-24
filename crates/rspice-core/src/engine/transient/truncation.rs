@@ -2350,7 +2350,6 @@ impl Engine {
     /// and ngspice also runs `CKTterr` for separate `qbs`/`qbd` junction
     /// states (b4trunc.c). Returns the tightest per-charge step bound, or
     /// `None` when no charge is active.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn bsim4_ngspice_truncation_limit(
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
@@ -2358,151 +2357,114 @@ impl Engine {
         history: &Bsim4TransientHistory,
         tolerances: NgspiceTruncationTolerances,
     ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-            coeff,
-        } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
+        let truncation = Self::bsim4_truncation_context(step, history, tolerances)?;
+        (circuit.bsim4v8.devices.iter().enumerate())
+            .filter_map(|(idx, dev)| {
+                let (c, _mode) = dev.charge_at(candidate_solution);
+                let (qg, _qgmid, qb, qd, _qbs, _qbd) = if dev.uses_trnqs() {
+                    dev.trnqs_state_charges(&c, candidate_solution)
+                } else {
+                    (
+                        c.qg_state(),
+                        c.qgmid_state(),
+                        c.qb_state_for_rbody(dev.rbody_enabled()),
+                        c.qd_state(),
+                        c.qbs,
+                        c.qbd,
+                    )
+                };
+                let qcdump = if dev.uses_trnqs() {
+                    dev.trnqs_qcdump_state(candidate_solution)
+                } else {
+                    0.0
+                };
+                let charges = [qg, c.qgmid_state(), qb, qd, c.qbs, c.qbd, c.qchqs, qcdump];
+                let tested = Self::bsim4_tested_charges(dev);
+                Self::bsim4_charge_limit(tested, idx, &charges, step, history, &truncation)
+            })
+            .min_by(Value::total_cmp)
+            .map(|limit| limit.min(2.0 * step.dt))
+    }
+
+    /// The timestep and tolerance geometry every BSIM4 charge is judged with.
+    /// None before the history holds an accepted step.
+    pub(super) fn bsim4_truncation_context(
+        step: TruncationStep,
+        history: &Bsim4TransientHistory,
+        tolerances: NgspiceTruncationTolerances,
+    ) -> Option<NgspiceChargeTruncationContext> {
         if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
             return None;
         }
-        let truncation = NgspiceChargeTruncationContext::new(
-            dt,
+        NgspiceChargeTruncationContext::new(
+            step.dt,
             history.accepted_dt_prev,
             history.accepted_dt_prev_prev,
-            method,
-            trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
-        )?;
-        let mut limit = 2.0 * dt;
-        let mut found_branch = false;
+            step.method,
+            step.trap_order,
+            tolerances,
+        )
+    }
 
-        for (idx, dev) in circuit.bsim4v8.devices.iter().enumerate() {
-            let (c, _mode) = dev.charge_at(candidate_solution);
-            let rbody = dev.rbody_enabled();
-            let (qg, _qgmid, qb, qd, _qbs, _qbd) = if dev.uses_trnqs() {
-                dev.trnqs_state_charges(&c, candidate_solution)
-            } else {
-                (
-                    c.qg_state(),
-                    c.qgmid_state(),
-                    c.qb_state_for_rbody(rbody),
-                    c.qd_state(),
-                    c.qbs,
-                    c.qbd,
-                )
-            };
-            let mut consider_charge = |q_curr: Value,
-                                       q_prev: Value,
-                                       q_prev_prev: Value,
-                                       q_prev_prev_prev: Value,
-                                       cq_prev: Value| {
-                // Integrated charge current at the candidate point.
-                let cq_curr = Self::jfet_companion_ccap(
-                    &coeff,
-                    dt,
-                    q_curr,
-                    BranchChargeHistory {
-                        q_prev,
-                        q_prev_prev,
-                        cq_prev,
-                    },
-                );
-                let Some(branch_limit) = truncation.limit(ChargeSamples {
-                    q_curr,
+    /// Which of a BSIM4 device's charge states, in [`Bsim4ChargeState`]
+    /// order, ngspice's `CKTterr` tests (b4trunc.c).
+    pub(super) fn bsim4_tested_charges(dev: &crate::device::Bsim4v8Device) -> [bool; 8] {
+        let middle_gate = dev.core.model.rgate_mod == 3;
+        let rbody = dev.rbody_enabled();
+        [
+            true,
+            middle_gate,
+            true,
+            true,
+            rbody,
+            rbody,
+            false,
+            dev.uses_trnqs(),
+        ]
+    }
+
+    /// The tightest step bound over the `tested` charge states of one BSIM4
+    /// device, whose charges at the candidate are `charges`.
+    pub(super) fn bsim4_charge_limit(
+        tested: [bool; 8],
+        idx: usize,
+        charges: &[Value; 8],
+        step: TruncationStep,
+        history: &Bsim4TransientHistory,
+        truncation: &NgspiceChargeTruncationContext,
+    ) -> Option<Value> {
+        let mut limit: Option<Value> = None;
+        for ((&q_curr, [prev, prev_prev, oldest, current]), tested) in
+            charges.iter().zip(history.states()).zip(tested)
+        {
+            if !tested {
+                continue;
+            }
+            let (q_prev, q_prev_prev, cq_prev) = (prev[idx], prev_prev[idx], current[idx]);
+            // Integrated charge current at the candidate point.
+            let cq_curr = Self::jfet_companion_ccap(
+                &step.coeff,
+                step.dt,
+                q_curr,
+                BranchChargeHistory {
                     q_prev,
                     q_prev_prev,
-                    q_prev_prev_prev,
-                    cq_curr,
                     cq_prev,
-                }) else {
-                    return;
-                };
-                found_branch = true;
-                limit = limit.min(branch_limit);
-            };
-
-            for (q_curr, q_prev, q_prev_prev, q_prev_prev_prev, cq_prev) in [
-                (
-                    qg,
-                    history.qg_prev[idx],
-                    history.qg_prev_prev[idx],
-                    history.qg_prev_prev_prev[idx],
-                    history.cqg_prev[idx],
-                ),
-                (
-                    qb,
-                    history.qb_prev[idx],
-                    history.qb_prev_prev[idx],
-                    history.qb_prev_prev_prev[idx],
-                    history.cqb_prev[idx],
-                ),
-                (
-                    qd,
-                    history.qd_prev[idx],
-                    history.qd_prev_prev[idx],
-                    history.qd_prev_prev_prev[idx],
-                    history.cqd_prev[idx],
-                ),
-            ] {
-                consider_charge(q_curr, q_prev, q_prev_prev, q_prev_prev_prev, cq_prev);
-            }
-
-            if dev.core.model.rgate_mod == 3 {
-                consider_charge(
-                    c.qgmid_state(),
-                    history.qgmid_prev[idx],
-                    history.qgmid_prev_prev[idx],
-                    history.qgmid_prev_prev_prev[idx],
-                    history.cqgmid_prev[idx],
-                );
-            }
-
-            if rbody {
-                for (q_curr, q_prev, q_prev_prev, q_prev_prev_prev, cq_prev) in [
-                    (
-                        c.qbs,
-                        history.qbs_prev[idx],
-                        history.qbs_prev_prev[idx],
-                        history.qbs_prev_prev_prev[idx],
-                        history.cqbs_prev[idx],
-                    ),
-                    (
-                        c.qbd,
-                        history.qbd_prev[idx],
-                        history.qbd_prev_prev[idx],
-                        history.qbd_prev_prev_prev[idx],
-                        history.cqbd_prev[idx],
-                    ),
-                ] {
-                    consider_charge(q_curr, q_prev, q_prev_prev, q_prev_prev_prev, cq_prev);
-                }
-            }
-
-            if dev.uses_trnqs() {
-                consider_charge(
-                    dev.trnqs_qcdump_state(candidate_solution),
-                    history.qcdump_prev[idx],
-                    history.qcdump_prev_prev[idx],
-                    history.qcdump_prev_prev_prev[idx],
-                    history.cqcdump_prev[idx],
-                );
+                },
+            );
+            let branch_limit = truncation.limit(ChargeSamples {
+                q_curr,
+                q_prev,
+                q_prev_prev,
+                q_prev_prev_prev: oldest[idx],
+                cq_curr,
+                cq_prev,
+            });
+            if let Some(branch_limit) = branch_limit {
+                limit = Some(limit.map_or(branch_limit, |limit| limit.min(branch_limit)));
             }
         }
-
-        found_branch.then_some(limit)
+        limit
     }
 
     /// Hold the step to the local truncation error of every generated

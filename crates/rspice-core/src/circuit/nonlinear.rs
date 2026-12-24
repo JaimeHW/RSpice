@@ -553,6 +553,18 @@ impl CircuitData {
             && self.resistors.conductances.iter().all(|&g| g > 0.0)
     }
 
+    /// Whether the transient's nonlinear devices are all BSIM4 transistors,
+    /// over the same ordinary RC network as
+    /// [`Self::has_cacheable_diode_transient_base`] with every capacitor
+    /// carrying its own charge current. The residual of such a circuit is the
+    /// sum of its devices' own currents.
+    pub(crate) fn has_bsim4_transient_load(&self) -> bool {
+        !self.bsim4v8.is_empty()
+            && self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::Bsim4)
+            && self.capacitors.prescribed.is_none()
+            && (self.capacitors.ic_branch_indices.iter()).all(Option::is_none)
+    }
+
     /// Whether `family` is the only nonlinear family present and the linear
     /// network is ordinary RC: no solution-dependent capacitor, thermal
     /// resistor, inductor, line, coupling, behavioral source, XSPICE or

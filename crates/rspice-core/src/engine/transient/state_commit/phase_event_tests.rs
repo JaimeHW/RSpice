@@ -147,6 +147,7 @@ fn commit(
             capacitor_accepted_states: None,
             mosfet_caps: None,
             mosfet_gate_companion_charges: None,
+            bsim4_charges: None,
             suppress_gate_charge_history: false,
             tline_dc_refs: &[],
             coupled_tline_refs: &[],

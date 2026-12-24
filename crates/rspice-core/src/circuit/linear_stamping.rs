@@ -1109,6 +1109,21 @@ impl CircuitData {
     fn stamp_transient_linear_base_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value]) {
         self.stamp_global_shunt_direct(matrix);
         self.resistors.stamp_all_direct(matrix);
+        self.stamp_transient_linear_branches_direct(matrix, rhs);
+    }
+
+    /// [`Self::stamp_transient_linear_direct`] without the resistors, for a
+    /// load that takes their currents from the voltages across them.
+    pub(crate) fn stamp_transient_linear_without_resistors_direct(
+        &self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+    ) {
+        self.stamp_global_shunt_direct(matrix);
+        self.stamp_transient_linear_branches_direct(matrix, rhs);
+    }
+
+    fn stamp_transient_linear_branches_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value]) {
         let num_nodes = self.num_nodes;
         self.resistor_branches
             .stamp_all_direct(matrix, rhs, |br_ordinal| num_nodes + br_ordinal);

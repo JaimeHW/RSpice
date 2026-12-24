@@ -39,6 +39,7 @@ pub(super) struct AcceptedReactiveSnapshots<'a> {
     pub capacitor_accepted_states: Option<&'a [CapacitorAcceptedState]>,
     pub mosfet_caps: Option<&'a [(Value, Value, Value)]>,
     pub mosfet_gate_companion_charges: Option<&'a [MosfetGateCompanionCharges]>,
+    pub bsim4_charges: Option<Bsim4Charges<'a>>,
     pub suppress_gate_charge_history: bool,
     pub tline_dc_refs: &'a [(Value, Value)],
     pub coupled_tline_refs: &'a [CoupledTlineReferenceState],
@@ -1148,6 +1149,7 @@ impl Engine {
             capacitor_accepted_states,
             mosfet_caps,
             mosfet_gate_companion_charges,
+            bsim4_charges,
             suppress_gate_charge_history,
             tline_dc_refs,
             coupled_tline_refs,
@@ -1773,6 +1775,7 @@ impl Engine {
                 dt,
             },
             bsim4_history,
+            bsim4_charges.and_then(|charges| charges.at(accepted_solution, dt)),
         );
     }
 }
@@ -1851,6 +1854,7 @@ mod tests {
                 capacitor_accepted_states: None,
                 mosfet_caps: None,
                 mosfet_gate_companion_charges: None,
+                bsim4_charges: None,
                 suppress_gate_charge_history: false,
                 tline_dc_refs: &[],
                 coupled_tline_refs: &[],

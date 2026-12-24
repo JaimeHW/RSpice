@@ -2,17 +2,16 @@
 
 use super::*;
 use crate::device::mosfet::b3soi::common::SoiCompanionCurrents;
+use crate::device::mosfet::bsim4v8::eval::Bsim4v8Charge;
 
-/// The six BSIM4 terminal charges one companion step differences: gate, the
-/// mid-gate node, bulk, drain and the two junction charges.
-#[derive(Clone, Copy)]
-pub(super) struct Bsim4TerminalCharges {
-    pub qg: Value,
-    pub qgmid: Value,
-    pub qb: Value,
-    pub qd: Value,
-    pub qbs: Value,
-    pub qbd: Value,
+/// One BSIM4 device's charge states at an iterate and the currents that
+/// integrate them, in [`Bsim4TransientHistory::states`] order: gate,
+/// mid-gate, bulk, drain, the source and drain junctions, then `qcheq` and
+/// `qcdump` of the non-quasi-static branch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::engine) struct Bsim4ChargeState {
+    pub charges: [Value; 8],
+    pub currents: [Value; 8],
 }
 
 /// The integration step a BSIM4 companion stamp is written for: the companion
@@ -1007,109 +1006,51 @@ impl Engine {
     /// engine coefficient and its history slot, yielding the equivalent
     /// charge currents (ngspice `NIintegrate` on `BSIM4qg`/`BSIM4qb`/
     /// `BSIM4qd`, plus `qbs`/`qbd` when `rbodyMod > 0`; b4ld.c:4630-4649).
-    #[inline]
-    fn bsim4_companion_currents(
-        coeff: &CompanionCoefficients,
-        dt: Value,
-        history: &Bsim4TransientHistory,
+    fn integrate_bsim4_charges(
+        dev: &crate::device::Bsim4v8Device,
         idx: usize,
-        charges: Bsim4TerminalCharges,
-    ) -> (Value, Value, Value, Value, Value, Value) {
-        let Bsim4TerminalCharges {
-            qg,
-            qgmid,
-            qb,
-            qd,
-            qbs,
-            qbd,
-        } = charges;
-        let cq = |q: Value, q_prev: Value, q_prev_prev: Value, cq_prev: Value| {
-            Self::jfet_companion_ccap(
-                coeff,
-                dt,
-                q,
-                BranchChargeHistory {
-                    q_prev,
-                    q_prev_prev,
-                    cq_prev,
-                },
+        charge: &Bsim4v8Charge,
+        voltages: &[Value],
+        step: Bsim4CompanionStep<'_>,
+        history: &Bsim4TransientHistory,
+        physical_probe: bool,
+    ) -> Bsim4ChargeState {
+        let trnqs = dev.uses_trnqs();
+        let coeff = if trnqs { step.trnqs_coeff } else { step.coeff };
+        let (qg, qgmid, qb, qd, qbs, qbd) = if trnqs {
+            dev.trnqs_state_charges_with_probe(charge, voltages, physical_probe)
+        } else {
+            (
+                charge.qg_state(),
+                charge.qgmid_state(),
+                charge.qb_state_for_rbody(dev.rbody_enabled()),
+                charge.qd_state(),
+                charge.qbs,
+                charge.qbd,
             )
         };
-        (
-            cq(
-                qg,
-                history.qg_prev[idx],
-                history.qg_prev_prev[idx],
-                history.cqg_prev[idx],
-            ),
-            cq(
-                qgmid,
-                history.qgmid_prev[idx],
-                history.qgmid_prev_prev[idx],
-                history.cqgmid_prev[idx],
-            ),
-            cq(
-                qb,
-                history.qb_prev[idx],
-                history.qb_prev_prev[idx],
-                history.cqb_prev[idx],
-            ),
-            cq(
-                qd,
-                history.qd_prev[idx],
-                history.qd_prev_prev[idx],
-                history.cqd_prev[idx],
-            ),
-            cq(
-                qbs,
-                history.qbs_prev[idx],
-                history.qbs_prev_prev[idx],
-                history.cqbs_prev[idx],
-            ),
-            cq(
-                qbd,
-                history.qbd_prev[idx],
-                history.qbd_prev_prev[idx],
-                history.cqbd_prev[idx],
-            ),
-        )
-    }
-
-    #[inline]
-    fn bsim4_trnqs_companion_currents(
-        coeff: &CompanionCoefficients,
-        dt: Value,
-        history: &Bsim4TransientHistory,
-        idx: usize,
-        qcheq: Value,
-        qcdump: Value,
-    ) -> (Value, Value) {
-        let cq = |q: Value, q_prev: Value, q_prev_prev: Value, cq_prev: Value| {
-            Self::jfet_companion_ccap(
-                coeff,
-                dt,
-                q,
-                BranchChargeHistory {
-                    q_prev,
-                    q_prev_prev,
-                    cq_prev,
-                },
-            )
+        let qcdump = if trnqs {
+            dev.trnqs_qcdump_state(voltages)
+        } else {
+            0.0
         };
-        (
-            cq(
-                qcheq,
-                history.qcheq_prev[idx],
-                history.qcheq_prev_prev[idx],
-                history.cqcheq_prev[idx],
-            ),
-            cq(
-                qcdump,
-                history.qcdump_prev[idx],
-                history.qcdump_prev_prev[idx],
-                history.cqcdump_prev[idx],
-            ),
-        )
+        let charges = [qg, qgmid, qb, qd, qbs, qbd, charge.qchqs, qcdump];
+        let mut currents = [0.0; 8];
+        for ((current, &charge), [prev, prev_prev, _, current_prev]) in
+            currents.iter_mut().zip(&charges).zip(history.states())
+        {
+            *current = Self::jfet_companion_ccap(
+                coeff,
+                step.dt,
+                charge,
+                BranchChargeHistory {
+                    q_prev: prev[idx],
+                    q_prev_prev: prev_prev[idx],
+                    cq_prev: current_prev[idx],
+                },
+            );
+        }
+        Bsim4ChargeState { charges, currents }
     }
 
     /// Stamp the BSIM4 transient charge companion for every instance: the
@@ -1125,188 +1066,124 @@ impl Engine {
         history: &Bsim4TransientHistory,
         physical_probe: bool,
     ) {
-        let Bsim4CompanionStep {
-            coeff,
-            trnqs_coeff,
-            dt,
-        } = step;
         if !circuit.has_bsim4v8_devices() {
             return;
         }
         let mut replay = circuit.bsim4_charge_replay.borrow_mut();
         replay.prepare(matrix, circuit.bsim4v8.devices.len());
         for (idx, dev) in circuit.bsim4v8.devices.iter().enumerate() {
-            let coeff = if dev.uses_trnqs() { trnqs_coeff } else { coeff };
-            // ag0 = the bare integration gain (companion geq for unit capacitance).
-            let ag0 = Self::jfet_companion_geq(coeff, 1.0, dt);
-            if ag0 <= 0.0 {
-                continue;
-            }
             let mut stamper = replay.stamper(idx, &mut *matrix, &mut *rhs);
-            let (charge, mode) = dev.charge_at_with_probe(voltages, physical_probe);
-            let rbody = dev.rbody_enabled();
-            let (qg, qgmid, qb, qd, qbs, qbd) = if dev.uses_trnqs() {
-                dev.trnqs_state_charges_with_probe(&charge, voltages, physical_probe)
-            } else {
-                (
-                    charge.qg_state(),
-                    charge.qgmid_state(),
-                    charge.qb_state_for_rbody(rbody),
-                    charge.qd_state(),
-                    charge.qbs,
-                    charge.qbd,
-                )
-            };
-            let (cqg, cqgmid, cqb, cqd, cqbs, cqbd) = Self::bsim4_companion_currents(
-                coeff,
-                dt,
-                history,
+            Self::stamp_bsim4_companion(
+                dev,
                 idx,
-                Bsim4TerminalCharges {
-                    qg,
-                    qgmid,
-                    qb,
-                    qd,
-                    qbs,
-                    qbd,
-                },
+                voltages,
+                step,
+                history,
+                physical_probe,
+                &mut stamper,
             );
-            // The history carries per-device charges; the device stamp
-            // applies the parallel multiplier itself (b4ld.c: mult_q * ceqq*).
-            if dev.uses_trnqs() {
-                dev.remove_trnqs_dc_anchor(&mut stamper);
-                let qcdump = dev.trnqs_qcdump_state(voltages);
-                let (cqcheq, cqcdump) = Self::bsim4_trnqs_companion_currents(
-                    coeff,
-                    dt,
-                    history,
-                    idx,
-                    charge.qchqs,
-                    qcdump,
-                );
-                dev.stamp_trnqs_charge_companion_with_probe(
-                    &charge,
-                    mode,
-                    ag0,
-                    cqg,
-                    cqgmid,
-                    cqb,
-                    cqd,
-                    cqbs,
-                    cqbd,
-                    cqcheq,
-                    cqcdump,
-                    voltages,
-                    &mut stamper,
-                    physical_probe,
-                );
-            } else {
-                dev.stamp_charge_companion_with_probe(
-                    &charge,
-                    mode,
-                    ag0,
-                    cqg,
-                    cqgmid,
-                    cqb,
-                    cqd,
-                    cqbs,
-                    cqbd,
-                    voltages,
-                    &mut stamper,
-                    physical_probe,
-                );
-            }
         }
     }
 
-    /// Commit the BSIM4 charge history after an accepted timestep.
-    #[inline]
+    /// Stamp one BSIM4 instance's charge companion and return the charge
+    /// states it was formed from. None where the step integrates no charge.
+    pub(super) fn stamp_bsim4_companion(
+        dev: &crate::device::Bsim4v8Device,
+        idx: usize,
+        voltages: &[Value],
+        step: Bsim4CompanionStep<'_>,
+        history: &Bsim4TransientHistory,
+        physical_probe: bool,
+        stamper: &mut impl crate::device::MatrixStamper,
+    ) -> Option<Bsim4ChargeState> {
+        let coeff = if dev.uses_trnqs() {
+            step.trnqs_coeff
+        } else {
+            step.coeff
+        };
+        // ag0 = the bare integration gain (companion geq for unit capacitance).
+        let ag0 = Self::jfet_companion_geq(coeff, 1.0, step.dt);
+        if ag0 <= 0.0 {
+            return None;
+        }
+        let (charge, mode) = dev.charge_at_with_probe(voltages, physical_probe);
+        let state = Self::integrate_bsim4_charges(
+            dev,
+            idx,
+            &charge,
+            voltages,
+            step,
+            history,
+            physical_probe,
+        );
+        let [cqg, cqgmid, cqb, cqd, cqbs, cqbd, cqcheq, cqcdump] = state.currents;
+        // The history carries per-device charges; the device stamp
+        // applies the parallel multiplier itself (b4ld.c: mult_q * ceqq*).
+        if dev.uses_trnqs() {
+            dev.remove_trnqs_dc_anchor(stamper);
+            dev.stamp_trnqs_charge_companion_with_probe(
+                &charge,
+                mode,
+                ag0,
+                cqg,
+                cqgmid,
+                cqb,
+                cqd,
+                cqbs,
+                cqbd,
+                cqcheq,
+                cqcdump,
+                voltages,
+                stamper,
+                physical_probe,
+            );
+        } else {
+            dev.stamp_charge_companion_with_probe(
+                &charge,
+                mode,
+                ag0,
+                cqg,
+                cqgmid,
+                cqb,
+                cqd,
+                cqbs,
+                cqbd,
+                voltages,
+                stamper,
+                physical_probe,
+            );
+        }
+        Some(state)
+    }
+
+    /// Commit the BSIM4 charge history after an accepted timestep. `states`
+    /// are the devices' charge states at `voltages` where the step's last
+    /// load kept them.
     pub(in crate::engine) fn update_bsim4_history(
         circuit: &crate::circuit::CircuitData,
         voltages: &[Value],
         step: Bsim4CompanionStep<'_>,
         history: &mut Bsim4TransientHistory,
+        states: Option<&[Bsim4ChargeState]>,
     ) {
-        let Bsim4CompanionStep {
-            coeff,
-            trnqs_coeff,
-            dt,
-        } = step;
         if !circuit.has_bsim4v8_devices() {
             return;
         }
-        for (idx, dev) in circuit.bsim4v8.devices.iter().enumerate() {
-            let coeff = if dev.uses_trnqs() { trnqs_coeff } else { coeff };
-            let (charge, _mode) = dev.charge_at(voltages);
-            let rbody = dev.rbody_enabled();
-            let (qg, qgmid, qb, qd, qbs, qbd) = if dev.uses_trnqs() {
-                dev.trnqs_state_charges(&charge, voltages)
-            } else {
-                (
-                    charge.qg_state(),
-                    charge.qgmid_state(),
-                    charge.qb_state_for_rbody(rbody),
-                    charge.qd_state(),
-                    charge.qbs,
-                    charge.qbd,
-                )
-            };
-            let (cqg, cqgmid, cqb, cqd, cqbs, cqbd) = Self::bsim4_companion_currents(
-                coeff,
-                dt,
-                history,
-                idx,
-                Bsim4TerminalCharges {
-                    qg,
-                    qgmid,
-                    qb,
-                    qd,
-                    qbs,
-                    qbd,
-                },
-            );
-            history.qg_prev_prev_prev[idx] = history.qg_prev_prev[idx];
-            history.qg_prev_prev[idx] = history.qg_prev[idx];
-            history.qg_prev[idx] = qg;
-            history.cqg_prev[idx] = cqg;
-            history.qgmid_prev_prev_prev[idx] = history.qgmid_prev_prev[idx];
-            history.qgmid_prev_prev[idx] = history.qgmid_prev[idx];
-            history.qgmid_prev[idx] = qgmid;
-            history.cqgmid_prev[idx] = cqgmid;
-            history.qb_prev_prev_prev[idx] = history.qb_prev_prev[idx];
-            history.qb_prev_prev[idx] = history.qb_prev[idx];
-            history.qb_prev[idx] = qb;
-            history.cqb_prev[idx] = cqb;
-            history.qd_prev_prev_prev[idx] = history.qd_prev_prev[idx];
-            history.qd_prev_prev[idx] = history.qd_prev[idx];
-            history.qd_prev[idx] = qd;
-            history.cqd_prev[idx] = cqd;
-            history.qbs_prev_prev_prev[idx] = history.qbs_prev_prev[idx];
-            history.qbs_prev_prev[idx] = history.qbs_prev[idx];
-            history.qbs_prev[idx] = qbs;
-            history.cqbs_prev[idx] = cqbs;
-            history.qbd_prev_prev_prev[idx] = history.qbd_prev_prev[idx];
-            history.qbd_prev_prev[idx] = history.qbd_prev[idx];
-            history.qbd_prev[idx] = qbd;
-            history.cqbd_prev[idx] = cqbd;
-            let qcheq = charge.qchqs;
-            let qcdump = if dev.uses_trnqs() {
-                dev.trnqs_qcdump_state(voltages)
-            } else {
-                0.0
-            };
-            let (cqcheq, cqcdump) =
-                Self::bsim4_trnqs_companion_currents(coeff, dt, history, idx, qcheq, qcdump);
-            history.qcheq_prev_prev_prev[idx] = history.qcheq_prev_prev[idx];
-            history.qcheq_prev_prev[idx] = history.qcheq_prev[idx];
-            history.qcheq_prev[idx] = qcheq;
-            history.cqcheq_prev[idx] = cqcheq;
-            history.qcdump_prev_prev_prev[idx] = history.qcdump_prev_prev[idx];
-            history.qcdump_prev_prev[idx] = history.qcdump_prev[idx];
-            history.qcdump_prev[idx] = qcdump;
-            history.cqcdump_prev[idx] = cqcdump;
-        }
-        history.accepted_dt_prev_prev = history.accepted_dt_prev;
-        history.accepted_dt_prev = dt;
+        let evaluated: Vec<_>;
+        let states = match states {
+            Some(states) => states,
+            None => {
+                evaluated = (circuit.bsim4v8.devices.iter().enumerate())
+                    .map(|(idx, dev)| {
+                        let (charge, _mode) = dev.charge_at(voltages);
+                        Self::integrate_bsim4_charges(
+                            dev, idx, &charge, voltages, step, history, false,
+                        )
+                    })
+                    .collect();
+                &evaluated
+            }
+        };
+        history.accept(states, step.dt);
     }
 }

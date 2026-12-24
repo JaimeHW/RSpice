@@ -1135,6 +1135,7 @@ use breakpoints::DynamicBreakpointSink;
 pub(in crate::engine) use breakpoints::{BreakpointWindow, SourceBreakpointGeometry};
 pub(in crate::engine) use checkpoint::CheckpointState;
 use checkpoint::{AcceptedTransientRuntime, CheckpointIdentity, CheckpointIntegrationState};
+use state_advanced_mos::Bsim4ChargeState;
 pub(in crate::engine) use state_advanced_mos::Bsim4CompanionStep;
 use state_commit::{AcceptedReactiveSnapshots, AcceptedReactiveStep, ReactiveBreakpointScheduling};
 use state_recovery::{ForceAcceptLimits, SourceActivityRecovery};
@@ -1187,12 +1188,14 @@ mod xyce_dae;
 use state::{
     AcceptedJunctionHistoryRestart, MosfetCompanionBranchTerms, MosfetGateCompanionCharges,
 };
+mod bsim4_load;
 mod carried_error;
 #[cfg(feature = "veriloga")]
 mod derivative_chains;
 mod energy_ledger;
 mod interpolant;
 mod state_advanced_mos;
+use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
 pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
@@ -8392,7 +8395,15 @@ impl Engine {
         let mut new_solution = solution.clone();
         let mut linear_solution = Vec::with_capacity(size);
         let mut correction_rhs = Vec::with_capacity(size);
-        let uses_direct_device_correction = self.requires_transient_correction_form(&circuit);
+        let mut bsim4_load = Bsim4TransientLoad::new(
+            self,
+            &circuit,
+            &mut matrix,
+            &mut rhs,
+            transient_baseline_diag_gmin,
+        );
+        let uses_direct_device_correction =
+            bsim4_load.is_some() || self.requires_transient_correction_form(&circuit);
         // A candidate the residual proof turns away takes one more Newton
         // iteration at that same point. Where the proof's stamp is the one
         // that iteration would build, it is kept instead of built twice.
@@ -10170,6 +10181,16 @@ impl Engine {
                     trial_source_side,
                 );
             }
+            if let Some(load) = bsim4_load.as_mut() {
+                load.begin_attempt(
+                    &circuit,
+                    step_time,
+                    dt,
+                    &coeff,
+                    &bsim4_trnqs_coeff,
+                    trial_source_side,
+                );
+            }
             let mut rejected_attempt_nonlinear_state = if circuit.has_nonlinear_devices() {
                 if let Some(mut snapshot) = rejected_attempt_nonlinear_state_scratch.take() {
                     circuit.refresh_transient_trial_state_snapshot(&mut snapshot);
@@ -10632,6 +10653,8 @@ impl Engine {
             let mut merit_cycle_detected = false;
             let mut last_stamped_merit = Value::INFINITY;
             let merit_globalization_retry = std::mem::take(&mut merit_retry_pending);
+            // A globalized retry judges its steps by the assembled system.
+            let loads_bsim4 = bsim4_load.is_some() && !merit_globalization_retry;
 
             // Newton-Raphson iteration for this timestep.
             // Classic SPICE transient analysis uses the transient-specific ITL4
@@ -10755,6 +10778,15 @@ impl Engine {
                     #[cfg(test)]
                     residual::NEWTON_STAMPS_REUSED
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
+                    load.assemble(
+                        &mut circuit,
+                        &bsim4_history,
+                        self.transient_device_convergence_criteria(),
+                        &new_solution,
+                        &mut matrix,
+                        &mut correction_rhs,
+                    );
                 } else if let Some(cache) = classic_mos_stamp_cache.as_ref() {
                     let refresh_classic_mos_nonlinear = !nonlinear_state_matches_new_solution;
                     let reuse_classic_mos_terms = reuse_sequential_classic_mos_newton_terms
@@ -11526,10 +11558,18 @@ impl Engine {
                         // Update nonlinear device state to new solution for accurate convergence check
                         let postsolve_update_start =
                             DiagnosticTimer::start(diagnostic_timing_enabled);
-                        let mut fused_classic_mos_device_converged = None;
+                        let mut fused_device_converged = None;
                         if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution
                         {
-                            if let Some(classic_mos_cache) = classic_mos_stamp_cache.as_ref()
+                            if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
+                                load.evaluate(
+                                    &mut circuit,
+                                    &bsim4_history,
+                                    self.transient_device_convergence_criteria(),
+                                    &new_solution,
+                                );
+                                fused_device_converged = Some(load.devices_converged());
+                            } else if let Some(classic_mos_cache) = classic_mos_stamp_cache.as_ref()
                                 && (update_converged_for_acceptance
                                     || circuit.mosfets.len()
                                         >= residual::CLASSIC_MOS_CACHED_CONSTANTS_THRESHOLD)
@@ -11558,8 +11598,7 @@ impl Engine {
                                             .then(|| self.transient_device_convergence_criteria()),
                                     )?;
                                     cached_mosfet_truncation_limit = evaluation.truncation_limit;
-                                    fused_classic_mos_device_converged =
-                                        Some(evaluation.all_devices_converged);
+                                    fused_device_converged = Some(evaluation.all_devices_converged);
                                     // The charge kernel uses canonical raw branch arithmetic
                                     // and the accepted Meyer limiter state. Its companion/LTE
                                     // data remains exact even when static channel limiting
@@ -11617,7 +11656,7 @@ impl Engine {
                         let mut device_converged = core_trial_converged(&circuit)
                             && (!enforce_device_convergence
                                 || !circuit.has_nonlinear_devices()
-                                || fused_classic_mos_device_converged.unwrap_or_else(|| {
+                                || fused_device_converged.unwrap_or_else(|| {
                                     circuit.nonlinear_converged(
                                         self.transient_device_convergence_criteria(),
                                     )
@@ -11644,8 +11683,8 @@ impl Engine {
                             && device_converged
                             && behavioral_converged
                         {
-                            let residual_proof_preserves_device_state =
-                                circuit.has_classic_mos_only_transient_nonlinearity();
+                            let residual_proof_preserves_device_state = loads_bsim4
+                                || circuit.has_classic_mos_only_transient_nonlinearity();
                             // A direct solve only makes the candidate satisfy
                             // the system linearized at the previous iterate.
                             // Acceptance must use the true nonlinear residual:
@@ -11655,63 +11694,80 @@ impl Engine {
                             let postsolve_residual_start =
                                 DiagnosticTimer::start(diagnostic_timing_enabled);
                             circuit.request_mixed_inspection_record(timestep.hard_min_dt());
-                            residual_converged_for_acceptance = stamp_trial_or_reject!(
-                                self.transient_nonlinear_residual_converged(
+                            residual_converged_for_acceptance = if let Some(load) =
+                                bsim4_load.as_mut().filter(|_| loads_bsim4)
+                            {
+                                stamp_trial_or_reject!(load.residual_converged(
+                                    self,
                                     &mut circuit,
                                     &mut matrix,
                                     &mut rhs,
+                                    &mut correction_rhs,
                                     &new_solution,
                                     step_time,
-                                    dt,
-                                    &residual::TransientSystemContext {
-                                        #[cfg(feature = "veriloga")]
-                                        abort,
-                                        bjt_phase: trial_phase_context,
-                                        source_time_side: trial_source_side,
-                                        coeff: &coeff,
-                                        xyce_one_step,
-                                        xyce_one_step_order2,
-                                        xyce_static_history: xyce_static_history.as_deref(),
-                                        bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
-                                        bjt_history: &bjt_history,
-                                        jfet_history: &jfet_history,
-                                        diode_history: &diode_history,
-                                        diode_attempt_cache: diode_stamp_cache.as_ref(),
-                                        mosfet_history: &mosfet_history,
-                                        mosfet_companion_slots: &mosfet_companion_slots,
-                                        vdmos_history: &vdmos_history,
-                                        vdmos_companion_slots: &vdmos_companion_slots,
-                                        b3soi_history: &b3soi_history,
-                                        b3soi_zero_first_transient_charge_derivative:
-                                            b3soi_first_transient_handoff
-                                                && accepted_interval_count == 0
-                                                && _iter == 0,
-                                        bsim3_history: &bsim3_history,
-                                        bsim4_history: &bsim4_history,
-                                        suppress_gate_charge,
-                                        baseline_diag_gmin: transient_baseline_diag_gmin,
-                                        tline_dc_refs: &tline_dc_refs,
-                                        coupled_tline_refs: &coupled_tline_refs,
-                                        analysis_initial_step,
-                                        analysis_final_step,
-                                    },
-                                    classic_mos_stamp_cache.as_ref(),
-                                    &mut vbic_snapshot_cache,
-                                    mosfet_companion_terms_valid
-                                        .then_some(mosfet_companion_terms_scratch.as_slice()),
-                                    capture_classic_mos_candidate_static_terms
-                                        .then_some(mosfet_static_terms_scratch.as_slice()),
-                                    if classic_mos_stamp_cache.is_some() && !suppress_gate_charge {
-                                        Some(&mut mosfet_caps_scratch)
-                                    } else {
-                                        None
-                                    },
-                                    classic_mos_residual_scratch
-                                        .as_mut()
-                                        .map(|(row_ax, row_rhs)| (row_ax, row_rhs)),
-                                    &mut correction_rhs,
+                                    &transient_system_context,
+                                ))
+                            } else {
+                                stamp_trial_or_reject!(
+                                    self.transient_nonlinear_residual_converged(
+                                        &mut circuit,
+                                        &mut matrix,
+                                        &mut rhs,
+                                        &new_solution,
+                                        step_time,
+                                        dt,
+                                        &residual::TransientSystemContext {
+                                            #[cfg(feature = "veriloga")]
+                                            abort,
+                                            bjt_phase: trial_phase_context,
+                                            source_time_side: trial_source_side,
+                                            coeff: &coeff,
+                                            xyce_one_step,
+                                            xyce_one_step_order2,
+                                            xyce_static_history: xyce_static_history.as_deref(),
+                                            bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
+                                            bjt_history: &bjt_history,
+                                            jfet_history: &jfet_history,
+                                            diode_history: &diode_history,
+                                            diode_attempt_cache: diode_stamp_cache.as_ref(),
+                                            mosfet_history: &mosfet_history,
+                                            mosfet_companion_slots: &mosfet_companion_slots,
+                                            vdmos_history: &vdmos_history,
+                                            vdmos_companion_slots: &vdmos_companion_slots,
+                                            b3soi_history: &b3soi_history,
+                                            b3soi_zero_first_transient_charge_derivative:
+                                                b3soi_first_transient_handoff
+                                                    && accepted_interval_count == 0
+                                                    && _iter == 0,
+                                            bsim3_history: &bsim3_history,
+                                            bsim4_history: &bsim4_history,
+                                            suppress_gate_charge,
+                                            baseline_diag_gmin: transient_baseline_diag_gmin,
+                                            tline_dc_refs: &tline_dc_refs,
+                                            coupled_tline_refs: &coupled_tline_refs,
+                                            analysis_initial_step,
+                                            analysis_final_step,
+                                        },
+                                        classic_mos_stamp_cache.as_ref(),
+                                        &mut vbic_snapshot_cache,
+                                        mosfet_companion_terms_valid
+                                            .then_some(mosfet_companion_terms_scratch.as_slice()),
+                                        capture_classic_mos_candidate_static_terms
+                                            .then_some(mosfet_static_terms_scratch.as_slice()),
+                                        if classic_mos_stamp_cache.is_some()
+                                            && !suppress_gate_charge
+                                        {
+                                            Some(&mut mosfet_caps_scratch)
+                                        } else {
+                                            None
+                                        },
+                                        classic_mos_residual_scratch
+                                            .as_mut()
+                                            .map(|(row_ax, row_rhs)| (row_ax, row_rhs)),
+                                        &mut correction_rhs,
+                                    )
                                 )
-                            );
+                            };
                             residual_mixed_inspection = circuit.take_mixed_inspection_record();
                             mosfet_caps_valid = residual_converged_for_acceptance
                                 && classic_mos_stamp_cache.is_some()
@@ -12435,19 +12491,32 @@ impl Engine {
                 && !first_accepted_transient_step
                 && circuit.has_bsim4v8_devices()
             {
-                Self::bsim4_ngspice_truncation_limit(
-                    &circuit,
-                    &new_solution,
-                    truncation_step,
-                    &bsim4_history,
-                    NgspiceTruncationTolerances {
-                        reltol: transient_lte_reltol,
-                        current_abstol: self.current_abstol(),
-                        charge_abstol: self.charge_abstol(),
-                        trtol: self.transient_trtol(),
-                    },
-                )
-                .filter(|limit| limit.is_finite() && *limit > 0.0)
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                bsim4_load
+                    .as_mut()
+                    .and_then(|load| {
+                        load.truncation_limit(
+                            &new_solution,
+                            truncation_step,
+                            &bsim4_history,
+                            tolerances,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        Self::bsim4_ngspice_truncation_limit(
+                            &circuit,
+                            &new_solution,
+                            truncation_step,
+                            &bsim4_history,
+                            tolerances,
+                        )
+                    })
+                    .filter(|limit| limit.is_finite() && *limit > 0.0)
             } else {
                 None
             };
@@ -13499,6 +13568,7 @@ impl Engine {
                                     capacitor_accepted_states: None,
                                     mosfet_caps: None,
                                     mosfet_gate_companion_charges: None,
+                                    bsim4_charges: None,
                                     suppress_gate_charge_history: suppress_gate_charge,
                                     tline_dc_refs: &tline_dc_refs,
                                     coupled_tline_refs: &coupled_tline_refs,
@@ -13585,6 +13655,7 @@ impl Engine {
                                 capacitor_accepted_states: None,
                                 mosfet_caps: None,
                                 mosfet_gate_companion_charges: None,
+                                bsim4_charges: None,
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,
@@ -14406,6 +14477,7 @@ impl Engine {
                                 mosfet_caps: mosfet_caps_valid
                                     .then_some(mosfet_caps_scratch.as_slice()),
                                 mosfet_gate_companion_charges: cached_mosfet_gate_companion_charges,
+                                bsim4_charges: None,
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,
@@ -14494,6 +14566,7 @@ impl Engine {
                             .then_some(capacitor_accepted_states_scratch.as_slice()),
                         mosfet_caps: mosfet_caps_valid.then_some(mosfet_caps_scratch.as_slice()),
                         mosfet_gate_companion_charges: cached_mosfet_gate_companion_charges,
+                        bsim4_charges: bsim4_load.as_ref().and_then(Bsim4TransientLoad::charges),
                         suppress_gate_charge_history: suppress_gate_charge,
                         tline_dc_refs: &tline_dc_refs,
                         coupled_tline_refs: &coupled_tline_refs,

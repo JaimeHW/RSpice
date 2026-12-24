@@ -18,6 +18,7 @@ mod dense_eigen;
 mod dense_qr;
 mod klu;
 mod sparse;
+mod team;
 
 pub use dense_eigen::{
     DenseEigenspectrumError, DenseSchurForm, QualifiedDenseEigenspectrum,
@@ -32,6 +33,7 @@ pub use sparse::{
     analyze_complex_transpose_solution_by_entry_visitor,
     certify_complex_transpose_solution_by_entry_visitor,
 };
+pub use team::WorkerTeam;
 
 /// Numeric scalar used by RSpice's real-valued circuit matrices.
 pub type Value = f64;
