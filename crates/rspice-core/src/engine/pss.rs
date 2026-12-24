@@ -4863,7 +4863,9 @@ impl Engine {
             };
             match solved {
                 Ok(()) => {
-                    if refines_solve && !solves_correction {
+                    // Weighted transient updates test the actual solver
+                    // proposal, including NOX on a native DC configuration.
+                    if refines_solve && !solves_correction && update_weights.is_none() {
                         self.refine_newton_solution(circuit, matrix, &rhs, &mut proposal);
                     }
                     Self::pss_limit_generated_step(circuit, &new_solution, &mut proposal);
@@ -5051,9 +5053,12 @@ impl Engine {
             return Ok(false);
         }
         let check_winding_residual = correction_form && !circuit.inductors.is_empty();
+        // An explicit NONLIN-TRAN RHSTOL applies to the shooting
+        // trajectory even when the periodic algorithm uses native defaults.
         let check_transient_residual = !step.initialization
-            && self.config.resolved_numerical_policy().periodic
-                == crate::config::PeriodicPolicy::Xyce;
+            && (self.config.transient_nonlinear_rhstol.is_some()
+                || self.config.resolved_numerical_policy().periodic
+                    == crate::config::PeriodicPolicy::Xyce);
         if check_winding_residual || check_transient_residual {
             matrix.correction_rhs_into(rhs, solution, scratch)?;
             if check_winding_residual {
@@ -6356,6 +6361,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn numerical_policy_preserves_explicit_pss_timepoint_rhstol() {
+        use crate::config::NumericalPolicy;
+        // Native periodic checks and a weighted transient solver. Only
+        // RHSTOL in the second trial asks for a tightly converged root.
+        let trial = |rhstol: &str| {
+            let deck = Netlist::parse(&format!(
+                "PSS residual\nB1 out 0 I={{V(out)**2-2}}\nR1 out 0 1e12\n.options RELTOL=0.01 VNTOL=1m ABSTOL=0.01\n.options NONLIN-TRAN NOX=1 RELTOL=1 ABSTOL=1 DELTAXTOL=1 RHSTOL={rhstol} MAXSTEP=20 ENFORCEDEVICECONV=0\n.end\n"
+            )).unwrap();
+            let engine = Engine::new(
+                SimulationConfig::default().with_numerical_policy(NumericalPolicy::NATIVE),
+            )
+            .resolved_for_netlist(&deck);
+            assert_eq!(
+                engine.config.resolved_numerical_policy(),
+                NumericalPolicy::NATIVE
+            );
+            let mut circuit = PssCircuit::new(engine.build_circuit(&deck).unwrap()).unwrap();
+            let mut matrix = engine.build_matrix(&circuit).unwrap();
+            circuit.link_indices(&matrix);
+            let start = vec![1.; circuit.matrix_size()];
+            engine
+                .pss_newton_trial(
+                    &mut circuit,
+                    &mut matrix,
+                    PssCompanionStep {
+                        coeff: &CompanionCoefficients::backward_euler(),
+                        t_next: 1e-6,
+                        dt: 1e-6,
+                        initialization: false,
+                    },
+                    &start,
+                    &NoAbort,
+                )
+                .unwrap()
+                .unwrap()[0]
+        };
+        let root = 2.0_f64.sqrt();
+        let loose = (trial("1") - root).abs();
+        let tight = (trial("1e-12") - root).abs();
+        assert!(
+            tight < 1e-10 && tight < loose,
+            "loose={loose}, tight={tight}"
+        );
     }
 
     #[test]
