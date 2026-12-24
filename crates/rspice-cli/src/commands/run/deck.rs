@@ -913,7 +913,13 @@ mod tests {
             assert_eq!(policy.voltage_abstol, 8e-7);
             assert_eq!(policy.current_abstol, 7e-14);
             assert_eq!(policy.charge_abstol, 9e-15);
-            assert_eq!(policy.residual_reltol, 6e-5);
+            // The CLI replaces the general deck RELTOL. In the absence of
+            // a dedicated residual bound, the equation check follows it.
+            assert_eq!(policy.residual_reltol, 2e-4);
+            let mut specific = netlist.clone();
+            specific.options.residual_reltol = Some(6e-5);
+            let engine = build_engine(&args, &config, &specific).expect("explicit residual");
+            assert_eq!(engine.config().convergence_config.residual_reltol, 6e-5);
         }
     }
 
