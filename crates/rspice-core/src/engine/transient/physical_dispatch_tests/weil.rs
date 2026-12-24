@@ -1,6 +1,20 @@
 use super::*;
 
 fn check_ngspice_reference(source: &str, reference: &str) {
+    // The unmodified .cir fixtures run under ngspice-46 -b at 27 C and
+    // write the recorded response.tsv. Preserve all 5008 reference rows.
+    // Match kT/q on the RSpice side using ngspice-46 const.h, and match
+    // TNOM to TEMP so the model's saturation current stays at its nominal
+    // value. This gives 26.999898121947695 C with SI k/q.
+    let ngspice_k_over_q = 1.380_648_52e-23 / 1.602_176_620_8e-19;
+    let si_k_over_q = 1.380_649e-23 / 1.602_176_634e-19;
+    let temperature = 300.15 * ngspice_k_over_q / si_k_over_q - 273.15;
+    let matched = source.replacen(
+        ".options ",
+        &format!(".options TEMP={temperature:.17e} TNOM={temperature:.17e} "),
+        1,
+    );
+    let source = matched.as_str();
     let rows: Vec<[Value; 3]> = reference
         .lines()
         .skip(1)
