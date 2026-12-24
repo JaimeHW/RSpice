@@ -1502,9 +1502,16 @@ fn xyce_level18_vdmos_d1cjo_temperature_displacement_matches_xyce_gold() {
 /// operating point.
 fn xyce_level18_currents<const N: usize>(deck: &str, branches: [&str; N]) -> [f64; N] {
     let netlist = Netlist::parse(deck).expect("deck parses");
-    let result = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
-        .run_dc_op(&netlist)
-        .unwrap_or_else(|error| panic!("operating point: {error:?}\n{deck}"));
+    // These archived DC samples include the solver's last Newton iterate.
+    // At N2=2 the difference in drain voltage is only 1.35 nV, but the
+    // low drift resistance turns this into 16.5 nA at the terminal.
+    let result = Engine::new(
+        SimulationConfig::default()
+            .with_spice_dialect(SpiceDialect::Xyce)
+            .with_numerical_policy(rspice_core::config::NumericalPolicy::XYCE),
+    )
+    .run_dc_op(&netlist)
+    .unwrap_or_else(|error| panic!("operating point: {error:?}\n{deck}"));
     branches.map(|branch| {
         result
             .branch_current_named(branch)
