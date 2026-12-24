@@ -1134,7 +1134,9 @@ fn compile<'p>(source: &Source<'p>, text: &str) -> Result<(Program<'p>, Node), S
     } else {
         text
     };
-    let expression = crate::netlist::expr::parse_expression(text)
+    let expression = source
+        .params
+        .parse_expression(text)
         .map_err(|error| format!("'{text}' is not an expression: {error}"))?;
     let mut compiler = Compiler {
         source,

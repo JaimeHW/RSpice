@@ -2304,19 +2304,18 @@ impl MeasureEngine {
                 ctx.set(&result.name, value);
             }
         }
-        let parsed =
-            match crate::netlist::expr::parse_expression_with_abort(&expression.text, abort) {
-                Ok(parsed) => parsed,
-                Err(ParseExpressionWithAbortError::Aborted) => {
-                    return Err(crate::SimulationError::Aborted);
-                }
-                Err(ParseExpressionWithAbortError::Parse(err)) => {
-                    return Ok(MeasureResult::failed(
-                        name,
-                        &format!("PARAM expression failed: {err}"),
-                    ));
-                }
-            };
+        let parsed = match ctx.parse_expression_with_abort(&expression.text, abort) {
+            Ok(parsed) => parsed,
+            Err(ParseExpressionWithAbortError::Aborted) => {
+                return Err(crate::SimulationError::Aborted);
+            }
+            Err(ParseExpressionWithAbortError::Parse(err)) => {
+                return Ok(MeasureResult::failed(
+                    name,
+                    &format!("PARAM expression failed: {err}"),
+                ));
+            }
+        };
         let value = PreparedExpression::compile_with_abort(&parsed, &ctx, abort).and_then(
             |mut prepared| {
                 prepared.evaluate_with_abort(
@@ -4132,6 +4131,33 @@ impl Default for MeasureEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_parameters_read_operators_in_their_deck_grammar() {
+        use crate::config::ExpressionDialect;
+        let engine = MeasureEngine::new();
+        let mut params = crate::netlist::ParamContext::new();
+        let reference = [MeasureResult::success("prior", 3.0)];
+        for (dialect, expected) in [
+            (ExpressionDialect::Xyce, 0.0),
+            (ExpressionDialect::Ngspice, 9.0),
+        ] {
+            params.set_expression_dialect(dialect);
+            for (source, value) in [("prior^2", expected), ("prior**2", 9.0)] {
+                let result = engine
+                    .eval_param(
+                        "result",
+                        &MeasureExpression::expression(source),
+                        &reference,
+                        (&params).into(),
+                        0,
+                        &crate::abort_signal::NoAbort,
+                    )
+                    .unwrap();
+                assert_eq!(result.raw_value, Some(value), "{dialect:?}, {source}");
+            }
+        }
+    }
 
     fn engine_with(statement: MeasureStatement) -> MeasureEngine {
         let mut engine = MeasureEngine::new();

@@ -4244,10 +4244,9 @@ fn compile_live_equation_source(
     let mut dependencies = Vec::new();
     let source = match expression.kind() {
         crate::netlist::measure::MeasureExpressionKind::Expression => {
-            let parsed =
-                crate::netlist::expr::parse_expression(&expression.text).map_err(|error| {
-                    format!("failed to parse continuous measure '{statement_name}': {error}")
-                })?;
+            let parsed = params.parse_expression(&expression.text).map_err(|error| {
+                format!("failed to parse continuous measure '{statement_name}': {error}")
+            })?;
             let prepared = LivePreparedExpression::compile(&parsed, params)?;
             dependencies.extend(
                 prepared
@@ -5845,7 +5844,7 @@ pub(crate) fn dc_check_bindings(
         // .FUNC once, retaining free parameters but never its formal arguments
         // or node names in V()/I() calls. Invalid operands are reported by
         // the ordinary check evaluator.
-        if let Ok(node) = crate::netlist::expr::parse_expression(expression)
+        if let Ok(node) = netlist.params.parse_expression(expression)
             && let Ok(prepared) =
                 LivePreparedExpression::compile_with_abort(&node, &netlist.params, abort)
         {
@@ -7466,7 +7465,7 @@ fn materialize_measure_expression_signals_from_index(
         let Some(expression) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
             continue;
         };
-        let Ok(expression) = crate::netlist::expr::parse_expression(expression) else {
+        let Ok(expression) = params.base.parse_expression(expression) else {
             continue;
         };
         let mut expression =

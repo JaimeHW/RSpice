@@ -18,11 +18,14 @@ pub fn parse_expression(input: &str) -> Result<Expr, ExprError> {
 }
 
 impl ParamContext {
-    pub(crate) fn parse_expression(&self, input: &str) -> Result<Expr, ExprError> {
+    /// Parse a source expression using the operator grammar of this scope.
+    pub fn parse_expression(&self, input: &str) -> Result<Expr, ExprError> {
         parse_with_syntax(input, self.operator_syntax())
     }
 
-    pub(crate) fn parse_expression_with_abort(
+    /// The cancellable form of [Self::parse_expression].
+    #[doc(hidden)]
+    pub fn parse_expression_with_abort(
         &self,
         input: &str,
         abort: &dyn crate::abort_signal::AbortSignal,

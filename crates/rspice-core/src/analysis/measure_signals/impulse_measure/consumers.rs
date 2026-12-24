@@ -128,7 +128,8 @@ pub(in super::super) fn bind(
                 crate::netlist::measure::MeasureExpressionKind::Expression
             )
         {
-            let parsed = crate::netlist::expr::parse_expression(&expression.text)
+            let parsed = params
+                .parse_expression(&expression.text)
                 .map_err(|error| EquationMeasurementEvaluationError::Detail(error.to_string()))?;
             let prepared =
                 LivePreparedExpression::compile(&prune(&parsed, names, params, abort)?, params)
