@@ -366,6 +366,15 @@ impl Mosfet {
         let bulk_potential = bulk_potential.max(1e-12);
         let forward_cap_coeff = forward_cap_coeff.clamp(0.0, 0.999_999_999_999);
         let depletion_corner = forward_cap_coeff * bulk_potential;
+        // Most cards give one of the two capacitances, and the scaling of the
+        // other, two transcendental functions, multiplies zero.
+        let scaling = |capacitance: Value, arg, grading| {
+            if capacitance > 0.0 {
+                Self::junction_depletion_scaling(arg, grading)
+            } else {
+                0.0
+            }
+        };
 
         if junction_voltage < depletion_corner {
             let arg = (1.0 - junction_voltage / bulk_potential).max(1e-18);
@@ -375,8 +384,8 @@ impl Mosfet {
             } else {
                 arg.ln()
             };
-            let bottom_scale = Self::junction_depletion_scaling(arg, bottom_grading);
-            let sidewall_scale = Self::junction_depletion_scaling(arg, sidewall_grading);
+            let bottom_scale = scaling(bottom_zero_bias_cap, arg, bottom_grading);
+            let sidewall_scale = scaling(sidewall_zero_bias_cap, arg, sidewall_grading);
             let charge = Self::junction_depletion_charge_term(
                 bottom_zero_bias_cap,
                 bulk_potential,
@@ -395,8 +404,8 @@ impl Mosfet {
         }
 
         let arg = (1.0 - forward_cap_coeff).max(1e-18);
-        let bottom_scale = Self::junction_depletion_scaling(arg, bottom_grading);
-        let sidewall_scale = Self::junction_depletion_scaling(arg, sidewall_grading);
+        let bottom_scale = scaling(bottom_zero_bias_cap, arg, bottom_grading);
+        let sidewall_scale = scaling(sidewall_zero_bias_cap, arg, sidewall_grading);
         let f2 = bottom_zero_bias_cap
             * (1.0 - forward_cap_coeff * (1.0 + bottom_grading))
             * bottom_scale
