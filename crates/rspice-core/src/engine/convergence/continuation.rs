@@ -38,7 +38,7 @@ pub(super) enum GminWalk {
     /// device junction GMIN step down together to the device GMIN, and one
     /// solve then closes on the nodal floor.
     Nodal,
-    /// `dynamic_gmin`, which the ngspice dialect runs: the conductance from
+    /// `dynamic_gmin`, as used by the ngspice solver. The conductance from
     /// every node to ground (`CKTdiagGmin`) steps down to the device GMIN
     /// while the device GMIN (`CKTgmin`) holds where the deck sets it, and
     /// one solve then closes on the nodal floor.
@@ -1178,8 +1178,8 @@ impl Engine {
     }
 
     /// The nodal walk the operating-point ladder runs first: ngspice's own
-    /// `dynamic_gmin` in the ngspice dialect, RSpice's nodal walk elsewhere.
-    /// Holding the device GMIN through the walk cost the default dialect two
+    /// `dynamic_gmin` under the ngspice policy, RSpice's nodal walk elsewhere.
+    /// Holding the device GMIN through the walk cost the native solver two
     /// operating points QSPICE finds: CircuitSim90 chip2, whose walk crept
     /// between 3e-12 and 1.5e-12 S for 55 s, and Xyce's gstep2.
     fn nodal_gmin_walk(&self) -> GminWalk {

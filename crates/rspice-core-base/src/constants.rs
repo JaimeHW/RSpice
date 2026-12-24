@@ -36,8 +36,8 @@ pub(crate) const EVENT_FLUX_ABSTOL: Value = 1e-24;
 
 /// Default transient truncation tolerance factor, SPICE's `TRTOL`: how many
 /// times a step's estimated truncation error may exceed its bound. This is
-/// LTspice's default; [`crate::config::SpiceDialect::default_trtol`] gives
-/// each dialect's.
+/// also LTspice's default. Each controller defines its own factor in
+/// [`crate::config::TimestepPolicy::default_trtol`].
 pub const TRTOL: Value = 2.0;
 
 /// Largest transistor terminal-voltage change allowed per accepted transient
@@ -60,9 +60,8 @@ pub const TRTOL: Value = 2.0;
 /// compact model with a control terminal. A family left out keeps the
 /// smeared edges the bound exists to prevent: while BSIM4 was, a 20-stage
 /// BSIM4 inverter chain put its edges 76 ps late against a dense-step
-/// reference. The compatibility dialects keep their simulators' own step
-/// control: the ngspice dialect bounds bipolar transistors alone, and the
-/// Xyce dialect's accepted-solution truncation does not use the bound.
+/// reference. The ngspice controller bounds bipolar transistors alone.
+/// Xyce's accepted-solution truncation does not use the bound.
 pub const DEVICE_ACTIVITY_STEP_BOUND: Value = 0.4;
 
 /// Default voltage tolerance (volts)

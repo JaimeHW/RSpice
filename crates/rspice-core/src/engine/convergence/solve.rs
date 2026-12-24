@@ -258,7 +258,7 @@ impl Engine {
     /// Whether Newton corrections take generated Verilog-A rows from the
     /// devices' physical residuals
     /// ([`CircuitData::stamp_generated_veriloga_physical`]) rather than their
-    /// companions. The Xyce dialect does: Xyce sums F from the device loads
+    /// companions. The Xyce policy sums F from the device loads
     /// in every analysis. A companion `J*x - I` across a module's milliohm
     /// branch, and the matrix slots that sum its kilosiemens, round the
     /// branch's picoamperes to `J*|x|*eps`, and the companion system's
@@ -2644,7 +2644,7 @@ impl Engine {
 
         // The aids run in ngspice's order (cktop.c, CKTop): dynamic GMIN
         // stepping, true GMIN stepping when it fails, then source stepping,
-        // then the continuation methods. The Xyce dialect has no true GMIN
+        // then the continuation methods. The Xyce policy has no true GMIN
         // stage: Xyce's GMIN continuation is the nodal homotopy alone.
         if allow_gmin {
             if abort.is_aborted() {
@@ -4079,7 +4079,7 @@ struct TransientOpStart {
 enum NoGainProjection {
     /// RSpice's own Newton: every iterate is projected into the box.
     Projected,
-    /// Xyce's DCOP Newton takes the full limited step, and the Xyce dialect's
+    /// Xyce's DCOP Newton takes the full limited step, and the Xyce policy's
     /// zero start follows it. Projection keeps every solution, but it moves
     /// the path, and a multistable circuit can then settle in another of its
     /// operating points: CircuitSim90's SEU latch settles in the state

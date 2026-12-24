@@ -1918,7 +1918,7 @@ impl Engine {
     fn hb_initial_state_strategy(&self, netlist: &Netlist) -> HbInitialStateStrategy {
         let Some(mode) = netlist.options.hb_time_domain_mode else {
             // Xyce's HB constructs with taHB_(1) (N_ANP_HB.C:134), so an
-            // omitted TAHB is the transient-assisted start in its dialect.
+            // omitted TAHB selects a transient start under the Xyce policy.
             return if self.config.resolved_numerical_policy().periodic
                 == crate::config::PeriodicPolicy::Xyce
             {

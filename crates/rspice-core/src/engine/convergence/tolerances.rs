@@ -112,7 +112,7 @@ impl Engine {
         // Xyce's StepErrorControl accepts normalized DAE-Q error at one, where
         // SPICE's CKTterr applies the independent TRTOL multiplier. RSpice's
         // device charge estimators feed the same accepted-history Q error into
-        // every dialect's path, so the multiplier is the dialect's own.
+        // each controller. The controller supplies the multiplier.
         Self::sanitize_positive_tolerance(
             self.config.resolved_transient_trtol(),
             self.config
@@ -188,7 +188,7 @@ impl Engine {
     /// the runtime default: `NLParams` initializes device convergence to true
     /// and its transient-default block leaves that value unchanged.  Preserve
     /// an explicit `.OPTIONS NONLIN-TRAN ENFORCEDEVICECONV=0`, while keeping
-    /// the constructor default enabled for every dialect.
+    /// the constructor default enabled for every solver.
     #[inline]
     pub(crate) fn transient_enforce_device_convergence(&self) -> bool {
         self.config
@@ -260,7 +260,7 @@ impl Engine {
 
     /// The norm the transient Newton update test judges one correction by:
     /// Xyce's frozen weighted maximum norm, held to `DELTAXTOL`, or in the
-    /// native and ngspice dialects the largest node change over its
+    /// native and ngspice solvers the largest node change over its
     /// tolerance `abstol + reltol * max(|new|, |old|)`, held to 1. Infinite,
     /// never NaN, where the update is not finite or Xyce has no weights.
     pub(crate) fn transient_newton_update_norm(

@@ -651,7 +651,7 @@ impl Engine {
             // weighted-update and RHSTOL status tests.  Advancing that iterate
             // through RSpice's native fixed-point polish changes observable DC
             // results even though the Xyce solve has already converged.  Keep
-            // native polishing for the other dialects, where it is part of
+            // native polishing for the other solvers, where it is part of
             // RSpice's higher-accuracy result contract.
             return None;
         }
@@ -1390,7 +1390,7 @@ impl Engine {
             }
 
             // Line search compares the physical residual norm in every
-            // dialect, as NOX's does (Group::getNormF(), the Euclidean
+            // solver, as NOX's does (Group::getNormF(), the Euclidean
             // norm); the convergence test keeps the tolerance-scaled one.
             // The scaled infinity norm asymptotes to 1/RELTOL for every large
             // disequilibrium, so better trial steps tie with the old iterate,

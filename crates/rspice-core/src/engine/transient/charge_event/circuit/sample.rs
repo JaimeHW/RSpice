@@ -62,7 +62,7 @@ impl PreparedEventCircuit<'_> {
         let mut sample = EventSample::new(state.len(), options)?;
         let nodes = self.circuit.num_nodes();
         // Match ordinary transient F exactly: authored RSHUNT and the
-        // selected dialect's conditioning floor are distinct retained owners.
+        // solver's conditioning floor are distinct retained owners.
         for index in 0..nodes {
             if index.is_multiple_of(64) {
                 check_abort(abort)?;

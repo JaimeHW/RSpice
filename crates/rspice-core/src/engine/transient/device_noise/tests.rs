@@ -53,7 +53,7 @@ fn recording_refreshes<T>(body: impl FnOnce() -> T) -> (T, Vec<AcceptedRefresh>)
 /// The analysis temperature every fixture here runs at.
 const T: Value = crate::constants::TEMP_REFERENCE;
 
-/// Boltzmann's constant as the native dialect's noise physics uses it.
+/// The SI Boltzmann constant used by every input profile.
 fn boltzmann() -> Value {
     crate::analysis::noise::PhysicalConstants::CODATA_2018.boltzmann
 }
