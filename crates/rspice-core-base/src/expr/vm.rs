@@ -317,6 +317,7 @@ impl<'a> Context<'a> {
     }
 
     /// Create a new context for transient analysis
+    #[inline]
     pub fn transient(voltages: &'a [Value], currents: &'a [Value], time: Value) -> Self {
         Self {
             voltages,
@@ -331,6 +332,7 @@ impl<'a> Context<'a> {
     }
 
     /// Set the circuit temperature (degrees Celsius) for `temper`.
+    #[inline]
     pub fn with_temperature(mut self, temperature: Value) -> Self {
         self.temperature = temperature;
         self
@@ -338,18 +340,21 @@ impl<'a> Context<'a> {
 
     /// Set the active analysis frequency in hertz.
     #[doc(hidden)]
+    #[inline]
     pub fn with_frequency(mut self, frequency: Value) -> Self {
         self.frequency = frequency;
         self
     }
 
     /// Set the active nonlinear minimum conductance.
+    #[inline]
     pub fn with_gmin(mut self, gmin: Value) -> Self {
         self.gmin = gmin;
         self
     }
 
     /// Set dialect-specific expression-function semantics.
+    #[inline]
     pub fn with_expression_dialect(mut self, dialect: ExpressionDialect) -> Self {
         self.expression_dialect = dialect;
         self
@@ -359,6 +364,7 @@ impl<'a> Context<'a> {
     /// one-shot parameter: a logarithm of a negative argument is NaN, which
     /// the consumer rejects, instead of a fabricated value on the clamp.
     #[doc(hidden)]
+    #[inline]
     pub fn with_ieee_logarithm(mut self) -> Self {
         self.logarithm_domain = LogarithmDomain::Ieee;
         self
@@ -366,6 +372,7 @@ impl<'a> Context<'a> {
 
     /// How a logarithm outside its domain is evaluated in this context.
     #[doc(hidden)]
+    #[inline]
     pub fn logarithm_domain(&self) -> LogarithmDomain {
         self.logarithm_domain
     }
