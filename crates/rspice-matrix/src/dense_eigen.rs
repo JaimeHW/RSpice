@@ -26,10 +26,16 @@ use std::time::Duration;
 use faer::diag::Diag;
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::evd::{ComputeEigenvectors, EvdError, evd_cplx, evd_real, evd_scratch};
-use faer::{Mat, Par};
+use faer::linalg::matmul::matmul;
+use faer::{Accum, Mat, MatRef, Par};
 use num_complex::Complex64;
 
 const ABORT_POLL_STRIDE: usize = 64;
+
+/// How many eigenpairs are qualified together, between two polls: enough for
+/// a blocked product to run at its full speed, and at an order of five
+/// thousand a tenth of a second.
+const PAIRS_AT_ONCE: usize = 32;
 
 /// How long a caller waits for an eigensolve before it polls again.
 const STOP_POLL: Duration = Duration::from_millis(20);
@@ -276,35 +282,49 @@ fn while_polling<T: Send + 'static>(
     }
 }
 
-/// `‖A v − λ v‖₂ / (‖A‖_F ‖v‖₂)` for one eigenpair of the scaled matrix.
-fn eigenpair_backward_error(
-    matrix: &[Vec<f64>],
+/// `‖A v − λ v‖₂ / (‖A‖_F ‖v‖₂)` for each of some eigenpairs of the scaled
+/// matrix, whose vectors are the columns of `vectors`.
+fn backward_errors(
+    matrix: &Mat<f64>,
     matrix_norm: f64,
-    lambda: Complex64,
-    vector: &[Complex64],
-    vector_norm: f64,
-    is_aborted: &dyn Fn() -> bool,
-    operation_index: &mut usize,
-) -> Result<f64, DenseEigenspectrumError> {
-    let mut residual_norm = 0.0_f64;
-    for row in 0..matrix.len() {
-        let mut product = Complex64::new(0.0, 0.0);
-        for col in 0..matrix.len() {
-            poll_periodically(is_aborted, *operation_index)?;
-            *operation_index = operation_index.wrapping_add(1);
-            product += matrix[row][col] * vector[col];
-        }
-        residual_norm = residual_norm.hypot((product - lambda * vector[row]).norm());
-    }
-
-    let denominator = matrix_norm * vector_norm;
-    Ok(if denominator > 0.0 {
-        residual_norm / denominator
-    } else if residual_norm == 0.0 {
-        0.0
-    } else {
-        f64::INFINITY
-    })
+    values: &[Complex64],
+    vectors: MatRef<'_, Complex64>,
+    vector_norms: &[f64],
+) -> Vec<f64> {
+    let n = matrix.nrows();
+    let product = |part: fn(&Complex64) -> f64| {
+        let factor = Mat::from_fn(n, values.len(), |row, col| part(&vectors[(row, col)]));
+        let mut product = Mat::<f64>::zeros(n, values.len());
+        matmul(
+            product.as_mut(),
+            Accum::Replace,
+            matrix.as_ref(),
+            factor.as_ref(),
+            1.0,
+            Par::Seq,
+        );
+        product
+    };
+    let (re, im) = (product(|value| value.re), product(|value| value.im));
+    values
+        .iter()
+        .zip(vector_norms)
+        .enumerate()
+        .map(|(col, (&lambda, &vector_norm))| {
+            let residual_norm = (0..n).fold(0.0_f64, |norm, row| {
+                let product = Complex64::new(re[(row, col)], im[(row, col)]);
+                norm.hypot((product - lambda * vectors[(row, col)]).norm())
+            });
+            let denominator = matrix_norm * vector_norm;
+            if denominator > 0.0 {
+                residual_norm / denominator
+            } else if residual_norm == 0.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect()
 }
 
 /// Extract the complete eigenspectrum of a square real matrix and qualify
@@ -355,16 +375,14 @@ pub fn qualified_dense_eigenspectrum(
     }
 
     let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
-    let mut scaled = vec![vec![0.0; n]; n];
-    let mut faer_matrix = Mat::zeros(n, n);
+    let mut scaled = Mat::zeros(n, n);
     let mut matrix_norm = 0.0_f64;
     for row in 0..n {
         for col in 0..n {
             poll_periodically(is_aborted, operation_index)?;
             operation_index = operation_index.wrapping_add(1);
             let value = matrix[row][col] / scale;
-            scaled[row][col] = value;
-            faer_matrix[(row, col)] = value;
+            scaled[(row, col)] = value;
             matrix_norm = matrix_norm.hypot(value);
         }
     }
@@ -373,61 +391,54 @@ pub fn qualified_dense_eigenspectrum(
     let Eigen {
         values: spectrum,
         vectors: eigenvectors,
-    } = stoppable_eigensolve(faer_matrix, form, is_aborted)?;
+    } = stoppable_eigensolve(scaled.clone(), form, is_aborted)?;
     ensure_not_aborted(is_aborted)?;
+
+    let mut vector_norms = Vec::with_capacity(n);
+    for (index, value) in spectrum.iter().enumerate() {
+        ensure_not_aborted(is_aborted)?;
+        if !value.re.is_finite() || !value.im.is_finite() {
+            return Err(DenseEigenspectrumError::NonFiniteEigenvalue { index });
+        }
+        let norm = eigenvectors
+            .col(index)
+            .iter()
+            .fold(0.0_f64, |norm, component| norm.hypot(component.norm()));
+        if !norm.is_finite() || norm == 0.0 {
+            return Err(DenseEigenspectrumError::InvalidEigenvector { index });
+        }
+        vector_norms.push(norm);
+    }
 
     let mut eigenvalues = Vec::with_capacity(n);
     let mut right_eigenvectors = Vec::with_capacity(n);
     let mut max_backward_error = 0.0_f64;
-
-    for index in 0..n {
-        poll_periodically(is_aborted, operation_index)?;
-        let value = spectrum[index];
-        if !value.re.is_finite() || !value.im.is_finite() {
-            return Err(DenseEigenspectrumError::NonFiniteEigenvalue { index });
-        }
-
-        let mut vector = Vec::with_capacity(n);
-        let mut vector_norm = 0.0_f64;
-        for row in 0..n {
-            poll_periodically(is_aborted, operation_index)?;
-            operation_index = operation_index.wrapping_add(1);
-            let component = eigenvectors[(row, index)];
-            if !component.re.is_finite() || !component.im.is_finite() {
-                return Err(DenseEigenspectrumError::InvalidEigenvector { index });
-            }
-            vector_norm = vector_norm.hypot(component.norm());
-            vector.push(Complex64::new(component.re, component.im));
-        }
-        if !vector_norm.is_finite() || vector_norm == 0.0 {
-            return Err(DenseEigenspectrumError::InvalidEigenvector { index });
-        }
-
-        let lambda = Complex64::new(value.re, value.im);
-        let backward_error = eigenpair_backward_error(
+    for first in (0..n).step_by(PAIRS_AT_ONCE) {
+        ensure_not_aborted(is_aborted)?;
+        let pairs = first..n.min(first + PAIRS_AT_ONCE);
+        let errors = backward_errors(
             &scaled,
             matrix_norm,
-            lambda,
-            &vector,
-            vector_norm,
-            is_aborted,
-            &mut operation_index,
-        )?;
-        if !backward_error.is_finite() || backward_error > tolerance {
-            return Err(DenseEigenspectrumError::NumericalQualification {
-                index,
-                backward_error,
-                maximum: tolerance,
-            });
+            &spectrum[pairs.clone()],
+            eigenvectors.as_ref().subcols(first, pairs.len()),
+            &vector_norms[pairs.clone()],
+        );
+        for (index, backward_error) in pairs.zip(errors) {
+            if !backward_error.is_finite() || backward_error > tolerance {
+                return Err(DenseEigenspectrumError::NumericalQualification {
+                    index,
+                    backward_error,
+                    maximum: tolerance,
+                });
+            }
+            let root = spectrum[index] * scale;
+            if !root.re.is_finite() || !root.im.is_finite() {
+                return Err(DenseEigenspectrumError::NonFiniteEigenvalue { index });
+            }
+            max_backward_error = max_backward_error.max(backward_error);
+            eigenvalues.push(root);
+            right_eigenvectors.push(eigenvectors.col(index).iter().copied().collect());
         }
-
-        let root = Complex64::new(value.re * scale, value.im * scale);
-        if !root.re.is_finite() || !root.im.is_finite() {
-            return Err(DenseEigenspectrumError::NonFiniteEigenvalue { index });
-        }
-        max_backward_error = max_backward_error.max(backward_error);
-        eigenvalues.push(root);
-        right_eigenvectors.push(vector);
     }
 
     ensure_not_aborted(is_aborted)?;
@@ -547,27 +558,62 @@ mod tests {
     }
 
     #[test]
+    fn pairs_qualified_together_have_the_errors_they_have_one_by_one() {
+        let n = 2 * PAIRS_AT_ONCE + 5;
+        let matrix: Vec<Vec<f64>> = (0..n)
+            .map(|row| {
+                (0..n)
+                    .map(|col| ((row * n + col) as f64 * 0.7).sin() + 1.0 / (1 + row + col) as f64)
+                    .collect()
+            })
+            .collect();
+        let norm = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0_f64, f64::hypot);
+        let matrix_norm = norm(&mut matrix.iter().flatten().copied());
+        let spectrum =
+            qualified_dense_eigenspectrum(&matrix, DenseSchurForm::Real, tolerance(n), NEVER)
+                .unwrap();
+        assert_eq!(spectrum.eigenvalues.len(), n);
+        let worst = spectrum
+            .eigenvalues
+            .iter()
+            .zip(&spectrum.right_eigenvectors)
+            .map(|(value, vector)| {
+                let residual = norm(&mut matrix.iter().zip(vector).map(|(row, component)| {
+                    let product: Complex64 = row.iter().zip(vector).map(|(a, v)| a * v).sum();
+                    (product - value * component).norm()
+                }));
+                residual / (matrix_norm * norm(&mut vector.iter().map(|v| v.norm())))
+            })
+            .fold(0.0, f64::max);
+        // Either sum of n products is wrong by no more than n roundings of
+        // the norms that it is measured in.
+        let rounding = 2.0 * n as f64 * f64::EPSILON;
+        assert!(
+            (worst - spectrum.max_backward_error).abs() <= rounding,
+            "{worst:e} one by one, {:e} together",
+            spectrum.max_backward_error
+        );
+    }
+
+    #[test]
     fn residual_qualification_rejects_a_bad_non_normal_eigenpair() {
         // A wrong vector for this strongly non-normal Jordan block can have a
         // plausible eigenvalue while its normwise residual remains O(1).
-        let matrix = vec![vec![1.0, 1.0e12], vec![0.0, 1.0]];
-        let matrix_norm = matrix
-            .iter()
-            .flatten()
-            .fold(0.0_f64, |norm, value| norm.hypot(*value));
-        let vector = vec![Complex64::new(0.0, 0.0), Complex64::new(1.0, 0.0)];
-        let mut operation_index = 0;
-        let error = eigenpair_backward_error(
+        let mut matrix = Mat::zeros(2, 2);
+        matrix[(0, 0)] = 1.0;
+        matrix[(0, 1)] = 1.0e12;
+        matrix[(1, 1)] = 1.0;
+        let one = Complex64::new(1.0, 0.0);
+        // The right vector, and the wrong one.
+        let vectors = Mat::from_fn(2, 2, |row, col| if row == col { one } else { one * 0.0 });
+        let errors = backward_errors(
             &matrix,
-            matrix_norm,
-            Complex64::new(1.0, 0.0),
-            &vector,
-            1.0,
-            NEVER,
-            &mut operation_index,
-        )
-        .unwrap();
-
-        assert!(error > tolerance(2));
+            matrix.norm_l2(),
+            &[one, one],
+            vectors.as_ref(),
+            &[1.0, 1.0],
+        );
+        assert_eq!(errors[0], 0.0);
+        assert!(errors[1] > tolerance(2));
     }
 }
