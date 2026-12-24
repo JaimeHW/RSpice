@@ -1229,6 +1229,18 @@ impl Jfet {
         (vgs, vds, vgd)
     }
 
+    /// The gate-source and gate-drain voltages the limiter held a level-1
+    /// transistor at, where the last iterate did not get its way: those its
+    /// currents were linearized at.
+    #[doc(hidden)]
+    pub fn held_gate_voltages(&self) -> Option<(Value, Value)> {
+        (self.params.channel_model == JfetChannelModel::ShichmanHodges
+            && self.limiter_applied
+            && self.vgs.is_finite()
+            && self.vds.is_finite())
+        .then(|| (self.vgs, self.vgs - self.vds))
+    }
+
     #[inline]
     pub(super) fn external_terminal_voltages(&self, voltages: &[Value]) -> (Value, Value) {
         (

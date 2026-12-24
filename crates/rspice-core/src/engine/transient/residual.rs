@@ -511,6 +511,8 @@ impl Engine {
             },
             ctx.jfet_history,
             ctx.suppress_gate_charge,
+            evaluation_mode
+                == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
         );
         circuit.diodes.stamp_charge_companions(
             matrix,

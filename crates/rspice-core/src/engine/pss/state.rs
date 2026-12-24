@@ -1839,6 +1839,7 @@ impl PssCircuit {
                 },
                 &self.jfet_history,
                 false,
+                physical_probe,
             );
             Engine::stamp_vdmos_shooting_companions(
                 super::super::transient::TransientCompanionStamp {

@@ -1663,11 +1663,16 @@ impl Engine {
         }
     }
 
+    /// Stamp the charges of every JFET. A Newton iterate integrates those of a
+    /// level-1 transistor's gate at the voltages the limiter held its junctions
+    /// at, where their currents are taken too; a `physical_probe` takes them
+    /// where they are.
     #[inline]
     pub(in crate::engine) fn stamp_jfet_transient_companions(
         stamp: TransientCompanionStamp<'_, '_>,
         history: &JfetTransientHistory,
         suppress_gate_charge: bool,
+        physical_probe: bool,
     ) {
         let TransientCompanionStamp {
             circuit,
@@ -1678,8 +1683,13 @@ impl Engine {
             dt,
         } = stamp;
         for (idx, jfet) in circuit.jfets.iter().enumerate() {
-            let (vgs_eval, vgd_eval) = Self::jfet_branch_voltages(jfet, voltages);
-            let (vgs_charge, vgd_charge) = Self::jfet_charge_branch_voltages(jfet, voltages);
+            let held = (!physical_probe)
+                .then(|| jfet.held_gate_voltages())
+                .flatten();
+            let (vgs_eval, vgd_eval) =
+                held.unwrap_or_else(|| Self::jfet_branch_voltages(jfet, voltages));
+            let (vgs_charge, vgd_charge) =
+                held.unwrap_or_else(|| Self::jfet_charge_branch_voltages(jfet, voltages));
             let jfet2_charge = jfet.analytic_gate_charge_state(
                 vgs_eval,
                 vgd_eval,

@@ -5618,6 +5618,7 @@ impl Engine {
                 },
                 jfet_history,
                 false,
+                physical_probe,
             );
             Self::stamp_mosfet_shooting_companions(
                 super::transient::TransientCompanionStamp {
