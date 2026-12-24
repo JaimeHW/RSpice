@@ -350,13 +350,14 @@ impl Mosfet {
         };
         let source_body_isat = self.effective_body_junction_saturation_current(self.source_area);
         let drain_body_isat = self.effective_body_junction_saturation_current(self.drain_area);
+        let body_junction_nvt = self.body_junction_thermal_voltage();
         ClassicMosTransientConstants {
             sqrt_phi: self.phi.sqrt(),
             level1_sqrt_phi: phi.sqrt(),
             level1_beta: self.kp * self.w / effective_length * self.multiplicity,
-            source_body_isat,
-            drain_body_isat,
-            body_junction_nvt: self.body_junction_thermal_voltage(),
+            source_body: (source_body_isat, source_body_isat / body_junction_nvt),
+            drain_body: (drain_body_isat, drain_body_isat / body_junction_nvt),
+            body_junction_nvt,
             uses_linearized_reverse_body_junction: self.uses_linearized_reverse_body_junction(),
             clamps_reverse_body_junction: self.clamps_reverse_body_junction(),
             cubic_reverse_body_junction: self.cubic_reverse_body_junction(),

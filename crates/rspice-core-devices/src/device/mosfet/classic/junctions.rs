@@ -84,7 +84,7 @@ impl Mosfet {
             );
         }
 
-        self.forward_junction_law(isat, v, nvt, gmin)
+        self.forward_junction_law(isat, isat / nvt, v, nvt, gmin)
     }
 
     /// The forward exponential, on its tangent past the bulk-junction
@@ -92,11 +92,12 @@ impl Mosfet {
     /// exponential's conductance reaches the limit, `nvt*ln(limit*nvt/IS)`,
     /// and the current there is `limit*nvt - IS`. A knee at or below zero
     /// bias is not taken: it needs IS above `1000*nvt*M`, some 26 A per
-    /// device.
+    /// device. `slope` is the conductance at no bias, `IS/nvt`.
     #[inline]
     fn forward_junction_law(
         &self,
         isat: Value,
+        slope: Value,
         v: Value,
         nvt: Value,
         gmin: Value,
@@ -105,11 +106,11 @@ impl Mosfet {
         // The exponential is below 4.3e-18 here. Beside one that rounds away,
         // and beside GMIN the conductance does where it is below half a last
         // place of it.
-        if exponent <= -40.0 && (isat / nvt) * 4.3e-18 < gmin * 5e-17 {
+        if exponent <= -40.0 && slope * 4.3e-18 < gmin * 5e-17 {
             return (-isat + gmin * v, gmin);
         }
         let expv = exponent.clamp(-80.0, 80.0).exp();
-        let conductance = (isat / nvt) * expv;
+        let conductance = slope * expv;
         let limit = self.body_junction_conductance_limit_value();
         if conductance > limit {
             let knee = nvt * (limit * nvt / isat).ln();
@@ -145,30 +146,30 @@ impl Mosfet {
     #[inline]
     fn junction_diode_current_and_conductance_with_constants(
         &self,
-        isat: Value,
+        (isat, slope): (Value, Value),
         v: Value,
         constants: &ClassicMosTransientConstants,
     ) -> (Value, Value) {
         let gmin = self.junction_gmin.max(0.0);
-        let law = self.junction_diode_law_with_constants(isat, v, gmin, constants);
+        let law = self.junction_diode_law_with_constants((isat, slope), v, gmin, constants);
         self.with_legacy_bsim_second_junction_gmin(law, gmin, v)
     }
 
     #[inline]
     fn junction_diode_law_with_constants(
         &self,
-        isat: Value,
+        (isat, slope): (Value, Value),
         v: Value,
         gmin: Value,
         constants: &ClassicMosTransientConstants,
     ) -> (Value, Value) {
         let nvt = constants.body_junction_nvt;
         if constants.uses_linearized_reverse_body_junction && v <= 0.0 {
-            let conductance = isat / nvt + gmin;
+            let conductance = slope + gmin;
             return (conductance * v, conductance);
         }
         if v == 0.0 {
-            return (0.0, isat / nvt + gmin);
+            return (0.0, slope + gmin);
         }
         if v <= -3.0 * nvt && constants.clamps_reverse_body_junction {
             return reverse_body_junction_tail(
@@ -180,7 +181,7 @@ impl Mosfet {
             );
         }
 
-        self.forward_junction_law(isat, v, nvt, gmin)
+        self.forward_junction_law(isat, slope, v, nvt, gmin)
     }
 
     #[inline]
@@ -524,7 +525,7 @@ impl Mosfet {
     ) -> (Value, Value) {
         let vd = self.body_source_diode_voltage(vbs);
         self.junction_diode_current_and_conductance_with_constants(
-            constants.source_body_isat,
+            constants.source_body,
             vd,
             constants,
         )
@@ -550,7 +551,7 @@ impl Mosfet {
     ) -> (Value, Value) {
         let vd = self.body_drain_diode_voltage(vds, vbs);
         self.junction_diode_current_and_conductance_with_constants(
-            constants.drain_body_isat,
+            constants.drain_body,
             vd,
             constants,
         )
@@ -943,8 +944,8 @@ mod tests {
                     mos.set_temperature(temperature, 300.15);
                     let constants = mos.classic_transient_constants();
                     assert_eq!(constants.body_junction_nvt, VT_REFERENCE);
-                    assert_eq!(constants.source_body_isat, m * 1e-15);
-                    assert_eq!(constants.drain_body_isat, m * 1e-8);
+                    assert_eq!(constants.source_body.0, m * 1e-15);
+                    assert_eq!(constants.drain_body.0, m * 1e-8);
                     for (isat, critical) in [
                         (1e-15, constants.source_body_vcrit),
                         (1e-8, constants.drain_body_vcrit),

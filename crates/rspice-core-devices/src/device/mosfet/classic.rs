@@ -121,8 +121,10 @@ pub struct ClassicMosTransientConstants {
     sqrt_phi: Value,
     level1_sqrt_phi: Value,
     level1_beta: Value,
-    source_body_isat: Value,
-    drain_body_isat: Value,
+    /// The saturation current of each body junction, and its conductance at
+    /// no bias.
+    source_body: (Value, Value),
+    drain_body: (Value, Value),
     body_junction_nvt: Value,
     uses_linearized_reverse_body_junction: bool,
     clamps_reverse_body_junction: bool,
