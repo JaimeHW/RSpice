@@ -1037,27 +1037,39 @@ impl Engine {
             0.0
         };
         let charges = [qg, qgmid, qb, qd, qbs, qbd, charge.qchqs, qcdump];
-        Self::integrate_bsim4_charge_states(idx, charges, coeff, step.dt, history)
+        let mut state = Bsim4ChargeState::default();
+        let states = history.states();
+        Self::integrate_bsim4_charge_states(
+            &mut state,
+            0..8,
+            charges,
+            idx,
+            coeff,
+            step.dt,
+            &states,
+        );
+        state
     }
 
-    /// The currents that integrate instance `idx`'s `charges` over a step of
-    /// `dt`.
+    /// Let the charges of instance `idx` that `which` names be `charges`, and
+    /// integrate them over a step of `dt` from their history in `states`.
     #[inline]
     pub(super) fn integrate_bsim4_charge_states(
-        idx: usize,
+        state: &mut Bsim4ChargeState,
+        which: impl IntoIterator<Item = usize>,
         charges: [Value; 8],
+        idx: usize,
         coeff: &CompanionCoefficients,
         dt: Value,
-        history: &Bsim4TransientHistory,
-    ) -> Bsim4ChargeState {
-        let mut currents = [0.0; 8];
-        for ((current, &charge), [prev, prev_prev, _, current_prev]) in
-            currents.iter_mut().zip(&charges).zip(history.states())
-        {
-            *current = Self::jfet_companion_ccap(
+        states: &[[&[Value]; 4]; 8],
+    ) {
+        for index in which {
+            let [prev, prev_prev, _, current_prev] = states[index];
+            state.charges[index] = charges[index];
+            state.currents[index] = Self::jfet_companion_ccap(
                 coeff,
                 dt,
-                charge,
+                charges[index],
                 BranchChargeHistory {
                     q_prev: prev[idx],
                     q_prev_prev: prev_prev[idx],
@@ -1065,7 +1077,6 @@ impl Engine {
                 },
             );
         }
-        Bsim4ChargeState { charges, currents }
     }
 
     /// Stamp the BSIM4 transient charge companion for every instance: the

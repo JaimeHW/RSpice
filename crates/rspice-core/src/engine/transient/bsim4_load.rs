@@ -839,9 +839,7 @@ impl Bsim4TransientLoad {
             dt: self.dt,
         };
         let gain = Engine::jfet_companion_geq(step.coeff, 1.0, step.dt);
-        let integrate = |index, charges| {
-            Engine::integrate_bsim4_charge_states(index, charges, step.coeff, step.dt, history)
-        };
+        let history_states = history.states();
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (resistor_nodes, capacitor_nodes) = (&self.resistor_nodes, &self.capacitor_nodes);
 
@@ -960,18 +958,35 @@ impl Bsim4TransientLoad {
                                 join(own_values, kept.conductances, gain, kept.capacitances);
                             }
                             join(own_affine, kept.currents, gain, kept.charges);
-                            let mut state = integrate(index, linearization.charges);
+                            let mut state = Bsim4ChargeState::default();
+                            let mut charges = linearization.charges;
+                            Engine::integrate_bsim4_charge_states(
+                                &mut state,
+                                0..charges.len(),
+                                charges,
+                                index,
+                                step.coeff,
+                                step.dt,
+                                &history_states,
+                            );
                             device.stamp_charge_currents(
                                 CARRIED_CHARGES.map(|index| state.currents[index]),
                                 &mut site.stamper(&mut [], own_affine),
                             );
                             if anchor.is_some() {
-                                let mut charges = linearization.charges;
                                 let changes = device.charge_changes(solution);
-                                for (index, change) in CARRIED_CHARGES.into_iter().zip(changes) {
-                                    charges[index] += change;
+                                for (state, change) in CARRIED_CHARGES.into_iter().zip(changes) {
+                                    charges[state] += change;
                                 }
-                                state = integrate(index, charges);
+                                Engine::integrate_bsim4_charge_states(
+                                    &mut state,
+                                    CARRIED_CHARGES,
+                                    charges,
+                                    index,
+                                    step.coeff,
+                                    step.dt,
+                                    &history_states,
+                                );
                             }
                             states[local] = state;
                             kept.anchors[0] = unlimited.then_some(linearization);
