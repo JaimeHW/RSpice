@@ -1,4 +1,4 @@
-//! Block refactorization of factors with heavy fill.
+//! Block elimination for factors with heavy fill.
 //!
 //! The column loop of [`super::KluSolver`] applies one source column to one
 //! target column at a time, through an index per entry. Where elimination has
@@ -16,86 +16,78 @@
 //! loop over sorted sources (a zero may differ in sign, because a lane
 //! subtracts the zero products the column loop skips).
 
+use super::subtrees::{Factors, Shared};
 use super::{CANCELLED_PIVOT_RATIO, reserve_for, resize_fallible};
 use crate::{SolverError, Value};
 
 /// Target columns eliminated together.
-const LANES: usize = 4;
+pub(super) const LANES: usize = 4;
 /// Panel rows updated together, so that their dependent subtractions overlap.
 const ROWS: usize = 4;
 /// Blocks pay for their bookkeeping from this many multiply-adds per stored
 /// factor entry; below it the column loop is faster.
 const MULTIPLY_ADDS_PER_ENTRY: usize = 10;
-const NO_SLOT: u32 = u32::MAX;
+pub(super) const NO_SLOT: u32 = u32::MAX;
 
-type Lanes = [Value; LANES];
+pub(super) type Lanes = [Value; LANES];
 
-/// A run of pivot columns whose L columns hold the same rows below the run.
+/// The frozen pattern of a factorization, in pivot positions.
+#[derive(Clone, Copy)]
+pub(super) struct Pattern<'a> {
+    pub a_col_ptr: &'a [usize],
+    pub col_perm: &'a [u32],
+    pub scatter: &'a [u32],
+    pub l_col_ptr: &'a [usize],
+    pub l_rows: &'a [u32],
+    pub u_col_ptr: &'a [usize],
+    pub u_rows: &'a [u32],
+}
+
+impl Pattern<'_> {
+    pub(super) fn l_span(&self, column: usize) -> std::ops::Range<usize> {
+        self.l_col_ptr[column]..self.l_col_ptr[column + 1]
+    }
+
+    /// The slots of a column of U above its diagonal.
+    pub(super) fn u_span(&self, column: usize) -> std::ops::Range<usize> {
+        self.u_col_ptr[column]..self.u_col_ptr[column + 1] - 1
+    }
+
+    /// The matrix values of a pivot column.
+    pub(super) fn a_span(&self, column: usize) -> std::ops::Range<usize> {
+        let original = self.col_perm[column] as usize;
+        self.a_col_ptr[original]..self.a_col_ptr[original + 1]
+    }
+}
+
+/// A run of columns whose L columns hold the same rows below the run.
 #[derive(Debug, Clone, Copy)]
 struct Supernode {
     first: u32,
     width: u32,
-    /// Range in [`BlockPlan::rows`]: the run's own pivots, then the rows
-    /// below it in ascending order.
+    /// Range in [`Blocks::rows`]: the run's own rows, then the rows below it
+    /// in ascending order.
     rows: (u32, u32),
-    /// Start in [`BlockPlan::panel`] of the row-major values, `width` per row.
+    /// Start in [`Blocks::panel`] of the row-major values, `width` per row.
     panel: usize,
 }
 
 /// Up to [`LANES`] consecutive target columns of one supernode.
 #[derive(Debug, Clone, Copy)]
-struct Target {
-    first: u32,
-    width: u32,
-    sources: (u32, u32),
+pub(super) struct Block {
+    pub first: u32,
+    pub width: u32,
+    /// Range in [`Blocks::updates`] of the sources taken before its pivots.
+    pub updates: (u32, u32),
 }
 
 /// Consecutive source columns of one supernode.
 #[derive(Debug, Clone, Copy)]
-struct Source {
+struct Update {
     first: u32,
     width: u32,
-    /// Start in [`BlockPlan::u_slots`], one entry per source column.
+    /// Start in [`Blocks::u_slots`], one entry per source column.
     u_slots: u32,
-}
-
-/// The pattern-only part of a block refactorization, and its storage.
-#[derive(Debug, Default)]
-pub(super) struct BlockPlan {
-    supernodes: Vec<Supernode>,
-    supernode_of: Vec<u32>,
-    rows: Vec<u32>,
-    panel: Vec<Value>,
-    /// Panel position of every stored L entry.
-    panel_slot: Vec<u32>,
-    targets: Vec<Target>,
-    sources: Vec<Source>,
-    /// Where each lane stores a source column's U value.
-    u_slots: Vec<[u32; LANES]>,
-    /// The target columns, by pivot position; zero between refactorizations.
-    work: Vec<Lanes>,
-    /// The U values of the source run being applied.
-    solved: Vec<Lanes>,
-}
-
-/// The matrix columns a refactorization scatters.
-pub(super) struct Input<'a> {
-    pub col_ptr: &'a [usize],
-    pub col_perm: &'a [u32],
-    pub scatter: &'a [u32],
-    pub entry_scale: &'a [Value],
-    pub values: &'a [Value],
-}
-
-/// The factors a refactorization overwrites.
-pub(super) struct Factors<'a> {
-    pub l_col_ptr: &'a [usize],
-    pub l_rows: &'a [u32],
-    pub l_vals: &'a mut [Value],
-    pub u_col_ptr: &'a [usize],
-    pub u_rows: &'a [u32],
-    pub u_vals: &'a mut [Value],
-    pub u_diag_recip: &'a mut [Value],
 }
 
 /// What a refactorization measured of its pivots.
@@ -118,6 +110,66 @@ impl Default for Pivots {
     }
 }
 
+impl Pivots {
+    pub(super) fn merge(&mut self, other: &Self) {
+        self.min_abs = self.min_abs.min(other.min_abs);
+        self.max_abs = self.max_abs.max(other.max_abs);
+        self.lost_digits |= other.lost_digits;
+        self.finite_reciprocals &= other.finite_reciprocals;
+    }
+
+    #[inline(always)]
+    pub(super) fn record(&mut self, pivot: Value, reciprocal: Value, input_max: Value) {
+        let magnitude = pivot.abs();
+        self.min_abs = self.min_abs.min(magnitude);
+        self.max_abs = self.max_abs.max(magnitude);
+        self.lost_digits |= magnitude < CANCELLED_PIVOT_RATIO * input_max;
+        self.finite_reciprocals &= reciprocal.is_finite();
+    }
+}
+
+/// The largest magnitudes a block's columns have shown, before and during
+/// elimination.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Largest {
+    pub input: Lanes,
+    pub reached: Lanes,
+}
+
+impl Largest {
+    #[inline(always)]
+    pub(super) fn merge(&mut self, other: &Self) {
+        for lane in 0..LANES {
+            self.input[lane] = larger(self.input[lane], other.input[lane]);
+            self.reached[lane] = larger(self.reached[lane], other.reached[lane]);
+        }
+    }
+}
+
+/// A set of columns eliminated in blocks. Local rows number the set's own
+/// columns in ascending order, then whatever other rows they reach.
+#[derive(Debug, Default)]
+pub(super) struct Blocks {
+    supernodes: Vec<Supernode>,
+    supernode_of: Vec<u32>,
+    rows: Vec<u32>,
+    panel: Vec<Value>,
+    /// Where each column's entries begin in `l_rows` and `panel_slot`.
+    l_start: Vec<u32>,
+    /// Local row and panel position of every L entry of the set.
+    l_rows: Vec<u32>,
+    panel_slot: Vec<u32>,
+    pub blocks: Vec<Block>,
+    updates: Vec<Update>,
+    /// Where each lane stores a source column's U value.
+    u_slots: Vec<[u32; LANES]>,
+    /// The same for a column's own row, in the later lanes of its block.
+    across: Vec<[u32; LANES]>,
+    /// Lane slots by source column while updates are listed.
+    slot_of: Vec<[u32; LANES]>,
+    widest: usize,
+}
+
 /// Whether the factors are filled in enough for blocks to pay.
 pub(super) fn blocks_pay(l_col_ptr: &[usize], u_col_ptr: &[usize], u_rows: &[u32]) -> bool {
     let entries = l_col_ptr.last().copied().unwrap_or(0) + u_rows.len();
@@ -135,51 +187,82 @@ pub(super) fn blocks_pay(l_col_ptr: &[usize], u_col_ptr: &[usize], u_rows: &[u32
     false
 }
 
-fn narrow(value: usize) -> Result<u32, SolverError> {
+pub(super) fn narrow(value: usize) -> Result<u32, SolverError> {
     u32::try_from(value)
         .ok()
         .filter(|&value| value != NO_SLOT)
         .ok_or(SolverError::OutOfMemory)
 }
 
-impl BlockPlan {
-    /// Group the columns of a frozen L/U pattern.
+impl Blocks {
+    /// Group `columns`; `place` gives the local row of every pivot position
+    /// they reach, of which there are `size`.
     pub(super) fn new(
-        n: usize,
-        l_col_ptr: &[usize],
-        l_rows: &[u32],
-        u_col_ptr: &[usize],
-        u_rows: &[u32],
+        pattern: &Pattern<'_>,
+        columns: &[u32],
+        place: &[u32],
+        size: usize,
     ) -> Result<Self, SolverError> {
-        let mut plan = Self::default();
-        plan.group_columns(n, l_col_ptr, l_rows)?;
-        plan.group_sources(n, u_col_ptr, u_rows)?;
-        resize_fallible(&mut plan.work, n, [0.0; LANES])?;
-        let widest = plan
-            .supernodes
-            .iter()
+        let mut blocks = Self::default();
+        blocks.group_columns(pattern, columns, place, size)?;
+        blocks.widest = (blocks.supernodes.iter())
             .map(|supernode| supernode.width as usize)
             .max()
             .unwrap_or(0);
-        resize_fallible(&mut plan.solved, widest, [0.0; LANES])?;
-        Ok(plan)
+        resize_fallible(&mut blocks.slot_of, columns.len(), [NO_SLOT; LANES])?;
+        resize_fallible(&mut blocks.across, columns.len(), [NO_SLOT; LANES])?;
+        let mut first = 0;
+        while first < columns.len() {
+            let home = blocks.supernodes[blocks.supernode_of[first] as usize];
+            let left = (home.first + home.width) as usize - first;
+            let width = left.min(LANES);
+            reserve_for(&mut blocks.blocks, 1)?;
+            blocks.blocks.push(Block {
+                first: first as u32,
+                width: width as u32,
+                updates: (0, 0),
+            });
+            for lane in 1..width {
+                for slot in pattern.u_span(columns[first + lane] as usize) {
+                    let source = place[pattern.u_rows[slot] as usize] as usize;
+                    if (first..first + lane).contains(&source) {
+                        blocks.across[source][lane] = narrow(slot)?;
+                    }
+                }
+            }
+            first += width;
+        }
+        Ok(blocks)
     }
 
     fn group_columns(
         &mut self,
-        n: usize,
-        l_col_ptr: &[usize],
-        l_rows: &[u32],
+        pattern: &Pattern<'_>,
+        columns: &[u32],
+        place: &[u32],
+        size: usize,
     ) -> Result<(), SolverError> {
-        let column = |k: usize| &l_rows[l_col_ptr[k]..l_col_ptr[k + 1]];
+        for &column in columns {
+            self.l_start.push(narrow(self.l_rows.len())?);
+            let rows = &pattern.l_rows[pattern.l_span(column as usize)];
+            reserve_for(&mut self.l_rows, rows.len())?;
+            self.l_rows
+                .extend(rows.iter().map(|&row| place[row as usize]));
+        }
+        self.l_start.push(narrow(self.l_rows.len())?);
+        let l_rows = self.l_rows.as_slice();
+        let l_start = self.l_start.as_slice();
+        let span = |k: usize| l_start[k] as usize..l_start[k + 1] as usize;
+
+        let n = columns.len();
         let mut seen = Vec::new();
-        resize_fallible(&mut seen, n, NO_SLOT)?;
+        resize_fallible(&mut seen, size, NO_SLOT)?;
         // Column `k` joins the run of `k + 1` when its rows are that column's
         // rows and `k + 1` itself.
         let mut joins_next = Vec::new();
         resize_fallible(&mut joins_next, n, false)?;
         for (k, joins) in joins_next.iter_mut().enumerate().take(n.saturating_sub(1)) {
-            let (this, next) = (column(k), column(k + 1));
+            let (this, next) = (&l_rows[span(k)], &l_rows[span(k + 1)]);
             if this.len() != next.len() + 1 {
                 continue;
             }
@@ -202,15 +285,15 @@ impl BlockPlan {
             }
             let width = last - first + 1;
             let rows_begin = self.rows.len();
-            reserve_for(&mut self.rows, width + column(last).len())?;
+            reserve_for(&mut self.rows, width + span(last).len())?;
             self.rows.extend((first..=last).map(|row| row as u32));
-            self.rows.extend_from_slice(column(last));
+            self.rows.extend_from_slice(&l_rows[span(last)]);
             self.rows[rows_begin + width..].sort_unstable();
             for (position, &row) in self.rows[rows_begin..].iter().enumerate() {
                 local[row as usize] = position as u32;
             }
             for k in first..=last {
-                for entry in l_col_ptr[k]..l_col_ptr[k + 1] {
+                for entry in span(k) {
                     let row = local[l_rows[entry] as usize] as usize;
                     self.panel_slot[entry] = narrow(panel_len + row * width + (k - first))?;
                 }
@@ -230,184 +313,111 @@ impl BlockPlan {
         resize_fallible(&mut self.panel, panel_len, 0.0)
     }
 
-    fn group_sources(
+    /// Rows a pass over the set's widest supernode solves for.
+    pub(super) fn widest(&self) -> usize {
+        self.widest
+    }
+
+    pub(super) fn supernode_of(&self, column: usize) -> u32 {
+        self.supernode_of[column]
+    }
+
+    /// Note that lane `lane` of the block being listed takes `source`, whose
+    /// U value goes to `slot`. True when it is the block's first lane to.
+    pub(super) fn note_source(&mut self, source: usize, lane: usize, slot: u32) -> bool {
+        let slots = &mut self.slot_of[source];
+        let new = *slots == [NO_SLOT; LANES];
+        slots[lane] = slot;
+        new
+    }
+
+    /// The updates by the noted `sources`, given in ascending order, and
+    /// their multiply-adds.
+    pub(super) fn list_updates(
         &mut self,
-        n: usize,
-        u_col_ptr: &[usize],
-        u_rows: &[u32],
-    ) -> Result<(), SolverError> {
-        let mut slot_of = Vec::new();
-        resize_fallible(&mut slot_of, n, [NO_SLOT; LANES])?;
-        let mut columns: Vec<u32> = Vec::new();
-        reserve_for(&mut columns, n)?;
-        let mut first = 0;
-        while first < n {
-            let home = self.supernodes[self.supernode_of[first] as usize];
-            let left = (home.first + home.width) as usize - first;
-            let width = left.min(LANES);
-            columns.clear();
-            for lane in 0..width {
-                let column = first + lane;
-                for slot in u_col_ptr[column]..u_col_ptr[column + 1] - 1 {
-                    let k = u_rows[slot] as usize;
-                    if k >= first {
-                        continue;
-                    }
-                    if slot_of[k] == [NO_SLOT; LANES] {
-                        columns.push(k as u32);
-                    }
-                    slot_of[k][lane] = narrow(slot)?;
-                }
+        sources: &[u32],
+    ) -> Result<((u32, u32), usize), SolverError> {
+        let begin = narrow(self.updates.len())?;
+        let mut multiply_adds = 0;
+        let mut at = 0;
+        while at < sources.len() {
+            let first = sources[at] as usize;
+            let supernode = self.supernode_of[first];
+            let mut width = 1;
+            while sources.get(at + width).is_some_and(|&next| {
+                next as usize == first + width && self.supernode_of[next as usize] == supernode
+            }) {
+                width += 1;
             }
-            columns.sort_unstable();
-            let sources_begin = self.sources.len();
-            let mut at = 0;
-            while at < columns.len() {
-                let begin = columns[at] as usize;
-                let supernode = self.supernode_of[begin];
-                let mut width = 1;
-                while columns.get(at + width).is_some_and(|&next| {
-                    next as usize == begin + width && self.supernode_of[next as usize] == supernode
-                }) {
-                    width += 1;
-                }
-                let u_slots = narrow(self.u_slots.len())?;
-                reserve_for(&mut self.u_slots, width)?;
-                for slots in &mut slot_of[begin..begin + width] {
-                    self.u_slots
-                        .push(std::mem::replace(slots, [NO_SLOT; LANES]));
-                }
-                reserve_for(&mut self.sources, 1)?;
-                self.sources.push(Source {
-                    first: begin as u32,
-                    width: width as u32,
-                    u_slots,
-                });
-                at += width;
+            let u_slots = narrow(self.u_slots.len())?;
+            reserve_for(&mut self.u_slots, width)?;
+            for slots in &mut self.slot_of[first..first + width] {
+                self.u_slots
+                    .push(std::mem::replace(slots, [NO_SLOT; LANES]));
             }
-            reserve_for(&mut self.targets, 1)?;
-            self.targets.push(Target {
+            reserve_for(&mut self.updates, 1)?;
+            self.updates.push(Update {
                 first: first as u32,
                 width: width as u32,
-                sources: (narrow(sources_begin)?, narrow(self.sources.len())?),
+                u_slots,
             });
-            first += width;
+            let supernode = self.supernodes[supernode as usize];
+            let rows = (supernode.rows.1 - supernode.rows.0) as usize;
+            multiply_adds += rows * width * LANES;
+            at += width;
         }
-        Ok(())
+        Ok(((begin, narrow(self.updates.len())?), multiply_adds))
     }
 
-    /// Refactor over the plan's pattern. `pivot_alarm` is the smallest pivot
-    /// accepted relative to its column; an error leaves the plan reusable.
-    pub(super) fn refactor(
-        &mut self,
-        input: &Input<'_>,
-        factors: &mut Factors<'_>,
-        pivot_alarm: Value,
-    ) -> Result<Pivots, SolverError> {
-        #[cfg(target_arch = "x86_64")]
-        let outcome = if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: the processor has AVX2, the one requirement of the call.
-            unsafe { self.eliminate_avx2(input, factors, pivot_alarm) }
-        } else {
-            self.eliminate(input, factors, pivot_alarm)
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let outcome = self.eliminate(input, factors, pivot_alarm);
-        if outcome.is_err() {
-            self.work.fill([0.0; LANES]);
-        }
-        outcome
+    /// The local rows below a source column's supernode.
+    pub(super) fn rows_below(&self, source: usize) -> &[u32] {
+        let supernode = self.supernodes[self.supernode_of[source] as usize];
+        &self.rows[(supernode.rows.0 + supernode.width) as usize..supernode.rows.1 as usize]
     }
 
-    /// [`Self::eliminate`] compiled for 256-bit vectors. AVX2 has no fused
-    /// multiply-add, so the arithmetic is the portable build's.
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
-    fn eliminate_avx2(
-        &mut self,
-        input: &Input<'_>,
-        factors: &mut Factors<'_>,
-        pivot_alarm: Value,
-    ) -> Result<Pivots, SolverError> {
-        self.eliminate(input, factors, pivot_alarm)
-    }
-
+    /// Eliminate the source columns of `updates` from every lane of `work`.
+    /// False when a U value is not finite.
+    ///
+    /// # Safety
+    /// No other thread reaches the U values of the updates' slots.
     #[inline(always)]
-    fn eliminate(
-        &mut self,
-        input: &Input<'_>,
-        factors: &mut Factors<'_>,
-        pivot_alarm: Value,
-    ) -> Result<Pivots, SolverError> {
-        let mut pivots = Pivots::default();
-        for index in 0..self.targets.len() {
-            let target = self.targets[index];
-            let first = target.first as usize;
-            let mut input_max = [0.0; LANES];
-            for lane in 0..target.width as usize {
-                input_max[lane] = self.scatter(input, first + lane, lane)?;
-            }
-            let mut column_max = [0.0; LANES];
-            let mut finite = true;
-            for source in target.sources.0..target.sources.1 {
-                finite &= self.apply(
-                    self.sources[source as usize],
-                    factors.u_vals,
-                    &mut column_max,
-                );
-            }
-            if !finite {
-                return Err(SolverError::Overflow);
-            }
-            self.form(
-                target,
-                factors,
-                pivot_alarm,
-                &input_max,
-                &column_max,
-                &mut pivots,
-            )?;
+    pub(super) unsafe fn apply(
+        &self,
+        updates: (u32, u32),
+        work: &mut [Lanes],
+        solved: &mut [Lanes],
+        u_vals: &Shared<'_, Value>,
+        reached: &mut Lanes,
+    ) -> bool {
+        let mut finite = true;
+        for &update in &self.updates[updates.0 as usize..updates.1 as usize] {
+            // SAFETY: the caller's.
+            finite &= unsafe { self.apply_one(update, work, solved, u_vals, reached) };
         }
-        Ok(pivots)
+        finite
     }
 
-    /// Load one matrix column into a lane; its largest magnitude.
+    /// # Safety
+    /// As [`Self::apply`].
     #[inline(always)]
-    fn scatter(
-        &mut self,
-        input: &Input<'_>,
-        column: usize,
-        lane: usize,
-    ) -> Result<Value, SolverError> {
-        let original = input.col_perm[column] as usize;
-        let span = input.col_ptr[original]..input.col_ptr[original + 1];
-        let mut largest = 0.0_f64;
-        for ((&slot, &scale), &value) in input.scatter[span.clone()]
-            .iter()
-            .zip(&input.entry_scale[span.clone()])
-            .zip(&input.values[span])
-        {
-            let scaled = scaled_entry(value, scale)?;
-            self.work[slot as usize][lane] = scaled;
-            largest = larger(largest, scaled.abs());
-        }
-        Ok(largest)
-    }
-
-    /// Eliminate one run of source columns from every lane. False when a U
-    /// value is not finite.
-    #[inline(always)]
-    fn apply(&mut self, source: Source, u_vals: &mut [Value], column_max: &mut Lanes) -> bool {
-        let (first, width) = (source.first as usize, source.width as usize);
+    unsafe fn apply_one(
+        &self,
+        update: Update,
+        work: &mut [Lanes],
+        solved: &mut [Lanes],
+        u_vals: &Shared<'_, Value>,
+        reached: &mut Lanes,
+    ) -> bool {
+        let (first, width) = (update.first as usize, update.width as usize);
         let supernode = self.supernodes[self.supernode_of[first] as usize];
         let stride = supernode.width as usize;
         let offset = first - supernode.first as usize;
         let rows = &self.rows[supernode.rows.0 as usize..supernode.rows.1 as usize];
         let panel = &self.panel[supernode.panel..supernode.panel + rows.len() * stride];
-        let solved = &mut self.solved[..width];
-        let slots = &self.u_slots[source.u_slots as usize..][..width];
+        let solved = &mut solved[..width];
+        let slots = &self.u_slots[update.u_slots as usize..][..width];
         // A slice held here stays in registers across the stores below.
-        let work = self.work.as_mut_slice();
+        let work = &mut *work;
 
         // The run's own rows: each takes the columns before it, and is then
         // final in U. The sum of `value * 0.0` stays zero only while every
@@ -421,11 +431,12 @@ impl BlockPlan {
             }
             for lane in 0..LANES {
                 poison[lane] += value[lane] * 0.0;
-                column_max[lane] = larger(column_max[lane], value[lane].abs());
+                reached[lane] = larger(reached[lane], value[lane].abs());
             }
             for (&slot, &value) in slots.iter().zip(&value) {
                 if slot != NO_SLOT {
-                    u_vals[slot as usize] = value;
+                    // SAFETY: the caller keeps other threads off the slot.
+                    unsafe { u_vals.set(slot as usize, value) };
                 }
             }
             solved[column] = value;
@@ -480,46 +491,54 @@ impl BlockPlan {
         finite
     }
 
-    /// Pivot the target columns, storing their part of U and their L.
+    /// Pivot the columns of one block, whose lanes hold what is left of them,
+    /// and store their L and their part of U.
+    ///
+    /// # Safety
+    /// No other thread reaches the factors of the block's `columns`, given by
+    /// pivot position for the whole set.
     #[inline(always)]
-    fn form(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn pivot(
         &mut self,
-        target: Target,
-        factors: &mut Factors<'_>,
+        block: Block,
+        columns: &[u32],
+        pattern: &Pattern<'_>,
+        factors: &Factors<'_>,
         pivot_alarm: Value,
-        input_max: &Lanes,
-        source_max: &Lanes,
+        largest: &Largest,
+        work: &mut [Lanes],
         pivots: &mut Pivots,
     ) -> Result<(), SolverError> {
-        let (first, width) = (target.first as usize, target.width as usize);
-        let work = self.work.as_mut_slice();
-        let panel = self.panel.as_mut_slice();
+        let (first, width) = (block.first as usize, block.width as usize);
+        let mut reached = largest.reached;
+        let mut finite = [true; LANES];
         for lane in 0..width {
-            let column = first + lane;
-            let mut column_max = source_max[lane];
-            let mut finite = true;
-            let (u_begin, u_end) = (factors.u_col_ptr[column], factors.u_col_ptr[column + 1]);
-            if lane > 0 {
-                for slot in u_begin..u_end - 1 {
-                    let k = factors.u_rows[slot] as usize;
-                    if k >= first {
-                        let value = work[k][lane];
-                        finite &= value.is_finite();
-                        column_max = larger(column_max, value.abs());
-                        factors.u_vals[slot] = value;
-                    }
+            let local = first + lane;
+            let column = columns[local] as usize;
+            let pivot = work[local][lane];
+            // The later lanes' U values in this pivot's row.
+            let mut across = work[local];
+            across[..=lane].fill(0.0);
+            for later in lane + 1..width {
+                let value = across[later];
+                finite[later] &= value.is_finite();
+                reached[later] = larger(reached[later], value.abs());
+                let slot = self.across[local][later];
+                if slot != NO_SLOT {
+                    // SAFETY: the slot is one of the block's own columns'.
+                    unsafe { factors.u_vals.set(slot as usize, value) };
                 }
             }
-            let pivot = work[column][lane];
-            // The later lanes' U values in this pivot's row.
-            let mut across = work[column];
-            across[..=lane].fill(0.0);
             let reciprocal = 1.0 / pivot;
-            let span = factors.l_col_ptr[column]..factors.l_col_ptr[column + 1];
-            for ((&row, l), &slot) in factors.l_rows[span.clone()]
+            let own = self.l_start[local] as usize..self.l_start[local + 1] as usize;
+            // SAFETY: the values are the block's own column's.
+            let l_vals = unsafe { factors.l_vals.slice_mut(pattern.l_span(column)) };
+            let (mut column_max, mut column_finite) = (reached[lane], finite[lane]);
+            for ((&row, l), &slot) in self.l_rows[own.clone()]
                 .iter()
-                .zip(&mut factors.l_vals[span.clone()])
-                .zip(&self.panel_slot[span])
+                .zip(l_vals)
+                .zip(&self.panel_slot[own])
             {
                 let target = &mut work[row as usize];
                 let value = target[lane];
@@ -529,29 +548,29 @@ impl BlockPlan {
                 } else {
                     value / pivot
                 };
-                finite &= value.is_finite();
+                column_finite &= value.is_finite();
                 *l = coefficient;
-                panel[slot as usize] = coefficient;
+                self.panel[slot as usize] = coefficient;
                 subtract_product(target, coefficient, &across);
             }
             let pivot_abs = pivot.abs();
-            if !finite || !pivot.is_finite() {
+            if !column_finite || !pivot.is_finite() {
                 return Err(SolverError::Overflow);
             }
             if pivot == 0.0 || pivot_abs < pivot_alarm * larger(column_max, pivot_abs) {
                 return Err(SolverError::PivotGrowth);
             }
-            factors.u_vals[u_end - 1] = pivot;
-            factors.u_diag_recip[column] = reciprocal;
-            pivots.finite_reciprocals &= reciprocal.is_finite();
-            pivots.min_abs = pivots.min_abs.min(pivot_abs);
-            pivots.max_abs = pivots.max_abs.max(pivot_abs);
-            pivots.lost_digits |= pivot_abs < CANCELLED_PIVOT_RATIO * input_max[lane];
+            // SAFETY: both elements are the block's own column's.
+            unsafe {
+                factors.u_vals.set(pattern.u_span(column).end, pivot);
+                factors.u_diag_recip.set(column, reciprocal);
+            }
+            pivots.record(pivot, reciprocal, largest.input[lane]);
         }
         // The first column's L rows are the block's: its own later pivots and
         // the rows below them.
         work[first] = [0.0; LANES];
-        for &row in &factors.l_rows[factors.l_col_ptr[first]..factors.l_col_ptr[first + 1]] {
+        for &row in &self.l_rows[self.l_start[first] as usize..self.l_start[first + 1] as usize] {
             work[row as usize] = [0.0; LANES];
         }
         Ok(())
@@ -585,227 +604,5 @@ pub(super) fn larger(largest: Value, magnitude: Value) -> Value {
 fn subtract_product(target: &mut Lanes, coefficient: Value, source: &Lanes) {
     for (value, &u) in target.iter_mut().zip(source) {
         *value -= coefficient * u;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{KluSolver, Replay};
-    use super::*;
-
-    /// A square grid with unequal conductances both ways, and columns that
-    /// couple to rows across it, so that the factors fill in.
-    fn grid(side: usize) -> (Vec<usize>, Vec<usize>, Vec<Value>) {
-        let n = side * side;
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut unit = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as Value / (1_u64 << 53) as Value
-        };
-        let (mut col_ptr, mut rows, mut values) = (vec![0], Vec::new(), Vec::new());
-        for column in 0..n {
-            let (x, y) = (column % side, column / side);
-            let mut touched = vec![column, (column * 7 + 3) % n];
-            if x > 0 {
-                touched.push(column - 1);
-            }
-            if x + 1 < side {
-                touched.push(column + 1);
-            }
-            if y > 0 {
-                touched.push(column - side);
-            }
-            if y + 1 < side {
-                touched.push(column + side);
-            }
-            touched.sort_unstable();
-            touched.dedup();
-            for row in touched {
-                rows.push(row);
-                values.push(if row == column { 4.0 + unit() } else { -unit() });
-            }
-            col_ptr.push(rows.len());
-        }
-        (col_ptr, rows, values)
-    }
-
-    /// A solver whose U columns list their sources in ascending pivot order,
-    /// which the column loop then replays as the blocks do.
-    fn ascending(n: usize, col_ptr: &[usize], rows: &[usize], values: &[Value]) -> KluSolver {
-        let mut solver = KluSolver::new();
-        solver.analyze(n, col_ptr, rows).unwrap();
-        solver.factor(values).unwrap();
-        for column in 0..n {
-            let span = solver.u_col_ptr[column]..solver.u_col_ptr[column + 1];
-            solver.u_rows[span].sort_unstable();
-        }
-        solver
-    }
-
-    fn plan_of(solver: &KluSolver) -> BlockPlan {
-        BlockPlan::new(
-            solver.n,
-            &solver.l_col_ptr,
-            &solver.l_rows,
-            &solver.u_col_ptr,
-            &solver.u_rows,
-        )
-        .unwrap()
-    }
-
-    fn replay_blocks(
-        plan: &mut BlockPlan,
-        solver: &mut KluSolver,
-        values: &[Value],
-        portable: bool,
-    ) -> Result<Pivots, SolverError> {
-        let input = Input {
-            col_ptr: &solver.a_col_ptr,
-            col_perm: &solver.col_perm,
-            scatter: &solver.a_scatter,
-            entry_scale: &solver.a_entry_scale,
-            values,
-        };
-        let mut factors = Factors {
-            l_col_ptr: &solver.l_col_ptr,
-            l_rows: &solver.l_rows,
-            l_vals: &mut solver.l_vals,
-            u_col_ptr: &solver.u_col_ptr,
-            u_rows: &solver.u_rows,
-            u_vals: &mut solver.u_vals,
-            u_diag_recip: &mut solver.u_diag_recip,
-        };
-        if portable {
-            plan.eliminate(&input, &mut factors, 0.0)
-        } else {
-            plan.refactor(&input, &mut factors, 0.0)
-        }
-    }
-
-    /// Blocks change how fast a refactorization is and nothing else: every
-    /// stored factor equals the column loop's over the same source order, on
-    /// this processor's vectors and on the portable code, and no value stays
-    /// behind for the next pass. Zeroed inputs leave lanes with zero sources.
-    #[test]
-    fn blocks_leave_the_factors_of_the_column_loop() {
-        for side in [2, 5, 13, 24] {
-            let n = side * side;
-            let (col_ptr, rows, base) = grid(side);
-            let mut columns = ascending(n, &col_ptr, &rows, &base);
-            let mut blocks = ascending(n, &col_ptr, &rows, &base);
-            let mut plan = plan_of(&blocks);
-            if side == 24 {
-                let widest = plan.supernodes.iter().map(|s| s.width).max().unwrap();
-                assert!(widest as usize > LANES, "widest supernode {widest}");
-                assert!(plan.targets.iter().any(|t| t.width as usize == LANES));
-            }
-            let mut values = base.clone();
-            for pass in 0..6 {
-                for (index, value) in values.iter_mut().enumerate() {
-                    *value = base[index] * (1.0 + 1e-2 * ((index * 7919 + pass) % 97) as Value);
-                    if pass == 3 && value.abs() < 0.3 {
-                        *value = 0.0;
-                    }
-                }
-                columns.replay = Replay::Columns;
-                columns.refactor_keeping_nonzero_pivots(&values).unwrap();
-                let pivots = replay_blocks(&mut plan, &mut blocks, &values, pass % 2 == 0).unwrap();
-                assert_eq!(columns.l_vals, blocks.l_vals, "side {side} pass {pass}");
-                assert_eq!(columns.u_vals, blocks.u_vals, "side {side} pass {pass}");
-                assert_eq!(columns.u_diag_recip, blocks.u_diag_recip);
-                assert_eq!(columns.diagnostics.min_abs_pivot, pivots.min_abs);
-                assert_eq!(columns.diagnostics.max_abs_pivot, pivots.max_abs);
-                assert_eq!(columns.lost_digits, Some(pivots.lost_digits));
-                assert!(plan.work.iter().flatten().all(|&value| value == 0.0));
-            }
-        }
-    }
-
-    /// A refused replay names the column loop's reason, and the plan serves
-    /// the next values as if it had not happened.
-    #[test]
-    fn a_refused_block_replay_leaves_the_plan_usable() {
-        let side = 13;
-        let n = side * side;
-        let (col_ptr, rows, base) = grid(side);
-        let mut solver = ascending(n, &col_ptr, &rows, &base);
-        let mut plan = plan_of(&solver);
-        let changed = |change: &dyn Fn(usize, Value) -> Value| -> Vec<Value> {
-            base.iter()
-                .enumerate()
-                .map(|(entry, &value)| change(entry, value))
-                .collect()
-        };
-        let middle = col_ptr[n / 2]..col_ptr[n / 2 + 1];
-        let refusals = [
-            changed(&|entry, value| {
-                if entry == base.len() / 2 {
-                    Value::NAN
-                } else {
-                    value
-                }
-            }),
-            changed(&|entry, value| {
-                if middle.contains(&entry) {
-                    value * 1e308
-                } else {
-                    value
-                }
-            }),
-            changed(&|entry, value| if middle.contains(&entry) { 0.0 } else { value }),
-        ];
-        for (case, values) in refusals.iter().enumerate() {
-            for portable in [false, true] {
-                let mut columns = ascending(n, &col_ptr, &rows, &base);
-                columns.replay = Replay::Columns;
-                let expected = columns.refactor_keeping_nonzero_pivots(values).unwrap_err();
-                let refused = replay_blocks(&mut plan, &mut solver, values, portable).unwrap_err();
-                assert_eq!(
-                    format!("{refused:?}"),
-                    format!("{expected:?}"),
-                    "case {case}"
-                );
-                plan.work.fill([0.0; LANES]);
-                replay_blocks(&mut plan, &mut solver, &base, portable).unwrap();
-                let mut again = ascending(n, &col_ptr, &rows, &base);
-                again.replay = Replay::Columns;
-                again.refactor_keeping_nonzero_pivots(&base).unwrap();
-                assert_eq!(solver.l_vals, again.l_vals, "case {case}");
-                assert_eq!(solver.u_vals, again.u_vals, "case {case}");
-            }
-        }
-    }
-
-    /// Filled factors go to blocks from their second replay on, sparse ones
-    /// never do, and a new pivot search decides again.
-    #[test]
-    fn a_solver_replays_filled_factors_in_blocks() {
-        let (col_ptr, rows, values) = grid(40);
-        let mut solver = KluSolver::new();
-        solver.analyze(1600, &col_ptr, &rows).unwrap();
-        solver.factor(&values).unwrap();
-        solver.refactor(&values).unwrap();
-        assert!(matches!(solver.replay, Replay::BlocksNext));
-        solver.refactor(&values).unwrap();
-        assert!(matches!(solver.replay, Replay::Blocks(_)));
-        let rhs: Vec<Value> = (0..1600).map(|row| (row % 11) as Value - 5.0).collect();
-        let mut solution = Vec::new();
-        solver.solve(&rhs, &mut solution).unwrap();
-        let mut left = rhs;
-        for column in 0..1600 {
-            for entry in col_ptr[column]..col_ptr[column + 1] {
-                left[rows[entry]] -= values[entry] * solution[column];
-            }
-        }
-        assert!(left.iter().all(|value| value.abs() < 1e-12));
-
-        let diagonal: Vec<usize> = (0..=50).collect();
-        let mut sparse = KluSolver::new();
-        sparse.analyze(50, &diagonal, &diagonal[..50]).unwrap();
-        sparse.factor(&[2.0; 50]).unwrap();
-        sparse.refactor(&[3.0; 50]).unwrap();
-        assert!(matches!(sparse.replay, Replay::Columns));
     }
 }

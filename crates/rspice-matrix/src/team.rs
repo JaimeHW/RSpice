@@ -11,7 +11,7 @@ use std::any::Any;
 use std::cell::UnsafeCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -49,10 +49,40 @@ unsafe impl Sync for Shared {}
 // SAFETY: as above; the pointer is never used outside the call that set it.
 unsafe impl Send for Shared {}
 
-/// Threads that share the work of one owner. Dropping the team ends them.
+/// Threads that share the work of one owner. They start with the first work
+/// there is to share, and dropping the team ends them.
 pub struct WorkerTeam {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
+    workers: usize,
+}
+
+/// A team that several holders take turns with. The default is no more than
+/// the caller.
+#[derive(Debug, Clone)]
+pub struct SharedTeam(Arc<Mutex<WorkerTeam>>);
+
+impl SharedTeam {
+    /// A team of up to `workers`, the caller included.
+    pub fn new(workers: usize) -> Self {
+        Self(Arc::new(Mutex::new(WorkerTeam::new(workers))))
+    }
+
+    /// The team, once no other holder has it.
+    pub fn lock(&self) -> MutexGuard<'_, WorkerTeam> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether both are the same team.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Default for SharedTeam {
+    fn default() -> Self {
+        Self::new(1)
+    }
 }
 
 impl std::fmt::Debug for WorkerTeam {
@@ -78,8 +108,7 @@ impl Drop for Finish<'_> {
 }
 
 impl WorkerTeam {
-    /// A team of `workers`, the caller included. Where the system refuses a
-    /// thread the team is smaller; a team of one runs its work on the caller.
+    /// A team of up to `workers`, the caller included.
     pub fn new(workers: usize) -> Self {
         let shared = Arc::new(Shared {
             state: AtomicU64::new(0),
@@ -89,28 +118,42 @@ impl WorkerTeam {
             stop: AtomicBool::new(false),
             panic: Mutex::new(None),
         });
-        let mut threads = Vec::new();
-        for index in 1..workers.min(INSIDE as usize) {
-            let shared = Arc::clone(&shared);
+        Self {
+            shared,
+            threads: Vec::new(),
+            workers: workers.clamp(1, INSIDE as usize),
+        }
+    }
+
+    /// Threads that may share the work, the caller included.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
+    /// Start the team's threads. Where the system refuses one the team stays
+    /// smaller; a team of one runs its work on the caller.
+    fn start(&mut self) {
+        for index in 1..self.workers {
+            let shared = Arc::clone(&self.shared);
             let thread = std::thread::Builder::new()
                 .name(format!("rspice-team-{index}"))
                 .spawn(move || serve(&shared));
             match thread {
-                Ok(thread) => threads.push(thread),
-                Err(_) => break,
+                Ok(thread) => self.threads.push(thread),
+                Err(_) => {
+                    self.workers = index;
+                    return;
+                }
             }
         }
-        Self { shared, threads }
-    }
-
-    /// Threads that share the work, the caller included.
-    pub fn workers(&self) -> usize {
-        self.threads.len() + 1
     }
 
     /// Run `task(0)` to `task(tasks - 1)`, each once, on whichever threads are
     /// free, and return when all have finished. A panicking task panics here.
     pub fn run(&mut self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
+        if tasks > 1 && self.threads.is_empty() {
+            self.start();
+        }
         if self.threads.is_empty() || tasks < 2 {
             (0..tasks).for_each(task);
             return;

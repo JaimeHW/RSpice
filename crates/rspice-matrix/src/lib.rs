@@ -33,7 +33,7 @@ pub use sparse::{
     analyze_complex_transpose_solution_by_entry_visitor,
     certify_complex_transpose_solution_by_entry_visitor,
 };
-pub use team::WorkerTeam;
+pub use team::{SharedTeam, WorkerTeam};
 
 /// Numeric scalar used by RSpice's real-valued circuit matrices.
 pub type Value = f64;

@@ -383,6 +383,8 @@ pub struct StaticMatrix {
     /// stored pivot sequence instead of fully re-pivoting every Newton
     /// iteration. Lazily initialized; any failure falls back to the faer path.
     klu: Option<crate::KluSolver>,
+    /// Threads the Circuit LU may share a large refactorization with.
+    team: crate::SharedTeam,
     /// Exact matrix values represented by the current Circuit-LU factors.
     /// Comparing one compact CSC value array is far cheaper than replaying a
     /// numeric factorization for constant-coefficient timesteps.
@@ -2125,6 +2127,17 @@ impl StaticMatrix {
             .map(|((row, column), &value)| (row, column, value))
     }
 
+    /// Share large refactorizations of this matrix with `team`. Solutions do
+    /// not depend on it.
+    pub fn set_team(&mut self, team: crate::SharedTeam) {
+        self.team = team;
+    }
+
+    /// The team this matrix shares its refactorizations with.
+    pub fn team(&self) -> &crate::SharedTeam {
+        &self.team
+    }
+
     /// Create a zero-valued matrix with the same sparsity structure.
     ///
     /// This is used for residual probes that must stamp into an independent
@@ -2141,6 +2154,7 @@ impl StaticMatrix {
             pattern_id: self.pattern_id,
             lu: None,
             klu: None,
+            team: crate::SharedTeam::default(),
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options: self.solver_options,
@@ -2326,6 +2340,7 @@ impl StaticMatrix {
             pattern_id: next_pattern_id()?,
             lu: None,
             klu: None,
+            team: crate::SharedTeam::default(),
             klu_factored_values: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options,
@@ -3798,6 +3813,7 @@ impl StaticMatrix {
             residual_layout,
             values,
             klu,
+            team,
             klu_factored_values,
             klu_oriented_values,
             solver_options,
@@ -3811,6 +3827,7 @@ impl StaticMatrix {
         let n = *nrows;
         let faithful = solver_options.circuit_lu_robustness == CircuitLuRobustness::BackendFaithful;
         let backend = klu.get_or_insert_with(crate::KluSolver::new);
+        backend.set_team(team);
         if let Err(error) = configure_klu_backend(backend, *solver_options) {
             return if faithful { Err(error) } else { Ok(false) };
         }
@@ -4687,6 +4704,7 @@ impl StaticMatrix {
             values_lo,
             remainders,
             klu,
+            team,
             klu_factored_values,
             klu_oriented_values,
             solver_options,
@@ -4718,6 +4736,7 @@ impl StaticMatrix {
         };
 
         let backend = klu.get_or_insert_with(crate::KluSolver::new);
+        backend.set_team(team);
         if let Err(error) = configure_klu_backend(backend, *solver_options) {
             return if faithful { Err(error) } else { Ok(false) };
         }

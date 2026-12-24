@@ -13,9 +13,10 @@
 //! * **refactor** — the hot path: values-only replay over the frozen
 //!   L/U pattern with the stored pivots — no symbolic work, no pivot
 //!   search, no allocation. Factors with heavy fill are replayed in blocks
-//!   ([`supernodes`]), the rest column by column. A pivot-growth alarm
-//!   falls back to a fresh full factorization (and the caller may fall back
-//!   further).
+//!   ([`supernodes`]), the rest column by column, and large ones are shared
+//!   among threads ([`subtrees`]), the solves with them too. A pivot-growth
+//!   alarm falls back to a fresh full factorization (and the caller may fall
+//!   back further).
 //!
 //! This is the default real-valued backend (`RSPICE_SOLVER=faer` opts
 //! out). Kernel conventions, all benchmark-gated (`rspice-bench klu`):
@@ -26,11 +27,14 @@
 //! also why KLU-class solvers are famously non-BLAS), and an
 //! allocation-free solve path.
 
+use crate::team::{SharedTeam, WorkerTeam};
 use crate::{SolverError, Value};
 
+mod subtrees;
 mod supernodes;
 
-use supernodes::{BlockPlan, larger, scaled_entry};
+use subtrees::{Shared, TreePlan};
+use supernodes::{Pattern, larger, scaled_entry};
 
 #[inline]
 fn finite_reciprocal_scale(max_abs: Value) -> Value {
@@ -218,12 +222,13 @@ enum Replay {
     /// No refactorization has replayed this pattern yet.
     #[default]
     Undecided,
-    /// Column by column: the factors are sparse.
+    /// By a plan from the next refactorization on, if one pays. The first
+    /// replay goes by columns, so a pattern that is re-pivoted at once never
+    /// pays for a plan.
+    PlanNext,
+    /// Column by column: the factors are sparse, and small.
     Columns,
-    /// In blocks from the next refactorization on. The first replay goes by
-    /// columns, so a pattern that is re-pivoted at once never pays for a plan.
-    BlocksNext,
-    Blocks(Box<BlockPlan>),
+    Planned(Box<TreePlan>),
 }
 
 #[derive(Debug, Default)]
@@ -351,6 +356,8 @@ pub struct KluSolver {
     searched_pattern: bool,
     factor_workspace: FactorWorkspace,
     replay: Replay,
+    /// Threads a planned refactorization may share its work with.
+    team: SharedTeam,
     /// Whether L/U currently hold a valid factorization.
     factored: bool,
     /// Whether the current factors replay pivots chosen for earlier values.
@@ -426,7 +433,8 @@ impl KluSolver {
         self.factored = true;
         self.pivots_reused = false;
         self.searched_pattern = false;
-        self.replay = Replay::Undecided;
+        // The run that left the checkpoint had its plan already.
+        self.replay = Replay::PlanNext;
         self.unit_row_scale = false;
         Ok(())
     }
@@ -437,6 +445,14 @@ impl KluSolver {
         Self {
             pivot_tolerance: PIVOT_TOL,
             ..Self::default()
+        }
+    }
+
+    /// Share the work of large refactorizations with `team`. The factors do
+    /// not depend on it.
+    pub fn set_team(&mut self, team: &SharedTeam) {
+        if !self.team.is(team) {
+            self.team = team.clone();
         }
     }
 
@@ -1473,9 +1489,10 @@ impl KluSolver {
         // scatter over A on every Newton iteration.
         if !CHECK_ABSOLUTE_PIVOT
             && !self.direct_factorization_division
-            && let Some(plan) = self.block_plan()
+            && let Some(plan) = self.replay_plan()
         {
-            return self.refactor_blocks(plan, values, relative_pivot_alarm);
+            let team = self.team.clone();
+            return self.refactor_planned(plan, values, relative_pivot_alarm, &mut team.lock());
         }
         let n = self.n;
         let absolute_pivot_tolerance = self.absolute_pivot_tolerance;
@@ -1610,64 +1627,67 @@ impl KluSolver {
         Ok(())
     }
 
-    /// The block plan of the current pattern, once a second refactorization
-    /// replays it and its fill makes blocks pay. A pattern whose plan cannot
-    /// be stored stays with the column loop.
-    fn block_plan(&mut self) -> Option<Box<BlockPlan>> {
+    /// The plan of the current pattern, once a second refactorization replays
+    /// it and one pays. A pattern whose plan cannot be stored stays with the
+    /// column loop.
+    fn replay_plan(&mut self) -> Option<Box<TreePlan>> {
         match std::mem::take(&mut self.replay) {
-            Replay::Blocks(plan) => return Some(plan),
-            Replay::BlocksNext => {
-                let plan = BlockPlan::new(
-                    self.n,
-                    &self.l_col_ptr,
-                    &self.l_rows,
-                    &self.u_col_ptr,
-                    &self.u_rows,
-                );
-                if let Ok(plan) = plan {
+            Replay::Planned(plan) => return Some(plan),
+            Replay::PlanNext => {
+                let filled = supernodes::blocks_pay(&self.l_col_ptr, &self.u_col_ptr, &self.u_rows);
+                if let Ok(Some(plan)) = TreePlan::new(&self.pattern(), filled) {
                     return Some(Box::new(plan));
                 }
                 self.replay = Replay::Columns;
             }
-            Replay::Undecided => {
-                self.replay =
-                    if supernodes::blocks_pay(&self.l_col_ptr, &self.u_col_ptr, &self.u_rows) {
-                        Replay::BlocksNext
-                    } else {
-                        Replay::Columns
-                    };
-            }
+            Replay::Undecided => self.replay = Replay::PlanNext,
             Replay::Columns => self.replay = Replay::Columns,
         }
         None
     }
 
-    fn refactor_blocks(
+    fn pattern(&self) -> Pattern<'_> {
+        Pattern {
+            a_col_ptr: &self.a_col_ptr,
+            col_perm: &self.col_perm,
+            scatter: &self.a_scatter,
+            l_col_ptr: &self.l_col_ptr,
+            l_rows: &self.l_rows,
+            u_col_ptr: &self.u_col_ptr,
+            u_rows: &self.u_rows,
+        }
+    }
+
+    fn refactor_planned(
         &mut self,
-        mut plan: Box<BlockPlan>,
+        mut plan: Box<TreePlan>,
         values: &[Value],
         relative_pivot_alarm: Value,
+        team: &mut WorkerTeam,
     ) -> Result<(), SolverError> {
         let outcome = plan.refactor(
-            &supernodes::Input {
-                col_ptr: &self.a_col_ptr,
+            &Pattern {
+                a_col_ptr: &self.a_col_ptr,
                 col_perm: &self.col_perm,
                 scatter: &self.a_scatter,
+                l_col_ptr: &self.l_col_ptr,
+                l_rows: &self.l_rows,
+                u_col_ptr: &self.u_col_ptr,
+                u_rows: &self.u_rows,
+            },
+            subtrees::Input {
                 entry_scale: &self.a_entry_scale,
                 values,
             },
-            &mut supernodes::Factors {
-                l_col_ptr: &self.l_col_ptr,
-                l_rows: &self.l_rows,
-                l_vals: &mut self.l_vals,
-                u_col_ptr: &self.u_col_ptr,
-                u_rows: &self.u_rows,
-                u_vals: &mut self.u_vals,
-                u_diag_recip: &mut self.u_diag_recip,
+            &subtrees::Factors {
+                l_vals: Shared::new(&mut self.l_vals),
+                u_vals: Shared::new(&mut self.u_vals),
+                u_diag_recip: Shared::new(&mut self.u_diag_recip),
             },
             relative_pivot_alarm,
+            team,
         );
-        self.replay = Replay::Blocks(plan);
+        self.replay = Replay::Planned(plan);
         let pivots = match outcome {
             Ok(pivots) => pivots,
             Err(error) => {
