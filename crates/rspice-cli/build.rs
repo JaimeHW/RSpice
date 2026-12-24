@@ -17,6 +17,13 @@ fn main() {
     // Test harness threads and other host binaries retain their own policy.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bin=rspice=/STACK:8388608");
+        // The shell and security libraries, with all that they load themselves, are a large part
+        // of the program's start. Few runs call one: the folders of a user's profile are asked
+        // for only where the environment does not name them.
+        for library in ["shell32", "combase", "advapi32"] {
+            println!("cargo:rustc-link-arg-bin=rspice=/DELAYLOAD:{library}.dll");
+        }
+        println!("cargo:rustc-link-arg-bin=rspice=delayimp.lib");
     }
     println!(
         "cargo:rustc-env=RSPICE_BUILD_TARGET={}",
