@@ -560,9 +560,13 @@ pub(crate) fn eval_with_dc_output_vdsat(
         let nvtmrsswgd = mt.vtm0 * mt.njtsswgdtemp;
         let nvtmrsd = mt.vtm0 * mt.njtsdtemp;
 
-        // One leg of the six identical guarded-exponential forms.
-        let tat = |vts: Value, vjct: Value, nvtmr: Value| -> (Value, Value) {
-            if vts - vjct < vts * 1.0e-3 {
+        // One leg of the six identical guarded-exponential forms. One that
+        // carries no saturation current adds nothing, whatever its
+        // exponential comes to.
+        let tat = |saturation: Value, vts: Value, vjct: Value, nvtmr: Value| -> (Value, Value) {
+            if saturation == 0.0 {
+                (1.0, 0.0)
+            } else if vts - vjct < vts * 1.0e-3 {
                 let t9 = 1.0e3;
                 let t0 = -vjct / nvtmr * t9;
                 let (t1, t10) = dexp(t0);
@@ -575,12 +579,22 @@ pub(crate) fn eval_with_dc_output_vdsat(
                 (t1, t10 * dt0_dvb)
             }
         };
-        let (t1, dt1_dvb) = tat(model.vtss, vbs_jct, nvtmrss);
-        let (t2, dt2_dvb) = tat(model.vtsd, vbd_jct, nvtmrsd);
-        let (t3, dt3_dvb) = tat(model.vtssws, vbs_jct, nvtmrssws);
-        let (t4, dt4_dvb) = tat(model.vtsswd, vbd_jct, nvtmrsswd);
-        let (t5, dt5_dvb) = tat(model.vtsswgs, vbs_jct, nvtmrsswgs);
-        let (t6, dt6_dvb) = tat(model.vtsswgd, vbd_jct, nvtmrsswgd);
+        let (t1, dt1_dvb) = tat(inst.s_jct_temp_rev_sat_cur, model.vtss, vbs_jct, nvtmrss);
+        let (t2, dt2_dvb) = tat(inst.d_jct_temp_rev_sat_cur, model.vtsd, vbd_jct, nvtmrsd);
+        let (t3, dt3_dvb) = tat(inst.s_sw_temp_rev_sat_cur, model.vtssws, vbs_jct, nvtmrssws);
+        let (t4, dt4_dvb) = tat(inst.d_sw_temp_rev_sat_cur, model.vtsswd, vbd_jct, nvtmrsswd);
+        let (t5, dt5_dvb) = tat(
+            inst.s_swg_temp_rev_sat_cur,
+            model.vtsswgs,
+            vbs_jct,
+            nvtmrsswgs,
+        );
+        let (t6, dt6_dvb) = tat(
+            inst.d_swg_temp_rev_sat_cur,
+            model.vtsswgd,
+            vbd_jct,
+            nvtmrsswgd,
+        );
 
         op.gbs += inst.s_jct_temp_rev_sat_cur * dt1_dvb
             + inst.s_sw_temp_rev_sat_cur * dt3_dvb
@@ -704,7 +718,11 @@ pub(crate) fn eval_with_dc_output_vdsat(
 
     let t0 = p.dvt1w * p.weff * leff / ltw;
     let (t5, dt5_dvb);
-    if t0 < EXP_THRESHOLD {
+    if p.dvt0w == 0.0 {
+        // The narrow-width shift below is this times `dvt0w`.
+        t5 = 0.0;
+        dt5_dvb = 0.0;
+    } else if t0 < EXP_THRESHOLD {
         let t1 = t0.exp();
         let t2 = t1 - 1.0;
         let t3 = t2 * t2;
