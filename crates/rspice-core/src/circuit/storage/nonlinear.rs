@@ -33,7 +33,7 @@ impl Diodes {
             let voltage = if physical_probe {
                 voltage
             } else {
-                diode.transient_charge_voltage(voltage)
+                diode.linearization_voltage(voltage)
             };
             diode.stamp_charge_companion(matrix, rhs, voltage, coeff, dt, history.branch(index));
         }

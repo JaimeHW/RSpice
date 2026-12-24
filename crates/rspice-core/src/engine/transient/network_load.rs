@@ -855,7 +855,7 @@ impl NetworkLoad {
         if !self.holds(solution) {
             self.evaluate(circuit, history, None, solution)?;
         }
-        self.linearize_junctions(circuit);
+        self.linearize_junctions(circuit, history.diode);
         self.limiter_shaped_matrix = self.junctions_limited;
         if !self.residual_formed {
             self.form_residual(RowTolerance::NONE);
@@ -869,19 +869,33 @@ impl NetworkLoad {
     /// Take the linearization of every diode, which its limiter may hold away
     /// from the evaluated iterate. A transistor's evaluation is its
     /// linearization.
-    fn linearize_junctions(&mut self, circuit: &CircuitData) {
+    fn linearize_junctions(&mut self, circuit: &CircuitData, history: &DiodeTransientHistory) {
         let currents = &mut self.currents[self.first_junction..];
-        for (((diode, junction), conductances), through) in (circuit.diodes.devices.iter())
-            .zip(&self.junctions)
-            .zip(self.conductances.chunks_exact_mut(PER_JUNCTION))
-            .zip(currents)
+        for ((((index, diode), junction), conductances), through) in
+            (circuit.diodes.devices.iter().enumerate())
+                .zip(&self.junctions)
+                .zip(self.conductances.chunks_exact_mut(PER_JUNCTION))
+                .zip(currents)
         {
             let voltage = junction.voltage;
             let (at, current, conductance) = diode.limited_linearization(voltage);
             if at.to_bits() != voltage.to_bits() {
                 self.junctions_limited = true;
-                conductances[1] = conductance;
-                *through = current + conductance * (voltage - at) + junction.charge_current;
+                let (of_charge, charge_current) = if diode.has_charge_storage() {
+                    let prepared = self.prepared[index].as_ref();
+                    let (of_charge, _, _, charge_current) = charge_companion_at(
+                        diode,
+                        prepared,
+                        (at, current, conductance),
+                        (&self.coeff, self.dt),
+                        history.branch(index),
+                    );
+                    (of_charge, charge_current)
+                } else {
+                    (0.0, 0.0)
+                };
+                conductances.copy_from_slice(&[of_charge, conductance]);
+                *through = (current + charge_current) + (conductance + of_charge) * (voltage - at);
             }
         }
         if self.junctions_limited {
@@ -1307,6 +1321,24 @@ fn charged_runs(transistors: &[TransistorPlace]) -> Vec<Range<usize>> {
     runs
 }
 
+/// The companion of a diode's charge at `voltage`, where its junction carries
+/// `current` and conducts by `conductance`.
+#[inline]
+fn charge_companion_at(
+    diode: &Diode,
+    prepared: Option<&PreparedDiode>,
+    (voltage, current, conductance): (Value, Value, Value),
+    (coeff, dt): (&CompanionCoefficients, Value),
+    history: BranchChargeHistory,
+) -> (Value, Value, Value, Value) {
+    let (charge, capacitance) = if let Some(prepared) = prepared {
+        prepared.charge_and_capacitance(voltage, current, conductance)
+    } else {
+        diode.charge_and_capacitance_beside(voltage, || (current, conductance))
+    };
+    nonlinear_charge_companion_terms(coeff, dt, capacitance, voltage, charge, history)
+}
+
 /// `diode`, number `index`, at the step's solution, with the conductances of
 /// its charge and of its current and what it carries.
 #[inline]
@@ -1325,17 +1357,11 @@ fn junction_at(
     };
     let mut of_charge = 0.0;
     if diode.has_charge_storage() {
-        let (charge, capacitance) = if let Some(prepared) = prepared {
-            prepared.charge_and_capacitance(voltage, current, conductance)
-        } else {
-            diode.charge_and_capacitance_beside(voltage, || (current, conductance))
-        };
-        (of_charge, _, junction.charge, junction.charge_current) = nonlinear_charge_companion_terms(
-            step.coeff,
-            step.dt,
-            capacitance,
-            voltage,
-            charge,
+        (of_charge, _, junction.charge, junction.charge_current) = charge_companion_at(
+            diode,
+            prepared,
+            (voltage, current, conductance),
+            (step.coeff, step.dt),
             history.branch(index),
         );
     }
@@ -2103,6 +2129,54 @@ Rl amp 0 1k
                 _ => assert_eq!(own, general),
             }
         }
+    }
+
+    /// A junction that stores charge is turned on in a few iterations, however
+    /// far past its knee the first of them lies.
+    #[test]
+    fn a_junction_that_stores_charge_comes_down_from_past_its_knee() {
+        let (engine, circuit, mut matrix, settled, mut load) = at_rest(
+            "Diode turned on\nI1 0 a 1m\nR1 a 0 100\nD1 a 0 junction\n\
+             .model junction D IS=1e-9 RS=20m CJO=100p TT=5n\n.end\n",
+        );
+        let seed = ReactiveHistorySeed::SolvedBias;
+        let history = DeviceHistories {
+            bjt: &BjtTransientHistory::default(),
+            diode: &Engine::initialize_diode_history(&circuit, &settled, seed),
+            mosfet: &Engine::initialize_mosfet_history(&circuit, &settled, seed),
+        };
+        let coeff = CompanionCoefficients::trapezoidal();
+        let nodes = circuit.num_nodes();
+        let mut from = |start: Vec<Value>| {
+            load.begin_attempt(&circuit, 1e-9, 1e-9, &coeff, SourceTimeSide::Published);
+            let mut devices = circuit.clone();
+            let (mut iterate, mut next, mut correction) = (start, Vec::new(), Vec::new());
+            for iterations in 1..50 {
+                load.assemble(
+                    &mut devices,
+                    history,
+                    &iterate,
+                    &mut matrix,
+                    &mut correction,
+                )
+                .unwrap();
+                matrix
+                    .solve_newton_into(&correction, &mut next)
+                    .expect("solves");
+                Engine::add_iterate(&mut next, &iterate);
+                let moved = engine.transient_newton_update_norm(&iterate, &next, nodes, None);
+                std::mem::swap(&mut iterate, &mut next);
+                if moved <= 1.0e-3 {
+                    return (iterations, iterate);
+                }
+            }
+            panic!("no solution");
+        };
+        let (_, solution) = from(settled.clone());
+        let (iterations, found) = from(vec![1.0; settled.len()]);
+        assert!(iterations <= 8, "{iterations} iterations");
+        let apart = engine.transient_newton_update_norm(&found, &solution, nodes, None);
+        assert!(apart <= 1.0e-3, "{apart:e} apart");
     }
 
     /// An iterate that ends a step by its distance from the solution is that

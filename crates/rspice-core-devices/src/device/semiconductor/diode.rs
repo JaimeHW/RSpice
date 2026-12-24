@@ -1107,8 +1107,6 @@ impl Diode {
 
     #[doc(hidden)]
     pub fn limited_linearization(&self, vd_raw: Value) -> (Value, Value, Value) {
-        let (vte, vcrit) = self.limiter_thermal_and_critical_voltages();
-
         // dioload.c's MODEINITJCT arms assign the junction voltage outright
         // rather than handing a reference to pnjlim: an instance the deck
         // marked `OFF` opens at exactly `vd = 0` (dioload.c:158-161) and an
@@ -1136,52 +1134,9 @@ impl Diode {
         // ordinary path.
         // A tied junction has an exact zero bias. Limiting or seeding it at
         // tVcrit would invent an unreachable voltage and prevent convergence.
-        let tied = self.node_anode == self.node_cathode;
-        let idealized = self.idealized.is_some();
-        if tied
-            || (!idealized
-                && !self.junction_history_valid.get()
-                && (self.initial_off || (self.voltage_limiting && vcrit.is_finite())))
-        {
-            self.junction_history_valid.set(true);
-            self.limited.set(false);
-            let vd = if tied || self.initial_off { 0.0 } else { vcrit };
-            self.last_limited_vd.set(vd);
-            let (stamped_id, stamped_gd) = self.candidate_stamped_current_and_conductance(vd);
-            self.last_stamp_vd.set(vd);
-            self.last_stamp_id.set(stamped_id);
-            self.last_stamp_gd.set(stamped_gd);
-            return (vd, stamped_id, stamped_gd);
-        }
-
-        let limit_junction =
-            |candidate: Value, previous: Value, thermal: Value, critical: Value| {
-                if self.xyce_dialect {
-                    Self::limit_xyce_pnjlim(candidate, previous, thermal, critical)
-                } else {
-                    super::limiting::pnjlim_new(candidate, previous, thermal, critical)
-                }
-            };
-
-        // Pivoted on the *matched* breakdown voltage, which is what both
-        // ngspice (`here->DIOtBrkdwnV`) and the evaluator above use. Limiting
-        // around the raw card value instead would fold the junction about a
-        // different point than the branch it is protecting.
-        let (vd, limited) = if idealized || !self.voltage_limiting {
-            (vd_raw, false)
-        } else if let Some(bv) = self.active_breakdown_voltage() {
-            let vtebrk = self.breakdown_emission_coefficient.max(EPSMIN) * self.vt;
-            if vd_raw < 0.0_f64.min(-bv + 10.0 * vtebrk) {
-                let transformed = -(vd_raw + bv);
-                let old_transformed = -(self.last_limited_vd.get() + bv);
-                let (limited_transformed, limited) =
-                    limit_junction(transformed, old_transformed, vtebrk, vcrit);
-                (-(limited_transformed + bv), limited)
-            } else {
-                limit_junction(vd_raw, self.last_limited_vd.get(), vte, vcrit)
-            }
-        } else {
-            limit_junction(vd_raw, self.last_limited_vd.get(), vte, vcrit)
+        let (vd, limited) = match self.assigned_junction_voltage() {
+            Some(vd) => (vd, false),
+            None => self.limited_junction_voltage(vd_raw),
         };
         self.limited.set(limited);
         self.last_limited_vd.set(vd);
@@ -1760,15 +1715,43 @@ impl Diode {
         self.native_xyce_transient_convergence = enabled;
     }
 
-    /// Evaluate the junction limiter for a candidate without mutating the
-    /// Newton history. Xyce evaluates both conduction and charge from this
-    /// same pnjlim-limited voltage during a Newton load; transient charge
-    /// companions are assembled before the conduction stamp, so they need a
-    /// side-effect-free preview of that load.
+    /// The voltage a Newton load at `vd_raw` linearizes the junction at,
+    /// before that load has moved the limiter's history.
+    ///
+    /// A transient load takes the charge there too, as SPICE's and Xyce's do.
+    /// A charge of `TT*I` rises as steeply as the current does, so one left at
+    /// an iterate past the junction's knee outweighs all else at its node, and
+    /// Newton comes down from there by one thermal voltage an iteration.
+    #[doc(hidden)]
+    pub fn linearization_voltage(&self, vd_raw: Value) -> Value {
+        if let Some(vd) = self.assigned_junction_voltage() {
+            return vd;
+        }
+        self.limited_junction_voltage(vd_raw).0
+    }
+
+    /// The voltage the first load of an operating point assigns the junction,
+    /// and every load a tied one.
     #[inline]
-    pub(crate) fn limited_junction_voltage_for(&self, vd_raw: Value) -> Value {
-        if self.idealized.is_some() {
-            return vd_raw;
+    fn assigned_junction_voltage(&self) -> Option<Value> {
+        if self.node_anode == self.node_cathode {
+            return Some(0.0);
+        }
+        if self.idealized.is_some() || self.junction_history_valid.get() {
+            return None;
+        }
+        if self.initial_off {
+            return Some(0.0);
+        }
+        let (_, vcrit) = self.limiter_thermal_and_critical_voltages();
+        (self.voltage_limiting && vcrit.is_finite()).then_some(vcrit)
+    }
+
+    /// `vd_raw` limited against the last load's voltage, and whether that
+    /// changed it.
+    fn limited_junction_voltage(&self, vd_raw: Value) -> (Value, bool) {
+        if self.idealized.is_some() || !self.voltage_limiting {
+            return (vd_raw, false);
         }
         let (vte, vcrit) = self.limiter_thermal_and_critical_voltages();
         let limit_junction =
@@ -1779,36 +1762,21 @@ impl Diode {
                     super::limiting::pnjlim_new(candidate, previous, thermal, critical)
                 }
             };
+        // Pivoted on the *matched* breakdown voltage, which is what both
+        // ngspice (`here->DIOtBrkdwnV`) and the evaluator above use. Limiting
+        // around the raw card value instead would fold the junction about a
+        // different point than the branch it is protecting.
         if let Some(bv) = self.active_breakdown_voltage() {
             let vtebrk = self.breakdown_emission_coefficient.max(EPSMIN) * self.vt;
             if vd_raw < 0.0_f64.min(-bv + 10.0 * vtebrk) {
                 let transformed = -(vd_raw + bv);
                 let old_transformed = -(self.last_limited_vd.get() + bv);
-                let (limited_transformed, _) =
+                let (limited_transformed, limited) =
                     limit_junction(transformed, old_transformed, vtebrk, vcrit);
-                -(limited_transformed + bv)
-            } else {
-                let (vd, _) = limit_junction(vd_raw, self.last_limited_vd.get(), vte, vcrit);
-                vd
+                return (-(limited_transformed + bv), limited);
             }
-        } else {
-            let (vd, _) = limit_junction(vd_raw, self.last_limited_vd.get(), vte, vcrit);
-            vd
         }
-    }
-
-    /// Evaluate the voltage used by the native Xyce transient charge load.
-    /// Xyce forms `Qd` from the same pnjlim-limited junction voltage as the
-    /// conduction Jacobian during a Newton load; other dialects retain the
-    /// raw companion voltage used by their existing transient contract.
-    #[inline]
-    #[doc(hidden)]
-    pub fn transient_charge_voltage(&self, vd_raw: Value) -> Value {
-        if self.xyce_dialect {
-            self.limited_junction_voltage_for(vd_raw)
-        } else {
-            vd_raw
-        }
+        limit_junction(vd_raw, self.last_limited_vd.get(), vte, vcrit)
     }
 
     /// [`Self::set_temperature`] with the physical constants stated rather
