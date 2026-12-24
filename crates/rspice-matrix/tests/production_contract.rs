@@ -1,6 +1,7 @@
 use num_complex::Complex64;
 use rspice_matrix::{
-    ComplexMatrix, KluSolver, RealSolverBackend, SolverOptions, StaticMatrix, Value,
+    CircuitLuRobustness, ComplexMatrix, KluSolver, RealSolverBackend, SolverOptions, StaticMatrix,
+    Value,
 };
 
 struct Rng(u64);
@@ -350,6 +351,252 @@ fn klu_matching_and_refactor_survive_random_row_permutations() {
             );
         }
     }
+}
+
+/// Two links of `link` siemens tie nodes II, C and N together. 1 kohm feeds
+/// them from 1 V and 2.2 kohm loads them, so all three stand at 0.6875 V
+/// however large the links are.
+fn stamp_linked_divider(matrix: &mut StaticMatrix, link: Value) -> [Value; 3] {
+    const II: usize = 0;
+    const C: usize = 1;
+    const N: usize = 2;
+    matrix.clear_values();
+    for (p, n, g) in [(II, C, link), (C, N, 1.0 / 432.9e3), (N, II, link)] {
+        matrix.add(p, p, g);
+        matrix.add(n, n, g);
+        matrix.add(p, n, -g);
+        matrix.add(n, p, -g);
+    }
+    matrix.add(II, II, 1e-3);
+    matrix.add(C, C, 1.0 / 2.2e3);
+    [1e-3, 0.0, 0.0]
+}
+
+/// How far off 0.6875 V a solution of the divider may be before a node
+/// voltage tolerance of 1e-3 + 1 uV notices.
+fn misses_the_divider(solution: &[Value]) -> bool {
+    solution
+        .iter()
+        .any(|voltage| (voltage - 0.6875).abs() > 1e-3 * 0.6875 + 1e-6)
+}
+
+fn linked_divider_matrix() -> StaticMatrix {
+    let pattern: Vec<_> = (0..3)
+        .flat_map(|row| (0..3).map(move |column| (row, column, 0.0)))
+        .collect();
+    StaticMatrix::from_triplets_with_options(3, 3, &pattern, SolverOptions::default()).unwrap()
+}
+
+/// From about 1e13 S the links' rounding is as large as the resistors, and
+/// the refined solve stops at any voltage between the rails. Past 1e18 S it
+/// is so much larger that the solve stops at picovolts and moves by no more.
+/// No residual shows either, so the solve must own up to it.
+#[test]
+fn a_solve_that_its_refinement_leaves_wrong_is_reported_unsettled() {
+    let mut wrong = 0;
+    for exponent in 9..=30 {
+        for mantissa in [1.0, 1.37, 2.9, 6.1] {
+            let link = mantissa * 10f64.powi(exponent);
+            let mut matrix = linked_divider_matrix();
+            let rhs = stamp_linked_divider(&mut matrix, link);
+            let mut solution = Vec::new();
+            if matrix.solve_newton_into(&rhs, &mut solution).is_err()
+                || !misses_the_divider(&solution)
+            {
+                continue;
+            }
+            wrong += 1;
+            let unsettled = matrix
+                .unsettled_correction()
+                .unwrap_or_else(|| panic!("{link:e} S: {solution:?} passes for settled"));
+            assert!(
+                unsettled
+                    .iter()
+                    .zip(&solution)
+                    .any(|(moving, voltage)| *moving > 1e-3 * voltage.abs() + 1e-6),
+                "{link:e} S: {solution:?} moves by {unsettled:?} only"
+            );
+        }
+    }
+    assert!(wrong > 0, "no link left the solve wrong");
+}
+
+/// 1 V feeds the links through 3.3 ohm and 7.1 ohm loads them. An elimination
+/// that returns its answer unrefined divides by what rounding left of the
+/// pivot. So does faer where Circuit LU finds that pivot zero: it certified
+/// -0.62 V for 0.6827 V. Each must own up to it.
+#[test]
+fn every_elimination_reports_its_wrong_answers_unsettled() {
+    let faithful = SolverOptions {
+        circuit_lu_robustness: CircuitLuRobustness::BackendFaithful,
+        ..SolverOptions::default()
+    };
+    wrong_answers_are_reported("Circuit LU", options(RealSolverBackend::Klu), false);
+    wrong_answers_are_reported("unrefined Circuit LU", faithful, false);
+    wrong_answers_are_reported("faer", options(RealSolverBackend::Faer), false);
+    wrong_answers_are_reported("dense", options(RealSolverBackend::Klu), true);
+}
+
+fn wrong_answers_are_reported(name: &str, options: SolverOptions, dense: bool) {
+    let mut pattern: Vec<_> = (0..5).map(|node| (node, node, 0.0)).collect();
+    for (row, column) in [(0, 1), (1, 2), (2, 3), (3, 1), (0, 4)] {
+        pattern.extend([(row, column, 0.0), (column, row, 0.0)]);
+    }
+    let answer = 7.1 / (3.3 + 7.1);
+    let mut unreported = Vec::new();
+    let mut wrong = 0;
+    for step in 0..2000 {
+        let link = 1e15 * 1.02f64.powi(step % 500);
+        let other = link * (1.0 + Value::from(step / 5) * Value::EPSILON);
+        let mut matrix = StaticMatrix::from_triplets_with_options(5, 5, &pattern, options).unwrap();
+        // Node 0 is the source, node 1 the supply side of both links.
+        for (p, n, g) in [
+            (0, 1, 1.0 / 3.3),
+            (1, 2, other),
+            (2, 3, 1.0 / 432.9e3),
+            (3, 1, link),
+        ] {
+            matrix.add(p, p, g);
+            matrix.add(n, n, g);
+            matrix.add(p, n, -g);
+            matrix.add(n, p, -g);
+        }
+        matrix.add(2, 2, 1.0 / 7.1);
+        matrix.add(0, 4, 1.0);
+        matrix.add(4, 0, 1.0);
+        let mut solution = Vec::new();
+        let tolerance = 1e-3 * answer + 1e-6;
+        let rhs = [0.0, 0.0, 0.0, 0.0, 1.0];
+        let solved = if dense {
+            matrix.solve_dense(&rhs).map(|dense| solution = dense)
+        } else {
+            matrix.solve_newton_into(&rhs, &mut solution)
+        };
+        if solved.is_err()
+            || solution[1..4]
+                .iter()
+                .all(|voltage| (voltage - answer).abs() <= tolerance)
+        {
+            continue;
+        }
+        wrong += 1;
+        if !matrix.unsettled_correction().is_some_and(|unsettled| {
+            unsettled[1..4]
+                .iter()
+                .zip(&solution[1..4])
+                .any(|(moving, voltage)| *moving > 1e-3 * voltage.abs() + 1e-6)
+        }) {
+            unreported.push((link, other, solution));
+        }
+    }
+    assert!(wrong > 0, "{name}: no link left the solve wrong");
+    assert!(
+        unreported.is_empty(),
+        "{name}: {} of {wrong} wrong answers pass for settled, the first {:?}",
+        unreported.len(),
+        unreported[0]
+    );
+}
+
+/// Equal conductances tie node 0 to +1 V and node 1 to -1 V and both to node
+/// 2, so node 2 is at 0 V. One side is stamped in two parts, which leaves
+/// rounding there. Its first correction is as large as what it reads, and
+/// only the next one shows that the answer has settled.
+#[test]
+fn a_node_that_reads_only_rounding_is_settled() {
+    let pattern: Vec<_> = (0..9).map(|at| (at / 3, at % 3, 0.0)).collect();
+    for dense in [false, true] {
+        let mut rounded = 0;
+        for step in 1..200 {
+            let mut matrix = StaticMatrix::from_triplets_with_options(
+                3,
+                3,
+                &pattern,
+                options(RealSolverBackend::Faer),
+            )
+            .unwrap();
+            let (feed, tie) = (Value::from(step) / 7.0, 0.3 + Value::from(step) / 11.0);
+            for (node, tie) in [(0, tie), (1, 0.3 * tie), (1, 0.7 * tie)] {
+                matrix.add(node, node, tie);
+                matrix.add(2, 2, tie);
+                matrix.add(node, 2, -tie);
+                matrix.add(2, node, -tie);
+            }
+            matrix.add(0, 0, feed);
+            matrix.add(1, 1, feed);
+            let rhs = [feed, -feed, 0.0];
+            let mut solution = Vec::new();
+            if dense {
+                solution = matrix.solve_dense(&rhs).unwrap();
+            } else {
+                matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+            }
+            assert!(solution[2].abs() <= 1e-15, "{solution:?}");
+            rounded += usize::from(solution[2] != 0.0);
+            if let Some(unsettled) = matrix.unsettled_correction() {
+                assert!(
+                    unsettled.iter().all(|moving| *moving <= 1e-15),
+                    "{solution:?} moves by {unsettled:?}"
+                );
+            }
+        }
+        assert!(rounded > 0, "node 2 always read exactly zero");
+    }
+}
+
+#[test]
+fn extended_solves_answer_from_the_exact_sums_or_not_at_all() {
+    let mut matrix = linked_divider_matrix();
+    matrix.extend_unsettled_solves();
+    let mut solution = Vec::new();
+    for exponent in 9..=23 {
+        for mantissa in [1.0, 1.37, 2.9, 6.1] {
+            let link = mantissa * 10f64.powi(exponent);
+            let rhs = stamp_linked_divider(&mut matrix, link);
+            matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+            assert!(!misses_the_divider(&solution), "{link:e} S: {solution:?}");
+            assert!(matrix.unsettled_correction().is_none_or(|moving| {
+                moving.iter().all(|moving| *moving <= 1e-3 * 0.6875 + 1e-6)
+            }));
+        }
+    }
+    // The sums of a pair of doubles lose the resistors here too.
+    let rhs = stamp_linked_divider(&mut matrix, 1.37e37);
+    assert!(
+        matrix.solve_newton_into(&rhs, &mut solution).is_err()
+            || matrix.unsettled_correction().is_some(),
+        "{solution:?}"
+    );
+    // Values written past the stamps have no exact sums to answer from.
+    let rhs = stamp_linked_divider(&mut matrix, 1.37e20);
+    matrix.values_mut();
+    assert!(
+        matrix.solve_newton_into(&rhs, &mut solution).is_err()
+            || matrix.unsettled_correction().is_some(),
+        "{solution:?}"
+    );
+}
+
+/// Nodes that nothing ties to the rest stay singular in extended precision.
+#[test]
+fn extended_solves_leave_a_floating_cluster_singular() {
+    let mut matrix = linked_divider_matrix();
+    matrix.extend_unsettled_solves();
+    matrix.clear_values();
+    for (p, n, g) in [(0, 1, 1e3), (1, 2, 1.0 / 3.0), (2, 0, 1.0 / 7.0)] {
+        matrix.add(p, p, g);
+        matrix.add(n, n, g);
+        matrix.add(p, n, -g);
+        matrix.add(n, p, -g);
+    }
+    let mut solution = Vec::new();
+    assert!(
+        matrix
+            .solve_newton_into(&[1e-3, 0.0, 0.0], &mut solution)
+            .is_err()
+            || matrix.unsettled_correction().is_some(),
+        "{solution:?}"
+    );
 }
 
 #[test]

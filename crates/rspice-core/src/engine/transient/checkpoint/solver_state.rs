@@ -8,10 +8,12 @@ use rspice_matrix::{
 };
 
 /// The remainder trackings in their wire order.
-const REMAINDER_TRACKINGS: [RemainderTracking; 3] = [
+const REMAINDER_TRACKINGS: [RemainderTracking; 5] = [
     RemainderTracking::FirstAssembly,
     RemainderTracking::Off,
     RemainderTracking::Latched,
+    RemainderTracking::Extended,
+    RemainderTracking::Measured,
 ];
 
 fn write_indices<T: std::fmt::Display>(

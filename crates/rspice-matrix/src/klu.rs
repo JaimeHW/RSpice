@@ -84,7 +84,7 @@ const REFACTOR_PIVOT_TOL: Value = 1e-8;
 /// sums can then move the solution by more than `eps / 1e-12`, about 2e-4
 /// relative, a fifth of SPICE's default RELTOL: a cluster of 10 mOhm links
 /// held by picosiemens otherwise settles 0.7% off.
-const CANCELLED_PIVOT_RATIO: Value = 1e-12;
+pub(crate) const CANCELLED_PIVOT_RATIO: Value = 1e-12;
 
 /// Reciprocal pivot growth below `sqrt(eps)` marks a pivot sequence that
 /// threshold pivoting chose to the factors' numerical damage.

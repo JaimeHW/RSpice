@@ -302,6 +302,7 @@ pub struct SolverMark {
     pivot_searches: u64,
     replays_pivots: bool,
     remainders: RemainderTracking,
+    found_singular_system: bool,
 }
 
 impl SolverMark {
@@ -494,6 +495,14 @@ pub struct StaticMatrix {
     /// but keeping its buffer makes even ill-scaled repeated solves allocation
     /// free after the first accepted system.
     klu_correction_scratch: Vec<Value>,
+    /// See [`Self::unsettled_correction`]; empty when the last solve settled.
+    unsettled_correction: Vec<Value>,
+    /// Whether a real solve has failed on a singular system.
+    found_singular_system: bool,
+    /// Whether `values` and `values_lo` together are the exact sums of every
+    /// stamp since the values were last cleared: false where part of the
+    /// assembly was not tracked, or its remainders were dropped.
+    holds_exact_sums: bool,
     /// The positions [`Self::add`] found in the last assembly of the live
     /// values and of a probe's, in call order.
     add_sequences: [AddSequence; 2],
@@ -594,6 +603,20 @@ pub enum RemainderTracking {
     /// backward-error certificate: kept from then on, so the next assembly
     /// is refined from its stamps' exact sums.
     Latched,
+    /// Kept as while latched, and read by the solves in extended precision
+    /// that [`StaticMatrix::extend_unsettled_solves`] asked for.
+    Extended,
+    /// Kept only to measure the answers of an elimination that does not
+    /// refine them. Every other reader takes the rounded sums, as while off.
+    Measured,
+}
+
+impl RemainderTracking {
+    fn keep_for_measurement(&mut self) {
+        if *self == Self::Off {
+            *self = Self::Measured;
+        }
+    }
 }
 
 /// End the first assembly's remainder tracking after a solve that did not
@@ -602,6 +625,25 @@ fn end_first_assembly_remainders(remainders: &mut RemainderTracking, values_lo: 
     if *remainders == RemainderTracking::FirstAssembly {
         *remainders = RemainderTracking::Off;
         values_lo.fill(0.0);
+    }
+}
+
+/// Keep the stamps' remainders for a solve that needs them and for those after
+/// it. Where they were kept only to measure answers, this first one goes by the
+/// rounded sums, as it does where none were kept.
+fn latch_remainders(
+    remainders: &mut RemainderTracking,
+    values_lo: &mut [Value],
+    holds_exact_sums: &mut bool,
+) {
+    match *remainders {
+        RemainderTracking::Extended => {}
+        RemainderTracking::Measured => {
+            values_lo.fill(0.0);
+            *holds_exact_sums = false;
+            *remainders = RemainderTracking::Latched;
+        }
+        _ => *remainders = RemainderTracking::Latched,
     }
 }
 
@@ -665,6 +707,8 @@ struct ProbeValuesGuard<'a> {
     saved_values_lo: Option<Vec<Value>>,
     /// Whether the matrix kept remainders when the probe began.
     tracked_remainders: bool,
+    /// [`StaticMatrix::holds_exact_sums`] of the values around the probe.
+    outer_exact_sums: bool,
     rhs: Option<Vec<Value>>,
     /// The add sequence the assembly around the probe follows.
     outer_add_sequence: usize,
@@ -687,6 +731,7 @@ impl Drop for ProbeValuesGuard<'_> {
                 self.matrix.values_lo.fill(0.0);
             }
         }
+        self.matrix.holds_exact_sums = self.outer_exact_sums && self.matrix.tracks_remainders();
         self.matrix.probe_rhs = self.rhs.take();
     }
 }
@@ -1700,6 +1745,104 @@ fn stamped_system_scale(
     }
 }
 
+/// The corrections successive refinements gave the unknowns of one answer.
+///
+/// They bound the error only where they shrink, as the terms of a geometric
+/// series do. A pivot that came out too large by a factor of a million
+/// answers a millionth of the voltage and corrects it by as little every
+/// time, so an unknown whose correction never halved, the first one against
+/// the answer itself, is infinitely far from settled. Comparing a later one
+/// against the answer would not do: a few useless corrections add up to
+/// several times the next.
+struct CorrectionTrail {
+    /// The unrefined answer and every correction since, kept or undone.
+    position: Vec<Value>,
+    /// The magnitude of the last correction, at first of the answer itself.
+    last: Vec<Value>,
+    /// Whether a correction was at most half the one before it.
+    shrank: Vec<bool>,
+}
+
+impl CorrectionTrail {
+    fn from_unrefined(solution: &[Value]) -> Self {
+        Self {
+            position: solution.to_vec(),
+            last: solution.iter().map(|value| value.abs()).collect(),
+            shrank: vec![false; solution.len()],
+        }
+    }
+
+    /// Take the next correction, and say whether it was the first to shrink
+    /// for some unknown.
+    fn follow(&mut self, correction: &[Value]) -> bool {
+        let mut another_shrank = false;
+        for (((position, last), shrank), delta) in self
+            .position
+            .iter_mut()
+            .zip(&mut self.last)
+            .zip(&mut self.shrank)
+            .zip(correction)
+        {
+            if !*shrank && delta.abs() <= 0.5 * *last {
+                *shrank = true;
+                another_shrank = true;
+            }
+            *last = delta.abs();
+            *position += delta;
+        }
+        another_shrank
+    }
+
+    /// Leave in `unsettled` how far each unknown of the returned `solution`
+    /// lies from where the corrections take it: empty where that is rounding.
+    /// `correct` solves for the correction of the answer it is given.
+    ///
+    /// A voltage that is zero but for rounding is corrected by as much as it
+    /// reads and by far less the next time, so the corrections are followed
+    /// for as long as each is the first to shrink for some unknown.
+    fn measure(
+        mut self,
+        solution: &[Value],
+        mut correct: impl FnMut(&[Value], &mut Vec<Value>) -> bool,
+        unsettled: &mut Vec<Value>,
+    ) {
+        unsettled.clear();
+        let mut correction = Vec::with_capacity(solution.len());
+        while self.shrank.contains(&false) {
+            if !correct(&self.position, &mut correction)
+                || !correction.iter().all(|value| value.is_finite())
+            {
+                unsettled.resize(solution.len(), Value::INFINITY);
+                return;
+            }
+            if !self.follow(&correction) {
+                break;
+            }
+        }
+        unsettled.extend(
+            self.position
+                .iter()
+                .zip(&self.last)
+                .zip(&self.shrank)
+                .zip(solution)
+                .map(|(((position, last), shrank), value)| {
+                    if *shrank {
+                        last.max((position - value).abs())
+                    } else {
+                        Value::INFINITY
+                    }
+                }),
+        );
+        if unsettled
+            .iter()
+            .zip(solution)
+            .all(|(moving, value)| *moving <= Value::EPSILON * value.abs())
+        {
+            unsettled.clear();
+        }
+    }
+}
+
 /// Iteratively refine a Circuit-LU solution whose factors lost digits to
 /// cancellation (see [`crate::KluSolver::pivots_lost_digits`]).
 ///
@@ -1722,7 +1865,9 @@ fn stamped_system_scale(
 /// corrects a cancelled equation, whose residual can lie far below the
 /// rounding of the others. The fixed magnitudes refuse a step that stays
 /// backward stable only by inflating the solution. Returns the steps kept
-/// and the last componentwise correction.
+/// and the last componentwise correction, and leaves in `unsettled` what
+/// [`CorrectionTrail::measure`] finds of the answer it stopped at: empty once
+/// the corrections reached the rounding unit.
 #[allow(clippy::too_many_arguments)]
 fn refine_cancelled_solution(
     backend: &mut crate::KluSolver,
@@ -1737,6 +1882,7 @@ fn refine_cancelled_solution(
     correction: &mut Vec<Value>,
     previous: &mut Vec<Value>,
     scale: &mut Vec<Value>,
+    unsettled: &mut Vec<Value>,
     operation: RealSolveOp,
 ) -> (usize, Value) {
     const MAX_STEPS: usize = 30;
@@ -1770,18 +1916,24 @@ fn refine_cancelled_solution(
                 })
         })
     };
+    unsettled.clear();
     let Some(mut kept_residual) = scaled_residual(solution, residual) else {
+        unsettled.resize(solution.len(), Value::INFINITY);
         return (0, Value::INFINITY);
     };
+    let mut trail = CorrectionTrail::from_unrefined(solution);
     let mut last = Value::INFINITY;
-    for step in 0..MAX_STEPS {
+    let mut steps = 0;
+    while steps < MAX_STEPS {
         let solved = match backend_operation {
             RealSolveOp::Normal => backend.solve(residual, correction),
             RealSolveOp::Transpose => backend.solve_transpose(residual, correction),
         };
         if solved.is_err() || !correction.iter().all(|value| value.is_finite()) {
-            return (step, last);
+            unsettled.resize(solution.len(), Value::INFINITY);
+            return (steps, last);
         }
+        trail.follow(correction);
         previous.clear();
         previous.extend_from_slice(solution);
         let mut relative: Value = 0.0;
@@ -1793,22 +1945,77 @@ fn refine_cancelled_solution(
         }
         if !relative.is_finite() || relative >= last {
             solution.copy_from_slice(previous);
-            return (step, last);
+            break;
         }
         match scaled_residual(solution, residual) {
             Some(refined) if refined <= kept_residual + Value::EPSILON => kept_residual = refined,
             _ => {
                 solution.copy_from_slice(previous);
-                return (step, last);
+                break;
             }
         }
+        steps += 1;
         let improved = relative < MIN_IMPROVEMENT_FACTOR * last;
         last = relative;
-        if relative <= Value::EPSILON || !improved {
-            return (step + 1, last);
+        if relative <= Value::EPSILON {
+            return (steps, last);
+        }
+        if !improved {
+            break;
         }
     }
-    (MAX_STEPS, last)
+    trail.measure(
+        solution,
+        |answer, correction| {
+            scaled_residual(answer, residual).is_some()
+                && match backend_operation {
+                    RealSolveOp::Normal => backend.solve(residual, correction),
+                    RealSolveOp::Transpose => backend.solve_transpose(residual, correction),
+                }
+                .is_ok()
+        },
+        unsettled,
+    );
+    (steps, last)
+}
+
+/// Leave in `unsettled` how far `solution`, an answer returned as `backend`'s
+/// factors gave it, lies from the stamps' exact sums. See
+/// [`CorrectionTrail::measure`].
+#[allow(clippy::too_many_arguments)]
+fn measure_unrefined_solution(
+    backend: &mut crate::KluSolver,
+    backend_operation: RealSolveOp,
+    csc: &SymbolicSparseColMat<usize>,
+    residual_layout: &ResidualLayout,
+    values: &[Value],
+    values_lo: &[Value],
+    rhs: &[Value],
+    solution: &[Value],
+    residual: &mut Vec<Value>,
+    unsettled: &mut Vec<Value>,
+    operation: RealSolveOp,
+) {
+    CorrectionTrail::from_unrefined(solution).measure(
+        solution,
+        |answer, correction| {
+            stamped_system_residual(
+                csc,
+                residual_layout,
+                values,
+                values_lo,
+                answer,
+                rhs,
+                residual,
+                operation,
+            ) && match backend_operation {
+                RealSolveOp::Normal => backend.solve(residual, correction),
+                RealSolveOp::Transpose => backend.solve_transpose(residual, correction),
+            }
+            .is_ok()
+        },
+        unsettled,
+    );
 }
 
 /// One real linear system, as the certificate and the refinement read it.
@@ -1858,12 +2065,16 @@ impl RealSystem<'_> {
     /// Solve the system with fresh factors of its values and refine the
     /// answer: `solution` is then the best candidate they give, and its
     /// backward error is returned. `None` when they give no finite candidate.
+    /// `unsettled` says how far they left that candidate from settled, as it
+    /// does in [`refine_cancelled_solution`].
     fn solve_with_fresh_factors(
         &self,
         backend: &mut crate::KluSolver,
         solution: &mut Vec<Value>,
+        unsettled: &mut Vec<Value>,
         scratch: &mut RefinementScratch<'_>,
     ) -> Option<BackwardError> {
+        unsettled.clear();
         backend.solve(self.rhs, solution).ok()?;
         if backend.fresh_pivots_lost_digits() {
             refine_cancelled_solution(
@@ -1879,6 +2090,7 @@ impl RealSystem<'_> {
                 scratch.correction,
                 scratch.gross,
                 scratch.compensation,
+                unsettled,
                 self.operation,
             );
         }
@@ -2657,6 +2869,9 @@ impl StaticMatrix {
             residual_row_nnz_scratch: Vec::new(),
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
+            unsettled_correction: Vec::new(),
+            found_singular_system: false,
+            holds_exact_sums: false,
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
@@ -2695,11 +2910,13 @@ impl StaticMatrix {
         // The probe assembles its zeroed values from the start.
         let outer_add_sequence = std::mem::replace(&mut self.add_sequence, PROBE_ADD_SEQUENCE);
         self.add_sequences[PROBE_ADD_SEQUENCE].cursor = 0;
+        let outer_exact_sums = std::mem::replace(&mut self.holds_exact_sums, tracked_remainders);
         let mut guard = ProbeValuesGuard {
             matrix: self,
             saved_values: Some(scratch),
             saved_values_lo: Some(scratch_lo),
             tracked_remainders,
+            outer_exact_sums,
             rhs: Some(rhs),
             outer_add_sequence,
         };
@@ -2844,6 +3061,9 @@ impl StaticMatrix {
             residual_row_nnz_scratch: Vec::new(),
             block_acceptance_scratch: Vec::new(),
             klu_correction_scratch: Vec::new(),
+            unsettled_correction: Vec::new(),
+            found_singular_system: false,
+            holds_exact_sums: false,
             add_sequences: Default::default(),
             add_sequence: LIVE_ADD_SEQUENCE,
             stamping_error: None,
@@ -2969,6 +3189,8 @@ impl StaticMatrix {
         self.klu_oriented_values = restored.klu_oriented_values;
         self.remainders = checkpoint.remainders;
         self.pivot_searches += 1;
+        self.holds_exact_sums = false;
+        self.unsettled_correction.clear();
         if !self.tracks_remainders() {
             self.values_lo.fill(0.0);
         }
@@ -2981,6 +3203,7 @@ impl StaticMatrix {
             pivot_searches: self.pivot_searches,
             replays_pivots: (self.klu.as_ref()).is_some_and(crate::KluSolver::replays_pivots),
             remainders: self.remainders,
+            found_singular_system: self.found_singular_system,
         }
     }
 
@@ -3003,6 +3226,7 @@ impl StaticMatrix {
             self.values_lo.fill(0.0);
         }
         self.pivot_searches = mark.pivot_searches;
+        self.found_singular_system = mark.found_singular_system;
         Ok(())
     }
 
@@ -3014,6 +3238,7 @@ impl StaticMatrix {
     pub fn clear_values(&mut self) {
         self.add_sequences[self.add_sequence].cursor = 0;
         self.values.fill(0.0);
+        self.holds_exact_sums = self.tracks_remainders();
         if self.tracks_remainders() {
             self.values_lo.fill(0.0);
         }
@@ -3069,11 +3294,12 @@ impl StaticMatrix {
     }
 
     /// Whether a Newton correction's residual reads the stamps' remainders:
-    /// while the matrix keeps them, except under the backend-faithful
-    /// profile, whose solves never read them either.
+    /// while the matrix keeps them for its solves, except under the
+    /// backend-faithful profile, whose solves never read them either.
     #[inline]
     fn residual_reads_remainders(&self) -> bool {
         self.tracks_remainders()
+            && self.remainders != RemainderTracking::Measured
             && self.solver_options.circuit_lu_robustness != CircuitLuRobustness::BackendFaithful
     }
 
@@ -3103,6 +3329,7 @@ impl StaticMatrix {
     /// Drop the stamps' rounding remainders before raw value access.
     #[inline]
     fn drop_remainders(&mut self) {
+        self.holds_exact_sums = false;
         if self.tracks_remainders() {
             self.values_lo.fill(0.0);
         }
@@ -3461,6 +3688,7 @@ impl StaticMatrix {
         stamp(self);
         self.remainders = kept;
         let remainders = self.values_lo.clone();
+        self.holds_exact_sums = false;
         self.values_lo.fill(0.0);
         (self.values.clone(), remainders)
     }
@@ -3470,8 +3698,12 @@ impl StaticMatrix {
     /// later. Unlike [`Self::values_mut`], reading through it keeps the
     /// remainders; a caller that writes values writes their remainders too,
     /// zero where it has none.
+    ///
+    /// What the caller writes is no longer known to be exact sums, until it
+    /// says so through [`Self::vouch_for_exact_sums`].
     #[inline]
     pub fn values_and_remainders_mut(&mut self) -> (&mut [Value], Option<&mut [Value]>) {
+        self.holds_exact_sums = false;
         let remainders = self
             .tracks_remainders()
             .then_some(self.values_lo.as_mut_slice());
@@ -4740,9 +4972,55 @@ impl StaticMatrix {
     /// The partial-pivot factors of [`Self::solve_newton_into`] depend on the
     /// iterates they followed, which a [`StaticMatrixSolverCheckpoint`] does
     /// not record. A caller that captures one closes the solve first, in every
-    /// run, so that a restored run and an uninterrupted one solve alike.
+    /// run, so that a restored run and an uninterrupted one solve alike. What
+    /// the solve's last answer lacked is forgotten with them.
     pub fn close_newton_solve(&mut self) {
         self.partial_pivots = None;
+        self.unsettled_correction.clear();
+    }
+
+    /// How far the last real solve's answer was still moving when its
+    /// refinement stopped, unknown by unknown; `None` once it settled.
+    ///
+    /// Factors whose pivots lost their digits to cancellation refine the
+    /// answer only while each correction is a fraction of the one before.
+    /// Where a pivot is all rounding, they are not, and the answer they stop
+    /// at can be wrong by its own size: two diodes of 1e13 S that tie a node
+    /// to 1 mS of load. Its residual is the rounding of the 1e13 S terms, so
+    /// neither the backward-error certificate nor a residual test sees it.
+    /// Such an unknown reads infinity here, however little it moved last.
+    /// A caller that needs the answer to a tolerance must hold this to it.
+    pub fn unsettled_correction(&self) -> Option<&[Value]> {
+        (!self.unsettled_correction.is_empty()).then_some(&self.unsettled_correction)
+    }
+
+    /// From now on, answer a real solve whose refinement does not settle, or
+    /// whose factorization finds the system singular, by elimination in
+    /// extended precision on the stamps' exact sums.
+    ///
+    /// The work is cubic in the order and the storage dense, so only a caller
+    /// that found such an answer short of its tolerance on a small system
+    /// asks for it. A system that is singular in the exact sums stays so.
+    pub fn extend_unsettled_solves(&mut self) {
+        self.holds_exact_sums &= self.tracks_remainders();
+        self.remainders = RemainderTracking::Extended;
+    }
+
+    /// Whether a real solve has failed on a singular system.
+    pub fn found_singular_system(&self) -> bool {
+        self.found_singular_system
+    }
+
+    /// Whether [`Self::extend_unsettled_solves`] is in force.
+    pub fn extends_unsettled_solves(&self) -> bool {
+        self.remainders == RemainderTracking::Extended
+    }
+
+    /// Say that the values and remainders written through
+    /// [`Self::values_and_remainders_mut`] are together the exact sums of
+    /// every stamp, which an extended solve needs.
+    pub fn vouch_for_exact_sums(&mut self) {
+        self.holds_exact_sums = self.tracks_remainders();
     }
 
     /// Newton linear solves that returned an uncertified candidate.
@@ -4770,7 +5048,37 @@ impl StaticMatrix {
         factorization: FactorizationRequest,
         miss: CertificateMiss,
     ) -> Result<(), SolverError> {
+        let solved = self.solve_sparse_real_into(rhs, solution, factorization, miss);
+        // A solve that ended the first assembly's tracking zeroed what the
+        // sums had rounded away.
+        self.holds_exact_sums &= self.tracks_remainders();
+        let singular = matches!(solved, Err(SolverError::SingularMatrix));
+        self.found_singular_system |= singular;
+        if self.extends_unsettled_solves()
+            && self.holds_exact_sums
+            && (singular || !self.unsettled_correction.is_empty())
+            && let Ok(extended) = self.solve_dense_from_exact_sums(rhs)
+        {
+            log::debug!(
+                "Solved a system of {} unknowns in extended precision after its pivots lost their digits to cancellation",
+                self.nrows
+            );
+            *solution = extended;
+            self.unsettled_correction.clear();
+            return Ok(());
+        }
+        solved
+    }
+
+    fn solve_sparse_real_into(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        factorization: FactorizationRequest,
+        miss: CertificateMiss,
+    ) -> Result<(), SolverError> {
         let n = self.nrows;
+        self.unsettled_correction.clear();
         self.check_stamping_error()?;
 
         if n != rhs.len() || self.ncols != rhs.len() {
@@ -4812,6 +5120,14 @@ impl StaticMatrix {
             }
         }
 
+        // The answer is measured against the stamps' exact sums, so they are
+        // kept for it from then on. A system without an answer, as one
+        // singular without the nodal floor is, leaves the tracking alone.
+        let tracking = self.remainders;
+        if tracking == RemainderTracking::FirstAssembly {
+            self.remainders = RemainderTracking::Measured;
+        }
+        self.remainders.keep_for_measurement();
         let started = phase_clock(self.phase_times.is_some());
         let solved = self.solve_faer_operation_into_with_floors(
             rhs,
@@ -4820,6 +5136,14 @@ impl StaticMatrix {
             None,
             miss,
         );
+        if solved.is_ok() {
+            self.measure_correction(rhs, solution, |matrix, residual, correction| {
+                matrix.correct_on_faer_factors(residual, correction)
+            });
+        } else {
+            self.remainders = tracking;
+            end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        }
         if let Some(times) = self.phase_times.as_mut() {
             // A fallback after Circuit LU refused is part of certifying the
             // answer; the configured faer backend's solve is its factor.
@@ -4831,6 +5155,76 @@ impl StaticMatrix {
             }
         }
         solved
+    }
+
+    /// Solve for the correction of the answer the faer factors at hand gave.
+    /// The caller judges it, so it carries no certificate of its own.
+    fn correct_on_faer_factors(
+        &mut self,
+        residual: &[Value],
+        correction: &mut Vec<Value>,
+    ) -> Result<(), SolverError> {
+        let Some(ws) = self.lu.as_mut().filter(|ws| !ws.factored_values.is_empty()) else {
+            return Err(SolverError::SingularMatrix);
+        };
+        let scaled = ws.rhs.col_as_slice_mut(0);
+        for ((scaled, value), scale) in scaled.iter_mut().zip(residual).zip(&ws.row_scale) {
+            *scaled = value * scale;
+        }
+        // INVARIANT: see `solve_faer_operation_into_with_floors`. A non-empty
+        // value cache proves this workspace contains a successful
+        // factorization.
+        sparse_lu::LuRef::new_unchecked(&ws.symbolic, &ws.numeric).solve_in_place_with_conj(
+            Conj::No,
+            ws.rhs.as_mut(),
+            get_global_parallelism(),
+            MemStack::new(&mut ws.solve_mem),
+        );
+        correction.clear();
+        correction.extend(
+            ws.rhs
+                .col_as_slice(0)
+                .iter()
+                .zip(&ws.col_scale)
+                .map(|(value, scale)| value * scale),
+        );
+        Ok(())
+    }
+
+    /// Leave in [`Self::unsettled_correction`] how far `solution`, an answer
+    /// returned as its elimination gave it, lies from the stamps' exact sums.
+    /// `solve` answers the same system by the same elimination.
+    ///
+    /// Circuit LU refuses a pivot that is all rounding. Faer and the dense
+    /// elimination divide by it, and the backward error they certify does not
+    /// see the answer that makes. The corrections do: a pivot off by a factor
+    /// leaves the residual of the stamps' sums off by as much. Faer does not
+    /// show its pivots, so each of its answers is measured.
+    fn measure_correction(
+        &mut self,
+        rhs: &[Value],
+        solution: &[Value],
+        mut solve: impl FnMut(&mut Self, &[Value], &mut Vec<Value>) -> Result<(), SolverError>,
+    ) {
+        let mut residual = Vec::with_capacity(self.nrows);
+        let mut unsettled = std::mem::take(&mut self.unsettled_correction);
+        CorrectionTrail::from_unrefined(solution).measure(
+            solution,
+            |answer, correction| {
+                stamped_system_residual(
+                    &self.csc,
+                    &self.residual_layout,
+                    &self.values,
+                    &self.values_lo,
+                    answer,
+                    rhs,
+                    &mut residual,
+                    RealSolveOp::Normal,
+                ) && solve(self, &residual, correction).is_ok()
+            },
+            &mut unsettled,
+        );
+        self.unsettled_correction = unsettled;
     }
 
     /// Form the Newton correction right-hand side `b - A*x` without changing
@@ -5294,10 +5688,16 @@ impl StaticMatrix {
             ordinary.discard_factors();
         }
         self.klu_factored_values.clear();
+        // Each solve below reports how far its own answer is from settled; a
+        // candidate that stands takes its report back.
+        let kept_unsettled = std::mem::take(&mut self.unsettled_correction);
         let mut fresh = Vec::new();
         if let Some(error) = self.solve_with_partial_pivots(rhs, &mut fresh) {
             let error = match candidate {
-                Some(kept) if kept.acceptance_ratio <= error.acceptance_ratio => kept,
+                Some(kept) if kept.acceptance_ratio <= error.acceptance_ratio => {
+                    self.unsettled_correction = kept_unsettled;
+                    kept
+                }
                 _ => {
                     *solution = fresh;
                     error
@@ -5319,6 +5719,7 @@ impl StaticMatrix {
         };
         // A finite candidate stands when the rebuilt factors do no better.
         if !matches!(rebuilt, Ok(OrdinaryPivots::Answered)) {
+            self.unsettled_correction = kept_unsettled;
             self.record_newton_candidate(kept);
         } else if componentwise_backward_error_with_layout(
             &self.csc,
@@ -5335,14 +5736,24 @@ impl StaticMatrix {
         .is_ok_and(|error| error.acceptance_ratio < kept.acceptance_ratio)
         {
             *solution = fresh;
+        } else {
+            self.unsettled_correction = kept_unsettled;
         }
         Ok(true)
+    }
+
+    fn latch_remainders(&mut self) {
+        latch_remainders(
+            &mut self.remainders,
+            &mut self.values_lo,
+            &mut self.holds_exact_sums,
+        );
     }
 
     /// Note what a Newton iteration was handed: a miss of the certificate is
     /// counted, and keeps the stamps' remainders for the next assembly.
     fn record_newton_candidate(&mut self, error: BackwardError) {
-        self.remainders = RemainderTracking::Latched;
+        self.latch_remainders();
         if !error.accepted() {
             self.newton_certificate_misses.record(error, self.nrows);
         }
@@ -5350,12 +5761,17 @@ impl StaticMatrix {
 
     /// Solve a Newton iteration's system with [`PartialPivotLu`] and return
     /// the candidate's backward error. `None`, with those factors out of
-    /// charge, when they cannot factor it or give no finite candidate.
+    /// charge, when they cannot factor it or give no finite candidate. Leaves
+    /// [`Self::unsettled_correction`] of that candidate.
     fn solve_with_partial_pivots(
         &mut self,
         rhs: &[Value],
         solution: &mut Vec<Value>,
     ) -> Option<BackwardError> {
+        self.unsettled_correction.clear();
+        if self.remainders == RemainderTracking::Measured {
+            self.latch_remainders();
+        }
         let partial = self.partial_pivots.as_mut()?;
         let timing = self.phase_times.is_some();
         let started = phase_clock(timing);
@@ -5383,6 +5799,7 @@ impl StaticMatrix {
             system.solve_with_fresh_factors(
                 factors,
                 solution,
+                &mut self.unsettled_correction,
                 &mut RefinementScratch {
                     residual: &mut self.residual_scratch,
                     gross: &mut self.residual_gross_scratch,
@@ -5403,7 +5820,8 @@ impl StaticMatrix {
     /// `any_pivots` says that the caller has other factors for a Newton
     /// iterate these do not suit: they then give the iterate up where they
     /// would otherwise rebuild with maximum partial pivots, whose fill in
-    /// this column order has no useful bound.
+    /// this column order has no useful bound. Leaves
+    /// [`Self::unsettled_correction`] of the solution.
     fn solve_with_ordinary_pivots(
         &mut self,
         rhs: &[Value],
@@ -5413,6 +5831,7 @@ impl StaticMatrix {
         miss: CertificateMiss,
         any_pivots: bool,
     ) -> Result<OrdinaryPivots, SolverError> {
+        self.unsettled_correction.clear();
         let Self {
             nrows,
             csc,
@@ -5420,6 +5839,7 @@ impl StaticMatrix {
             values,
             values_lo,
             remainders,
+            holds_exact_sums,
             klu,
             team,
             klu_factored_values,
@@ -5430,6 +5850,7 @@ impl StaticMatrix {
             residual_compensation_scratch,
             residual_row_nnz_scratch,
             klu_correction_scratch,
+            unsettled_correction,
             pivot_searches,
             newton_certificate_misses,
             phase_times,
@@ -5559,9 +5980,27 @@ impl StaticMatrix {
         // A pivot that lost its digits leaves an error no residual test sees,
         // and Newton cycles on it or settles on an operating point the stamps
         // do not describe. The backend-faithful profile returns the backend's
-        // own answer, as Xyce does, and Newton follows Xyce's path with it.
-        if !faithful && backend.pivots_lost_digits(factor_values) {
-            *remainders = RemainderTracking::Latched;
+        // own answer, as Xyce does, and Newton follows Xyce's path with it: it
+        // is measured, for the test that accepts an iterate, and not refined.
+        let lost_digits = backend.pivots_lost_digits(factor_values);
+        if lost_digits {
+            latch_remainders(remainders, values_lo, holds_exact_sums);
+        }
+        if faithful && lost_digits {
+            measure_unrefined_solution(
+                backend,
+                backend_operation,
+                csc,
+                residual_layout,
+                values,
+                values_lo,
+                rhs,
+                solution,
+                residual_scratch,
+                unsettled_correction,
+                operation,
+            );
+        } else if lost_digits {
             let (steps, correction) = refine_cancelled_solution(
                 backend,
                 backend_operation,
@@ -5575,6 +6014,7 @@ impl StaticMatrix {
                 klu_correction_scratch,
                 residual_gross_scratch,
                 residual_compensation_scratch,
+                unsettled_correction,
                 operation,
             );
             log::debug!(
@@ -5633,7 +6073,7 @@ impl StaticMatrix {
         if backward_error.accepted() {
             return Ok(OrdinaryPivots::Answered);
         }
-        *remainders = RemainderTracking::Latched;
+        latch_remainders(remainders, values_lo, holds_exact_sums);
         let mut candidate_error = backward_error;
 
         // KLU's unscaled factors are substantially faster on the ordinary
@@ -5753,11 +6193,12 @@ impl StaticMatrix {
                     rhs,
                     operation,
                 };
-                let mut fresh = Vec::new();
+                let (mut fresh, mut unsettled) = (Vec::new(), Vec::new());
                 if repivoted.is_ok()
                     && let Some(error) = system.solve_with_fresh_factors(
                         backend,
                         &mut fresh,
+                        &mut unsettled,
                         &mut RefinementScratch {
                             residual: residual_scratch,
                             gross: residual_gross_scratch,
@@ -5769,6 +6210,7 @@ impl StaticMatrix {
                     && error.acceptance_ratio < candidate_error.acceptance_ratio
                 {
                     *solution = fresh;
+                    *unsettled_correction = unsettled;
                     candidate_error = error;
                 }
                 return Ok(if candidate_error.accepted() {
@@ -5805,6 +6247,22 @@ impl StaticMatrix {
                 && repivoted_error.acceptance_ratio < candidate_error.acceptance_ratio
             {
                 solution.copy_from_slice(klu_correction_scratch);
+                unsettled_correction.clear();
+                if backend.fresh_pivots_lost_digits() {
+                    measure_unrefined_solution(
+                        backend,
+                        backend_operation,
+                        csc,
+                        residual_layout,
+                        values,
+                        values_lo,
+                        rhs,
+                        solution,
+                        residual_scratch,
+                        unsettled_correction,
+                        operation,
+                    );
+                }
                 if repivoted_error.accepted() {
                     return Ok(OrdinaryPivots::Answered);
                 }
@@ -5819,7 +6277,8 @@ impl StaticMatrix {
     ///
     /// This is used as a high-stability fallback for small linear systems with
     /// strong transformer/coupling fill-in where sparse LU can become noisy.
-    pub fn solve_dense(&self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
+    /// Like the sparse solves it leaves [`Self::unsettled_correction`].
+    pub fn solve_dense(&mut self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
         self.check_stamping_error()?;
         if self.nrows != rhs.len() || self.ncols != rhs.len() {
             return Err(SolverError::InvalidCircuit(format!(
@@ -5830,8 +6289,17 @@ impl StaticMatrix {
             )));
         }
 
-        let solution = solve_gauss(self.to_dense_real(), rhs.to_vec())?;
-        self.certify_dense_solution(rhs, solution)
+        self.unsettled_correction.clear();
+        let factors = DenseFactors::eliminate(self.to_dense_real(), rhs.len())?;
+        let solution = self.certify_dense_solution(rhs, factors.solve(rhs.to_vec())?)?;
+        if factors.lost_digits {
+            self.remainders.keep_for_measurement();
+            self.measure_correction(rhs, &solution, |_, residual, correction| {
+                *correction = factors.solve(residual.to_vec())?;
+                Ok(())
+            });
+        }
+        Ok(solution)
     }
 
     /// Certify a dense solution of `A*x = b` against the original sparse
@@ -5918,6 +6386,25 @@ impl StaticMatrix {
     /// backend: the O(n^3) work and dense storage are appropriate only after
     /// the production sparse solve reports that its result is inaccurate.
     pub fn solve_dense_extended(&self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
+        self.solve_dense_extended_with(rhs, None)
+    }
+
+    /// [`Self::solve_dense_extended`] on the stamps' exact sums.
+    ///
+    /// A pair of doubles carries each sum to the square of the rounding unit,
+    /// so a pivot needs the margin over that which
+    /// [`crate::KluSolver::pivots_lost_digits`] asks of one over the rounding
+    /// unit itself. Below it the stamps no longer say what the pivot is, and
+    /// the system is refused as singular.
+    fn solve_dense_from_exact_sums(&self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
+        self.solve_dense_extended_with(rhs, Some(&self.values_lo))
+    }
+
+    fn solve_dense_extended_with(
+        &self,
+        rhs: &[Value],
+        values_lo: Option<&[Value]>,
+    ) -> Result<Vec<Value>, SolverError> {
         use qd::Quad;
 
         self.check_stamping_error()?;
@@ -5954,16 +6441,34 @@ impl StaticMatrix {
         let row_idx = self.csc.row_idx();
         for col in 0..n {
             for index in col_ptr[col]..col_ptr[col + 1] {
-                dense[row_idx[index] * n + col] = Quad::from_f64(scaled_values[index]);
+                let row = row_idx[index];
+                dense[row * n + col] = match values_lo {
+                    // Scaled in extended precision, so that the large terms
+                    // of a cluster still cancel to the last digit.
+                    Some(values_lo) => {
+                        Quad::from_f64(self.values[index])
+                            .add_accurate(Quad::from_f64(values_lo[index]))
+                            * Quad::from_f64(row_scale[row])
+                            * Quad::from_f64(col_scale[col])
+                    }
+                    None => Quad::from_f64(scaled_values[index]),
+                };
             }
         }
+        let least_pivot = match values_lo {
+            Some(_) => Value::EPSILON * crate::klu::CANCELLED_PIVOT_RATIO,
+            None => 0.0,
+        };
         let scaled_rhs: Vec<Quad> = rhs
             .iter()
             .zip(&row_scale)
-            .map(|(&value, &scale)| Quad::from_f64(value * scale))
+            .map(|(&value, &scale)| match values_lo {
+                Some(_) => Quad::from_f64(value) * Quad::from_f64(scale),
+                None => Quad::from_f64(value * scale),
+            })
             .collect();
 
-        let mut scaled_solution = solve_gauss_extended(&dense, &scaled_rhs, n)?;
+        let mut scaled_solution = solve_gauss_extended(&dense, &scaled_rhs, n, least_pivot)?;
         for _ in 0..8 {
             let mut extended_residual = vec![Quad::ZERO; n];
             let mut any_nonzero = false;
@@ -5978,7 +6483,7 @@ impl StaticMatrix {
             if !any_nonzero {
                 break;
             }
-            let correction = solve_gauss_extended(&dense, &extended_residual, n)?;
+            let correction = solve_gauss_extended(&dense, &extended_residual, n, least_pivot)?;
             let mut changed = false;
             for (value, correction) in scaled_solution.iter_mut().zip(correction) {
                 let refined = value.add_accurate(correction);
@@ -7857,7 +8362,7 @@ impl ComplexMatrix {
             block_rhs[row + n] = Quad::from_f64(scaled_rhs[row].im);
         }
 
-        let mut block_solution = solve_gauss_extended(&block, &block_rhs, block_size)?;
+        let mut block_solution = solve_gauss_extended(&block, &block_rhs, block_size, 0.0)?;
         for _ in 0..8 {
             let mut extended_residual = vec![Quad::ZERO; block_size];
             let mut any_nonzero = false;
@@ -7873,7 +8378,7 @@ impl ComplexMatrix {
             if !any_nonzero {
                 break;
             }
-            let correction = solve_gauss_extended(&block, &extended_residual, block_size)?;
+            let correction = solve_gauss_extended(&block, &extended_residual, block_size, 0.0)?;
             let mut changed = false;
             for (value, correction) in block_solution.iter_mut().zip(correction) {
                 let refined = value.add_accurate(correction);
@@ -8629,92 +9134,110 @@ impl Default for SparseLuSolver {
     }
 }
 
-/// Simple Gaussian elimination for small systems or fallback
-pub(crate) fn solve_gauss(
-    mut a: Vec<Vec<Value>>,
-    mut b: Vec<Value>,
-) -> Result<Vec<Value>, SolverError> {
-    let n = b.len();
-
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    if a.len() != n || a.iter().any(|row| row.len() != n) {
-        return Err(SolverError::InvalidCircuit(format!(
-            "Dense solve requires an {n}x{n} coefficient matrix"
-        )));
-    }
-    if b.iter().any(|value| !value.is_finite())
-        || a.iter().flatten().any(|value| !value.is_finite())
-    {
-        return Err(SolverError::Overflow);
-    }
-
-    // Forward elimination with partial pivoting
-    for k in 0..n {
-        // Find pivot
-        let mut max_row = k;
-        let mut max_val = a[k][k].abs();
-
-        for (i, row) in a.iter().enumerate().take(n).skip(k + 1) {
-            if row[k].abs() > max_val {
-                max_val = row[k].abs();
-                max_row = i;
-            }
-        }
-
-        if max_val == 0.0 || !max_val.is_finite() {
-            return Err(SolverError::SingularMatrix);
-        }
-
-        // Swap rows
-        if max_row != k {
-            a.swap(k, max_row);
-            b.swap(k, max_row);
-        }
-
-        // Eliminate column
-        for i in (k + 1)..n {
-            // `i > k`, so the split leaves the pivot row in `above` and the row
-            // being eliminated at the head of `below`. Same elements, same
-            // operations, same order as the index form.
-            let (above, below) = a.split_at_mut(i);
-            let pivot_row = &above[k];
-            let target_row = &mut below[0];
-            let factor = target_row[k] / pivot_row[k];
-            if !factor.is_finite() {
-                return Err(SolverError::Overflow);
-            }
-            for (target, &pivot) in target_row[k..n].iter_mut().zip(&pivot_row[k..n]) {
-                *target -= factor * pivot;
-                if !target.is_finite() {
-                    return Err(SolverError::Overflow);
-                }
-            }
-            b[i] -= factor * b[k];
-            if !b[i].is_finite() {
-                return Err(SolverError::Overflow);
-            }
-        }
-    }
-
-    // Back substitution
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let mut sum = b[i];
-        for j in (i + 1)..n {
-            sum -= a[i][j] * x[j];
-        }
-        x[i] = sum / a[i][i];
-    }
-
-    finite_solution_or_singular(x)
+/// The factors of a dense elimination with partial pivoting.
+struct DenseFactors {
+    /// U on and above the diagonal, the row multipliers below it.
+    rows: Vec<Vec<Value>>,
+    /// The row each step exchanged with its own.
+    exchanges: Vec<usize>,
+    /// Whether a pivot lost its digits to cancellation, by the measure of
+    /// [`crate::KluSolver::pivots_lost_digits`].
+    lost_digits: bool,
 }
 
+impl DenseFactors {
+    fn eliminate(mut rows: Vec<Vec<Value>>, n: usize) -> Result<Self, SolverError> {
+        if rows.len() != n || rows.iter().any(|row| row.len() != n) {
+            return Err(SolverError::InvalidCircuit(format!(
+                "Dense solve requires an {n}x{n} coefficient matrix"
+            )));
+        }
+        if rows.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(SolverError::Overflow);
+        }
+        let mut column_max = vec![0.0; n];
+        for row in &rows {
+            for (max, value) in column_max.iter_mut().zip(row) {
+                *max = value.abs().max(*max);
+            }
+        }
+
+        let mut exchanges = Vec::with_capacity(n);
+        let mut lost_digits = false;
+        for k in 0..n {
+            let mut max_row = k;
+            let mut max_val = rows[k][k].abs();
+            for (i, row) in rows.iter().enumerate().skip(k + 1) {
+                if row[k].abs() > max_val {
+                    max_val = row[k].abs();
+                    max_row = i;
+                }
+            }
+            if max_val == 0.0 || !max_val.is_finite() {
+                return Err(SolverError::SingularMatrix);
+            }
+            lost_digits |= max_val < crate::klu::CANCELLED_PIVOT_RATIO * column_max[k];
+            rows.swap(k, max_row);
+            exchanges.push(max_row);
+
+            let (above, below) = rows.split_at_mut(k + 1);
+            let pivot_row = &above[k];
+            for target_row in below {
+                let factor = target_row[k] / pivot_row[k];
+                if !factor.is_finite() {
+                    return Err(SolverError::Overflow);
+                }
+                target_row[k] = factor;
+                for (target, &pivot) in target_row[k + 1..].iter_mut().zip(&pivot_row[k + 1..]) {
+                    *target -= factor * pivot;
+                    if !target.is_finite() {
+                        return Err(SolverError::Overflow);
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            rows,
+            exchanges,
+            lost_digits,
+        })
+    }
+
+    fn solve(&self, mut b: Vec<Value>) -> Result<Vec<Value>, SolverError> {
+        let n = self.rows.len();
+        for (k, &exchange) in self.exchanges.iter().enumerate() {
+            b.swap(k, exchange);
+        }
+        for i in 1..n {
+            let (solved, rest) = b.split_at_mut(i);
+            for (factor, value) in self.rows[i].iter().zip(solved.iter()) {
+                rest[0] -= factor * value;
+            }
+        }
+        if b.iter().any(|value| !value.is_finite()) {
+            return Err(SolverError::Overflow);
+        }
+
+        let mut x = vec![0.0; n];
+        for i in (0..n).rev() {
+            let mut sum = b[i];
+            for j in (i + 1)..n {
+                sum -= self.rows[i][j] * x[j];
+            }
+            x[i] = sum / self.rows[i][i];
+        }
+        finite_solution_or_singular(x)
+    }
+}
+
+/// Solve a dense system by elimination with partial pivoting. A pivot below
+/// `least_pivot` times the largest coefficient of its column makes the system
+/// singular, as a zero one does.
 fn solve_gauss_extended(
     coefficients: &[qd::Quad],
     rhs: &[qd::Quad],
     n: usize,
+    least_pivot: Value,
 ) -> Result<Vec<qd::Quad>, SolverError> {
     use qd::Quad;
 
@@ -8741,7 +9264,13 @@ fn solve_gauss_extended(
                 pivot_row = row;
             }
         }
-        if pivot_abs == Quad::ZERO || !pivot_abs.is_finite() {
+        let column_max = (0..n).fold(0.0, |max: Value, row| {
+            max.max(coefficients[row * n + pivot_col].0.abs())
+        });
+        if pivot_abs == Quad::ZERO
+            || !pivot_abs.is_finite()
+            || pivot_abs < Quad::from_f64(least_pivot * column_max)
+        {
             return Err(SolverError::SingularMatrix);
         }
         if pivot_row != pivot_col {
@@ -8819,6 +9348,48 @@ mod tests {
                 assert_eq!(run(true), run(false), "{replayed} {next}");
             }
         }
+    }
+
+    /// What given-up solves found about the system is given up with them: that
+    /// one was singular, that an answer had not settled, and that solves are
+    /// extended from then on.
+    #[test]
+    fn a_solver_returned_to_its_mark_forgets_what_the_detour_found() {
+        let entries = [(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)];
+        let mut matrix = StaticMatrix::from_triplets(2, 2, &entries).unwrap();
+        let mut solution = Vec::new();
+        matrix
+            .solve_newton_into(&[0.7, -0.3], &mut solution)
+            .unwrap();
+        let pivots = matrix.capture_solver_checkpoint().unwrap();
+        let mark = matrix.solver_mark();
+        // The first link hides its loads. The last digit of the second takes
+        // a third of them, and the first of its two solves has the remainders
+        // kept that show it.
+        let link = 2.0_f64.powi(43);
+        let digit = link * Value::EPSILON;
+        for (link, load) in [(1e17, 0.1), (link, 0.4 * digit), (link, 0.4 * digit)] {
+            matrix.clear_values();
+            for node in 0..2 {
+                matrix.add(node, node, link);
+                matrix.add(node, 1 - node, -link);
+            }
+            for _ in 0..6 {
+                matrix.add(0, 0, load);
+            }
+            matrix.add(1, 1, 1.5 * load);
+            let _ = matrix.solve_newton_into(&[1.0, 0.0], &mut solution);
+        }
+        assert!(matrix.found_singular_system());
+        assert!(matrix.unsettled_correction().is_some());
+        matrix.extend_unsettled_solves();
+        assert_ne!(matrix.solver_mark(), mark);
+        matrix.close_newton_solve();
+        matrix.return_solver_to(mark, &pivots).unwrap();
+        assert_eq!(matrix.solver_mark(), mark);
+        assert!(!matrix.found_singular_system());
+        assert!(!matrix.extends_unsettled_solves());
+        assert!(matrix.unsettled_correction().is_none());
     }
 
     #[test]
@@ -9689,7 +10260,7 @@ mod tests {
             (0, 0, 1.0),
             (0, 2, 2.2),
         ];
-        let matrix =
+        let mut matrix =
             real_matrix_with_equations(3, &dense, RealSolveOp::Normal, RealSolverBackend::Auto);
         assert_relative_solution(
             &matrix.solve_dense(&[0.0, 1.0, 0.0]).expect("dense solve"),
@@ -10737,6 +11308,81 @@ mod tests {
         assert!(with > without, "{with} entries against {without}");
     }
 
+    /// 1 V feeds two links of quadrillions of siemens through 3.3 ohm, and
+    /// 7.1 ohm loads them. No choice of pivots brings back what the links'
+    /// rounding took from their sums, so the partial-pivot factors too divide
+    /// by a remnant, and must own up to the answers that makes.
+    #[test]
+    fn partial_pivot_factors_report_their_wrong_answers_unsettled() {
+        let answer = 7.1 / (3.3 + 7.1);
+        let system = |gain: Value, link: Value, other: Value| {
+            let (mut triplets, mut rhs) = amplifier_chains(gain, 0.0);
+            let source = rhs.len();
+            let mut conductance = |a: usize, b: usize, value: Value| {
+                let (a, b) = (source + a, source + b);
+                triplets.extend([(a, a, value), (b, b, value), (a, b, -value), (b, a, -value)]);
+            };
+            conductance(0, 1, 1.0 / 3.3);
+            conductance(1, 2, other);
+            conductance(2, 3, 1.0 / 432.9e3);
+            conductance(3, 1, link);
+            triplets.extend([
+                (source + 2, source + 2, 1.0 / 7.1),
+                (source, source + 4, 1.0),
+                (source + 4, source, 1.0),
+                // Every node's own position, for the pivots.
+                (source + 4, source + 4, 0.0),
+            ]);
+            rhs.extend([0.0, 0.0, 0.0, 0.0, 1.0]);
+            (triplets, rhs)
+        };
+        let (triplets, rhs) = system(1e-3, 1.0, 1.0);
+        let mut matrix = StaticMatrix::from_triplets_with_options(
+            rhs.len(),
+            rhs.len(),
+            &triplets,
+            SolverOptions::default(),
+        )
+        .unwrap();
+        let mut solution = Vec::new();
+        matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+        // As the first solve that lost digits leaves it.
+        matrix.latch_remainders();
+        let mut wrong = 0;
+        for step in 0..40 {
+            let link = 1e15 * 1.2_f64.powi(step);
+            let other = link * (1.0 + Value::from(step) * Value::EPSILON);
+            let (triplets, rhs) = system(300.0, link, other);
+            matrix.clear_values();
+            for (row, col, value) in triplets {
+                matrix.add(row, col, value);
+            }
+            if let Some(partial) = matrix.partial_pivots.as_mut() {
+                partial.take_charge();
+            }
+            let solved = matrix.solve_newton_into(&rhs, &mut solution);
+            assert!(matrix.partial_pivots.is_some());
+            let first = rhs.len() - 4;
+            let misses = |voltage: &Value| (voltage - answer).abs() > 1e-3 * answer + 1e-6;
+            if solved.is_err() || !solution[first..first + 3].iter().any(misses) {
+                continue;
+            }
+            wrong += 1;
+            let unsettled = matrix.unsettled_correction().unwrap_or_else(|| {
+                panic!("{link:e} S: {:?} passes for settled", &solution[first..])
+            });
+            assert!(
+                (unsettled[first..first + 3].iter())
+                    .zip(&solution[first..])
+                    .any(|(moving, voltage)| *moving > 1e-3 * voltage.abs() + 1e-6),
+                "{link:e} S: {:?} moves by {:?} only",
+                &solution[first..],
+                &unsettled[first..]
+            );
+        }
+        assert!(wrong > 0, "no link left the solve wrong");
+    }
+
     /// A checkpoint does not record the partial-pivot factors, so closing the
     /// Newton solve must leave nothing of them behind.
     #[test]
@@ -11247,11 +11893,11 @@ mod tests {
     }
 
     /// Refines the solve of `I*x = (1, 0)` with factors of `diag(pivot, 1)`;
-    /// returns the steps kept, the last correction, and the solution before
-    /// and after.
+    /// returns the steps kept, the last correction, the solution before and
+    /// after, and how far each unknown was still moving.
     fn refine_identity_solve_with_factors_of(
         pivot: Value,
-    ) -> (usize, Value, Vec<Value>, Vec<Value>) {
+    ) -> (usize, Value, Vec<Value>, Vec<Value>, Vec<Value>) {
         let csc = SymbolicSparseColMat::new_checked(2, 2, vec![0, 1, 2], None, vec![0, 1]);
         let layout = ResidualLayout::from_csc(&csc);
         let mut backend = crate::KluSolver::new();
@@ -11263,6 +11909,7 @@ mod tests {
         let unrefined = solution.clone();
         let (mut residual, mut correction) = (Vec::new(), Vec::new());
         let (mut previous, mut scale) = (Vec::new(), Vec::new());
+        let mut unsettled = Vec::new();
         let (steps, last) = refine_cancelled_solution(
             &mut backend,
             RealSolveOp::Normal,
@@ -11276,30 +11923,38 @@ mod tests {
             &mut correction,
             &mut previous,
             &mut scale,
+            &mut unsettled,
             RealSolveOp::Normal,
         );
-        (steps, last, unrefined, solution)
+        (steps, last, unrefined, solution, unsettled)
     }
 
     #[test]
     fn refinement_converges_with_factors_fit_for_the_system() {
-        let (steps, last, _, solution) = refine_identity_solve_with_factors_of(0.99);
+        let (steps, last, _, solution, unsettled) = refine_identity_solve_with_factors_of(0.99);
         assert!(steps >= 2, "{steps} steps");
         assert!(last <= 1.0e-12, "last correction {last:e}");
         assert!((solution[0] - 1.0).abs() <= Value::EPSILON, "{solution:?}");
         assert_eq!(solution[1], 0.0);
+        assert!(
+            unsettled.iter().all(|moving| *moving <= 1.0e-12),
+            "{unsettled:?}"
+        );
     }
 
     /// Factors of `diag(0.3, 1)` triple the error of `I*x = (1, 0)` at every
     /// step. Each correction swamps the entry it lands on, so the ratio test
     /// alone kept two steps: x = 13.7 with residual 12.7, where the unrefined
-    /// x = 3.33 leaves 2.33. The first step raises the residual to 5.44.
+    /// x = 3.33 leaves 2.33. The first step raises the residual to 5.44. The
+    /// answer left standing is 233% off, and the undone step says so.
     #[test]
     fn refinement_keeps_no_step_that_raises_the_stamped_residual() {
-        let (steps, last, unrefined, solution) = refine_identity_solve_with_factors_of(0.3);
+        let (steps, last, unrefined, solution, unsettled) =
+            refine_identity_solve_with_factors_of(0.3);
         assert_eq!((steps, last), (0, Value::INFINITY));
         assert_eq!(solution, unrefined);
         assert!((unrefined[0] - 1.0 / 0.3).abs() <= 1.0e-15, "{unrefined:?}");
+        assert!(unsettled[0] >= (solution[0] - 1.0).abs(), "{unsettled:?}");
     }
 
     #[test]
@@ -13375,15 +14030,15 @@ mod tests {
 
     #[test]
     fn dense_fallback_is_scale_invariant_and_validates_shape() {
-        let matrix = StaticMatrix::from_triplets(1, 1, &[(0, 0, 1.0e-300)]).unwrap();
+        let mut matrix = StaticMatrix::from_triplets(1, 1, &[(0, 0, 1.0e-300)]).unwrap();
         assert_relative_solution(&matrix.solve_dense(&[2.0e-300]).unwrap(), &[2.0]);
 
         assert!(matches!(
-            solve_gauss(vec![vec![1.0, 0.0]], vec![1.0]),
+            DenseFactors::eliminate(vec![vec![1.0, 0.0]], 1),
             Err(SolverError::InvalidCircuit(_))
         ));
         assert!(matches!(
-            solve_gauss(vec![vec![Value::NAN]], vec![1.0]),
+            DenseFactors::eliminate(vec![vec![Value::NAN]], 1),
             Err(SolverError::Overflow)
         ));
     }

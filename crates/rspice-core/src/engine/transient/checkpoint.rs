@@ -11220,7 +11220,7 @@ mod tests {
             ("accepted_solver_options 1", "accepted_solver_options 99"),
             (
                 "accepted_solver_remainders 1\n",
-                "accepted_solver_remainders 3\n",
+                "accepted_solver_remainders 5\n",
             ),
             (
                 "accepted_solver_col_ptr 6\n0\n",
