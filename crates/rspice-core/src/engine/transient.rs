@@ -20167,6 +20167,45 @@ D1 D 0 DMOD
     }
 
     #[test]
+    fn shared_core_preserves_turns_ratio_through_voltage_reversals() {
+        use crate::config::NumericalPolicy;
+        // A center-tapped ideal transformer shares its drive with a linear
+        // transformer. Both secondaries have unequal loads. The turns ratio
+        // and KCL at the three floating terminals fix all output voltages.
+        let deck = Netlist::parse(
+            "Center taps\nVdrive p 0 SIN(0 14 120)\n\
+             L1 p 0 2u\nL2 a b 798u\nL3 b c 798u\nK1 L1 L2 L3 1\n\
+             R1 a 0 100\nR2 b 0 100\nR3 c 0 1\n\
+             L4 p 0 10\nL5 d e 100\nL6 e f 100\nK2 L4 L5 L6 1 CM\n\
+             .model CM CORE C=0.001\nR4 d 0 100\nR5 e 0 100\nR6 f 0 1\n\
+             .options TIMEINT RELTOL=1e-4\n.print tran V(p) V(d) V(e) V(f)\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::new(
+            crate::SimulationConfig::default()
+                .with_spice_dialect(SpiceDialect::Xyce)
+                .with_numerical_policy(NumericalPolicy::NATIVE),
+        );
+        let trace = engine.run_tran(&deck, 20e-3, 4e-4).unwrap();
+        assert_eq!(trace.time.last().copied(), Some(20e-3));
+        let voltage = |name| trace.try_voltage_waveform_named(name).unwrap();
+        let (p, d, e, f) = (voltage("P"), voltage("D"), voltage("E"), voltage("F"));
+        for (i, time) in trace.time.iter().enumerate() {
+            let input = 14. * (std::f64::consts::TAU * 120. * time).sin();
+            assert!((p[i] - input).abs() < 1e-10, "drive at {time}");
+            assert!(
+                (d[i] - e[i] - 10. * input).abs() < 1e-8,
+                "upper winding at {time}"
+            );
+            assert!(
+                (e[i] - f[i] - 10. * input).abs() < 1e-8,
+                "lower winding at {time}"
+            );
+            assert!(((d[i] + e[i]) / 100. + f[i]).abs() < 1e-10, "KCL at {time}");
+        }
+    }
+
+    #[test]
     fn numerical_policy_applies_shared_device_and_iteration_limits() {
         use crate::config::NumericalPolicy;
         for policy in [

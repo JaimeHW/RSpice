@@ -1081,10 +1081,42 @@ impl CircuitData {
                 .unwrap_or(0.0);
             let hidden_branch = group.hidden_m_slot.map(|slot| hidden_base + slot + 1);
             let hidden_rate_branch = group.hidden_r_slot.map(|slot| hidden_base + slot + 1);
+            // With no independent magnetization equation, every winding
+            // shares the same flux and the same constitutive multiplier.
+            // Keep one flux row. Dividing the rest by their turn counts
+            // and subtracting the first cancels the flux exactly. Forming
+            // separate Q differences instead amplifies their rounding by
+            // 1/dt and gives a perfectly coupled transformer leakage voltage.
+            // OneStep has separate F history and retains its full DAE rows.
+            let ideal_voltage_rows = !one_step
+                && !group.device.is_xyce_core_level2()
+                && !group.device.has_xyce_core_m_equation()
+                && first_turns.abs() > 1.0e-30;
             for (i, &entry) in voltages.iter().enumerate().take(group.windings.len()) {
                 let winding_i = &group.windings[i];
                 let index_i = winding_i.inductor_index;
                 let branch_i = self.num_nodes + self.inductors.branch_indices[index_i];
+                if ideal_voltage_rows && i != 0 {
+                    let ratio = winding_i.turns / first_turns;
+                    let residual = entry - ratio * first_voltage;
+                    if !residual.is_finite() {
+                        self.xyce_core_trial_invalid = true;
+                        continue;
+                    }
+                    for (index, coefficient) in [(index_i, 1.), (first_index, -ratio)] {
+                        let positive = self.inductors.node_pos[index];
+                        let negative = self.inductors.node_neg[index];
+                        if positive > 0 {
+                            matrix.add(branch_i - 1, positive - 1, coefficient);
+                        }
+                        if negative > 0 {
+                            matrix.add(branch_i - 1, negative - 1, -coefficient);
+                        }
+                    }
+                    self.xyce_core_transient_residuals
+                        .push((branch_i - 1, residual));
+                    continue;
+                }
                 let mut q_current = 0.0;
                 let mut q_previous_reconstructed = 0.0;
                 let mut q_previous_previous = 0.0;
