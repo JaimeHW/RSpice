@@ -79,6 +79,8 @@ fn a_crash_between_writing_and_renaming_keeps_the_old_manifest() {
     new.upsert(member(1));
     // The new manifest is written and made durable, then the process dies before the rename.
     let staged = store.stage_manifest(&new).unwrap();
+    staged.sync().unwrap();
+    let staged = staged.path;
     assert_eq!(store.load_manifest().unwrap(), Some(old.clone()));
     // Or dies halfway through writing it.
     let bytes = new.encode();

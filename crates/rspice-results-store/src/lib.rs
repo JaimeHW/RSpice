@@ -46,9 +46,9 @@ pub use io::FileIo;
 pub use io::{MemoryIo, SegmentIo};
 #[cfg(any(unix, windows))]
 pub use lock::StoreLock;
-#[cfg(any(unix, windows))]
-pub use manifest::StoreDir;
 pub use manifest::{Manifest, Member};
+#[cfg(any(unix, windows))]
+pub use manifest::{StagedManifest, StoreDir};
 #[cfg(target_arch = "wasm32")]
 pub use opfs::{OpfsIo, OpfsStoreDir, SyncAccessHandle};
 #[cfg(any(unix, windows))]

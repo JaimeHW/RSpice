@@ -266,29 +266,17 @@ impl StoreDir {
         }
     }
 
-    /// Replace the manifest atomically. The store's writer holds its [`crate::StoreLock`], so a
-    /// staged manifest any other writer left is one a writer that died left, and goes.
+    /// Replace the manifest atomically.
     pub fn save_manifest(&self, manifest: &Manifest) -> Result<(), StoreError> {
         let staged = self.stage_manifest(manifest)?;
-        self.commit_manifest(&staged)?;
-        if let Ok(entries) = std::fs::read_dir(&self.root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("manifest.rsm.") && name.ends_with(".new") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        Ok(())
+        staged.sync()?;
+        self.commit_manifest(&staged)
     }
 
-    /// Write the new manifest beside the old one, under a name no other writer stages under,
-    /// and make it durable. Returns where it was staged.
-    pub(crate) fn stage_manifest(
-        &self,
-        manifest: &Manifest,
-    ) -> Result<std::path::PathBuf, StoreError> {
+    /// Write the new manifest beside the old one, under a name no other writer stages under. It
+    /// takes the old one's place with [`Self::commit_manifest`], once it and every segment it
+    /// names are durable.
+    pub fn stage_manifest(&self, manifest: &Manifest) -> Result<StagedManifest, StoreError> {
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -300,15 +288,41 @@ impl StoreDir {
         ));
         let mut file = std::fs::File::create(&staged)?;
         file.write_all(&manifest.encode())?;
-        file.sync_all()?;
-        Ok(staged)
+        Ok(StagedManifest { file, path: staged })
     }
 
-    /// Rename the manifest staged at `staged` over the old one, then make the rename durable.
-    pub(crate) fn commit_manifest(&self, staged: &std::path::Path) -> Result<(), StoreError> {
-        std::fs::rename(staged, self.root.join(Self::MANIFEST))?;
+    /// Rename `staged` over the old manifest, then make the rename durable. The store's writer
+    /// holds its [`crate::StoreLock`], so a staged manifest any other writer left is one a writer
+    /// that died left, and goes.
+    pub fn commit_manifest(&self, staged: &StagedManifest) -> Result<(), StoreError> {
+        std::fs::rename(&staged.path, self.root.join(Self::MANIFEST))?;
         #[cfg(unix)]
         std::fs::File::open(&self.root)?.sync_all()?;
+        if let Ok(entries) = std::fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("manifest.rsm.") && name.ends_with(".new") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+/// A manifest written beside a store's own, which it has yet to replace.
+#[cfg(any(unix, windows))]
+#[derive(Debug)]
+pub struct StagedManifest {
+    file: std::fs::File,
+    pub(crate) path: std::path::PathBuf,
+}
+
+#[cfg(any(unix, windows))]
+impl StagedManifest {
+    /// Make the staged manifest durable.
+    pub fn sync(&self) -> Result<(), StoreError> {
+        Ok(self.file.sync_all()?)
     }
 }
