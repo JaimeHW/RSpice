@@ -387,14 +387,17 @@ fn hb_resolved_simulation_identity(config: &super::SimulationConfig) -> String {
     ] {
         hb_identity_field(&mut hasher, name, value.as_bytes());
     }
+    hb_identity_field(
+        &mut hasher,
+        "classic_mos_model",
+        &[config.classic_mos_model as u8],
+    );
     let policy = config.resolved_numerical_policy();
-    if policy != crate::config::NumericalPolicy::legacy(config.spice_dialect) {
-        hb_identity_field(
-            &mut hasher,
-            "numerical_policy",
-            format!("{policy:?}").as_bytes(),
-        );
-    }
+    hb_identity_field(
+        &mut hasher,
+        "numerical_policy",
+        format!("{policy:?}").as_bytes(),
+    );
     let transient_policy = config.resolved_transient_numerical_policy();
     if transient_policy != policy {
         hb_identity_field(

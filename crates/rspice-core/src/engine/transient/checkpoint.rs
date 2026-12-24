@@ -1164,6 +1164,7 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // unchanged configuration resumes, so an image from before is refused.
     hasher.update(b"rspice-transient-resolved-config-v135\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
+    hash_field(&mut hasher, "classic_mos_model", config.classic_mos_model);
     hash_field(
         &mut hasher,
         "foreign_event_tick",
@@ -1185,12 +1186,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     hash_field(&mut hasher, "digital_delay_type", config.digital_delay_type);
     hash_field(&mut hasher, "integration_method", config.integration_method);
     hash_field(&mut hasher, "spice_dialect", config.spice_dialect);
-    // The legacy digest already encodes the original solver choice. Keep
-    // those checkpoints readable, but reject a change of any algorithm.
     let policy = config.resolved_numerical_policy();
-    if policy != crate::config::NumericalPolicy::legacy(config.spice_dialect) {
-        hash_field(&mut hasher, "numerical_policy", policy);
-    }
+    hash_field(&mut hasher, "numerical_policy", policy);
     // A controller-specific option can change the transient algorithm
     // without changing the algorithm used to find the operating point.
     let transient_policy = config.resolved_transient_numerical_policy();

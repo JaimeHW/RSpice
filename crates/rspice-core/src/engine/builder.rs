@@ -10003,22 +10003,30 @@ impl Engine {
                             bulk,
                         ),
                     };
-                    mosfet.set_body_junction_model(match self.config.spice_dialect {
-                        SpiceDialect::Xyce => MosBodyJunctionModel::XyceClassicLinearizedReverse,
-                        SpiceDialect::Ngspice => MosBodyJunctionModel::NgspiceReverseClamp,
-                        // QSPICE runs a level 1-3 bulk junction on its
-                        // tangent past 1000·M S; ngspice and Xyce run the
-                        // exponential on.
-                        SpiceDialect::BestAvailable => MosBodyJunctionModel::Qspice,
+                    use crate::config::{ClassicMosModel, NonlinearPolicy};
+                    // The input dialect can select different device identities for
+                    // higher levels. For MOS1/2/3 it cannot change the equations.
+                    let law = if matches!(level, 1..=3) {
+                        self.config.classic_mos_model
+                    } else {
+                        match self.config.spice_dialect {
+                            SpiceDialect::Xyce => ClassicMosModel::Xyce,
+                            SpiceDialect::Ngspice => ClassicMosModel::Spice3,
+                            SpiceDialect::BestAvailable => ClassicMosModel::Native,
+                        }
+                    };
+                    mosfet.set_body_junction_model(match law {
+                        ClassicMosModel::Native => MosBodyJunctionModel::Qspice,
+                        ClassicMosModel::Spice3 => MosBodyJunctionModel::NgspiceReverseClamp,
+                        ClassicMosModel::Xyce => MosBodyJunctionModel::XyceClassicLinearizedReverse,
                     });
-                    mosfet.set_ngspice_dialect(self.config.spice_dialect != SpiceDialect::Xyce);
+                    let xyce_newton =
+                        self.config.resolved_numerical_policy().nonlinear == NonlinearPolicy::Xyce;
+                    mosfet.set_ngspice_dialect(!xyce_newton);
                     mosfet.set_physical_constants(crate::constants::PhysicalConstants::CODATA_2018);
-                    mosfet.set_fixed_intrinsic_density(
-                        self.config.spice_dialect == SpiceDialect::BestAvailable,
-                    );
-                    mosfet
-                        .set_level2_vbin_cutoff(self.config.spice_dialect == SpiceDialect::Ngspice);
-                    mosfet.set_xyce_initial_fix(self.config.spice_dialect == SpiceDialect::Xyce);
+                    mosfet.set_fixed_intrinsic_density(law == ClassicMosModel::Native);
+                    mosfet.set_level2_vbin_cutoff(law == ClassicMosModel::Spice3);
+                    mosfet.set_xyce_initial_fix(xyce_newton);
                     mosfet.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
                     // Diffusion squares the instance does not name. QSPICE
                     // and LTspice give a level 1-3 MOSFET none, so RSH alone
@@ -10038,10 +10046,7 @@ impl Engine {
                     }
                     // QSPICE and LTspice shunt a level 1-3 channel with GMIN;
                     // ngspice and Xyce load GMIN on the junctions alone.
-                    mosfet.set_channel_gmin_enabled(!matches!(
-                        self.config.spice_dialect,
-                        SpiceDialect::Ngspice | SpiceDialect::Xyce
-                    ));
+                    mosfet.set_channel_gmin_enabled(law == ClassicMosModel::Native);
 
                     // Device temperature: instance TEMP is absolute (C),
                     // DTEMP offsets the circuit temperature; model TNOM

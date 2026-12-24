@@ -13,6 +13,7 @@ impl TestRunner {
             // ngspice regression references run at 27C -> 300.15 K by default.
             temperature: 300.15,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
+            classic_mos_model: rspice_core::config::ClassicMosModel::Spice3,
             numerical_policy: Some(self.config.numerical_policy),
             ..defaults
         };
@@ -47,6 +48,7 @@ impl TestRunner {
             // Sub-ps floor improves waveform alignment around steep HFET/MESA edges.
             min_timestep: 1e-12,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
+            classic_mos_model: rspice_core::config::ClassicMosModel::Spice3,
             numerical_policy: Some(self.config.numerical_policy),
             ..Default::default()
         };

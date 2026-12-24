@@ -684,6 +684,21 @@ pub enum SpiceDialect {
     Xyce,
 }
 
+/// Current and threshold equations of the classic level 1, 2 and 3 MOS models.
+/// Geometry and model parameter spellings are resolved by the input reader.
+/// Reference harnesses can explicitly request a different junction law.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClassicMosModel {
+    /// Exponential reverse current and a limited forward slope, as measured
+    /// on QSPICE. Use the common native channel shunt and level-2 cutoff.
+    #[default]
+    Native,
+    /// SPICE3 reverse tails with the ngspice level-2 cutoff convention.
+    Spice3,
+    /// Linearize reverse junctions about zero bias.
+    Xyce,
+}
+
 /// Thermal constants for archived native diode reference measurements.
 /// This independent model control is never inferred from SPICE syntax.
 /// Current SI values apply to ordinary simulation and Verilog-A built-ins.
@@ -932,6 +947,8 @@ pub struct SimulationConfig {
     pub numerical_policy: Option<NumericalPolicy>,
     /// Optional reproduction of archived diode data at a historical k/q.
     pub diode_constants: DiodeConstants,
+    /// Equation family for classic level 1 through 3 MOSFETs.
+    pub classic_mos_model: ClassicMosModel,
     /// Explicit GP transient phase law; independent of evaluator dialect.
     pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
@@ -1727,6 +1744,7 @@ impl Default for SimulationConfig {
             spice_dialect: SpiceDialect::BestAvailable,
             numerical_policy: None,
             diode_constants: DiodeConstants::Si,
+            classic_mos_model: ClassicMosModel::Native,
             gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,
