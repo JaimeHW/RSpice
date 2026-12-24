@@ -415,6 +415,9 @@ pub struct NetlistParseOptions {
     /// `.func` formal inside `v()` or `i()` as the node named after it where
     /// RSpice otherwise reads it as LTspice does.
     pub spice_dialect: Option<crate::config::SpiceDialect>,
+    /// Explicit root input profile. Takes precedence over the older
+    /// spice_dialect field. Neither option overrides library declarations.
+    pub spice_profile: Option<super::SpiceInputProfile>,
     pub parameter_redefinition_policy: ParameterRedefinitionPolicy,
     pub parameter_redefinition_diagnostic_policy: ParameterRedefinitionDiagnosticPolicy,
     /// Limits applied before parser-owned collections are materialized.
@@ -444,6 +447,7 @@ impl Default for NetlistParseOptions {
             statistical_seed: None,
             expression_dialect: ExpressionDialect::Ngspice,
             spice_dialect: None,
+            spice_profile: None,
             parameter_redefinition_policy: ParameterRedefinitionPolicy::UseLast,
             parameter_redefinition_diagnostic_policy: ParameterRedefinitionDiagnosticPolicy::Silent,
             resource_limits: crate::resource::ResourceLimits::default(),
@@ -454,6 +458,11 @@ impl Default for NetlistParseOptions {
 }
 
 impl NetlistParseOptions {
+    pub(crate) fn caller_profile(&self) -> Option<super::SpiceInputProfile> {
+        self.spice_profile
+            .or_else(|| self.spice_dialect.map(Into::into))
+    }
+
     /// These options for a deck whose `.control` script is retained: the
     /// script may name models (`altermod`, `showmod`) that no declarative
     /// card names, so such a deck reads every model card.
@@ -958,10 +967,11 @@ fn parse_netlist_impl(
         return Ok((netlist, ParserTemperatures::default()));
     }
     let body_start = usize::from(implicit_title.is_none());
+    let caller_profile = options.spice_profile;
     let caller_dialect = options.spice_dialect;
     let caller_expressions = options.expression_dialect;
     let mut options = options;
-    let (declaration, dialect_warning) = dialect::resolve(
+    let (declaration, dialect_warnings, profile_declarations) = dialect::resolve(
         input,
         &original_lines,
         body_start,
@@ -1011,7 +1021,7 @@ fn parse_netlist_impl(
     // an out-of-band title and parsing begins at physical line one.
     let title = implicit_title.map_or_else(|| lines[0].to_string(), str::to_owned);
     let mut state = ParseState::new();
-    state.diagnostics.extend(dialect_warning);
+    state.diagnostics.extend(dialect_warnings);
     if let Some(redefinitions) = replay.redefinitions.as_deref() {
         state.root_redefinitions = redefinitions.begin_pass();
     }
@@ -1328,6 +1338,9 @@ fn parse_netlist_impl(
         root_eof.unwrap_or_else(|| NetlistSourceLocation::in_memory(lines.len() + 1)),
         abort,
     )?;
+    netlist.ast_overlay.input_profile = options.spice_profile.unwrap_or_default();
+    netlist.ast_overlay.profile_declarations = profile_declarations;
+    netlist.ast_overlay.caller_profile = caller_profile;
     netlist.ast_overlay.caller_dialect = caller_dialect;
     netlist.ast_overlay.caller_expressions = caller_expressions;
     netlist.skip_unreferenced_models = options.skip_unreferenced_models;
@@ -3149,7 +3162,8 @@ fn process_source_events_at(
                 let syntax = match source_schedule.physical_syntax.last() {
                     None => state.params.expression_dialect(),
                     Some(parent) => declaration
-                        .and_then(|d| d.dialect)
+                        .and_then(|d| d.profile)
+                        .map(super::SpiceInputProfile::dialect)
                         .map_or(*parent, dialect::expression_dialect),
                 };
                 source_schedule.physical_syntax.push(syntax);
@@ -5976,15 +5990,6 @@ fn prescan_random_seed(cards: &[ScannedCard]) -> Result<Option<u64>, ParseError>
         scan_options_tokens_for_seed(text, line, &mut seed)?;
     }
     Ok(seed)
-}
-
-fn spice_dialect_named(name: &str) -> Option<crate::config::SpiceDialect> {
-    match name.to_ascii_uppercase().as_str() {
-        "RSPICE" | "BEST" | "BEST_AVAILABLE" => Some(crate::config::SpiceDialect::BestAvailable),
-        "NGSPICE" => Some(crate::config::SpiceDialect::Ngspice),
-        "XYCE" => Some(crate::config::SpiceDialect::Xyce),
-        _ => None,
-    }
 }
 
 fn statistical_mode_named(name: &str) -> Option<StatisticalParamMode> {

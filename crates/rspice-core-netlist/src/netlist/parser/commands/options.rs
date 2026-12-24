@@ -192,12 +192,12 @@ pub(in crate::netlist::parser) fn parse_options_command(
                 }
                 OptionId::RspiceDialect => {
                     let dialect = match &stream.peek().kind {
-                        TokenKind::Ident(name) => crate::netlist::parser::spice_dialect_named(name),
+                        TokenKind::Ident(name) => crate::netlist::SpiceInputProfile::named(name).map(crate::netlist::SpiceInputProfile::dialect),
                         _ => None,
                     }
                     .ok_or_else(|| ParseError::Syntax {
                         line: line_num,
-                        message: "RSPICE_DIALECT expects RSPICE (BEST or BEST_AVAILABLE), NGSPICE, or XYCE"
+                        message: "RSPICE_DIALECT expects RSPICE (BEST or BEST_AVAILABLE), NGSPICE, XYCE, LTSPICE, or QSPICE"
                             .to_owned(),
                     })?;
                     stream.advance();

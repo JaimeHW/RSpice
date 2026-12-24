@@ -42,6 +42,8 @@ pub mod hierarchy_path;
 pub mod hspice_vec;
 pub use hspice_vec::VectorFileReference;
 pub mod include;
+mod input_profile;
+pub use input_profile::{SpiceInputProfile, SpiceProfileDeclaration};
 mod initcond;
 pub mod lexer;
 pub mod measure;
@@ -1274,6 +1276,12 @@ pub enum ElementParameterDirection {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct NetlistAstOverlay {
+    /// Resolved root interpretation, recorded separately from caller intent.
+    pub input_profile: SpiceInputProfile,
+    /// Authored root and selected library declarations in expansion order.
+    pub profile_declarations: Vec<SpiceProfileDeclaration>,
+    /// The caller's override of the deck's input profile, if any.
+    pub caller_profile: Option<SpiceInputProfile>,
     /// The explicit root override, distinct from a declaration read from the deck.
     pub caller_dialect: Option<crate::config::SpiceDialect>,
     /// An expression-only compatibility setting supplied through the parser API.
@@ -2917,7 +2925,10 @@ impl Netlist {
             .ast_overlay
             .default_temperature
             .or(options.default_temperature);
-        options.spice_dialect = options.spice_dialect.or(self.ast_overlay.caller_dialect);
+        if options.spice_profile.is_none() && options.spice_dialect.is_none() {
+            options.spice_profile = self.ast_overlay.caller_profile;
+            options.spice_dialect = self.ast_overlay.caller_dialect;
+        }
         if options.spice_dialect.is_none() && options.expression_dialect == Default::default() {
             options.expression_dialect = self.ast_overlay.caller_expressions;
         }

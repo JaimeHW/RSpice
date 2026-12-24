@@ -3,10 +3,12 @@
 //! selected source. Never derive a parent's reading from the expanded text.
 use super::*;
 use crate::config::SpiceDialect;
+use crate::netlist::{SpiceInputProfile, SpiceProfileDeclaration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Declaration {
-    pub(crate) dialect: Option<SpiceDialect>,
+    pub(crate) profile: Option<SpiceInputProfile>,
+    source_line: usize,
     line: usize,
     pub(super) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistics: Option<StatisticalParamMode>,
@@ -17,14 +19,6 @@ pub(crate) fn expression_dialect(dialect: SpiceDialect) -> ExpressionDialect {
     match dialect {
         SpiceDialect::Xyce => ExpressionDialect::Xyce,
         SpiceDialect::BestAvailable | SpiceDialect::Ngspice => ExpressionDialect::Ngspice,
-    }
-}
-
-fn name(dialect: SpiceDialect) -> &'static str {
-    match dialect {
-        SpiceDialect::BestAvailable => "rspice",
-        SpiceDialect::Xyce => "xyce",
-        SpiceDialect::Ngspice => "ngspice",
     }
 }
 
@@ -118,6 +112,7 @@ pub(crate) fn declaration(
                 let dialect = match key.as_str() {
                     "RSPICE_SOURCE" => {
                         declared.source = source_simulator_named(value);
+                        declared.source_line = line;
                         None
                     }
                     "RSPICE_EXP_REPEAT" => {
@@ -128,36 +123,51 @@ pub(crate) fn declaration(
                         declared.statistics = statistical_mode_named(value);
                         None
                     }
-                    _ => spice_dialect_named(value),
+                    _ => SpiceInputProfile::named(value),
                 };
                 stream.advance();
                 let Some(dialect) = dialect else {
                     continue;
                 };
-                if dialect == SpiceDialect::Xyce && xyce_physical_line_is_comment(lines[line - 1]) {
+                if dialect == SpiceInputProfile::Xyce
+                    && xyce_physical_line_is_comment(lines[line - 1])
+                {
                     return Err(ParseError::Syntax { line, message:
                         "An indented RSPICE_DIALECT=XYCE would be a comment. Start .OPTIONS in column one".into() });
                 }
-                if let Some(first) = declared.dialect {
+                if let Some(first) = declared.profile {
                     if first != dialect {
                         return Err(ParseError::Syntax {
                             line,
                             message: format!(
                                 "RSPICE_DIALECT={} conflicts with {} on line {}",
-                                name(dialect),
-                                name(first),
+                                dialect.name(),
+                                first.name(),
                                 declared.line
                             ),
                         });
                     }
                 } else {
-                    declared.dialect = Some(dialect);
+                    declared.profile = Some(dialect);
                     declared.line = line;
                 }
             }
             Ok(())
         },
     )?;
+    if let (Some(profile), Some(source)) = (declared.profile, declared.source)
+        && profile.source().is_some_and(|selected| source != selected)
+    {
+        return Err(ParseError::Syntax {
+            line: declared.source_line,
+            message: format!(
+                "RSPICE_SOURCE={source:?} conflicts with RSPICE_DIALECT={} on line {}",
+                profile.name(),
+                declared.line
+            ),
+        }
+        .into());
+    }
     Ok((declared != Declaration::default()).then_some(declared))
 }
 
@@ -168,43 +178,93 @@ pub(super) fn resolve(
     schedule: Option<&SourceEventSchedule>,
     options: &mut NetlistParseOptions,
     abort: &dyn AbortSignal,
-) -> Result<(Declaration, Option<ParseDiagnostic>), ParseWithAbortError> {
+) -> Result<
+    (
+        Declaration,
+        Vec<ParseDiagnostic>,
+        Vec<SpiceProfileDeclaration>,
+    ),
+    ParseWithAbortError,
+> {
+    let mut profiles = Vec::new();
     let (declared, path) = match schedule {
-        Some(schedule) => match schedule.events.get(&0).and_then(|events| events.first()) {
-            Some(ExpandedSourceItem::EnterSource { path, declaration }) => {
-                (*declaration, Some(path))
+        Some(schedule) => {
+            let mut root = None;
+            for (i, event) in schedule.events.values().flatten().enumerate() {
+                poll_parse_abort(abort, i)?;
+                if let ExpandedSourceItem::EnterSource { path, declaration } = event {
+                    if root.is_none() {
+                        root = Some((*declaration, Some(path)));
+                    }
+                    if let Some(declaration) = declaration
+                        && let Some(profile) = declaration.profile
+                    {
+                        profiles.push(SpiceProfileDeclaration {
+                            profile,
+                            origin: NetlistSourceLocation::in_file(path, declaration.line),
+                            root: i == 0,
+                        });
+                    }
+                }
             }
-            _ => (None, None),
-        },
-        None if may_declare(input) => (declaration(lines, body_start, abort)?, None),
+            root.unwrap_or_default()
+        }
+        None if may_declare(input) => {
+            let declared = declaration(lines, body_start, abort)?;
+            if let Some(declaration) = declared
+                && let Some(profile) = declaration.profile
+            {
+                profiles.push(SpiceProfileDeclaration {
+                    profile,
+                    origin: NetlistSourceLocation::in_memory(declaration.line),
+                    root: true,
+                });
+            }
+            (declared, None)
+        }
         None => (None, None),
     };
-    let mut warning = None;
-    let declared = declared.unwrap_or_default();
-    if let Some(root) = declared.dialect {
-        if let Some(explicit) = options.spice_dialect
+    let mut warnings = Vec::new();
+    let mut declared = declared.unwrap_or_default();
+    let caller = options.caller_profile();
+    let origin = |line| {
+        path.map_or_else(
+            || NetlistSourceLocation::in_memory(line),
+            |path| NetlistSourceLocation::in_file(path, line),
+        )
+    };
+    if let Some(explicit) = caller {
+        if let Some(root) = declared.profile
             && explicit != root
         {
-            let origin = path.map_or_else(
-                || NetlistSourceLocation::in_memory(declared.line),
-                |path| NetlistSourceLocation::in_file(path, declared.line),
-            );
-            warning = Some(ParseDiagnostic::warning_at(
-                origin,
+            warnings.push(ParseDiagnostic::warning_at(
+                origin(declared.line),
                 "spice-dialect-overridden",
                 format!(
                     "Caller override --spice-dialect {} takes precedence over RSPICE_DIALECT={}",
-                    name(explicit),
-                    name(root)
+                    explicit.name(),
+                    root.name()
                 ),
             ));
         }
-        options.spice_dialect.get_or_insert(root);
+        if let (Some(selected), Some(source)) = (explicit.source(), declared.source)
+            && source != selected
+        {
+            warnings.push(ParseDiagnostic::warning_at(
+                origin(declared.source_line),
+                "spice-source-overridden",
+                format!("Caller override --spice-dialect {} takes precedence over RSPICE_SOURCE={source:?}", explicit.name()),
+            ));
+        }
     }
-    if let Some(dialect) = options.spice_dialect {
-        options.expression_dialect = expression_dialect(dialect);
+    if let Some(profile) = caller.or(declared.profile) {
+        options.spice_profile = Some(profile);
+        options.spice_dialect = Some(profile.dialect());
+        options.expression_dialect = expression_dialect(profile.dialect());
+        declared.source = profile.source().or(declared.source);
+        declared.repeat.get_or_insert(profile.repeat());
     }
-    Ok((declared, warning))
+    Ok((declared, warnings, profiles))
 }
 
 /// Settings that apply to all source readings independently of declaration
@@ -274,6 +334,10 @@ impl Scope {
             expressions: state.params.expression_dialect(),
         };
         let defaults = state.dialect_defaults;
+        if let Some(profile) = declaration.profile {
+            state.dialect_defaults.source = profile.source();
+            state.dialect_defaults.repeat = profile.repeat();
+        }
         if let Some(source) = declaration.source {
             state.dialect_defaults.source = Some(source);
         }
@@ -284,12 +348,11 @@ impl Scope {
         if let Some(repeat) = declaration.repeat {
             state.dialect_defaults.repeat = repeat;
         }
-        let dialect = declaration.dialect.unwrap_or(parent.dialect);
+        let local = declaration.profile.map(SpiceInputProfile::dialect);
+        let dialect = local.unwrap_or(parent.dialect);
         Reading {
             dialect,
-            expressions: declaration
-                .dialect
-                .map_or(parent.expressions, expression_dialect),
+            expressions: local.map_or(parent.expressions, expression_dialect),
         }
         .install(state);
         let _suffixes =
@@ -451,6 +514,136 @@ mod tests {
                 )
                 .unwrap();
             check(&replay);
+        }
+    }
+
+    #[test]
+    fn ltspice_and_qspice_profiles_bind_only_their_input_semantics() {
+        use crate::netlist::{ExpTrainDialect, SourceSimulator};
+        for (profile, source, repeat, power) in [
+            (
+                SpiceInputProfile::Ltspice,
+                SourceSimulator::Ltspice,
+                ExpTrainDialect::Ltspice,
+                0.0,
+            ),
+            (
+                SpiceInputProfile::Qspice,
+                SourceSimulator::Qspice,
+                ExpTrainDialect::Qspice,
+                9.0,
+            ),
+        ] {
+            let deck = format!(
+                "title\n.param a={{3^2}}\n.options rspice_dialect={}\n.end\n",
+                profile.name()
+            );
+            let check = |netlist: &Netlist| {
+                assert_eq!(netlist.ast_overlay().input_profile, profile);
+                assert_eq!(netlist.parse_dialect(), SpiceDialect::BestAvailable);
+                assert_eq!(netlist.params.get("a"), Some(power));
+                assert_eq!(netlist.options.source_simulator, Some(source));
+                assert_eq!(netlist.params.exp_train_dialect(), repeat);
+            };
+            check(&Netlist::parse(&deck).unwrap());
+            let losing = "title\n.param a={3^2}\n.options rspice_dialect=ngspice\n.end\n";
+            let parsed = Netlist::parse_with_options(
+                losing,
+                NetlistParseOptions {
+                    spice_profile: Some(profile),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            check(&parsed);
+            check(
+                &parsed
+                    .replay_root_source_with_parameter_overrides_and_abort(
+                        losing,
+                        NetlistParseOptions::default(),
+                        &[],
+                        &NoAbort,
+                    )
+                    .unwrap(),
+            );
+            let declarations = &parsed.ast_overlay().profile_declarations;
+            assert_eq!(declarations.len(), 1);
+            assert_eq!(declarations[0].profile, SpiceInputProfile::Ngspice);
+            assert_eq!(declarations[0].origin.line, 3);
+            assert!(declarations[0].root);
+        }
+    }
+
+    #[test]
+    fn profile_and_legacy_source_conflicts_are_diagnosed() {
+        use crate::netlist::SourceSimulator;
+        let deck = "title\n.options rspice_dialect=ltspice\n.options rspice_source=qspice\n.end\n";
+        let error = Netlist::parse(deck).unwrap_err().to_string();
+        assert!(
+            error.contains("conflicts") && error.contains("line 2"),
+            "{error}"
+        );
+        let losing = "title\n.options rspice_source=qspice rspice_exp_repeat=qspice\n.end\n";
+        let netlist = Netlist::parse_with_options(
+            losing,
+            NetlistParseOptions {
+                spice_profile: Some(SpiceInputProfile::Ltspice),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            netlist.options.source_simulator,
+            Some(SourceSimulator::Ltspice)
+        );
+        assert_eq!(
+            netlist.params.exp_train_dialect(),
+            crate::netlist::ExpTrainDialect::Qspice
+        );
+        assert!(
+            netlist
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "spice-source-overridden")
+        );
+    }
+
+    #[test]
+    fn selected_profile_origins_and_local_operators_survive_replay() {
+        let deck =
+            "title\n.lib lib.lib ss\n.param outside={3^2}\n.options rspice_dialect=ltspice\n.end\n";
+        let sources = [(
+            "lib.lib",
+            ".lib tt\n.options rspice_dialect=xyce\n.endl tt\n.lib ss\n.options rspice_dialect=best_available\n.param inside={3^2}\n.endl ss\n",
+        )];
+        let netlist = with_sources(deck, None, &sources);
+        let replay = netlist
+            .replay_root_source_with_parameter_overrides_and_abort(
+                deck,
+                NetlistParseOptions::default(),
+                &[],
+                &NoAbort,
+            )
+            .unwrap();
+        for n in [&netlist, &replay] {
+            assert_eq!(n.params.get("outside"), Some(0.0));
+            assert_eq!(n.params.get("inside"), Some(9.0));
+            let declarations = &n.ast_overlay().profile_declarations;
+            assert_eq!(declarations.len(), 2);
+            assert_eq!(declarations[0].profile.name(), "ltspice");
+            assert_eq!(declarations[0].origin.line, 4);
+            assert!(declarations[0].root);
+            assert_eq!(declarations[1].profile.name(), "rspice");
+            assert_eq!(declarations[1].origin.line, 5);
+            assert!(
+                declarations[1]
+                    .origin
+                    .path
+                    .as_ref()
+                    .unwrap()
+                    .ends_with("lib.lib")
+            );
+            assert!(!declarations[1].root);
         }
     }
 

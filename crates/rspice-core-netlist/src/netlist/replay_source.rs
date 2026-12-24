@@ -74,7 +74,9 @@ impl ReplaySource {
             file_path: file_path.to_path_buf(),
             base_dir: processor.base_dir().to_path_buf(),
             expression_dialect: options.expression_dialect,
-            caller_dialect: options.spice_dialect,
+            caller_dialect: options
+                .caller_profile()
+                .map(super::SpiceInputProfile::dialect),
             read_as_include: options.read_as_include,
             explicit_search_paths_only: options.explicit_search_paths_only,
             retain_control_script: options.retain_control_script,
@@ -111,7 +113,10 @@ impl ReplaySource {
         control
             && self.explicit_search_paths_only == options.explicit_search_paths_only
             && self.expression_dialect == options.expression_dialect
-            && self.caller_dialect == options.spice_dialect
+            && self.caller_dialect
+                == options
+                    .caller_profile()
+                    .map(super::SpiceInputProfile::dialect)
             && self.read_as_include == options.read_as_include
             && self.resource_limits == options.resource_limits
             && self.file_path == file_path

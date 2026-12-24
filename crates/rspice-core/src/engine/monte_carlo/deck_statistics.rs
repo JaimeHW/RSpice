@@ -53,8 +53,9 @@ impl Engine {
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: StatisticalParamMode::Sample,
             statistical_seed: Some(seed),
-            expression_dialect: netlist.params.expression_dialect(),
-            spice_dialect: Some(netlist.parse_dialect()),
+            expression_dialect: netlist.ast_overlay().caller_expressions,
+            spice_dialect: netlist.ast_overlay().caller_dialect,
+            spice_profile: netlist.ast_overlay().caller_profile,
             parameter_redefinition_policy: netlist.params.parameter_redefinition_policy(),
             parameter_redefinition_diagnostic_policy: netlist
                 .params

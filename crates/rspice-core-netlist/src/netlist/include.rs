@@ -1007,7 +1007,9 @@ impl IncludeProcessor {
     }
 
     pub(crate) fn set_root_reading(&mut self, options: &super::NetlistParseOptions) {
-        self.caller_dialect = options.spice_dialect;
+        self.caller_dialect = options
+            .caller_profile()
+            .map(super::SpiceInputProfile::dialect);
         self.read_as_include = options.read_as_include;
     }
 
@@ -2021,7 +2023,10 @@ impl IncludeProcessor {
         } else {
             self.caller_dialect
         };
-        if let Some(dialect) = override_dialect.or(declaration.and_then(|d| d.dialect)) {
+        if let Some(dialect) = override_dialect.or(declaration
+            .and_then(|d| d.profile)
+            .map(super::SpiceInputProfile::dialect))
+        {
             self.expression_dialect = dialect::expression_dialect(dialect);
         }
         let mut missing = Vec::new();

@@ -709,8 +709,9 @@ impl Engine {
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: netlist.params.statistical_mode(),
             statistical_seed: Some(statistical_seed.unwrap_or(netlist.params.random().seed())),
-            expression_dialect: netlist.params.expression_dialect(),
-            spice_dialect: Some(netlist.parse_dialect()),
+            expression_dialect: netlist.ast_overlay().caller_expressions,
+            spice_dialect: netlist.ast_overlay().caller_dialect,
+            spice_profile: netlist.ast_overlay().caller_profile,
             parameter_redefinition_policy: netlist.params.parameter_redefinition_policy(),
             parameter_redefinition_diagnostic_policy: netlist
                 .params
