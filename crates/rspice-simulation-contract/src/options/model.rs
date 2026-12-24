@@ -15,7 +15,7 @@ pub type NamedPreset = (&'static str, fn() -> SimulationOptions);
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationOptions {
-    /// Numerical and available device-model variants, not the source syntax.
+    /// Source interpretation and available device-model variants.
     #[serde(default, skip_serializing_if = "SimulationCompatibility::is_inherited")]
     pub compatibility: SimulationCompatibility,
     /// The simulator the project's deck was written for: its random functions
@@ -37,7 +37,7 @@ pub struct SimulationOptions {
     /// Transient truncation-error tolerance. Scales the local truncation
     /// error the timestep controller will accept, so it is the one knob that
     /// trades transient run time against waveform fidelity directly. `None`
-    /// leaves the factor of the compatibility the run takes; see
+    /// uses the native timestep controller's factor. See
     /// [`Self::applied_trtol`].
     #[serde(default)]
     pub trtol: Option<f64>,
@@ -282,16 +282,10 @@ impl SimulationOptions {
             .map_or_else(|| "Custom".to_owned(), str::to_owned)
     }
 
-    /// The truncation factor a transient of these options steps by: the
-    /// stated one, or the engine's own for the compatibility they name.
+    /// Truncation factor for this plan's native timestep controller.
     #[must_use]
     pub fn applied_trtol(&self) -> f64 {
-        self.trtol.unwrap_or_else(|| {
-            self.compatibility
-                .core_override()
-                .unwrap_or_default()
-                .default_trtol()
-        })
+        self.trtol.unwrap_or(rspice_core::constants::TRTOL)
     }
 
     /// Validate the options before they become an effective solver policy.

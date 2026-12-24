@@ -743,13 +743,11 @@ impl SpiceDialect {
         crate::constants::PhysicalConstants::CODATA_2018
     }
 
-    /// How many times a step's estimated truncation error may exceed its
-    /// bound where the run states no `TRTOL`: LTspice's factor for the
-    /// best-available dialect, and ngspice's for its own. Xyce's step control
-    /// has no such factor.
+    /// Compatibility accessor for the common solver default. For an explicit
+    /// solver policy, use [`SimulationConfig::resolved_transient_trtol`].
     #[must_use]
     pub const fn default_trtol(self) -> Value {
-        NumericalPolicy::legacy(self).timestep.default_trtol()
+        TimestepPolicy::Native.default_trtol()
     }
 
     /// Compatibility accessor. General device equations and Verilog-A
@@ -767,11 +765,9 @@ impl SpiceDialect {
         }
     }
 
-    /// Default transient LTE reference policy for this compatibility dialect.
+    /// Compatibility accessor for the common solver's LTE reference.
     pub fn default_transient_lte_reference(self) -> TransientLteReference {
-        NumericalPolicy::legacy(self)
-            .timestep
-            .default_lte_reference()
+        TimestepPolicy::Native.default_lte_reference()
     }
 }
 
@@ -868,8 +864,8 @@ impl NumericalPolicy {
         periodic: PeriodicPolicy::Xyce,
     };
 
-    /// Compatibility bridge for callers that have not selected a policy.
-    /// Keep the existing defaults during qualification of the common solver.
+    /// Historical dialect-to-algorithm mapping for qualification and
+    /// compatibility with restart identities written before independent policies.
     #[must_use]
     pub const fn legacy(dialect: SpiceDialect) -> Self {
         match dialect {
@@ -931,8 +927,8 @@ pub struct SimulationConfig {
     pub integration_method: crate::numerics::integration::IntegrationMethod,
     /// Broad SPICE compatibility policy used by config resolution.
     pub spice_dialect: SpiceDialect,
-    /// An explicit policy survives deck interpretation and replay. If absent,
-    /// retain the previous defaults until the native policy is qualified.
+    /// Explicit solver request. When omitted, all input profiles start
+    /// from [`NumericalPolicy::NATIVE`] and honor the same controller options.
     pub numerical_policy: Option<NumericalPolicy>,
     /// Optional reproduction of archived diode data at a historical k/q.
     pub diode_constants: DiodeConstants,
@@ -972,7 +968,7 @@ pub struct SimulationConfig {
     /// (`inppas4.c`). Unset means none.
     pub cshunt: Option<Value>,
     /// Explicit transient truncation tolerance factor (`TRTOL`) for
-    /// charge-state timestep control. `None` uses the dialect's own; see
+    /// charge-state timestep control. `None` uses the selected controller's default. See
     /// [`Self::resolved_transient_trtol`].
     pub transient_trtol: Option<Value>,
     /// Absolute flux-linkage tolerance at physical transient events, in
@@ -989,7 +985,7 @@ pub struct SimulationConfig {
     /// with `.TRAN DTMAX` by taking the tighter positive bound.
     pub transient_timeint_max_timestep: Option<Value>,
     /// Explicit Xyce `TIMEINT USEDEVICEMAX` policy. `None` uses Xyce 7.10's
-    /// enabled default in Xyce mode and leaves other dialects unchanged.
+    /// enabled default under the Xyce timestep controller.
     pub transient_use_device_max_timestep: Option<bool>,
     /// Xyce `TIMEINT ERROPTION` acceptance and resize policy.
     pub transient_error_control: TransientErrorControl,
@@ -1305,20 +1301,17 @@ impl SimulationConfig {
     pub const fn resolved_numerical_policy(&self) -> NumericalPolicy {
         match self.numerical_policy {
             Some(policy) => policy,
-            None => NumericalPolicy::legacy(self.spice_dialect),
+            None => NumericalPolicy::NATIVE,
         }
     }
 
     /// The requested algorithms after applying controller-specific options.
     /// Keep the request in `numerical_policy` so a caller can inspect which
-    /// axes changed. The legacy path keeps its historical behavior until the
-    /// common solver has been qualified.
+    /// axes changed. Omission and an explicit native request are equivalent.
     #[inline]
     #[must_use]
     pub const fn resolved_transient_numerical_policy(&self) -> NumericalPolicy {
-        let Some(mut policy) = self.numerical_policy else {
-            return NumericalPolicy::legacy(self.spice_dialect);
-        };
+        let mut policy = self.resolved_numerical_policy();
 
         // Only OneStep implements iteration-based error control, the span
         // floor and Xyce's order/restart controls. Generic LTE tolerances,
@@ -1480,9 +1473,6 @@ impl SimulationConfig {
     /// Reset dialect-controlled device selections to follow the current dialect.
     pub fn apply_spice_dialect(&mut self) {
         self.jfet_level2_model = JfetLevel2Model::DialectDefault;
-        if self.numerical_policy.is_none() {
-            self.transient_lte_reference = None;
-        }
     }
 
     /// Resolve the concrete evaluator for `NJF`/`PJF LEVEL=2`.
@@ -1493,9 +1483,8 @@ impl SimulationConfig {
         }
     }
 
-    /// The truncation tolerance factor a transient steps by: the stated one,
-    /// or the dialect's own. Xyce's step control reads no `TRTOL`, so a stated
-    /// one does not apply under its dialect.
+    /// The requested truncation tolerance factor or the controller's default.
+    /// Xyce's step controller always uses its own factor.
     #[must_use]
     pub fn resolved_transient_trtol(&self) -> Value {
         match (

@@ -666,7 +666,7 @@ pub struct RunArgs {
     #[arg(help_heading = "Execution")]
     pub jobs: usize,
 
-    /// Choose numerical algorithms independently of the netlist dialect
+    /// Choose numerical algorithms independently of the netlist dialect (default rspice)
     #[arg(long, value_enum, help_heading = "Solver")]
     pub solver_policy: Option<SolverPolicyArg>,
 

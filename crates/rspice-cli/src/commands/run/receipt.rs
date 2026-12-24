@@ -532,7 +532,15 @@ impl Collector {
         }
         normalized.sort_unstable();
         let mut canonical = CanonicalWriter::new("rspice.cli.plan/v1");
+        // The receipt retains an explicit native request, but the execution
+        // identity must agree with the same policy obtained by default.
+        // The resolved per-axis policies are already part of settings.
+        let native_request = (args.solver_policy == Some(crate::cli::SolverPolicyArg::Rspice))
+            .then(|| metadata["overrides"]["solver_policy"].take());
         encode(&mut canonical, &metadata);
+        if let Some(request) = native_request {
+            metadata["overrides"]["solver_policy"] = request;
+        }
         encode(&mut canonical, &expected);
         encode(&mut canonical, &json!(normalized));
         canonical.sequence(self.identities.len());
