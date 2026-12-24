@@ -83,7 +83,6 @@ impl Clone for Bsim4v8Device {
             voltage_limiting,
             eval_memo,
         } = source;
-        self.name.clone_from(name);
         self.node_drain_external = *node_drain_external;
         self.node_drain = *node_drain;
         self.node_gate_external = *node_gate_external;
@@ -97,7 +96,10 @@ impl Clone for Bsim4v8Device {
         self.node_source_body = *node_source_body;
         self.node_charge_deficit = *node_charge_deficit;
         self.multiplier = *multiplier;
+        // Only copies of one instance share its constants, so they have its
+        // name already.
         if !Arc::ptr_eq(&self.core, core) {
+            self.name.clone_from(name);
             self.core = Arc::clone(core);
         }
         self.gmin = *gmin;

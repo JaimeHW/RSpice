@@ -193,10 +193,8 @@ pub(super) struct VoltageLteConfig<'a> {
     pub xyce_excluded_indices: &'a [usize],
 }
 
-#[cfg(feature = "parallel")]
-const CAPACITOR_TRUNCATION_ITEMS_PER_WORKER: usize = 1_024;
-#[cfg(feature = "parallel")]
-const CAPACITOR_TRUNCATION_MAX_WORKERS: usize = 8;
+/// Capacitors one thread of a shared truncation walk takes at a time.
+const CAPACITORS_PER_BATCH: usize = 512;
 
 #[inline]
 pub(super) fn lte_debug_enabled() -> bool {
@@ -892,57 +890,33 @@ impl Engine {
         found_branch.then_some(limit)
     }
 
-    /// Choose a bounded parallel width only when the complete capacitor SoA
-    /// is a fixed, positive charge law. This is a topology/invariant proof,
-    /// not a numerical shortcut: mixed or malformed storage stays on the
-    /// canonical serial path.
-    #[cfg(feature = "parallel")]
-    pub(super) fn capacitor_truncation_parallel_worker_count(
-        &self,
-        circuit: &crate::circuit::CircuitData,
-    ) -> Option<usize> {
-        let count = circuit.capacitors.stamps.len();
-        if count <= CAPACITOR_TRUNCATION_ITEMS_PER_WORKER
-            || count != circuit.capacitors.capacitances.len()
-            || count != circuit.capacitors.value_expressions.len()
-            || count != circuit.capacitors.ic_branch_indices.len()
-            || circuit
-                .capacitors
-                .value_expressions
-                .iter()
-                .any(Option::is_some)
-            || circuit
-                .capacitors
-                .capacitances
-                .iter()
-                .any(|capacitance| !capacitance.is_finite() || *capacitance == 0.0)
-        {
-            return None;
-        }
-
-        let useful_workers = count.div_ceil(CAPACITOR_TRUNCATION_ITEMS_PER_WORKER);
-        let worker_count = self
-            .parallel_worker_count(count)
-            .min(CAPACITOR_TRUNCATION_MAX_WORKERS)
-            .min(useful_workers.max(1));
-        (worker_count > 1).then_some(worker_count)
+    /// Whether the capacitors are enough to share, and every one a fixed
+    /// charge law. Mixed or malformed storage stays with
+    /// [`Self::capacitor_ngspice_truncation_limit`].
+    pub(super) fn shares_capacitor_truncation(circuit: &crate::circuit::CircuitData) -> bool {
+        let capacitors = &circuit.capacitors;
+        let count = capacitors.stamps.len();
+        count > CAPACITORS_PER_BATCH
+            && count == capacitors.capacitances.len()
+            && count == capacitors.value_expressions.len()
+            && count == capacitors.ic_branch_indices.len()
+            && capacitors.value_expressions.iter().all(Option::is_none)
+            && (capacitors.capacitances.iter()).all(|capacitance| capacitance.is_finite())
     }
 
-    /// Deterministic parallel form of the ordinary-capacitor CKTterr walk.
-    /// Every branch executes the exact scalar arithmetic used by the serial
-    /// reference. The only reduction is `min` over finite positive limits, so
-    /// task completion order cannot change the selected timestep.
-    #[cfg(feature = "parallel")]
+    /// [`Self::capacitor_ngspice_truncation_limit`] shared among `team`, for a
+    /// circuit that [`Self::shares_capacitor_truncation`]. Every branch runs
+    /// the serial walk's arithmetic and the least of finite limits does not
+    /// depend on their order, so the result is the same bits.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn capacitor_ngspice_truncation_limit_parallel(
-        &self,
+    pub(super) fn shared_capacitor_ngspice_truncation_limit(
+        team: &rspice_matrix::SharedTeam,
         circuit: &crate::circuit::CircuitData,
         candidate_solution: &[Value],
         interpolation: Option<(Value, Value)>,
         step: TruncationStep,
         (prev_dt, prev_prev_dt): (Value, Value),
         tolerances: NgspiceTruncationTolerances,
-        worker_count: usize,
         accepted_states_out: &mut Vec<CapacitorAcceptedState>,
     ) -> Option<Value> {
         let TruncationStep {
@@ -951,146 +925,84 @@ impl Engine {
             dt,
             coeff,
         } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
-        use rayon::prelude::*;
-
         accepted_states_out.clear();
         if !prev_dt.is_finite() || prev_dt <= 0.0 {
             return None;
         }
-
         let truncation = NgspiceChargeTruncationContext::new(
             dt,
             prev_dt,
             prev_prev_dt,
             method,
             trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
+            tolerances,
         )?;
-        let count = circuit.capacitors.stamps.len();
-        debug_assert!(worker_count > 1);
-        debug_assert_eq!(count, circuit.capacitors.capacitances.len());
-        debug_assert_eq!(count, circuit.capacitors.value_expressions.len());
-        debug_assert_eq!(count, circuit.capacitors.ic_branch_indices.len());
-        debug_assert!(
-            circuit
-                .capacitors
-                .value_expressions
-                .iter()
-                .all(Option::is_none)
+        accepted_states_out.resize(
+            circuit.capacitors.stamps.len(),
+            CapacitorAcceptedState::default(),
         );
-        debug_assert!(
-            circuit
-                .capacitors
-                .capacitances
-                .iter()
-                .all(|capacitance| capacitance.is_finite() && *capacitance != 0.0)
-        );
-
-        accepted_states_out.resize(count, CapacitorAcceptedState::default());
-        let chunk_size = count.div_ceil(worker_count).max(1);
         let num_nodes = circuit.num_nodes();
-        // Capture only the immutable capacitor SoA slices. `CircuitData` also
-        // owns unrelated interior-mutable devices, so borrowing the whole
-        // circuit would unnecessarily make this independent kernel non-Sync.
-        let stamps = circuit.capacitors.stamps.as_slice();
-        let capacitances = circuit.capacitors.capacitances.as_slice();
-        let v_prev = circuit.capacitors.v_prev.as_slice();
-        let v_prev_prev = circuit.capacitors.v_prev_prev.as_slice();
-        let v_prev_prev_prev = circuit.capacitors.v_prev_prev_prev.as_slice();
-        let i_prev = circuit.capacitors.i_prev.as_slice();
-        let ic_branch_indices = circuit.capacitors.ic_branch_indices.as_slice();
-        let prescribed = circuit.capacitors.prescribed.as_deref();
-        // Reuse the engine's existing bounded per-device pool. These kernels
-        // execute at disjoint phases, so sharing it preserves the global
-        // no-oversubscription contract without creating another worker set.
-        let parallel_limit = self.install_classic_mos_parallel(|| {
-            accepted_states_out
-                .par_chunks_mut(chunk_size)
-                .enumerate()
-                .map(|(chunk_index, states)| {
-                    let start = chunk_index * chunk_size;
-                    let mut chunk_limit = None;
-                    for (offset, state) in states.iter_mut().enumerate() {
-                        let idx = start + offset;
-                        let cap = stamps[idx];
-                        let capacitance = capacitances[idx];
-                        let voltage =
-                            Self::differential_voltage(candidate_solution, cap.pp.row, cap.nn.row);
-                        let q_curr = capacitance * voltage;
-                        let q_prev = capacitance * v_prev[idx];
-                        let q_prev_prev = capacitance * v_prev_prev[idx];
-                        let q_prev_prev_prev = capacitance * v_prev_prev_prev[idx];
-                        let cq_curr = coeff.capacitor_current(
-                            capacitance,
-                            dt,
-                            voltage,
-                            v_prev[idx],
-                            v_prev_prev[idx],
-                            i_prev[idx],
-                        ) + prescribed.map_or(0.0, |prescribed| {
-                            prescribed.current(idx, capacitance, dt, &coeff)
-                        });
-                        let cq_prev = i_prev[idx];
-                        let accepted_current = if let Some(branch_ordinal) = ic_branch_indices[idx]
-                        {
+        // The circuit also owns devices that no two threads may see; the
+        // capacitors' own arrays are all this walk needs of it.
+        let capacitors = &circuit.capacitors;
+        let stamps = capacitors.stamps.as_slice();
+        let capacitances = capacitors.capacitances.as_slice();
+        let v_prev = capacitors.v_prev.as_slice();
+        let v_prev_prev = capacitors.v_prev_prev.as_slice();
+        let v_prev_prev_prev = capacitors.v_prev_prev_prev.as_slice();
+        let i_prev = capacitors.i_prev.as_slice();
+        let ic_branch_indices = capacitors.ic_branch_indices.as_slice();
+        let prescribed = capacitors.prescribed.as_deref();
+
+        let mut batches: Vec<_> = accepted_states_out
+            .chunks_mut(CAPACITORS_PER_BATCH)
+            .map(|states| (states, None))
+            .collect();
+        team.lock()
+            .for_each_mut(&mut batches, |batch, (states, limit)| {
+                let first = batch * CAPACITORS_PER_BATCH;
+                for (offset, state) in states.iter_mut().enumerate() {
+                    let idx = first + offset;
+                    let cap = stamps[idx];
+                    let capacitance = capacitances[idx];
+                    let voltage =
+                        Self::differential_voltage(candidate_solution, cap.pp.row, cap.nn.row);
+                    let cq_curr = coeff.capacitor_current(
+                        capacitance,
+                        dt,
+                        voltage,
+                        v_prev[idx],
+                        v_prev_prev[idx],
+                        i_prev[idx],
+                    ) + prescribed.map_or(0.0, |prescribed| {
+                        prescribed.current(idx, capacitance, dt, &coeff)
+                    });
+                    *state = CapacitorAcceptedState {
+                        voltage,
+                        current: ic_branch_indices[idx].map_or(cq_curr, |branch_ordinal| {
                             candidate_solution[num_nodes + branch_ordinal - 1]
-                        } else {
-                            cq_curr
-                        };
-                        *state = CapacitorAcceptedState {
-                            voltage,
-                            current: accepted_current,
-                        };
-
-                        if let Some(branch_limit) = truncation.storage_limit(
-                            interpolation,
-                            capacitance,
-                            ChargeSamples {
-                                q_curr,
-                                q_prev,
-                                q_prev_prev,
-                                q_prev_prev_prev,
-                                cq_curr,
-                                cq_prev,
-                            },
-                        ) {
-                            chunk_limit =
-                                Self::min_truncation_limit(chunk_limit, Some(branch_limit));
-                        }
+                        }),
+                    };
+                    if capacitance == 0.0 {
+                        continue;
                     }
-                    chunk_limit
-                })
-                .reduce(|| None, Self::min_truncation_limit)
-        });
-
-        match parallel_limit {
-            Ok(limit) => limit.map(|limit| (2.0 * dt).min(limit)),
-            Err(_) => Self::capacitor_ngspice_truncation_limit(
-                circuit,
-                candidate_solution,
-                interpolation,
-                step,
-                (prev_dt, prev_prev_dt),
-                NgspiceTruncationTolerances {
-                    reltol,
-                    current_abstol,
-                    charge_abstol,
-                    trtol,
-                },
-                Some(accepted_states_out),
-            ),
-        }
+                    let samples = ChargeSamples {
+                        q_curr: capacitance * voltage,
+                        q_prev: capacitance * v_prev[idx],
+                        q_prev_prev: capacitance * v_prev_prev[idx],
+                        q_prev_prev_prev: capacitance * v_prev_prev_prev[idx],
+                        cq_curr,
+                        cq_prev: i_prev[idx],
+                    };
+                    let branch = truncation.storage_limit(interpolation, capacitance, samples);
+                    *limit = Self::min_truncation_limit(*limit, branch);
+                }
+            });
+        (batches.into_iter())
+            .fold(None, |limit, batch| {
+                Self::min_truncation_limit(limit, batch.1)
+            })
+            .map(|limit| limit.min(2.0 * dt))
     }
 
     #[inline]
@@ -4635,11 +4547,10 @@ M1 n g 0 0 vtrunc W=1 L=1u
         ));
     }
 
-    #[cfg(feature = "parallel")]
     #[test]
-    fn parallel_capacitor_truncation_is_bit_identical_and_state_ordered() {
-        let mut deck = String::from("Parallel capacitor truncation\nV1 n 0 0\n");
-        for index in 0..64 {
+    fn shared_capacitor_truncation_is_bit_identical_and_state_ordered() {
+        let mut deck = String::from("Shared capacitor truncation\nV1 n 0 0\n");
+        for index in 0..1500 {
             deck.push_str(&format!(
                 "C{} n 0 {:.17e}\n",
                 index + 1,
@@ -4663,53 +4574,62 @@ M1 n g 0 0 vtrunc W=1 L=1u
         let prev_prev_dt = 1.1e-9;
         let method = IntegrationMethod::Trapezoidal;
         let trap_order = 2;
-        let mut serial_states = Vec::new();
-        let serial_limit = Engine::capacitor_ngspice_truncation_limit(
-            &circuit,
-            &candidate,
-            Some((0.01, 1e-6)),
-            TruncationStep::by_method(method, trap_order, dt, prev_dt),
-            (prev_dt, prev_prev_dt),
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-            Some(&mut serial_states),
-        );
-        let engine = Engine::default();
-        let mut parallel_states = Vec::new();
-        let parallel_limit = engine.capacitor_ngspice_truncation_limit_parallel(
-            &circuit,
-            &candidate,
-            Some((0.01, 1e-6)),
-            TruncationStep::by_method(method, trap_order, dt, prev_dt),
-            (prev_dt, prev_prev_dt),
-            NgspiceTruncationTolerances {
-                reltol: 1.0e-3,
-                current_abstol: 1.0e-12,
-                charge_abstol: 1.0e-14,
-                trtol: 7.0,
-            },
-            4,
-            &mut parallel_states,
-        );
+        let interpolation = Some((0.01, 1e-6));
+        let step = TruncationStep::by_method(method, trap_order, dt, prev_dt);
+        let tolerances = NgspiceTruncationTolerances {
+            reltol: 1.0e-3,
+            current_abstol: 1.0e-12,
+            charge_abstol: 1.0e-14,
+            trtol: 7.0,
+        };
+        let run = |circuit: &crate::circuit::CircuitData| {
+            assert!(Engine::shares_capacitor_truncation(circuit));
+            let (mut serial, mut shared) = (Vec::new(), Vec::new());
+            let serial_limit = Engine::capacitor_ngspice_truncation_limit(
+                circuit,
+                &candidate,
+                interpolation,
+                step,
+                (prev_dt, prev_prev_dt),
+                tolerances,
+                Some(&mut serial),
+            );
+            let shared_limit = Engine::shared_capacitor_ngspice_truncation_limit(
+                &rspice_matrix::SharedTeam::new(3),
+                circuit,
+                &candidate,
+                interpolation,
+                step,
+                (prev_dt, prev_prev_dt),
+                tolerances,
+                &mut shared,
+            );
+            assert_eq!(
+                shared_limit.map(Value::to_bits),
+                serial_limit.map(Value::to_bits)
+            );
+            let bits = |states: Vec<CapacitorAcceptedState>| -> Vec<_> {
+                let bits = |state: CapacitorAcceptedState| {
+                    (state.voltage.to_bits(), state.current.to_bits())
+                };
+                states.into_iter().map(bits).collect()
+            };
+            (bits(serial), bits(shared))
+        };
 
-        assert_eq!(
-            parallel_limit.map(Value::to_bits),
-            serial_limit.map(Value::to_bits)
-        );
-        assert_eq!(parallel_states.len(), serial_states.len());
-        assert!(
-            parallel_states
-                .iter()
-                .zip(&serial_states)
-                .all(|(parallel, serial)| {
-                    parallel.voltage.to_bits() == serial.voltage.to_bits()
-                        && parallel.current.to_bits() == serial.current.to_bits()
-                })
-        );
+        let (serial, shared) = run(&circuit);
+        assert_eq!(shared, serial);
+
+        // A capacitor of zero farads sets no limit and carries no current.
+        let without = 700;
+        circuit.capacitors.capacitances[without] = 0.0;
+        circuit.capacitors.i_prev[without] = 0.0;
+        let (_, mut shared) = run(&circuit);
+        let (voltage, current) = shared[without];
+        assert_eq!(voltage, 0.8_f64.to_bits());
+        assert_eq!(Value::from_bits(current), 0.0);
+        shared[without] = serial[without];
+        assert_eq!(shared, serial);
     }
 
     #[test]
