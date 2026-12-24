@@ -516,7 +516,9 @@ fn prepare_behavioral_expression_impl(
     // The strict behavioral compiler reads canonical operators. Preserve
     // grouping and lower XOR even when no parameters or functions changed.
     let lower_operators = params.operator_syntax() != super::parser::OperatorSyntax::Spice
-        && (protected_expression.contains(['^', '&', '|']) || protected_expression.contains("**"));
+        && (protected_expression.contains(['^', '&', '|', '~'])
+            || (params.ltspice_operators() && protected_expression.contains('!'))
+            || protected_expression.contains("**"));
 
     // Keep legacy behavior when the permissive parser cannot parse a
     // non-standard expression; strict parser will still validate later.
@@ -2333,7 +2335,9 @@ fn folds_left_into(inner: BinOpKind, outer: BinOpKind) -> bool {
 /// symbolic. Never expand calls, sample a function or evaluate a branch
 /// while recording its definition. Invalid unused bodies stay lazy.
 pub(super) fn definition_body(name: &str, body: &str, params: &ParamContext) -> Option<String> {
-    let operators = body.contains(['^', '&', '|']) || body.contains("**");
+    let operators = body.contains(['^', '&', '|', '~'])
+        || (params.ltspice_operators() && body.contains('!'))
+        || body.contains("**");
     let logarithm = body
         .as_bytes()
         .windows(3)

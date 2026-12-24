@@ -1116,6 +1116,39 @@ fn xyce_caret_and_power_agree_in_parameter_function_and_behavioral_programs() {
 }
 
 #[test]
+fn unary_boolean_operators_follow_the_source_threshold_and_precedence() {
+    // XyceNF 7.10 and LTspice 26.1.1 agree between .PARAM and B
+    // in each simulator, including the mixed-operator cases below.
+    let mut xyce = ParamContext::new();
+    xyce.set_expression_dialect(ExpressionDialect::Xyce);
+    for (text, expected) in [
+        ("~0", 1.0),
+        ("~-1", 0.0),
+        ("~1e-25", 0.0),
+        ("~0+1", 0.0),
+        ("~(-1)^0", 1.0),
+        ("~0&0", 0.0),
+        ("~~1", 1.0),
+    ] {
+        assert_eq!(eval_with(&xyce, text), expected, "{text}");
+    }
+    check_behavioral_value_and_slope("~V(in)", &xyce, &[(0.0, 1.0, 0.0), (1e-25, 0.0, 0.0)]);
+    let mut lt = ParamContext::new();
+    lt.set_ltspice_operators(true);
+    for spelling in ["!", "~"] {
+        for (body, expected) in [("0.25", 1.0), ("0.5", 0.0), ("0+1", 2.0), ("0.25**0", 1.0)] {
+            let text = format!("{spelling}{body}");
+            assert_eq!(eval_with(&lt, &text), expected, "{text}");
+        }
+        check_behavioral_value_and_slope(
+            &format!("{spelling}V(in)"),
+            &lt,
+            &[(0.25, 1.0, 0.0), (0.5, 0.0, 0.0)],
+        );
+    }
+}
+
+#[test]
 fn ltspice_2611_pwr_uses_magnitude_in_parameters_and_b_sources() {
     let mut params = ParamContext::new();
     params.set_ltspice_operators(true);

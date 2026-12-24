@@ -232,8 +232,8 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    /// A sign in an exponent applies to the immediate operand. Ordinary
-    /// unary signs bind below power, and ngspice control `not` below addition.
+    /// LTspice signs and native exponent signs bind above power.
+    /// Other signs bind below power, and ngspice control `not` below addition.
     fn prefixes(&mut self, pending: &mut Operators) -> Result<(), ExprError> {
         let exponent = matches!(pending.top, Some(Pending::Binary(_, BinOpKind::Pow, _)));
         let sign = if self.syntax == OperatorSyntax::Ltspice
@@ -249,6 +249,14 @@ impl<'a> ExprParser<'a> {
                 Pending::Unary(Some(UnaryOpKind::Neg), sign)
             } else if self.consume('+') {
                 Pending::Unary(None, sign)
+            } else if self.syntax == OperatorSyntax::Ltspice
+                && (self.consume('~')
+                    || (!self.input[self.pos..].starts_with("!=") && self.consume('!')))
+            {
+                Pending::Unary(Some(UnaryOpKind::Not), BinaryLevel::Exponent)
+            } else if self.syntax == OperatorSyntax::Xyce && self.consume('~') {
+                // Xyce's ~ binds below XOR and comparisons, above AND/OR.
+                Pending::Unary(Some(UnaryOpKind::Not), BinaryLevel::XyceNot)
             } else if !exponent && self.word_not() {
                 Pending::Unary(Some(UnaryOpKind::Not), BinaryLevel::WordNot)
             } else if !exponent && !self.input[self.pos..].starts_with("!=") && self.consume('!') {
@@ -287,6 +295,19 @@ impl<'a> ExprParser<'a> {
                 Pending::Unary(op, _) => {
                     self.parse_depth -= 1;
                     match op {
+                        // The LTspice truth boundary is inclusive at 0.5.
+                        // Lower either spelling to one comparison so a
+                        // stateful operand still executes exactly once.
+                        Some(UnaryOpKind::Not) if self.syntax == OperatorSyntax::Ltspice => {
+                            Self::checked((
+                                Expr::BinOp {
+                                    op: BinOpKind::Lt,
+                                    left: Box::new(value.0),
+                                    right: Box::new(Expr::Number(0.5)),
+                                },
+                                value.1 + 1,
+                            ))?
+                        }
                         Some(op) => Self::checked((
                             Expr::UnaryOp {
                                 op,
@@ -1016,6 +1037,7 @@ fn boolean_operand((value, depth): Parsed, syntax: OperatorSyntax) -> Result<Par
 enum BinaryLevel {
     Or,
     And,
+    XyceNot,
     Boolean,
     Comparison,
     WordNot,
