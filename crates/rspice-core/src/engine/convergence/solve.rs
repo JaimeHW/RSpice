@@ -519,8 +519,17 @@ impl Engine {
         // correction takes a different NOX path and can produce a different
         // legitimately accepted approximate operating point. Native and
         // ngspice modes retain RSpice's robust linear warm start.
+        let unhinted = !hints.has_nodesets && node_hints.is_empty();
         let mut initial_guess = if xyce_zero_start {
             vec![0.0; size]
+        } else if let Some(rails) = unhinted
+            .then(|| {
+                Self::bsim4_rail_guess(circuit, |source| circuit.voltage_sources.dc_values[source])
+            })
+            .flatten()
+            .filter(|rails| rails.driven)
+        {
+            rails.voltages
         } else {
             self.robust_operating_point_initial_guess(circuit, matrix, size)
         };
@@ -3248,6 +3257,55 @@ impl Engine {
         node_constraints: &[StartupVoltageConstraint],
         abort: &dyn AbortSignal,
     ) -> Result<TransientOperatingPointSolution, SimulationError> {
+        // A linear presolve sees every off-channel load as disconnected, so
+        // static CMOS starts from the levels its supplies drive through the
+        // conducting channels instead. Levels that rest on an assumption wait
+        // until the linear start has failed; a requested initial state is
+        // never replaced.
+        let mut rails = (self.config.spice_dialect != SpiceDialect::Xyce
+            && !circuit.dc_nodal_floor_retained
+            && !hints.has_nodesets
+            && hints.constraints.is_empty()
+            && node_constraints.is_empty())
+        .then(|| {
+            Self::bsim4_rail_guess(circuit, |source| {
+                circuit.voltage_sources.transient_value_at(source, time)
+            })
+        })
+        .flatten();
+        let from_rails = |circuit: &mut CircuitData, matrix: &mut StaticMatrix, guess| {
+            let state = circuit.nonlinear_state_snapshot();
+            circuit.reopen_operating_point();
+            let start = TransientOpStart {
+                time,
+                guess,
+                current_seeded_inductors: false,
+                projection: NoGainProjection::Projected,
+            };
+            match self.solve_nonlinear_transient_op_from_start(
+                circuit,
+                matrix,
+                start,
+                hints,
+                node_constraints,
+                abort,
+            ) {
+                Err(error)
+                    if Self::is_recoverable_startup_error(&error)
+                        || error.nonfinite_trial().is_some() =>
+                {
+                    circuit.restore_nonlinear_state(state);
+                    Ok(None)
+                }
+                outcome => outcome.map(Some),
+            }
+        };
+        if let Some(rails) = rails.take_if(|rails| rails.driven)
+            && let Some(solution) = from_rails(circuit, matrix, rails.voltages)?
+        {
+            return Ok(solution);
+        }
+
         let size = circuit.matrix_size();
         let mut current_seeded_inductors = false;
         let mut linear_guess = match self.linear_presolve_for_guess_with_linear_stamp(
@@ -3336,46 +3394,14 @@ impl Engine {
             node_constraints,
             abort,
         );
-        // A linear presolve sees every off-channel load as disconnected.
-        // Before the homotopy aids, try the conducting paths as a guess for
-        // the same Newton solve. Never replace a requested initial state.
-        if !matches!(direct, Err(SimulationError::ConvergenceFailed(_)))
-            || self.config.spice_dialect == SpiceDialect::Xyce
-            || circuit.dc_nodal_floor_retained
-            || hints.has_nodesets
-            || !hints.constraints.is_empty()
-            || !node_constraints.is_empty()
-            || abort.is_aborted()
+        if matches!(direct, Err(SimulationError::ConvergenceFailed(_)))
+            && !abort.is_aborted()
+            && let Some(rails) = rails
+            && let Some(solution) = from_rails(circuit, matrix, rails.voltages)?
         {
-            return direct;
+            return Ok(solution);
         }
-        let Some(guess) = Self::bsim4_rail_guess(circuit, time) else {
-            return direct;
-        };
-        let state = circuit.nonlinear_state_snapshot();
-        circuit.reopen_operating_point();
-        match self.solve_nonlinear_transient_op_from_start(
-            circuit,
-            matrix,
-            TransientOpStart {
-                time,
-                guess,
-                current_seeded_inductors: false,
-                projection: NoGainProjection::Projected,
-            },
-            hints,
-            node_constraints,
-            abort,
-        ) {
-            Err(error)
-                if Self::is_recoverable_startup_error(&error)
-                    || error.nonfinite_trial().is_some() =>
-            {
-                circuit.restore_nonlinear_state(state);
-                direct
-            }
-            outcome => outcome,
-        }
+        direct
     }
 
     /// A starting vector for single-supply static CMOS. Propagate a high
@@ -3384,7 +3410,11 @@ impl Engine {
     /// this guess alone. Each node wakes its incident edges at most once.
     /// Leave a stack's isolated diffusion at midrail, but decline a floating
     /// gate, conflicting drives or a body not tied to its own rail.
-    fn bsim4_rail_guess(circuit: &CircuitData, time: Value) -> Option<Vec<Value>> {
+    /// `source_value` gives the value of each independent voltage source.
+    fn bsim4_rail_guess(
+        circuit: &CircuitData,
+        source_value: impl Fn(usize) -> Value,
+    ) -> Option<RailGuess> {
         if !circuit.has_bsim4_only_rc_load() {
             return None;
         }
@@ -3392,7 +3422,7 @@ impl Engine {
         let mut supply = 0.0;
         let sources = &circuit.voltage_sources;
         for (i, &node) in sources.node_pos.iter().enumerate() {
-            let value = sources.transient_value_at(i, time);
+            let value = source_value(i);
             if sources.node_neg[i] != 0 || value < 0.0 || !value.is_finite() {
                 return None;
             }
@@ -3458,8 +3488,10 @@ impl Engine {
                 }
             }
         }
+        let mut driven = true;
         for d in devices {
             if !connected[d.node_gate] {
+                driven = false;
                 queue.push_back((d.node_gate, true));
             }
         }
@@ -3495,15 +3527,15 @@ impl Engine {
                 return None;
             }
         }
-        let mut guess = vec![0.0; circuit.matrix_size()];
-        for (v, high) in guess.iter_mut().zip(&rail[1..]) {
+        let mut voltages = vec![0.0; circuit.matrix_size()];
+        for (v, high) in voltages.iter_mut().zip(&rail[1..]) {
             *v = match high {
                 Some(true) => supply,
                 Some(false) => 0.0,
                 None => 0.5 * supply,
             };
         }
-        Some(guess)
+        Some(RailGuess { voltages, driven })
     }
 
     fn solve_nonlinear_transient_op_from_start(
@@ -3859,6 +3891,15 @@ impl Engine {
     }
 }
 
+/// Where static CMOS starts its operating point: every node at the level its
+/// supplies give it.
+struct RailGuess {
+    voltages: Vec<Value>,
+    /// Whether the supplies drive every gate. The levels then follow from them
+    /// alone, and no other state of the circuit agrees with its logic.
+    driven: bool,
+}
+
 /// Where a transient operating-point Newton solve starts: the analysis time,
 /// the initial guess, and whether ideal inductor shorts give way to the
 /// current-seeded startup equations.
@@ -3921,11 +3962,19 @@ mod correction_constraint_tests {
         Engine::default().build_circuit(&netlist).unwrap()
     }
 
+    fn rails_at(circuit: &CircuitData, time: Value) -> Option<RailGuess> {
+        Engine::bsim4_rail_guess(circuit, |source| {
+            circuit.voltage_sources.transient_value_at(source, time)
+        })
+    }
+
     #[test]
     fn bsim4_seed_follows_waveform_rails_in_both_channel_directions() {
         let circuit = bsim4_inverters("");
         for (time, input, inverted) in [(0.0, 0.0, 1.8), (1e-9, 1.8, 0.0)] {
-            let guess = Engine::bsim4_rail_guess(&circuit, time).unwrap();
+            let rails = rails_at(&circuit, time).unwrap();
+            assert!(rails.driven);
+            let guess = rails.voltages;
             let voltage = |name| guess[circuit.get_node_by_name(name).unwrap() - 1];
             assert_eq!(voltage("input"), input);
             assert_eq!(voltage("first"), inverted);
@@ -3956,10 +4005,12 @@ mod correction_constraint_tests {
             Engine::default().build_circuit(&netlist).unwrap()
         };
         let circuit = inverter("");
-        let guess = Engine::bsim4_rail_guess(&circuit, 0.0).unwrap();
+        let rails = rails_at(&circuit, 0.0).unwrap();
+        assert!(!rails.driven);
+        let guess = rails.voltages;
         assert_eq!(guess[circuit.get_node_by_name("gate").unwrap() - 1], 1.8);
         assert_eq!(guess[circuit.get_node_by_name("output").unwrap() - 1], 0.0);
-        assert!(Engine::bsim4_rail_guess(&inverter("Rfeedback gate output 10"), 0.0).is_none());
+        assert!(rails_at(&inverter("Rfeedback gate output 10"), 0.0).is_none());
     }
 
     #[test]
@@ -3972,7 +4023,64 @@ mod correction_constraint_tests {
             "Cinitial output 0 1p IC=0.7",
         ] {
             let circuit = bsim4_inverters(extra);
-            assert!(Engine::bsim4_rail_guess(&circuit, 0.0).is_none(), "{extra}");
+            assert!(rails_at(&circuit, 0.0).is_none(), "{extra}");
+        }
+    }
+
+    /// Both operating points of a driven network settle from its logic levels,
+    /// in fewer iterations than from the linear start and in the same state.
+    #[test]
+    fn driven_cmos_settles_from_its_logic_levels() {
+        use crate::abort_signal::NoAbort;
+        let engine = Engine::default();
+        let solved = |solve: &dyn Fn(&mut CircuitData, &mut StaticMatrix) -> Vec<Value>| {
+            let mut circuit = bsim4_inverters("");
+            let mut matrix = engine.build_matrix(&circuit).unwrap();
+            circuit.link_indices(&matrix);
+            let before = engine.convergence_quality().total_iterations;
+            let solution = solve(&mut circuit, &mut matrix);
+            let nodes = solution[..circuit.num_nodes()].to_vec();
+            (
+                nodes,
+                engine.convergence_quality().total_iterations - before,
+            )
+        };
+        let hints = StartupVoltageHints::default();
+        let (expected, from_linear) = solved(&|circuit, matrix| {
+            let size = circuit.matrix_size();
+            let guess = engine.robust_operating_point_initial_guess(circuit, matrix, size);
+            engine
+                .solve_nonlinear_with_guess_and_abort(circuit, matrix, Some(&guess), &NoAbort)
+                .unwrap()
+        });
+        let dc = solved(&|circuit, matrix| {
+            engine
+                .solve_nonlinear_with_node_hints_and_abort(circuit, matrix, &hints, &NoAbort)
+                .unwrap()
+        });
+        let transient = solved(&|circuit, matrix| {
+            engine
+                .solve_nonlinear_transient_op_with_node_hints_and_abort(
+                    circuit,
+                    matrix,
+                    1e-9,
+                    &hints,
+                    &[],
+                    &NoAbort,
+                )
+                .unwrap()
+                .values
+        });
+        for (nodes, iterations) in [dc, transient] {
+            assert!(iterations < from_linear, "{iterations} of {from_linear}");
+            for (node, (value, expected)) in nodes.iter().zip(&expected).enumerate() {
+                // Each solve ends within the Newton tolerance of the solution.
+                let tolerance = 2.0 * (engine.voltage_reltol() * 1.8 + engine.voltage_abstol());
+                assert!(
+                    (value - expected).abs() <= tolerance,
+                    "node {node}: {value} for {expected}"
+                );
+            }
         }
     }
 
