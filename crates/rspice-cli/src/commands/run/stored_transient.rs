@@ -135,9 +135,21 @@ fn whole_refusal(
     ))
 }
 
+/// What becomes of a run's store once the run's outputs are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// It is left beside the output.
+    Kept,
+    /// It is deleted, unless the outputs fill the disk: then it holds the rows they did not take.
+    KeptIfOutputsFail,
+    /// It is deleted: there is no output to leave it beside.
+    Deleted,
+}
+
 /// A store directory, under a private name while its run is open.
 struct RunStore {
     dir: PathBuf,
+    fate: Fate,
     /// The store beside the output that a resumed run appended to where it was: it is never
     /// moved, and never deleted, since it held the earlier segments' rows before the run began.
     in_place: bool,
@@ -151,7 +163,8 @@ struct RunStore {
     /// interleaved with another run's onto the same output.
     publication: Option<StoreLock>,
     /// A new store's files on their way to the disk, once its run closed them. It is neither
-    /// moved nor deleted before they are there.
+    /// moved nor deleted before they are there. `None` for a store with no manifest, which its
+    /// run always deletes.
     settling: Option<Arc<Settling>>,
 }
 
@@ -352,8 +365,8 @@ impl StoreRunEnd for Vec<TransientState> {
 /// run's outputs. With `--no-store`, beside no such store, or beside another (a note says why), a
 /// resumed run writes a store of its own from the checkpoint on.
 ///
-/// The store is durable when this returns, so a checkpoint is never written before the rows it
-/// continues.
+/// A store the run keeps is durable when this returns, so a checkpoint is never written before
+/// the rows it continues.
 pub(super) fn run_with<T: StoreRunEnd>(
     ctx: &RunContext<'_>,
     span: StoreSpan,
@@ -440,17 +453,18 @@ fn run_unsettled<T: StoreRunEnd>(
             message: "the results segment was not closed".to_owned(),
         })
         .and_then(|segment| {
-            let (io, flushed_by) = segment.into_parts();
+            let (io, flush) = segment.into_parts();
             let reader = SegmentReader::open(io)?;
-            match flushed_by {
-                None => store.save_manifest(&reader)?,
+            match flush {
                 // Written now, before the outputs can fill the disk.
-                Some(flushed_by) => {
+                Some(flush) => {
                     let dir = StoreDir::new(&store.dir);
                     let manifest = dir.stage_manifest(&store.manifest(&reader))?;
-                    let settling = Settling::start(flushed_by, dir, manifest);
+                    let settling = Settling::start(flush, dir, manifest, store.fate);
                     store.settling = Some(Arc::new(settling));
                 }
+                None if store.in_place => store.save_manifest(&reader)?,
+                None => {}
             }
             Ok(reader)
         });
@@ -497,6 +511,7 @@ fn run_unsettled<T: StoreRunEnd>(
     };
     // On a full disk the outputs wait until the store has its last bytes.
     let stored = if stored.rows.stopped() {
+        stored.rows.keep_store();
         settled(ctx, stored, None)?
     } else {
         stored
@@ -504,9 +519,9 @@ fn run_unsettled<T: StoreRunEnd>(
     Ok((stored, end))
 }
 
-/// `stored` once its store is durable. A run whose store could not be made so ends as one whose
-/// segment could not be closed or whose manifest could not be saved. `published` is the output the
-/// store is to be left beside, once the run has resolved it.
+/// `stored` once its store, if the run keeps it, is durable. A run whose store could not be made
+/// so ends as one whose segment could not be closed or whose manifest could not be saved.
+/// `published` is the output the store is to be left beside, once the run has resolved it.
 pub(super) fn settled(
     ctx: &RunContext<'_>,
     stored: StoredTransient,
@@ -537,9 +552,10 @@ fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
         ctx.output
             .as_deref()
             .filter(|_| !super::stdout_table(ctx.args)),
+        !ctx.args.no_store,
     )?;
     let segment = store.dir.join(StoreDir::segment_name(0));
-    let io = match SegmentFile::create(&segment) {
+    let io = match SegmentFile::create(&segment, store.fate) {
         Ok(io) => io,
         Err(error) => {
             store.discard();
@@ -641,6 +657,7 @@ fn reopen_beside_output(
         Ok(sink) => Ok(Some(OpenStore {
             store: RunStore {
                 dir,
+                fate: Fate::Kept,
                 in_place: true,
                 fingerprint,
                 lock,
@@ -2537,9 +2554,17 @@ impl StoredRows {
         store.publish(output, keep)
     }
 
+    /// The run may need its store though it meant to delete it, since the storage filled: make it
+    /// durable after all, which [`settled`] waits for.
+    pub(super) fn keep_store(&self) {
+        if let Some(settling) = &self.store.settling {
+            settling.keep();
+        }
+    }
+
     /// What an output of the run waits for before it is published, however the run's rows are
-    /// borrowed by then: that its store is durable. The run ends with [`settled`]'s error when it
-    /// cannot be.
+    /// borrowed by then: that a store left beside it is durable. The run ends with [`settled`]'s
+    /// error when it cannot be.
     pub(super) fn when_settled(&self) -> impl FnOnce() -> Result<(), CliError> + use<> {
         let settling = self.store.settling.clone();
         let dir = self.store.dir.clone();
@@ -3180,9 +3205,9 @@ impl AcceptedTransientRows for CompressionRows<'_> {
 }
 
 impl RunStore {
-    /// A new store under a private name: beside `output` when there is one, else in the system's
-    /// temporary directory.
-    fn create(output: Option<&Path>) -> Result<Self, CliError> {
+    /// A new store under a private name: beside `output` when there is one, to be left there if
+    /// the run is to `keep` it, else in the system's temporary directory.
+    fn create(output: Option<&Path>, keep: bool) -> Result<Self, CliError> {
         let ordinal = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
         let name = format!(".rspice-store-{}-{ordinal}.rsr", std::process::id());
         let folder = match output {
@@ -3205,6 +3230,11 @@ impl RunStore {
         store.create().map_err(|error| store_error(&dir, error))?;
         Ok(Self {
             dir,
+            fate: match output {
+                Some(_) if keep => Fate::Kept,
+                Some(_) => Fate::KeptIfOutputsFail,
+                None => Fate::Deleted,
+            },
             in_place: false,
             fingerprint: None,
             lock,
@@ -3213,8 +3243,8 @@ impl RunStore {
         })
     }
 
-    /// Wait until the store's files are on the disk, or could not be put there. None is open for
-    /// it after this.
+    /// Wait until the files of a store the run keeps are on the disk, or could not be put there.
+    /// None is open for it after this.
     fn settled(&self) -> Result<(), Unsettled> {
         self.settling
             .as_ref()
@@ -3249,6 +3279,7 @@ impl RunStore {
             // The store a resumed run appended to is already beside its output.
             return Ok(keep.then_some(self.dir));
         }
+        let keep = keep && self.fate != Fate::Deleted;
         let Some(output) = output.filter(|path| keep && path.as_os_str() != "-") else {
             self.discard();
             return Ok(None);
@@ -3282,7 +3313,15 @@ impl RunStore {
             return;
         }
         let _ = self.settled();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let Self {
+            dir,
+            lock: _lock,
+            settling,
+            ..
+        } = self;
+        // The files of one that was not to be made durable are open until now.
+        drop(settling);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

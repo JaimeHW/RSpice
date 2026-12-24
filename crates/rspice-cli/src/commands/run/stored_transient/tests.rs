@@ -697,6 +697,7 @@ fn what_a_run_killed_while_it_deleted_a_store_leaves_is_replaced() {
 /// are written beside the flush, and must not replace an earlier run's before it succeeds.
 #[test]
 fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
+    use crate::commands::publish::OUTPUT_QUOTA;
     let dir = scratch("flush");
     let run = |fails, extra: &[&str], card: &str| {
         let input = dir.join("deck.cir");
@@ -734,32 +735,40 @@ fn a_run_whose_store_does_not_reach_the_disk_publishes_nothing() {
         files.sort();
         files
     };
+    let failed = |extra: &[&str], card, before: &[(PathBuf, Vec<u8>)]| {
+        let error = run(Some(std::io::ErrorKind::Other), extra, card).expect_err("the flush fails");
+        assert!(
+            matches!(
+                &error,
+                CliError::CoreSimulationError {
+                    source: rspice_core::SimulationError::ResultSink(
+                        rspice_core::result_sink::SinkStop::Io(_)
+                    ),
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(contents(), before, "{card}");
+    };
     // One output, and a pair published together.
-    for (extra, card) in [(&[][..], ""), (&["--no-store"][..], ".fft v(out) np=64\n")] {
-        // Beside nothing, and then beside an earlier run's output and store.
-        let failed = |before: &[(PathBuf, Vec<u8>)]| {
-            let error =
-                run(Some(std::io::ErrorKind::Other), extra, card).expect_err("the flush fails");
-            assert!(
-                matches!(
-                    &error,
-                    CliError::CoreSimulationError {
-                        source: rspice_core::SimulationError::ResultSink(
-                            rspice_core::result_sink::SinkStop::Io(_)
-                        ),
-                        ..
-                    }
-                ),
-                "{error}"
-            );
-            assert_eq!(contents(), before, "{extra:?}");
-        };
-        failed(&contents());
-        run(None, extra, card).unwrap();
+    for card in ["", ".fft v(out) np=64\n"] {
+        // Beside nothing of the kind, and then beside an earlier run's output and store.
+        failed(&[], card, &contents());
+        run(None, &[], card).unwrap();
         let earlier = contents();
         assert!(earlier.iter().any(|(path, _)| path.ends_with("out.csv")));
-        failed(&earlier);
+        failed(&[], card, &earlier);
     }
+
+    // A store the run deletes is not flushed, so it cannot fail there; one it keeps after all,
+    // since the output filled the disk, is.
+    let stores = std::fs::read_dir(&dir).unwrap().count();
+    run(Some(std::io::ErrorKind::Other), &["--no-store"], "").unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), stores);
+    OUTPUT_QUOTA.with(|cell| cell.set(Some(1024)));
+    failed(&["--no-store"], "", &contents());
+    OUTPUT_QUOTA.with(|cell| cell.set(None));
 
     // A disk that turns out full at the flush keeps the store, as one that fills before does.
     let error = run(Some(std::io::ErrorKind::StorageFull), &[], "").expect_err("the flush fails");

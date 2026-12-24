@@ -1123,9 +1123,15 @@ fn finish_stored_transient(
     } else {
         publish_stored_transient(ctx, &mut stored, tstart, tstop, store)
     };
-    // A run whose store did not reach the disk ends with that, whatever became of its outputs.
+    // When the storage filled, the store is all that holds the rows the outputs did not take.
+    let outputs_lack_rows = matches!(&written, Err(error) if stopped || error.is_storage_full());
+    if outputs_lack_rows {
+        stored.rows.keep_store();
+    }
+    // A run that keeps its store ends with that not reaching the disk, whatever became of its
+    // outputs.
     let mut stored = super::stored_transient::settled(ctx, stored, published.as_deref())?;
-    let mut keep = !ctx.args.no_store;
+    let keep = !ctx.args.no_store || outputs_lack_rows;
     match written {
         Ok(()) => {}
         // A redirected stream has no sibling store to preserve on a broken
@@ -1134,14 +1140,12 @@ fn finish_stored_transient(
             let _ = stored.rows.publish(None, false);
             return Err(error);
         }
-        Err(error) if stopped || error.is_storage_full() => {
+        Err(error) if outputs_lack_rows => {
             crate::observability::diagnostic(
                 "results_store_output_incomplete",
                 None,
                 format_args!("Warning: the transient's outputs are incomplete: {error}"),
             );
-            // The store is all that holds the rows the outputs did not take.
-            keep = true;
             if !stopped {
                 return Err(super::stored_transient::output_filled(
                     stored.rows,
