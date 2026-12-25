@@ -77,8 +77,25 @@ fn stb_retains_unsupported_and_resource_limited_pole_evidence() {
         StabilityVerdict::Indeterminate
     );
     assert_eq!(unsupported.loop_gains.len(), 3);
+    // Each extra sample retains its frequency and both components of T.
+    // Reserve only retained samples and the fixed slots for unavailable
+    // pole evidence, excluding the optional spectrum and its scratch space.
+    let reference = Engine::default().run_stb(&netlist(""), config()).unwrap();
+    assert!(!reference.result.margin_refinement.is_empty());
+    let minimum = 3 * 12 + 10 + 3 * reference.result.margin_refinement.len();
     let mut engine_config = rspice_core::engine::SimulationConfig::default();
-    engine_config.resource_limits.max_result_values = 3 * 12 + 10;
+    engine_config.resource_limits.max_result_values = minimum - 1;
+    let error = Engine::new(engine_config.clone())
+        .run_stb(&netlist(""), config())
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        rspice_core::SimulationError::ResourceLimit(error)
+            if error.resource == rspice_core::ResourceKind::ResultValues
+                && error.requested == minimum && error.limit == minimum - 1
+    ));
+
+    engine_config.resource_limits.max_result_values = minimum;
     let limited = Engine::new(engine_config)
         .run_stb(&netlist(""), config())
         .unwrap();
@@ -94,7 +111,12 @@ fn stb_retains_unsupported_and_resource_limited_pole_evidence() {
         panic!("{:?}", limited.result.circuit_poles)
     };
     assert_eq!(resource, "result_values");
-    assert_eq!(*limit, 46);
+    assert_eq!(
+        limited.result.margin_refinement,
+        reference.result.margin_refinement
+    );
+    assert_eq!(limited.retained_value_count(), minimum);
+    assert_eq!(*limit, minimum);
     assert!(*requested > *limit);
     assert_eq!(
         limited.result.stability_verdict(),
@@ -203,14 +225,24 @@ fn nested_pole_workspace_limits_preserve_a_valid_stb_sweep_and_total_budget() {
     let reference = Engine::default().run_stb(&netlist, config.clone()).unwrap();
     let mut missing = 0;
     let mut available = 0;
-    for budget in [46, 250, 600, 900, 1200, 1404, 1450, 1499, 1600, 2048, 4096] {
+    // The wider bracket here needs a different number of measurements.
+    assert!(!reference.result.margin_refinement.is_empty());
+    let minimum = 3 * 12 + 10 + 3 * reference.result.margin_refinement.len();
+    for budget in [
+        minimum, 250, 600, 900, 1200, 1404, 1450, 1499, 1600, 2048, 4096,
+    ] {
         let mut policy = rspice_core::SimulationConfig::default();
         policy.resource_limits.max_result_values = budget;
         let engine = Engine::try_new(policy).unwrap();
         let result = engine
             .run_stb(&netlist, config.clone())
             .unwrap_or_else(|error| panic!("budget {budget}: {error}"));
+        assert!(result.retained_value_count() <= budget);
         assert_eq!(result.loop_gains, reference.loop_gains);
+        assert_eq!(
+            result.result.margin_refinement,
+            reference.result.margin_refinement
+        );
         assert_eq!(result.result.margins, reference.result.margins);
         result
             .result

@@ -119,10 +119,13 @@ fn explicit_and_run_stability_preserve_direct_results_and_analytic_return_ratio(
                         0
                     }
                 );
+                let extra = result.result.margin_refinement.len();
+                assert_eq!(extra > 0, grid.starts_with("lin"));
                 assert_eq!(
                     result.retained_value_count(),
                     result.frequencies.len() * 9
                         + result.result.nyquist_points.len() * 3
+                        + extra * 3
                         + 6
                         + 2 * spectrum.poles.len()
                         + 5
