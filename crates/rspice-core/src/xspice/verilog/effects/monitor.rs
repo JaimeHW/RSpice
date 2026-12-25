@@ -1,0 +1,153 @@
+//! A monitor reports a change to its arguments even when the final values
+//! match the previous display. Reconstruct intermediate states from the
+//! existing transition batch; no design or effect journal is cloned.
+
+use super::*;
+use crate::xspice::verilog::store::{SignalTransition, TransitionValues};
+use rspice_veriloga::canonical_ir::digital_eval::{
+    DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalRealDrive,
+};
+use rspice_veriloga::canonical_ir::digital_evaluator::DigitalEvaluatorScratch;
+use rspice_veriloga::canonical_ir::ids::DigitalAnalogProbeId;
+use std::collections::BTreeMap;
+
+impl HdlEffects {
+    pub(crate) fn observe_monitors(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        store: &DigitalSignalStore,
+        changes: &[SignalTransition],
+    ) {
+        if let Some(monitor) = self.monitor.as_mut().filter(|monitor| monitor.enabled) {
+            observe(plan, store, changes, monitor.observer, &mut monitor.shown);
+        }
+        for monitor in &mut self.file_monitors {
+            observe(plan, store, changes, monitor.observer, &mut monitor.shown);
+        }
+    }
+
+    /// Also checked at `$monitoroff` before this activation yields.
+    pub(super) fn observe_monitor(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        store: &DigitalSignalStore,
+        changes: &[SignalTransition],
+    ) {
+        if let Some(monitor) = self.monitor.as_mut().filter(|monitor| monitor.enabled)
+            && observe(plan, store, changes, monitor.observer, &mut monitor.shown)
+        {
+            self.queue_monitor();
+        }
+    }
+}
+
+/// Return whether a dependency changed. Clear the previous display upon
+/// seeing a changed argument, so later transitions cannot cancel the display.
+fn observe(
+    plan: &CanonicalDigitalPlan,
+    store: &DigitalSignalStore,
+    changes: &[SignalTransition],
+    observer: u32,
+    shown: &mut Option<Vec<ShownValue>>,
+) -> bool {
+    let Some(previous) = shown.as_ref() else {
+        return false;
+    };
+    let dependencies = &plan.observers[observer as usize].dependencies;
+    let mut relevant = changes
+        .iter()
+        .rev()
+        .filter(|change| dependencies.binary_search(&change.signal).is_ok())
+        .peekable();
+    if relevant.peek().is_none() {
+        return false;
+    }
+    let mut sample = MonitorSample {
+        plan,
+        store,
+        observer,
+        previous,
+        earlier: BTreeMap::new(),
+        changed: false,
+    };
+    let mut scratch = DigitalEvaluatorScratch::default();
+    // At each point read the value immediately after this transition. Undo
+    // it for the next iteration, including earlier writes of the same bit.
+    while let Some(change) = relevant.next() {
+        // A speculative read never performs effects. Unsupported operations
+        // and diagnostics belong to the ordinary end-of-step evaluation.
+        if store
+            .evaluator()
+            .run_observer(plan, observer as usize, &mut sample, &mut scratch)
+            .is_ok()
+            && sample.changed
+        {
+            *shown = None;
+            break;
+        }
+        if relevant.peek().is_some() {
+            sample.earlier.insert(change.signal, &change.values);
+        }
+    }
+    true
+}
+
+struct MonitorSample<'a> {
+    plan: &'a CanonicalDigitalPlan,
+    store: &'a DigitalSignalStore,
+    observer: u32,
+    previous: &'a [ShownValue],
+    earlier: BTreeMap<DigitalSignalId, &'a TransitionValues>,
+    changed: bool,
+}
+
+impl DigitalEnvironment for MonitorSample<'_> {
+    fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {
+        match self.earlier.get(&signal) {
+            Some(TransitionValues::FourState { previous, .. }) => Some(previous.clone()),
+            _ => self.store.read_signal(signal),
+        }
+    }
+
+    fn read_real_signal(&self, signal: DigitalSignalId) -> Option<f64> {
+        match self.earlier.get(&signal) {
+            Some(TransitionValues::Real { previous, .. }) => Some(*previous),
+            _ => self.store.read_real_signal(signal),
+        }
+    }
+
+    fn read_clock(&self) -> Option<DigitalClock> {
+        self.store.read_clock()
+    }
+
+    fn read_analog_potential(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        self.store.read_analog_potential(probe)
+    }
+
+    fn system_task(
+        &mut self,
+        _: DigitalSystemCallId,
+        args: &[DigitalScalar],
+    ) -> Result<DigitalTaskOutcome, DigitalEvalError> {
+        self.changed = watched_values(self.plan, self.observer, args) != self.previous;
+        Ok(DigitalTaskOutcome::CONTINUE)
+    }
+
+    // The validated observer function reads signals and calls its own
+    // monitor task. No process, drive or write runs in this environment.
+    fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
+        unreachable!()
+    }
+    fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
+        unreachable!()
+    }
+    fn drive_signal(&mut self, _: DigitalDrive) {
+        unreachable!()
+    }
+    fn drive_real_signal(&mut self, _: DigitalRealDrive) {
+        unreachable!()
+    }
+    fn defer_update(&mut self, _: DigitalDeferredUpdate) {
+        unreachable!()
+    }
+}

@@ -33,6 +33,7 @@ pub(crate) mod analog;
 pub(crate) mod checkpoint;
 pub(crate) mod dump;
 pub(crate) mod files;
+mod monitor;
 #[doc(hidden)]
 pub use rspice_veriloga::canonical_ir::digital_format as format;
 pub(crate) mod plusargs;
@@ -511,7 +512,7 @@ impl HdlEffects {
         if let Some(observer) = self.enabled_monitor()
             && reads(observer)
         {
-            self.monitor_operand_changed();
+            self.queue_monitor();
         }
         for monitor in &mut self.file_monitors {
             if !monitor.queued && reads(monitor.observer) {
@@ -533,12 +534,6 @@ impl HdlEffects {
             .map(|monitor| monitor.observer)
     }
 
-    /// One of the active `$monitor`'s operands changed: it prints at the end
-    /// of this time step.
-    pub(crate) fn monitor_operand_changed(&mut self) {
-        self.queue_monitor();
-    }
-
     fn queue_monitor(&mut self) {
         if !self.monitor_queued && self.enabled_monitor().is_some() {
             self.monitor_queued = true;
@@ -552,8 +547,8 @@ impl HdlEffects {
     /// of its operands changed value (sections 17.1.3 and 17.2.2). A change
     /// of a signal it reads queues it, but need not change an operand: a
     /// change of `bs[0]` leaves `bs[1]` as it was. So it prints when an
-    /// operand that reads a signal differs from what it last printed, or when
-    /// nothing has printed since it was set up or turned back on. `$time`,
+    /// operand differed at any point (the transition observer then clears
+    /// `shown`), or when nothing has printed since setup or re-enable. `$time`,
     /// `$stime` and `$realtime`, which the section excepts, read no signal,
     /// and neither does a constant. A `$strobe` always prints.
     fn monitor_has_news(&mut self, plan: &CanonicalDigitalPlan, args: &[DigitalScalar]) -> bool {
@@ -837,14 +832,7 @@ impl HdlEffects {
                 // Verilog prints it; the section does not withdraw it. A
                 // change the running process made is not dispatched until it
                 // yields, so it is found among the store's changes.
-                if let Some(observer) = self.enabled_monitor()
-                    && plan
-                        .observers
-                        .get(observer as usize)
-                        .is_some_and(|observer| store.changed_since_drain(&observer.dependencies))
-                {
-                    self.monitor_operand_changed();
-                }
+                self.observe_monitor(plan, store, store.pending_changes());
                 if let Some(monitor) = &mut self.monitor {
                     monitor.enabled = false;
                 }

@@ -308,6 +308,39 @@ endmodule
     );
 }
 
+/// Observe a selected bit through a pulse in one activation, across #0
+/// and across nonblocking updates. A file monitor ignores $monitoroff.
+#[test]
+fn monitors_report_an_intermediate_change_once_with_the_final_value() {
+    let source = r#"module tb;
+        reg [2:0] bus;
+        initial begin
+            bus=0;
+            $monitor("t=%0d a=%b", $time, bus[1]);
+            #1 bus[1]=1; #0 bus[1]=0;
+            #1 bus[1]=1;
+            #1 bus[1]=0; bus[1]=1;
+            #1 bus[2]=1; bus[0]=1;
+            #1 $monitoroff; bus[1]=0; bus[1]=1;
+            #1 $monitoron;
+            #1 bus[1]<=0; bus[1]<=1;
+            #1 bus[1]=0; bus[1]=1; $monitoroff;
+        end
+    endmodule"#;
+    let expected = "t=0 a=0\nt=1 a=0\nt=2 a=1\nt=3 a=1\nt=6 a=1\nt=7 a=1\nt=8 a=1\n";
+    assert_eq!(both_orders(source), expected);
+    let directory = run_directory("fmonitor-pulse");
+    let file_source = source
+        .replace("reg [2:0] bus;", "reg [2:0] bus; integer fd;")
+        .replace("$monitor(", "fd=$fopen(\"work/pulse.log\"); $fmonitor(fd,")
+        .replace("$monitoron;", "bus[0]=0;");
+    let report = bench_in(&directory, &file_source, false);
+    assert_eq!(
+        written(&report, "work/pulse.log"),
+        expected.replace("t=6", "t=5")
+    );
+}
+
 /// Section 17.2.2: any number of `$fmonitor`s print to their files at the end
 /// of each step an operand changes in, and closing any file one of them
 /// writes ends it (Icarus probe `fmonitor2.v`'s behaviour).

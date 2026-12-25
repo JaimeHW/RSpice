@@ -2471,6 +2471,10 @@ impl DigitalHost {
             // A timing check's events (IEEE 1364-2005 section 15).
             self.note_timing_checks(drained, tick)?;
             let observed = self.effects.observes_changes();
+            if observed {
+                self.effects
+                    .observe_monitors(&self.plan, &self.store, drained);
+            }
             // Multi-net sensitivity lists can share their other nets too.
             // Compact each of those once after this batch, before any process
             // can run and resubscribe. A queued slot no longer satisfies a wait.

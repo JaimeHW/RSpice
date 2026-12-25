@@ -1321,12 +1321,9 @@ impl DigitalSignalStore {
         std::mem::take(&mut self.transitions)
     }
 
-    /// Whether a signal of `signals` (ascending) changed since the last
-    /// drain: a change a running process made that has not been dispatched.
-    pub(crate) fn changed_since_drain(&self, signals: &[DigitalSignalId]) -> bool {
-        self.transitions
-            .iter()
-            .any(|transition| signals.binary_search(&transition.signal).is_ok())
+    /// Changes a running process made that have not been dispatched.
+    pub(crate) fn pending_changes(&self) -> &[SignalTransition] {
+        &self.transitions
     }
 
     /// Drain the value changes into a buffer the caller owns.
