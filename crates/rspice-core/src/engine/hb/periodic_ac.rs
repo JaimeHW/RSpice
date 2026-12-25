@@ -5,7 +5,7 @@
 //! register exact MNA devices and branches.
 
 use super::*;
-use crate::analysis::pac::PacConfig;
+use crate::analysis::pac::{ConversionSolve, ConversionStop, PacConfig};
 use crate::analysis::s_param::MaterializedRfPort;
 use crate::engine::analysis_capability::PeriodicCarrier;
 
@@ -540,11 +540,13 @@ impl ConversionSweep {
         engine: &Engine,
         config: &PacConfig,
         mut solve: impl FnMut(&mut ConversionPass<'_>) -> Result<(), SimulationError>,
-    ) -> Result<(i32, i32), SimulationError> {
+    ) -> Result<ConversionSolve, SimulationError> {
         let window = |reach| conversion_window(self.base.0, self.base.1, reach, self.harmonics);
         let widest = window(self.harmonics);
         let mut reach = self.reach;
+        let mut windows = 0;
         loop {
+            windows += 1;
             let bounds = window(reach);
             let count = usize::try_from(i64::from(bounds.1) - i64::from(bounds.0) + 1)
                 .map_err(|_| SimulationError::Circuit("PAC solve window is empty".into()))?;
@@ -583,7 +585,22 @@ impl ConversionSweep {
                         solved_window_line(self.analysis, config, bounds, reach, self.harmonics)
                     );
                 }
-                return Ok(bounds);
+                let stop = if self.reach == 0 {
+                    ConversionStop::Uncoupled
+                } else if bounds == widest {
+                    ConversionStop::CarrierLimit
+                } else if windows == 1 {
+                    ConversionStop::BoundaryQuiet
+                } else {
+                    ConversionStop::Converged
+                };
+                return Ok(ConversionSolve {
+                    sideband_min: bounds.0,
+                    sideband_max: bounds.1,
+                    carrier_harmonics: self.harmonics,
+                    windows,
+                    stop,
+                });
             }
             reach = reach.saturating_mul(2).max(1).min(self.harmonics);
         }

@@ -340,7 +340,7 @@ impl Engine {
         // One RHS per offset, irrespective of MAXSIDEBAND. The full window
         // still participates in every internal conversion and return path.
         let mut solves = 0usize;
-        sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(self, &config, |pass| {
             let (low, high) = pass.bounds;
             let band = usize::try_from(i64::from(card.output_sideband) - i64::from(low))
                 .ok()
@@ -392,7 +392,9 @@ impl Engine {
             "PXF solved {solves} drive columns for {} offsets",
             transfers.len()
         );
-        pxf_transfer(card, config.fundamental_freq, &transfers, abort)
+        let mut result = pxf_transfer(card, config.fundamental_freq, &transfers, abort)?;
+        result.conversion_solve = Some(conversion_solve);
+        Ok(result)
     }
 
     fn run_pac_impl(
@@ -497,7 +499,7 @@ impl Engine {
             branch_excitations.push(branch_voltage.as_slice());
         }
 
-        sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(self, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
             let (solve_count, lifted_unknowns) = (pass.count, pass.lifted_unknowns);
             let lead = usize::try_from(i64::from(config.sideband_min) - i64::from(solve_sideband_min))
@@ -618,6 +620,7 @@ impl Engine {
 
             Ok(())
         })?;
+        result.conversion_solve = Some(conversion_solve);
         result.set_convergence_info(state.iteration.max(1), state.residual_norm);
 
         Ok(PacAnalysisResult {

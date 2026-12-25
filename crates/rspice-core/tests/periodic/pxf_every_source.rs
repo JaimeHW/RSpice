@@ -552,6 +552,20 @@ fn check_multistage_conversion(network: &str, depth: i32, harmonics: usize, expe
         .result;
     assert_eq!(every.sidebands, (-depth..=depth).collect::<Vec<_>>());
     assert!(every.solved_sideband_max - every.solved_sideband_min <= harmonics as i32);
+    for evidence in [
+        every.conversion_solve,
+        scalar.conversion_solve,
+        forward.conversion_solve,
+    ] {
+        let solve = evidence.expect("all spectral results record the actual solve");
+        assert_eq!(solve.carrier_harmonics, harmonics);
+        assert!(solve.sideband_min <= -depth && solve.sideband_max >= depth);
+        assert!(solve.windows > 1 || 2 * depth == harmonics as i32);
+        assert_eq!(
+            solve.stop == rspice_core::analysis::pac::ConversionStop::CarrierLimit,
+            solve.sideband_max - solve.sideband_min == harmonics as i32
+        );
+    }
     for point in 0..2 {
         for value in [
             transfer(&every, point, "vin", 0),

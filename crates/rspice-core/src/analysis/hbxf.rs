@@ -97,10 +97,12 @@ pub struct HbxfResult {
     pub frequency_axis: HbxfFrequencyAxis,
     /// Frequency-major, then source, then sideband.
     pub transfers: Vec<Complex64>,
-    /// The sidebands the solve spanned to report `sidebands`: the asked ones
-    /// grown by the farthest harmonic the pump's conversion reaches.
+    /// Sidebands spanned by the solve, including internal conversion paths.
     pub solved_sideband_min: i32,
     pub solved_sideband_max: i32,
+    /// Older every-source documents retain the bounds but no stopping reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_solve: Option<crate::analysis::pac::ConversionSolve>,
 }
 
 impl HbxfResult {
@@ -207,6 +209,14 @@ impl HbxfResult {
                  the output's sideband 0",
                 self.solved_sideband_min, self.solved_sideband_max
             ));
+        }
+        if let Some(solve) = self.conversion_solve {
+            solve.validate(first, last)?;
+            if (solve.sideband_min, solve.sideband_max)
+                != (self.solved_sideband_min, self.solved_sideband_max)
+            {
+                return Err("conversion evidence disagrees with the solved sidebands".into());
+            }
         }
         if self.sources.is_empty() {
             return Err("no source is reported".into());

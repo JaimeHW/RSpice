@@ -1219,6 +1219,7 @@ fn hbxf_result() -> crate::analysis::hbxf::HbxfResult {
             .collect(),
         solved_sideband_min: -3,
         solved_sideband_max: 3,
+        conversion_solve: None,
     }
 }
 

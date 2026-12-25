@@ -177,7 +177,7 @@ impl Engine {
             })?;
 
         let observation = [output];
-        let (solve_sideband_min, solve_sideband_max) = sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(self, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
             let mut index = 0;
             for &output_hz in &output_frequencies_hz {
@@ -275,8 +275,9 @@ impl Engine {
                 }
             },
             transfers,
-            solved_sideband_min: solve_sideband_min,
-            solved_sideband_max: solve_sideband_max,
+            solved_sideband_min: conversion_solve.sideband_min,
+            solved_sideband_max: conversion_solve.sideband_max,
+            conversion_solve: Some(conversion_solve),
         };
         result.validate().map_err(|reason| {
             SimulationError::Circuit(format!(".PXF produced an inconsistent result: {reason}"))

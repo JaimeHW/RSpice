@@ -27,6 +27,26 @@ use crate::cli::{CliError, OutputFormat};
 use crate::commands::export_table::{ColumnData, ExportColumn, ExportTable};
 use crate::commands::run_signals::{ComplexSignal, SignalKind};
 
+fn report_conversion(
+    solve: Option<rspice_core::analysis::pac::ConversionSolve>,
+) -> Result<(), CliError> {
+    use rspice_core::analysis::pac::ConversionStop;
+    let Some(solve) = solve else { return Ok(()) };
+    let reason = match solve.stop {
+        ConversionStop::Uncoupled => "no significant coupling",
+        ConversionStop::BoundaryQuiet => "no significant coupling beyond the boundary",
+        ConversionStop::Converged => "conversion settled on a wider window",
+        ConversionStop::CarrierLimit => {
+            "carrier harmonic limit reached, further convergence unverified"
+        }
+    };
+    crate::console::line(format_args!(
+        "  Solved sidebands {} to {} ({reason})",
+        solve.sideband_min, solve.sideband_max
+    ))?;
+    Ok(())
+}
+
 /// Run one authored `.PSS` card and retain the carrier it converged on.
 pub(super) fn run_pss_card(ctx: &RunContext<'_>, card: &PssCard) -> Result<(), CliError> {
     let config = rspice_core::analysis::PssConfig::from(card);
@@ -99,6 +119,7 @@ pub(super) fn run_pac_card(ctx: &RunContext<'_>, card: &PacCard) -> Result<(), C
             card.sideband_min,
             card.sideband_max
         ))?;
+        report_conversion(result.result.conversion_solve)?;
     }
     let Some(path) = &artifact.path else {
         return Ok(());
@@ -148,6 +169,7 @@ pub(super) fn run_pxf_card(ctx: &RunContext<'_>, card: &PxfCard) -> Result<(), C
             result.input_sideband,
             result.output_sideband
         ))?;
+        report_conversion(result.conversion_solve)?;
     }
     let Some(path) = &artifact.path else {
         return Ok(());
@@ -196,6 +218,7 @@ pub(super) fn run_hbxf_card(ctx: &RunContext<'_>, card: &HbxfCard) -> Result<(),
             result.sidebands.len(),
             result.output.label()
         ))?;
+        report_conversion(result.conversion_solve)?;
     }
     if artifact.path.is_none() {
         return Ok(());
