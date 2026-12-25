@@ -322,23 +322,32 @@ impl Engine {
 
         // Excitation columns: the input source's own frequency (m = 0)
         // always; every input sideband when a conversion matrix is wanted.
+        let reported = config.sideband_min..=config.sideband_max;
+        let extra_drive = output_idx.is_none() || !reported.contains(&0);
         let excitation_count = if output_idx.is_some() {
-            sideband_count
+            sideband_count + usize::from(extra_drive)
         } else {
             1
         };
-        let mut excitation_sidebands = Vec::new();
-        excitation_sidebands
-            .try_reserve_exact(excitation_count)
-            .map_err(|error| {
+        let mut excitations = Vec::new();
+        let mut branch_excitations = Vec::new();
+        for allocation in [
+            excitations.try_reserve_exact(excitation_count),
+            branch_excitations.try_reserve_exact(excitation_count),
+        ] {
+            allocation.map_err(|error| {
                 SimulationError::Circuit(format!(
-                    "PAC excitation-sideband allocation failed: {error}"
+                    "PAC excitation-column allocation failed: {error}"
                 ))
             })?;
-        if output_idx.is_some() {
-            excitation_sidebands.extend(config.sideband_min..=config.sideband_max);
-        } else {
-            excitation_sidebands.push(0);
+        }
+        let matrix_drives = output_idx.into_iter().flat_map(|_| reported.clone());
+        for sideband in matrix_drives.chain(extra_drive.then_some(0)) {
+            excitations.push(PeriodicAcExcitation {
+                sideband,
+                injections: input_port.node_injections.clone(),
+            });
+            branch_excitations.push(branch_voltage.as_slice());
         }
 
         for freq_idx in 0..result.frequencies.len() {
@@ -346,40 +355,7 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let mut excitations = Vec::new();
-            let mut branch_excitations: Vec<&[(usize, Complex64)]> = Vec::new();
-            excitations
-                .try_reserve_exact(excitation_sidebands.len())
-                .map_err(|error| {
-                    SimulationError::Circuit(format!(
-                        "PAC excitation-column allocation failed: {error}"
-                    ))
-                })?;
-            branch_excitations
-                .try_reserve_exact(excitation_sidebands.len())
-                .map_err(|error| {
-                    SimulationError::Circuit(format!(
-                        "PAC branch-excitation-column allocation failed: {error}"
-                    ))
-                })?;
-            for &m in &excitation_sidebands {
-                let mut column_injections = Vec::new();
-                column_injections
-                    .try_reserve_exact(input_port.node_injections.len())
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "PAC input-port allocation failed: {error}"
-                        ))
-                    })?;
-                column_injections.extend_from_slice(&input_port.node_injections);
-                excitations.push(PeriodicAcExcitation {
-                    sideband: m,
-                    injections: column_injections,
-                });
-                branch_excitations.push(branch_voltage.as_slice());
-            }
-
-            let sideband_count = result.num_sidebands();
+            let mut published = 0;
             solver
                 .solve_periodic_ac_each_with_branch_voltages(
                     &state,
@@ -411,11 +387,16 @@ impl Engine {
                                 value.re, value.im
                             )));
                         }
-                        let m = *excitation_sidebands.get(col).ok_or_else(|| {
+                        let m = excitations.get(col).ok_or_else(|| {
                             AnalysisHbError::InvalidCircuit(format!(
                                 "PAC returned unexpected excitation column {col}"
                             ))
-                        })?;
+                        })?.sideband;
+                        if col != published {
+                            return Err(AnalysisHbError::InvalidCircuit(format!(
+                                "PAC expected excitation column {published}, got {col}"
+                            )));
+                        }
                         if m == 0 {
                             for k_idx in 0..sideband_count {
                                 let k = i64::from(config.sideband_min)
@@ -496,7 +477,7 @@ impl Engine {
                             }
                         }
 
-                        if let Some(out) = output_idx {
+                        if let Some(out) = output_idx && reported.contains(&m) {
                             for k_idx in 0..sideband_count {
                                 let k = i64::from(config.sideband_min)
                                     .checked_add(i64::try_from(k_idx).map_err(|_| {
@@ -533,6 +514,7 @@ impl Engine {
                                     })?;
                             }
                         }
+                        published += 1;
                         if abort.is_aborted() {
                             return Err(AnalysisHbError::Aborted);
                         }
@@ -558,6 +540,11 @@ impl Engine {
                     ),
                 })?;
 
+            if published != excitation_count {
+                return Err(SimulationError::Circuit(format!(
+                    "PAC published {published} of {excitation_count} excitation columns at {offset:.6e} Hz"
+                )));
+            }
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }

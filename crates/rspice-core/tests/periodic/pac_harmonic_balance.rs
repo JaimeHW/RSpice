@@ -258,6 +258,55 @@ fn an_ideal_multiplier_converts_into_exactly_the_first_two_sidebands() {
     }
 }
 
+/// Node and branch spectra always use the central drive. OUT adds a matrix
+/// whose two axes are independently limited to the reported range.
+#[test]
+fn one_sided_spectra_keep_the_central_drive_without_publishing_an_extra_column() {
+    for (input, drive) in [("vin", "vin rf 0 0"), ("iin", "iin 0 rf 0\nrin rf 0 1")] {
+        let netlist = deck(&format!(
+            "* one-sided ideal mixer\nvlo lo 0 sin(0 1 1meg)\n{drive}\n\
+             b1 mix 0 v=v(lo)*v(rf)\nvsense mix out 0\nrl out 0 50\n"
+        ));
+        let carrier = steady_state(&netlist, 8);
+        for k in [-1, 1] {
+            let expected = Complex64::new(0.0, -0.5 * f64::from(k));
+            for (low, high, output) in [(k, k, false), (k, k, true), (-1, 1, true)] {
+                let mut config = sweep(1.0e4, 2.0e4, 2, 1, input).with_sidebands(low, high);
+                config.pac_magnitude = 0.25;
+                if output {
+                    config = config.with_output_ref("rf");
+                } else {
+                    config.output_node = None;
+                }
+                let result = hbac(&netlist, &carrier, config);
+                assert_eq!(result.pac_magnitude, 0.25);
+                assert_eq!((result.sideband_min, result.sideband_max), (low, high));
+                let out = result.node_names.iter().position(|n| n == "OUT").unwrap();
+                let sense = result
+                    .branch_names
+                    .iter()
+                    .position(|n| n == "VSENSE")
+                    .unwrap();
+                for point in 0..2 {
+                    let data = result.get_sideband_data(point, k).unwrap();
+                    assert!((data.node_voltages[out] - expected).norm() < 1e-9);
+                    assert!((data.branch_currents[sense] * 50.0 - expected).norm() < 1e-9);
+                    let matrix = &result.conversion_matrix;
+                    if output {
+                        assert_eq!(matrix.num_sidebands(), result.num_sidebands());
+                        assert!((matrix.get(point, k, k).unwrap() + 1.0).norm() < 1e-9);
+                    }
+                    if low == high {
+                        assert!(matrix.get(point, k, 0).is_err());
+                    } else {
+                        assert!((matrix.get(point, k, 0).unwrap() - expected).norm() < 1e-9);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A level-1 MOS held in saturation is an exact square law, so its
 /// transconductance `KP*(W/L)*(VB - VTO + A*sin(w0*t))` has a mean and a
 /// first harmonic and nothing more: through a drain resistor R the gate's
