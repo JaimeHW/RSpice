@@ -274,15 +274,23 @@ fn analysis_temperature_does_not_change_an_rg_line() {
     );
 }
 
-/// Neither ngspice-46 nor Xyce 7.10 registers a noise model for LTRA: the
-/// device has no `DEVnoise`/`noise` entry point at all, so a line contributes
-/// no source of its own however lossy it is. RSpice states that explicitly
-/// rather than leaving it to the absence of code.
+/// Only the lossy line is at a nonzero noise temperature. By reciprocity,
+/// its output voltage PSD is 4kT times its dissipated power when a unit
+/// current is injected at the output. Both external terminations still
+/// load the line but neither injects thermal noise.
 #[test]
-fn an_rg_line_contributes_no_noise_source_of_its_own() {
-    let (r, g, len) = (12.45, 1.0e-6, 16.0);
+fn an_rg_line_contributes_its_own_dissipation_with_quiet_terminations() {
+    let (r, g, len) = (12.45_f64, 1.0e-6_f64, 16.0);
+    let theta = len * (r * g).sqrt();
+    let y0 = (g / r).sqrt();
+    let y11 = y0 / theta.tanh();
+    let y12 = -y0 / theta.sinh();
+    let v2 = 1.0 / (y11 + 1.0 / 75.0 - y12 * y12 / (y11 + 1.0 / 50.0));
+    let v1 = -y12 * v2 / (y11 + 1.0 / 50.0);
+    let expected = 4.0 * 1.380649e-23 * 300.15 * (v2 - v1 * v1 / 50.0 - v2 * v2 / 75.0);
+    assert!(expected > 0.0);
     let quiet = format!(
-        "* every noise source in the deck is silenced\n\
+        "* noiseless terminations\n\
          VIN in 0 DC 0 AC 1\n\
          RS in a 50 noisy=0\n\
          O1 a 0 out 0 rgline\n\
@@ -297,9 +305,9 @@ fn an_rg_line_contributes_no_noise_source_of_its_own() {
         .run_noise_with_input_source(&netlist, output, None, "VIN", &[1.0e3, 1.0e6], 300.15)
         .expect("noise analysis runs with an RG line present");
     for result in &results {
-        assert_eq!(
-            result.output_noise_density, 0.0,
-            "an RG line must contribute exactly zero output noise, got {:e}",
+        assert!(
+            (result.output_noise_density / expected - 1.0).abs() < 1e-8,
+            "RG thermal PSD {:e}, expected {expected:e}",
             result.output_noise_density
         );
     }
