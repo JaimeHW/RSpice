@@ -1367,7 +1367,7 @@ pub(super) fn pure_intrinsic_value(name: &str, left: &str, right: Option<&str>) 
 }
 
 /// Mirror the shared runtime's numeric-over-NaN and left-tie selection rule.
-/// Operands are already lowered values, so selection cannot repeat effects.
+/// Only pass lowered values here. Inline expression trees need bindings first.
 pub(super) fn extremum_value_expr(left: &str, right: &str, minimum: bool) -> String {
     let comparison = if minimum { "<=" } else { ">=" };
     let left_receiver = f64_binary_receiver(left);

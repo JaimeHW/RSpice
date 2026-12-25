@@ -285,3 +285,63 @@ fn model_defaults_follow_effective_geometry_atomically() {
         .expect_err("cyclic defaults must be rejected before code generation");
     assert!(format!("{error:?}").contains("declared later"), "{error:?}");
 }
+
+#[test]
+fn extrema_growth() {
+    let mut expr = "p".to_owned();
+    let mut baseline = 0;
+    let mut template_checks = 0;
+    for depth in 0..=32 {
+        if depth <= 8 || matches!(depth, 16 | 32) {
+            let body =
+                format!("parameter real p=1.3; parameter real f={expr}; analog I(y)<+f*V(x);");
+            let source = format!("module dut(x,y); inout x,y; electrical x,y; {body} endmodule");
+            let (state, _, _) = generated_parts(&source, "extrema");
+            if depth == 0 {
+                baseline = state.len();
+                template_checks = state.matches(".is_nan()").count();
+            }
+            assert_eq!(state.matches("params[0]").count(), 1, "depth {depth}");
+            assert_eq!(
+                state.matches(".is_nan()").count(),
+                template_checks + 2 * depth,
+                "depth {depth}"
+            );
+            assert!(
+                state.len() <= baseline + 128 * depth,
+                "depth {depth}, {} bytes",
+                state.len()
+            );
+            if matches!(depth, 8 | 32) {
+                let code = host(
+                    &[("extrema", &body)],
+                    "check_stamp!(extrema, 1., 1.3, 1.3);",
+                );
+                runtime_host::run(&format!("extrema{depth}"), &code);
+            }
+        }
+        expr = format!("min({expr},2.0)");
+    }
+    let code = host(
+        &[(
+            "ties",
+            r#"
+        parameter real p=-0.0;
+        parameter real low=min(p,0.0);
+        parameter real high=max(p,0.0);
+        parameter real first=min((p-p)/(p-p),p);
+        parameter real last=max(p,(p-p)/(p-p));
+        analog I(y)<+low*V(x);"#,
+        )],
+        r#"
+        let mut i = ties::Instance::new(&[1,2]);
+        for p in [-0.0_f64,2.0,-1.0,0.0] {
+            i.set_parameter("p",p).unwrap();
+            for (key,expected) in [("low",rspice_min(p,0.)),("high",rspice_max(p,0.)),("first",p),("last",p)] {
+                assert_eq!(i.parameter_state(key).unwrap().0.to_bits(), expected.to_bits(), "{key} at {p}");
+            }
+        }
+    "#,
+    );
+    runtime_host::run("extrema-ties", &code);
+}

@@ -3435,11 +3435,19 @@ fn lower_parameter_default_expr(
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let intrinsic = name.to_ascii_lowercase();
             let value = match operands.as_slice() {
-                [left] => super::expr::pure_intrinsic_value(&name.to_ascii_lowercase(), left, None),
-                [left, right] => {
-                    super::expr::pure_intrinsic_value(&name.to_ascii_lowercase(), left, Some(right))
+                [left] => super::expr::pure_intrinsic_value(&intrinsic, left, None),
+                [left, right] if matches!(intrinsic.as_str(), "min" | "max") => {
+                    // Budget one copy of each subtree. The NaN and tie checks
+                    // reuse both operands, which would otherwise triple the
+                    // generated text at every nesting level. Evaluate left first.
+                    let select = super::expr::extremum_value_expr("a", "b", intrinsic == "min");
+                    Some(format!(
+                        "({{let (a,b):(f64,f64)=({left},{right});{select}}})"
+                    ))
                 }
+                [left, right] => super::expr::pure_intrinsic_value(&intrinsic, left, Some(right)),
                 _ => None,
             };
             value.ok_or_else(|| {
