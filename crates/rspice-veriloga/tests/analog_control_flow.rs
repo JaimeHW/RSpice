@@ -619,3 +619,31 @@ fn analog_case_sizes_expressions_before_the_ordered_search() {
         check(&mut f.device("X", &[1, 2]), 0., expected, 0.);
     }
 }
+
+#[test]
+fn an_executed_integer_fault_survives_an_overwrite() {
+    for statement in ["k=1/z;", "k=1%z;", "k=1e30*V(u);", "k=1/z; k=1%z;"] {
+        for guard in ["", "if (V(u)>0.0)"] {
+            let f = model(
+                "parameter integer z=0; integer k;",
+                &format!("{guard} begin {statement} end k=2; I(p)<+k*V(u);"),
+            );
+            let mut device = f.device("X", &[1, 2]);
+            if !guard.is_empty() {
+                check(&mut device, -1., -2., 2.);
+            }
+            device.update_voltages(&[1., 0.]);
+            assert!(device.try_evaluate().is_err(), "{guard} {statement}");
+            let mut device = f.device("X", &[1, 2]);
+            assert!(
+                device
+                    .try_stamp(&[1., 0.], |_, _, _| {}, |_, _| {})
+                    .is_err(),
+                "{guard} {statement}"
+            );
+            if !guard.is_empty() {
+                check(&mut device, -1., -2., 2.);
+            }
+        }
+    }
+}

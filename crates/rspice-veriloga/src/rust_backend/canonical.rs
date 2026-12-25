@@ -7192,18 +7192,15 @@ fn bindings() -> EmitBindings {
 
 fn uses_checked_operations(function: &CfgFunction) -> bool {
     function.values.iter().any(|value| {
-        matches!(
-            value.kind,
-            CfgValueKind::Binary {
-                op: CfgBinaryOp::CheckedValue,
-                ..
-            } | CfgValueKind::ArrayIndex { .. }
-                | CfgValueKind::IntegerArithmetic { .. }
-                | CfgValueKind::IntegerBitwise { .. }
-                | CfgValueKind::IntegerBitwiseNot { .. }
-                | CfgValueKind::SimParamValue(_)
-                | CfgValueKind::SimParamPresent(_)
-        )
+        crate::canonical_ir::cfg_opt::checks_input(&value.kind)
+            || matches!(
+                value.kind,
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::CheckedValue,
+                    ..
+                } | CfgValueKind::SimParamValue(_)
+                    | CfgValueKind::SimParamPresent(_)
+            )
     })
 }
 

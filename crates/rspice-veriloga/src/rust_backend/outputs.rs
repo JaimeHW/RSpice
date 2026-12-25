@@ -449,6 +449,9 @@ fn read_from_load(
 /// Whether the tail may evaluate `kind` a second time: a read of the
 /// instance, the circuit or the analysis, or arithmetic on what it read.
 fn runs_in_tail(kind: &CfgValueKind) -> bool {
+    if crate::canonical_ir::cfg_opt::checks_input(kind) {
+        return false;
+    }
     matches!(
         kind,
         CfgValueKind::RealConstant(_)
@@ -460,7 +463,6 @@ fn runs_in_tail(kind: &CfgValueKind) -> bool {
             | CfgValueKind::PortConnected(_)
             | CfgValueKind::EventState(_)
             | CfgValueKind::EvaluationInput(_)
-            | CfgValueKind::EvaluationInputIndexed { .. }
             | CfgValueKind::Temperature
             | CfgValueKind::ThermalVoltage
             | CfgValueKind::ThermalVoltagePerKelvin
@@ -475,10 +477,6 @@ fn runs_in_tail(kind: &CfgValueKind) -> bool {
             | CfgValueKind::Binary { .. }
             | CfgValueKind::SumProductsDiv { .. }
             | CfgValueKind::Select { .. }
-            | CfgValueKind::ArrayIndex { .. }
-            | CfgValueKind::IntegerArithmetic { .. }
-            | CfgValueKind::IntegerBitwise { .. }
-            | CfgValueKind::IntegerBitwiseNot { .. }
             | CfgValueKind::LaneSplat(_)
             | CfgValueKind::LaneWiden { .. }
             | CfgValueKind::LaneBinary { .. }

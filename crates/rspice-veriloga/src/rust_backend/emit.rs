@@ -621,13 +621,12 @@ impl<'a> Emitter<'a> {
         for output in outputs {
             mark_live(*output, &mut self.emitted, &mut worklist);
         }
-        // A checked selection is observable even when its selected value is
-        // discarded. Keep both the check and its source guard executable.
+        // Preserve the same checks and detectors as CFG pruning, including
+        // the source guard around a discarded result.
         for block in &self.function.blocks {
             for instruction in &block.instructions {
-                if matches!(
-                    self.function.value(instruction.result).kind,
-                    CfgValueKind::ArrayIndex { .. }
+                if crate::canonical_ir::cfg_opt::must_execute(
+                    &self.function.value(instruction.result).kind,
                 ) {
                     mark_live(instruction.result, &mut self.emitted, &mut worklist);
                 }
@@ -905,10 +904,18 @@ impl<'a> Emitter<'a> {
                 // one into another can both reorder state effects and emit
                 // an illegal nested borrow, such as ddt(outer, ddt(inner, x)).
                 // Keep their SSA bindings; ordinary arithmetic still inlines.
-                if self.function.value(result).kind.state_site().is_some()
+                let kind = &self.function.value(result).kind;
+                if kind.state_site().is_some()
+                    || crate::canonical_ir::cfg_opt::checks_input(kind)
                     || matches!(
-                        self.function.value(result).kind,
-                        CfgValueKind::ArrayIndex { .. }
+                        kind,
+                        CfgValueKind::AnalogCounter { .. }
+                            | CfgValueKind::AnalogTask(_)
+                            | CfgValueKind::AnalogFileOpen { .. }
+                            | CfgValueKind::Binary {
+                                op: CfgBinaryOp::CheckedValue,
+                                ..
+                            }
                     )
                 {
                     continue;

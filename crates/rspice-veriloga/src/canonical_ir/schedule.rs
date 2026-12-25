@@ -1978,15 +1978,15 @@ fn postorder_and_loop_headers(blocks: &[CfgBlock], entry: BlockId) -> (Vec<Block
 /// What a value depends on before anything it reads is considered.
 fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> InvalidationClass {
     match kind {
+        // A check without any consumers would disappear entirely in a
+        // precomputation with no exported slots. Report errors in their
+        // original control flow and source order on every evaluation.
+        kind if super::cfg_opt::checks_input(kind) => InvalidationClass::Newton,
         CfgValueKind::NodePotential(_)
         | CfgValueKind::BranchFlow(_)
         | CfgValueKind::BranchUnknownFlow(_)
         | CfgValueKind::EventState(_)
         | CfgValueKind::EvaluationInput(_)
-        | CfgValueKind::EvaluationInputIndexed { .. }
-        // The check must report into this evaluation's error state, even if
-        // its input is constant and an earlier evaluation rejected it.
-        | CfgValueKind::ArrayIndex { .. }
         | CfgValueKind::Ddt { .. }
         // `idt` accumulates into per-instance history on every evaluation, so
         // caching it at a coarser class would integrate a step the solver did
@@ -2805,10 +2805,8 @@ mod digital_leaf_class {
         }
     }
 
-    /// The analog integer operators are ordinary pure arithmetic: their class is
-    /// whatever their operands' is, which is what the catch-all already answers.
     #[test]
-    fn analog_integer_operators_take_their_operands_class() {
+    fn checked_integer_operations_report_into_the_current_evaluation() {
         let value = ValueId::from(0usize);
         for kind in [
             CfgValueKind::IntegerBitwise {
@@ -2818,7 +2816,11 @@ mod digital_leaf_class {
             },
             CfgValueKind::IntegerBitwiseNot { input: value },
         ] {
-            assert_eq!(leaf_class(&kind, &[]), InvalidationClass::Model, "{kind:?}");
+            assert_eq!(
+                leaf_class(&kind, &[]),
+                InvalidationClass::Newton,
+                "{kind:?}"
+            );
             assert!(!kind.is_digital(), "{kind:?}");
         }
     }

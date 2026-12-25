@@ -2310,6 +2310,12 @@ fn dominates(idom: &[Option<usize>], ancestor: usize, block: usize) -> bool {
 /// symptom.
 fn speculation_hazard(kind: &CfgValueKind) -> Option<&'static str> {
     match kind {
+        kind if crate::canonical_ir::cfg_opt::checks_input(kind) => {
+            Some("can report a runtime error on a skipped path")
+        }
+        CfgValueKind::Binary { op: crate::canonical_ir::CfgBinaryOp::CheckedValue, .. } => {
+            Some("checks a derivative's primal on its guarded path")
+        }
         CfgValueKind::RealConstant(_)
         | CfgValueKind::BooleanConstant(_)
         | CfgValueKind::Parameter(_)
@@ -2337,7 +2343,7 @@ fn speculation_hazard(kind: &CfgValueKind) -> Option<&'static str> {
         CfgValueKind::BlockParameter => {
             Some("is a merge of the arms reaching it and so has no single value to move")
         }
-        CfgValueKind::ParameterGiven(_) | CfgValueKind::PortConnected(_) | CfgValueKind::ArrayIndex { .. } | CfgValueKind::EvaluationInputIndexed { .. } => {
+        CfgValueKind::ParameterGiven(_) | CfgValueKind::PortConnected(_) => {
             Some("is a bounds-checked read that can report a runtime error")
         }
         CfgValueKind::IdtScale => {
@@ -2512,6 +2518,16 @@ pub(crate) mod tests {
             .is_none()
         );
         assert!(speculation_hazard(&CfgValueKind::BlockParameter).is_some());
+        for op in [CfgBinaryOp::DiscreteValue, CfgBinaryOp::CheckedValue] {
+            assert!(
+                speculation_hazard(&CfgValueKind::Binary {
+                    op,
+                    left: 0usize.into(),
+                    right: 0usize.into()
+                })
+                .is_some()
+            );
+        }
         assert!(speculation_hazard(&CfgValueKind::ParameterGiven(ParamId::from(0usize))).is_some());
         assert!(
             speculation_hazard(&CfgValueKind::Ddt {

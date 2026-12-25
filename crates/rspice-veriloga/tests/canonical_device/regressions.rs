@@ -458,3 +458,53 @@ fn derivative_normalization_does_not_disqualify_an_exact_charge() {
     );
     runtime_host::run("exact-charge", &code);
 }
+
+#[test]
+fn overwritten_integer_checks_keep_their_guard_and_source_order() {
+    let code = host(
+        &[
+            (
+                "unguarded",
+                "parameter integer z=0; integer k;
+                analog begin k=1/z; k=2; I(y)<+k*V(x); end",
+            ),
+            (
+                "guarded",
+                r#"parameter integer z=0; integer k;
+                (* units="A" *) real observed;
+                analog begin
+                    if (V(x)>2.0) k=1e30*V(x);
+                    else if (V(x)>1.0) begin k=1%z; k=1/z; end
+                    else if (V(x)>0.0) begin k=1/z; k=1%z; end
+                    k=2;
+                    observed=k*V(x);
+                    I(y)<+observed;
+                end"#,
+            ),
+        ],
+        r#"
+        let mut i = unguarded::Instance::new(&[1,2]);
+        point(1.,|ctx,s,_| {
+            i.stamp(ctx,s);
+            assert!(matches!(ctx.take_evaluation_error(), Some(GeneratedEvaluationError::Integer { reason: "division by zero", .. })));
+        });
+        let mut i = guarded::Instance::new(&[1,2]);
+        for (v,expected) in [(-1.,None), (0.5,Some("division by zero")),
+            (1.5,Some("modulus by zero")), (3.,Some("conversion rounds outside the signed 32-bit range")), (-1.,None)] {
+            let (value,g,_,_) = point(v, |ctx,s,_| {
+                i.stamp(ctx,s);
+                if let Some(expected) = expected {
+                    let Some(GeneratedEvaluationError::Integer { reason, .. }) = ctx.take_evaluation_error() else {panic!("missing integer error at {v}")};
+                    assert_eq!(reason,expected);
+                } else {
+                    let mut out = [0.];
+                    i.operating_point_outputs(ctx,&mut out);
+                    assert_eq!(out[0],2.*v);
+                }
+            });
+            if expected.is_none() {assert_eq!((value,g),(2.*v,2.));}
+        }
+        "#,
+    );
+    runtime_host::run("integer-faults", &code);
+}

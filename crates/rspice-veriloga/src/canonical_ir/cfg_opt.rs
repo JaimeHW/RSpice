@@ -41,6 +41,35 @@ use super::cfg_eval::{apply_binary, apply_unary};
 use super::schedule::intersect;
 use super::{BlockId, ShapeId, ValueId};
 
+/// A source operation that may report an evaluation error even when nobody
+/// consumes its result. Integer bitwise operations include real-to-integer
+/// conversion, represented by an OR with zero.
+pub(crate) fn checks_input(kind: &CfgValueKind) -> bool {
+    matches!(
+        kind,
+        CfgValueKind::ArrayIndex { .. }
+            | CfgValueKind::EvaluationInputIndexed { .. }
+            | CfgValueKind::IntegerArithmetic { .. }
+            | CfgValueKind::IntegerBitwise { .. }
+            | CfgValueKind::IntegerBitwiseNot { .. }
+            | CfgValueKind::Binary {
+                op: CfgBinaryOp::DiscreteValue,
+                ..
+            }
+    )
+}
+
+/// Execution alone makes these observable. Task calls, random occurrences
+/// and history writes have explicit owners in the load. Rooting all of them
+/// here would also run them in independently pruned derivative/report slices.
+pub(crate) fn must_execute(kind: &CfgValueKind) -> bool {
+    checks_input(kind)
+        || matches!(
+            kind,
+            CfgValueKind::Cross { .. } | CfgValueKind::Above { .. } | CfgValueKind::Timer { .. }
+        )
+}
+
 /// Keep the entries `kept` marks, positionally.
 ///
 /// A position past the end of the mask is kept. The two are parallel by
@@ -743,18 +772,7 @@ impl Optimizer {
         // prunes nothing, does.
         for block in &self.blocks {
             for instruction in &block.instructions {
-                if matches!(
-                    self.values[usize::from(instruction.result)].kind,
-                    CfgValueKind::ArrayIndex { .. }
-                        | CfgValueKind::EvaluationInputIndexed { .. }
-                        | CfgValueKind::Binary {
-                            op: CfgBinaryOp::DiscreteValue,
-                            ..
-                        }
-                        | CfgValueKind::Cross { .. }
-                        | CfgValueKind::Above { .. }
-                        | CfgValueKind::Timer { .. }
-                ) {
+                if must_execute(&self.values[usize::from(instruction.result)].kind) {
                     mark(instruction.result, &mut live, &mut worklist);
                 }
             }
