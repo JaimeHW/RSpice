@@ -1,4 +1,4 @@
-// Independent ABI 25 release fixture. Keep these bytes and opcodes explicit:
+// Independent ABI 26 release fixture. Keep these bytes and opcodes explicit:
 // deriving them from the compiler would let both sides drift together.
 const ABI = 26;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
@@ -32,17 +32,19 @@ export function helperModule() {
   const body = [0, ...Array.from({ length: 10 }, (_, i) => [0x20, i]).flat(), 0x10, 0, 0x0b];
   return Uint8Array.from([
     0, 97, 115, 109, 1, 0, 0, 0,
-    ...section(1, [3, 0x60, 10, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e,
+    ...section(1, [4, 0x60, 10, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e,
       0x7c, 0x7c, 0x7c, 0x7c, 0x7c, 1, 0x7c,
       0x60, 3, 0x7f, 0x7c, 0x7c, 1, 0x7c,
-      0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 0x7f, 1, 0x7c]),
-    ...section(2, [3,
+      0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 0x7f, 1, 0x7c,
+      0x60, 2, 0x7f, 0x7c, 1, 0x7c]),
+    ...section(2, [4,
       ...name("rspice_jit"), ...name("eval_op_v1"), 0, 0,
       ...name("rspice_jit"), ...name("math2_v1"), 0, 1,
-      ...name("rspice_jit"), ...name("eval_op_slice_v1"), 0, 2]),
+      ...name("rspice_jit"), ...name("eval_op_slice_v1"), 0, 2,
+      ...name("rspice_jit"), ...name("math1_v1"), 0, 3]),
     ...section(3, [1, 0]),
-    ...section(7, [3, ...name("helper"), 0, 3, ...name("math2"), 0, 1,
-      ...name("slice"), 0, 2]),
+    ...section(7, [4, ...name("helper"), 0, 4, ...name("math2"), 0, 1,
+      ...name("slice"), 0, 2, ...name("math1"), 0, 3]),
     ...section(10, [1, ...unsigned(body.length), ...body]),
   ]);
 }
@@ -50,13 +52,14 @@ export function helperModule() {
 export async function qualifyAbi(wasm) {
   for (const exportName of ["__wbindgen_add_to_stack_pointer",
     "rspice_ui_wasm_jit_eval_op_v1", "rspice_ui_wasm_jit_math2_v1",
-    "rspice_ui_wasm_jit_eval_op_slice_v1"]) {
+    "rspice_ui_wasm_jit_eval_op_slice_v1", "rspice_ui_wasm_jit_math1_v1"]) {
     if (typeof wasm[exportName] !== "function") throw new Error(`Missing ${exportName}.`);
   }
   if (!(wasm.memory instanceof WebAssembly.Memory)) throw new Error("Missing worker memory.");
   const { instance } = await WebAssembly.instantiate(helperModule(), {
     rspice_jit: {
       eval_op_v1: wasm.rspice_ui_wasm_jit_eval_op_v1,
+      math1_v1: wasm.rspice_ui_wasm_jit_math1_v1,
       math2_v1: wasm.rspice_ui_wasm_jit_math2_v1,
       eval_op_slice_v1: wasm.rspice_ui_wasm_jit_eval_op_slice_v1,
     },
@@ -92,12 +95,19 @@ export async function qualifyAbi(wasm) {
   }
   try {
     if (!frame || frame % 16) throw new Error("Invalid ABI fixture stack alignment.");
-    for (const [label, opcode, operands, expected, terms] of [
-      // Verilog-AMS 2023 section 4.2.1.1 requires rounding to nearest.
+    for (const [label, opcode, operands, expected] of [
       ["tiny expm1", 119, [1e-20], 1e-20],
       ["tiny ln1p", 120, [-1e-20], -1e-20],
       ["signed expm1", 119, [-0], -0],
       ["signed ln1p", 120, [-0], -0],
+    ]) {
+      reset();
+      expect(label, invoke(opcode, operands), expected);
+      // Generated kernels use the frame-free unary import on the hot path.
+      expect(`math1 ${label}`, instance.exports.math1(opcode, operands[0]), expected);
+    }
+    for (const [label, opcode, operands, expected, terms] of [
+      // Verilog-AMS 2023 section 4.2.1.1 requires rounding to nearest.
       ["integer rounding", 300, [-7.75], -8],
       ["signed integer addition", 330, [-2147483648, 1], -2147483647],
       ["checked derivative", 340, [4, 0.25], 0.25],
@@ -281,15 +291,21 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
       // The real exports remain immutable; only these test import maps change.
       await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_v1: wasm.rspice_ui_wasm_jit_math2_v1 },
         "an incompatible helper signature", (error) => error instanceof WebAssembly.LinkError);
-      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_v1: () => 0 },
+      // Corrupt only the intended operation so unrelated probes can run in any order.
+      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_v1: (...args) =>
+        args[1] === 300 ? 0 : wasm.rspice_ui_wasm_jit_eval_op_v1(...args) },
         "an incorrect helper value", (error) => error.message.includes("integer rounding"));
+      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_math1_v1: (opcode, value) =>
+        opcode === 119 ? Math.exp(value) - 1 : wasm.rspice_ui_wasm_jit_math1_v1(opcode, value) },
+        "cancellation in expm1", (error) => error.message.includes("math1 tiny expm1"));
       await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_slice_v1: wasm.rspice_ui_wasm_jit_eval_op_v1 },
         "an incompatible slice signature", (error) => error instanceof WebAssembly.LinkError);
-      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_slice_v1: () => 0 },
+      await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_slice_v1: (...args) =>
+        args[1] === 251 && args[2] === 3 && args[5] === 7 ? 0 : wasm.rspice_ui_wasm_jit_eval_op_slice_v1(...args) },
         "an incorrect slice value", (error) => error.message.includes("slice quotient cancellation"));
       await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_v1: (...args) => {
         const result = wasm.rspice_ui_wasm_jit_eval_op_v1(...args);
-        new DataView(wasm.memory.buffer).setInt32(args[0] + ERROR_OFFSET, -2, true);
+        if (args[1] === 300) new DataView(wasm.memory.buffer).setInt32(args[0] + ERROR_OFFSET, -2, true);
         return result;
       } }, "an incorrect helper status", (error) => error.message.includes("status -2"));
       await rejectMutation({ ...wasm, rspice_ui_wasm_jit_eval_op_slice_v1: (...args) => {
@@ -300,7 +316,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         return wasm.rspice_ui_wasm_jit_eval_op_slice_v1(...args);
       } }, "a dropped idtmod tangent", (error) => error.message.includes("framed idtmod derivative without"));
       const result = await qualifyAbi(wasm);
-      self.postMessage({ status: "qualified", ...result, checks: result.checks + 6 });
+      self.postMessage({ status: "qualified", ...result, checks: result.checks + 7 });
     } catch (error) {
       self.postMessage({ status: "error", error: String(error) });
     }

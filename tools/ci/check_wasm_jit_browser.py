@@ -50,7 +50,7 @@ EXPECTED_STAMPS = 20000
 # fixture detects a worker which silently drops just this tangent.
 # ABI 26 adds unary expm1 and ln1p with small-value and zero-sign checks.
 EXPECTED_WASM_JIT_ABI_VERSION = 26
-EXPECTED_ABI_CHECKS = 73
+EXPECTED_ABI_CHECKS = 78
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a
