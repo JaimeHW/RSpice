@@ -345,3 +345,88 @@ fn extrema_growth() {
     );
     runtime_host::run("extrema-ties", &code);
 }
+
+#[test]
+fn model_cache_sweeps_amortize_and_release_dead_cards() {
+    let code = host(
+        &[(
+            "cards",
+            r#"
+            parameter real gain=2.0;
+            real shape;
+            analog begin
+                shape=gain*gain;
+                shape=shape*shape+3.0*gain;
+                I(y)<+shape*V(x);
+            end"#,
+        )],
+        r#"
+        use std::sync::Arc;
+        use cards::stamp::stats;
+
+        let mut live = Vec::new();
+        let mut expected = 0.;
+        let (_, g, _, _) = point(1., |ctx,s,_| {
+            for key in 1..=8000 {
+                let mut i = cards::Instance::new(&[1,2]);
+                let gain = key as f64;
+                i.set_parameter("gain",gain).unwrap();
+                i.stamp(ctx,s);
+                expected += gain*gain*gain*gain + 3.*gain;
+                live.push(i);
+                if matches!(key,1000|2000|4000|8000) {
+                    let (size,_,visits) = stats();
+                    assert_eq!(size,key);
+                    assert!(visits > 0 && visits < 2*key, "{visits} visits at {key}");
+                }
+            }
+        });
+        close(g,expected);
+        let saved = live[0].canonical_model_values.clone().unwrap();
+        let weak = Arc::downgrade(&saved);
+        let mut last = live.pop().unwrap();
+        last.set_parameter("gain",1.).unwrap();
+        assert!(last.canonical_model_values.is_none());
+        point(1.,|ctx,s,_| last.stamp(ctx,s));
+        assert!(Arc::ptr_eq(&saved,last.canonical_model_values.as_ref().unwrap()));
+        cards::stamp::race(*saved);
+        drop((live,saved,last));
+        assert!(weak.upgrade().is_none());
+        // Replacing even a single dead key must eventually pay for a
+        // sweep after a high-water mark of thousands of live entries.
+        let mut i = cards::Instance::new(&[1,2]);
+        point(1., |ctx,s,_| {
+            for j in 0..9000 {
+                i.set_parameter("gain",1.+(j%2) as f64).unwrap();
+                i.stamp(ctx,s);
+            }
+        });
+        let (len,capacity,_) = stats();
+        assert!(len <= 2 && capacity <= 256, "{len} entries, capacity {capacity}");
+        "#,
+    );
+    // Count actual weak-entry inspections without production instrumentation.
+    let code = code.replace("values.strong_count() > 0",
+        "{ VISITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); values.strong_count() > 0 }")
+        .replace("static CANONICAL_MODEL_CACHE:", r#"
+        static VISITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        pub(crate) fn stats() -> (usize,usize,usize) {
+            let c = canonical_model_cache().lock().unwrap();
+            (c.entries.len(), c.entries.capacity(), VISITS.load(std::sync::atomic::Ordering::Relaxed))
+        }
+        pub(crate) fn race(values: CanonicalModelValues) {
+            let barrier = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                let workers: Vec<_> = (0..4).map(|_| s.spawn(|| {
+                    let key = vec![777].into_boxed_slice();
+                    assert!(canonical_model_cache_lookup(&key).is_none());
+                    barrier.wait();
+                    canonical_model_cache_intern(key, Arc::new(values))
+                })).collect();
+                let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+                assert!(results.iter().all(|v| Arc::ptr_eq(v, &results[0])));
+            });
+        }
+        static CANONICAL_MODEL_CACHE:"#);
+    runtime_host::run("card-sweeps", &code);
+}

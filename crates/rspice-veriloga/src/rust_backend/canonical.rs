@@ -3725,36 +3725,60 @@ impl ModelPlan {
 
     fn emit_model_cache_support(&self, out: &mut String) {
         out.push_str(
-            "\nstatic CANONICAL_MODEL_CACHE: OnceLock<Mutex<HashMap<Box<[u64]>, \
-             Weak<CanonicalModelValues>>>> = OnceLock::new();\n\n\
-             fn canonical_model_cache() -> &'static Mutex<HashMap<Box<[u64]>, \
-             Weak<CanonicalModelValues>>> {\n\
-             \x20   CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))\n\
-             }\n\n\
-             fn canonical_model_cache_lookup(key: &[u64]) -> Option<Arc<CanonicalModelValues>> {\n\
-             \x20   let mut cache = canonical_model_cache()\n\
-             \x20       .lock()\n\
-             \x20       .unwrap_or_else(|poisoned| poisoned.into_inner());\n\
-             \x20   let found = cache.get(key).and_then(Weak::upgrade);\n\
-             \x20   if found.is_none() {\n\
-             \x20       cache.remove(key);\n\
-             \x20   }\n\
-             \x20   found\n\
-             }\n\n\
-             fn canonical_model_cache_intern(\n\
-             \x20   key: Box<[u64]>,\n\
-             \x20   candidate: Arc<CanonicalModelValues>,\n\
-             ) -> Arc<CanonicalModelValues> {\n\
-             \x20   let mut cache = canonical_model_cache()\n\
-             \x20       .lock()\n\
-             \x20       .unwrap_or_else(|poisoned| poisoned.into_inner());\n\
-             \x20   if let Some(existing) = cache.get(key.as_ref()).and_then(Weak::upgrade) {\n\
-             \x20       return existing;\n\
-             \x20   }\n\
-             \x20   cache.retain(|_, values| values.strong_count() > 0);\n\
-             \x20   cache.insert(key, Arc::downgrade(&candidate));\n\
-             \x20   candidate\n\
-             }\n\n",
+            r#"
+static CANONICAL_MODEL_CACHE: OnceLock<Mutex<CanonicalModelCache>> = OnceLock::new();
+
+struct CanonicalModelCache {
+    entries: HashMap<Box<[u64]>, Weak<CanonicalModelValues>>,
+    inserts_until_sweep: usize,
+}
+
+fn canonical_model_cache() -> &'static Mutex<CanonicalModelCache> {
+    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(CanonicalModelCache {
+        entries: HashMap::new(),
+        inserts_until_sweep: 64,
+    }))
+}
+
+fn canonical_model_cache_lookup(key: &[u64]) -> Option<Arc<CanonicalModelValues>> {
+    let mut cache = canonical_model_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = cache.entries.get(key)?.upgrade();
+    if found.is_none() {
+        cache.entries.remove(key);
+    }
+    found
+}
+
+fn canonical_model_cache_intern(
+    key: Box<[u64]>,
+    candidate: Arc<CanonicalModelValues>,
+) -> Arc<CanonicalModelValues> {
+    let mut cache = canonical_model_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Another instance may have finished the same card outside the lock.
+    if let Some(existing) = cache.entries.get(key.as_ref()).and_then(Weak::upgrade) {
+        return existing;
+    }
+    // Charge a scan to at least as many insertions as entries it kept.
+    // Count replacements too, so a burst of live cards followed by churn
+    // on just one key eventually releases dead keys and spare buckets.
+    if cache.inserts_until_sweep == 0 {
+        cache.entries.retain(|_, values| values.strong_count() > 0);
+        let interval = cache.entries.len().max(64);
+        if cache.entries.capacity() > interval.saturating_mul(4) {
+            cache.entries.shrink_to(interval);
+        }
+        cache.inserts_until_sweep = interval;
+    }
+    cache.inserts_until_sweep -= 1;
+    cache.entries.insert(key, Arc::downgrade(&candidate));
+    candidate
+}
+
+"#,
         );
     }
 
