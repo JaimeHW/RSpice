@@ -10,6 +10,7 @@
 //! the interpreter used to run: it takes and returns the same resume states,
 //! outcomes and errors.
 
+mod cache;
 pub(crate) mod helpers;
 pub(crate) mod lir;
 pub(crate) mod lower;
@@ -25,8 +26,7 @@ pub(crate) mod wasm;
 #[cfg(feature = "digital-oracle-wasm")]
 mod wasm_oracle;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock};
 
 use rustc_hash::FxHashMap;
 
@@ -48,28 +48,13 @@ use runtime::Kernel;
 /// A plan compiled once is shared: a host and its clones, or two hosts of
 /// the same design, run the same kernels.
 pub fn compile(plan: &CanonicalDigitalPlan) -> JitResult<Arc<DigitalProgram>> {
-    static COMPILED: Mutex<Option<HashMap<[u8; 32], Weak<DigitalProgram>>>> = Mutex::new(None);
+    static COMPILED: LazyLock<cache::Cache<DigitalProgram>> = LazyLock::new(cache::Cache::new);
     let identity = plan.content_identity;
     if identity == [0; 32] {
         // An unsealed plan has no identity to share a program by.
         return build(plan).map(Arc::new);
     }
-    {
-        let compiled = COMPILED.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(program) = compiled
-            .as_ref()
-            .and_then(|compiled| compiled.get(&identity))
-            .and_then(Weak::upgrade)
-        {
-            return Ok(program);
-        }
-    }
-    let program = Arc::new(build(plan)?);
-    let mut compiled = COMPILED.lock().unwrap_or_else(|poison| poison.into_inner());
-    let compiled = compiled.get_or_insert_with(HashMap::new);
-    compiled.retain(|_, program| program.strong_count() > 0);
-    compiled.insert(identity, Arc::downgrade(&program));
-    Ok(program)
+    COMPILED.get_or_build(identity, || build(plan))
 }
 
 fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
