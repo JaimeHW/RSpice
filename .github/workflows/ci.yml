@@ -298,6 +298,15 @@ jobs:
       # the core lane runs it too. It runs here as well because the feature
       # deepens the elaboration frames its 1 MiB and 768 KiB threads must leave
       # room for, and the shipped application carries the feature.
+      - name: Check Verilog-A derivatives and trial rollback (bytecode)
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require scaled_derivatives=4
+          --require timestep_control=failed_deferred_stamp_publishes_nothing
+          --require timestep_control=event_bound_is_replayed_after_rejection
+          --require analog_control_flow=an_executed_integer_fault_survives_an_overwrite
+          -- cargo test --locked -p rspice-veriloga
+          --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
       - name: Test Verilog-A-gated core suites through the bytecode interpreter
         run: >-
           cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --features veriloga --no-fail-fast
@@ -503,6 +512,19 @@ jobs:
           cache: test-linux-native
       - name: Verify portable Verilog math bit patterns
         run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
+      - name: Check Verilog-A derivatives and trial rollback (native)
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require scaled_derivatives=4
+          --require timestep_control=failed_deferred_stamp_publishes_nothing
+          --require timestep_control=event_bound_is_replayed_after_rejection
+          --require analog_control_flow=an_executed_integer_fault_survives_an_overwrite
+          -- cargo test --locked -p rspice-veriloga --features native
+          --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
+      - name: Verify generated Rust stamps and worker module cache identity
+        run: |
+          python3 tools/ci/checked_tests.py --require canonical_device=regressions:: -- cargo test --locked -p rspice-veriloga --test canonical_device -- regressions:: --test-threads=1
+          node tools/ci/test_wasm_jit_worker_cache.mjs
       - name: Test Verilog-A native JIT units (Linux x64)
         run: |
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
