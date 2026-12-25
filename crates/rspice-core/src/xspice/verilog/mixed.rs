@@ -7116,6 +7116,38 @@ endmodule
     }
 
     #[test]
+    fn explicit_returns_repeat_zero_duration_dc_and_restart_from_declarations() {
+        let source = include_str!("../../../tests/veriloga/fixtures/startup.va").replace(
+            "q=1.0+d;",
+            "begin q=q+1.0+d; $display(\"startup %g\",q); end",
+        );
+        let mut host = on_a_wheel(
+            MixedSignalHost::compile(&source, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap(),
+        );
+        for analysis in [0, 0, 2] {
+            host.begin_analog_analysis(analysis).unwrap();
+            host.start_digital_execution().unwrap();
+            for reject in [true, false] {
+                begin(&mut host, 0);
+                for _ in 0..3 {
+                    assert!((current(&mut host) - 1e-3).abs() < 1e-12);
+                    assert_eq!(host.analog.variable_after_events("q"), Some(1.0));
+                }
+                if reject {
+                    host.reject_trial().unwrap();
+                } else {
+                    host.accept_trial().unwrap();
+                }
+                let mut calls = 0;
+                host.visit_accepted_analog_tasks(&mut |_| calls += 1)
+                    .unwrap();
+                assert_eq!(calls, usize::from(!reject));
+            }
+        }
+    }
+
+    #[test]
     fn explicit_returns_commit_side_effects_once_and_preserve_timer_and_bounds() {
         use rspice_veriloga_runtime::AnalogTaskArgument;
         let source = include_str!("../../../tests/veriloga/fixtures/two.va")
