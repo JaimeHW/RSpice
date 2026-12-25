@@ -10,6 +10,8 @@ impl VoltageSources {
     /// at which the phase stops. Subtracting a large delay from that clock need
     /// not recover this duration.
     pub(crate) fn sin_burst_duration(cycles: Option<Value>, frequency: Value) -> Option<Value> {
+        // A negative frequency reverses phase, never elapsed time.
+        let frequency = frequency.abs();
         cycles
             .filter(|cycles| *cycles > 0.0)
             .filter(|_| frequency.is_finite() && frequency > 0.0)
@@ -174,6 +176,7 @@ impl SourceStepLimits {
     }
 
     fn tone(&mut self, amplitude: Value, frequency: Value, delay: Value) {
+        let frequency = frequency.abs();
         if amplitude == 0.0 || !frequency.is_finite() || frequency <= 0.0 {
             return;
         }
@@ -205,6 +208,42 @@ impl SourceStepLimits {
 mod tests {
     use super::*;
     use crate::config::SpiceDialect;
+
+    #[test]
+    fn a_signed_burst_reverses_phase_but_keeps_the_same_clock() {
+        let sine = |frequency, phase, amplitude| SourceSpec::Sin {
+            amplitude,
+            frequency,
+            phase,
+            offset: 0.0,
+            delay: 0.1,
+            damping: 0.0,
+            cycles: Some(1.25),
+        };
+        let reverse = sine(-10.0, 0.37, 1.0);
+        let forward = sine(10.0, -0.37, -1.0);
+        let mut limits = SourceStepLimits::default();
+        limits.include(&reverse, None);
+        assert!((0.0024..0.0025).contains(&limits.limit(0.1, 1.0)));
+        let end = 0.1 + 1.25 / 10.0;
+        let value =
+            |spec, time| VoltageSources::evaluate_source_at_time_with_context(spec, time, None);
+        for time in [0.05, 0.1, 0.137, end, 0.27] {
+            assert_eq!(value(&reverse, time), value(&forward, time));
+        }
+        assert_eq!(value(&reverse, 0.27), value(&reverse, end));
+        let slope = |side| {
+            VoltageSources::source_time_component_on_side::<true>(
+                &reverse,
+                end,
+                None,
+                PwlSnapshot::default(),
+                side,
+            )
+        };
+        assert!(slope(SourceTimeSide::LeftLimit).abs() > 1.0);
+        assert_eq!(slope(SourceTimeSide::RightLimit), 0.0);
+    }
 
     #[test]
     fn modulation_limits_follow_the_active_spectrum_and_the_dialects_delay() {
