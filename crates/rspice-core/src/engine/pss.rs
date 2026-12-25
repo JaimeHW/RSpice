@@ -119,7 +119,6 @@ enum PssGeneratedRows {
 enum PssSampleMap<'a> {
     Doubled,
     Retained(&'a [usize]),
-    Enriched(&'a [usize]),
     Identical,
 }
 
@@ -127,7 +126,7 @@ impl PssSampleMap<'_> {
     fn index(self, coarse_index: usize) -> usize {
         match self {
             Self::Doubled => 2 * coarse_index,
-            Self::Retained(indices) | Self::Enriched(indices) => indices[coarse_index],
+            Self::Retained(indices) => indices[coarse_index],
             Self::Identical => coarse_index,
         }
     }
@@ -3587,9 +3586,7 @@ impl Engine {
         let fine = &fine.waveform;
         let sample_count_matches = match samples {
             PssSampleMap::Doubled => fine.time.len() == 2 * coarse.time.len().saturating_sub(1) + 1,
-            PssSampleMap::Retained(indices) | PssSampleMap::Enriched(indices) => {
-                indices.len() == coarse.time.len()
-            }
+            PssSampleMap::Retained(indices) => indices.len() == coarse.time.len(),
             PssSampleMap::Identical => fine.time.len() == coarse.time.len(),
         };
         if coarse.time.len() < 2
@@ -3622,6 +3619,11 @@ impl Engine {
         let tolerances = self.periodic_refinement_tolerances();
         let reltol = tolerances.reltol;
         let mut error = (coarse_period / period_scale - fine_period / period_scale).abs() / reltol;
+        // For a uniform nested grid, taking every second sample folds
+        // each unresolved complex bin into one retained bin. Measure those
+        // aliases on the fine orbit directly. One plan and workspace serve
+        // all channels and the repeated endpoint is excluded.
+        let mut spectral = None;
         let channels = coarse
             .voltages
             .iter()
@@ -3675,7 +3677,25 @@ impl Engine {
                 let b = fine_values[samples.index(index)];
                 error = error.max(tolerance.deviation(a, b));
             }
-            if let PssSampleMap::Enriched(indices) = samples {
+            if matches!(samples, PssSampleMap::Doubled) && error <= 0.5 && peak > 0.0 {
+                let count = fine.time.len() - 1;
+                let (fft, data, scratch) = spectral.get_or_insert_with(|| {
+                    use rustfft::{FftPlanner, num_complex::Complex};
+                    let fft = FftPlanner::<Value>::new().plan_fft_forward(count);
+                    let scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+                    (fft, vec![Complex::default(); count], scratch)
+                });
+                for (out, &value) in data.iter_mut().zip(fine_values) {
+                    *out = (value / peak).into();
+                }
+                fft.process_with_scratch(data, scratch);
+                // Bound the missing waveform at any phase by the L1 norm
+                // of its discarded spectrum, including the coarse Nyquist.
+                let first = (coarse.time.len() - 1).div_ceil(2);
+                let tail: Value = data[first..=count - first].iter().map(|z| z.norm()).sum();
+                error = error.max(tolerance.deviation(0.0, (tail / count as Value) * peak));
+            }
+            if let PssSampleMap::Retained(indices) = samples {
                 // Newly propagated echoes can be narrower than the old grid.
                 // Compare them against its interpolated waveform too; checking
                 // only old clocks can otherwise certify an entirely missed pulse.

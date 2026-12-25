@@ -4378,3 +4378,22 @@ fn pss_exact_nyquist_request_refines_before_saving_the_orbit() {
         assert!((y - (std::f64::consts::TAU * 8e3 * t + 23_f64.to_radians()).sin()).abs() < 1e-10);
     }
 }
+
+#[test]
+fn pss_fine_grid_detects_peak_between_coarse_samples() {
+    let netlist = Netlist::parse("hidden peak\nV1 in 0 SIN(0 1 1k 0 0 2.8125)\nB1 out 0 V={exp(10000*(V(in)-1))}\nR1 out 0 1k\n.end\n").unwrap();
+    let config = PssConfig::new(1e3)
+        .with_harmonics(8)
+        .with_points_per_period(64);
+    let point = Engine::default()
+        .run_pss_operating_point_with_abort(&netlist, config, &NoAbort)
+        .unwrap();
+    let result = &point.analysis().result;
+    assert!(result.time.len() > 65);
+    let peak = result.waveforms[1]
+        .values
+        .iter()
+        .copied()
+        .fold(0.0, f64::max);
+    assert!((peak - 1.0).abs() < 1e-8, "peak {peak}");
+}

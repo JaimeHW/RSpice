@@ -565,7 +565,7 @@ impl Engine {
                 circuit,
                 &coarse,
                 &fine,
-                PssSampleMap::Enriched(&retained),
+                PssSampleMap::Retained(&retained),
                 abort,
             )?;
             if config.verbose {
@@ -1274,25 +1274,13 @@ mod tests {
             .binary_search_by(|time| time.total_cmp(&0.875))
             .unwrap()] = 1.0;
         let fine = solution(enriched.times.to_vec(), values);
-        assert_eq!(
-            engine
-                .pss_grid_refinement_error(
-                    &circuit,
-                    &coarse,
-                    &fine,
-                    PssSampleMap::Retained(&retained),
-                    &NoAbort
-                )
-                .unwrap(),
-            0.0
-        );
         assert!(
             engine
                 .pss_grid_refinement_error(
                     &circuit,
                     &coarse,
                     &fine,
-                    PssSampleMap::Enriched(&retained),
+                    PssSampleMap::Retained(&retained),
                     &NoAbort
                 )
                 .unwrap()
