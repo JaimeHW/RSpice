@@ -3,7 +3,7 @@
 //! a pure function of the accepted clock, with no cursor for a retry to undo.
 
 use super::*;
-use crate::netlist::SourceSpec;
+use crate::netlist::{ExpTrain, SourceSpec};
 
 impl VoltageSources {
     /// The elapsed duration of a bounded sine, distinct from the absolute clock
@@ -56,6 +56,7 @@ pub(crate) struct SourceStepLimits {
     continuous: Option<Value>,
     timed: Vec<TimedLimit>,
     decays: Vec<Decay>,
+    trains: Vec<ExpTrain>,
 }
 
 struct TimedLimit {
@@ -128,6 +129,7 @@ impl SourceStepLimits {
                     self.decay(fall, fall_tau);
                 }
             }
+            SourceSpec::ExpTrain(train) if train.v1 != train.v2 => self.trains.push(train.clone()),
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,
@@ -235,9 +237,22 @@ impl SourceStepLimits {
                 bound
             }
         });
-        self.decays
+        let mut bound = self
+            .decays
             .iter()
-            .fold(bound, |bound, decay| decay.limit(time, bound))
+            .fold(bound, |bound, decay| decay.limit(time, bound));
+        for train in &self.trains {
+            let edges = train.recent_edges(time);
+            for (edge, tau) in edges.into_iter().zip([train.tau1, train.tau2]) {
+                if let Some(start) = edge
+                    && tau > 0.0
+                    && tau.is_finite()
+                {
+                    bound = Decay { start, tau }.limit(time, bound);
+                }
+            }
+        }
+        bound
     }
 }
 

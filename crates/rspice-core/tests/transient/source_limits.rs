@@ -41,6 +41,32 @@ fn double_exponential_delivers_its_signed_area_at_both_source_kinds() {
 }
 
 #[test]
+fn repeating_exp_resolves_each_pulse_without_tiny_steps_between_them() {
+    for (dialect, td2) in [("qspice", "0"), ("ltspice", "100u")] {
+        let deck = Netlist::parse(&format!(
+            "* three short pulses\n.options rspice_exp_repeat={dialect}\n\
+             I1 0 a EXP(0 1m 100u 0.1n {td2} 1.1n 200u 3)\n\
+             C1 a 0 1p\nR1 a 0 100G\n.tran 0 1m\n.save V(a)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap();
+        let v = result.try_voltage_waveform_named("a").unwrap();
+        let expected = [0.009_f64, 0.007, 0.005]
+            .map(|x| (-x).exp())
+            .iter()
+            .sum::<f64>();
+        assert!(
+            (v.last().unwrap() - expected).abs() < 0.015,
+            "{dialect}: {:?}",
+            v.last()
+        );
+        assert!(result.time.len() < 3000, "{} rows", result.time.len());
+    }
+}
+
+#[test]
 fn am_and_fm_measures_follow_nonintegral_windows() {
     use rspice_core::analysis::evaluate_tran_measurements;
     use std::f64::consts::TAU;
