@@ -312,6 +312,44 @@ endmodule"#
 }
 
 #[test]
+fn analog_itor_preserves_packed_width_and_signedness_as_in_the_digital_profile() {
+    let source = Source::new(
+        r#"module convert(x,y,z,xi,yi,zi);
+            inout x,y,z,xi,yi,zi; electrical x,y,z,xi,yi,zi;
+            reg [31:0] a; reg [63:0] b; reg signed [7:0] c;
+            integer ai,bi,ci;
+            initial begin
+                a=32'hffffffff; b=64'h0000000100000003; c=-5;
+                ai=a; bi=b; ci=c;
+            end
+            analog begin
+                V(x)<+$itor(a)-4294967295.0;
+                V(y)<+$itor(b)-4294967299.0;
+                V(z)<+$itor(c);
+                V(xi)<+$itor(ai); V(yi)<+$itor(bi); V(zi)<+$itor(ci);
+            end
+        endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* packed conversion\nX1 x y z xi yi zi convert\n.va \"{}\" convert module=convert\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1e-9, 0.1e-9).unwrap();
+    for (node, expected) in [
+        ("x", 0.),
+        ("y", 0.),
+        ("z", -5.),
+        ("xi", -1.),
+        ("yi", 3.),
+        ("zi", -5.),
+    ] {
+        let actual = voltage(&result, node, 0.5e-9);
+        assert!((actual - expected).abs() < 1e-7, "{node} = {actual}");
+    }
+}
+
+#[test]
 fn analog_clog2_observes_every_bit_of_a_wide_digital_signal() {
     let source = Source::new(
         r#"`timescale 1ns/1ps

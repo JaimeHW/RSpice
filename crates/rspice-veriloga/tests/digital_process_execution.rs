@@ -8979,6 +8979,37 @@ fn pure_system_functions_compute_without_the_host() {
     assert_eq!(harness.get_real("h"), 1024.0);
 }
 
+/// IEEE 1364-2005 §17.8 specifies conversion of an integral value, without
+/// a width for a packed operand. RSpice preserves its own width and sign,
+/// as Verilator does. Icarus 13 converts through a signed 32-bit integer
+/// even for a direct vector argument. Explicit integer storage requests
+/// that conversion in either profile, including Verilog-AMS §9.11.
+#[test]
+fn itor_distinguishes_packed_operands_from_integer_storage() {
+    let mut h = Harness::from_source(
+        "module convert;
+            reg [31:0] a; reg [63:0] b; reg signed [7:0] c;
+            integer ai, bi, ci;
+            real x,y,z,xi,yi,zi;
+            initial begin
+                a=32'hffffffff; b=64'h0000000100000003; c=-5;
+                ai=a; bi=b; ci=c;
+                x=$itor(a); y=$itor(b); z=$itor(c);
+                xi=$itor(ai); yi=$itor(bi); zi=$itor(ci);
+            end
+         endmodule",
+    );
+    expect_finished(h.run());
+    assert_eq!(
+        ["x", "y", "z"].map(|name| h.get_real(name)),
+        [4_294_967_295.0, 4_294_967_299.0, -5.0]
+    );
+    assert_eq!(
+        ["xi", "yi", "zi"].map(|name| h.get_real(name)),
+        [-1.0, 3.0, -5.0]
+    );
+}
+
 /// IEEE 1364-2005 section 17.8: `$itor` takes an integer, so a real argument
 /// first converts as an assignment to an `integer` does (section 4.8.2):
 /// rounded half away from zero to 32 bits. A NaN or infinity has no integer
