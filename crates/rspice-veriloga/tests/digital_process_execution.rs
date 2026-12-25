@@ -6557,6 +6557,60 @@ fn real_conditionals_skip_inactive_reads_and_preserve_statement_flow() {
 }
 
 #[test]
+fn real_conditional_parameters_and_execution_use_ieee_1364_zero_for_x_and_z() {
+    // IEEE 1364-2005 §5.1.13 specifies zero even for equal numeric
+    // real arms. Icarus instead preserves equal arms. Tagged wreal X/Z
+    // values have a separate merge rule (see the wreal4state tests).
+    for (selector, equal, different) in [
+        ("x", 0.0, 0.0),
+        ("z", 0.0, 0.0),
+        ("1", 2.5, 2.5),
+        ("0", 2.5, 1.5),
+    ] {
+        let mut h = Harness::from_source(&format!(
+            "module conditional;
+               parameter real SAME=1'b{selector} ? 2.5 : 2.5;
+               parameter real DIFF=1'b{selector} ? 2.5 : 1.5;
+               reg c; real a,b,s,d,f,g,z,n;
+               initial begin
+                  a=2.5; b=1.5;
+                  s=c ? a : a; d=c ? a : b;
+                  f=SAME; g=DIFF;
+                  z=c ? n : 0.0;
+               end
+             endmodule"
+        ));
+        h.set("c", selector);
+        h.set_real("n", -0.0);
+        expect_finished(h.run());
+        for name in ["s", "f"] {
+            assert_eq!(h.get_real(name), equal, "{selector} {name}");
+        }
+        for name in ["d", "g"] {
+            assert_eq!(h.get_real(name), different, "{selector} {name}");
+        }
+        assert_eq!(
+            h.get_real("z").to_bits(),
+            if selector == "1" {
+                (-0.0f64).to_bits()
+            } else {
+                0
+            }
+        );
+
+        let mut driver = Harness::from_source(
+            "module netmux; reg c; wreal y; assign y=c ? 2.5 : 2.5; endmodule",
+        );
+        driver.set("c", selector);
+        expect_suspended(driver.start(0));
+        assert_eq!(
+            driver.store.driven_reals.values().next().unwrap().value,
+            equal
+        );
+    }
+}
+
+#[test]
 fn real_conditionals_apply_ambiguous_rule_and_report_selected_errors() {
     for condition in ["x", "z"] {
         let mut h = Harness::from_source(
