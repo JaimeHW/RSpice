@@ -5087,7 +5087,10 @@ fn add_generated_xspice_auto_bridge_resistor(
         .device_zero_resistance_tol
         .unwrap_or(XYCE_DEFAULT_ZERO_RESISTANCE_TOL)
         .max(0.0);
-    if resistance.is_finite() && resistance.abs() <= zero_resistance_tol {
+    if resistance.is_finite()
+        && (resistance.abs() <= zero_resistance_tol
+            || small_signal_resistance.abs() < f64::MIN_POSITIVE)
+    {
         if !small_signal_resistance.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Generated auto-bridge resistor '{}' resolved to non-finite branch-form small-signal resistance {}",
@@ -5106,22 +5109,18 @@ fn add_generated_xspice_auto_bridge_resistor(
                 reported_resistance: resolved.reported_resistance,
             },
         );
-        if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-            let temp_k = crate::constants::celsius_to_kelvin(temp);
+        let noise = evaluation.noise_policy()?;
+        if let Some(temperature) = noise.absolute_temperature {
             circuit
                 .resistor_branches
-                .set_last_absolute_noise_temperature(temp_k + resolved.tnom_celsius);
-        } else if let Some(noise_dtemp) = instance_param(instance_params, &["DTEMP"])
-            && noise_dtemp != 0.0
-        {
+                .set_last_absolute_noise_temperature(temperature);
+        } else if noise.temperature_offset != 0.0 {
             circuit
                 .resistor_branches
-                .set_last_noise_temperature_offset(noise_dtemp);
+                .set_last_noise_temperature_offset(noise.temperature_offset);
         }
-        if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-            circuit.resistor_branches.set_last_noisy(noisy != 0.0);
-        }
-        if let Some(flicker) = evaluation.flicker_noise()? {
+        circuit.resistor_branches.set_last_noisy(noise.enabled);
+        if let Some(flicker) = noise.flicker {
             circuit.resistor_branches.set_last_flicker_noise(flicker);
         }
     } else {
@@ -5135,18 +5134,14 @@ fn add_generated_xspice_auto_bridge_resistor(
                 reported_resistance: resolved.reported_resistance,
             },
         );
-        if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-            let temp_k = crate::constants::celsius_to_kelvin(temp);
-            circuit.set_last_resistor_absolute_noise_temperature(temp_k + resolved.tnom_celsius);
-        } else if let Some(noise_dtemp) = instance_param(instance_params, &["DTEMP"])
-            && noise_dtemp != 0.0
-        {
-            circuit.set_last_resistor_noise_temperature_offset(noise_dtemp);
+        let noise = evaluation.noise_policy()?;
+        if let Some(temperature) = noise.absolute_temperature {
+            circuit.set_last_resistor_absolute_noise_temperature(temperature);
+        } else if noise.temperature_offset != 0.0 {
+            circuit.set_last_resistor_noise_temperature_offset(noise.temperature_offset);
         }
-        if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-            circuit.resistors.set_last_noisy(noisy != 0.0);
-        }
-        if let Some(flicker) = evaluation.flicker_noise()? {
+        circuit.resistors.set_last_noisy(noise.enabled);
+        if let Some(flicker) = noise.flicker {
             circuit.resistors.set_last_flicker_noise(flicker);
         }
     }
@@ -13361,7 +13356,7 @@ mod tests {
 
     #[test]
     fn generated_auto_bridge_resistor_noise_metadata_matches_branch_and_nodal_storage() {
-        let build = |zero_resistance_tolerance: Value| {
+        let build = |zero_resistance_tolerance: Value, dialect| {
             let generated = Netlist::parse(&format!(
                 "generated bridge resistor noise metadata\n\
                  RAUTO bridge 0 0.6 RMOD AC=1.2 TEMP=37 DTEMP=999 NOISY=0\n\
@@ -13381,14 +13376,30 @@ mod tests {
                 &ModelResolution::new(&generated, &NoAbort),
                 element,
                 crate::constants::TEMP_REFERENCE,
-                SpiceDialect::Xyce,
+                dialect,
             )
             .expect("generated resistor is added to the auto-bridge subcircuit");
             circuit
         };
 
-        let nodal = build(0.0);
-        let branch = build(1.0);
+        for (dialect, expected) in [
+            (SpiceDialect::BestAvailable, 310.15),
+            (SpiceDialect::Ngspice, 337.15),
+            (SpiceDialect::Xyce, 337.15),
+        ] {
+            assert_eq!(
+                build(0., dialect).resistor_absolute_noise_temperature(0),
+                Some(expected)
+            );
+            assert_eq!(
+                build(1., dialect)
+                    .resistor_branches
+                    .absolute_noise_temperatures[0],
+                Some(expected)
+            );
+        }
+        let nodal = build(0.0, SpiceDialect::Xyce);
+        let branch = build(1.0, SpiceDialect::Xyce);
         assert_eq!(nodal.resistors.len(), 1);
         assert_eq!(branch.resistor_branches.len(), 1);
         assert_eq!(

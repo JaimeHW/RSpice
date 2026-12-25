@@ -460,17 +460,25 @@ r1 out 0 10k rm temp=27 dtemp=-1000
 .end
 ";
     let netlist = Netlist::parse(deck).expect("deck parses");
-    let run = |temperature| {
+    let run = |temperature, spice_dialect| {
         Engine::new(SimulationConfig {
             temperature,
+            spice_dialect,
             ..SimulationConfig::default()
         })
         .run_pnoise(&netlist, 1.0e6, &[1.0e4], "out", None, None, 0)
         .expect("resistor TEMP pnoise completes")
         .output_noise[0]
     };
-    let ordinary = run(T_REF);
-    let extreme = run(1.0e20);
+    let native = run(T_REF, SpiceDialect::BestAvailable);
+    let expected_native = 4.0 * K_B * T_REF * resistance;
+    assert!((native - expected_native).abs() <= 1e-12 * expected_native);
+    assert_eq!(
+        native.to_bits(),
+        run(1e20, SpiceDialect::BestAvailable).to_bits()
+    );
+    let ordinary = run(T_REF, SpiceDialect::Ngspice);
+    let extreme = run(1.0e20, SpiceDialect::Ngspice);
     // ngspice resnoise.c resolves authored TEMP as TEMP_K + model TNOM_C.
     let expected = 4.0 * K_B * (T_REF + 100.0) * resistance;
     assert!(

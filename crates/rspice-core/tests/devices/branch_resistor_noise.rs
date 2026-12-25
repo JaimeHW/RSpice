@@ -300,7 +300,7 @@ fn branch_form_noise_honors_quiet_dtemp_and_absolute_temp_precedence() {
         ))
         .expect("absolute TEMP deck parses")
     };
-    let expected_absolute = 4.0 * K_BOLTZMANN * (TEMPERATURE + 100.0) * 0.6;
+    let expected_absolute = 4.0 * K_BOLTZMANN * TEMPERATURE * 0.6;
     for branch_form in [false, true] {
         let netlist = make_absolute(branch_form);
         assert_relative(
@@ -763,6 +763,35 @@ fn a_promoted_switch_drives_a_current_observer_with_its_own_thermal_noise() {
                 expected,
                 1e-6,
                 "switch-controlled thermal PSD",
+            );
+        }
+    }
+}
+
+#[test]
+fn absolute_resistor_noise_temperature_is_dialect_specific() {
+    use rspice_core::engine::SpiceDialect;
+    for (dialect, temperature) in [
+        (SpiceDialect::BestAvailable, TEMPERATURE),
+        (SpiceDialect::Ngspice, TEMPERATURE + 27.),
+        (SpiceDialect::Xyce, TEMPERATURE + 27.),
+    ] {
+        for branch in [false, true] {
+            let net = parse_resistor("0.6", "TEMP=27 DTEMP=100", branch);
+            let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+            let output = engine
+                .build_circuit(&net)
+                .unwrap()
+                .get_node_by_name("out")
+                .unwrap();
+            let point = engine
+                .run_noise_ports_with_abort(&net, output, None, &[1000.], TEMPERATURE, &NoAbort)
+                .unwrap();
+            assert_relative(
+                point[0].output_noise_density,
+                4. * K_BOLTZMANN * temperature * 0.6,
+                2e-12,
+                "absolute source temperature",
             );
         }
     }
