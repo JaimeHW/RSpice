@@ -1968,6 +1968,8 @@ fn unary_op(op: CfgUnaryOp) -> Option<NativeOp> {
         CfgUnaryOp::Asinh => math(UnaryMathOp::Asinh),
         CfgUnaryOp::Acosh => math(UnaryMathOp::Acosh),
         CfgUnaryOp::Atanh => math(UnaryMathOp::Atanh),
+        CfgUnaryOp::ExpM1 => math(UnaryMathOp::ExpM1),
+        CfgUnaryOp::Ln1p => math(UnaryMathOp::Ln1p),
         CfgUnaryOp::Floor => math(UnaryMathOp::Floor),
         CfgUnaryOp::Ceil => math(UnaryMathOp::Ceil),
     }

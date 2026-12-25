@@ -9067,7 +9067,9 @@ impl SemanticAnalyzer {
             "$log10" => "log10",
             name @ ("$ln" | "$exp" | "$sqrt" | "$pow" | "$floor" | "$ceil" | "$sin" | "$cos"
             | "$tan" | "$asin" | "$acos" | "$atan" | "$atan2" | "$hypot" | "$sinh"
-            | "$cosh" | "$tanh" | "$asinh" | "$acosh" | "$atanh") => &name[1..],
+            | "$cosh" | "$tanh" | "$asinh" | "$acosh" | "$atanh" | "$expm1" | "$ln1p") => {
+                &name[1..]
+            }
             _ => return None,
         };
         Some(Expression::Call(CallExpr {

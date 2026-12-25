@@ -140,6 +140,8 @@ pub(crate) const STANDARD_SYSTEM_NAMES: &[&str] = &[
     "$asinh",
     "$acosh",
     "$atanh",
+    "$expm1",
+    "$ln1p",
 ];
 
 /// Cadence's read of an analog value anywhere in the deck from discrete code.

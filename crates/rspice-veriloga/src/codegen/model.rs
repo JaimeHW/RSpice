@@ -1067,6 +1067,8 @@ pub enum Instruction {
         dimensions: u8,
         orders: u32,
     },
+    ExpM1,
+    Ln1p,
 }
 
 impl CompiledParameter {

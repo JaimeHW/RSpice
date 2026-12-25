@@ -446,6 +446,8 @@ impl Scan<'_> {
             | Asinh
             | Acosh
             | Atanh
+            | ExpM1
+            | Ln1p
             | IdtJacobian
             | NamedLimiterPrevious(_)
             | DdtState(_)

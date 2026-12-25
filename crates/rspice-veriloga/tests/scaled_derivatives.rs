@@ -88,3 +88,21 @@ fn scaled_transcendentals_keep_small_nonzero_slopes() {
         &[(1., std::f64::consts::FRAC_PI_4, 0.5)],
     );
 }
+
+#[test]
+fn vams_2023_math_preserves_small_arguments_and_derivatives() {
+    let small = [(1e-20, 1e-20, 1.), (-1e-20, -1e-20, 1.)];
+    for name in ["ln1p", "expm1", "$ln1p", "$expm1"] {
+        check(&format!("{name}(V(p))"), &small);
+    }
+    let tiny = (-50.0_f64).exp();
+    check("expm1(V(p))", &[(-50., -1., tiny)]);
+    check("ddx(expm1(V(p)),V(p))", &[(-50., tiny, tiny)]);
+    check("ddx(ln1p(V(p)),V(p))", &[(-0.5, 2., -4.)]);
+    let edge = -f64::from_bits(1.0_f64.to_bits() - 1);
+    check("ln1p(V(p))", &[(edge, edge.ln_1p(), (1. + edge).recip())]);
+    check(
+        "1e-14*expm1(V(p)/0.025)+1e-12*0.025*ln1p(V(p)/0.025)",
+        &[(0., 0., 1.4e-12)],
+    );
+}

@@ -1366,6 +1366,8 @@ pub(super) fn pure_intrinsic_value(name: &str, left: &str, right: Option<&str>) 
         }
         ("abs" | "fabs", None) => "abs",
         ("ln", None) => "ln",
+        ("ln1p", None) => "ln_1p",
+        ("expm1", None) => "exp_m1",
         // LRM 2.4 section 4.3.2: `log` is the decimal logarithm.
         ("log", None) => "log10",
         (
@@ -1516,6 +1518,8 @@ pub(crate) fn is_intrinsic_name(name: &str) -> bool {
             | "asinh"
             | "acosh"
             | "atanh"
+            | "ln1p"
+            | "expm1"
             | "floor"
             | "ceil"
             | "pow"

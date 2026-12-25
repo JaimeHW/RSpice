@@ -544,6 +544,8 @@ pub enum IrFunction {
     Min,
     Max,
     Pow,
+    ExpM1,
+    Ln1p,
 }
 
 impl IrFunction {
@@ -570,6 +572,8 @@ impl IrFunction {
             "asinh" => Self::Asinh,
             "acosh" => Self::Acosh,
             "atanh" => Self::Atanh,
+            "expm1" => Self::ExpM1,
+            "ln1p" => Self::Ln1p,
             "atan2" => Self::Atan2,
             "hypot" => Self::Hypot,
             "floor" => Self::Floor,
@@ -4061,7 +4065,9 @@ pub mod autodiff {
                     | IrFunction::Atan
                     | IrFunction::Asinh
                     | IrFunction::Acosh
-                    | IrFunction::Atanh,
+                    | IrFunction::Atanh
+                    | IrFunction::ExpM1
+                    | IrFunction::Ln1p,
                     1,
                     Some(inner),
                     _,
@@ -5566,7 +5572,14 @@ pub mod autodiff {
                         let minus_one = constant!(-1.0);
                         arena.push(Node::Conditional(nonneg, one, minus_one))
                     }
-                    IrFunction::Exp => arena.push_call(IrFunction::Exp, &[inner]),
+                    IrFunction::Exp | IrFunction::ExpM1 => {
+                        arena.push_call(IrFunction::Exp, &[inner])
+                    }
+                    IrFunction::Ln1p => {
+                        let one = constant!(1.0);
+                        let shifted = binary!(BinaryOp::Add, inner, one);
+                        return binary!(BinaryOp::Div, di, shifted);
+                    }
                     IrFunction::LimitedExp => limited_exp_derivative_scale(arena, inner),
                     // No reciprocal: even a subnormal x can have a finite dx/x.
                     IrFunction::Log => return binary!(BinaryOp::Div, di, inner),

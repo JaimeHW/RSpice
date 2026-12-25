@@ -876,6 +876,8 @@ fn unary_math<S: CfgScalar>(op: UnaryMathOp, value: S) -> S {
         UnaryMathOp::Asinh => value.asinh(),
         UnaryMathOp::Acosh => value.acosh(),
         UnaryMathOp::Atanh => value.atanh(),
+        UnaryMathOp::ExpM1 => value.exp_m1(),
+        UnaryMathOp::Ln1p => value.ln_1p(),
         UnaryMathOp::Asin => value.asin(),
         UnaryMathOp::Acos => value.acos(),
         UnaryMathOp::Atan => value.atan(),

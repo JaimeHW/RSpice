@@ -602,6 +602,8 @@ impl FunctionRegistry {
             "asinh",
             "acosh",
             "atanh",
+            "expm1",
+            "ln1p",
             "floor",
             "ceil",
             "limexp",

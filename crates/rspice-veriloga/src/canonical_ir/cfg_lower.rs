@@ -842,7 +842,7 @@ fn hir_expr_is_instance_static(
                     | "ln"
                     | "log"
                     | "log10"
-                    | "log1p"
+                    | "ln1p"
                     | "sin"
                     | "cos"
                     | "tan"
@@ -4167,18 +4167,6 @@ impl<'a> CfgLowerer<'a> {
                 combined
             }
             ("ddx", 2) => self.ddx(args[0], args[1], span),
-            ("expm1", 1) => {
-                let input = self.expr(args[0]);
-                let exp = self.unary(CfgUnaryOp::Exp, input);
-                let one = self.real_constant(1.0);
-                self.binary(CfgBinaryOp::Sub, exp, one)
-            }
-            ("log1p", 1) => {
-                let input = self.expr(args[0]);
-                let one = self.real_constant(1.0);
-                let sum = self.binary(CfgBinaryOp::Add, one, input);
-                self.unary(CfgUnaryOp::Ln, sum)
-            }
             ("min" | "max" | "pow" | "fpow" | "hypot" | "atan2", 2) => {
                 let op = match lowered.as_str() {
                     "min" => CfgBinaryOp::Min,
@@ -4538,6 +4526,8 @@ fn integer_bitwise_op(op: &str) -> Option<CfgIntegerBitwiseOp> {
 fn unary_intrinsic(name: &str) -> Option<CfgUnaryOp> {
     Some(match name {
         "exp" => CfgUnaryOp::Exp,
+        "expm1" => CfgUnaryOp::ExpM1,
+        "ln1p" => CfgUnaryOp::Ln1p,
         "limexp" => CfgUnaryOp::LimExp,
         "__rspice_limited_exp" => CfgUnaryOp::LimitedExp,
         // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.

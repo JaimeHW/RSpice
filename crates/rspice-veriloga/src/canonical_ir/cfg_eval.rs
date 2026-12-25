@@ -62,6 +62,8 @@ pub trait CfgScalar: Copy {
     fn atan2(self, rhs: Self) -> Self;
 
     fn exp(self) -> Self;
+    fn exp_m1(self) -> Self;
+    fn ln_1p(self) -> Self;
     fn ln(self) -> Self;
     fn log10(self) -> Self;
     fn sqrt(self) -> Self;
@@ -244,6 +246,12 @@ impl CfgScalar for f64 {
     }
     fn exp(self) -> Self {
         self.va_exp()
+    }
+    fn exp_m1(self) -> Self {
+        self.va_exp_m1()
+    }
+    fn ln_1p(self) -> Self {
+        self.va_ln_1p()
     }
     fn ln(self) -> Self {
         self.va_ln()
@@ -1778,6 +1786,8 @@ pub(super) fn apply_unary<S: CfgScalar>(op: CfgUnaryOp, input: S) -> S {
         CfgUnaryOp::Asinh => input.asinh(),
         CfgUnaryOp::Acosh => input.acosh(),
         CfgUnaryOp::Atanh => input.atanh(),
+        CfgUnaryOp::ExpM1 => input.exp_m1(),
+        CfgUnaryOp::Ln1p => input.ln_1p(),
         CfgUnaryOp::Floor => input.floor(),
         CfgUnaryOp::Ceil => input.ceil(),
     }

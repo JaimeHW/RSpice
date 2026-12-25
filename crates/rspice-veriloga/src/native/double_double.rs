@@ -886,6 +886,24 @@ impl CfgScalar for DoubleDouble {
         Self::exp(self).carrying(self.real.va_exp())
     }
 
+    fn exp_m1(self) -> Self {
+        let value = if self.hi.abs() < 1.0e-16 {
+            self.add(self.square().scale(0.5))
+        } else {
+            self.exp().sub(Self::from_f64(1.0))
+        };
+        value.carrying(self.real.va_exp_m1())
+    }
+
+    fn ln_1p(self) -> Self {
+        let value = if self.hi.abs() < 1.0e-16 {
+            self.sub(self.square().scale(0.5))
+        } else {
+            self.add(Self::from_f64(1.0)).ln()
+        };
+        value.carrying(self.real.va_ln_1p())
+    }
+
     fn ln(self) -> Self {
         Self::ln(self).carrying(self.real.va_ln())
     }

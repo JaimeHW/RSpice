@@ -2541,6 +2541,8 @@ fn unary_math_code(op: UnaryMathOp) -> i32 {
         UnaryMathOp::Atan => 16,
         UnaryMathOp::Floor => 17,
         UnaryMathOp::Ceil => 18,
+        UnaryMathOp::ExpM1 => 19,
+        UnaryMathOp::Ln1p => 20,
     }
 }
 
@@ -4308,6 +4310,8 @@ endmodule
             UnaryMathOp::Atan,
             UnaryMathOp::Floor,
             UnaryMathOp::Ceil,
+            UnaryMathOp::ExpM1,
+            UnaryMathOp::Ln1p,
         ] {
             ops.push(NativeOp::UnaryMath(unary));
         }

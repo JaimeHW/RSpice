@@ -3347,6 +3347,8 @@ fn unary(op: CfgUnaryOp, input: &str) -> String {
         CfgUnaryOp::Asinh => format!("{input}.va_asinh()"),
         CfgUnaryOp::Acosh => format!("{input}.va_acosh()"),
         CfgUnaryOp::Atanh => format!("{input}.va_atanh()"),
+        CfgUnaryOp::ExpM1 => format!("{input}.va_exp_m1()"),
+        CfgUnaryOp::Ln1p => format!("{input}.va_ln_1p()"),
         CfgUnaryOp::Floor => format!("{input}.floor()"),
         CfgUnaryOp::Ceil => format!("{input}.ceil()"),
     }

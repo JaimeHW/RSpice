@@ -9418,6 +9418,34 @@ fn digital_instance_ranges_union_from_intervals_and_subtract_exclusions() {
 }
 
 #[test]
+fn discrete_ams_math_preserves_small_changes_in_constant_and_live_calls() {
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ localparam real a=ln1p(1e-20);
+ localparam real b=expm1(-1e-20);
+ real x, delta, shifted, ca, cb;
+ initial begin
+   x=1e-20;
+   ca=a; cb=b;
+   delta=$expm1(x);
+   shifted=$ln1p(-x);
+ end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    for (name, expected) in [
+        ("ca", 1e-20),
+        ("cb", -1e-20),
+        ("delta", 1e-20),
+        ("shifted", -1e-20),
+    ] {
+        assert_eq!(h.get_real(name), expected, "{name}");
+    }
+}
+
+#[test]
 fn discrete_ams_math_tracks_integral_and_real_domains() {
     // Verilog-AMS 2.4 §4.3. Integral abs/min/max retain their four-state
     // operands. A mixed expression converts to real, as does the $ spelling.

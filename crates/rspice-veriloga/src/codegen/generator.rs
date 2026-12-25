@@ -1265,6 +1265,8 @@ impl CodeGenerator {
             IrFunction::Asinh => Instruction::Asinh,
             IrFunction::Acosh => Instruction::Acosh,
             IrFunction::Atanh => Instruction::Atanh,
+            IrFunction::ExpM1 => Instruction::ExpM1,
+            IrFunction::Ln1p => Instruction::Ln1p,
             IrFunction::Atan2 => Instruction::Atan2,
             IrFunction::Hypot => Instruction::Hypot,
             IrFunction::SumProductsDiv => {

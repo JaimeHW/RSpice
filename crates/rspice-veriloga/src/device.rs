@@ -964,6 +964,8 @@ fn trailing_operands(
                 | Instruction::Asinh
                 | Instruction::Acosh
                 | Instruction::Atanh
+                | Instruction::ExpM1
+                | Instruction::Ln1p
                 | Instruction::Floor
                 | Instruction::Ceil
                 | Instruction::Not => 1,

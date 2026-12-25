@@ -4141,7 +4141,7 @@ fn op_is_pure_math_call(op: NativeOp) -> bool {
                 | UnaryMathOp::Tanh
                 | UnaryMathOp::Asinh
                 | UnaryMathOp::Acosh
-                | UnaryMathOp::Atanh
+                | UnaryMathOp::Atanh | UnaryMathOp::ExpM1 | UnaryMathOp::Ln1p
                 | UnaryMathOp::Limexp
                 | UnaryMathOp::LimitedExp
                 | UnaryMathOp::Asin

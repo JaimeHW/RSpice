@@ -148,6 +148,8 @@ pub enum CfgUnaryOp {
     Atanh,
     Floor,
     Ceil,
+    ExpM1,
+    Ln1p,
 }
 
 /// Arithmetic on two operands.

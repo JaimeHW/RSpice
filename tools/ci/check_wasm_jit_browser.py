@@ -48,7 +48,7 @@ EXPECTED_STAMPS = 20000
 # ABI 25 adds idtmod (operator 7) to 485. Six operands and the column
 # fit the same frame. Check missing state and bounds, then prove that the
 # fixture detects a worker which silently drops just this tangent.
-EXPECTED_WASM_JIT_ABI_VERSION = 25
+EXPECTED_WASM_JIT_ABI_VERSION = 26
 EXPECTED_ABI_CHECKS = 69
 
 # The page runs on a real clock, so the runner cannot bound it with

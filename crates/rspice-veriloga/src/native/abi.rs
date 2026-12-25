@@ -1848,6 +1848,16 @@ pub extern "C" fn rspice_atanh(x: f64) -> f64 {
     x.va_atanh()
 }
 
+#[unsafe(export_name = "rspice_expm1")]
+pub extern "C" fn rspice_expm1(x: f64) -> f64 {
+    x.va_exp_m1()
+}
+
+#[unsafe(export_name = "rspice_ln1p")]
+pub extern "C" fn rspice_ln1p(x: f64) -> f64 {
+    x.va_ln_1p()
+}
+
 /// External helper function for arcsine.
 #[unsafe(export_name = "rspice_asin")]
 pub extern "C" fn rspice_asin(x: f64) -> f64 {
@@ -4506,6 +4516,8 @@ call_helpers!(
     rspice_asinh,
     rspice_acosh,
     rspice_atanh,
+    rspice_expm1,
+    rspice_ln1p,
     rspice_asin,
     rspice_acos,
     rspice_atan,

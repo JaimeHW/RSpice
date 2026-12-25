@@ -2034,7 +2034,11 @@ impl<'a> ScalarDdxBuilder<'a> {
         let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
-            CfgUnaryOp::Exp => self.push_unary(CfgUnaryOp::Exp, input),
+            CfgUnaryOp::Exp | CfgUnaryOp::ExpM1 => self.push_unary(CfgUnaryOp::Exp, input),
+            CfgUnaryOp::Ln1p => {
+                let shifted = self.push_binary(CfgBinaryOp::Add, input, self.one);
+                return (CfgBinaryOp::Div, shifted);
+            }
             CfgUnaryOp::LimExp => self.limexp_slope(input),
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
             CfgUnaryOp::LimitedExpDerivative => self.constant(0.0),
@@ -3437,7 +3441,11 @@ impl<'a> AdBuilder<'a> {
         let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
-            CfgUnaryOp::Exp => self.push_unary(CfgUnaryOp::Exp, input),
+            CfgUnaryOp::Exp | CfgUnaryOp::ExpM1 => self.push_unary(CfgUnaryOp::Exp, input),
+            CfgUnaryOp::Ln1p => {
+                let shifted = self.push_binary(CfgBinaryOp::Add, input, self.one);
+                return (CfgBinaryOp::Div, shifted);
+            }
             CfgUnaryOp::LimExp => self.limexp_slope(input),
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
             // Its own derivative is a step, so second derivatives are zero.

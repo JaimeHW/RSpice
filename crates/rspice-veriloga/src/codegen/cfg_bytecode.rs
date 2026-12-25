@@ -326,6 +326,8 @@ fn unary(op: CfgUnaryOp) -> Option<Option<Instruction>> {
         CfgUnaryOp::Asinh => Instruction::Asinh,
         CfgUnaryOp::Acosh => Instruction::Acosh,
         CfgUnaryOp::Atanh => Instruction::Atanh,
+        CfgUnaryOp::ExpM1 => Instruction::ExpM1,
+        CfgUnaryOp::Ln1p => Instruction::Ln1p,
         CfgUnaryOp::Floor => Instruction::Floor,
         CfgUnaryOp::Ceil => Instruction::Ceil,
     }))

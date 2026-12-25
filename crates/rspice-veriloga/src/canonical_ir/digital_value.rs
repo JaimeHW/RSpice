@@ -1568,6 +1568,8 @@ pub enum DigitalMathFunction {
     Abs,
     Min,
     Max,
+    ExpM1,
+    Ln1p,
 }
 
 impl DigitalMathFunction {
@@ -1607,6 +1609,8 @@ impl DigitalMathFunction {
             "asinh" => Self::Asinh,
             "acosh" => Self::Acosh,
             "atanh" => Self::Atanh,
+            "expm1" => Self::ExpM1,
+            "ln1p" => Self::Ln1p,
             "pow" => Self::Pow,
             "atan2" => Self::Atan2,
             "hypot" => Self::Hypot,
@@ -1646,6 +1650,8 @@ impl DigitalMathFunction {
             Self::Asinh => x.va_asinh(),
             Self::Acosh => x.va_acosh(),
             Self::Atanh => x.va_atanh(),
+            Self::ExpM1 => x.va_exp_m1(),
+            Self::Ln1p => x.va_ln_1p(),
             Self::Truncate => x.trunc(),
             Self::Pow => x.va_powf(y),
             Self::Atan2 => x.va_atan2(y),

@@ -481,6 +481,8 @@ pub(crate) enum UnaryMathOp {
     Atan,
     Floor,
     Ceil,
+    ExpM1,
+    Ln1p,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2271,6 +2273,8 @@ impl NativeProgram {
                 | Instruction::Asinh
                 | Instruction::Acosh
                 | Instruction::Atanh
+                | Instruction::ExpM1
+                | Instruction::Ln1p
                 | Instruction::Floor
                 | Instruction::Ceil => {
                     require_stack(
@@ -3805,6 +3809,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             | "asinh"
             | "acosh"
             | "atanh"
+            | "expm1"
+            | "ln1p"
             | "asin"
             | "acos"
             | "atan"
@@ -3896,6 +3902,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             | "asinh"
             | "acosh"
             | "atanh"
+            | "expm1"
+            | "ln1p"
             | "asin"
             | "acos"
             | "atan"
@@ -5296,12 +5304,16 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower_root_derivative(args[0], None, wrt, None)
             }
-            "exp" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Exp),
+            "exp" | "expm1" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Exp),
             // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
-            "ln" => {
+            "ln" | "ln1p" => {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower_derivative(args[0], wrt)?;
                 self.lower(args[0])?;
+                if normalized == "ln1p" {
+                    self.push(NativeOp::Const(1.0))?;
+                    self.append_arithmetic("Add")?;
+                }
                 self.append_arithmetic("Div")
             }
             "log" | "log10" => self.lower_log10_derivative(name, args, wrt),
@@ -5511,7 +5523,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower_root_derivative(args[0], None, first, Some(second))
             }
-            "exp" => self.lower_unary_function_second_derivative(
+            "exp" | "expm1" => self.lower_unary_function_second_derivative(
                 name,
                 args,
                 first,
@@ -5550,12 +5562,12 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     )
                 },
             ),
-            "ln" | "log" | "log10" => {
+            "ln" | "ln1p" | "log" | "log10" => {
                 self.require_intrinsic_arity(name, args, 1)?;
                 let x = args[0];
                 // (x12*c - f1*x2)/x with f1 = x1*c/x. Preserve products
                 // across the full range, just as in the scalar CFG rule.
-                let scale = if normalized == "ln" {
+                let scale = if normalized == "ln" || normalized == "ln1p" {
                     1.0
                 } else {
                     std::f64::consts::LOG10_E
@@ -5565,10 +5577,18 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.lower_derivative(x, first)?;
                 self.push(NativeOp::Const(scale))?;
                 self.lower(x)?;
+                if normalized == "ln1p" {
+                    self.push(NativeOp::Const(1.0))?;
+                    self.append_arithmetic("Add")?;
+                }
                 self.append_sum_products_div(1)?;
                 self.append_unary(NativeOp::Neg)?;
                 self.lower_derivative(x, second)?;
                 self.lower(x)?;
+                if normalized == "ln1p" {
+                    self.push(NativeOp::Const(1.0))?;
+                    self.append_arithmetic("Add")?;
+                }
                 self.append_sum_products_div(2)
             }
             "sin" => self.lower_unary_function_second_derivative(
@@ -7624,6 +7644,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "asinh" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::Asinh),
             "acosh" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::Acosh),
             "atanh" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::Atanh),
+            "expm1" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::ExpM1),
+            "ln1p" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::Ln1p),
             "limexp" => self.lower_unary_math_intrinsic(name, args, UnaryMathOp::Limexp),
             "__rspice_limited_exp" => {
                 self.lower_unary_math_intrinsic(name, args, UnaryMathOp::LimitedExp)
@@ -9225,6 +9247,8 @@ fn is_parameter_default_instruction(instruction: &Instruction) -> bool {
             | Instruction::Asinh
             | Instruction::Acosh
             | Instruction::Atanh
+            | Instruction::ExpM1
+            | Instruction::Ln1p
             | Instruction::Floor
             | Instruction::Ceil
     )
@@ -9280,6 +9304,8 @@ fn is_static_condition_instruction(instruction: &Instruction) -> bool {
             | Instruction::Asinh
             | Instruction::Acosh
             | Instruction::Atanh
+            | Instruction::ExpM1
+            | Instruction::Ln1p
             | Instruction::Atan2
             | Instruction::Hypot
             | Instruction::SumProductsDiv(_)
@@ -9993,6 +10019,8 @@ pub(crate) fn constant_unary_math(op: UnaryMathOp, value: f64) -> f64 {
         UnaryMathOp::Asinh => value.va_asinh(),
         UnaryMathOp::Acosh => value.va_acosh(),
         UnaryMathOp::Atanh => value.va_atanh(),
+        UnaryMathOp::ExpM1 => value.va_exp_m1(),
+        UnaryMathOp::Ln1p => value.va_ln_1p(),
         UnaryMathOp::Limexp => constant_limexp(value),
         UnaryMathOp::LimitedExp => rspice_veriloga_runtime::rspice_limited_exp(value),
         UnaryMathOp::Asin => value.va_asin(),
@@ -10351,6 +10379,8 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::Asinh => "Asinh",
         Instruction::Acosh => "Acosh",
         Instruction::Atanh => "Atanh",
+        Instruction::ExpM1 => "ExpM1",
+        Instruction::Ln1p => "Ln1p",
         Instruction::Atan2 => "Atan2",
         Instruction::Hypot => "Hypot",
         Instruction::SumProductsDiv(_) => "SumProductsDiv",
@@ -10468,6 +10498,8 @@ fn unary_math_op(instruction: &Instruction) -> UnaryMathOp {
         Instruction::Asinh => UnaryMathOp::Asinh,
         Instruction::Acosh => UnaryMathOp::Acosh,
         Instruction::Atanh => UnaryMathOp::Atanh,
+        Instruction::ExpM1 => UnaryMathOp::ExpM1,
+        Instruction::Ln1p => UnaryMathOp::Ln1p,
         Instruction::Floor => UnaryMathOp::Floor,
         Instruction::Ceil => UnaryMathOp::Ceil,
         _ => unreachable!("unary math lowering only accepts supported unary math instructions"),
@@ -14024,6 +14056,8 @@ endmodule
             (Instruction::Asinh, UnaryMathOp::Asinh),
             (Instruction::Acosh, UnaryMathOp::Acosh),
             (Instruction::Atanh, UnaryMathOp::Atanh),
+            (Instruction::ExpM1, UnaryMathOp::ExpM1),
+            (Instruction::Ln1p, UnaryMathOp::Ln1p),
             (Instruction::Floor, UnaryMathOp::Floor),
             (Instruction::Ceil, UnaryMathOp::Ceil),
         ];

@@ -681,6 +681,8 @@ impl<'a> Vm<'a> {
             Instruction::Asinh => self.unary_op(|a| a.va_asinh())?,
             Instruction::Acosh => self.unary_op(|a| a.va_acosh())?,
             Instruction::Atanh => self.unary_op(|a| a.va_atanh())?,
+            Instruction::ExpM1 => self.unary_op(|a| a.va_exp_m1())?,
+            Instruction::Ln1p => self.unary_op(|a| a.va_ln_1p())?,
             Instruction::Atan2 => self.binary_op(|y, x| y.va_atan2(x))?,
             Instruction::Hypot => self.binary_op(f64::va_hypot)?,
             Instruction::SumProductsDiv(terms) => {

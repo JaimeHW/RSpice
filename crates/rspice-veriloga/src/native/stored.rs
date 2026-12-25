@@ -47,7 +47,8 @@ use std::sync::OnceLock;
 /// last. 17 passes an operator's derivative inside a noise gain the noise
 /// process it is along.
 /// 18 preserves the sign of zero when rounding negative fractions up on x64.
-const STORED_IMAGE_FORMAT: u32 = 18;
+/// Version 19 adds expm1 and ln1p call targets and updates derivative lowering.
+const STORED_IMAGE_FORMAT: u32 = 19;
 
 /// A compiled native image another process can install.
 ///

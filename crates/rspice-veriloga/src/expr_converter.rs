@@ -367,6 +367,8 @@ pub(crate) const LOWERED_CALL_NAMES: &[&str] = &[
     "asinh",
     "acosh",
     "atanh",
+    "expm1",
+    "ln1p",
     "atan2",
     "hypot",
     "floor",

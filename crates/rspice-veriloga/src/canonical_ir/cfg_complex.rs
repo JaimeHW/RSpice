@@ -179,6 +179,25 @@ impl CfgScalar for ComplexStep {
         self.exponential()
     }
 
+    fn exp_m1(self) -> Self {
+        // cos(y) - 1 = -2 sin²(y/2) avoids cancellation near the origin.
+        let half_sine = (0.5 * self.im).va_sin();
+        Self::new(
+            self.re.va_exp_m1() * self.im.va_cos() - 2.0 * half_sine * half_sine,
+            self.re.va_exp() * self.im.va_sin(),
+        )
+    }
+
+    fn ln_1p(self) -> Self {
+        let x = 1.0 + self.re;
+        let real = if self.re.abs() < 0.5 && self.im.abs() < 0.5 {
+            0.5 * (self.re * (self.re + 2.0) + self.im * self.im).va_ln_1p()
+        } else {
+            x.va_hypot(self.im).va_ln()
+        };
+        Self::new(real, self.im.va_atan2(x))
+    }
+
     fn ln(self) -> Self {
         self.logarithm()
     }

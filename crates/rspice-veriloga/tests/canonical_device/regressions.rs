@@ -22,6 +22,27 @@ fn host(devices: &[(&str, &str)], main: &str) -> String {
 }
 
 #[test]
+fn accurate_small_changes_reach_rust_defaults_and_live_stamps() {
+    let code = host(
+        &[
+            (
+                "log",
+                "parameter real x0=expm1(1e-20); analog I(y)<+1e20*ln1p(x0*V(x));",
+            ),
+            (
+                "exp",
+                "parameter real x0=ln1p(1e-20); analog I(y)<+1e20*expm1(x0*V(x));",
+            ),
+        ],
+        r#"
+        check_stamp!(log, 1.0, 1.0, 1.0);
+        check_stamp!(exp, -1.0, -1.0, 1.0);
+        "#,
+    );
+    runtime_host::run("small-changes", &code);
+}
+
+#[test]
 fn analytic_current_and_slope_reach_the_solver() {
     let code = host(
         &[("positive", "analog I(y)<+hypot(3.0,V(x));")],

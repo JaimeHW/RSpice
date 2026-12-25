@@ -4430,6 +4430,8 @@ pub(super) fn is_parameter_expression(
                         | "asinh"
                         | "acosh"
                         | "atanh"
+                        | "expm1"
+                        | "ln1p"
                         | "atan2"
                         | "hypot"
                         | "floor"

@@ -485,6 +485,8 @@ impl Algebra {
             IrFunction::Asinh => UnaryMathOp::Asinh,
             IrFunction::Acosh => UnaryMathOp::Acosh,
             IrFunction::Atanh => UnaryMathOp::Atanh,
+            IrFunction::ExpM1 => UnaryMathOp::ExpM1,
+            IrFunction::Ln1p => UnaryMathOp::Ln1p,
             IrFunction::Floor => UnaryMathOp::Floor,
             IrFunction::Ceil => UnaryMathOp::Ceil,
         };

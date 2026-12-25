@@ -217,7 +217,7 @@ pub(super) fn evaluate_helper_with_session(
             f64::from_bits(aux2 as u64),
             operands[0],
         )),
-        100..=118 => Ok(constant_unary_math(unary(opcode - 100)?, operands[0])),
+        100..=120 => Ok(constant_unary_math(unary(opcode - 100)?, operands[0])),
         200..=203 => Ok(constant_binary_math(
             binary(opcode - 200)?,
             operands[0],
@@ -915,6 +915,8 @@ fn unary(code: i32) -> Result<UnaryMathOp, HelperError> {
         16 => Ok(UnaryMathOp::Atan),
         17 => Ok(UnaryMathOp::Floor),
         18 => Ok(UnaryMathOp::Ceil),
+        19 => Ok(UnaryMathOp::ExpM1),
+        20 => Ok(UnaryMathOp::Ln1p),
         _ => Err(HelperError::InvalidOpcode),
     }
 }
