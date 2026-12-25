@@ -4134,3 +4134,54 @@ fn bsim4_inverter_solves_with_voltage_limiting_disabled() {
         "V(out) {limited} limited, {unlimited} unlimited"
     );
 }
+
+#[test]
+fn selected_bin_controls_mos_noise_at_shared_edges_and_after_a_size_change() {
+    let engine = Engine::default();
+    for (length, card, quiet) in [
+        ("1u", "dm.1", true),
+        ("1.5u", "dm.2", false),
+        ("2u", "dm.2", false),
+        ("1u", "dm.1", true),
+    ] {
+        let run = |model: &str| {
+            let net = Netlist::parse(&format!(
+                "quiet MOS bin\nVD s 0 2 AC 1\nVG g 0 2\nRsrc s d 15 noiseless\n\
+                 .param len={length}\nM1 d g 0 0 {model} W=20u L={{len}}\n\
+                 .model dm.1 nmos(level=14 vth0=1 lmin=.5u lmax=1.5u wmin=1u wmax=25u noiseless)\n\
+                 .model dm.2 nmos(level=14 vth0=1 lmin=1.5u lmax=3u wmin=1u wmax=25u)\n.end\n"
+            ))
+            .unwrap();
+            engine
+                .run_noise_named_with_input_source_and_abort(
+                    &net,
+                    "d",
+                    None,
+                    "VD",
+                    &[1., 1000.],
+                    300.15,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap()
+        };
+        let direct = run(card);
+        let family = run("dm");
+        assert_eq!(family.len(), 2);
+        for (actual, expected) in family.iter().zip(&direct) {
+            assert_eq!(actual.output_noise_density, expected.output_noise_density);
+            if quiet {
+                assert!(actual.output_noise_density.sqrt() <= 1e-20);
+                assert!(actual.contributions.is_empty());
+            } else {
+                assert!(actual.output_noise_density > 0.);
+                assert!(
+                    actual.contributions.iter().any(|c| c
+                        .identity
+                        .device
+                        .eq_ignore_ascii_case("M1")
+                        && c.output_contribution > 0.)
+                );
+            }
+        }
+    }
+}

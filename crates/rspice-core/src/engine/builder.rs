@@ -8064,12 +8064,17 @@ impl Engine {
 
         // LTspice and QSPICE quiet every device built from a model card
         // flagged `noiseless`, and QSPICE a device whose own card is.
+        let flagged = |params: &[(String, Value)]| {
+            params
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("NOISELESS") && *value != 0.0)
+        };
         for element in &flat_elements {
-            let flagged = |params: &[(String, Value)]| {
-                params
-                    .iter()
-                    .any(|(name, value)| name.eq_ignore_ascii_case("NOISELESS") && *value != 0.0)
-            };
+            // An M line may name a bin family. Use the selected model below
+            // rather than resolving its geometry and expressions twice.
+            if matches!(element.kind, ElementKind::Mosfet { .. }) {
+                continue;
+            }
             let noiseless = element_model_name(&element.kind)
                 .and_then(|model| netlist.exact_model(model))
                 .is_some_and(|model| flagged(&model.params))
@@ -9529,6 +9534,11 @@ impl Engine {
                                 "generated MOSFET",
                             ));
                         }
+                        if model_def.is_some_and(|model| flagged(&model.params)) {
+                            circuit
+                                .noiseless_devices
+                                .insert(element.name.to_ascii_uppercase());
+                        }
                         continue;
                     }
 
@@ -9539,6 +9549,11 @@ impl Engine {
                         self.config.temperature,
                     )?;
                     let model_def = resolved_model.as_deref();
+                    if model_def.is_some_and(|model| flagged(&model.params)) {
+                        circuit
+                            .noiseless_devices
+                            .insert(element.name.to_ascii_uppercase());
+                    }
 
                     let params_map = model_def
                         .map(|device_model| model_params_upper_map(&device_model.params))
