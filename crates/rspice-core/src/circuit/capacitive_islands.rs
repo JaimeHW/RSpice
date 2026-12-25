@@ -255,6 +255,7 @@ impl CircuitData {
             members,
             plates,
             active: queue,
+            reached,
             coupled,
         }))
     }
@@ -265,10 +266,17 @@ pub(crate) struct ChargeRows {
     members: Vec<Vec<usize>>,
     plates: Vec<Vec<IslandCoupling>>,
     active: Vec<usize>,
+    reached: Vec<bool>,
     pub(crate) coupled: bool,
 }
 
 impl ChargeRows {
+    pub(crate) fn contains_row(&self, circuit: &CircuitData, row: usize) -> bool {
+        circuit
+            .dc_floating_component_for_matrix_row(row)
+            .is_some_and(|i| self.reached[i])
+    }
+
     /// One redundant KCL row per component becomes its normalized
     /// charge equation. All independent KCL rows and branch constraints,
     /// including the feedback current, remain in the same system.
@@ -667,6 +675,30 @@ mod tests {
                     assert!((a - 2. * out).abs() < 1e-9, "{source}, {a} {out}");
                 }
                 assert!((op.branch_current_named("V1").unwrap() + sign / 3.).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn a_charge_constraint_removes_its_artificial_floor_but_respects_hard_ics() {
+        for source in ["G1 a 0 out 0 1", "B1 a 0 I=V(out)"] {
+            for (setup, expected) in [
+                (".options abstol=1e-19 reltol=1e-7", 1. / 3.),
+                (".ic v(out)=0.7", 0.7),
+            ] {
+                let deck = feedback(&format!("{source}\n{setup}"), 1.);
+                let engine = Engine::default().resolved_for_netlist(&deck);
+                let op = engine.run_dc_op(&deck).unwrap();
+                let tran = engine.run_tran(&deck, 1e-10, 1e-11).unwrap();
+                for (name, target) in [("out", expected), ("a", 1. - expected)] {
+                    let dc = op.try_voltage_named(name).unwrap();
+                    let start = tran.try_voltage_at_named(name, 0).unwrap();
+                    assert!((dc - target).abs() < 1e-9, "{source}, {setup} {name} {dc}");
+                    assert!(
+                        (start - target).abs() < 1e-9,
+                        "{source}, {setup} {name} {start}"
+                    );
+                }
             }
         }
     }

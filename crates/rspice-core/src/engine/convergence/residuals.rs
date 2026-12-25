@@ -159,12 +159,23 @@ impl Engine {
         }
         let direct = transient.is_none_or(|c| c.junction_gmin.is_some())
             && self.requires_operating_point_correction_form(circuit);
+        // The charge constraint supplies its own reference. Do not
+        // inject artificial currents into these physical KCL equations,
+        // even for a very tight ABSTOL. Unrelated null modes still need
+        // their own local references for the simultaneous solve.
+        let mut other_holds = circuit
+            .dc_floor_held_nodes
+            .iter()
+            .copied()
+            .filter(|&row| !rows.contains_row(circuit, row))
+            .collect();
         let mut candidate = solution.to_vec();
         for iteration in 0..=12 {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
             let snapshot = circuit.nonlinear_state_snapshot();
+            std::mem::swap(&mut circuit.dc_floor_held_nodes, &mut other_holds);
             let result = matrix.with_probe_values(|probe, rhs| {
                 if let Some(contract) = transient {
                     self.stamp_transient_bias_probe(circuit, probe, rhs, &candidate, 0., contract)?;
@@ -182,6 +193,7 @@ impl Engine {
                 rows.solve_coupled(probe, rhs, &candidate, direct, limits, abort)
                     .map(Some)
             });
+            std::mem::swap(&mut circuit.dc_floor_held_nodes, &mut other_holds);
             circuit.restore_nonlinear_state(snapshot);
             match result? {
                 Some(next) => candidate = next,
@@ -289,26 +301,28 @@ impl Engine {
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
             self.stamp_transient_bias_probe(circuit, probe, rhs, solution, time, contract)?;
-            if !circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty() {
-                self.check_physical_bias(
-                    circuit,
-                    probe,
-                    solution,
-                    rhs,
-                    contract.junction_gmin.is_some()
-                        && self.requires_operating_point_correction_form(circuit),
-                )?;
-            }
+            let direct = contract.junction_gmin.is_some()
+                && self.requires_operating_point_correction_form(circuit);
+            let balance = if !circuit.dc_floating_component_nodes.is_empty()
+                && !circuit.capacitors.is_empty()
+            {
+                self.check_physical_bias(circuit, probe, solution, rhs, direct)
+            } else {
+                Ok(())
+            };
             circuit.dc_floor_held_nodes.clone_from(&held_nodes);
-            self.conditioning_dependent_kcl_violation_nodes_from_probe(
+            let violating = self.conditioning_dependent_kcl_violation_nodes_from_probe(
                 circuit,
                 probe,
                 rhs,
                 solution,
                 contract.nodal_gmin,
-                contract.junction_gmin.is_some()
-                    && self.requires_operating_point_correction_form(circuit),
-            )
+                direct,
+            )?;
+            if violating.is_empty() {
+                balance?;
+            }
+            Ok(violating)
         });
         circuit.dc_floor_held_nodes = held_nodes;
         circuit.restore_nonlinear_state(snapshot);
