@@ -1116,7 +1116,16 @@ impl Engine {
                     .and_then(Option::as_ref)
                     .map(|state| state.output_resistance)
                     .unwrap_or(circuit.resistors.reported_resistances[index]);
-                [reported_resistance, current, power, power]
+                [
+                    reported_resistance,
+                    circuit.dc_resistor_lead_current(
+                        &circuit.resistors.names[index],
+                        solution,
+                        current,
+                    ),
+                    power,
+                    power,
+                ]
             },
         );
 
@@ -1137,7 +1146,11 @@ impl Engine {
                 let power = voltage * current;
                 [
                     circuit.resistor_branches.reported_resistances[index],
-                    current,
+                    circuit.dc_resistor_lead_current(
+                        &circuit.resistor_branches.names[index],
+                        solution,
+                        current,
+                    ),
                     power,
                     power,
                 ]
