@@ -307,6 +307,31 @@ fn one_sided_spectra_keep_the_central_drive_without_publishing_an_extra_column()
     }
 }
 
+#[test]
+fn a_linear_one_sided_solve_spans_the_unreported_drive_even_with_zero_coupling() {
+    let netlist = deck("* linear divider\nvin in 0 0\nr1 in out 50\nr2 out 0 50\n");
+    let carrier = steady_state(&netlist, 4);
+    for k in [-4, 4] {
+        let config = sweep(1.0e4, 2.0e4, 2, 0, "vin").with_sidebands(k, k);
+        let result = hbac(&netlist, &carrier, config);
+        assert_eq!(result.num_sidebands(), 1);
+        for point in 0..2 {
+            let data = result.get_sideband_data(point, k).unwrap();
+            assert!(data.node_voltages.iter().all(|v| v.norm() < 1e-12));
+            assert!((result.conversion_matrix.get(point, k, k).unwrap() - 0.5).norm() < 1e-9);
+        }
+    }
+    let error = Engine::default()
+        .run_pac_from_hb_with_abort(
+            &netlist,
+            sweep(1.0e4, 2.0e4, 2, 0, "vin").with_sidebands(5, 5),
+            &carrier.operating_point,
+            &NoAbort,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("need 5 harmonics"), "{error}");
+}
+
 /// A level-1 MOS held in saturation is an exact square law, so its
 /// transconductance `KP*(W/L)*(VB - VTO + A*sin(w0*t))` has a mean and a
 /// first harmonic and nothing more: through a drain resistor R the gate's

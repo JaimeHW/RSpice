@@ -108,14 +108,16 @@ impl Engine {
             ))
         })?;
 
-        // The operating point needs enough harmonics that every conversion
-        // coupling G[k-m] over the sideband span exists, with headroom for
-        // the drive itself. Compute in i64 so extreme public i32 bounds
-        // cannot overflow before the resource policy rejects them.
-        let span = usize::try_from(
-            (i64::from(config.sideband_max) - i64::from(config.sideband_min)).unsigned_abs(),
-        )
-        .unwrap_or(usize::MAX);
+        // Spectra always need the m=0 drive. Keep the requested result axes
+        // intact and include the drive before checking the largest G[k-m]
+        // index or adding any padding for internal conversion paths.
+        let (base_min, base_max) = match output {
+            PeriodicAcOutput::NodeSpectra => {
+                (config.sideband_min.min(0), config.sideband_max.max(0))
+            }
+            _ => (config.sideband_min, config.sideband_max),
+        };
+        let span = usize::try_from(i64::from(base_max) - i64::from(base_min)).unwrap_or(usize::MAX);
         let extreme = usize::try_from(
             i64::from(config.sideband_min)
                 .unsigned_abs()
@@ -236,7 +238,10 @@ impl Engine {
         })?;
         // The asked window is the least the solve can be, so a run that
         // cannot hold even that is refused before any steady state is solved.
-        self.ensure_matrix_unknowns(lifted_dimension(periodic_unknowns, sideband_count)?)?;
+        let base_count = span.checked_add(1).ok_or_else(|| {
+            SimulationError::Circuit("PAC solve window overflows this platform".into())
+        })?;
+        self.ensure_matrix_unknowns(lifted_dimension(periodic_unknowns, base_count)?)?;
         let retained_complex_values = match output {
             PeriodicAcOutput::NodeSpectra => result_record_count
                 .checked_mul(periodic_unknowns)
@@ -430,12 +435,7 @@ impl Engine {
                             output.analysis()
                         ))
                     })?;
-                let (low, high) = conversion_window(
-                    config.sideband_min,
-                    config.sideband_max,
-                    reach,
-                    op_harmonics,
-                );
+                let (low, high) = conversion_window(base_min, base_max, reach, op_harmonics);
                 if matches!(
                     output,
                     PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::SourceTransfers
@@ -537,6 +537,11 @@ fn solved_window_line(
         "{analysis} solved sidebands {low} to {high} to report {} to {}",
         config.sideband_min, config.sideband_max
     );
+    if !(config.sideband_min..=config.sideband_max).contains(&0) {
+        return format!(
+            "{solved}, including the central drive and conversion paths within the steady state's {harmonics} harmonics."
+        );
+    }
     let reach_wide = i64::try_from(reach).unwrap_or(i64::MAX);
     let holds_reach = i64::from(low) <= i64::from(config.sideband_min).saturating_sub(reach_wide)
         && i64::from(high) >= i64::from(config.sideband_max).saturating_add(reach_wide);
