@@ -348,6 +348,9 @@ mod tests {
              .dc V1 0 1 1\n.meas dc peak MAX I(R1)\n.end\n",
         )
         .unwrap();
-        assert!(super::super::DcSweepKept::of(&measured).is_none());
+        assert!(
+            super::super::DcSweepKept::of(&measured, super::super::DcRetention::IndexedSaves)
+                .is_none()
+        );
     }
 }
