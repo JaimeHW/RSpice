@@ -319,8 +319,19 @@ mod tests {
         deck: &str,
         request: &HbNoiseFigureRequest,
     ) -> Result<PeriodicNoiseFigureResult, SimulationError> {
+        run_in(deck, request, crate::config::SpiceDialect::BestAvailable)
+    }
+
+    fn run_in(
+        deck: &str,
+        request: &HbNoiseFigureRequest,
+        spice_dialect: crate::config::SpiceDialect,
+    ) -> Result<PeriodicNoiseFigureResult, SimulationError> {
         let netlist = Netlist::parse(deck).unwrap();
-        let engine = Engine::default();
+        let engine = Engine::new(crate::SimulationConfig {
+            spice_dialect,
+            ..Default::default()
+        });
         let hb = engine
             .run_hb(&netlist, HbConfig::new(1e6).with_harmonics(8))
             .unwrap();
@@ -369,18 +380,23 @@ mod tests {
     fn hb_noise_figure_resolves_authored_temperature_and_rejects_wrong_source() {
         let deck = "Noise figure\nV1 in 0 0\nRs in out 1k temp=126.85\nRl out 0 2k\n.options temp=16.85\n.end\n";
         let mut req = request();
-        let result = run(deck, &req).unwrap();
-        // The resistor primitive's ngspice-compatible explicit TEMP noise
-        // convention adds nominal Celsius temperature (27 C here). Use that
-        // actual primitive temperature, not an independent frontend guess.
-        assert_eq!(result.figure.source_temperature, 427.0);
-        assert!(
-            result
-                .figure
-                .decibels
-                .iter()
-                .all(|nf| (nf - 10.0 * 1.5_f64.log10()).abs() < 1e-10)
-        );
+        use crate::config::SpiceDialect;
+        // The source is at 400 K. The ngspice convention adds 27
+        // nominal degrees. The DUT remains at the 290 K reference.
+        for (dialect, expected) in [
+            (SpiceDialect::BestAvailable, 400.),
+            (SpiceDialect::Ngspice, 427.),
+        ] {
+            let result = run_in(deck, &req, dialect).unwrap();
+            assert_eq!(result.figure.source_temperature, expected);
+            assert!(
+                result
+                    .figure
+                    .decibels
+                    .iter()
+                    .all(|nf| (nf - 10.0 * 1.5_f64.log10()).abs() < 1e-10)
+            );
+        }
         req.source_resistor = "Rl".into();
         assert!(
             run(deck, &req)
