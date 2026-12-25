@@ -18,7 +18,7 @@ case	status	exit	rows	observed	reference	abs_tol
 05_Rser	FAIL	0	8	(-0.00075, -0.0015)	(-0.0015, -0.0015)	1e-10
 05_Rpar	FAIL	0	4	(-0.004, -0.006)	(-0.006, -0.006)	1e-10
 05_Cpar	FAIL	0	1	(-0.006283185307179586, -0.01884955592153876)	(-0.01884955592153876, -0.01884955592153876)	1e-10
-06_lead	REVIEW	0	5	(-0.002, 1.0)	(-0.002, 2.0)	
+06_lead	REVIEW	0	5	(-0.002, 1.0)	(-0.002, 2.0)	""
 07_family	FAIL	0	2	(8.055553434802662e-07,)	(0.0,)	1e-20
 07_exact	PASS	0	2	(0.0,)	(0.0,)	1e-20
 08_numeric	FAIL	0	2	(2.035686118599599e-09,)	(0.0,)	1e-20
@@ -31,14 +31,14 @@ case	status	exit	rows	observed	reference	abs_tol
 09_diode_short	PASS	0	4	(-1e-09,)	(-1e-09,)	1e-11
 10_ac	PASS	0	1	(4000.0,)	(4000.0,)	1e-07
 10_xf	FAIL	0	1	(1000.0,)	(4000.0,)	1e-07
-11_overflow	FAIL	0	2	{'I1': '2.00000000000000000e0', 'V(OUT)': '0.00000000000000000e0'}	reject	
-11_static	FAIL	0	1	{'signal': 'V(OUT)', 'value': '0.00000000000000000e0'}	reject	
-12_missing_reuse	FAIL	0	3	{'VMISSING': '1.00000000000000000e0'}	reject	
-12_missing_restart	PASS	80	0	rejected	reject	
-13_tank_default	REVIEW	0	2124	(-0.15144893453418165,)	(1.0,)	
-13_tank_tight	REVIEW	0	25951	(0.999345533477666,)	(1.0,)	
-14_temp_ambient	REVIEW	0	2	(4.0713722372192895e-09,)	(4.0713722372192895e-09,)	
-14_temp_instance	REVIEW	0	2	(4.2505497072731666e-09,)	(4.0713722372192895e-09,)	
+11_overflow	FAIL	0	2	{'I1': '2.00000000000000000e0', 'V(OUT)': '0.00000000000000000e0'}	reject	""
+11_static	FAIL	0	1	{'signal': 'V(OUT)', 'value': '0.00000000000000000e0'}	reject	""
+12_missing_reuse	FAIL	0	3	{'VMISSING': '1.00000000000000000e0'}	reject	""
+12_missing_restart	PASS	80	0	rejected	reject	""
+13_tank_default	REVIEW	0	2124	(-0.15144893453418165,)	(1.0,)	""
+13_tank_tight	REVIEW	0	25951	(0.999345533477666,)	(1.0,)	""
+14_temp_ambient	REVIEW	0	2	(4.0713722372192895e-09,)	(4.0713722372192895e-09,)	""
+14_temp_instance	REVIEW	0	2	(4.2505497072731666e-09,)	(4.0713722372192895e-09,)	""
 15_alone	PASS	0	1	(1.0,)	(1.0,)	2e-05
 15_floating	FAIL	0	3	(0.9090909090909091,)	(1.0,)	2e-05
 16_bare	ERROR	81	0	Error: Numerical overflow detected	(1.0,)	1e-09
