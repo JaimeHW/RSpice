@@ -6752,7 +6752,7 @@ pub mod autodiff {
             // read the same nodes and nothing a previous case appended is
             // reachable from this one.
             type Build = fn(&mut ExprArena) -> NodeId;
-            let corpus: [(&str, Build); 14] = [
+            let corpus: [(&str, Build); 15] = [
                 ("noise metadata is not a realization operand", |arena| {
                     let power = noise(arena, 1);
                     arena.push_heavy(Heavy::WhiteNoise {
