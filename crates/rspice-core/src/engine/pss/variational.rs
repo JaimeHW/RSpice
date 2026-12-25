@@ -126,6 +126,22 @@ impl Engine {
         if (affine && x0.len() < 8) || !self.pss_admits_variational_devices(circuit, config) {
             return Ok(None);
         }
+        if affine {
+            // A trace records both dynamic coordinates and the full MNA
+            // solution. The established unit-scale columns need only the
+            // endpoint and can still fit when this optional trace cannot.
+            let width = x0
+                .len()
+                .saturating_add(circuit.matrix_size())
+                .saturating_add(1);
+            let samples = circuit.grid_steps(config).saturating_add(1);
+            if self
+                .ensure_result_values(samples.saturating_mul(width))
+                .is_err()
+            {
+                return Ok(None);
+            }
+        }
         let Some((starts, readout)) = circuit.charge_coordinate_maps() else {
             return Ok(None);
         };
@@ -150,7 +166,10 @@ impl Engine {
             Some(&mut trace),
             abort,
         )?;
-        if trace.solutions.len() < 2 || trace.steps.len() + 1 != trace.solutions.len() {
+        if trace.solutions.len() < 2
+            || trace.steps.len() + 1 != trace.solutions.len()
+            || trace.states.len() != trace.solutions.len()
+        {
             return Ok(None);
         }
         let n = circuit.matrix_size();
@@ -162,7 +181,10 @@ impl Engine {
         linearized.linearize_as_the_transient_solves();
         linearized.link_indices(&structure);
         let mut operator = ComplexMatrix::from_real_structure(&structure);
-        let mut parts = Vec::with_capacity(trace.solutions.len());
+        let carried = circuit.generated_integrals.dimension();
+        let fixed = affine && carried == 0;
+        let mut parts: Vec<(Vec<Value>, Vec<Value>)> =
+            Vec::with_capacity(if fixed { 1 } else { trace.solutions.len() });
         let physical = readout.len();
         for (solution, state) in trace.solutions.iter().zip(&trace.states) {
             if abort.is_aborted() {
@@ -185,6 +207,22 @@ impl Engine {
                 true,
                 true,
             )?;
+            // Affine in the initial condition need not mean constant over
+            // time. Compare each operator against the first one in place,
+            // and keep direct differences if it changes. This avoids a
+            // sparse G and C allocation for every grid point on RC nets.
+            if fixed && let Some((g, c)) = parts.first() {
+                let mut index = 0;
+                let mut same = true;
+                operator.for_each_stored(|_, _, value| {
+                    same &= g.get(index) == Some(&value.re) && c.get(index) == Some(&value.im);
+                    index += 1;
+                });
+                if !same || index != positions.len() {
+                    return Ok(None);
+                }
+                continue;
+            }
             let mut g = Vec::with_capacity(positions.len());
             let mut c = Vec::with_capacity(positions.len());
             operator.for_each_stored(|_, _, value| {
@@ -211,7 +249,6 @@ impl Engine {
         if !template.stored_positions().eq(positions.iter().copied()) {
             return Ok(None);
         }
-        let carried = circuit.generated_integrals.dimension();
         if carried > 0 {
             return self.pss_integral_monodromy(
                 circuit,
@@ -222,14 +259,13 @@ impl Engine {
                 abort,
             );
         }
-        // A change in any G or C entry disqualifies cross-step factor
-        // reuse, even when the state map is affine. Step lengths and
-        // integration formulas need not be constant over the period.
-        let fixed = affine && parts.iter().skip(1).all(|part| *part == parts[0]);
+        // Reuse requires the exact accepted step coefficients too. Both
+        // the lengths and integration formulas can change over a period.
         let mut factors = std::collections::BTreeMap::new();
         let mut steps = Vec::new();
         let mut order = Vec::with_capacity(trace.steps.len());
-        for (&(h, coefficients), (g, c)) in trace.steps.iter().zip(&parts[1..]) {
+        for (index, &(h, coefficients)) in trace.steps.iter().enumerate() {
+            let (g, c) = &parts[if fixed { 0 } else { index + 1 }];
             if !h.is_finite() || h <= 0.0 {
                 return Ok(None);
             }
@@ -363,6 +399,18 @@ impl Engine {
         let mut worker = circuit.clone();
         let mut matrix = self.build_matrix(&worker)?;
         worker.link_indices(&matrix);
+        // An affine map has no truncation error at unit scale. A wide
+        // perturbation lets us check each state individually against a
+        // much tighter tolerance without amplifying traversal roundoff.
+        let affine = Self::pss_period_map_is_affine(circuit, probe.config);
+        let probe = if affine {
+            PssJacobianProbe {
+                fd_step: 1.0,
+                ..probe
+            }
+        } else {
+            probe
+        };
         let measured = self.pss_directional_jacobian_product(
             &mut worker,
             &mut matrix,
@@ -371,6 +419,20 @@ impl Engine {
             &direction,
             abort,
         )?;
+        if affine {
+            if phi.len() != n || measured.len() != n {
+                return Ok(false);
+            }
+            return Ok(phi.iter().zip(&measured).zip(&direction).all(
+                |((row, &measured), &own)| {
+                    let image: Value = row.iter().zip(&direction).map(|(a, b)| a * b).sum();
+                    let scale = own.abs().max(measured.abs()).max(image.abs());
+                    image.is_finite()
+                        && measured.is_finite()
+                        && (image - own - measured).abs() <= 1e-9 * scale
+                },
+            ));
+        }
         let size = direction
             .iter()
             .fold(0.0, |norm: Value, value| norm.hypot(*value));
@@ -402,6 +464,9 @@ fn independent_charge_rows(
         return false;
     };
     let n = first.len();
+    if starts.len() != readout.len() || nodes > n {
+        return false;
+    }
     let mut terms = vec![0usize; n];
     let mut constraint = vec![None; n];
     for (&(row, col), (&g, &c)) in positions.iter().zip(g.iter().zip(c)) {
@@ -548,4 +613,39 @@ fn propagate(
         }
     }
     Ok(Some(images))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_perturbations_require_structurally_independent_charge_rows() {
+        // Ground is 0 in the coordinate map and absent in the matrix.
+        // Branch equation 3 pins voltage 0, feeding two independent loads.
+        let positions = [(3, 0), (1, 0), (2, 0), (1, 1), (2, 2), (1, 2), (3, 2)];
+        let mut operator = (
+            vec![1., -1., -1., 1., 1., 0., 0.],
+            vec![0., 0., 0., 1., 1., 0., 0.],
+        );
+        let readout = [(2, 0), (1, 3)];
+        let mut starts = vec![vec![0., 1., 0., 0.], vec![0., 0., -1., 0.]];
+        let admits = |op: &(Vec<Value>, Vec<Value>), seeds: &[Vec<Value>]| {
+            independent_charge_rows(3, &positions, op, seeds, &readout)
+        };
+        assert!(admits(&operator, &starts));
+        // No tolerance can erase even a very weak cross-coupling.
+        operator.0[5] = Value::MIN_POSITIVE;
+        assert!(!admits(&operator, &starts));
+        operator.0[5] = 0.;
+        operator.1[5] = 1e-24;
+        assert!(!admits(&operator, &starts));
+        operator.1[5] = 0.;
+        // A controlled source also moves the apparent common reference.
+        operator.0[6] = 0.001;
+        assert!(!admits(&operator, &starts));
+        operator.0[6] = 0.;
+        starts[0][2] = 1.;
+        assert!(!admits(&operator, &starts));
+    }
 }

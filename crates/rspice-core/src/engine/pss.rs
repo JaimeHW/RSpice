@@ -3179,7 +3179,7 @@ impl Engine {
         let affine = Self::pss_period_map_is_affine(circuit, config);
         // A recurrence that states the map's Jacobian exactly needs no
         // matrix-free refinement.
-        let exact = self.pss_admits_variational(circuit, config);
+        let exact = affine || self.pss_admits_variational(circuit, config);
         // Set once a direct step reuses the mesh's Jacobian. That Jacobian
         // then belongs to an earlier iterate, and a nonlinear map's is
         // returned for Floquet reporting only when the converged state still
