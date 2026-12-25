@@ -858,6 +858,12 @@ impl BuiltinVerilogADevices {
         }
     }
 
+    /// Add all generated devices to the current Newton assembly.
+    ///
+    /// An error invalidates the entire assembly, including earlier devices,
+    /// matrix entries, RHS, and trial outputs. Do not solve or accept that
+    /// trial. Discard or clear both buffers and restamp from the beginning.
+    /// This also applies to correction form and task-recording probes.
     #[doc(hidden)]
     pub fn stamp_all_with_mode(
         &mut self,
@@ -2748,12 +2754,9 @@ impl BuiltinVerilogAInstance {
         if ctx.dynamic_operators_enabled() {
             self.kind.begin_stateful_evaluation();
         }
-        // Whichever sink, if any, received a value that was not finite. The
-        // generated backend emits no finiteness check of its own — the runtime
-        // route's `finite_stamp_value` has no counterpart in generated code —
-        // so without this the module's NaN reaches the matrix and the solver
-        // learns of it only as a failed linear solve, which the transient
-        // reads as "cut dt" and DC as nothing at all.
+        // Generated code refuses checked faults before stamping. Ordinary
+        // floating-point arithmetic and the sink's own linearization can
+        // still overflow. Reject that whole assembly before a solve.
         let non_finite_contribution = if static_dae_probe {
             // OneStep history capture evaluates only F(x)-B(t), with dynamic
             // operators intentionally suppressed. It is not a physical

@@ -37,6 +37,7 @@ pub(super) struct EventRead {
     twin: SmolStr,
     original_validity: SmolStr,
     original: SmolStr,
+    flags: Vec<SmolStr>,
     /// The twin mirrors a whole array, read through a runtime index.
     array: bool,
     span: Span,
@@ -105,11 +106,9 @@ impl SemanticAnalyzer {
         if self.event_reads.iter().any(|read| read.twin == *original) {
             return Ok(None);
         }
-        if let Some(read) = self
-            .event_reads
-            .iter()
-            .find(|read| read.original == *original)
-        {
+        if let Some(read) = self.event_reads.iter().find(|read| {
+            read.original == *original && read.flags == self.assignment_events.event_flags
+        }) {
             return Ok(Some(read.twin.clone()));
         }
         let mut suffix = self.event_reads.len();
@@ -173,6 +172,7 @@ impl SemanticAnalyzer {
             twin: twin.clone(),
             original_validity: validity.clone(),
             original: original.clone(),
+            flags: self.assignment_events.event_flags.clone(),
             array,
             span,
         });
@@ -184,6 +184,18 @@ impl SemanticAnalyzer {
     /// for an array.
     pub(super) fn finish_discrete_event_reads(&mut self, module: &mut AnalyzedModule) {
         for read in std::mem::take(&mut self.event_reads) {
+            let flags = read
+                .flags
+                .iter()
+                .map(|name| {
+                    module
+                        .discrete_edges
+                        .iter()
+                        .find(|edge| module.variables[edge.value].name == *name)
+                        .expect("digital edge flags allocated before their operand mirrors")
+                        .value
+                })
+                .collect::<Vec<_>>();
             let storage = if read.array {
                 module
                     .arrays
@@ -299,6 +311,9 @@ impl SemanticAnalyzer {
                     module.discrete_selections.push(selection);
                 }
                 module.discrete_event_reads.push(twin);
+                if !flags.is_empty() {
+                    module.discrete_event_captures.push((twin, flags.clone()));
+                }
             }
         }
         module.event_state_variables.sort_unstable();

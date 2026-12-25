@@ -16,6 +16,17 @@ pub trait DigitalActiveParticipant {
         exchange: &mut DigitalActiveExchange<'_>,
     ) -> Result<bool, DigitalRunError>;
 
+    /// Process the newly captured explicit analog events before region
+    /// promotion. Groups contain the private occurrence counters to wake.
+    fn return_explicit_events(
+        &mut self,
+        _exchange: &DigitalActiveExchange<'_>,
+        _triggered: &[usize],
+        _returns: &mut VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<(), DigitalRunError> {
+        Ok(())
+    }
+
     /// Whether the participant keeps state that an HDL time step can change
     /// without the participant reporting work.
     ///

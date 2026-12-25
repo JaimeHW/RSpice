@@ -35,6 +35,12 @@ pub enum PipelinePhase {
     StateEmission,
     NoiseEmission,
     CheckpointFinalization,
+    // Append phases to preserve the ordinal of existing serialized timings.
+    StateRenumbering,
+    ObservedCfgLowering,
+    RowChargePlanning,
+    RowChargeIntegration,
+    RuntimeModelFinalization,
 }
 
 impl fmt::Display for PipelinePhase {
@@ -62,6 +68,11 @@ impl fmt::Display for PipelinePhase {
             Self::StateEmission => "state_emission",
             Self::NoiseEmission => "noise_emission",
             Self::CheckpointFinalization => "checkpoint_finalization",
+            Self::StateRenumbering => "state_renumbering",
+            Self::ObservedCfgLowering => "observed_cfg_lowering",
+            Self::RowChargePlanning => "row_charge_planning",
+            Self::RowChargeIntegration => "row_charge_integration",
+            Self::RuntimeModelFinalization => "runtime_model_finalization",
         })
     }
 }
@@ -99,7 +110,7 @@ pub struct KernelRegionMetric {
 
 /// Whether the intra-phase spans print.
 ///
-/// [`PipelineMetrics::phases`] resolves a compile to nine phases, which says
+/// [`PipelineMetrics::phases`] resolves a compile to phases, which says
 /// *that* a phase is expensive and never *which pass inside it* is. The spans
 /// below fill that in, under the two switches the phase-level trace already
 /// reads, so a cost investigation turns one variable on and gets both

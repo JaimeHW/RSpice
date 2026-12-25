@@ -164,11 +164,13 @@ pub(super) fn generate_state_file_with_extensions(
     extensions: &StateFileExtensions,
 ) -> Result<String, RustBackendError> {
     let idtmod_state_count = extensions.idtmod_state_count;
-    let per_instance = parameter_default_dependencies(artifact)?;
     let parameter_fields = &ParameterBindings {
         fields: parameter_fields,
+        external_indices: external_parameter_indices(artifact),
         simparams: parameter_simparam_queries(artifact),
     };
+    let per_instance =
+        parameter_default_dependencies(artifact, &parameter_fields.external_indices)?;
     let checkpoint_model_identity = CHECKPOINT_IDENTITY_PLACEHOLDER;
     let limexp = artifact.metadata.limexp_mode().keyword();
     let mut out = String::new();
@@ -1794,12 +1796,15 @@ fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut S
         if has_dynamic_constraints {
             descriptor.push_str(".dynamic_constraints()");
         }
-        // The units and description the declaration's attributes give.
+        // HIR assigns dense ParamIds in declaration order. Use the ID
+        // rather than the ordinal in this filtered list of public slots.
+        #[cfg(test)]
+        tests::DESCRIPTOR_LOOKUPS.set(tests::DESCRIPTOR_LOOKUPS.get() + 1);
         let declared = artifact
             .hir
             .parameters
-            .iter()
-            .find(|declared| declared.id == parameter.id);
+            .get(usize::from(parameter.id))
+            .filter(|declared| declared.id == parameter.id);
         let units = declared
             .and_then(|declared| declared.units.as_deref())
             .unwrap_or("")
@@ -1816,11 +1821,24 @@ fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut S
     out.push_str("    ];\n");
 }
 
+/// Both dependency discovery and emission resolve `$param_given` against
+/// external names and aliases. Build this index only once per state file.
+fn external_parameter_indices(artifact: &CanonicalIrArtifact) -> HashMap<String, usize> {
+    let mut indices = HashMap::with_capacity(artifact.mir.parameters.len());
+    for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
+        for name in std::iter::once(&parameter.name).chain(&parameter.aliases) {
+            indices.entry(name.to_ascii_lowercase()).or_insert(index);
+        }
+    }
+    indices
+}
+
 /// Check declaration order and propagate dependencies in that same order.
 /// Instance-only inputs and their transitive dependents are unavailable in
 /// model storage. Dual-scope inputs normally have a model fallback.
 fn parameter_default_dependencies(
     artifact: &CanonicalIrArtifact,
+    external_indices: &HashMap<String, usize>,
 ) -> Result<Vec<bool>, RustBackendError> {
     let canonical_indices = artifact
         .mir
@@ -1829,14 +1847,6 @@ fn parameter_default_dependencies(
         .enumerate()
         .map(|(index, parameter)| (parameter.name.clone(), index))
         .collect::<HashMap<_, _>>();
-    let mut external_indices = HashMap::new();
-    for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
-        external_indices.insert(parameter.name.to_ascii_lowercase(), index);
-        for alias in &parameter.aliases {
-            external_indices.insert(alias.to_ascii_lowercase(), index);
-        }
-    }
-
     let mut per_instance = vec![false; artifact.mir.parameters.len()];
     for (parameter_index, parameter) in artifact.mir.parameters.iter().enumerate() {
         per_instance[parameter_index] =
@@ -1850,7 +1860,7 @@ fn parameter_default_dependencies(
             artifact,
             default.id,
             &canonical_indices,
-            &external_indices,
+            external_indices,
             &mut visited,
             &mut referenced,
         )?;
@@ -2081,6 +2091,7 @@ fn generated_model_semantic_identity(device: &GeneratedRustDevice) -> String {
 /// Only queries used by defaults or ranges occupy per-instance storage.
 struct ParameterBindings<'a> {
     fields: &'a HashMap<String, String>,
+    external_indices: HashMap<String, usize>,
     simparams: Vec<rspice_veriloga_runtime::SimulationParameter>,
 }
 
@@ -3341,16 +3352,12 @@ fn lower_parameter_default_expr(
                     "parameter default $param_given argument must be a parameter identifier",
                 ));
             };
-            let Some(index) = artifact.mir.parameters.iter().position(|parameter| {
-                parameter
-                    .name
-                    .as_str()
-                    .eq_ignore_ascii_case(parameter_name.as_str())
-                    || parameter
-                        .aliases
-                        .iter()
-                        .any(|alias| alias.as_str().eq_ignore_ascii_case(parameter_name.as_str()))
-            }) else {
+            #[cfg(test)]
+            tests::GIVEN_LOOKUPS.set(tests::GIVEN_LOOKUPS.get() + 1);
+            let Some(index) = parameter_fields
+                .external_indices
+                .get(&parameter_name.to_ascii_lowercase())
+            else {
                 return Err(unsupported(
                     artifact,
                     format!(
@@ -3572,6 +3579,40 @@ mod tests {
         finalize_checkpoint_identity, generated_model_semantic_identity,
     };
     use crate::rust_backend::{GeneratedRustDevice, GeneratedRustFile};
+
+    thread_local! {
+        pub(super) static GIVEN_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static DESCRIPTOR_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn parameter_metadata_uses_one_indexed_read_per_reference_or_declaration() {
+        use std::fmt::Write;
+        for n in [1_000, 2_000, 4_000, 8_000] {
+            for predecessor in [false, true] {
+                let mut source = String::from(
+                    "module indexed(x); inout x; electrical x; parameter real p0000=1.0;",
+                );
+                for i in 1..n {
+                    let target = if predecessor { i - 1 } else { 0 };
+                    write!(
+                        source,
+                        "parameter real p{i:04}=$param_given(p{target:04})?1.0:2.0;"
+                    )
+                    .unwrap();
+                }
+                write!(source, "analog I(x)<+p{:04}*V(x); endmodule", n - 1).unwrap();
+                let ir = crate::VerilogACompiler::default()
+                    .compile_canonical_ir(&source)
+                    .unwrap();
+                GIVEN_LOOKUPS.set(0);
+                DESCRIPTOR_LOOKUPS.set(0);
+                crate::rust_backend::canonical::generate_device(&ir, &Default::default()).unwrap();
+                assert_eq!(GIVEN_LOOKUPS.get(), n - 1);
+                assert_eq!(DESCRIPTOR_LOOKUPS.get(), n);
+            }
+        }
+    }
 
     #[test]
     fn generated_indentation_uses_tabs_without_touching_token_text() {

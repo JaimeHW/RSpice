@@ -1127,6 +1127,14 @@ impl DigitalSignalStore {
         &mut self.analog_edges
     }
 
+    /// A new procedural occurrence can change retained variables without
+    /// changing any of their combinational digital inputs.
+    pub(crate) fn clear_analog_variables(&mut self) {
+        for id in &self.analog_variable_probes {
+            self.analog_samples[usize::from(*id)] = None;
+        }
+    }
+
     fn invalidate_analog_variables(&mut self, signal: DigitalSignalId) {
         let probes = match &self.analog_variable_inputs {
             Some(inputs) => inputs.get(&signal).map(Vec::as_slice).unwrap_or(&[]),

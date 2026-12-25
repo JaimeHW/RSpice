@@ -3356,6 +3356,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             HirExprKind::Unary { op, operand } => {
                 self.lower_unary_derivative(op.as_str(), *operand, wrt)
             }
+            HirExprKind::Binary { op, left, right } if self.scaled_algebra(op, *left, *right) => {
+                self.lower_algebra_derivative(expr_id, &[wrt])
+            }
             HirExprKind::Binary { op, left, right } => {
                 self.lower_binary_derivative(op.as_str(), *left, *right, wrt)
             }
@@ -3425,6 +3428,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             }
             HirExprKind::Unary { op, operand } => {
                 self.lower_unary_second_derivative(op.as_str(), *operand, first, second)
+            }
+            HirExprKind::Binary { op, left, right } if self.scaled_algebra(op, *left, *right) => {
+                self.lower_algebra_derivative(expr_id, &[first, second])
             }
             HirExprKind::Binary { op, left, right } => {
                 self.lower_binary_second_derivative(op.as_str(), *left, *right, first, second)
@@ -4184,6 +4190,24 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
     }
 
+    // Reuse expression IR when a first or second derivative requires
+    // scaled products. Keep the short integer and half-power paths.
+    fn scaled_algebra(&self, op: &str, left: ExprId, right: ExprId) -> bool {
+        match op {
+            "Pow" => self.constant_number(right).is_some_and(|b| {
+                b != 0.0 && b != 0.5 && crate::derivative_rules::power_uses_ratio(b)
+            }),
+            "Mul" => [(left, right), (right, left)].into_iter().any(|(id, operand)| {
+                self.constant_number(id)
+                    .and_then(crate::derivative_rules::split_sum_scale)
+                    .is_some()
+                    && self.expression(operand).is_ok_and(|expression|
+                        matches!(&expression.kind, HirExprKind::Binary { op, .. } if matches!(op.as_str(), "Add" | "Sub")))
+            }),
+            _ => false,
+        }
+    }
+
     fn lower_binary_derivative(
         &mut self,
         op: &str,
@@ -4520,14 +4544,30 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
-    // b - (b != 0) preserves the ordinary power rule and avoids
-    // evaluating a potentially overflowing reciprocal when b=0.
+    // For a runtime exponent keep u^b below one, then divide by u
+    // after multiplying the incoming tangent. Do not form the exponent
+    // term at all when a parameter is independent of the requested axis.
     fn lower_reduced_exponent(&mut self, right: ExprId) -> JitResult<()> {
         self.lower(right)?;
         self.lower(right)?;
-        self.push(NativeOp::Const(0.0))?;
-        self.append_compare("Ne")?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_compare("Ge")?;
         self.append_arithmetic("Sub")
+    }
+
+    fn apply_runtime_power_divisor(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        order: f64,
+    ) -> JitResult<()> {
+        self.lower(right)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_compare("Lt")?;
+        self.lower_power_rule_base(left, right, order)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_ifelse()?;
+        self.append_sum_products_div(1)
     }
 
     fn lower_pow_derivative(
@@ -4567,7 +4607,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
             self.lower_derivative(left, wrt)?;
-            self.append_arithmetic("Mul")?;
+            self.apply_runtime_power_divisor(left, right, 1.0)?;
             emitted = true;
         }
 
@@ -4638,9 +4678,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Log))
     }
 
-    /// The base curvature is b*(b-1)*u^(b-2)*u1*u2. For b<1
-    /// retain u^(b-1), apply one tangent, then use a scaled product
-    /// with the other tangent and divide by u. One power in either case.
+    /// The base curvature is b*(b-1)*u^(b-2)*u1*u2. For runtime b<1,
+    /// retain u^b and apply each tangent as a scaled product divided by u.
     fn lower_base_curvature(
         &mut self,
         left: ExprId,
@@ -4675,21 +4714,19 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
         self.append_arithmetic("Mul")?;
         self.lower_derivative(left, first)?;
+        if literal.is_none() {
+            self.apply_runtime_power_divisor(left, right, 2.0)?;
+            self.lower_derivative(left, second)?;
+            return self.apply_runtime_power_divisor(left, right, 2.0);
+        }
         self.append_arithmetic("Mul")?;
         self.lower_derivative(left, second)?;
-        match literal {
-            Some(b) if b > 0.0 && b < 1.0 => self.lower_power_rule_base(left, right, 2.0)?,
-            Some(_) => return self.append_arithmetic("Mul"),
-            None => {
-                self.lower(right)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_compare("Lt")?;
-                self.lower_power_rule_base(left, right, 2.0)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_ifelse()?;
-            }
+        if literal.is_some_and(|b| b > 0.0 && b < 1.0) {
+            self.lower_power_rule_base(left, right, 2.0)?;
+            self.append_sum_products_div(1)
+        } else {
+            self.append_arithmetic("Mul")
         }
-        self.append_sum_products_div(1)
     }
 
     fn lower_pow_second_derivative(
@@ -4769,12 +4806,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.lower_second_derivative(left, first, second)?;
                 self.lower(right)?;
                 self.lower_power_rule_base(left, right, 1.0)?;
-                self.lower(right)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_arithmetic("Sub")?;
+                self.lower_reduced_exponent(right)?;
                 self.append_binary_math("Pow")?;
                 self.append_arithmetic("Mul")?;
-                self.append_arithmetic("Mul")?;
+                self.apply_runtime_power_divisor(left, right, 1.0)?;
                 if emitted {
                     self.append_arithmetic("Add")?;
                 }
@@ -5347,7 +5382,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "__rspice_limited_exp" => self.lower_limited_exp_derivative(name, args, wrt),
             "pow" => {
                 self.require_intrinsic_arity(name, args, 2)?;
-                self.lower_pow_derivative(args[0], args[1], wrt)
+                if self.scaled_algebra("Pow", args[0], args[1]) {
+                    self.lower_algebra_derivative(expr_id, &[wrt])
+                } else {
+                    self.lower_pow_derivative(args[0], args[1], wrt)
+                }
             }
             "min" | "max" => {
                 self.require_intrinsic_arity(name, args, 2)?;
@@ -5661,7 +5700,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "atan" => self.lower_atan_second_derivative(name, args, first, second),
             "pow" => {
                 self.require_intrinsic_arity(name, args, 2)?;
-                self.lower_pow_second_derivative(args[0], args[1], first, second)
+                if self.scaled_algebra("Pow", args[0], args[1]) {
+                    self.lower_algebra_derivative(expr_id, &[first, second])
+                } else {
+                    self.lower_pow_second_derivative(args[0], args[1], first, second)
+                }
             }
             "min" | "max" => {
                 self.require_intrinsic_arity(name, args, 2)?;
@@ -5756,6 +5799,29 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         first: CanonicalDerivativeAxis,
         second: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
+        self.require_intrinsic_arity(name, args, 1)?;
+        let arg = args[0];
+        if !self.unit_probe(arg)? {
+            // d12 tanh(x) = (d12 x * sech) * sech
+            //            - 2 tanh(x) * (d1 x * sech) * (d2 x * sech).
+            for axis in [first, second] {
+                self.lower_derivative(arg, axis)?;
+                self.lower_sech(arg)?;
+                self.append_arithmetic("Mul")?;
+            }
+            self.lower(arg)?;
+            self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Tanh))?;
+            self.append_arithmetic("Mul")?;
+            self.append_arithmetic("Mul")?;
+            self.push(NativeOp::Const(-2.0))?;
+            self.append_arithmetic("Mul")?;
+            if !self.expr_second_derivative_is_zero(arg, first, second)? {
+                self.lower_second_derivative(arg, first, second)?;
+                self.apply_sech_twice(arg)?;
+                self.append_arithmetic("Add")?;
+            }
+            return Ok(());
+        }
         self.lower_unary_function_second_derivative(
             name,
             args,
@@ -5954,9 +6020,13 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         self.require_intrinsic_arity(name, args, 1)?;
-        self.lower_sech_square(args[0])?;
         self.lower_derivative(args[0], wrt)?;
-        self.append_arithmetic("Mul")
+        if self.unit_probe(args[0])? {
+            self.lower_sech_square(args[0])?;
+            self.append_arithmetic("Mul")
+        } else {
+            self.apply_sech_twice(args[0])
+        }
     }
 
     fn lower_inverse_hyperbolic_derivative(
@@ -6138,23 +6208,22 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_binary_math_op(BinaryMathOp::Hypot)
     }
 
-    fn lower_planar_weight(
-        &mut self,
-        coordinate: ExprId,
-        left: ExprId,
-        right: ExprId,
-        unit: bool,
-    ) -> JitResult<()> {
-        self.lower_normalized_coordinate(coordinate, left, right)?;
-        if unit {
-            self.lower_normalized_hypot(left, right)?;
-            self.append_arithmetic("Div")?;
-        }
-        Ok(())
+    /// For a norm, use the median of the coordinate magnitudes and one.
+    /// Neither normalized coordinate can vanish, even for disparate inputs.
+    fn lower_norm_scale(&mut self, left: ExprId, right: ExprId) -> JitResult<()> {
+        self.lower_planar_scale(left, right)?;
+        self.lower_factor_input(left)?;
+        self.append_unary(NativeOp::Abs)?;
+        self.lower_factor_input(right)?;
+        self.append_unary(NativeOp::Abs)?;
+        self.append_extremum(ExtremumOp::Min)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_extremum(ExtremumOp::Max)?;
+        self.append_extremum(ExtremumOp::Min)
     }
 
-    /// Project input derivatives onto the radius or its perpendicular.
-    /// Unit weights keep finite large tangents from overflowing a raw dot sum.
+    /// Project derivatives onto the radius or its perpendicular. Keep
+    /// the products together with their divisor until after range checks.
     fn lower_planar_projection(
         &mut self,
         left: ExprId,
@@ -6164,21 +6233,46 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         perpendicular: bool,
         unit: bool,
     ) -> JitResult<()> {
-        self.lower_planar_weight(if perpendicular { right } else { left }, left, right, unit)?;
-        if let Some(second) = second {
-            self.lower_second_derivative(left, first, second)?;
-        } else {
-            self.lower_derivative(left, first)?;
+        let coordinate = |this: &mut Self, id| {
+            if unit {
+                this.lower_factor_input(id)?;
+                this.lower_norm_scale(left, right)?;
+                this.append_arithmetic("Div")
+            } else {
+                this.lower_normalized_coordinate(id, left, right)
+            }
+        };
+        for (arg, weight, negative) in [
+            (left, if perpendicular { right } else { left }, false),
+            (
+                right,
+                if perpendicular { left } else { right },
+                perpendicular,
+            ),
+        ] {
+            coordinate(self, weight)?;
+            if negative {
+                self.append_unary(NativeOp::Neg)?;
+            }
+            if let Some(second) = second {
+                self.lower_second_derivative(arg, first, second)?;
+            } else {
+                self.lower_derivative(arg, first)?;
+            }
         }
-        self.append_arithmetic("Mul")?;
-        self.lower_planar_weight(if perpendicular { left } else { right }, left, right, unit)?;
-        if let Some(second) = second {
-            self.lower_second_derivative(right, first, second)?;
+        if unit {
+            coordinate(self, left)?;
+            coordinate(self, right)?;
+            self.pop_binary("normalized hypot")?;
+            self.append_binary_math_op(BinaryMathOp::Hypot)?;
         } else {
-            self.lower_derivative(right, first)?;
+            for arg in [left, right] {
+                coordinate(self, arg)?;
+                self.append_unary(NativeOp::Square)?;
+            }
+            self.append_arithmetic("Add")?;
         }
-        self.append_arithmetic("Mul")?;
-        self.append_arithmetic(if perpendicular { "Sub" } else { "Add" })
+        self.append_sum_products_div(2)
     }
 
     fn lower_angle_projection(
@@ -6190,13 +6284,6 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         perpendicular: bool,
     ) -> JitResult<()> {
         self.lower_planar_projection(left, right, first, second, perpendicular, false)?;
-        for coordinate in [left, right] {
-            self.lower_normalized_coordinate(coordinate, left, right)?;
-            self.lower_normalized_coordinate(coordinate, left, right)?;
-            self.append_arithmetic("Mul")?;
-        }
-        self.append_arithmetic("Add")?;
-        self.append_arithmetic("Div")?;
         self.lower_planar_scale(left, right)?;
         self.append_arithmetic("Div")
     }
@@ -6231,6 +6318,35 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_unary(NativeOp::Square)
     }
 
+    fn unit_probe(&self, arg: ExprId) -> JitResult<bool> {
+        Ok(matches!(
+            self.expression(arg)?.kind,
+            HirExprKind::BranchAccess { .. } | HirExprKind::NamedBranchAccess { .. }
+        ))
+    }
+
+    fn lower_sech(&mut self, arg: ExprId) -> JitResult<()> {
+        self.lower(arg)?;
+        self.append_unary(NativeOp::Abs)?;
+        self.append_unary(NativeOp::Neg)?;
+        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Exp))?;
+        self.lower(arg)?;
+        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Tanh))?;
+        self.append_unary(NativeOp::Abs)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_arithmetic("Add")?;
+        self.append_arithmetic("Mul")
+    }
+
+    fn apply_sech_twice(&mut self, arg: ExprId) -> JitResult<()> {
+        for _ in 0..2 {
+            self.lower_sech(arg)?;
+            self.append_arithmetic("Mul")?;
+        }
+        Ok(())
+    }
+
+    // For a unit probe the squared slope is itself the final magnitude.
     fn lower_sech_square(&mut self, arg: ExprId) -> JitResult<()> {
         self.push(NativeOp::Const(1.0))?;
         self.lower(arg)?;
@@ -10792,6 +10908,7 @@ mod tests {
             discrete_edges: Vec::new(),
             analog_drivers: Vec::new(),
             discrete_event_reads: Vec::new(),
+            discrete_event_captures: Vec::new(),
         };
         let metadata = CanonicalMetadata::for_source("fixture", module_name);
         HirModel::from_analyzed_module(&metadata, &analyzed)

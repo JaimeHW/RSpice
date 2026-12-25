@@ -415,6 +415,22 @@ mod runtime_checkpoint_codec_tests {
     }
 
     #[test]
+    fn prior_event_histories_require_a_restart_even_with_the_same_shape() {
+        let mut old = checkpoint_with_slew_entries();
+        old.state_version = 19;
+        let words = old.to_words();
+        let err = VerilogADeviceCheckpoint::from_words(
+            old.instance_name,
+            old.model_name,
+            old.source_digest,
+            old.shape_identity,
+            &words,
+        )
+        .unwrap_err();
+        assert!(err.contains("unsupported runtime Verilog-A state version 19"));
+    }
+
+    #[test]
     fn accepted_runtime_transport_sides_round_trip_exactly() {
         let mut checkpoint = checkpoint_with_slew_entries();
         checkpoint.accepted.delay_buffers[1].left_limits = vec![(0.0, -0.0), (1.0, 3.0)];
@@ -1265,7 +1281,9 @@ impl Clone for VerilogADevice {
 
 /// The accepted-state payload's own version, independent of the outer
 /// checkpoint file format.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 19;
+/// Version 20 records histories produced by ordered mixed Active rounds.
+/// Older images can have identical shapes and different accepted samples.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 20;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -4322,6 +4340,77 @@ impl VerilogADevice {
             .and_then(|slot| self.context.variables.get(slot).copied())
     }
 
+    /// Carry procedural assignments, journals and solver requests across
+    /// the digital regions of one point. Never advance integration history.
+    fn evaluate_rounds<T>(
+        &mut self,
+        rounds: &DigitalEventRounds,
+        mut evaluate: impl FnMut(&mut Self, bool) -> Result<T, VmError>,
+    ) -> Result<T, VmError> {
+        let mut flags = 0;
+        let mut bound = f64::INFINITY;
+        let mut timer = f64::INFINITY;
+        let mut last = None;
+        for (round, samples) in rounds.iter().enumerate() {
+            if round != 0 {
+                self.context.continue_event_pass();
+                self.context.analysis_initial_step = false;
+                self.context.analysis_final_step = false;
+            }
+            for &(slot, value) in samples {
+                self.sample_discrete_state(slot, value)?;
+            }
+            last = Some(evaluate(self, round + 1 == rounds.len())?);
+            self.validate_discontinuity_state()?;
+            flags |= self.discontinuity_flags().unwrap_or_default() as u8;
+            if let Some(slot) = self.facts.bound_step_slot {
+                bound = bound.min(self.context.variables[slot]);
+            }
+            timer = timer.min(self.context.timer_event_bound);
+        }
+        if let Some(slot) = self.facts.discontinuity_slot {
+            self.context
+                .variables
+                .write_evaluated(slot, f64::from(flags));
+        }
+        if let Some(slot) = self.facts.bound_step_slot {
+            self.context.variables.write_evaluated(slot, bound);
+        }
+        self.context.timer_event_bound = timer;
+        Ok(last.expect("empty round lists are filtered on installation"))
+    }
+
+    /// At an operating point the equations must see the event result right
+    /// away. Rebuild each Newton candidate from the same accepted inputs
+    /// and only publish the last round's equations. This path does not need
+    /// a fictitious positive integration interval.
+    fn evaluate_initial_rounds<T>(
+        &mut self,
+        evaluate: impl FnMut(&mut Self, bool) -> Result<T, VmError>,
+    ) -> Result<T, VmError> {
+        let rounds = self
+            .digital_event_rounds
+            .clone()
+            .expect("checked by caller");
+        let initial = self.context.analysis_initial_step;
+        let end = self.context.analysis_final_step;
+        let preview = self.context.previewing_explicit_events();
+        let origin = self.context.accepted_event_variables().to_vec();
+        let result = self.evaluate_rounds(&rounds, evaluate);
+        self.context.analysis_initial_step = initial;
+        self.context.analysis_final_step = end;
+        self.context.preview_explicit_events(preview);
+        self.context.restore_event_inputs(origin);
+        for samples in rounds.iter() {
+            for &(slot, _) in samples {
+                if let Some(value) = self.discrete_state_value(slot) {
+                    self.context.variables.write_evaluated(slot, value);
+                }
+            }
+        }
+        result
+    }
+
     /// Run the analog events the evaluation just made deferred, at its own
     /// point, and keep what they leave as the evaluation's candidate. Nothing
     /// runs, and nothing is cloned, when it deferred none.
@@ -4354,43 +4443,12 @@ impl VerilogADevice {
             let Some(rounds) = pass.digital_event_rounds.take() else {
                 return evaluate(pass);
             };
-            // Analog time stands still across Active / Inactive / NBA
-            // rounds. Carry only procedural state forward on this image.
-            let mut flags = 0;
-            let mut bound = f64::INFINITY;
-            let mut timer = f64::INFINITY;
-            for (round, samples) in rounds.iter().enumerate() {
-                if round != 0 {
-                    pass.context.continue_event_pass();
-                }
-                for &(slot, value) in samples {
-                    pass.sample_discrete_state(slot, value)?;
-                }
-                evaluate(pass)?;
-                pass.validate_discontinuity_state()?;
-                flags |= pass.discontinuity_flags().unwrap_or_default() as u8;
-                if let Some(slot) = pass.facts.bound_step_slot {
-                    bound = bound.min(pass.context.variables[slot]);
-                }
-                timer = timer.min(pass.context.timer_event_bound);
-            }
-            if let Some(slot) = pass.facts.discontinuity_slot {
-                pass.context
-                    .variables
-                    .write_evaluated(slot, f64::from(flags));
-            }
-            if let Some(slot) = pass.facts.bound_step_slot {
-                pass.context.variables.write_evaluated(slot, bound);
-            }
-            pass.context.timer_event_bound = timer;
-            Ok(())
+            pass.evaluate_rounds(&rounds, |round, _| evaluate(round))
         })?;
         // Operand samples are inputs local to the event pass. Keep the
         // settled input lanes in accepted state and in checkpoint images.
-        if let Some(rounds) = &self.digital_event_rounds
-            && let Some(samples) = rounds.last()
-        {
-            for &(slot, _) in samples {
+        if let Some(rounds) = &self.digital_event_rounds {
+            for &(slot, _) in rounds.iter().flatten() {
                 pass.context
                     .variables
                     .write_evaluated(slot, self.context.variables[slot]);
@@ -5212,6 +5270,17 @@ impl VerilogADevice {
         }
         self.digital_event_rounds = rounds.cloned();
         true
+    }
+
+    /// Prepare the tentative assignment journal at an Active-region
+    /// boundary. Independent timer/cross events wait for the settled bank.
+    /// This neither commits histories nor publishes task effects.
+    #[doc(hidden)]
+    pub fn try_explicit_events(&mut self, solution: &[f64]) -> Result<(), VmError> {
+        self.context.preview_explicit_events(true);
+        let result = self.try_stamp(solution, |_, _, _| {}, |_, _| {});
+        self.context.preview_explicit_events(false);
+        result
     }
 
     /// Supply a discrete-domain input through its canonical state-variable lane.
@@ -8948,15 +9017,22 @@ impl VerilogADevice {
             observation.validate_discontinuity_state()?;
             return Ok(values);
         }
-        let result = self
-            .try_evaluate_with_task_recording(mode, true)
-            .and_then(|values| {
-                self.run_deferred_event_pass(|pass| {
-                    pass.try_evaluate_with_task_recording(mode, true).map(drop)
-                })?;
-                self.validate_discontinuity_state()?;
-                Ok(values)
-            });
+        let result = if self.digital_event_rounds.is_some() && !self.takes_time_step() {
+            self.try_initialize_analysis().and_then(|()| {
+                self.evaluate_initial_rounds(|pass, _| {
+                    pass.try_evaluate_with_task_recording(mode, true)
+                })
+            })
+        } else {
+            self.try_evaluate_with_task_recording(mode, true)
+                .and_then(|values| {
+                    self.run_deferred_event_pass(|pass| {
+                        pass.try_evaluate_with_task_recording(mode, true).map(drop)
+                    })?;
+                    self.validate_discontinuity_state()?;
+                    Ok(values)
+                })
+        };
         self.context.numerical_evaluation_valid = result.is_ok();
         if result.is_err() {
             self.context.invalidate_task_candidate();
@@ -9504,6 +9580,15 @@ impl VerilogADevice {
         )?;
         Self::validate_native_parameter_storage(context, native.num_parameters)?;
         Self::validate_native_variable_storage(context, native.num_variables)?;
+        // Pure algebraic kernels never address the integration, table or
+        // event arrays. The prelude is still checked against this instance.
+        if native.only_requires_prelude_storage() {
+            return Self::validate_native_runtime_storage_len(
+                "prelude slot storage",
+                native.required_storage().prelude_slots,
+                context.prelude_slots.len(),
+            );
+        }
         Self::validate_native_runtime_storage(context, native.required_storage())
     }
 
@@ -10429,6 +10514,24 @@ impl VerilogADevice {
         let result = StampScratch::with(|scratch| {
             self.try_initialize_analysis()?;
             self.begin_charge_load(mode);
+            if self.digital_event_rounds.is_some()
+                && !self.takes_time_step()
+                && mode.dynamic_operators_enabled()
+            {
+                let matrix = scratch.matrix.len();
+                let sources = scratch.sources.len();
+                self.evaluate_initial_rounds(|pass, last| {
+                    pass.try_stamp_dispatch(scratch, circuit_voltages, mode)?;
+                    if !last {
+                        scratch.matrix.truncate(matrix);
+                        scratch.sources.truncate(sources);
+                    }
+                    Ok(())
+                })?;
+                self.finish_charge_load();
+                scratch.publish(matrix_add, rhs_add);
+                return Ok(());
+            }
             self.try_stamp_dispatch(scratch, circuit_voltages, mode)?;
             self.finish_charge_load();
             self.run_deferred_event_pass(|pass| {

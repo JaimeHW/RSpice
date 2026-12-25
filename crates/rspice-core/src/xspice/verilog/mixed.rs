@@ -147,6 +147,8 @@ mod drive_edges;
 mod periodic;
 mod shared;
 mod standalone;
+#[cfg(test)]
+pub(super) mod trace;
 mod traced;
 use analog_samples::{AnalogModelParticipant, PreparedAnalogStamp};
 #[doc(hidden)]
@@ -1742,6 +1744,12 @@ struct DiscreteAnalogInput {
     /// the left limit every other read takes. See
     /// [`DiscreteAnalogInput::reads_left_limit`].
     event_read: bool,
+    /// Explicit event flags that can consume this operand in the same
+    /// Active round. A timer/crossing-only read has no such dependency.
+    capture: Vec<(
+        DigitalSignalId,
+        rspice_veriloga::canonical_ir::digital::AnalogDigitalEvent,
+    )>,
     signed: bool,
     real: bool,
     name: String,
@@ -2096,6 +2104,12 @@ impl MixedSignalHost {
             .iter()
             .map(|edge| (edge.value, edge.edge))
             .collect();
+        let captures: std::collections::HashMap<_, _> = canonical_ir
+            .hir
+            .discrete_event_captures
+            .iter()
+            .map(|(value, flags)| (*value, flags))
+            .collect();
         let discrete_inputs = canonical_ir
             .hir
             .discrete_inputs
@@ -2134,6 +2148,15 @@ impl MixedSignalHost {
                     }),
                     edge,
                     event_read: canonical_ir.hir.discrete_event_reads.contains(value),
+                    capture: captures
+                        .get(value)
+                        .into_iter()
+                        .flat_map(|flags| flags.iter())
+                        .map(|flag| {
+                            let name = &canonical_ir.hir.discrete_bindings[flag];
+                            (signals_by_name[name.as_str()].id, edges[flag])
+                        })
+                        .collect(),
                     // A narrow packed grouping is zero-extended whatever its
                     // signedness (Verilog-AMS 2023 Table 7-1); one of 32 bits
                     // or more keeps the sign it was declared with.
@@ -3998,6 +4021,14 @@ impl MixedSignalHost {
         vectors
             .adc_moved
             .resize(self.state.bridges.adc.len(), false);
+        #[cfg(test)]
+        trace::record(tick, || {
+            format!(
+                "attempt {} t={time_seconds} dt={timestep_seconds} initial={initial_step} timer={:?}",
+                self.instance,
+                self.analog.try_transient_event_time()
+            )
+        });
         self.trial = Some(ActiveTrial {
             observation_refinement: None,
             start_digital,
@@ -4994,6 +5025,14 @@ impl MixedSignalHost {
         std::mem::swap(&mut self.state.adc_history, &mut self.scratch.adc_history);
         std::mem::swap(&mut self.state.port_history, &mut self.scratch.port_history);
         self.analog.make_mut().apply_validated_advance_state();
+        #[cfg(test)]
+        trace::record(trial.tick, || {
+            format!(
+                "commit {} timer={:?} drive={drive_edge:?}",
+                self.instance,
+                self.analog.try_transient_event_time()
+            )
+        });
         self.state.accepted_tick = trial.tick;
         self.state.accepted_time = trial.time_seconds;
         self.state.started = true;
@@ -5175,6 +5214,8 @@ impl MixedSignalHost {
     /// values the device was holding a moment ago; if one is, the refusal worth
     /// reporting is the caller's rather than a consequence of it.
     fn unwind(&mut self, trial: ActiveTrial) {
+        #[cfg(test)]
+        trace::record(trial.tick, || format!("reject {}", self.instance));
         self.analog.make_mut().set_digital_event_rounds(None);
         if let Some(standalone) = &mut self.standalone {
             standalone.reject();
@@ -6618,6 +6659,7 @@ endmodule
             }),
             edge: None,
             event_read: false,
+            capture: Vec::new(),
             signed: false,
             real: false,
             name: "v".into(),
@@ -7037,6 +7079,235 @@ endmodule
         begin(&mut host, 3);
         assert!((current(&mut host) + 5e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
+    }
+
+    #[test]
+    fn trace_explicit_returns_across_retry_and_restore() {
+        let source = include_str!("../../../tests/veriloga/fixtures/two.va");
+        let mut host =
+            MixedSignalHost::compile(source, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap();
+        let log = trace::capture(|| {
+            begin(&mut host, 0);
+            current(&mut host);
+            host.accept_trial().unwrap();
+            let before = host.checkpoint().unwrap();
+            for reject in [true, false, false] {
+                begin(&mut host, 1);
+                for _ in 0..3 {
+                    current(&mut host);
+                    assert_eq!(host.read_digital("data").unwrap(), format!("{:032b}", 12));
+                }
+                if reject {
+                    host.reject_trial().unwrap();
+                    assert_eq!(host.read_digital("data").unwrap(), format!("{:032b}", 0));
+                } else {
+                    host.accept_trial().unwrap();
+                }
+                host.restore(&before).unwrap();
+            }
+        });
+        println!("{}", log.join("\n"));
+        for (kind, count) in [("attempt ", 4), ("commit ", 3), ("reject ", 1)] {
+            assert_eq!(log.iter().filter(|line| line.contains(kind)).count(), count);
+        }
+        assert!(log.iter().any(|line| line.contains("subscriber")));
+        assert!(log.iter().any(|line| line.contains("operand")));
+    }
+
+    #[test]
+    fn explicit_returns_repeat_zero_duration_dc_and_restart_from_declarations() {
+        let source = include_str!("../../../tests/veriloga/fixtures/startup.va").replace(
+            "q=1.0+d;",
+            "begin q=q+1.0+d; $display(\"startup %g\",q); end",
+        );
+        let mut host = on_a_wheel(
+            MixedSignalHost::compile(&source, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap(),
+        );
+        for analysis in [0, 0, 2] {
+            host.begin_analog_analysis(analysis).unwrap();
+            host.start_digital_execution().unwrap();
+            for reject in [true, false] {
+                begin(&mut host, 0);
+                for _ in 0..3 {
+                    assert!((current(&mut host) - 1e-3).abs() < 1e-12);
+                    assert_eq!(host.analog.variable_after_events("q"), Some(1.0));
+                }
+                if reject {
+                    host.reject_trial().unwrap();
+                } else {
+                    host.accept_trial().unwrap();
+                }
+                let mut calls = 0;
+                host.visit_accepted_analog_tasks(&mut |_| calls += 1)
+                    .unwrap();
+                assert_eq!(calls, usize::from(!reject));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_returns_commit_side_effects_once_and_preserve_timer_and_bounds() {
+        use rspice_veriloga_runtime::AnalogTaskArgument;
+        let source = include_str!("../../../tests/veriloga/fixtures/two.va")
+            .replace("real q;", "real q, timer_d; integer observed=0;")
+            .replace(
+                "data=data*10+q;",
+                "data=data*10+q; observed=observed*10+1+d;",
+            )
+            .replace(
+                "q=1.0+d;",
+                "q=1.0+d; $bound_step(d ? 0.2n : 0.1n); if (d==0) $discontinuity(0);",
+            )
+            .replace("I(p)<+", "@(timer(1n,2n)) timer_d=1.0+d; I(p)<+");
+        for reverse in [false, true] {
+            let output = Arc::new(crate::config::HdlOutputCollector::new());
+            let mut host =
+                MixedSignalHost::compile(&source, None, "sample", &[1], SchedulerLimits::default())
+                    .unwrap();
+            host.begin_analog_analysis(2).unwrap();
+            let mut coordinator = shared::MixedDigitalCoordinator::enroll(
+                std::slice::from_mut(&mut host),
+                &Default::default(),
+                &rspice_veriloga::NoPipelineControl,
+            )
+            .unwrap();
+            coordinator.test_schedule_and_output(reverse, output.clone());
+            host.standalone = Some(Box::new(StandaloneExecution::new(coordinator)));
+            host.start_digital_execution().unwrap();
+            begin(&mut host, 0);
+            current(&mut host);
+            host.accept_trial().unwrap();
+            host.standalone.as_mut().unwrap().end_hdl_step(0.0).unwrap();
+            assert!(output.take().is_empty());
+            let before = host.checkpoint().unwrap();
+            let mut uninterrupted = None;
+            for retry in [false, true] {
+                if retry {
+                    host.restore(&before).unwrap();
+                }
+                for reject in [true, false] {
+                    if reject && !retry {
+                        continue;
+                    }
+                    begin(&mut host, 1);
+                    for _ in 0..3 {
+                        assert!(current(&mut host).abs() < 1e-12);
+                        // Sample callback inputs independently of display formatting.
+                        for signal in ["data", "observed"] {
+                            assert_eq!(host.read_digital(signal).unwrap(), format!("{:032b}", 12));
+                        }
+                        assert_eq!(host.analog.variable_after_events("timer_d"), Some(2.0));
+                        assert!(
+                            (host.analog.transient_bound_step().unwrap() - 1e-10).abs() < 1e-20
+                        );
+                        assert!(output.take().is_empty());
+                    }
+                    if reject {
+                        host.reject_trial().unwrap();
+                        assert_eq!(
+                            host.analog.checkpoint_state().unwrap(),
+                            before.analog_checkpoint
+                        );
+                        host.visit_accepted_analog_tasks(&mut |_| {
+                            panic!("rejected display escaped")
+                        })
+                        .unwrap();
+                        assert!(output.take().is_empty());
+                        continue;
+                    }
+                    host.accept_trial().unwrap();
+                    host.standalone
+                        .as_mut()
+                        .unwrap()
+                        .end_hdl_step(1e-9)
+                        .unwrap();
+                    assert!(
+                        (host.analog.try_transient_event_time().unwrap().unwrap() - 3e-9).abs()
+                            < 1e-20
+                    );
+                    let digital = output.take();
+                    assert_eq!(digital.len(), 2);
+                    for (record, d) in digital.iter().zip([0, 1]) {
+                        assert!(record.text.contains(&format!("d={d} ")), "{}", record.text);
+                    }
+                    let mut samples = Vec::new();
+                    host.visit_accepted_analog_tasks(&mut |event| {
+                        if let Some(AnalogTaskArgument::Real(value)) = event.call.arguments.last() {
+                            samples.push(*value);
+                        }
+                    })
+                    .unwrap();
+                    assert_eq!(samples, [1., 2.]);
+                    let after = host.checkpoint().unwrap();
+                    assert!(after.analog_checkpoint.prev_discontinuity);
+                    if let Some(expected) = &uninterrupted {
+                        assert_eq!(&after.analog_checkpoint, expected);
+                    } else {
+                        uninterrupted = Some(after.analog_checkpoint.clone());
+                    }
+                    for restart in [false, true] {
+                        if restart {
+                            host.restore(&after).unwrap();
+                        }
+                        begin(&mut host, 2);
+                        assert!((current(&mut host) - 0.012).abs() < 1e-12);
+                        host.accept_trial().unwrap();
+                        host.standalone
+                            .as_mut()
+                            .unwrap()
+                            .end_hdl_step(2e-9)
+                            .unwrap();
+                        host.visit_accepted_analog_tasks(&mut |_| panic!("duplicate display"))
+                            .unwrap();
+                        assert!(output.take().is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_returns_respect_delta_limit_and_reject_feedback() {
+        let source = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk; real q=0;
+    initial begin clk=0; #1 clk=1; end
+    always @(q) clk=~clk;
+    analog begin
+        @(clk) if ($abstime > 0) q=q+1;
+        I(p)<+V(p);
+    end
+endmodule"#;
+        let limits = SchedulerLimits {
+            max_delta_cycles_per_tick: 32,
+            max_events_per_tick: 128,
+            ..SchedulerLimits::default()
+        };
+        let mut host =
+            on_a_wheel(MixedSignalHost::compile(source, None, "sample", &[1], limits).unwrap());
+        begin(&mut host, 0);
+        current(&mut host);
+        host.accept_trial().unwrap();
+        let before = host.checkpoint().unwrap();
+        begin(&mut host, 1);
+        let error = host
+            .settle_analog_bridges(&[0.0])
+            .expect_err("unbounded feedback");
+        assert!(
+            matches!(
+                error,
+                MixedSignalError::Digital(DigitalRunError::Scheduler(_))
+            ),
+            "{error:?}"
+        );
+        host.reject_trial().unwrap();
+        assert_eq!(
+            host.analog.checkpoint_state().unwrap(),
+            before.analog_checkpoint
+        );
     }
 
     #[test]

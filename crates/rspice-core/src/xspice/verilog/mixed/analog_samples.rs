@@ -1,6 +1,8 @@
 //! Normal analog evaluation shared by process reads and matrix assembly.
 use super::super::host::{DigitalActiveExchange, DigitalActiveParticipant};
 use super::*;
+use rspice_veriloga::canonical_ir::digital::{DigitalAnalogProbe, DigitalAnalogProbeTarget};
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct PreparedAnalogStamp {
@@ -118,6 +120,8 @@ pub(super) struct AnalogModelParticipant<'a> {
     pub(super) analog: &'a mut MixedCell<VerilogADevice>,
     pub(super) inputs: &'a [DiscreteAnalogInput],
     pub(super) probes: &'a [AnalogProbeWiring],
+    pub(super) event_probes: &'a [DigitalAnalogProbe],
+    pub(super) origins: &'a [analog_events::AnalogEventTrial],
     pub(super) prepared: &'a mut PreparedAnalogStamp,
     pub(super) solution: &'a [f64],
     pub(super) signals: Option<&'a [DigitalSignalId]>,
@@ -128,15 +132,114 @@ pub(super) struct AnalogModelParticipant<'a> {
 }
 
 impl AnalogModelParticipant<'_> {
+    /// Install the live digital bank. Ordinary numerical reads keep the
+    /// trial's left limit and guarded reads use the latched Active rounds.
+    fn supply_inputs(
+        &mut self,
+        exchange: &DigitalActiveExchange<'_>,
+    ) -> Result<(), MixedSignalError> {
+        let analog = self.analog.make_mut();
+        if analog.set_digital_event_rounds(exchange.event_rounds(self.participant)) {
+            self.prepared.invalidate();
+        }
+        for input in self.inputs {
+            let signal = self
+                .signals
+                .map_or(input.signal, |map| map[usize::from(input.signal)]);
+            let value = if let Some(left) = self.left.filter(|_| input.reads_left_limit()) {
+                read_discrete_value(left, input)
+            } else if let Some(edge) = input.edge {
+                Some(super::digital_edges::flag(
+                    exchange.analog_edge(signal),
+                    edge,
+                ))
+            } else if input.real {
+                exchange.read_real_signal(signal)
+            } else {
+                exchange
+                    .read_signal(signal)
+                    .and_then(|value| input.four_state_value(value))
+            }
+            .filter(|value| value.is_finite());
+            input.sample(analog, value)?;
+        }
+        Ok(())
+    }
+
+    /// Return the new occurrence groups from this prefix only. The full
+    /// evaluation after settlement recomputes from the accepted origin and
+    /// verifies its journal against the live subscriber counters.
+    pub(super) fn explicit_returns(
+        &mut self,
+        exchange: &DigitalActiveExchange<'_>,
+        returns: &mut VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<(), DigitalRunError> {
+        if self.origins.is_empty() {
+            return Ok(());
+        }
+        let result = (|| -> Result<(), MixedSignalError> {
+            self.supply_inputs(exchange)?;
+            self.prepared.invalidate();
+            let analog = self.analog.make_mut();
+            analog
+                .try_explicit_events(self.solution)
+                .map_err(|e| analog_accepted_error(&e))?;
+            let occurrences = analog
+                .analog_assignment_occurrence_groups()
+                .map_err(|e| analog_accepted_error(&e))?;
+            let mut last = None;
+            for (name, counter, group) in occurrences {
+                let binding = self.event_probes.iter()
+                    .filter_map(|probe| Some((&probe.target, probe.event_signal?)))
+                    .zip(self.origins)
+                    .find(|((target, _), _)| matches!(target, DigitalAnalogProbeTarget::Variable { name: key } if key == name));
+                let Some(((_, signal), origin)) = binding else {
+                    return Err(MixedSignalError::InvalidBridge {
+                        detail: format!("analog occurrence {name} has no digital binding"),
+                    });
+                };
+                let signal = self.signals.map_or(signal, |map| map[usize::from(signal)]);
+                let held = exchange
+                    .read_signal(signal)
+                    .and_then(FourStateValue::to_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| MixedSignalError::InvalidBridge {
+                        detail: "analog event counter lost its initialized signal".into(),
+                    })?;
+                if let Some(value) = origin.explicit_target(counter, held) {
+                    if last != Some(group) {
+                        returns.push_back(Vec::new());
+                        last = Some(group);
+                    }
+                    #[cfg(test)]
+                    super::trace::record(exchange.tick(), || {
+                        format!(
+                            "Active return {}.{name} group={group} occurrence={value}",
+                            self.instance
+                        )
+                    });
+                    returns
+                        .back_mut()
+                        .unwrap()
+                        .push((signal, FourStateValue::from_u64(32, u64::from(value))));
+                }
+            }
+            Ok(())
+        })();
+        result.map_err(|error| DigitalRunError::ExternalExecution {
+            detail: format!("analog producer `{}`: {error}", self.instance),
+        })
+    }
+
     pub(super) fn sample_into(
         &mut self,
         exchange: &DigitalActiveExchange<'_>,
         requested: &[DigitalAnalogProbeId],
         samples: &mut Vec<(DigitalAnalogProbeId, f64)>,
     ) -> Result<(), DigitalRunError> {
+        let probe_ids = self.probe_ids;
         let probe_id = |index: usize| {
-            self.probe_ids
-                .map_or_else(|| DigitalAnalogProbeId::from(index), |map| map[index])
+            probe_ids.map_or_else(|| DigitalAnalogProbeId::from(index), |map| map[index])
         };
         if !self.probes.iter().enumerate().any(|(index, probe)| {
             matches!(probe, AnalogProbeWiring::Variable { .. })
@@ -155,33 +258,11 @@ impl AnalogModelParticipant<'_> {
             ) && requested.contains(&probe_id(index))
         });
         let result = (|| -> Result<(), MixedSignalError> {
+            if evaluate {
+                self.supply_inputs(exchange)?;
+            }
             let analog = self.analog.make_mut();
             if evaluate {
-                if analog.set_digital_event_rounds(exchange.event_rounds(self.participant)) {
-                    self.prepared.invalidate();
-                }
-                for input in self.inputs {
-                    let signal = self
-                        .signals
-                        .map_or(input.signal, |map| map[usize::from(input.signal)]);
-                    let value =
-                        if let Some(left) = self.left.filter(|_| input.reads_left_limit()) {
-                            read_discrete_value(left, input)
-                        } else if let Some(edge) = input.edge {
-                            Some(super::digital_edges::flag(
-                                exchange.analog_edge(signal),
-                                edge,
-                            ))
-                        } else if input.real {
-                            exchange.read_real_signal(signal)
-                        } else {
-                            exchange
-                                .read_signal(signal)
-                                .and_then(|value| input.four_state_value(value))
-                        }
-                        .filter(|value| value.is_finite());
-                    input.sample(analog, value)?;
-                }
                 self.prepared
                     .prepare(analog, self.inputs, self.solution, analog_accepted_error)?;
             } else {
@@ -207,6 +288,15 @@ impl AnalogModelParticipant<'_> {
                             ),
                         }
                     })?;
+                    #[cfg(test)]
+                    if requested.contains(&probe_id(index)) {
+                        super::trace::record(exchange.tick(), || {
+                            format!(
+                                "Active subscriber {}.{name}={value} probe={index} source={:?}",
+                                self.instance, self.event_probes[index].span
+                            )
+                        });
+                    }
                     samples.push((probe_id(index), value));
                 }
             }
@@ -231,6 +321,15 @@ impl DigitalActiveParticipant for AnalogModelParticipant<'_> {
     ) -> Result<bool, DigitalRunError> {
         exchange.require_standalone_execution()?;
         Ok(false)
+    }
+    fn return_explicit_events(
+        &mut self,
+        exchange: &DigitalActiveExchange<'_>,
+        triggered: &[usize],
+        returns: &mut VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<(), DigitalRunError> {
+        debug_assert_eq!(triggered, &[0]);
+        self.explicit_returns(exchange, returns)
     }
     fn sample_analog(
         &mut self,
@@ -274,7 +373,13 @@ impl MixedSignalHost {
             &mut AnalogModelParticipant<'_>,
         ) -> Result<T, DigitalRunError>,
     ) -> Result<T, MixedSignalError> {
+        let plan = Arc::clone(self.state.digital.plan());
         let mut producer = AnalogModelParticipant {
+            event_probes: &plan.analog_probes,
+            origins: self
+                .trial
+                .as_ref()
+                .map_or(&[], |trial| &trial.vectors.analog_events),
             participant: 0,
             instance: &self.instance,
             analog: &mut self.analog,

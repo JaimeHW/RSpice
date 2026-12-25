@@ -7420,7 +7420,7 @@ impl Instance {
 		};
 		let BFJ=B+EWY;
 		let EXA=if BFG!=0.0{
-		let EWZ=-VR;
+		let EWZ=B-VR;
 		EWZ
 		}else{
 		BFH
@@ -7433,7 +7433,7 @@ impl Instance {
 		};
 		let BFO=B+EXB;
 		let EXD=if BFL!=0.0{
-		let EXC=-VS;
+		let EXC=B-VS;
 		EXC
 		}else{
 		BFM
@@ -7446,7 +7446,7 @@ impl Instance {
 		};
 		let BFT=B+EXE;
 		let EXG=if BFQ!=0.0{
-		let EXF=-VT;
+		let EXF=B-VT;
 		EXF
 		}else{
 		BFR

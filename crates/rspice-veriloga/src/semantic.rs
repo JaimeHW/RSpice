@@ -9,6 +9,7 @@
 
 use crate::ast::*;
 use crate::canonical_ir::digital::{AnalogDigitalEvent, DigitalEdge};
+use crate::canonical_ir::digital_value::DigitalMathFunction;
 use crate::disciplines::{Discipline, DisciplineDb, Domain, Nature};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
@@ -752,6 +753,7 @@ pub struct SemanticAnalyzer {
     /// iteration and are therefore illegal beneath such a guard (VAMS-2023
     /// section 4.5.15).
     dynamic_analog_operator_guard_depth: usize,
+    varying_guard: Option<Span>,
     /// Lowering a declaration's constant expression, where IEEE 1364-2005
     /// section 17.11's constant system functions are legal; analog behavior
     /// keeps refusing them.
@@ -887,6 +889,7 @@ impl SemanticAnalyzer {
             parameter_only_values: HashMap::new(),
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
+            varying_guard: None,
             lowering_declaration_constant: false,
             current_default_transition: Self::SIMULATOR_DEFAULT_TRANSITION,
             current_time_scale: crate::time_scale::ModuleTimeScale::default(),
@@ -1093,6 +1096,7 @@ impl SemanticAnalyzer {
                 self.runtime_loop_depth = 0;
                 self.loop_contributions = None;
                 self.dynamic_analog_operator_guard_depth = 0;
+                self.varying_guard = None;
                 self.current_default_transition = default_transition;
                 self.parameter_arrays.clear();
                 self.next_noise_process = 0;
@@ -1730,6 +1734,7 @@ impl SemanticAnalyzer {
             discrete_edges: Vec::new(),
             analog_drivers: Vec::new(),
             discrete_event_reads: Vec::new(),
+            discrete_event_captures: Vec::new(),
         };
         // Evaluation statements accumulate in a local sink so loop bodies
         // can recurse into their own sinks without aliasing the module
@@ -2683,6 +2688,7 @@ impl SemanticAnalyzer {
                 for excluded in &mut range.exclude {
                     *excluded = self.normalize_integer_expression(excluded)?;
                 }
+                self.check_range_arithmetic(parameter, &range, &param_names)?;
                 let range = self.parse_range(&range, &param_names);
                 if let Some((min, max)) = range
                     .min
@@ -4123,7 +4129,8 @@ impl SemanticAnalyzer {
             AnalogStatement::Conditional(cond) => {
                 let condition =
                     self.lower_expression_with_side_effects(&cond.condition, module, sink)?;
-                let dynamic_condition = !self.expression_is_simulation_invariant(&condition);
+                let varying = self.varying_operand(&condition);
+                let dynamic_condition = varying.is_some();
                 let cond_type = self.infer_type(&condition)?;
                 if !cond_type.is_condition() {
                     self.record_error_at(
@@ -4154,7 +4161,10 @@ impl SemanticAnalyzer {
                 if dynamic_condition {
                     self.dynamic_analog_operator_guard_depth += 1;
                 }
+                let previous = self.varying_guard;
+                self.varying_guard = previous.or(varying);
                 let then_result = self.analyze_statement(&cond.then_branch, module, sink);
+                self.varying_guard = previous;
                 if dynamic_condition {
                     self.dynamic_analog_operator_guard_depth -= 1;
                 }
@@ -4169,7 +4179,10 @@ impl SemanticAnalyzer {
                     if dynamic_condition {
                         self.dynamic_analog_operator_guard_depth += 1;
                     }
+                    let previous = self.varying_guard;
+                    self.varying_guard = previous.or(varying);
                     let else_result = self.analyze_statement(else_branch, module, sink);
+                    self.varying_guard = previous;
                     if dynamic_condition {
                         self.dynamic_analog_operator_guard_depth -= 1;
                     }
@@ -4392,9 +4405,26 @@ impl SemanticAnalyzer {
                 let count_expr =
                     self.lower_expression_with_side_effects(&repeat.count, module, sink);
                 let result = count_expr.and_then(|count_expr| {
-                    match self.eval_const_invariant(&count_expr) {
-                        Some(count) if (count as usize) <= crate::compile_stack::unroll_limit() => {
-                            for _ in 0..(count as usize) {
+                    // Snapshot once (VAMS 2.4 §5.9.1). Use the same checked
+                    // integer conversion (§4.2.1.1) on both sides of unrolling.
+                    let count = self
+                        .eval_const_invariant(&count_expr)
+                        .map(|value| {
+                            real_to_integer(value)
+                                .map(|n| n.max(0) as usize)
+                                .map_err(|error| {
+                                    CompileError::Semantic(SemanticError::new(
+                                        SemanticErrorKind::InvalidExpression(format!(
+                                            "invalid repeat count {value}: {error}"
+                                        )),
+                                        repeat.count.span(),
+                                    ))
+                                })
+                        })
+                        .transpose()?;
+                    match count {
+                        Some(count) if count <= crate::compile_stack::unroll_limit() => {
+                            for _ in 0..count {
                                 self.analyze_statement(&repeat.body, module, sink)?;
                             }
                             Ok(())
@@ -4535,8 +4565,26 @@ impl SemanticAnalyzer {
                     self.unfiltered_initial_step_guards.push(name);
                 }
                 self.dynamic_analog_operator_guard_depth += 1;
+                // The predicate still names the exact digital flags here.
+                // Keep this identity through lowering even when another
+                // clock, timer or crossing reads the same discrete signal.
+                let depth = self.assignment_events.event_flags.len();
+                if !self.digital_edges.is_empty() {
+                    visit_expression(&unsnapshotted, &mut |expression| {
+                        if let Expression::Identifier(id) = expression
+                            && self
+                                .digital_edges
+                                .iter()
+                                .any(|(name, _, _)| *name == id.name)
+                            && !self.assignment_events.event_flags.contains(&id.name)
+                        {
+                            self.assignment_events.event_flags.push(id.name.clone());
+                        }
+                    });
+                }
                 self.assignment_events.event_depth += 1;
                 let body_result = self.analyze_statement(&event_ctrl.statement, module, sink);
+                self.assignment_events.event_flags.truncate(depth);
                 self.assignment_events.event_depth -= 1;
                 self.dynamic_analog_operator_guard_depth -= 1;
                 body_result?;
@@ -5381,7 +5429,15 @@ impl SemanticAnalyzer {
         // fresh index. The region already sits inside the enclosing branch.
         // In the flat form an untaken branch must not evaluate the count.
         for (target, var_index, expression) in [
-            (cnt_name.clone(), cnt_index, count_expr),
+            (
+                cnt_name.clone(),
+                cnt_index,
+                Expression::Unary(UnaryExpr {
+                    op: UnaryOp::ToInteger,
+                    span: count_expr.span(),
+                    operand: Box::new(count_expr),
+                }),
+            ),
             (idx_name.clone(), idx_index, Self::number_expr(0.0, span)),
         ] {
             let mut assignment = AnalyzedAssignment {
@@ -8700,7 +8756,16 @@ impl SemanticAnalyzer {
             let value_type = self.infer_type(&expression)?;
             Ok((expression, value_type))
         };
-        resolve_integer_operator_tree(expr, false, (), |_| LogicalPass::Preserve, normalize)
+        // Parameter programs use the same conditional control flow as live
+        // expressions. Keep both arms for type checking and dependency
+        // analysis, including an operand skipped by a literal condition.
+        resolve_integer_operator_tree(
+            expr,
+            false,
+            (),
+            |_| self.logical_pass(expr, LogicalPass::Materialize),
+            normalize,
+        )
     }
 
     /// Resolve declaration-owned queries before flattening and before any
@@ -9820,7 +9885,7 @@ impl SemanticAnalyzer {
             SemanticErrorKind::InvalidAnalogOperator(format!(
                 "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS-2023 section 4.5.15)"
             )),
-            span,
+            self.varying_guard.unwrap_or(span),
         )))
     }
 
@@ -11241,11 +11306,18 @@ impl SemanticAnalyzer {
     }
 
     fn infer_type(&self, expr: &Expression) -> CompileResult<ValueType> {
+        Self::infer_type_with(expr, |leaf| self.infer_non_operator_type(leaf))
+    }
+
+    fn infer_type_with(
+        expr: &Expression,
+        leaf_type: impl Fn(&Expression) -> CompileResult<ValueType>,
+    ) -> CompileResult<ValueType> {
         if !matches!(
             expr,
             Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
         ) {
-            return self.infer_non_operator_type(expr);
+            return leaf_type(expr);
         }
         let mut pending = vec![(expr, false)];
         let mut types = Vec::new();
@@ -11335,7 +11407,7 @@ impl SemanticAnalyzer {
                     let then_type: ValueType = types.pop().expect("then branch type was inferred");
                     then_type.common_type(else_type)
                 }
-                expression => self.infer_non_operator_type(expression)?,
+                expression => leaf_type(expression)?,
             };
             types.push(value_type);
         }
@@ -11515,7 +11587,7 @@ impl SemanticAnalyzer {
     }
 
     fn eval_const_value(&self, expr: &Expression) -> Option<ConstantValue> {
-        Self::eval_const_value_with(expr, &self.param_consts)
+        Self::eval_const_typed(expr, &self.param_consts, Some(self))
     }
 
     /// Whether an expression is fixed for the duration of an analysis.
@@ -11524,25 +11596,56 @@ impl SemanticAnalyzer {
     /// legal as an analog-operator control expression even though it is not
     /// safe for compile-time code-shape folding.
     fn expression_is_simulation_invariant(&self, expr: &Expression) -> bool {
-        if self.eval_const(expr).is_some() {
-            return true;
-        }
-        match expr {
-            // Every resolved parameter is fixed on the instance even when its
-            // default comes from an elaboration-time service such as
-            // `$simparam` and therefore cannot be numerically folded here.
-            Expression::Identifier(identifier) => self
-                .symbols
-                .lookup(&identifier.name)
-                .is_some_and(|symbol| symbol.kind == SymbolKind::Parameter),
-            Expression::Unary(unary) => self.expression_is_simulation_invariant(&unary.operand),
-            Expression::Binary(binary) => {
-                self.expression_is_simulation_invariant(&binary.left)
-                    && self.expression_is_simulation_invariant(&binary.right)
+        self.varying_operand(expr).is_none()
+    }
+
+    /// Defaults are examples, not proofs. Only an instance-independent
+    /// condition can make an arm unreachable in every legal configuration.
+    fn varying_operand(&self, expr: &Expression) -> Option<Span> {
+        let fixed = match expr {
+            Expression::Number(_) => true,
+            Expression::Identifier(id) => {
+                id.name == "inf"
+                    || self.invariant_consts.contains_key(&id.name)
+                    || self
+                        .symbols
+                        .lookup(&id.name)
+                        .is_some_and(|s| s.kind == SymbolKind::Parameter)
             }
-            Expression::Conditional(conditional) => conditional
-                .operands()
-                .all(|operand| self.expression_is_simulation_invariant(operand)),
+            Expression::Unary(unary) => return self.varying_operand(&unary.operand),
+            Expression::Binary(binary) => {
+                return self
+                    .varying_operand(&binary.left)
+                    .or_else(|| self.varying_operand(&binary.right));
+            }
+            Expression::Conditional(c) => {
+                let mut arm = c;
+                loop {
+                    if let Some(condition) = self.eval_const_invariant_value(&arm.condition) {
+                        if condition.is_truthy() {
+                            return self.varying_operand(&arm.then_expr);
+                        }
+                    } else if let Some(span) = self
+                        .varying_operand(&arm.condition)
+                        .or_else(|| self.varying_operand(&arm.then_expr))
+                    {
+                        return Some(span);
+                    }
+                    match &*arm.else_expr {
+                        Expression::Conditional(next) => arm = next,
+                        tail => return self.varying_operand(tail),
+                    }
+                }
+            }
+            Expression::Call(call)
+                if DigitalMathFunction::from_ams_name(&call.name)
+                    .is_some_and(|function| function.arity() == call.args.len()) =>
+            {
+                return call
+                    .args
+                    .iter()
+                    .find_map(|argument| self.varying_operand(argument));
+            }
             // Physical analysis selection is fixed across its solver phases.
             // IC, static, nodeset, and step-event queries may change within it.
             // Unknown literal queries are consistently false.
@@ -11572,7 +11675,8 @@ impl SemanticAnalyzer {
                 )
             }
             _ => false,
-        }
+        };
+        (!fixed).then(|| expr.span())
     }
 
     /// Constant evaluation that only resolves instance-invariant values.
@@ -11585,7 +11689,7 @@ impl SemanticAnalyzer {
     }
 
     fn eval_const_invariant_value(&self, expr: &Expression) -> Option<ConstantValue> {
-        Self::eval_const_value_with(expr, &self.invariant_consts)
+        Self::eval_const_typed(expr, &self.invariant_consts, Some(self))
     }
 
     pub(crate) fn exact_const_i64(value: f64) -> Option<i64> {
@@ -11703,7 +11807,15 @@ impl SemanticAnalyzer {
         expr: &Expression,
         env: &HashMap<SmolStr, ConstantValue>,
     ) -> Option<ConstantValue> {
-        let eval = |e: &Expression| Self::eval_const_value_with(e, env);
+        Self::eval_const_typed(expr, env, None)
+    }
+
+    fn eval_const_typed(
+        expr: &Expression,
+        env: &HashMap<SmolStr, ConstantValue>,
+        analyzer: Option<&Self>,
+    ) -> Option<ConstantValue> {
+        let eval = |e: &Expression| Self::eval_const_typed(e, env, analyzer);
         match expr {
             Expression::Number(number) => Some(
                 Self::integer_literal_value(number)
@@ -11752,6 +11864,14 @@ impl SemanticAnalyzer {
             }
             Expression::Binary(b) => {
                 let l = eval(&b.left)?;
+                if ((b.op == BinaryOp::And && !l.is_truthy())
+                    || (b.op == BinaryOp::Or && l.is_truthy()))
+                    && analyzer.is_none_or(|a| {
+                        a.logical_pass(expr, LogicalPass::Lower) != LogicalPass::Preserve
+                    })
+                {
+                    return Some(ConstantValue::Integer(i64::from(l.is_truthy())));
+                }
                 let r = eval(&b.right)?;
                 Some(match b.op {
                     BinaryOp::CheckedValue | BinaryOp::DiscreteValue => return None,
@@ -11836,40 +11956,73 @@ impl SemanticAnalyzer {
                 })
             }
             Expression::Conditional(c) => {
-                // A right-nested chain is followed in a loop.
+                // Only execute the chosen value, but both arms determine its
+                // type. In particular a following division must see a real
+                // numerator even when the chosen literal was integral.
                 let mut conditional = c;
-                loop {
+                let value = loop {
                     if eval(&conditional.condition)?.is_truthy() {
-                        break eval(&conditional.then_expr);
+                        break eval(&conditional.then_expr)?;
                     }
                     match &*conditional.else_expr {
                         Expression::Conditional(next) => conditional = next,
-                        tail => break eval(tail),
+                        tail => break eval(tail)?,
                     }
+                };
+                if matches!(value, ConstantValue::Real(_)) {
+                    return Some(value);
                 }
+                let ty = Self::infer_type_with(expr, |leaf| {
+                    // An override can change a parameter's value but never
+                    // its declared type, even in a skipped arm.
+                    if let Some(analyzer) = analyzer {
+                        return analyzer.infer_non_operator_type(leaf);
+                    }
+                    Ok(match leaf {
+                        Expression::Number(n) if Self::integer_literal_value(n).is_some() => {
+                            ValueType::Integer
+                        }
+                        Expression::Identifier(id) if id.name != "inf" => match env.get(&id.name) {
+                            Some(ConstantValue::Integer(_)) => ValueType::Integer,
+                            Some(ConstantValue::Real(_)) => ValueType::Real,
+                            None => ValueType::Unknown,
+                        },
+                        Expression::SystemFunction(f)
+                            if matches!(f.name.as_str(), "$rtoi" | "$clog2") =>
+                        {
+                            ValueType::Integer
+                        }
+                        Expression::Call(call) if call.name == "analysis" => ValueType::Integer,
+                        _ => ValueType::Real,
+                    })
+                })
+                .ok()?;
+                Some(if ty == ValueType::Real {
+                    ConstantValue::Real(value.as_f64())
+                } else {
+                    value
+                })
             }
             Expression::Call(call) => {
-                let args: Option<Vec<ConstantValue>> = call.args.iter().map(eval).collect();
-                let args = args?;
-                match (call.name.as_str(), args.as_slice()) {
-                    ("abs", [ConstantValue::Integer(value)]) => {
-                        Some(ConstantValue::Integer(value.checked_abs()?))
-                    }
-                    ("abs", [value]) => Some(ConstantValue::Real(value.as_f64().abs())),
-                    ("sqrt", [value]) => Some(ConstantValue::Real(value.as_f64().sqrt())),
-                    ("exp", [value]) => Some(ConstantValue::Real(value.as_f64().va_exp())),
-                    // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
-                    ("ln", [value]) => Some(ConstantValue::Real(value.as_f64().va_ln())),
-                    ("log" | "log10", [value]) => {
-                        Some(ConstantValue::Real(value.as_f64().va_log10()))
-                    }
-                    ("floor", [value]) => Some(ConstantValue::Real(value.as_f64().floor())),
-                    ("ceil", [value]) => Some(ConstantValue::Real(value.as_f64().ceil())),
-                    ("min", [a, b]) => Some(Self::constant_min(*a, *b)),
-                    ("max", [a, b]) => Some(Self::constant_max(*a, *b)),
-                    ("pow", [a, b]) => Some(ConstantValue::Real(a.as_f64().va_powf(b.as_f64()))),
-                    _ => None,
+                // Use the same arities and portable scalar math as constant
+                // calls in digital expressions. Preserve integral overloads.
+                let function = DigitalMathFunction::from_ams_name(&call.name)?;
+                if call.args.len() != function.arity() {
+                    return None;
                 }
+                let x = eval(&call.args[0])?;
+                if let Some(second) = call.args.get(1) {
+                    let y = eval(second)?;
+                    return Some(match function {
+                        DigitalMathFunction::Min => Self::constant_min(x, y),
+                        DigitalMathFunction::Max => Self::constant_max(x, y),
+                        _ => ConstantValue::Real(function.apply(&[x.as_f64(), y.as_f64()])),
+                    });
+                }
+                if let (DigitalMathFunction::Abs, ConstantValue::Integer(value)) = (function, x) {
+                    return Some(ConstantValue::Integer(value.checked_abs()?));
+                }
+                Some(ConstantValue::Real(function.apply(&[x.as_f64()])))
             }
             Expression::Identifier(ident) => match ident.name.as_str() {
                 "inf" => Some(ConstantValue::Real(f64::INFINITY)),
@@ -11889,6 +12042,58 @@ impl SemanticAnalyzer {
             .map(|(name, value)| (name.clone(), ConstantValue::Real(*value)))
             .collect();
         Self::eval_const_value_with(expr, &typed_env).map(ConstantValue::as_f64)
+    }
+
+    /// Reject invalid arithmetic before a NaN can enter two copies of a
+    /// range and fail IR equality. Explicit infinity remains a legal endpoint.
+    fn check_range_arithmetic(
+        &self,
+        parameter: &ParameterDecl,
+        range: &ParameterRange,
+        names: &HashSet<SmolStr>,
+    ) -> CompileResult<()> {
+        for expr in range
+            .bounds
+            .iter()
+            .flat_map(|b| [b.lower.as_ref(), b.upper.as_ref()])
+            .flatten()
+            .chain(&range.exclude)
+        {
+            if Self::references_identifiers(expr, names) {
+                // Instance setup checks computed bounds after applying overrides.
+                continue;
+            }
+            let Some(value) = self.eval_const(expr) else {
+                continue;
+            };
+            if value.is_finite() {
+                continue;
+            }
+            let mut endpoint = expr;
+            while let Expression::Unary(unary) = endpoint
+                && matches!(unary.op, UnaryOp::Pos | UnaryOp::Neg)
+            {
+                endpoint = &unary.operand;
+            }
+            if matches!(endpoint, Expression::Identifier(id) if id.name == "inf") {
+                continue;
+            }
+            let operation = match endpoint {
+                Expression::Call(call) => call.name.as_str(),
+                Expression::Binary(b) if matches!(b.op, BinaryOp::Div | BinaryOp::IntDiv) => {
+                    "division"
+                }
+                _ => "arithmetic",
+            };
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "parameter '{}' range {operation} produced a non-finite value ({value})",
+                    parameter.name
+                )),
+                expr.span(),
+            )));
+        }
+        Ok(())
     }
 
     fn parse_range(
@@ -12453,6 +12658,7 @@ impl SemanticAnalyzer {
             );
             return Ok(());
         }
+        self.check_range_arithmetic(parameter, range, names)?;
         let typed = self.parse_range(range, names);
         let Some(Expression::ArrayLiteral(value)) = value else {
             return Ok(());
@@ -13040,11 +13246,8 @@ impl SemanticAnalyzer {
                 valid
             }
             Expression::Call(call) => {
-                let expected_arity = match call.name.as_str() {
-                    "abs" | "sqrt" | "exp" | "ln" | "log" | "log10" | "floor" | "ceil" => Some(1),
-                    "min" | "max" | "pow" => Some(2),
-                    _ => None,
-                };
+                let expected_arity =
+                    DigitalMathFunction::from_ams_name(&call.name).map(DigitalMathFunction::arity);
                 let Some(expected_arity) = expected_arity else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(

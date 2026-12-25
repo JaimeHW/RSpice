@@ -101,6 +101,29 @@ fn ddx_uses_the_same_axis_in_predicates_reports_and_stamps() {
 fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
     let code = host(
         &[
+            (
+                "h_ext",
+                "analog I(y)<+1e200*(hypot(1e-200+1e200*V(x),1e200)-1e200);",
+            ),
+            (
+                "h_switch",
+                "analog if (ddx(hypot(1e-200+1e200*V(x),1e200),V(x))>0) I(y)<+V(x); else I(y)<+2.0*V(x);",
+            ),
+            ("t_ext", "analog I(y)<+1e247*(tanh(400.0+1e100*V(x))-1.0);"),
+            (
+                "t_scaled",
+                "analog I(y)<+1e30*(tanh(380.0+1e300*V(x))-1.0);",
+            ),
+            (
+                "angle_ext",
+                "analog I(y)<+atan2(1e308*V(x),1e308*(2.0-V(x)));",
+            ),
+            (
+                "sum_ext",
+                "analog I(y)<+1e-308*(1e308*V(x)*(V(x)-1.0)+1e308*(V(x)-1.0));",
+            ),
+            ("tiny", "analog I(y)<+pow(1e-310*V(x),0.001);"),
+            ("dtiny", "analog I(y)<+ddx(pow(1e-310*V(x),0.001),V(x));"),
             ("square", "analog I(y)<+1e240*pow(1e120*V(x),-2.0);"),
             (
                 "dsquare",
@@ -123,6 +146,15 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
             check_stamp!(dangle, x, 1.0, -2.0*x);
         }
         check_stamp!(fraction, 1.0, -0.5, 0.75);
+        check_stamp!(h_ext, 0., 0., 1.);
+        check_stamp!(h_switch, 0., 0., 1.);
+        check_stamp!(t_ext, 0., 0., 1e100/400.0_f64.cosh()/400.0_f64.cosh()*1e247);
+        check_stamp!(t_scaled, 0., 0., 1e300/380.0_f64.cosh()/380.0_f64.cosh()*1e30);
+        check_stamp!(angle_ext, 1., std::f64::consts::FRAC_PI_4, 1.);
+        check_stamp!(sum_ext, 1., 0., 2.);
+        let power = 1e-310_f64.powf(0.001);
+        check_stamp!(tiny, 1., power, 0.001*power);
+        check_stamp!(dtiny, 1., 0.001*power, -0.999*0.001*power);
         "#,
     );
     runtime_host::run("scaled-slopes", &code);
@@ -543,4 +575,263 @@ fn integer_parameter_products_keep_charge_on_the_terminal() {
     "#,
     );
     runtime_host::run("routed-charge", &code);
+}
+
+#[test]
+fn compound_float_receivers_are_typed_before_method_lookup() {
+    let cases = [
+        ("absolute", "abs(p>0 ? -1.0 : 2.0)", 1., 2.),
+        ("root", "sqrt(p>0 ? 4.0 : 9.0)", 2., 3.),
+        ("ceiling", "ceil(p>0 ? 1.3 : 2.0)", 2., 2.),
+        ("floor", "floor(p>0 ? 1.3 : 2.0)", 1., 2.),
+        ("decimal", "log(p>0 ? 100.0 : 10.0)", 2., 1.),
+        ("compound", "abs((p>0) + 1.0)", 2., 1.),
+        ("given", "abs($param_given(p))", 0., 1.),
+        ("bound", "2.0 from [0:sqrt(p>0 ? 9.0 : 16.0)]", 2., 2.),
+        ("exclusion", "2.0 exclude sqrt(p>0 ? 9.0 : 16.0)", 2., 2.),
+    ];
+    let mut main = String::new();
+    let mut modules = Vec::new();
+    for (name, expr, default, overridden) in cases {
+        modules.push((
+            name,
+            format!("parameter real p=1; parameter real b={expr}; analog I(y)<+b*V(x);"),
+        ));
+        writeln!(
+            main,
+            r#"
+        {{
+            let mut device={name}::Instance::new(&[1,2]);
+            for (override_p,expected) in [(false,{default:?}),(true,{overridden:?})] {{
+                if override_p {{ device.set_parameter("p",0.0).unwrap(); }}
+                let (i,g,rhs,_)=point(1.0,|ctx,s,_|device.stamp(ctx,s));
+                close(i,expected);
+                close(g,expected);
+                close(rhs,0.0);
+            }}
+        }}"#
+        )
+        .unwrap();
+    }
+    main.push_str(
+        r#"
+        let mut bound = bound::Instance::new(&[1,2]);
+        let mut exclusion = exclusion::Instance::new(&[1,2]);
+        assert!(bound.set_parameter("b",4.0).is_err());
+        assert!(exclusion.set_parameter("b",3.0).is_err());
+        bound.set_parameter("p",0.0).unwrap();
+        exclusion.set_parameter("p",0.0).unwrap();
+        bound.set_parameter("b",4.0).unwrap();
+        assert!(bound.set_parameter("b",4.1).is_err());
+        assert!(exclusion.set_parameter("b",4.0).is_err());
+        exclusion.set_parameter("b",3.0).unwrap();
+    "#,
+    );
+    let modules = modules
+        .iter()
+        .map(|(name, source)| (*name, source.as_str()))
+        .collect::<Vec<_>>();
+    runtime_host::run_both("compound-float-receivers", &host(&modules, &main));
+}
+
+#[test]
+fn generated_noise_derivatives_keep_the_source_axis_and_definition() {
+    let code = host(
+        &[
+            (
+                "direct_noise",
+                r#"real t; analog begin
+           t=V(x)*V(x);
+           I(y)<+white_noise(ddx(t,V(x)),"first");
+           t=5.0*V(x);
+           I(y)<+white_noise(ddx(t,V(x)),"second");
+           I(y)<+white_noise(4.0+ddx(ddx(V(x)*V(x),V(x)),V(x)),"nested");
+        end"#,
+            ),
+            (
+                "flicker",
+                r#"analog I(y)<+flicker_noise(ddx(V(x)*V(x),V(x)),ddx(2.0*V(x),V(x)),"slope");"#,
+            ),
+        ],
+        r#"
+        let ctx=GeneratedEvalContext::with_analysis(&[1.,0.],300.15,2,GeneratedAnalysisKind::Noise);
+        let i=direct_noise::Instance::new(&[1,2]);
+        let mut psds=Vec::new();
+        i.evaluate_noise_processes_at_frequency(&ctx,1.0,&mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>|{
+            if p.active { psds.push(p.psd); }
+            true
+        }).unwrap();
+        assert_eq!(psds,[2.,5.,6.]);
+        let i=flicker::Instance::new(&[1,2]);
+        for f in [1.0,2.0,4.0] {
+            psds.clear();
+            i.evaluate_noise_processes_at_frequency(&ctx,f,&mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>|{
+                if p.active {
+                    assert_eq!(p.exponent, Some(2.0));
+                    psds.push(p.psd / f.powf(p.exponent.unwrap()));
+                }
+                true
+            }).unwrap();
+            assert_eq!(psds,[2.0/(f*f)]);
+        }
+    "#,
+    );
+    runtime_host::run_both("noise-derivative-readbacks", &code);
+}
+
+#[test]
+fn rejected_stamps_do_not_reach_a_retry() {
+    let code = host(
+        &[
+            (
+                "checked",
+                "integer k; analog begin
+                I(x)<+3.0*V(x)+1.0;
+                k=1/$rtoi(V(x)-1.0); k=2;
+                I(y)<+k*V(x);
+            end",
+            ),
+            (
+                "root",
+                "analog begin
+                I(x)<+3.0*V(x)+1.0;
+                if (V(x)>2.0) I(y)<+2.0*V(x); else I(y)<+sqrt(V(x)-2.0);
+            end",
+            ),
+            (
+                "overflow",
+                "analog begin
+                if (V(x)>2.0) I(y)<+2.0*V(x); else I(y)<+exp(1000.0*V(x));
+                I(x)<+3.0*V(x)+1.0;
+            end",
+            ),
+        ],
+        r#"
+        macro_rules! retry {
+            ($module:ident, $checked:expr, $physical:expr) => {{
+                let mut instance = $module::Instance::new(&[1,2]);
+                let mut fresh = $module::Instance::new(&[1,2]);
+                let mut a = StaticMatrix::from_triplets(2,2,&[(0,0,0.),(1,0,0.),(1,1,0.)]).unwrap();
+                let mut cache = GeneratedStaticStampCache::default();
+                cache.link(&a,&[1,2],&[],2);
+                let mut rhs = [0.;2];
+                let mut currents = [0.;2];
+                let mut run = |device:&mut $module::Instance, x:f64, reject:bool| {
+                    // Retry the entire assembly, including a contribution
+                    // from another device that precedes this one.
+                    a.clear_values();
+                    a.values_mut().fill(7.0);
+                    rhs.fill(-3.0);
+                    currents.fill(0.0);
+                    device.begin_stateful_evaluation();
+                    let v = [x,0.0];
+                    let ctx = GeneratedEvalContext::with_analysis(&v,300.15,2,GeneratedAnalysisKind::Dc);
+                    let mut s = GeneratedStamper::new_with_static_cache_and_terminal_currents(
+                        &mut a,&mut rhs,&v,&cache,&mut currents
+                    );
+                    if $physical { s = s.with_physical_rhs(None); }
+                    device.stamp(&ctx,&mut s);
+                    let sink = s.non_finite_contribution();
+                    let fault = ctx.take_evaluation_error();
+                    assert_eq!(fault.is_some() || sink.is_some(), reject, "{fault:?}, {sink:?}");
+                    if reject && $checked {
+                        assert!(fault.is_some() && sink.is_none());
+                        assert_eq!(a.values_mut(), &[7.;3]);
+                        assert_eq!(rhs, [-3.;2]);
+                        assert_eq!(currents, [0.;2]);
+                    }
+                    if !reject {
+                        assert_eq!(currents,[10.,6.]);
+                        assert_eq!(rhs, if $physical { [-13.,-9.] } else { [-4.,-3.] });
+                        assert_eq!(a.values_mut(), &[10.,9.,7.]);
+                        device.validate_advance_state().unwrap();
+                    }
+                    (a.values_mut().to_vec(),rhs,currents)
+                };
+                run(&mut instance,1.0,true);
+                assert_eq!(run(&mut instance,3.0,false),run(&mut fresh,3.0,false));
+            }}
+        }
+        for physical in [false,true] {
+            retry!(checked,true,physical);
+            retry!(root,false,physical);
+            retry!(overflow,false,physical);
+        }
+        "#,
+    );
+    runtime_host::run_both("rejected-generated-stamps", &code);
+}
+
+#[test]
+fn generated_parameter_guards_skip_only_inactive_integer_faults() {
+    let code = host(
+        &[
+            (
+                "guarded_and",
+                "parameter integer p=0;
+                parameter real a=(p!=0 && 1/p>0) ? 1 : 2;
+                parameter real b=1 from [0:((p!=0 && 1/p>0) ? 1 : 2)];
+                analog I(y)<+a*b*V(x);",
+            ),
+            (
+                "guarded_or",
+                "parameter integer p=0;
+                parameter real a=(p==0 || 1/p>0) ? 1 : 2;
+                parameter real b=1 exclude ((p==0 || (1/p>0 && 2/p>0)) ? 2 : 3);
+                analog I(y)<+a*b*V(x);",
+            ),
+            (
+                "active",
+                "parameter integer p=1;
+                parameter real a=(p==0 && 1/p>0) ? 1 : 2;
+                analog I(y)<+a*V(x);",
+            ),
+        ],
+        r#"
+        check_stamp!(guarded_and,1.0,2.0,2.0);
+        check_stamp!(guarded_or,1.0,1.0,1.0);
+        let mut i=active::Instance::new(&[1,2]);
+        let error=i.set_parameter("p",0.0).unwrap_err();
+        assert!(error.contains("division by zero"),"{error}");
+        close(point(1.0,|ctx,s,_|i.stamp(ctx,s)).1,2.0);
+        "#,
+    );
+    runtime_host::run_both("guarded-parameter-defaults", &code);
+}
+
+#[test]
+fn rejected_trial_preserves_the_last_valid_limit_anchor() {
+    let code = host(
+        &[(
+            "limited",
+            "integer k; analog begin
+            I(y)<+$limit(V(x),0.25);
+            k=1/$rtoi(V(x)-1.0);
+            if (V(x)>1.5) I(x)<+exp(1000.0*V(x));
+        end",
+        )],
+        r#"
+        for bad in [1.0,2.0] {
+            let mut device=limited::Instance::new(&[1,2]);
+            let mut a=StaticMatrix::from_triplets(2,2,&[(0,0,0.),(1,0,0.),(1,1,0.)]).unwrap();
+            let mut cache=GeneratedStaticStampCache::default();
+            cache.link(&a,&[1,2],&[],2);
+            for (x,anchor) in [(0.0,0.0),(bad,0.0),(-0.75,-0.25)] {
+                a.clear_values();
+                let mut rhs=[0.;2];
+                let v=[x,0.0];
+                let ctx=GeneratedEvalContext::with_analysis(&v,300.15,2,GeneratedAnalysisKind::Dc);
+                assert!(ctx.limiting_enabled());
+                device.begin_stateful_evaluation();
+                let mut s=GeneratedStamper::new_with_static_cache(&mut a,&mut rhs,&v,&cache);
+                device.stamp(&ctx,&mut s);
+                let rejected=ctx.evaluation_failed() || s.non_finite_contribution().is_some();
+                assert_eq!(rejected,x==bad);
+                assert_eq!(device.canonical_limit.previous.as_slice(),[anchor],"at {x}");
+                assert_eq!(device.limiter_converged(),anchor==0.0);
+            }
+        }
+        "#,
+    );
+    runtime_host::run_both("retry-limiter", &code);
 }

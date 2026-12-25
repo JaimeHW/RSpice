@@ -29,7 +29,6 @@ use crate::jit::value_cache::{native_op_hash, native_ops_are_codegen_identical};
 use crate::jit::{JitError, JitResult};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 
 mod register_scan;
@@ -43,26 +42,6 @@ use register_scan::{
 
 const MODEL: &str = "native-ssa";
 
-/// Hash a value through its `Debug` rendering.
-///
-/// Used for the few key components that are exhaustively enumerated but not
-/// `Hash` — effect sets, value types, terminators. Their `Debug` output is
-/// derived and therefore total: two values render the same string exactly when
-/// they are equal.
-fn hash_debug<H: Hasher>(value: &impl Debug, hasher: &mut H) {
-    use std::fmt::Write as _;
-
-    struct HashWriter<'a, H: Hasher>(&'a mut H);
-
-    impl<H: Hasher> std::fmt::Write for HashWriter<'_, H> {
-        fn write_str(&mut self, value: &str) -> std::fmt::Result {
-            self.0.write(value.as_bytes());
-            Ok(())
-        }
-    }
-
-    write!(&mut HashWriter(hasher), "{value:?};").expect("hash writer cannot fail");
-}
 pub(crate) const INLINE_DYNAMIC_LOWER_ABS_LIMIT: i64 = 1_i64 << 51;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,7 +62,7 @@ impl ValueId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ValueType {
     F64,
 }
@@ -125,7 +104,7 @@ impl BlockParameter {
 }
 
 /// One control-flow edge and the arguments it binds to its target's parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Edge {
     target: BlockId,
     arguments: Box<[ValueId]>,
@@ -150,7 +129,7 @@ impl Edge {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Terminator {
     Return(ValueId),
     Jump(Edge),
@@ -217,7 +196,7 @@ impl Terminator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Effects(u16);
 
 impl Effects {
@@ -1036,13 +1015,13 @@ impl Program {
             block.id.hash(hasher);
             for parameter in &self.block_parameters[block.parameter_start..block.parameter_end] {
                 parameter.value.hash(hasher);
-                hash_debug(&parameter.value_type, hasher);
+                parameter.value_type.hash(hasher);
             }
-            hash_debug(&block.terminator, hasher);
+            block.terminator.hash(hasher);
             for instruction in &self.instructions[block.instruction_start..block.instruction_end] {
                 instruction.result.hash(hasher);
-                hash_debug(&instruction.value_type, hasher);
-                hash_debug(&instruction.effects, hasher);
+                instruction.value_type.hash(hasher);
+                instruction.effects.hash(hasher);
                 native_op_hash(
                     instruction.op,
                     instruction.operands.iter().map(|operand| operand.index()),
@@ -1135,7 +1114,7 @@ impl Program {
         false
     }
 
-    fn permits_result_sharing(&self) -> bool {
+    pub(crate) fn permits_result_sharing(&self) -> bool {
         self.instructions
             .iter()
             .all(|instruction| instruction.effects.permits_result_sharing())
@@ -3282,7 +3261,7 @@ fn eliminate_dead_instructions(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharedOutputGroup {
     representative: usize,
-    outputs: Box<[usize]>,
+    outputs: Vec<usize>,
 }
 
 impl SharedOutputGroup {
@@ -3295,24 +3274,52 @@ impl SharedOutputGroup {
     }
 }
 
-pub(crate) fn plan_shared_outputs(programs: &[Program]) -> Vec<SharedOutputGroup> {
+pub(crate) fn plan_shared_outputs(
+    programs: &[impl std::borrow::Borrow<Program>],
+) -> Vec<SharedOutputGroup> {
+    group_outputs_by(programs, |program| {
+        let mut hash = std::hash::DefaultHasher::new();
+        program.codegen_identity_hash(&mut hash);
+        hash.finish()
+    })
+}
+
+fn group_outputs_by(
+    programs: &[impl std::borrow::Borrow<Program>],
+    hash: impl Fn(&Program) -> u64,
+) -> Vec<SharedOutputGroup> {
     let mut groups: Vec<SharedOutputGroup> = Vec::with_capacity(programs.len());
+    // Most devices have only a few columns. Avoid hashing a whole graph
+    // there. For wide rows bound the search to exact matches in one bucket.
+    let mut buckets = HashMap::<u64, Vec<usize>>::new();
     for (output, program) in programs.iter().enumerate() {
-        let reusable = program.permits_result_sharing();
-        let existing = reusable.then(|| {
-            groups.iter().position(|group| {
-                programs[group.representative].permits_result_sharing()
-                    && programs[group.representative].is_codegen_identical_to(program)
-            })
-        });
-        if let Some(Some(group)) = existing {
-            let mut outputs = groups[group].outputs.to_vec();
-            outputs.push(output);
-            groups[group].outputs = outputs.into_boxed_slice();
+        let program = program.borrow();
+        let matches = |group: &SharedOutputGroup| {
+            programs[group.representative]
+                .borrow()
+                .is_codegen_identical_to(program)
+        };
+        let existing = if !program.permits_result_sharing() {
+            None
+        } else if programs.len() <= 16 {
+            groups.iter().position(matches)
+        } else {
+            let bucket = buckets.entry(hash(program)).or_default();
+            let found = bucket
+                .iter()
+                .copied()
+                .find(|&index| matches(&groups[index]));
+            if found.is_none() {
+                bucket.push(groups.len());
+            }
+            found
+        };
+        if let Some(group) = existing {
+            groups[group].outputs.push(output);
         } else {
             groups.push(SharedOutputGroup {
                 representative: output,
-                outputs: vec![output].into_boxed_slice(),
+                outputs: vec![output],
             });
         }
     }
@@ -4860,6 +4867,20 @@ mod tests {
         assert_eq!(groups[0].outputs(), &[0, 1]);
         assert_eq!(groups[1].representative(), 2);
         assert_eq!(groups[1].outputs(), &[2]);
+    }
+
+    #[test]
+    fn wide_output_groups_keep_first_occurrences_even_when_hashes_collide() {
+        let row: Vec<_> = (0..256)
+            .map(|i| Program::lower(&program(vec![NativeOp::LoadVariable(i % 32)], 1)).unwrap())
+            .collect();
+        let groups = plan_shared_outputs(&row);
+        assert_eq!(groups, super::group_outputs_by(&row, |_| 0));
+        assert_eq!(groups.len(), 32);
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group.representative(), i);
+            assert_eq!(group.outputs(), (i..256).step_by(32).collect::<Vec<_>>());
+        }
     }
 
     #[test]

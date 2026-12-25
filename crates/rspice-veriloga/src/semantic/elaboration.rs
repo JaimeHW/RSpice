@@ -1265,6 +1265,14 @@ impl<'a> HierarchyElaborator<'a> {
                 .analog_drivers
                 .push((variable_base + variable, signal));
         }
+        self.flattened
+            .discrete_event_captures
+            .extend(child.discrete_event_captures.iter().map(|(value, flags)| {
+                (
+                    variable_base + value,
+                    flags.iter().map(|flag| variable_base + flag).collect(),
+                )
+            }));
         self.flattened.discrete_event_reads.extend(
             child
                 .discrete_event_reads

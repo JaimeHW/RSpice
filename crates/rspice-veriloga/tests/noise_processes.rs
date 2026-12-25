@@ -1816,3 +1816,92 @@ endmodule
         assert!((processes[0].injections[0].gain.norm() - 0.5).abs() < 1.0e-12);
     }
 }
+
+#[test]
+fn noise_metadata_resolves_derivatives_at_the_source_definition() {
+    for (body, expected) in [
+        (
+            r#"I(y)<+white_noise(ddx(V(x)*V(x),V(x)),"direct");"#,
+            vec![2.],
+        ),
+        (
+            r#"I(y)<+white_noise(4.0+ddx(ddx(V(x)*V(x),V(x)),V(x)),"nested");"#,
+            vec![6.],
+        ),
+        (
+            r#"t=ddx(V(x)*V(x),V(x)); I(y)<+white_noise(t,"temp");"#,
+            vec![2.],
+        ),
+        (
+            r#"t=ddx(V(x)*V(x),V(x)); I(y)<+t+white_noise(t,"temp");"#,
+            vec![2.],
+        ),
+        (
+            r#"t=V(x)*V(x); I(y)<+t+white_noise(ddx(t,V(x)),"variable");"#,
+            vec![2.],
+        ),
+        (
+            r#"t=V(x)*V(x); I(y)<+white_noise(t,"a"); t=5.0; I(y)<+white_noise(t,"b");"#,
+            vec![1., 5.],
+        ),
+        (
+            r#"t=V(x)*V(x); I(y)<+white_noise(t,"a")+white_noise(1+t,"b");"#,
+            vec![1., 2.],
+        ),
+        (
+            r#"t=V(x)*V(x); I(y)<+white_noise(ddx(t,V(x)),"a"); t=5.0*V(x); I(y)<+white_noise(ddx(t,V(x)),"b");"#,
+            vec![2., 5.],
+        ),
+    ] {
+        let source = format!(
+            "module metadata(x,y); inout x,y; electrical x,y; real t; analog begin {body} end endmodule"
+        );
+        let report = VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap();
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1, 2],
+        )
+        .unwrap();
+        device.try_set_analysis_type(3).unwrap();
+        let sources = device.try_noise_sources(&[1., 0.]).unwrap();
+        assert_eq!(sources.len(), expected.len(), "{body}");
+        for (index, (source, psd)) in sources.iter().zip(&expected).enumerate() {
+            assert_eq!(source.process_id, index);
+            assert_eq!(source.psd, *psd, "{body}");
+        }
+    }
+    let source = r#"module metadata(x,y); inout x,y; electrical x,y;
+        real t,src; analog begin
+            t=V(x)*V(x);
+            src=flicker_noise(ddx(t,V(x)),ddx(t,V(x)),"shared");
+            I(y)<+src;
+            I(x)<+2.0*src;
+            t=7.0;
+        end endmodule"#;
+    let report = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+        "X",
+        report.model,
+        &report.canonical_ir,
+        &[1, 2],
+    )
+    .unwrap();
+    device.try_set_analysis_type(3).unwrap();
+    let raw = device.try_noise_sources(&[1., 0.]).unwrap();
+    assert_eq!(raw.len(), 1);
+    assert_eq!((raw[0].psd, raw[0].exponent), (2.0, Some(2.0)));
+    for frequency in [1.0, 2.0, 4.0] {
+        let sources = device
+            .try_noise_processes_at_frequency(&[1., 0.], frequency)
+            .unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].injections.len(), 2);
+        assert_eq!((sources[0].psd, sources[0].exponent), (2.0, Some(2.0)));
+    }
+}

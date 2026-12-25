@@ -1033,10 +1033,9 @@ struct ModelPlan {
     output_variables: Vec<super::outputs::OutputVariable>,
     /// The noise magnitudes, as their own body.
     ///
-    /// `None` where the canonical level cannot express them and the generator
-    /// being replaced can — which today is exactly a magnitude that reads `ddx`.
-    /// Refusing the whole device over it would trade a working noise file for no
-    /// device at all, so this one file falls back and the rest does not.
+    /// If neither the primal nor the differentiated CFG matches the source
+    /// descriptors, `None` selects HIR replay. That replay is primal only
+    /// and must refuse any live derivative readback.
     noise: Option<NoisePlan>,
     /// One history slot per `ddt` in the body, allocated from the CFG.
     ///
@@ -3894,13 +3893,12 @@ fn canonical_model_cache_intern(
         if self.has_newton_tasks() {
             out.push_str("        if ctx.analog_tasks_enabled() { self.analog_effects.get_or_insert_with(Default::default).begin_evaluation(); }\n");
         }
-        // Cleared per evaluation, so "was this device limited?" is a question
-        // about *this* iteration. Only when limiting is on: with it off the flag
-        // is never set, and clearing it would erase a damped step recorded by
-        // the iteration that is about to be re-judged.
+        // A checked fault or a later overflowing row can invalidate this
+        // evaluation after $limit has run. Keep that history local until
+        // all rows have been checked. Copy the small arrays, not the Box.
         if !self.limit_slots.is_empty() {
             out.push_str(
-                "        if ctx.limiting_enabled() {\n            self.canonical_limit.active = false;\n        }\n",
+                "        let mut trial_limit = self.canonical_limit.as_ref().clone();\n        trial_limit.active = false;\n",
             );
         }
         for stage in &self.stages {
@@ -3921,14 +3919,7 @@ fn canonical_model_cache_intern(
             .find(|stage| stage.class == InvalidationClass::Newton);
         let function = newton.map_or(&self.function, |stage| &stage.function);
         let (body, values) = self.newton_outputs(artifact, newton, control)?;
-        self.emit_prologue_with(
-            artifact,
-            function,
-            2,
-            out,
-            false,
-            !self.row_integrals.is_empty(),
-        )?;
+        self.emit_prologue_with(artifact, function, 2, out, false, true)?;
         let kept = self.kept_charges();
         if kept.site_places > 0 {
             let _ = writeln!(
@@ -3942,6 +3933,10 @@ fn canonical_model_cache_intern(
             );
         }
         out.push_str(&indent(&body, 2));
+        // Checked operations can report a fault and still return a placeholder.
+        // A later assignment can even overwrite that placeholder. Refuse the
+        // whole evaluation before publishing any row or output in either case.
+        out.push_str("        if ctx.evaluation_failed() { return; }\n");
         let outputs_method = self.emit_operating_point_outputs(artifact, newton, &values, out)?;
 
         if let Some(position) = self.timestep_bound_position {
@@ -3998,6 +3993,9 @@ fn canonical_model_cache_intern(
         }
         self.emit_row_integrals(&values, out);
         self.emit_charge_record(&kept, out);
+        if !self.limit_slots.is_empty() {
+            out.push_str("        if ctx.limiting_enabled() && !ctx.evaluation_failed() && stamper.non_finite_contribution().is_none() { *self.canonical_limit = trial_limit; }\n");
+        }
 
         // The charge and its derivatives were computed here whether or not
         // anything asked for them, so this is where they are kept.
@@ -5350,9 +5348,8 @@ fn canonical_model_cache_intern(
         self.emit_prologue_with(artifact, function, depth, out, initialization, false)
     }
 
-    /// [`Self::emit_prologue`]; `integrates_rows` binds the `ddt` rule and
-    /// its derivative for [`Self::emit_row_integrals`], which run after the
-    /// body whether or not the body itself has a `ddt` left.
+    /// A stamp also stages limiter history and binds the `ddt` rule for
+    /// [`Self::emit_row_integrals`], even if the body has no `ddt` left.
     fn emit_prologue_with(
         &self,
         artifact: &CanonicalIrArtifact,
@@ -5360,13 +5357,14 @@ fn canonical_model_cache_intern(
         depth: usize,
         out: &mut String,
         initialization: bool,
-        integrates_rows: bool,
+        stamp: bool,
     ) -> Result<(), RustBackendError> {
         let pad = "    ".repeat(depth);
         let mut wants = Wants::default();
         for value in &function.values {
             wants.observe(&value.kind);
         }
+        let integrates_rows = stamp && !self.row_integrals.is_empty();
         wants.ddt |= integrates_rows;
         wants.ddt_derivative |= integrates_rows;
         // Every stamper call scales by it, whether or not the body reads it.
@@ -5741,10 +5739,15 @@ fn canonical_model_cache_intern(
             //
             // It also settles the borrow: the reader closes over copies, so the
             // writer can hold the state mutably without the two colliding.
+            let limit_state = if stamp {
+                "&mut trial_limit"
+            } else {
+                "self.canonical_limit.as_mut()"
+            };
             let _ = writeln!(
                 out,
                 "{pad}let limiting_enabled = ctx.limiting_enabled();\n\
-                 {pad}let limit_state = self.canonical_limit.as_mut();\n\
+                 {pad}let limit_state = {limit_state};\n\
                  {pad}let limit_anchor = limit_state.previous;\n\
                  {pad}let limit_initialized = limit_state.initialized;"
             );

@@ -1,0 +1,12 @@
+`timescale 1ns/1ps
+module sample(p);
+  inout p; electrical p;
+  reg clk, d;
+  real q, level;
+  initial begin clk=0; d=0; #1 clk=1; d<=1; end
+  analog @(posedge clk) q=5.0;
+  analog begin
+    @(timer(1n)) level=1.0+d;
+    I(p)<+(V(p)-level)/1000;
+  end
+endmodule

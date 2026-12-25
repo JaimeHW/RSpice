@@ -1,12 +1,39 @@
 //! Independent value and Jacobian checks for models whose intermediates
 //! are outside the directly representable range of a reduced power.
 mod support;
+use rspice_veriloga::codegen::StampIndex;
+use rspice_veriloga::vm::{Vm, VmContext};
+use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 use support::DeviceFixture;
+
+fn close(actual: f64, expected: f64, scale: f64) -> bool {
+    actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= 1e-12 * scale
+}
+
+#[test]
+fn comparison_preserves_tiny_slopes_and_signs() {
+    for expected in [1e-150, 3.398_683_404_233_271e-16, -1e-150] {
+        for bad in [0.0, -expected, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!close(bad, expected, expected.abs()));
+        }
+        assert!(close(expected, expected, expected.abs()));
+    }
+}
 
 fn check(expression: &str, points: &[(f64, f64, f64)]) {
     let source = format!(
-        "module numeric(p); inout p; electrical p; parameter real b=-2.0; analog I(p)<+{expression}; endmodule"
+        "module numeric(p); inout p; electrical p; parameter real b=-2.0, tiny=0.001; analog I(p)<+{expression}; endmodule"
     );
+    // Execute separately compiled expression IR even in native builds. A
+    // canonical runtime device can bypass these bytecode programs entirely.
+    let legacy = VerilogACompiler::new(CompilerOptions::default())
+        .compile(&source)
+        .unwrap();
+    let mut ctx = VmContext::new(legacy.num_terminals);
+    for (i, param) in legacy.parameters.iter().enumerate() {
+        ctx.set_param(i, param.default);
+    }
+    let stamp = &legacy.stamp_programs[0];
     let model = DeviceFixture::compile(&source);
     let mut device = model.device("X", &[1]);
     assert_eq!(device.is_using_native(), cfg!(feature = "native"));
@@ -27,20 +54,35 @@ fn check(expression: &str, points: &[(f64, f64, f64)]) {
                     rhs += value;
                 },
             )
-            .unwrap();
+            .unwrap_or_else(|err| panic!("{expression} at {x}: {err}"));
+        ctx.voltages[0] = x;
+        let mut vm = Vm::new(&mut ctx);
+        let legacy_current = vm.execute(&stamp.value_program).unwrap();
+        let legacy_slope = stamp
+            .jacobian_programs
+            .iter()
+            .filter(|e| {
+                matches!(
+                    (&e.row, &e.col),
+                    (StampIndex::Terminal(0), StampIndex::Terminal(0))
+                )
+            })
+            .map(|entry| entry.sign * vm.execute(&entry.program).unwrap())
+            .sum::<f64>();
         for (field, actual, target) in [
+            ("legacy current", legacy_current, expected),
+            ("legacy slope", legacy_slope, slope),
             ("current", current, expected),
             ("slope", g, slope),
             ("RHS", rhs, x * slope - expected),
         ] {
-            let tolerance = 2e-12
-                * if field == "RHS" {
-                    expected.abs().max((x * slope).abs())
-                } else {
-                    target.abs()
-                };
+            let scale = if field == "RHS" {
+                expected.abs().max((x * slope).abs())
+            } else {
+                target.abs()
+            };
             assert!(
-                actual.is_finite() && (actual - target).abs() <= tolerance,
+                close(actual, target, scale),
                 "{field} of {expression} at {x}: {actual:e}, expected {target:e}"
             );
         }
@@ -105,4 +147,182 @@ fn vams_2023_math_preserves_small_arguments_and_derivatives() {
         "1e-14*expm1(V(p)/0.025)+1e-12*0.025*ln1p(V(p)/0.025)",
         &[(0., 0., 1.4e-12)],
     );
+}
+
+#[test]
+fn scaled_derivative_controls_include_curvature() {
+    check("ddx(1e120*pow(1e-300*V(p),0.4),V(p))", &[(1., 0.4, -0.24)]);
+    check(
+        "ddx(1e-100*pow(1e-200*V(p),-0.5),V(p))",
+        &[(1., -0.5, 0.75)],
+    );
+    check(
+        "1e100*(hypot(1e-100+1e100*V(p),1e100)-1e100)",
+        &[(0., 0., 1.)],
+    );
+    let slope = 1e57 / 350.0_f64.cosh() / 350.0_f64.cosh() * 1e247;
+    check("1e247*(tanh(350.0+1e57*V(p))-1.0)", &[(0., 0., slope)]);
+    check(
+        "atan2(1e-200*V(p),1e-200)",
+        &[(1., std::f64::consts::FRAC_PI_4, 0.5)],
+    );
+}
+
+#[test]
+fn tiny_base_power_preserves_literal_and_runtime_derivatives() {
+    for exponent in ["0.001", "tiny"] {
+        for scale in [1e-310_f64, 1e-300] {
+            let expr = format!("pow({scale:e}*V(p),{exponent})");
+            // At V=1, the base and input tangent are the same binary64
+            // number. Cancel them analytically, including for subnormals.
+            let value = scale.powf(0.001);
+            let slope = 0.001 * value;
+            check(&expr, &[(1., value, slope)]);
+            check(&format!("ddx({expr},V(p))"), &[(1., slope, -0.999 * slope)]);
+        }
+    }
+    check("pow(1e-310*V(p),0.5)", &[(1., 1e-155, 0.5e-155)]);
+    check("pow(1e-200+V(p),2.0)*1e200", &[(0., 0., 2.)]);
+    check("pow(V(p),2.0)", &[(0., 0., 0.), (-1., 1., -2.)]);
+}
+
+#[test]
+fn hypot_retains_disparate_coordinates_before_rescaling() {
+    for args in ["1e-200+1e300*V(p),1e130", "1e130,1e-200+1e300*V(p)"] {
+        check(&format!("1e30*(hypot({args})-1e130)"), &[(0., 0., 1.)]);
+    }
+    check(
+        "1e200*(hypot(1e-200+1e200*V(p),1e200)-1e200)",
+        &[(0., 0., 1.)],
+    );
+    check(
+        "hypot(1e-200+1e200*(V(p)-1.0),1e150)",
+        &[(1., 1e150, 1e-150)],
+    );
+    check(
+        "ddx(hypot(1e-200+1e200*V(p),1e200),V(p))>0 ? V(p) : 2*V(p)",
+        &[(0., 0., 1.)],
+    );
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    check(
+        "ddx(hypot(1.0,V(p)),V(p))",
+        &[(1., k, k / 2.), (-1., -k, k / 2.)],
+    );
+    let tiny = f64::from_bits(1);
+    check(
+        "hypot(V(p),V(p))",
+        &[
+            (tiny, tiny, 2. * k),
+            (1e308, 1e308_f64.hypot(1e308), 2. * k),
+        ],
+    );
+}
+
+#[test]
+fn saturated_tanh_carries_tangents_before_squaring() {
+    for (bias, gain, outer) in [
+        (380.0_f64, 1e300, 1e30),
+        (-380., 1e300, 1e30),
+        (400., 1e100, 1e247),
+        (425., 1e100, 1e270),
+        (350., 1e300, 1e30),
+        (710., 1e308, 1e300),
+    ] {
+        let slope = gain / bias.cosh() / bias.cosh();
+        let f = format!("tanh({bias:e}+{gain:e}*V(p))");
+        check(
+            &format!("{outer:e}*({f}-({:e}))", bias.signum()),
+            &[(0., 0., outer * slope)],
+        );
+        if bias.abs() < 700. {
+            check(
+                &format!("ddx({f},V(p))"),
+                &[(0., slope, -2.0 * bias.tanh() * slope * gain)],
+            );
+        }
+    }
+    let slope = 1e100 / 400.0_f64.cosh() / 400.0_f64.cosh();
+    check("tanh(1e100*(V(p)-1.0)+400.0)", &[(1., 1., slope)]);
+    check(
+        "1e300*tanh(1e100*(V(p)-1.0)+400.0)",
+        &[(1., 1e300, slope * 1e300)],
+    );
+    check(
+        "ddx(tanh(V(p)),V(p))",
+        &[(0., 1., 0.), (1e-20, 1., -2e-20), (-1e-20, 1., 2e-20)],
+    );
+}
+
+#[test]
+fn atan2_avoids_overflow_in_normalized_cross_products() {
+    use std::f64::consts::{FRAC_PI_4, PI};
+    for args in [
+        "1e308*V(p),1e308*(2.0-V(p))",
+        "1e308*(V(p)-1.0)+1e308,1e308*(1.0-V(p))+1e308",
+        "V(p),2.0-V(p)",
+    ] {
+        let f = format!("atan2({args})");
+        check(&f, &[(1., FRAC_PI_4, 1.)]);
+        check(&format!("ddx({f},V(p))"), &[(1., 1., 0.)]);
+    }
+    check("atan2(1e308*V(p),1e308*V(p))", &[(1., FRAC_PI_4, 0.)]);
+    check(
+        "atan2(V(p),-1.0)",
+        &[
+            (0., PI, -1.),
+            (-0., -PI, -1.),
+            (1., 3. * FRAC_PI_4, -0.5),
+            (-1., -3. * FRAC_PI_4, -0.5),
+        ],
+    );
+    check(
+        "ddx(atan2(V(p),-1.0),V(p))",
+        &[(1., -0.5, 0.5), (-1., -0.5, -0.5)],
+    );
+}
+
+#[test]
+fn tiny_literal_scales_rescue_a_finite_sum_of_tangents() {
+    let f = "1e-308*(1e308*V(p)*(V(p)-1.0)+1e308*(V(p)-1.0))";
+    check(f, &[(1., 0., 2.)]);
+    check(
+        "1e-308*(1e308*(V(p)-1.0)-1e308*(1.0-V(p)))",
+        &[(1., 0., 2.)],
+    );
+    check(
+        "(1e308*(1.0-V(p))+1e308*(1.0-V(p)))*1e-308",
+        &[(1., 0., -2.)],
+    );
+    check("1e-308*(1e308*V(p)-1e308*V(p))", &[(1., 0., 0.)]);
+    check("1e-308*(1e-200*V(p)+1e-200*V(p))", &[(1., 0., 0.)]);
+    check(
+        "V(p)>0.0 ? 1e-308*(1e308*V(p)+1e308*V(p)) : V(p)",
+        &[(-1., -1., 1.)],
+    );
+    let model = DeviceFixture::compile(
+        "module huge(p); inout p; electrical p; analog I(p)<+1e308*(V(p)-1.0)+1e308*(V(p)-1.0); endmodule",
+    );
+    let mut device = model.device("X", &[1]);
+    device.begin_analysis(0);
+    device.update_voltages(&[1.]);
+    assert!(device.try_stamp(&[1.], |_, _, _| {}, |_, _| {}).is_err());
+}
+
+#[test]
+fn ordinary_scaled_sum_keeps_add_then_multiply_rounding() {
+    let model = DeviceFixture::compile(
+        "module rounding(p); inout p; electrical p; analog I(p)<+1e-308*(6e305*V(p)+1e307*V(p)); endmodule",
+    );
+    let mut device = model.device("X", &[1]);
+    device.begin_analysis(0);
+    let (scale, a, b) = (1e-308_f64, 6e305, 1e307);
+    let expected = scale * (a + b);
+    assert_ne!(expected, scale * a + scale * b);
+    device.update_voltages(&[1.]);
+    assert_eq!(device.try_evaluate().unwrap()[0], expected);
+    let mut g = 0.;
+    device
+        .try_stamp(&[1.], |_, _, v| g += v, |_, _| {})
+        .unwrap();
+    assert_eq!(g, expected);
 }

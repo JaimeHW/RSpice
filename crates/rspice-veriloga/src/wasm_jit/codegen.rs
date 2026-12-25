@@ -180,6 +180,15 @@ pub(crate) struct WasmAssignmentKernel {
     pub(crate) assignments: Vec<WasmAssignment>,
 }
 
+/// A reusable value is held in a local until its last store in this stamp.
+/// Public scalar exports keep their original identities and indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JacobianValue {
+    Call(u32),
+    Save { entry: u32, local: u32 },
+    Reuse(u32),
+}
+
 /// One stamp's work inside a fused kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WasmKernelStamp {
@@ -191,7 +200,8 @@ pub(crate) struct WasmKernelStamp {
     /// This stamp's Jacobian outputs that are not always zero: the place of
     /// each in the flattened array, which holds zeros, and the scalar entry
     /// producing it.
-    pub(crate) jacobian_entries: Vec<(u32, u32)>,
+    pub(super) jacobian_entries: Vec<(u32, JacobianValue)>,
+    pub(super) shared_locals: u32,
 }
 
 /// A driver that evaluates a whole model in one call.
@@ -874,7 +884,20 @@ fn encode_fused_kernel(
             kernel.assignment_kernel
         )));
     }
-    let mut body = WasmBody::new([(KERNEL_I32_LOCAL_COUNT, ValType::I32), (1, ValType::F64)]);
+    let shared = if kernel.with_jacobians {
+        kernel
+            .stamps
+            .iter()
+            .map(|s| s.shared_locals)
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut body = WasmBody::new([
+        (KERNEL_I32_LOCAL_COUNT, ValType::I32),
+        (1 + shared, ValType::F64),
+    ]);
     debug_assert_eq!(KERNEL_VALUE_LOCAL, 1 + KERNEL_I32_LOCAL_COUNT);
     emit_frame_guard(&mut body);
     emit_clear_error_status(&mut body);
@@ -944,8 +967,27 @@ fn encode_fused_kernel(
         }
 
         if kernel.with_jacobians {
-            for (output, entry) in stamp.jacobian_entries.iter().copied() {
-                emit_value_entry_call(&mut body, entry, scalar_count)?;
+            for (output, source) in stamp.jacobian_entries.iter().copied() {
+                match source {
+                    JacobianValue::Call(entry) => {
+                        emit_value_entry_call(&mut body, entry, scalar_count)?
+                    }
+                    JacobianValue::Save { entry, local } => {
+                        emit_value_entry_call(&mut body, entry, scalar_count)?;
+                        emit_frame_f64_load(&mut body, FRAME_RESULT_OFFSET);
+                        body.instruction(&WasmInstruction::LocalSet(
+                            KERNEL_VALUE_LOCAL + 1 + local,
+                        ));
+                    }
+                    JacobianValue::Reuse(local) => {
+                        // Preserve the frame result left by the omitted call.
+                        body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
+                        body.instruction(&WasmInstruction::LocalGet(
+                            KERNEL_VALUE_LOCAL + 1 + local,
+                        ));
+                        body.instruction(&WasmInstruction::F64Store(f64_mem(FRAME_RESULT_OFFSET)));
+                    }
+                }
                 emit_f64_array_store(&mut body, JACOBIANS, output, &|body| {
                     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
                     body.instruction(&WasmInstruction::F64Load(f64_mem(FRAME_RESULT_OFFSET)));

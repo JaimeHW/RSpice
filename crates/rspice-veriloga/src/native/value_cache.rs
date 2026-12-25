@@ -132,6 +132,100 @@ pub(crate) fn native_op_hash(op: NativeOp, operands: impl IntoIterator<Item = us
 }
 
 fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
+    // Exact equality still decides every hit. Avoid formatting text in
+    // the hot SSA and postfix paths, including for IEEE payloads.
+    use NativeOp::*;
+    std::mem::discriminant(&op).hash(hasher);
+    match op {
+        Const(x) | AddConst(x) | SubConst(x) | MulConst(x) | DivConst(x) | SubFromConst(x)
+        | DivFromConst(x) => return x.to_bits().hash(hasher),
+        LoadParam(i)
+        | LoadParamGiven(i)
+        | LoadPortConnected(i)
+        | LoadCurrent(i)
+        | LoadPriorCurrent(i)
+        | LoadInternalVoltage(i)
+        | LoadVariable(i)
+        | LoadBranchUnknown(i)
+        | LoadPreludeSlot(i)
+        | LoadEvaluationState(i)
+        | StoreVariable(i)
+        | StorePreludeSlot(i)
+        | SumProductsDiv(i)
+        | TableLookup(i)
+        | LimitState(i)
+        | LimiterPrevious(i)
+        | LimiterStore(i)
+        | LaplaceState(i)
+        | LaplaceStateDerivative(i)
+        | TimerState(i)
+        | TransitionState(i)
+        | TransitionStateDerivative(i)
+        | SlewState(i)
+        | SlewStateDerivative(i)
+        | AbsDelayState(i)
+        | AbsDelayStateMax(i)
+        | AbsDelayStateDerivative(i)
+        | AbsDelayStateDerivativeMax(i)
+        | AbsDelayStateMixedDerivative(i)
+        | AbsDelayStateMixedDerivativeMax(i)
+        | CrossState(i)
+        | AboveState(i)
+        | LastCrossingState(i)
+        | DdtState(i)
+        | DdtDerivativeState(i)
+        | IdtState(i)
+        | IdtModState(i)
+        | IdtDerivativeState(i)
+        | IdtModDerivativeState(i) => return i.hash(hasher),
+        CompareConst(kind, x) => return (kind as u8, x.to_bits()).hash(hasher),
+        ExtremumConst(kind, x) | ExtremumConstLhs(kind, x) => {
+            return (kind as u8, x.to_bits()).hash(hasher);
+        }
+        Compare(kind) => return (kind as u8).hash(hasher),
+        Extremum(kind) => return (kind as u8).hash(hasher),
+        Logical(kind) => return (kind as u8).hash(hasher),
+        LogicalConst(kind, x) => return (kind as u8, x).hash(hasher),
+        UnaryMath(kind) => return (kind as u8).hash(hasher),
+        BinaryMath(kind) => return (kind as u8).hash(hasher),
+        LoadVoltage { pos, neg } => {
+            for node in [pos, neg] {
+                use super::expr::VoltageNode;
+                std::mem::discriminant(&node).hash(hasher);
+                if let VoltageNode::Internal(i) | VoltageNode::Terminal(i) = node {
+                    i.hash(hasher);
+                }
+            }
+            return;
+        }
+        Add
+        | Sub
+        | Mul
+        | Div
+        | Neg
+        | Abs
+        | Square
+        | Sqrt
+        | IfElse
+        | ProductRatio
+        | CheckedValue
+        | DiscreteValue
+        | LoadTemperature
+        | LoadThermalVoltage
+        | LoadThermalVoltagePerKelvin
+        | LoadTime
+        | LoadMfactor
+        | IntegerCast
+        | IdtJacobian
+        | WhiteNoise
+        | FlickerNoise
+        | LoadEvaluationStateDyn
+        | AnalogTasksEnabled
+        | AnalogTaskGuard
+        | RecordAnalogCounter => return,
+        // The remaining composite layouts keep the full diagnostic key.
+        _ => {}
+    }
     struct HashWriter<'a>(&'a mut DefaultHasher);
 
     impl std::fmt::Write for HashWriter<'_> {

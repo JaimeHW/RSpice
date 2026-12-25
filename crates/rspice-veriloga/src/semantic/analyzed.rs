@@ -230,6 +230,9 @@ pub struct AnalyzedModule {
     /// the value the coupled trial's digital activity settled; every other
     /// discrete input reads its left limit during a transient trial.
     pub discrete_event_reads: Vec<usize>,
+    /// (event-read slot, triggering digital flag slots). Independent analog
+    /// controls read the settled bank and have no entry here.
+    pub discrete_event_captures: Vec<(usize, Vec<usize>)>,
 }
 
 /// One digital event an analog event control waits on: an edge, or a change

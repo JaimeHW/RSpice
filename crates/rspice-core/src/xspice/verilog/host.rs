@@ -83,7 +83,7 @@ use repetition::{REPETITION_SUSPICION, RepetitionSearch};
 
 use rspice_veriloga::canonical_ir::digital_value::DigitalEventCount;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     sync::Arc,
 };
@@ -1772,6 +1772,8 @@ impl DigitalHost {
         let bound = self.instant_of(tick);
         let resolution = self.resolution;
         let mut search = RepetitionSearch::default();
+        let mut returns = VecDeque::new();
+        let mut triggered = Vec::new();
         loop {
             // The participant's own time base, not the event clock's: it is
             // assembling a continuous candidate, and the only instant it has a
@@ -1803,6 +1805,16 @@ impl DigitalHost {
                         physical_seconds,
                     })?;
                     self.resume_analog_waiters(tick)?;
+                } else if self.return_analog_events(
+                    tick,
+                    physical_seconds,
+                    participant,
+                    &mut triggered,
+                    &mut returns,
+                )? {
+                    // Subscribers and any further blocking feedback are
+                    // ordinary Active work, subject to the same delta limit.
+                    self.dispatch(tick)?;
                 } else if !self.promote_region(tick, bound)? {
                     // Every region of the step has drained: the value change
                     // dump records what the step left (IEEE 1364-2005 section
@@ -1934,6 +1946,51 @@ impl DigitalHost {
         })
     }
 
+    /// An explicit analog edge is a synchronization point in the current
+    /// Active region. Return one assignment at a time so a subscriber can
+    /// re-arm between occurrences. Finish this group before sampling an
+    /// edge that a subscriber itself raised.
+    fn return_analog_events(
+        &mut self,
+        tick: u64,
+        physical_seconds: f64,
+        participant: &mut (impl DigitalActiveParticipant + ?Sized),
+        triggered: &mut Vec<usize>,
+        returns: &mut VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<bool, DigitalRunError> {
+        if returns.is_empty() {
+            triggered.clear();
+            super::mixed::digital_edges::AnalogEdgeLatch::finish_active(
+                &mut self.store,
+                tick,
+                triggered,
+            );
+            if triggered.is_empty() {
+                return Ok(false);
+            }
+            participant.return_explicit_events(
+                &DigitalActiveExchange {
+                    host: ExchangeHost::Owned(self),
+                    tick,
+                    physical_seconds,
+                },
+                triggered,
+                returns,
+            )?;
+        }
+        let Some(group) = returns.pop_front() else {
+            return Ok(false);
+        };
+        self.store.clear_analog_variables();
+        DigitalActiveExchange {
+            host: ExchangeHost::Owned(self),
+            tick,
+            physical_seconds,
+        }
+        .force_signals(&group)?;
+        Ok(true)
+    }
+
     /// Promote the earliest non-empty region after the active one.
     ///
     /// Returns whether anything moved. Regions are walked in
@@ -1941,7 +1998,6 @@ impl DigitalHost {
     /// one is promoted, so a nonblocking update scheduled by an inactive-region
     /// process still lands after every process in the slot has run.
     fn promote_region(&mut self, tick: u64, at: Instant) -> Result<bool, DigitalRunError> {
-        super::mixed::digital_edges::AnalogEdgeLatch::finish_active(&mut self.store);
         self.set_event_clock(tick, None)?;
         for region in DigitalSchedulingRegion::ORDERED {
             let mut promoted = false;
@@ -1993,6 +2049,8 @@ impl DigitalHost {
             }
 
             if promoted {
+                #[cfg(test)]
+                super::mixed::trace::record(tick, || format!("promoted {}", region.name()));
                 return Ok(true);
             }
         }
@@ -2103,6 +2161,19 @@ impl DigitalHost {
     /// next. A thread that reaches `disable` goes on once the kernel has
     /// carried it out, without yielding (IEEE 1364-2005 section 10.3).
     fn run_process(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
+        #[cfg(test)]
+        super::mixed::trace::record(tick, || {
+            let process = self.slots[index].process;
+            format!(
+                "Active process={process} source={:?} statement={:?} resume={:?}",
+                self.plan.processes[process].origin,
+                self.plan.processes[process].span,
+                self.slots[index]
+                    .resume
+                    .as_ref()
+                    .map(|resume| (resume.block(), resume.analog_instruction()))
+            )
+        });
         let mut rounds: u64 = 0;
         loop {
             self.run_activation(index, tick)?;
@@ -2354,6 +2425,17 @@ impl DigitalHost {
                         unreachable!("interpreter emits a single repeat control")
                     }
                     DigitalWaitRequest::Expressions(wait) => {
+                        #[cfg(test)]
+                        for &signal in wait.dependencies() {
+                            super::mixed::trace::record(tick, || {
+                                let process = &self.plan.processes[self.slots[index].process];
+                                let signal = &self.plan.signals[usize::from(signal)];
+                                format!(
+                                    "Active dependency={} reason=expression process={index} source={:?} declaration={:?}",
+                                    signal.name, process.origin, signal.span
+                                )
+                            });
+                        }
                         let token = self.store.register_expression_wait(wait, remaining);
                         self.bind_wait_frame(index, token);
                         self.expression_processes.insert(token, index);
@@ -2361,6 +2443,27 @@ impl DigitalHost {
                         Ok(())
                     }
                     DigitalWaitRequest::Event(terms) => {
+                        #[cfg(test)]
+                        for term in &terms {
+                            super::mixed::trace::record(tick, || {
+                                let process = &self.plan.processes[self.slots[index].process];
+                                let signal = &self.plan.signals[usize::from(term.signal)];
+                                let origin = process
+                                    .static_sensitivity
+                                    .as_ref()
+                                    .filter(|s| s.terms == terms)
+                                    .map(|s| &s.origin);
+                                let reason = match origin {
+                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Explicit) => "explicit",
+                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Implicit) => "wildcard",
+                                    None => "procedural wait",
+                                };
+                                format!(
+                                    "Active dependency={} reason={reason} edge={:?} process={index} source={:?} declaration={:?}",
+                                    signal.name, term.edge, process.origin, signal.span
+                                )
+                            });
+                        }
                         self.slots[index].remaining_events = remaining;
                         // Every procedural event control starts waiting when
                         // execution reaches it, including the back edge of an
@@ -2478,6 +2581,14 @@ impl DigitalHost {
             // can run and resubscribe. A queued slot no longer satisfies a wait.
             let mut other_nets = BTreeSet::new();
             for (position, transition) in drained.iter().enumerate() {
+                #[cfg(test)]
+                super::mixed::trace::record(tick, || {
+                    format!(
+                        "trigger {} {transition:?} source={:?}",
+                        self.plan.signals[usize::from(transition.signal)].name,
+                        self.plan.signals[usize::from(transition.signal)].span
+                    )
+                });
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
                     if let Some(index) = self.expression_processes.remove(&token) {
                         self.queue_ready(index, tick)?;

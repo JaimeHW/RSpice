@@ -1,0 +1,16 @@
+`timescale 1ns/1ps
+module sample(p);
+ inout p; electrical p;
+ reg clk, clk2, d;
+ real q;
+ integer data = 0;
+ initial begin clk=0; clk2=0; d=0; #1 clk=1; d<=1; clk2<=1; end
+ always @(q) begin
+   data=data*10+q;
+   $display("q=%g d=%b data=%d",q,d,data);
+ end
+ analog begin
+   @(posedge clk or posedge clk2) begin q=1.0+d; $display("sample=%g",q); end
+   I(p)<+(V(p)-data)/1000;
+ end
+endmodule

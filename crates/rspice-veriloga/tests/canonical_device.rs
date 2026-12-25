@@ -8698,6 +8698,7 @@ pub mod runtime {
     }
 
     impl GeneratedStamper<'_> {
+        pub fn non_finite_contribution(&self) -> Option<&'static str> { None }
         pub fn stamp_current_sparse_local<const NODE_COUNT: usize, const BRANCH_COUNT: usize>(
             &mut self,
             _pos: Option<usize>,

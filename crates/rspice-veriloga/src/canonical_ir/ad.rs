@@ -626,14 +626,7 @@ fn resolve_ddx_primal_with_control(
         // Even a report-only readback needs its inner readbacks materialized.
         // Its outermost derivative can still use the ordinary packed pass.
         let second_order = match second_order_roots {
-            Some(roots) => {
-                let mut roots = roots.to_vec();
-                roots.extend(resolved.values.iter().filter_map(|value| match value.kind {
-                    CfgValueKind::Ddx { value, .. } => Some(value),
-                    _ => None,
-                }));
-                ancestors_of(&resolved, &roots)
-            }
+            Some(roots) => derivative_ancestors(&resolved, roots),
             None => vec![true; resolved.values.len()],
         };
         let reaches =
@@ -700,41 +693,47 @@ fn resolve_ddx_primal_with_control(
     }
 }
 
+/// A readback used only in a report or a predicate still needs its
+/// operand's derivatives, independent of which rows the solver stamps.
+fn derivative_ancestors(function: &CfgFunction, roots: &[ValueId]) -> Vec<bool> {
+    let mut roots = roots.to_vec();
+    roots.extend(function.values.iter().filter_map(|value| match value.kind {
+        CfgValueKind::Ddx { value, .. } => Some(value),
+        _ => None,
+    }));
+    ancestors_of(function, &roots)
+}
+
 /// Values whose primals can reach one of `roots`. Merge inputs participate in
 /// the walk, so a `ddx` selected by a conditional equation is still recognized
 /// as stamp-relevant.
 fn ancestors_of(function: &CfgFunction, roots: &[ValueId]) -> Vec<bool> {
     let incoming = incoming_arguments(function);
     let mut ancestors = vec![false; function.values.len()];
-    for root in roots {
-        if let Some(slot) = ancestors.get_mut(usize::from(*root)) {
+    let mut pending = Vec::with_capacity(roots.len());
+    for &root in roots {
+        if let Some(slot) = ancestors.get_mut(usize::from(root))
+            && !*slot
+        {
             *slot = true;
+            pending.push(root);
         }
     }
-    loop {
-        let mut changed = false;
-        for value in function.values.iter().rev() {
-            if !ancestors[usize::from(value.id)] {
-                continue;
+    // Walk each reachable definition once, including merge back-edges.
+    while let Some(id) = pending.pop() {
+        let dependencies = match &function.value(id).kind {
+            CfgValueKind::BlockParameter => incoming.get(&id).cloned().unwrap_or_default(),
+            kind => kind.operands(),
+        };
+        for dependency in dependencies {
+            let slot = &mut ancestors[usize::from(dependency)];
+            if !*slot {
+                *slot = true;
+                pending.push(dependency);
             }
-            let dependencies = match &value.kind {
-                CfgValueKind::BlockParameter => {
-                    incoming.get(&value.id).cloned().unwrap_or_default()
-                }
-                kind => kind.operands(),
-            };
-            for dependency in dependencies {
-                let slot = &mut ancestors[usize::from(dependency)];
-                if !*slot {
-                    *slot = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            return ancestors;
         }
     }
+    ancestors
 }
 
 /// Directional shadows are needed only on paths feeding a `ddx` operand. A
@@ -910,12 +909,38 @@ fn ddx_direction_liveness(
     }
 }
 
+/// Match just one add/subtract under a tiny literal multiplier. Restrict
+/// this to derivative values so the user's primal order stays unchanged.
+fn scaled_pair(
+    values: &[CfgValue],
+    input: ValueId,
+    scalar: ValueId,
+) -> Option<(ValueId, ValueId, f64, f64)> {
+    let CfgValueKind::RealConstant(scale) = values[usize::from(scalar)].kind else {
+        return None;
+    };
+    let doubled = crate::derivative_rules::split_sum_scale(scale)?;
+    let (op, left, right) = match values[usize::from(input)].kind {
+        CfgValueKind::Binary { op, left, right } | CfgValueKind::LaneBinary { op, left, right } => {
+            (op, left, right)
+        }
+        _ => return None,
+    };
+    let sign = match op {
+        CfgBinaryOp::Add => 1.0,
+        CfgBinaryOp::Sub => -1.0,
+        _ => return None,
+    };
+    Some((left, right, sign, doubled))
+}
+
 /// Normalize homogeneous functions without squaring or summing raw operands.
 /// The positive scale is arbitrary: holding it fixed under differentiation
 /// preserves every derivative order and avoids cancelling abs/max derivatives.
 fn normalized_coordinates(
     left: ValueId,
     right: ValueId,
+    norm_one: Option<ValueId>,
     mut emit: impl FnMut(CfgValueKind) -> ValueId,
 ) -> (ValueId, ValueId, ValueId) {
     let left_abs = emit(CfgValueKind::Unary {
@@ -931,6 +956,29 @@ fn normalized_coordinates(
         left: left_abs,
         right: right_abs,
     });
+    // Angle slopes need a bounded sum of squares. For a norm, hypot
+    // already handles that. Use the median of |a|, |b|, 1 so neither
+    // coordinate can vanish during normalization and even subnormal
+    // or near-overflow pairs have a representable, normal radius.
+    let scale = if let Some(one) = norm_one {
+        let smaller = emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Min,
+            left: left_abs,
+            right: right_abs,
+        });
+        let floor = emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Max,
+            left: smaller,
+            right: one,
+        });
+        emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Min,
+            left: scale,
+            right: floor,
+        })
+    } else {
+        scale
+    };
     let scale = emit(CfgValueKind::Unary {
         op: CfgUnaryOp::FreezeDerivative,
         input: scale,
@@ -1449,8 +1497,21 @@ impl<'a> ScalarDdxBuilder<'a> {
                         },
                     ));
                 }
-                // atan uses two divisions by hypot(1,x). Carry the tangent
-                // into the first before the squared denominator can overflow.
+                // Carry the tangent into the first factor. Squaring first
+                // can overflow hypot(1,x) or underflow sech(x).
+                if *op == CfgUnaryOp::Tanh {
+                    // This expression will be differentiated again. Split
+                    // dx across the two factors so d(dx*sech) cannot
+                    // overflow before the remaining sech rescales it.
+                    let abs = self.push_unary(CfgUnaryOp::Abs, derivative);
+                    let gain = self.push_binary(CfgBinaryOp::Max, abs, self.one);
+                    let root = self.push_unary(CfgUnaryOp::Sqrt, gain);
+                    let scale = self.push_unary(CfgUnaryOp::FreezeDerivative, root);
+                    let reduced = self.push_binary(CfgBinaryOp::Div, derivative, scale);
+                    let first = self.push_binary(CfgBinaryOp::Mul, reduced, factor);
+                    let second = self.push_binary(CfgBinaryOp::Mul, scale, factor);
+                    return Some(self.push_binary(CfgBinaryOp::Mul, first, second));
+                }
                 let term = self.push_binary(action, derivative, factor);
                 if *op == CfgUnaryOp::Atan {
                     Some(self.push_binary(action, term, factor))
@@ -1793,6 +1854,23 @@ impl<'a> ScalarDdxBuilder<'a> {
         }
     }
 
+    fn scale_tangent(&mut self, input: ValueId, scalar: ValueId) -> ValueId {
+        let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
+            return self.push_binary(CfgBinaryOp::Mul, input, scalar);
+        };
+        let sign = self.constant(sign);
+        let divisor = self.constant(2.0);
+        let half = self.push(
+            CfgValueType::Real,
+            CfgValueKind::SumProductsDiv {
+                terms: vec![(a, self.one), (b, sign)],
+                divisor,
+            },
+        );
+        let scale = self.constant(doubled);
+        self.push_binary(CfgBinaryOp::Mul, half, scale)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn binary_rule(
         &mut self,
@@ -1822,8 +1900,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                     let second = self.push_binary(CfgBinaryOp::Mul, b, left);
                     Some(self.push_binary(CfgBinaryOp::Add, first, second))
                 }
-                (Some(a), None) => Some(self.push_binary(CfgBinaryOp::Mul, a, right)),
-                (None, Some(b)) => Some(self.push_binary(CfgBinaryOp::Mul, b, left)),
+                (Some(a), None) => Some(self.scale_tangent(a, right)),
+                (None, Some(b)) => Some(self.scale_tangent(b, left)),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
@@ -1859,12 +1937,12 @@ impl<'a> ScalarDdxBuilder<'a> {
                         let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                         return self.push_binary(CfgBinaryOp::Div, derivative, scaled);
                     }
-                    // This scalar result will itself be differentiated.
-                    // For b<1, form b*u^b*du/u rather than differentiating
-                    // u^(b-1) into u^(b-2). The latter loses finite curvature
-                    // at extreme biases. Keep the ordinary packed rule cheap.
                     let (exponent, divisor) = match self.values[usize::from(right)].kind {
-                        CfgValueKind::RealConstant(b) if b < 1.0 => (right, base),
+                        CfgValueKind::RealConstant(b)
+                            if crate::derivative_rules::power_uses_ratio(b) =>
+                        {
+                            (right, base)
+                        }
                         CfgValueKind::RealConstant(_) => {
                             let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                             let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
@@ -1944,47 +2022,52 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let flat = self.flat_path(left, lane).both(self.flat_path(right, lane));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);
-                let from_left = d_left.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, left, magnitude);
-                    self.push_binary(CfgBinaryOp::Mul, derivative, factor)
-                });
-                let from_right = d_right.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, right, magnitude);
-                    self.push_binary(CfgBinaryOp::Mul, derivative, factor)
-                });
-                match (from_left, from_right) {
-                    (Some(left), Some(right)) => {
-                        Some(self.push_binary(CfgBinaryOp::Add, left, right))
-                    }
-                    (Some(only), None) | (None, Some(only)) => Some(only),
-                    (None, None) => None,
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dl) = d_left {
+                    terms.push((dl, left));
                 }
+                if let Some(dr) = d_right {
+                    terms.push((dr, right));
+                }
+                Some(self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::SumProductsDiv {
+                        terms,
+                        divisor: magnitude,
+                    },
+                ))
             }
             CfgBinaryOp::Atan2 => {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
-                let numerator = match (d_left, d_right) {
-                    (Some(a), Some(b)) => {
-                        let a = self.push_binary(CfgBinaryOp::Mul, a, right);
-                        let b = self.push_binary(CfgBinaryOp::Mul, b, left);
-                        self.push_binary(CfgBinaryOp::Sub, a, b)
-                    }
-                    (Some(a), None) => self.push_binary(CfgBinaryOp::Mul, a, right),
-                    (None, Some(b)) => {
-                        let b = self.push_binary(CfgBinaryOp::Mul, b, left);
-                        self.push_unary(CfgUnaryOp::Neg, b)
-                    }
-                    (None, None) => return None,
-                };
+                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
+                // The normalized coordinates have magnitude <= 1, but the
+                // difference of two finite products can still overflow.
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dy) = d_left {
+                    terms.push((dy, right));
+                }
+                if let Some(dx) = d_right {
+                    let negative = self.push_unary(CfgUnaryOp::Neg, left);
+                    terms.push((dx, negative));
+                }
                 let left_square = self.push_binary(CfgBinaryOp::Mul, left, left);
                 let right_square = self.push_binary(CfgBinaryOp::Mul, right, right);
                 let denominator = self.push_binary(CfgBinaryOp::Add, left_square, right_square);
-                let normalized = self.push_binary(CfgBinaryOp::Div, numerator, denominator);
+                let normalized = self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::SumProductsDiv {
+                        terms,
+                        divisor: denominator,
+                    },
+                );
                 Some(self.push_binary(CfgBinaryOp::Div, normalized, scale))
             }
             CfgBinaryOp::Eq
@@ -2073,11 +2156,30 @@ impl<'a> ScalarDdxBuilder<'a> {
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
                 let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
-                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
+                // sech(x) = exp(-|x|) * (1 + |tanh(x)|). Even after tanh
+                // rounds to one, the exponential retains the slope.
+                let negative = self.push_unary(CfgUnaryOp::Neg, magnitude);
+                let decay = self.push_unary(CfgUnaryOp::Exp, negative);
+                let value = self.push_unary(CfgUnaryOp::Tanh, input);
+                let absolute = self.push_unary(CfgUnaryOp::Abs, value);
+                let weight = self.push_binary(CfgBinaryOp::Add, self.one, absolute);
+                let tail = self.push_binary(CfgBinaryOp::Mul, decay, weight);
+                // A subsequent derivative of the product cancels at small x.
+                // Preserve sinh(x) there, keeping cosh bounded if both
+                // operands of the select execute.
+                let x = self.push_binary(CfgBinaryOp::Min, magnitude, self.one);
                 let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
-                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
-                self.push_binary(CfgBinaryOp::Mul, sech, sech)
+                let near = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
+                let small =
+                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Le, magnitude, self.one);
+                self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::Select {
+                        condition: small,
+                        then_value: near,
+                        else_value: tail,
+                    },
+                )
             }
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {
                 let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
@@ -2356,7 +2458,13 @@ fn differentiate_with_control_for_optional_roots(
     let resolved = resolve_ddx_primal_with_control(function, roots, control)?;
     let live = lane_liveness_with_control(&resolved, lanes, control)
         .map_err(DifferentiationError::Cancelled)?;
-    let mut builder = AdBuilder::new(&resolved, lanes, &live, control)
+    // The generated stamp requests only a subset of derivatives. Leave
+    // the primal graph and its checked operations intact. An additional
+    // backward walk is not worthwhile for small graphs.
+    let needed = roots
+        .filter(|_| resolved.values.len() >= 256)
+        .map(|roots| derivative_ancestors(&resolved, roots));
+    let mut builder = AdBuilder::new(&resolved, lanes, &live, needed.as_deref(), control)
         .map_err(DifferentiationError::Cancelled)?;
     builder
         .add_block_parameters(control)
@@ -2437,6 +2545,7 @@ impl<'a> AdBuilder<'a> {
         source: &'a CfgFunction,
         lanes: &[AdSeed],
         live: &LaneLiveness,
+        needed: Option<&[bool]>,
         control: &dyn PipelineControl,
     ) -> Result<Self, PipelineCancelled> {
         let mut values = source.values.clone();
@@ -2471,7 +2580,7 @@ impl<'a> AdBuilder<'a> {
                 check_cancelled(control)?;
             }
             let value = ValueId::from(index);
-            if live.is_empty(value) {
+            if live.is_empty(value) || needed.is_some_and(|mask| !mask[index]) {
                 continue;
             }
             let lanes: Vec<u32> = live
@@ -2489,7 +2598,10 @@ impl<'a> AdBuilder<'a> {
             if ordinal.is_multiple_of(1024) {
                 check_cancelled(control)?;
             }
-            let shape = builder.target[usize::from(value)].expect("a seed carries its own lane");
+            let Some(shape) = builder.target[usize::from(value)] else {
+                // This seed reaches no requested derivative.
+                continue;
+            };
             let seed = builder.splat(1.0, shape);
             builder.derivatives[usize::from(value)] = Some(seed);
         }
@@ -2820,10 +2932,10 @@ impl<'a> AdBuilder<'a> {
                     let scale = self.constant(std::f64::consts::LOG10_E);
                     return self.sum_products_div(vec![(derivative, scale)], factor, target);
                 }
-                // atan uses two divisions by hypot(1,x). Carry the tangent
-                // into the first before the squared denominator can overflow.
+                // Carry the tangent into the first factor. Squaring first
+                // can overflow hypot(1,x) or underflow sech(x).
                 let term = self.lane_scalar(action, derivative, factor);
-                if *op == CfgUnaryOp::Atan {
+                if matches!(op, CfgUnaryOp::Atan | CfgUnaryOp::Tanh) {
                     Some(self.lane_scalar(action, term, factor))
                 } else {
                     Some(term)
@@ -3212,6 +3324,22 @@ impl<'a> AdBuilder<'a> {
         }
     }
 
+    fn scale_tangent(
+        &mut self,
+        input: ValueId,
+        scalar: ValueId,
+        target: ShapeId,
+    ) -> Option<ValueId> {
+        let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
+            return Some(self.scale(input, scalar));
+        };
+        let sign = self.constant(sign);
+        let divisor = self.constant(2.0);
+        let half = self.sum_products_div(vec![(a, self.one), (b, sign)], divisor, target)?;
+        let scale = self.constant(doubled);
+        Some(self.scale(half, scale))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn binary_rule(
         &mut self,
@@ -3245,8 +3373,8 @@ impl<'a> AdBuilder<'a> {
                     let second = self.scale(d_right, left);
                     Some(self.lane_binary(CfgBinaryOp::Add, first, second, target))
                 }
-                (Some(d_left), None) => Some(self.scale(d_left, right)),
-                (None, Some(d_right)) => Some(self.scale(d_right, left)),
+                (Some(d_left), None) => self.scale_tangent(d_left, right, target),
+                (None, Some(d_right)) => self.scale_tangent(d_right, left, target),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
@@ -3275,13 +3403,13 @@ impl<'a> AdBuilder<'a> {
                             let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                             return Some(self.lane_scalar(CfgBinaryOp::Div, d_left, scaled));
                         }
-                        CfgValueKind::RealConstant(b) if b < 0.0 => (right, base),
-                        CfgValueKind::RealConstant(b) => {
-                            let reduced = if b == 0.0 {
-                                right
-                            } else {
-                                self.push_binary(CfgBinaryOp::Sub, right, self.one)
-                            };
+                        CfgValueKind::RealConstant(b)
+                            if crate::derivative_rules::power_uses_ratio(b) =>
+                        {
+                            (right, base)
+                        }
+                        CfgValueKind::RealConstant(_) => {
+                            let reduced = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                             let power = self.push_binary(CfgBinaryOp::Pow, base, reduced);
                             let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
                             return Some(self.scale(d_left, factor));
@@ -3347,47 +3475,40 @@ impl<'a> AdBuilder<'a> {
                 let flat = self.flat_path(left).both(self.flat_path(right));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);
-                let from_left = d_left.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, left, magnitude);
-                    self.scale(derivative, factor)
-                });
-                let from_right = d_right.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, right, magnitude);
-                    self.scale(derivative, factor)
-                });
-                match (from_left, from_right) {
-                    (Some(left), Some(right)) => {
-                        Some(self.lane_binary(CfgBinaryOp::Add, left, right, target))
-                    }
-                    (Some(only), None) | (None, Some(only)) => Some(only),
-                    (None, None) => None,
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dl) = d_left {
+                    terms.push((dl, left));
                 }
+                if let Some(dr) = d_right {
+                    terms.push((dr, right));
+                }
+                self.sum_products_div(terms, magnitude, target)
             }
             CfgBinaryOp::Atan2 => {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
-                let numerator = match (d_left, d_right) {
-                    (Some(d_left), Some(d_right)) => {
-                        let from_ordinate = self.scale(d_left, right);
-                        let from_abscissa = self.scale(d_right, left);
-                        self.lane_binary(CfgBinaryOp::Sub, from_ordinate, from_abscissa, target)
-                    }
-                    (Some(d_left), None) => self.scale(d_left, right),
-                    (None, Some(d_right)) => {
-                        let from_abscissa = self.scale(d_right, left);
-                        self.negate(from_abscissa)
-                    }
-                    (None, None) => return None,
-                };
+                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
+                // The normalized coordinates have magnitude <= 1, but the
+                // difference of two finite products can still overflow.
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dy) = d_left {
+                    terms.push((dy, right));
+                }
+                if let Some(dx) = d_right {
+                    let negative = self.push_unary(CfgUnaryOp::Neg, left);
+                    terms.push((dx, negative));
+                }
                 let ordinate = self.push_binary(CfgBinaryOp::Mul, left, left);
                 let abscissa = self.push_binary(CfgBinaryOp::Mul, right, right);
                 let denominator = self.push_binary(CfgBinaryOp::Add, ordinate, abscissa);
-                let normalized = self.lane_scalar(CfgBinaryOp::Div, numerator, denominator);
+                let normalized = self.sum_products_div(terms, denominator, target)?;
                 Some(self.lane_scalar(CfgBinaryOp::Div, normalized, scale))
             }
             CfgBinaryOp::Eq
@@ -3485,11 +3606,14 @@ impl<'a> AdBuilder<'a> {
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
                 let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
-                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
-                let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
-                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
-                self.push_binary(CfgBinaryOp::Mul, sech, sech)
+                // sech(x) = exp(-|x|) * (1 + |tanh(x)|). Even after tanh
+                // rounds to one, the exponential retains the slope.
+                let negative = self.push_unary(CfgUnaryOp::Neg, magnitude);
+                let decay = self.push_unary(CfgUnaryOp::Exp, negative);
+                let value = self.push_unary(CfgUnaryOp::Tanh, input);
+                let absolute = self.push_unary(CfgUnaryOp::Abs, value);
+                let weight = self.push_binary(CfgBinaryOp::Add, self.one, absolute);
+                self.push_binary(CfgBinaryOp::Mul, decay, weight)
             }
             // `1 / sqrt(1 - x²)`, shared with `acos` up to the sign.
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {
@@ -3718,6 +3842,56 @@ fn reverse_postorder(function: &CfgFunction) -> Vec<BlockId> {
 mod tests {
     use super::{LaneLiveness, LaneLivenessStorage};
     use crate::canonical_ir::ValueId;
+
+    #[cfg(feature = "rust-codegen")]
+    #[test]
+    fn stamp_demand_keeps_report_readbacks_without_differentiating_report_only_math() {
+        use crate::canonical_ir::{AdSeed, CfgEvalInputs, CfgModel, evaluate_cfg};
+        let report = (1..=80)
+            .map(|i| format!("tanh(V(q)*{i}.0)"))
+            .collect::<Vec<_>>()
+            .join("+");
+        let source = format!(
+            r#"
+            module dut(p,q); inout p,q; electrical p,q;
+            (* units="A" *) real result;
+            analog begin
+                result = {report};
+                I(p) <+ 2.0*V(p);
+                $bound_step(1.0+ddx(exp(V(q)),V(q)));
+            end
+            endmodule"#
+        );
+        let ir = crate::VerilogACompiler::default()
+            .compile_canonical_ir(&source)
+            .unwrap();
+        let cfg = CfgModel::from_hir(&ir.hir, &ir.mir).unwrap();
+        let lanes = [
+            AdSeed::NodePotential(0.into()),
+            AdSeed::NodePotential(1.into()),
+        ];
+        let full = super::differentiate(&cfg.function, &lanes).unwrap();
+        let Ok(mut sliced) = super::differentiate_with_control_for_roots(
+            &cfg.function,
+            &lanes,
+            &cfg.residuals,
+            &super::NoPipelineControl,
+        ) else {
+            panic!("stamp differentiation failed")
+        };
+        assert!(sliced.function.values.len() < full.function.values.len());
+        let row = sliced.derivative_row(cfg.residuals[0]);
+        assert!(row[1].is_none());
+        let input = CfgEvalInputs {
+            node_potentials: vec![1.0_f64, 0.25],
+            multiplicity: 1.,
+            ..Default::default()
+        };
+        let values = evaluate_cfg(&sliced.function, &input).unwrap();
+        assert_eq!(values.value(row[0].unwrap()), Some(2.));
+        let bound = values.value(cfg.timestep_bound.unwrap()).unwrap();
+        assert!((bound - (1. + 0.25_f64.exp())).abs() < 1e-13);
+    }
 
     #[test]
     fn compact_lane_liveness_crosses_word_boundaries() {

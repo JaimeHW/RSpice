@@ -2552,6 +2552,7 @@ pub(crate) mod tests {
             discrete_edges: Vec::new(),
             analog_drivers: Vec::new(),
             discrete_event_reads: Vec::new(),
+            discrete_event_captures: Vec::new(),
             switch_branch_variables: Vec::new(),
             private_switches: Vec::new(),
             module_id: crate::canonical_ir::ModuleId::from(0usize),

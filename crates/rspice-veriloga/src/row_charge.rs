@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::canonical_ir::cfg::{CfgFunction, CfgTerminator, CfgValueKind};
+use crate::canonical_ir::state::CanonicalStateLayout;
 use crate::canonical_ir::{CanonicalIrArtifact, CfgModel, ExprId, ValueId};
 use crate::codegen::{ColumnAxis, CompiledModel, Instruction, StampIndex};
 
@@ -77,24 +78,35 @@ pub(crate) struct RowIntegrationCode {
 }
 
 impl RowChargePlan {
-    /// The plan for `model`, and the code its bytecode takes, or `None`
-    /// where its rows cannot integrate their charges (see the module
-    /// documentation). `carried` are the sites harmonic balance carries,
-    /// reading a coefficient that routes a charge as fixed.
+    /// Independent entry for testing the fallback after executable lowering refuses.
+    #[cfg(all(test, feature = "native"))]
     pub(crate) fn build(
         model: &CompiledModel,
         artifact: &CanonicalIrArtifact,
         carried: &[ExprId],
     ) -> Option<(Self, RowIntegrationCode)> {
+        let cfg = CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir).ok()?;
+        let layout = CanonicalStateLayout::from_hir(&artifact.hir);
+        Self::from_observed_graph(model, artifact, &cfg, &layout, carried)
+    }
+
+    /// The plan for `model`, and the code its bytecode takes, or `None`
+    /// where its rows cannot integrate their charges (see the module
+    /// documentation). `carried` are the sites harmonic balance carries,
+    /// reading a coefficient that routes a charge as fixed.
+    pub(crate) fn from_observed_graph(
+        model: &CompiledModel,
+        artifact: &CanonicalIrArtifact,
+        cfg: &CfgModel,
+        layout: &CanonicalStateLayout,
+        carried: &[ExprId],
+    ) -> Option<(Self, RowIntegrationCode)> {
         use crate::canonical_ir::cfg::{CfgDdxAxis, CfgInstruction, CfgValueType};
         use crate::canonical_ir::charge;
-        use crate::canonical_ir::state::{
-            CanonicalStateFamily, CanonicalStateLayout, CanonicalStateOperator,
-        };
+        use crate::canonical_ir::state::{CanonicalStateFamily, CanonicalStateOperator};
 
         crate::canonical_compat::validate_canonical_artifact_identity_for_model(model, artifact)
             .ok()?;
-        let mut cfg = CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir).ok()?;
         if cfg.residuals.len() != model.stamp_programs.len()
             || cfg.observation_roots.len() != artifact.hir.variables.len()
         {
@@ -104,7 +116,7 @@ impl RowChargePlan {
             .into_iter()
             .map(|index| cfg.observation_roots[index])
             .collect();
-        let held = charge::per_site_derivative_operators(artifact, &cfg, carried, &readbacks)?;
+        let held = charge::per_site_derivative_operators(artifact, cfg, carried, &readbacks)?;
         let integrated: BTreeSet<ExprId> = cfg
             .function
             .values
@@ -129,9 +141,12 @@ impl RowChargePlan {
             })
             .collect();
         let first_operator = artifact.hir.expressions.len();
+        // The original graph still feeds harmonic balance and the OneStep
+        // proof. Only a candidate with integrable sites needs a private copy.
+        let mut function = cfg.function.clone();
         let mut residuals = cfg.residuals.clone();
         let recovered =
-            charge::integrate_row_charges(&mut cfg.function, &mut residuals, &held, |lane| {
+            charge::integrate_row_charges(&mut function, &mut residuals, &held, |lane| {
                 ExprId::from(first_operator + lane)
             })?;
 
@@ -167,7 +182,7 @@ impl RowChargePlan {
         // The removal leaves every charge's cone as it was, and every
         // operand: neither reads a `ddt`.
         let (mut slice, slice_charges) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &charges);
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &charges);
         let pure = slice.values.iter().all(|value| match value.kind {
             CfgValueKind::Parameter(parameter) => model
                 .parameters
@@ -180,14 +195,13 @@ impl RowChargePlan {
         }
         let watched: Vec<ValueId> = charges.iter().chain(&operands).copied().collect();
         let (routing, watched) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &watched);
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &watched);
         let (routed_charges, routed_operands) = watched.split_at(charges.len());
         if !routes_by_bias(&routing, routed_charges, routed_operands) {
             return None;
         }
 
         let hir = &artifact.hir;
-        let layout = CanonicalStateLayout::from_hir(hir);
         let moved_slots = integrated
             .into_iter()
             .map(|operator| {

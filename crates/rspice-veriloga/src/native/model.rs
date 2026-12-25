@@ -423,6 +423,7 @@ pub struct NativeModel {
     stamp_kernel_branch_unknowns: Vec<usize>,
     stamp_kernel_current_order_safe: bool,
     required_storage: NativeRequiredStorage,
+    prelude_only: bool,
     assignment_coverage: NativeAssignmentCoverage,
     noise: NativeNoiseEntries,
     stats: PlanStats,
@@ -618,6 +619,10 @@ impl NativeModel {
             periodic_frame_defect: None,
             evaluated_variables: None,
             nonzero_jacobians: None,
+            // Every image, including a reloaded image, is constructed here.
+            // Freeze the requirements, never an instance's mutable buffer lengths.
+            prelude_only: required_storage.with_prelude_slots(0)
+                == NativeRequiredStorage::default(),
             required_storage,
             assignment_coverage,
             noise,
@@ -1765,6 +1770,10 @@ impl NativeModel {
             .noise_exponent_branch_unknowns
             .get(index)
             .map(Vec::as_slice)
+    }
+
+    pub(crate) fn only_requires_prelude_storage(&self) -> bool {
+        self.prelude_only
     }
 
     pub(crate) fn required_storage(&self) -> NativeRequiredStorage {

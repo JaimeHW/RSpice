@@ -53,6 +53,344 @@ fn voltage(result: &TransientResult, name: &str, time: f64) -> f64 {
         .expect("node index in range")[sample]
 }
 
+/// Drive the same divider through the public trial protocol. Explicitly
+/// reject each converged endpoint in the second run and resume from every
+/// accepted state, including the points immediately before and on the edge.
+fn retry_divider(label: &str, text: &str, initial: f64, expected: f64) {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    let mut reference = None;
+    for retry in [false, true] {
+        let mut host =
+            MixedSignalHost::compile(text, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap();
+        let mut accepted = Vec::new();
+        let mut previous = 0.0;
+        let mut voltage = 0.0;
+        for time in [0.0, 1e-9, 1.25e-9, 2e-9] {
+            let dt = time - previous;
+            let integration = if dt == 0.0 {
+                IntegrationCoefficients::inactive()
+            } else {
+                IntegrationCoefficients::backward_euler(dt).unwrap()
+            };
+            for reject in [true, false] {
+                if reject && !retry {
+                    continue;
+                }
+                host.begin_trial(time, dt, integration, time == 0.0, false)
+                    .unwrap();
+                let mut candidate = voltage;
+                for _ in 0..3 {
+                    while host.settle_analog_bridges(&[candidate]).unwrap() {}
+                    let mut slope = 0.001;
+                    let mut rhs = 0.0;
+                    host.stamp(
+                        &[candidate],
+                        |_, _, value| slope += value,
+                        |_, value| rhs += value,
+                    )
+                    .unwrap();
+                    candidate = rhs / slope;
+                }
+                let bound = host.analog_device().try_transient_bound_step().unwrap();
+                let edge = host.candidate_discontinuity();
+                if reject {
+                    host.reject_trial().unwrap();
+                    host.visit_accepted_analog_tasks(&mut |_| panic!("{label}: rejected callback"))
+                        .unwrap();
+                    continue;
+                }
+                host.accept_trial().unwrap();
+                let mut calls = Vec::new();
+                host.visit_accepted_analog_tasks(&mut |event| {
+                    calls.push(format!("{:?}", event.call))
+                })
+                .unwrap();
+                let timer = host.analog_device().try_transient_event_time().unwrap();
+                let state = host.analog_device().checkpoint_state().unwrap().to_words();
+                accepted.push((
+                    candidate,
+                    bound,
+                    edge,
+                    timer,
+                    calls,
+                    state,
+                    host.read_digital("data").ok(),
+                ));
+                if retry {
+                    let image = host.checkpoint().unwrap();
+                    host.restore(&image).unwrap();
+                }
+                voltage = candidate;
+            }
+            if time == 0.0 {
+                assert!(
+                    (voltage - initial).abs() < 1e-7,
+                    "{label} initial {voltage}"
+                );
+            }
+            previous = time;
+        }
+        assert!((voltage - expected).abs() < 1e-7, "{label} final {voltage}");
+        if let Some(original) = &reference {
+            assert_eq!(
+                &accepted, original,
+                "{label}: retry changed accepted history"
+            );
+        } else {
+            reference = Some(accepted);
+        }
+    }
+}
+
+fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
+    retry_divider(label, text, initial, expected);
+    let source = Source::new(text);
+    let deck = Netlist::parse(&format!(
+        "* {label}\nX1 p sample\nRp p 0 1k\n.va \"{}\" sample module=sample\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+    let engine = Engine::default();
+    let result = engine.run_tran(&deck, 2e-9, 25e-12).unwrap();
+    let end = *result.time.last().unwrap();
+    let edge = result.time.partition_point(|time| *time < 1e-9 - 1e-20);
+    let points = [result.time[edge - 1], result.time[edge]];
+    let (full, snapshots) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            2e-9,
+            25e-12,
+            TransientStartupMode::OperatingPoint,
+            &points,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(full.time, result.time, "{label} changed checkpoint axis");
+    assert_eq!(
+        full.voltages, result.voltages,
+        "{label} changed checkpoint voltage"
+    );
+    assert_eq!(snapshots.len(), 2);
+    for (entry, index) in snapshots.iter().zip([edge - 1, edge]) {
+        let bytes = entry
+            .checkpoint
+            .to_bytes(TransientCheckpointEncoding::Unpacked)
+            .unwrap();
+        let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &restored, 2e-9, 25e-12, &rspice_core::NoAbort)
+            .unwrap();
+        assert_eq!(resumed.time, full.time[index..], "{label} after restart");
+        for (wave, original) in resumed.voltages.iter().zip(&full.voltages) {
+            assert_eq!(wave, &original[index..], "{label} after restart");
+        }
+    }
+    assert!((end - 2e-9).abs() < 1e-17);
+    for (time, want) in [(0.0, initial), (end, expected)] {
+        let actual = voltage(&result, "p", time);
+        assert!(
+            (actual - want).abs() < 1e-7,
+            "{label} at {time} s gave {actual} V, expected {want}"
+        );
+    }
+}
+
+#[path = "../common/allocations.rs"]
+#[allow(dead_code)]
+mod allocations;
+
+/// Whole-engine counterpart to the watcher microbenchmark. The two
+/// models differ only in whether the private clock toggles. Measure
+/// warm builds plus the accepted trajectory and check every output.
+#[test]
+#[ignore = "manual AMS event throughput experiment"]
+fn sparse_watcher_throughput() {
+    use std::fmt::Write;
+    use std::time::Instant;
+    let model = r#"`timescale 1ns/1ps
+module clocked(p);
+    inout p; electrical p;
+    reg clk,d; real held=0;
+    initial begin clk=0; d=0; repeat(20) #1 clk=~clk; end
+    analog begin
+        @(posedge clk) held=held+1.0+d;
+        I(p)<+(V(p)-held)/1000;
+    end
+endmodule"#;
+    let clocked = Source::new(model);
+    let resting = Source::new(
+        &model
+            .replace("clocked", "resting")
+            .replace("repeat(20) #1 clk=~clk;", ""),
+    );
+    for active in [0, 1, 16, 64] {
+        let mut text = format!(
+            "* watcher throughput\n.va \"{}\" clocked module=clocked\n.va \"{}\" resting module=resting\n",
+            clocked.path(),
+            resting.path()
+        );
+        for i in 0..64 {
+            let kind = if i < active { "clocked" } else { "resting" };
+            writeln!(&mut text, "X{i} p{i} {kind}\nR{i} p{i} 0 1k").unwrap();
+        }
+        text.push_str(".end\n");
+        let deck = Netlist::parse(&text).unwrap();
+        let engine = Engine::default();
+        let mut reference = None;
+        for run in 0..4 {
+            let start = Instant::now();
+            let (result, stats) =
+                allocations::measured_stats(|| engine.run_tran(&deck, 21e-9, 0.5e-9).unwrap());
+            let seconds = start.elapsed().as_secs_f64();
+            let end = *result.time.last().unwrap();
+            assert!((end - 21e-9).abs() < 1e-16);
+            let steps = result.time.len();
+            let mut waveform = Vec::new();
+            for i in 0..64 {
+                let node = format!("p{i}");
+                let want = if i < active { 5.0 } else { 0.0 };
+                assert!((voltage(&result, &node, end) - want).abs() < 1e-6);
+                let slot = result
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(&node))
+                    .unwrap()
+                    + 1;
+                waveform.extend(
+                    result
+                        .try_voltage_waveform(slot)
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.to_bits()),
+                );
+            }
+            if run == 0 {
+                reference = Some((result.time, waveform));
+            } else {
+                assert_eq!(reference.as_ref().unwrap(), &(result.time, waveform));
+                println!(
+                    "active={active} run={run} steps={steps} seconds={seconds:.6} steps/s={:.2} allocations={} bytes={}",
+                    steps as f64 / seconds,
+                    stats.calls,
+                    stats.bytes
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_returns_chain_and_settle_across_multiple_instances() {
+    let text = include_str!("fixtures/two.va")
+        .replace("clk2<=1;", "")
+        .replace("data=data*10+q;", "data=data*10+q; clk2=1;");
+    let source = Source::new(&text);
+    let deck = Netlist::parse(&format!(
+        "* chained\nX1 p sample\nX2 r sample\nRp p 0 1k\nRr r 0 1k\n.va \"{}\" sample module=sample\n.end\n",source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+    for node in ["p", "r"] {
+        // Both assignments wake a subscribed process before d<=1.
+        let actual = voltage(&result, node, 1.7e-9);
+        assert!((actual - 5.5).abs() < 1e-7, "{node} = {actual}");
+    }
+}
+
+#[test]
+fn explicit_returns_do_not_override_independent_timer_or_crossing_reads() {
+    let timer = include_str!("fixtures/timer.va");
+    let edge = "analog @(posedge clk) q=5.0;";
+    let shared = timer
+        .replace("q=5.0;", "q=1.0+d;")
+        .replace("V(p)-level", "V(p)-level-10.0*q");
+    for (label, text, expected) in [
+        ("timer-no-edge", timer.replace(edge, ""), 1.0),
+        ("timer-early-edge", timer.to_owned(), 1.0),
+        (
+            "timer-late-edge",
+            timer.replace("@(posedge clk)", "@(posedge d)"),
+            1.0,
+        ),
+        ("timer-blocking", timer.replace("d<=1;", "d=1;"), 1.0),
+        (
+            "timer-after",
+            timer
+                .replace(edge, "")
+                .replace("endmodule", &format!("{edge}\nendmodule")),
+            1.0,
+        ),
+        ("timer-shared", shared.clone(), 6.0),
+        (
+            "cross-shared",
+            shared.replace("timer(1n)", "cross($abstime*1e9-1.0,+1)"),
+            6.0,
+        ),
+        (
+            "timer-combined",
+            shared.replace("posedge clk", "posedge clk or timer(1n)"),
+            6.0,
+        ),
+        ("second-edge", shared.replace("timer(1n)", "posedge d"), 6.0),
+    ] {
+        event_divider(label, &text, 0.0, expected);
+    }
+}
+
+#[test]
+fn explicit_returns_capture_startup_inputs_once_at_zero_time() {
+    let startup = include_str!("fixtures/startup.va");
+    for (label, text, initial, expected) in [
+        ("startup-edge", startup.to_owned(), 0.5, 0.5),
+        ("startup-held", startup.replace("d<=1;", ""), 0.5, 0.5),
+        (
+            "startup-blocking",
+            startup.replace("d<=1;", "d=1;"),
+            1.0,
+            1.0,
+        ),
+        ("startup-shifted", startup.replace("#0 ", "#1 "), 0.0, 0.5),
+        (
+            "startup-two",
+            include_str!("fixtures/two.va").replace("#1 ", "#0 "),
+            6.0,
+            6.0,
+        ),
+    ] {
+        event_divider(label, &text, initial, expected);
+    }
+}
+
+#[test]
+fn explicit_returns_wake_subscribers_before_inactive_and_nba() {
+    let feedback = include_str!("fixtures/feedback.va");
+    let two = include_str!("fixtures/two.va");
+    for (label, text, expected) in [
+        ("feedback-active", feedback.to_owned(), 0.5),
+        ("feedback-held", feedback.replace("d<=1;", ""), 0.5),
+        ("feedback-blocking", feedback.replace("d<=1;", "d=1;"), 1.0),
+        (
+            "feedback-delayed",
+            feedback.replace("d<=1;", "#0.25 d<=1;"),
+            0.5,
+        ),
+        (
+            "feedback-inactive",
+            feedback.replace("d<=1;", "#0 d=1;"),
+            0.5,
+        ),
+        ("two-rounds", two.to_owned(), 6.0),
+        ("two-separated", two.replace("d<=1;", "#0.25 d<=1;"), 6.0),
+    ] {
+        event_divider(label, &text, 0.0, expected);
+    }
+}
+
 #[test]
 fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates() {
     for (updates, expected) in [

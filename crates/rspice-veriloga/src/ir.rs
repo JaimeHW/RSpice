@@ -633,6 +633,19 @@ pub struct NoiseSourceDef {
     pub injections: Vec<NoiseInjectionDef>,
 }
 
+impl NoiseSourceDef {
+    /// The noise operator is a leaf in the ordinary expression walk. Its
+    /// metadata has its own programs, with the same reaching reads as the
+    /// source site and no derivative of the noise sample itself.
+    fn resolve_metadata_ddx(&mut self, arena: &mut ExprArena, shadows: &autodiff::ShadowContext) {
+        for operand in std::iter::once(&mut self.psd).chain(self.exponent.iter_mut()) {
+            if autodiff::contains_ddx(arena, *operand) {
+                *operand = autodiff::resolve_ddx(arena, *operand, shadows);
+            }
+        }
+    }
+}
+
 impl DeviceIR {
     /// Create a new device IR from an analyzed module
     ///
@@ -1142,6 +1155,11 @@ impl DeviceIR {
 
         let span = crate::metrics::FineSpan::new("ir.noise_collect");
         Self::collect_noise_processes_in_items(&items, &mut ir.exprs, &mut ir.noise_sources)?;
+        let statement_noise = ir
+            .noise_sources
+            .iter()
+            .map(|s| s.process_id)
+            .collect::<Vec<_>>();
         for expr in &converted_contribs {
             Self::collect_noise_processes(*expr, &mut ir.exprs, &mut ir.noise_sources)?;
         }
@@ -1253,6 +1271,11 @@ impl DeviceIR {
         let mut noise_assignments = std::mem::take(&mut ir.noise_assignments);
         autodiff::resolve_ddx_in_items(&mut ir.exprs, &mut noise_assignments, &shadows, control)?;
         ir.noise_assignments = noise_assignments;
+        // Sorted and checked as dense above. A statement may read a
+        // derivative that a later write removes from the final mask.
+        for id in statement_noise {
+            ir.noise_sources[id].resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
         span.finish(&format!(
             "module={} assignments={}",
             module.name,
@@ -1263,6 +1286,11 @@ impl DeviceIR {
         // contribution pass, including its explicit ddx readbacks, sees
         // only the last definitions and the snapshots spliced above.
         shadows.use_final_reads();
+        // Equation snapshot insertion also redirects reads inside noise
+        // operands. Statement readbacks were resolved above and are skipped.
+        for source in &mut ir.noise_sources {
+            source.resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
         for expr in &mut converted_contribs {
             *expr = autodiff::resolve_ddx(&mut ir.exprs, *expr, &shadows);
         }
@@ -3468,7 +3496,7 @@ pub mod autodiff {
                     }
                     let mut layer = vec![(target.clone(), assign.expr)];
                     let mut updates = Vec::new();
-                    for level in 0..plan.order {
+                    for _ in 0..plan.order {
                         let mut next = Vec::new();
                         let mut group = Vec::new();
                         for (name, expr) in layer {
@@ -3476,12 +3504,11 @@ pub mod autodiff {
                                 if !ctx.is_shadowed_on(&name, &wrt) {
                                     continue;
                                 }
-                                let derivative = derivative_for_order(
+                                let derivative = differentiate_with_shadows(
                                     arena,
                                     expr,
                                     &wrt,
                                     reads.as_deref().unwrap_or(ctx),
-                                    level + 1 < plan.order,
                                 );
                                 let shadow = ShadowContext::shadow_name(&name, &wrt);
                                 let (var_index, index) = match &assign.index {
@@ -4587,7 +4614,7 @@ pub mod autodiff {
             let axis = arena.ddx_axis(axis);
             let inner = resolve_ddx(arena, expr, shadows);
             let differentiate = |arena: &mut ExprArena, wrt: &DerivativeWrt| {
-                derivative_for_order(arena, inner, wrt, shadows, true)
+                differentiate_with_shadows(arena, inner, wrt, shadows)
             };
             let resolved = match axis {
                 DdxAxis::Potential {
@@ -4985,18 +5012,8 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
     ) -> NodeId {
-        derivative_for_order(arena, expr, wrt, shadows, false)
-    }
-
-    fn derivative_for_order(
-        arena: &mut ExprArena,
-        expr: NodeId,
-        wrt: &DerivativeWrt,
-        shadows: &ShadowContext,
-        higher_order: bool,
-    ) -> NodeId {
         let primal_len = arena.len();
-        let derivative = differentiate_raw(arena, expr, wrt, shadows, None, higher_order);
+        let derivative = differentiate_raw(arena, expr, wrt, shadows, None);
         simplify_from(arena, derivative, Some(primal_len))
     }
 
@@ -5017,7 +5034,6 @@ pub mod autodiff {
             &DerivativeWrt::Voltage(0),
             &ShadowContext::empty(),
             Some(derivatives),
-            true,
         );
         simplify_from(arena, derivative, Some(primal_len))
     }
@@ -5276,7 +5292,6 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
         variable_derivatives: Option<&HashMap<crate::ir::arena::NameId, NodeId>>,
-        higher_order: bool,
     ) -> NodeId {
         let primal_len = arena.len();
         macro_rules! constant {
@@ -5291,14 +5306,7 @@ pub mod autodiff {
         }
         macro_rules! differentiate {
             ($child:expr) => {
-                differentiate_raw(
-                    arena,
-                    $child,
-                    wrt,
-                    shadows,
-                    variable_derivatives,
-                    higher_order,
-                )
+                differentiate_raw(arena, $child, wrt, shadows, variable_derivatives)
             };
         }
 
@@ -5390,6 +5398,23 @@ pub mod autodiff {
                     BinaryOp::Add => binary!(BinaryOp::Add, dl, dr),
                     BinaryOp::Sub => binary!(BinaryOp::Sub, dl, dr),
                     BinaryOp::Mul => {
+                        // Rescue a finite product when the adjacent derivative
+                        // sum would overflow. Keep normal sum/product rounding.
+                        for (scalar, tangent) in [(left, dr), (right, dl)] {
+                            if let Node::Const(k) = *arena.node(scalar)
+                                && let Some(scale) = crate::derivative_rules::split_sum_scale(k)
+                                && let Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) =
+                                    *arena.node(tangent)
+                            {
+                                let one = constant!(1.0);
+                                let sign = constant!(if op == BinaryOp::Add { 1.0 } else { -1.0 });
+                                let two = constant!(2.0);
+                                let half = arena
+                                    .push_call(IrFunction::SumProductsDiv, &[a, one, b, sign, two]);
+                                let doubled = constant!(scale);
+                                return binary!(BinaryOp::Mul, half, doubled);
+                            }
+                        }
                         // Product rule: d(f*g) = f'*g + f*g'
                         let from_left = binary!(BinaryOp::Mul, dl, right);
                         let from_right = binary!(BinaryOp::Mul, left, dr);
@@ -5417,6 +5442,11 @@ pub mod autodiff {
                         // the same expression and the finite oracle compares
                         // them instead of skipping a non-finite reference.
                         match *arena.node(right) {
+                            // Keep structural noise axes exact. A zero
+                            // coefficient buried in a ratio still looks
+                            // like a dependency to the symbolic pass.
+                            Node::Const(0.0) => constant!(0.0),
+                            Node::Const(1.0) => dl,
                             Node::Const(0.5) => {
                                 // Differentiating a negative power again can
                                 // underflow before either tangent is applied.
@@ -5426,7 +5456,7 @@ pub mod autodiff {
                                 let scaled = binary!(BinaryOp::Mul, two, root);
                                 binary!(BinaryOp::Div, dl, scaled)
                             }
-                            Node::Const(c) if c < 0.0 || (higher_order && c < 1.0) => {
+                            Node::Const(c) if crate::derivative_rules::power_uses_ratio(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let power = binary!(BinaryOp::Pow, base, right);
                                 let factor = binary!(BinaryOp::Mul, right, power);
@@ -5611,13 +5641,28 @@ pub mod autodiff {
                     IrFunction::Cosh => arena.push_call(IrFunction::Sinh, &[inner]),
                     IrFunction::Tanh => {
                         let magnitude = arena.push_call(IrFunction::Abs, &[inner]);
-                        let bound = constant!(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                        let x = arena.push_call(IrFunction::Min, &[magnitude, bound]);
-                        let cosh = arena.push_call(IrFunction::Cosh, &[x]);
+                        // Match scalar ddx. Keep the near-zero curvature of
+                        // 1/cosh and avoid large sinh/cosh intermediates.
                         let one = constant!(1.0);
-                        let sech = binary!(BinaryOp::Div, one, cosh);
-                        let two = constant!(2.0);
-                        binary!(BinaryOp::Pow, sech, two)
+                        let small = binary!(BinaryOp::Le, magnitude, one);
+                        let x = arena.push_call(IrFunction::Min, &[magnitude, one]);
+                        let cosh = arena.push_call(IrFunction::Cosh, &[x]);
+                        let near = binary!(BinaryOp::Div, one, cosh);
+                        let negative = arena.push(Node::Unary(IrUnaryOp::Neg, magnitude));
+                        let decay = arena.push_call(IrFunction::Exp, &[negative]);
+                        let value = arena.push_call(IrFunction::Abs, &[expr]);
+                        let weight = binary!(BinaryOp::Add, one, value);
+                        let tail = binary!(BinaryOp::Mul, decay, weight);
+                        let sech = arena.push(Node::Conditional(small, near, tail));
+                        // Balance both factors before another AD pass.
+                        let abs = arena.push_call(IrFunction::Abs, &[di]);
+                        let gain = arena.push_call(IrFunction::Max, &[abs, one]);
+                        let root = arena.push_call(IrFunction::Sqrt, &[gain]);
+                        let scale = arena.push(Node::FreezeDerivative(root));
+                        let reduced = binary!(BinaryOp::Div, di, scale);
+                        let first = binary!(BinaryOp::Mul, reduced, sech);
+                        let second = binary!(BinaryOp::Mul, scale, sech);
+                        return binary!(BinaryOp::Mul, first, second);
                     }
                     IrFunction::Asin => {
                         let one = constant!(1.0);
@@ -5681,14 +5726,13 @@ pub mod autodiff {
             } => {
                 let dy = differentiate!(y);
                 let dx = differentiate!(x);
-                let (scale, y, x) = normalized_coordinates(arena, y, x);
-                let from_ordinate = binary!(BinaryOp::Mul, x, dy);
-                let from_abscissa = binary!(BinaryOp::Mul, y, dx);
-                let num = binary!(BinaryOp::Sub, from_ordinate, from_abscissa);
+                let (scale, y, x) = normalized_coordinates(arena, y, x, false);
+                let negative = arena.push(Node::Unary(IrUnaryOp::Neg, y));
                 let x_squared = binary!(BinaryOp::Mul, x, x);
                 let y_squared = binary!(BinaryOp::Mul, y, y);
                 let den = binary!(BinaryOp::Add, x_squared, y_squared);
-                let normalized = binary!(BinaryOp::Div, num, den);
+                let normalized =
+                    arena.push_call(IrFunction::SumProductsDiv, &[dy, x, dx, negative, den]);
                 binary!(BinaryOp::Div, normalized, scale)
             }
             Node::Call {
@@ -5706,13 +5750,12 @@ pub mod autodiff {
                 } else {
                     left
                 };
-                let (_, left, right) = normalized_coordinates(arena, left, right);
+                let (_, left, right) = normalized_coordinates(arena, left, right, true);
                 let magnitude = arena.push_call(IrFunction::Hypot, &[left, right]);
-                let left_factor = binary!(BinaryOp::Div, left, magnitude);
-                let right_factor = binary!(BinaryOp::Div, right, magnitude);
-                let from_left = binary!(BinaryOp::Mul, dl, left_factor);
-                let from_right = binary!(BinaryOp::Mul, dr, right_factor);
-                binary!(BinaryOp::Add, from_left, from_right)
+                arena.push_call(
+                    IrFunction::SumProductsDiv,
+                    &[dl, left, dr, right, magnitude],
+                )
             }
             Node::Call {
                 func: IrFunction::Pow,
@@ -6262,10 +6305,21 @@ pub mod autodiff {
         arena: &mut ExprArena,
         left: NodeId,
         right: NodeId,
+        norm: bool,
     ) -> (NodeId, NodeId, NodeId) {
         let left_abs = arena.push_call(IrFunction::Abs, &[left]);
         let right_abs = arena.push_call(IrFunction::Abs, &[right]);
         let scale = arena.push_call(IrFunction::Max, &[left_abs, right_abs]);
+        // For hypot, match the median scale in canonical AD. Normalizing
+        // a tiny coordinate by a huge one can erase a finite tangent.
+        let scale = if norm {
+            let one = arena.push(Node::Const(1.0));
+            let smaller = arena.push_call(IrFunction::Min, &[left_abs, right_abs]);
+            let floor = arena.push_call(IrFunction::Max, &[smaller, one]);
+            arena.push_call(IrFunction::Min, &[scale, floor])
+        } else {
+            scale
+        };
         let scale = arena.push(Node::FreezeDerivative(scale));
         let left = arena.push(Node::Binary(BinaryOp::Div, left, scale));
         let right = arena.push(Node::Binary(BinaryOp::Div, right, scale));
@@ -6698,7 +6752,7 @@ pub mod autodiff {
             // read the same nodes and nothing a previous case appended is
             // reachable from this one.
             type Build = fn(&mut ExprArena) -> NodeId;
-            let corpus: [(&str, Build); 14] = [
+            let corpus: [(&str, Build); 15] = [
                 ("noise metadata is not a realization operand", |arena| {
                     let power = noise(arena, 1);
                     arena.push_heavy(Heavy::WhiteNoise {
@@ -6725,6 +6779,11 @@ pub mod autodiff {
                 ("zero power removes derivative", |arena| {
                     let base = noise(arena, 0);
                     let exponent = constant(arena, 0.0);
+                    arena.push(Node::Binary(BinaryOp::Pow, base, exponent))
+                }),
+                ("unit power retains the original noise axis", |arena| {
+                    let base = noise(arena, 0);
+                    let exponent = constant(arena, 1.0);
                     arena.push(Node::Binary(BinaryOp::Pow, base, exponent))
                 }),
                 ("discrete operator has zero derivative", |arena| {

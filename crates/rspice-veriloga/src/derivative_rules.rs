@@ -183,4 +183,22 @@ impl<T> Flat<T> {
 // tanh'(x) = (1 / cosh(x))². Above |x|=400 even the mathematical
 // slope rounds to zero in binary64. Saturate the argument there to keep
 // cosh, sinh and higher derivatives finite, and square *after* inversion.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) const TANH_SLOPE_LIMIT: f64 = 400.0;
+
+/// At b<1 the reduced power can overflow at a positive subnormal base
+/// even when the incoming tangent makes the result ordinary. Keep u^b
+/// and divide the scaled product by u. At b>=1 use u^(b-1) directly,
+/// preserving zero bias and derivatives of powers that round to zero.
+/// Runtime exponents use the same comparison in both expression IRs.
+pub(crate) fn power_uses_ratio(b: f64) -> bool {
+    b < 1.0
+}
+
+/// Only split literal scales small enough that any subnormal half sum
+/// already has zero final magnitude. For two finite tangents a and b,
+/// (a + b)/2 always fits. The power-of-two shift preserves the ordinary
+/// multiply rounding and permits exact recovery of an overflowing sum.
+pub(crate) fn split_sum_scale(scale: f64) -> Option<f64> {
+    (scale != 0.0 && scale.abs() < f64::EPSILON / 4.0).then_some(2.0 * scale)
+}

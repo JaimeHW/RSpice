@@ -895,6 +895,9 @@ pub(crate) const EVENT_DEFERRED: u8 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventPass {
     Ordinary,
+    /// Before region promotion only explicit digital events may run.
+    ActivePreview,
+    Explicit,
     Deferred,
     Continuation,
 }
@@ -2479,8 +2482,10 @@ impl VmContext {
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
         let continuing = self.event_pass == EventPass::Continuation;
-        self.event_deferral = if self.event_pass == EventPass::Ordinary
-            && self.analysis_type == 2
+        self.event_deferral = if matches!(
+            self.event_pass,
+            EventPass::Ordinary | EventPass::ActivePreview
+        ) && self.analysis_type == 2
             && self.timestep > 0.0
             && self.periodic_frame.is_none()
         {
@@ -2497,10 +2502,15 @@ impl VmContext {
                 *flag = gate_analog_event(&mut self.event_deferral, *flag);
             }
         }
-        if continuing {
+        if continuing
+            || matches!(
+                self.event_pass,
+                EventPass::ActivePreview | EventPass::Explicit
+            )
+        {
             // The first event pass already handled coincident crossings
             // and timers. Later rounds fire only the new digital flags.
-            self.event_deferral = EVENT_DEFER;
+            self.event_deferral |= EVENT_DEFER;
         }
         self.apply_transition_input_step_origin();
         self.prepare_procedural_replay();
@@ -2872,8 +2882,30 @@ impl VmContext {
         self.event_deferral & EVENT_DEFERRED != 0
     }
 
+    pub(crate) fn previewing_explicit_events(&self) -> bool {
+        self.event_pass == EventPass::ActivePreview
+    }
+
+    /// Zero-duration rounds borrow the accepted inputs. Only the ordinary
+    /// evaluation's final candidate may later replace the accepted state.
+    pub(crate) fn restore_event_inputs(&mut self, inputs: Vec<f64>) {
+        self.accepted_event_variables = inputs;
+    }
+
+    pub(crate) fn preview_explicit_events(&mut self, active: bool) {
+        self.event_pass = if active {
+            EventPass::ActivePreview
+        } else {
+            EventPass::Ordinary
+        };
+    }
+
     pub(crate) fn start_event_pass(&mut self) {
-        self.event_pass = EventPass::Deferred;
+        self.event_pass = if self.event_pass == EventPass::ActivePreview {
+            EventPass::Explicit
+        } else {
+            EventPass::Deferred
+        };
     }
 
     /// Only on the isolated event image: carry forward the procedural

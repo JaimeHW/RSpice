@@ -5,9 +5,8 @@ use super::state::Instance;
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, L10, L11, L12, L2, L3, L4, L5, L6, L7, L8, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 impl Instance {
     pub fn stamp(&mut self, ctx: &GeneratedEvalContext<'_>, stamper: &mut GeneratedStamper<'_>) {
-        if ctx.limiting_enabled() {
-            self.canonical_limit.active = false;
-        }
+        let mut trial_limit = self.canonical_limit.as_ref().clone();
+        trial_limit.active = false;
         let parameters = &self.params.values;
         let parameter_given = &*self.param_given;
         let event_state = if ctx.dynamic_operators_enabled() { &*self.event_state_accepted } else { &*self.event_state_candidate };
@@ -61,7 +60,7 @@ impl Instance {
             }
         };
         let limiting_enabled = ctx.limiting_enabled();
-        let limit_state = self.canonical_limit.as_mut();
+        let limit_state = &mut trial_limit;
         let limit_anchor = limit_state.previous;
         let limit_initialized = limit_state.initialized;
         let limit_previous = move |slot: usize, proposed: f64| -> f64 {
@@ -4447,6 +4446,7 @@ impl Instance {
 		let BIV=MT[3];let NH=GY[0];let NI=GY[1];let NJ=GY[2];let NK=GY[3];let NL=GY[4];let BIW=GY[5];
 		let NM=VH[0];let NN=VH[1];let BIX=VH[2];let NO=BFL[0];let NP=BFL[1];let NQ=EMC;let NR=EMD;
 		let NS=BFM[0];let BIY=BFM[1];
+        if ctx.evaluation_failed() { return; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[0] = EB; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[1] = JZ; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[2] = HG; }
@@ -4978,6 +4978,7 @@ impl Instance {
                 &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11])],
             );
         }
+        if ctx.limiting_enabled() && !ctx.evaluation_failed() && stamper.non_finite_contribution().is_none() { *self.canonical_limit = trial_limit; }
         self.canonical_reactive[0] = FJ;
         self.canonical_reactive[1] = FK;
         self.canonical_reactive[2] = FL;
