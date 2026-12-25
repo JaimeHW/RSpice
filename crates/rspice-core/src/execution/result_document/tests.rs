@@ -2546,13 +2546,24 @@ fn envelope_runner_composes_the_two_authenticated_halves() {
 //=============================================================================
 
 #[test]
-fn any_other_version_is_rejected_before_any_field_is_decoded() {
+fn version_28_keeps_its_original_provenance_without_conversion_evidence() {
+    let mut document = document_for(AnalysisResultKind::Pac);
+    let ResultPayload::Pac(p) = &mut document.payload else {
+        unreachable!()
+    };
+    p.conversion_solve = None;
+    document.schema_version = 28;
+    let json = document.to_json().unwrap();
+    let decoded = AnalysisResultDocument::from_json(&json).unwrap();
+    assert_eq!(decoded.schema_version(), 28);
+    assert!(matches!(decoded.payload, ResultPayload::Pac(p) if p.conversion_solve.is_none()));
+}
+
+#[test]
+fn unsupported_versions_are_rejected_before_any_field_is_decoded() {
     let document = document_for(AnalysisResultKind::Ac);
     let json = document.to_json().expect("encode");
-    for other in [
-        ANALYSIS_RESULT_DOCUMENT_VERSION - 1,
-        ANALYSIS_RESULT_DOCUMENT_VERSION + 1,
-    ] {
+    for other in [27, ANALYSIS_RESULT_DOCUMENT_VERSION + 1] {
         let wire = json.replace(
             &format!("\"schemaVersion\":{ANALYSIS_RESULT_DOCUMENT_VERSION}"),
             &format!("\"schemaVersion\":{other}"),

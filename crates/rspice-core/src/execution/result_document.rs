@@ -257,7 +257,7 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 ///
 /// A document in this schema is `deny_unknown_fields` throughout, so a field
 /// cannot be added to it compatibly: adding one costs a version, and a reader
-/// refuses every version but its own before decoding any field. A new result
+/// refuses unsupported versions before decoding any field. A new result
 /// *family* costs no version, since a reader refuses the unknown `resultKind`
 /// tag outright.
 ///
@@ -275,7 +275,20 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 ///
 /// Version 28 names the backend that answered a run's small-signal analyses
 /// as one value, `smallSignal`, where 27 held a list.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 28;
+///
+/// Version 29 retains optional conversion bounds, stability refinement
+/// measurements and missing two-port optimum reasons. Version 28 is a
+/// readable subset. Its original version is preserved, and missing evidence
+/// stays absent even after reopening or reserializing the document.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 29;
+const PRE_RF_EVIDENCE_VERSION: u32 = 28;
+
+fn supported_document_version(version: u32) -> bool {
+    matches!(
+        version,
+        PRE_RF_EVIDENCE_VERSION | ANALYSIS_RESULT_DOCUMENT_VERSION
+    )
+}
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;
@@ -576,11 +589,31 @@ impl AnalysisResultDocument {
                 found: self.schema.clone(),
             });
         }
-        if self.schema_version != ANALYSIS_RESULT_DOCUMENT_VERSION {
+        if !supported_document_version(self.schema_version) {
             return Err(ResultDocumentError::UnsupportedVersion {
                 found: self.schema_version,
                 current: ANALYSIS_RESULT_DOCUMENT_VERSION,
             });
+        }
+        if self.schema_version == PRE_RF_EVIDENCE_VERSION {
+            let has_new_evidence = match &self.payload {
+                ResultPayload::Stb(p) | ResultPayload::Pstb(p) => {
+                    p.loop_transmission || !p.margin_refinement.is_empty()
+                }
+                ResultPayload::Pac(p) => p.conversion_solve.is_some(),
+                ResultPayload::Pxf(p) => p.conversion_solve.is_some(),
+                ResultPayload::Hbxf(p) => p.result.conversion_solve.is_some(),
+                ResultPayload::PortNoise(p) => {
+                    p.two_port.iter().any(|v| v.optimum_unavailable.is_some())
+                }
+                _ => false,
+            };
+            if has_new_evidence {
+                return Err(ResultDocumentError::Malformed {
+                    location: "schema version",
+                    detail: "version 28 cannot carry version 29 RF evidence".into(),
+                });
+            }
         }
         if let ResultPayload::Fft(payload) = &self.payload {
             let Some(status) = payload.status else {
@@ -939,7 +972,7 @@ impl AnalysisResultDocument {
                 found: header.schema,
             });
         }
-        if header.schema_version != ANALYSIS_RESULT_DOCUMENT_VERSION {
+        if !supported_document_version(header.schema_version) {
             return Err(ResultDocumentError::UnsupportedVersion {
                 found: header.schema_version,
                 current: ANALYSIS_RESULT_DOCUMENT_VERSION,
