@@ -342,3 +342,53 @@ fn delay_bounds_plan_the_same_arrivals() {
     }
     agree("DELAYS", &lines, DELAYS);
 }
+
+#[test]
+fn parameter_programs_short_circuit_before_checked_arithmetic() {
+    for (expr, expected) in [
+        ("(p!=0 && 1/p>0) ? 1 : 2", 2.),
+        ("(p==0 || 1/p>0) ? 1 : 2", 1.),
+        ("(p!=0 && 1/p>0 && 2/p>0) ? 1 : 2", 2.),
+        ("(p==0 || (1/p>0 && 2/p>0)) ? 1 : 2", 1.),
+        ("p!=0 ? (1/p>0 ? 1 : 2) : 2", 2.),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module controls(x,y); inout x,y; electrical x,y;
+             parameter integer p=0;
+             parameter real a={expr};
+             parameter real b=1.0 from [0:({expr})] exclude (3.0+({expr}));
+             analog I(y)<+a*b*V(x); endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        for (p, g) in [(0., expected), (1., 1.), (0., expected)] {
+            assert!(device.try_set_parameter("p", p).unwrap());
+            device.try_resolve_parameter_defaults().unwrap();
+            let mut slope = 0.;
+            device
+                .try_stamp(
+                    &[1., 0.],
+                    |r, c, v| {
+                        if (r, c) == (1, 0) {
+                            slope += v
+                        }
+                    },
+                    |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(slope, g, "{expr} at {p}");
+        }
+    }
+
+    for declaration in [
+        "parameter real a=(p==0 && 1/p>0)?1:2;",
+        "parameter real a=1 from [0:((p!=0 || 1/p>0)?1:2)];",
+        "parameter real a=1 exclude ((p==0 && 1/p>0)?3:4);",
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module checked(x,y); inout x,y; electrical x,y;
+             parameter integer p=1; {declaration} analog I(y)<+a*V(x); endmodule"
+        ));
+        let error = resolve(&fixture, &[("p", 0.)]);
+        assert!(error.contains("division by zero"), "{declaration}: {error}");
+    }
+}

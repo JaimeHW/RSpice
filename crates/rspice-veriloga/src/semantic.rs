@@ -8736,7 +8736,16 @@ impl SemanticAnalyzer {
             let value_type = self.infer_type(&expression)?;
             Ok((expression, value_type))
         };
-        resolve_integer_operator_tree(expr, false, (), |_| LogicalPass::Preserve, normalize)
+        // Parameter programs use the same conditional control flow as live
+        // expressions. Keep both arms for type checking and dependency
+        // analysis, including an operand skipped by a literal condition.
+        resolve_integer_operator_tree(
+            expr,
+            false,
+            (),
+            |_| self.logical_pass(expr, LogicalPass::Materialize),
+            normalize,
+        )
     }
 
     /// Resolve declaration-owned queries before flattening and before any
