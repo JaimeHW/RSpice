@@ -4,7 +4,7 @@
 use crate::canonical_ir::cfg::{
     CfgBlock, CfgFunction, CfgInstruction, CfgTerminator, CfgValueKind, CfgValueType, is_leaf_kind,
 };
-use crate::canonical_ir::cfg_opt::prune_to_outputs_with_tracking;
+use crate::canonical_ir::cfg_opt::observation_dependencies;
 use crate::canonical_ir::charge::push_value;
 use crate::canonical_ir::{BlockId, ValueId};
 use std::collections::{HashMap, HashSet};
@@ -23,8 +23,7 @@ pub(super) fn guard_task_only_computations(function: &mut CfgFunction, outputs: 
     for (header, terminator) in bypasses {
         observation.blocks[usize::from(header)].terminator = terminator;
     }
-    let tracked: Vec<_> = function.values.iter().map(|value| value.id).collect();
-    let (_, _, live) = prune_to_outputs_with_tracking(&observation, &required, &tracked);
+    let live = observation_dependencies(&observation, &required);
     let reachable = observation_reachable(function);
     let guarded: Vec<_> = function
         .values

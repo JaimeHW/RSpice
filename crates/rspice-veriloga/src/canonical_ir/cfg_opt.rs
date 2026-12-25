@@ -124,6 +124,37 @@ pub(crate) fn prune_to_outputs_with_tracking(
     outputs: &[ValueId],
     tracked: &[ValueId],
 ) -> (CfgFunction, Vec<ValueId>, Vec<Option<ValueId>>) {
+    prune_tracking(function, outputs, tracked, must_execute)
+}
+
+/// Classify dependencies of a numerical readback inside the joint task
+/// prelude. A checked integer argument may be private to a disabled task.
+/// Following data and control edges keeps checks feeding numerical outputs.
+/// The original evaluation still executes an unused check.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub(crate) fn observation_dependencies(
+    function: &CfgFunction,
+    outputs: &[ValueId],
+) -> Vec<Option<ValueId>> {
+    let tracked: Vec<_> = function.values.iter().map(|value| value.id).collect();
+    prune_tracking(function, outputs, &tracked, |kind| {
+        must_execute(kind)
+            && !matches!(
+                kind,
+                CfgValueKind::IntegerArithmetic { .. }
+                    | CfgValueKind::IntegerBitwise { .. }
+                    | CfgValueKind::IntegerBitwiseNot { .. }
+            )
+    })
+    .2
+}
+
+fn prune_tracking(
+    function: &CfgFunction,
+    outputs: &[ValueId],
+    tracked: &[ValueId],
+    retain_effect: fn(&CfgValueKind) -> bool,
+) -> (CfgFunction, Vec<ValueId>, Vec<Option<ValueId>>) {
     let mut optimizer = Optimizer {
         entry: function.entry,
         values: function.values.clone(),
@@ -133,10 +164,10 @@ pub(crate) fn prune_to_outputs_with_tracking(
         tracked: tracked.iter().copied().map(Some).collect(),
         replacement: vec![None; function.values.len()],
     };
-    optimizer.eliminate_dead_code();
+    optimizer.eliminate_dead_code_retaining(retain_effect);
     let blocks = std::mem::take(&mut optimizer.blocks);
     (optimizer.blocks, optimizer.entry) = super::schedule::prune_blocks(blocks, optimizer.entry);
-    optimizer.eliminate_dead_code();
+    optimizer.eliminate_dead_code_retaining(retain_effect);
     (
         CfgFunction {
             entry: optimizer.entry,
@@ -754,6 +785,10 @@ impl Optimizer {
 
     /// Drop values nothing reads — merges included — then renumber what is left.
     fn eliminate_dead_code(&mut self) {
+        self.eliminate_dead_code_retaining(must_execute)
+    }
+
+    fn eliminate_dead_code_retaining(&mut self, retain_effect: fn(&CfgValueKind) -> bool) {
         let mut live = vec![false; self.values.len()];
         let mut worklist: Vec<ValueId> = Vec::new();
         let mark = |id: ValueId, live: &mut Vec<bool>, worklist: &mut Vec<ValueId>| {
@@ -772,7 +807,7 @@ impl Optimizer {
         // prunes nothing, does.
         for block in &self.blocks {
             for instruction in &block.instructions {
-                if must_execute(&self.values[usize::from(instruction.result)].kind) {
+                if retain_effect(&self.values[usize::from(instruction.result)].kind) {
                     mark(instruction.result, &mut live, &mut worklist);
                 }
             }
