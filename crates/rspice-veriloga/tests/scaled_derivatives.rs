@@ -167,3 +167,21 @@ fn scaled_derivative_controls_include_curvature() {
         &[(1., std::f64::consts::FRAC_PI_4, 0.5)],
     );
 }
+
+#[test]
+fn tiny_base_power_preserves_literal_and_runtime_derivatives() {
+    for exponent in ["0.001", "tiny"] {
+        for scale in [1e-310_f64, 1e-300] {
+            let expr = format!("pow({scale:e}*V(p),{exponent})");
+            // At V=1, the base and input tangent are the same binary64
+            // number. Cancel them analytically, including for subnormals.
+            let value = scale.powf(0.001);
+            let slope = 0.001 * value;
+            check(&expr, &[(1., value, slope)]);
+            check(&format!("ddx({expr},V(p))"), &[(1., slope, -0.999 * slope)]);
+        }
+    }
+    check("pow(1e-310*V(p),0.5)", &[(1., 1e-155, 0.5e-155)]);
+    check("pow(1e-200+V(p),2.0)*1e200", &[(0., 0., 2.)]);
+    check("pow(V(p),2.0)", &[(0., 0., 0.), (-1., 1., -2.)]);
+}

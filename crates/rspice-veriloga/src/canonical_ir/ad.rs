@@ -1859,12 +1859,12 @@ impl<'a> ScalarDdxBuilder<'a> {
                         let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                         return self.push_binary(CfgBinaryOp::Div, derivative, scaled);
                     }
-                    // This scalar result will itself be differentiated.
-                    // For b<1, form b*u^b*du/u rather than differentiating
-                    // u^(b-1) into u^(b-2). The latter loses finite curvature
-                    // at extreme biases. Keep the ordinary packed rule cheap.
                     let (exponent, divisor) = match self.values[usize::from(right)].kind {
-                        CfgValueKind::RealConstant(b) if b < 1.0 => (right, base),
+                        CfgValueKind::RealConstant(b)
+                            if crate::derivative_rules::power_uses_ratio(b) =>
+                        {
+                            (right, base)
+                        }
                         CfgValueKind::RealConstant(_) => {
                             let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                             let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
@@ -3275,13 +3275,13 @@ impl<'a> AdBuilder<'a> {
                             let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                             return Some(self.lane_scalar(CfgBinaryOp::Div, d_left, scaled));
                         }
-                        CfgValueKind::RealConstant(b) if b < 0.0 => (right, base),
-                        CfgValueKind::RealConstant(b) => {
-                            let reduced = if b == 0.0 {
-                                right
-                            } else {
-                                self.push_binary(CfgBinaryOp::Sub, right, self.one)
-                            };
+                        CfgValueKind::RealConstant(b)
+                            if crate::derivative_rules::power_uses_ratio(b) =>
+                        {
+                            (right, base)
+                        }
+                        CfgValueKind::RealConstant(_) => {
+                            let reduced = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                             let power = self.push_binary(CfgBinaryOp::Pow, base, reduced);
                             let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
                             return Some(self.scale(d_left, factor));

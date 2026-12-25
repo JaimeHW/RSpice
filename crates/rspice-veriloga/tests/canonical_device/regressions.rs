@@ -101,6 +101,8 @@ fn ddx_uses_the_same_axis_in_predicates_reports_and_stamps() {
 fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
     let code = host(
         &[
+            ("tiny", "analog I(y)<+pow(1e-310*V(x),0.001);"),
+            ("dtiny", "analog I(y)<+ddx(pow(1e-310*V(x),0.001),V(x));"),
             ("square", "analog I(y)<+1e240*pow(1e120*V(x),-2.0);"),
             (
                 "dsquare",
@@ -123,6 +125,9 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
             check_stamp!(dangle, x, 1.0, -2.0*x);
         }
         check_stamp!(fraction, 1.0, -0.5, 0.75);
+        let power = 1e-310_f64.powf(0.001);
+        check_stamp!(tiny, 1., power, 0.001*power);
+        check_stamp!(dtiny, 1., 0.001*power, -0.999*0.001*power);
         "#,
     );
     runtime_host::run("scaled-slopes", &code);

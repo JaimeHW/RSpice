@@ -184,3 +184,12 @@ impl<T> Flat<T> {
 // slope rounds to zero in binary64. Saturate the argument there to keep
 // cosh, sinh and higher derivatives finite, and square *after* inversion.
 pub(crate) const TANH_SLOPE_LIMIT: f64 = 400.0;
+
+/// At b<1 the reduced power can overflow at a positive subnormal base
+/// even when the incoming tangent makes the result ordinary. Keep u^b
+/// and divide the scaled product by u. At b>=1 use u^(b-1) directly,
+/// preserving zero bias and derivatives of powers that round to zero.
+/// Runtime exponents use the same comparison in both expression IRs.
+pub(crate) fn power_uses_ratio(b: f64) -> bool {
+    b < 1.0
+}

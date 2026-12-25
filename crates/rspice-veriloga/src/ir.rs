@@ -3496,7 +3496,7 @@ pub mod autodiff {
                     }
                     let mut layer = vec![(target.clone(), assign.expr)];
                     let mut updates = Vec::new();
-                    for level in 0..plan.order {
+                    for _ in 0..plan.order {
                         let mut next = Vec::new();
                         let mut group = Vec::new();
                         for (name, expr) in layer {
@@ -3504,12 +3504,11 @@ pub mod autodiff {
                                 if !ctx.is_shadowed_on(&name, &wrt) {
                                     continue;
                                 }
-                                let derivative = derivative_for_order(
+                                let derivative = differentiate_with_shadows(
                                     arena,
                                     expr,
                                     &wrt,
                                     reads.as_deref().unwrap_or(ctx),
-                                    level + 1 < plan.order,
                                 );
                                 let shadow = ShadowContext::shadow_name(&name, &wrt);
                                 let (var_index, index) = match &assign.index {
@@ -4615,7 +4614,7 @@ pub mod autodiff {
             let axis = arena.ddx_axis(axis);
             let inner = resolve_ddx(arena, expr, shadows);
             let differentiate = |arena: &mut ExprArena, wrt: &DerivativeWrt| {
-                derivative_for_order(arena, inner, wrt, shadows, true)
+                differentiate_with_shadows(arena, inner, wrt, shadows)
             };
             let resolved = match axis {
                 DdxAxis::Potential {
@@ -5013,18 +5012,8 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
     ) -> NodeId {
-        derivative_for_order(arena, expr, wrt, shadows, false)
-    }
-
-    fn derivative_for_order(
-        arena: &mut ExprArena,
-        expr: NodeId,
-        wrt: &DerivativeWrt,
-        shadows: &ShadowContext,
-        higher_order: bool,
-    ) -> NodeId {
         let primal_len = arena.len();
-        let derivative = differentiate_raw(arena, expr, wrt, shadows, None, higher_order);
+        let derivative = differentiate_raw(arena, expr, wrt, shadows, None);
         simplify_from(arena, derivative, Some(primal_len))
     }
 
@@ -5045,7 +5034,6 @@ pub mod autodiff {
             &DerivativeWrt::Voltage(0),
             &ShadowContext::empty(),
             Some(derivatives),
-            true,
         );
         simplify_from(arena, derivative, Some(primal_len))
     }
@@ -5304,7 +5292,6 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
         variable_derivatives: Option<&HashMap<crate::ir::arena::NameId, NodeId>>,
-        higher_order: bool,
     ) -> NodeId {
         let primal_len = arena.len();
         macro_rules! constant {
@@ -5319,14 +5306,7 @@ pub mod autodiff {
         }
         macro_rules! differentiate {
             ($child:expr) => {
-                differentiate_raw(
-                    arena,
-                    $child,
-                    wrt,
-                    shadows,
-                    variable_derivatives,
-                    higher_order,
-                )
+                differentiate_raw(arena, $child, wrt, shadows, variable_derivatives)
             };
         }
 
@@ -5454,7 +5434,7 @@ pub mod autodiff {
                                 let scaled = binary!(BinaryOp::Mul, two, root);
                                 binary!(BinaryOp::Div, dl, scaled)
                             }
-                            Node::Const(c) if c < 0.0 || (higher_order && c < 1.0) => {
+                            Node::Const(c) if crate::derivative_rules::power_uses_ratio(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let power = binary!(BinaryOp::Pow, base, right);
                                 let factor = binary!(BinaryOp::Mul, right, power);
