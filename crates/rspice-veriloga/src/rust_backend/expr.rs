@@ -1358,12 +1358,13 @@ pub(super) fn pure_intrinsic_value(name: &str, left: &str, right: Option<&str>) 
         ) => name,
         _ => return None,
     };
-    let prefix = if matches!(method, "abs" | "sqrt" | "floor" | "ceil") {
-        ""
-    } else {
-        "va_"
-    };
-    Some(format!("{}.{prefix}{method}()", f64_binary_receiver(left)))
+    if matches!(method, "abs" | "sqrt" | "floor" | "ceil") {
+        // A dependent expression can be entirely unsuffixed (for example
+        // either arm of a conditional). Supply the type before method lookup
+        // and keep exactly one evaluation of the operand.
+        return Some(format!("f64::{method}({left})"));
+    }
+    Some(format!("{}.va_{method}()", f64_binary_receiver(left)))
 }
 
 /// Mirror the shared runtime's numeric-over-NaN and left-tie selection rule.

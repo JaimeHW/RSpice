@@ -544,3 +544,60 @@ fn integer_parameter_products_keep_charge_on_the_terminal() {
     );
     runtime_host::run("routed-charge", &code);
 }
+
+#[test]
+fn compound_float_receivers_are_typed_before_method_lookup() {
+    let cases = [
+        ("absolute", "abs(p>0 ? -1.0 : 2.0)", 1., 2.),
+        ("root", "sqrt(p>0 ? 4.0 : 9.0)", 2., 3.),
+        ("ceiling", "ceil(p>0 ? 1.3 : 2.0)", 2., 2.),
+        ("floor", "floor(p>0 ? 1.3 : 2.0)", 1., 2.),
+        ("decimal", "log(p>0 ? 100.0 : 10.0)", 2., 1.),
+        ("compound", "abs((p>0) + 1.0)", 2., 1.),
+        ("given", "abs($param_given(p))", 0., 1.),
+        ("bound", "2.0 from [0:sqrt(p>0 ? 9.0 : 16.0)]", 2., 2.),
+        ("exclusion", "2.0 exclude sqrt(p>0 ? 9.0 : 16.0)", 2., 2.),
+    ];
+    let mut main = String::new();
+    let mut modules = Vec::new();
+    for (name, expr, default, overridden) in cases {
+        modules.push((
+            name,
+            format!("parameter real p=1; parameter real b={expr}; analog I(y)<+b*V(x);"),
+        ));
+        writeln!(
+            main,
+            r#"
+        {{
+            let mut device={name}::Instance::new(&[1,2]);
+            for (override_p,expected) in [(false,{default:?}),(true,{overridden:?})] {{
+                if override_p {{ device.set_parameter("p",0.0).unwrap(); }}
+                let (i,g,rhs,_)=point(1.0,|ctx,s,_|device.stamp(ctx,s));
+                close(i,expected);
+                close(g,expected);
+                close(rhs,0.0);
+            }}
+        }}"#
+        )
+        .unwrap();
+    }
+    main.push_str(
+        r#"
+        let mut bound = bound::Instance::new(&[1,2]);
+        let mut exclusion = exclusion::Instance::new(&[1,2]);
+        assert!(bound.set_parameter("b",4.0).is_err());
+        assert!(exclusion.set_parameter("b",3.0).is_err());
+        bound.set_parameter("p",0.0).unwrap();
+        exclusion.set_parameter("p",0.0).unwrap();
+        bound.set_parameter("b",4.0).unwrap();
+        assert!(bound.set_parameter("b",4.1).is_err());
+        assert!(exclusion.set_parameter("b",4.0).is_err());
+        exclusion.set_parameter("b",3.0).unwrap();
+    "#,
+    );
+    let modules = modules
+        .iter()
+        .map(|(name, source)| (*name, source.as_str()))
+        .collect::<Vec<_>>();
+    runtime_host::run_both("compound-float-receivers", &host(&modules, &main));
+}
