@@ -28,6 +28,31 @@ and analysis before relying on a model.
 
 ## Changes that can affect existing models
 
+* Restart simulations with runtime Verilog-A devices from time zero before
+  saving a new checkpoint. State version 20 rejects older histories because
+  a mixed event could have captured the wrong digital inputs even when the
+  device layout is unchanged. Recompile saved models from source. The model
+  cache, canonical IR, native image and Wasm emitter identifiers have changed.
+* An explicit analog event in a mixed model returns to its digital subscribers
+  in the Active region. A second event after a nonblocking assignment sees
+  the updated inputs. Independent timers and crossings see settled inputs.
+  See the [feedback and restart cases](../rspice-core/tests/veriloga/analog_event_subscriptions.rs).
+* A constant conditional retains the common type of both arms. For example,
+  `(1 ? 3 : 3.0) / 2` now gives 1.5. Analog `repeat` evaluates its argument
+  once and converts real counts to the nearest integer with half ties away
+  from zero. Guarded arithmetic skips inactive operands during parameter
+  setup. Stateful analog operators still need guards that stay fixed across
+  a step for every legal parameter override.
+* `V(gnd,q)` with a declared ground means `0.0 - V(q)`. For positive zero at
+  `q`, this gives positive zero, while `-V(q)` gives negative zero. This
+  distinction can change which side of the `atan2` branch cut the model uses.
+  The [electrical examples](tests/analog_equivalence.rs) check both zero signs.
+* [Derivative tests](tests/scaled_derivatives.rs) cover tiny positive bases,
+  saturated hyperbolic functions, uneven input scales and cancellation.
+  A failed generated Newton stamp keeps previous limiter anchors available
+  for the retry. Noise operands resolve derivatives at the contribution that
+  reads them.
+
 * Scheduled checkpoints taken while the solver is landing a device event
   now preserve the interrupted timestep. These images use checkpoint
   format 68 and require an updated reader. Recreate older checkpoints
