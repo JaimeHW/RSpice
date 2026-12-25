@@ -7,6 +7,78 @@ use crate::execution::{AnalysisInstanceId, AnalysisKind, AnalysisResultDocument,
 use crate::netlist::Netlist;
 
 #[test]
+fn noise_document_accounts_for_physical_gain_and_marks_capped_referral() {
+    use super::{ResultDocumentError, ResultPayload, SeriesValues, instance, noise_points};
+    use crate::engine::{FrequencyDataColumn, FrequencyDataResult, FrequencyDataTarget};
+
+    let mut points = noise_points();
+    for point in &mut points {
+        point.input_quantity = Some(NoiseInputQuantity::Current);
+    }
+    points[0].input_gain_magnitude = 0.0;
+    points[0].input_gain_squared = 0.0;
+    points[0].input_referred_density = 0.0;
+    points[0].contributions[0].input_contribution = 0.0;
+    points[1].input_gain_magnitude = 1e-12;
+    points[1].input_gain_squared = 1e-20;
+    let referred = points[1].output_noise_density / points[1].input_gain_squared;
+    points[1].input_referred_density = referred;
+    let table = FrequencyDataResult {
+        table_name: "sweep".into(),
+        columns: vec![FrequencyDataColumn {
+            name: "FREQ".into(),
+            target: FrequencyDataTarget::Frequency,
+            values: points.iter().map(|point| point.frequency).collect(),
+        }],
+        requested_rows: points.len(),
+        points,
+        parameters: Default::default(),
+        finish: None,
+    };
+    // Two rows with one axis, complex V and I, five total columns, and
+    // three contribution columns. Completion retains the requested row count.
+    let count = 2 * (1 + 4 + 5 + 3) + 1;
+    let project = |budget| {
+        AnalysisResultDocument::from_noise_table_with_limits_and_abort(
+            instance(AnalysisKind::Noise),
+            &table,
+            &crate::ResourceLimits::default().with(|l| l.max_result_values = budget),
+            &crate::NoAbort,
+        )
+    };
+    assert!(matches!(
+        project(count - 1),
+        Err(ResultDocumentError::ResourceLimit(error)) if error.requested == count
+    ));
+    let document = project(count).unwrap().build().unwrap();
+    assert_eq!(document.total_value_count(), count);
+    let signal = |name: &str| {
+        document
+            .signals()
+            .iter()
+            .find(|signal| signal.descriptor().canonical_name() == name)
+            .unwrap()
+    };
+    assert_eq!(
+        signal("input_gain_magnitude").descriptor().unit(),
+        &SignalUnit::Ohm
+    );
+    for (name, samples) in [
+        ("inoise_spectrum", vec![None, Some(referred)]),
+        ("input_gain_squared", vec![Some(0.0), Some(1e-20)]),
+        ("input_gain_magnitude", vec![Some(0.0), Some(1e-12)]),
+        ("input_referral_capped", vec![Some(0.0), Some(1.0)]),
+    ] {
+        assert_eq!(signal(name).values(), &SeriesValues::Real { samples });
+    }
+    let ResultPayload::Noise(payload) = document.payload() else {
+        panic!("noise payload");
+    };
+    assert_eq!(payload.contributions[0].input_contribution[0], None);
+    assert_eq!(payload.contributions[0].output_contribution[0], Some(4e-18));
+}
+
+#[test]
 fn noise_input_units_follow_resolved_hierarchical_current_sources() {
     let netlist = Netlist::parse(
         "current-referred resistor noise\n\

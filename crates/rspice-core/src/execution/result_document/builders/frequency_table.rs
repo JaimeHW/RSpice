@@ -145,7 +145,7 @@ impl AnalysisResultDocument {
             abort,
         )?;
         let rows = result.points.len();
-        let base = base.saturating_add(rows.saturating_mul(3));
+        let base = base.saturating_add(rows.saturating_mul(Self::NOISE_TOTAL_CHANNELS));
         admit(base, limits)?;
         let mut contributors = BTreeSet::new();
         for point in &result.points {

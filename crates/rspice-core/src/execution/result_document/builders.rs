@@ -1131,6 +1131,10 @@ impl AnalysisResultDocument {
         )
     }
 
+    // Shared by the projection and table admission, which must budget each
+    // retained sample before allocating the corresponding columns.
+    const NOISE_TOTAL_CHANNELS: usize = 5;
+
     /// Project one noise sweep.
     pub fn from_noise(
         analysis: AnalysisInstanceId,
@@ -1177,7 +1181,9 @@ impl AnalysisResultDocument {
             fn(&NoiseResult) -> Value,
         );
 
-        let totals: [NoiseTotalChannel; 3] = [
+        let current_input =
+            first.input_quantity == Some(crate::analysis::noise::NoiseInputQuantity::Current);
+        let totals: [NoiseTotalChannel; Self::NOISE_TOTAL_CHANNELS] = [
             (
                 "onoise_spectrum",
                 "ONOISE",
@@ -1193,13 +1199,34 @@ impl AnalysisResultDocument {
             (
                 "input_gain_squared",
                 "GAIN^2",
-                if first.input_quantity == Some(crate::analysis::noise::NoiseInputQuantity::Current)
-                {
+                if current_input {
                     SignalUnit::Custom("ohm^2".into())
                 } else {
                     SignalUnit::Dimensionless
                 },
                 |point| point.input_gain_squared,
+            ),
+            (
+                "input_gain_magnitude",
+                "|GAIN|",
+                if current_input {
+                    SignalUnit::Ohm
+                } else {
+                    SignalUnit::Dimensionless
+                },
+                |point| point.input_gain_magnitude,
+            ),
+            (
+                "input_referral_capped",
+                "Input referral capped",
+                SignalUnit::Dimensionless,
+                |point| {
+                    if point.input_referral_capped() {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                },
             ),
         ];
         for (canonical, display, unit, extract) in totals {
