@@ -204,6 +204,23 @@ impl CircuitData {
                 record(column, source.node_pos, source.node_neg);
             }
         }
+        // A short or a resistor promoted for accuracy has its own MNA
+        // row. If both terminals belong to the same floating component,
+        // translating it preserves the voltage drop and the branch current.
+        let branches = &self.resistor_branches;
+        for index in 0..branches.len() {
+            let p = branches.node_pos[index].checked_sub(1);
+            let n = branches.node_neg[index].checked_sub(1);
+            if let (Some(p), Some(n)) = (p, n)
+                && let Some(i) = island_at(Some(p))
+                && eligible[i]
+                && island_at(Some(n)) == Some(i)
+            {
+                let row = self.num_nodes() + branches.branch_indices[index] - 1;
+                positions.insert((row, p));
+                positions.insert((row, n));
+            }
+        }
         for (offset, (row, column)) in matrix.stored_positions().enumerate() {
             if offset.is_multiple_of(4096) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -639,6 +656,24 @@ mod tests {
             solve_charge_graph(floating, 30, &NoAbort),
             Err(SimulationError::Circuit(_))
         ));
+    }
+
+    #[test]
+    fn a_promoted_resistor_inside_an_island_preserves_its_common_mode() {
+        for resistance in ["0", "1n", "1u", "1m", "1k"] {
+            let deck = Netlist::parse(&format!(
+                "floating short\nV1 i 0 1\nC1 i n 1n\nR2 n m {resistance}\nC2 m 0 1n\n.end\n"
+            ))
+            .unwrap();
+            let op = Engine::default().run_dc_op(&deck).unwrap();
+            for node in ["n", "m"] {
+                let value = op.try_voltage_named(node).unwrap();
+                assert!((value - 0.5).abs() < 1e-12, "{resistance} {node} {value}");
+            }
+            if let Some(current) = op.branch_current_named("R2") {
+                assert!(current.abs() <= 1e-12, "{resistance} {current}");
+            }
+        }
     }
 
     fn feedback(source: &str, sign: f64) -> Netlist {
