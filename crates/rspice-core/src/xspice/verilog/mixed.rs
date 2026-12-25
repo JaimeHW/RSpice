@@ -1744,6 +1744,12 @@ struct DiscreteAnalogInput {
     /// the left limit every other read takes. See
     /// [`DiscreteAnalogInput::reads_left_limit`].
     event_read: bool,
+    /// Explicit event flags that can consume this operand in the same
+    /// Active round. A timer/crossing-only read has no such dependency.
+    capture: Vec<(
+        DigitalSignalId,
+        rspice_veriloga::canonical_ir::digital::AnalogDigitalEvent,
+    )>,
     signed: bool,
     real: bool,
     name: String,
@@ -2098,6 +2104,12 @@ impl MixedSignalHost {
             .iter()
             .map(|edge| (edge.value, edge.edge))
             .collect();
+        let captures: std::collections::HashMap<_, _> = canonical_ir
+            .hir
+            .discrete_event_captures
+            .iter()
+            .map(|(value, flags)| (*value, flags))
+            .collect();
         let discrete_inputs = canonical_ir
             .hir
             .discrete_inputs
@@ -2136,6 +2148,15 @@ impl MixedSignalHost {
                     }),
                     edge,
                     event_read: canonical_ir.hir.discrete_event_reads.contains(value),
+                    capture: captures
+                        .get(value)
+                        .into_iter()
+                        .flat_map(|flags| flags.iter())
+                        .map(|flag| {
+                            let name = &canonical_ir.hir.discrete_bindings[flag];
+                            (signals_by_name[name.as_str()].id, edges[flag])
+                        })
+                        .collect(),
                     // A narrow packed grouping is zero-extended whatever its
                     // signedness (Verilog-AMS 2023 Table 7-1); one of 32 bits
                     // or more keeps the sign it was declared with.
@@ -6638,6 +6659,7 @@ endmodule
             }),
             edge: None,
             event_read: false,
+            capture: Vec::new(),
             signed: false,
             real: false,
             name: "v".into(),

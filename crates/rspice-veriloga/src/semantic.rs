@@ -1734,6 +1734,7 @@ impl SemanticAnalyzer {
             discrete_edges: Vec::new(),
             analog_drivers: Vec::new(),
             discrete_event_reads: Vec::new(),
+            discrete_event_captures: Vec::new(),
         };
         // Evaluation statements accumulate in a local sink so loop bodies
         // can recurse into their own sinks without aliasing the module
@@ -4563,8 +4564,26 @@ impl SemanticAnalyzer {
                     self.unfiltered_initial_step_guards.push(name);
                 }
                 self.dynamic_analog_operator_guard_depth += 1;
+                // The predicate still names the exact digital flags here.
+                // Keep this identity through lowering even when another
+                // clock, timer or crossing reads the same discrete signal.
+                let depth = self.assignment_events.event_flags.len();
+                if !self.digital_edges.is_empty() {
+                    visit_expression(&unsnapshotted, &mut |expression| {
+                        if let Expression::Identifier(id) = expression
+                            && self
+                                .digital_edges
+                                .iter()
+                                .any(|(name, _, _)| *name == id.name)
+                            && !self.assignment_events.event_flags.contains(&id.name)
+                        {
+                            self.assignment_events.event_flags.push(id.name.clone());
+                        }
+                    });
+                }
                 self.assignment_events.event_depth += 1;
                 let body_result = self.analyze_statement(&event_ctrl.statement, module, sink);
+                self.assignment_events.event_flags.truncate(depth);
                 self.assignment_events.event_depth -= 1;
                 self.dynamic_analog_operator_guard_depth -= 1;
                 body_result?;

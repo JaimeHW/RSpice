@@ -254,6 +254,8 @@ impl AnalogEdgeLatch {
             triggered.push(*participant);
             let samples = inputs
                 .iter()
+                .filter(|input| input.edge.is_some() || input.capture.iter()
+                    .any(|&(signal,event)| flag(latch.pending[usize::from(signal)],event) != 0.0))
                 .flat_map(|input| {
                     let value = edge(input)
                         .or_else(|| {
@@ -295,10 +297,15 @@ fn watch_list<'a>(
         }
         let sampled = inputs
             .iter()
-            .filter(|input| input.edge.is_some() || input.event_read)
+            .filter(|input| input.edge.is_some() || !input.capture.is_empty())
             .map(|input| {
                 let mut input = input.clone();
                 input.signal = map.map_or(input.signal, |map| map[usize::from(input.signal)]);
+                if let Some(map) = map {
+                    for (signal, _) in &mut input.capture {
+                        *signal = map[usize::from(*signal)];
+                    }
+                }
                 if let Some(edge) = input.edge {
                     watches.watched[usize::from(input.signal)] |= edge_bit(edge);
                 }

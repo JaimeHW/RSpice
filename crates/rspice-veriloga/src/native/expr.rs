@@ -10792,6 +10792,7 @@ mod tests {
             discrete_edges: Vec::new(),
             analog_drivers: Vec::new(),
             discrete_event_reads: Vec::new(),
+            discrete_event_captures: Vec::new(),
         };
         let metadata = CanonicalMetadata::for_source("fixture", module_name);
         HirModel::from_analyzed_module(&metadata, &analyzed)

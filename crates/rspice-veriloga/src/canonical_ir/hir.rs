@@ -1139,6 +1139,10 @@ pub struct HirModel {
     /// instant after it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discrete_event_reads: Vec<VariableId>,
+    /// Per-control operand captures. A read with no digital predicate
+    /// always sees its settled value, even in a co-timed digital round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discrete_event_captures: Vec<(VariableId, Vec<VariableId>)>,
     /// Checked file name, mode and optional string table for each `$fopen`
     /// used by a generated device. Runtime programs keep their own site table.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1654,6 +1658,16 @@ impl HirModel {
                     signal: signal.clone(),
                 })
                 .collect(),
+            discrete_event_captures: module
+                .discrete_event_captures
+                .iter()
+                .map(|(value, flags)| {
+                    (
+                        VariableId::from(*value),
+                        flags.iter().copied().map(VariableId::from).collect(),
+                    )
+                })
+                .collect(),
             discrete_event_reads: module
                 .discrete_event_reads
                 .iter()
@@ -1939,6 +1953,18 @@ impl HirModel {
             diagnostics.push(IrDiagnostic::global_error(
                 CompilerPhase::HirValidation,
                 "discrete event-body reads must name unique discrete input values that are not edge flags",
+            ));
+        }
+        let mut captures = HashSet::new();
+        if self.discrete_event_captures.iter().any(|(value, flags)| {
+            !settled.contains(value)
+                || !captures.insert(*value)
+                || flags.is_empty()
+                || flags.iter().any(|flag| !edged.contains(flag))
+        }) {
+            diagnostics.push(IrDiagnostic::global_error(
+                CompilerPhase::HirValidation,
+                "a digital operand capture needs a unique event read and its triggering edge flags",
             ));
         }
         validate_dense_array_ids(&mut diagnostics, &self.arrays);

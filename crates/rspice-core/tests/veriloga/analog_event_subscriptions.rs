@@ -73,6 +73,46 @@ fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
 }
 
 #[test]
+fn explicit_returns_do_not_override_independent_timer_or_crossing_reads() {
+    let timer = include_str!("fixtures/timer.va");
+    let edge = "analog @(posedge clk) q=5.0;";
+    let shared = timer
+        .replace("q=5.0;", "q=1.0+d;")
+        .replace("V(p)-level", "V(p)-level-10.0*q");
+    for (label, text, expected) in [
+        ("timer-no-edge", timer.replace(edge, ""), 1.0),
+        ("timer-early-edge", timer.to_owned(), 1.0),
+        (
+            "timer-late-edge",
+            timer.replace("@(posedge clk)", "@(posedge d)"),
+            1.0,
+        ),
+        ("timer-blocking", timer.replace("d<=1;", "d=1;"), 1.0),
+        (
+            "timer-after",
+            timer
+                .replace(edge, "")
+                .replace("endmodule", &format!("{edge}\nendmodule")),
+            1.0,
+        ),
+        ("timer-shared", shared.clone(), 6.0),
+        (
+            "cross-shared",
+            shared.replace("timer(1n)", "cross($abstime*1e9-1.0,+1)"),
+            6.0,
+        ),
+        (
+            "timer-combined",
+            shared.replace("posedge clk", "posedge clk or timer(1n)"),
+            6.0,
+        ),
+        ("second-edge", shared.replace("timer(1n)", "posedge d"), 6.0),
+    ] {
+        event_divider(label, &text, 0.0, expected);
+    }
+}
+
+#[test]
 fn explicit_returns_capture_startup_inputs_once_at_zero_time() {
     let startup = include_str!("fixtures/startup.va");
     for (label, text, initial, expected) in [
