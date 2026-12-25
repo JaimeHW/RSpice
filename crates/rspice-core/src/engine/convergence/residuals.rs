@@ -59,7 +59,9 @@ impl Engine {
         }
 
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
-        if gmin_floor == 0.0 {
+        let risky = circuit.dc_nodal_floor_retained
+            || (!circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty());
+        if gmin_floor == 0.0 && !risky && circuit.dc_floor_held_nodes.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -81,14 +83,22 @@ impl Engine {
                 true,
                 &mut correction_rhs,
             )?;
-            self.conditioning_dependent_kcl_violation_nodes_from_probe(
-                circuit,
-                probe,
-                rhs,
-                solution,
-                gmin_floor,
-                self.requires_operating_point_correction_form(circuit),
-            )
+            let direct = self.requires_operating_point_correction_form(circuit);
+            // The conditioning diagnostic temporarily stamps its own shunts.
+            // Read the original equations first, and prefer the more specific
+            // topology diagnostic when both checks would reject a candidate.
+            let balance = if risky {
+                self.check_physical_bias(circuit, probe, solution, rhs, direct)
+            } else {
+                Ok(())
+            };
+            let violating = self.conditioning_dependent_kcl_violation_nodes_from_probe(
+                circuit, probe, rhs, solution, gmin_floor, direct,
+            )?;
+            if violating.is_empty() {
+                balance?;
+            }
+            Ok(violating)
         });
         circuit.restore_nonlinear_state(snapshot);
         result
@@ -455,6 +465,73 @@ impl Engine {
                 }
             })
             .collect()
+    }
+
+    /// Check the complete installed system after a risky bias correction.
+    /// Unlike a topology diagnostic this also catches a broken voltage
+    /// constraint or a KCL error unrelated to the numerical shunt.
+    fn check_physical_bias(
+        &self,
+        circuit: &CircuitData,
+        probe: &StaticMatrix,
+        solution: &[Value],
+        rhs: &[Value],
+        direct: bool,
+    ) -> Result<(), SimulationError> {
+        let rows = if direct {
+            probe.scaled_explicit_residual_norms_by_row_prefix(
+                rhs,
+                &Self::operating_point_rounding_point(circuit, solution),
+                self.residual_reltol(),
+                solution.len(),
+                self.direct_row_abstol(circuit),
+            )?
+        } else {
+            probe.scaled_residual_norms_by_row_prefix(
+                solution,
+                rhs,
+                self.residual_reltol(),
+                solution.len(),
+                self.direct_row_abstol(circuit),
+            )?
+        };
+        let worst = rows
+            .into_iter()
+            .enumerate()
+            .filter(|(row, norm)| {
+                (!norm.is_finite() || *norm > 1.)
+                    && !circuit.is_non_electrical_state_matrix_index(*row)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((row, norm)) = worst else {
+            return Ok(());
+        };
+        let residual = if direct {
+            rhs[row]
+        } else {
+            probe.residual_vector(solution, rhs)?[row]
+        };
+        let (kind, name) = if row < circuit.num_nodes() {
+            ("KCL at node", circuit.node_names_sorted().get(row).cloned())
+        } else {
+            (
+                "constraint at branch",
+                circuit
+                    .branch_names_sorted()
+                    .get(row - circuit.num_nodes())
+                    .cloned(),
+            )
+        };
+        let action = if circuit.dc_nodal_floor_retained {
+            "global nodal GMIN fallback"
+        } else {
+            "capacitive island settlement"
+        };
+        Err(SimulationError::Circuit(format!(
+            "Physical operating-point {kind} {} failed after {action}: residual {residual:e}, tolerance {:e} (scaled residual {norm:e})",
+            name.unwrap_or_else(|| format!("#{}", row + 1)),
+            residual.abs() / norm
+        )))
     }
 
     fn operating_point_node_residuals(
@@ -1797,5 +1874,42 @@ mod indirect_tolerance_tests {
                 .unwrap()
                 < 1.0
         );
+    }
+}
+
+#[cfg(test)]
+mod physical_bias_tests {
+    use super::*;
+
+    #[test]
+    fn physical_probe_rejects_perturbed_currents_and_constraints_and_preserves_live_stamps() {
+        let deck =
+            crate::Netlist::parse("test\nV1 a 0 1\nR1 a 0 1k\n.options rshunt=1k\n.op\n.end\n")
+                .unwrap();
+        let engine = Engine::default().resolved_for_netlist(&deck);
+        let mut circuit = engine.build_circuit(&deck).unwrap();
+        let mut matrix = engine.build_matrix(&circuit).unwrap();
+        circuit.link_indices(&matrix);
+        let solution = engine
+            .solve_dc_operating_point(&deck, &mut circuit, &mut matrix)
+            .unwrap();
+        assert!((solution[1] + 0.002).abs() < 1e-12);
+        let before = matrix.stored_entries().collect::<Vec<_>>();
+        // Exercise the post-correction gate even though this small deck
+        // needed no stabilization of its own.
+        circuit.dc_nodal_floor_retained = true;
+        for (candidate, expected) in [
+            ([1., 0.], "KCL at node A"),
+            ([0., 0.], "constraint at branch V1"),
+        ] {
+            let error = engine
+                .ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &candidate)
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        engine
+            .ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)
+            .unwrap();
+        assert_eq!(before, matrix.stored_entries().collect::<Vec<_>>());
     }
 }
