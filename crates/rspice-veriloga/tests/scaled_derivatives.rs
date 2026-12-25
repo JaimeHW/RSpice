@@ -185,3 +185,35 @@ fn tiny_base_power_preserves_literal_and_runtime_derivatives() {
     check("pow(1e-200+V(p),2.0)*1e200", &[(0., 0., 2.)]);
     check("pow(V(p),2.0)", &[(0., 0., 0.), (-1., 1., -2.)]);
 }
+
+#[test]
+fn hypot_retains_disparate_coordinates_before_rescaling() {
+    for args in ["1e-200+1e300*V(p),1e130", "1e130,1e-200+1e300*V(p)"] {
+        check(&format!("1e30*(hypot({args})-1e130)"), &[(0., 0., 1.)]);
+    }
+    check(
+        "1e200*(hypot(1e-200+1e200*V(p),1e200)-1e200)",
+        &[(0., 0., 1.)],
+    );
+    check(
+        "hypot(1e-200+1e200*(V(p)-1.0),1e150)",
+        &[(1., 1e150, 1e-150)],
+    );
+    check(
+        "ddx(hypot(1e-200+1e200*V(p),1e200),V(p))>0 ? V(p) : 2*V(p)",
+        &[(0., 0., 1.)],
+    );
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    check(
+        "ddx(hypot(1.0,V(p)),V(p))",
+        &[(1., k, k / 2.), (-1., -k, k / 2.)],
+    );
+    let tiny = f64::from_bits(1);
+    check(
+        "hypot(V(p),V(p))",
+        &[
+            (tiny, tiny, 2. * k),
+            (1e308, 1e308_f64.hypot(1e308), 2. * k),
+        ],
+    );
+}

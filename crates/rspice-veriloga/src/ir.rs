@@ -5689,7 +5689,7 @@ pub mod autodiff {
             } => {
                 let dy = differentiate!(y);
                 let dx = differentiate!(x);
-                let (scale, y, x) = normalized_coordinates(arena, y, x);
+                let (scale, y, x) = normalized_coordinates(arena, y, x, false);
                 let from_ordinate = binary!(BinaryOp::Mul, x, dy);
                 let from_abscissa = binary!(BinaryOp::Mul, y, dx);
                 let num = binary!(BinaryOp::Sub, from_ordinate, from_abscissa);
@@ -5714,13 +5714,12 @@ pub mod autodiff {
                 } else {
                     left
                 };
-                let (_, left, right) = normalized_coordinates(arena, left, right);
+                let (_, left, right) = normalized_coordinates(arena, left, right, true);
                 let magnitude = arena.push_call(IrFunction::Hypot, &[left, right]);
-                let left_factor = binary!(BinaryOp::Div, left, magnitude);
-                let right_factor = binary!(BinaryOp::Div, right, magnitude);
-                let from_left = binary!(BinaryOp::Mul, dl, left_factor);
-                let from_right = binary!(BinaryOp::Mul, dr, right_factor);
-                binary!(BinaryOp::Add, from_left, from_right)
+                arena.push_call(
+                    IrFunction::SumProductsDiv,
+                    &[dl, left, dr, right, magnitude],
+                )
             }
             Node::Call {
                 func: IrFunction::Pow,
@@ -6270,10 +6269,21 @@ pub mod autodiff {
         arena: &mut ExprArena,
         left: NodeId,
         right: NodeId,
+        norm: bool,
     ) -> (NodeId, NodeId, NodeId) {
         let left_abs = arena.push_call(IrFunction::Abs, &[left]);
         let right_abs = arena.push_call(IrFunction::Abs, &[right]);
         let scale = arena.push_call(IrFunction::Max, &[left_abs, right_abs]);
+        // For hypot, match the median scale in canonical AD. Normalizing
+        // a tiny coordinate by a huge one can erase a finite tangent.
+        let scale = if norm {
+            let one = arena.push(Node::Const(1.0));
+            let smaller = arena.push_call(IrFunction::Min, &[left_abs, right_abs]);
+            let floor = arena.push_call(IrFunction::Max, &[smaller, one]);
+            arena.push_call(IrFunction::Min, &[scale, floor])
+        } else {
+            scale
+        };
         let scale = arena.push(Node::FreezeDerivative(scale));
         let left = arena.push(Node::Binary(BinaryOp::Div, left, scale));
         let right = arena.push(Node::Binary(BinaryOp::Div, right, scale));

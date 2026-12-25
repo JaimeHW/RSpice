@@ -916,6 +916,7 @@ fn ddx_direction_liveness(
 fn normalized_coordinates(
     left: ValueId,
     right: ValueId,
+    norm_one: Option<ValueId>,
     mut emit: impl FnMut(CfgValueKind) -> ValueId,
 ) -> (ValueId, ValueId, ValueId) {
     let left_abs = emit(CfgValueKind::Unary {
@@ -931,6 +932,29 @@ fn normalized_coordinates(
         left: left_abs,
         right: right_abs,
     });
+    // Angle slopes need a bounded sum of squares. For a norm, hypot
+    // already handles that. Use the median of |a|, |b|, 1 so neither
+    // coordinate can vanish during normalization and even subnormal
+    // or near-overflow pairs have a representable, normal radius.
+    let scale = if let Some(one) = norm_one {
+        let smaller = emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Min,
+            left: left_abs,
+            right: right_abs,
+        });
+        let floor = emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Max,
+            left: smaller,
+            right: one,
+        });
+        emit(CfgValueKind::Binary {
+            op: CfgBinaryOp::Min,
+            left: scale,
+            right: floor,
+        })
+    } else {
+        scale
+    };
     let scale = emit(CfgValueKind::Unary {
         op: CfgUnaryOp::FreezeDerivative,
         input: scale,
@@ -1944,30 +1968,32 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let flat = self.flat_path(left, lane).both(self.flat_path(right, lane));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);
-                let from_left = d_left.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, left, magnitude);
-                    self.push_binary(CfgBinaryOp::Mul, derivative, factor)
-                });
-                let from_right = d_right.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, right, magnitude);
-                    self.push_binary(CfgBinaryOp::Mul, derivative, factor)
-                });
-                match (from_left, from_right) {
-                    (Some(left), Some(right)) => {
-                        Some(self.push_binary(CfgBinaryOp::Add, left, right))
-                    }
-                    (Some(only), None) | (None, Some(only)) => Some(only),
-                    (None, None) => None,
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dl) = d_left {
+                    terms.push((dl, left));
                 }
+                if let Some(dr) = d_right {
+                    terms.push((dr, right));
+                }
+                Some(self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::SumProductsDiv {
+                        terms,
+                        divisor: magnitude,
+                    },
+                ))
             }
             CfgBinaryOp::Atan2 => {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
                 let numerator = match (d_left, d_right) {
                     (Some(a), Some(b)) => {
                         let a = self.push_binary(CfgBinaryOp::Mul, a, right);
@@ -3347,30 +3373,26 @@ impl<'a> AdBuilder<'a> {
                 let flat = self.flat_path(left).both(self.flat_path(right));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);
-                let from_left = d_left.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, left, magnitude);
-                    self.scale(derivative, factor)
-                });
-                let from_right = d_right.map(|derivative| {
-                    let factor = self.push_binary(CfgBinaryOp::Div, right, magnitude);
-                    self.scale(derivative, factor)
-                });
-                match (from_left, from_right) {
-                    (Some(left), Some(right)) => {
-                        Some(self.lane_binary(CfgBinaryOp::Add, left, right, target))
-                    }
-                    (Some(only), None) | (None, Some(only)) => Some(only),
-                    (None, None) => None,
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dl) = d_left {
+                    terms.push((dl, left));
                 }
+                if let Some(dr) = d_right {
+                    terms.push((dr, right));
+                }
+                self.sum_products_div(terms, magnitude, target)
             }
             CfgBinaryOp::Atan2 => {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) =
-                    normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
+                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
                 let numerator = match (d_left, d_right) {
                     (Some(d_left), Some(d_right)) => {
                         let from_ordinate = self.scale(d_left, right);
