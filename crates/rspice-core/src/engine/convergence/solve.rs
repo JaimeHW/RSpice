@@ -472,6 +472,11 @@ impl Engine {
          -> Result<(), SimulationError> {
             matrix.clear_values();
             rhs.fill(0.0);
+            if circuit.has_linear_dc_current_mix() {
+                Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
+                circuit.stamp_linear_dc_current_mix(matrix, rhs, &vec![0.; size])?;
+                return Ok(());
+            }
             self.stamp_dc_direct(circuit, matrix, rhs, gmin_floor);
             if !circuit.behavioral_sources.is_empty()
                 && !circuit.behavioral_sources.has_solution_dependent_sources()
@@ -4476,6 +4481,42 @@ mod correction_constraint_tests {
             let (b, c) = (voltage(&point, "b"), voltage(&point, "c"));
             assert!(b > 0.4, "{deck}: {point:?}");
             assert!((c - 0.5 * b).abs() <= 1e-12, "{deck}: {point:?}");
+        }
+    }
+
+    #[test]
+    fn independent_and_constant_behavioral_currents_cancel_before_rounding() {
+        for (input, load, sign) in [("0 a", "a 0", 1.), ("a 0", "0 a", -1.)] {
+            for split in [false, true] {
+                let opposing = if split {
+                    format!("B1 {load} I=60\nB2 {load} I=40")
+                } else {
+                    format!("B1 {load} I=100")
+                };
+                let deck = crate::Netlist::parse(&format!(
+                    "mixed currents\nI1 {input} 100\nI2 {input} 1f\n{opposing}\nR1 a 0 1e15\n.options gmin=0 abstol=1e-18\n.op\n.end"
+                )).unwrap();
+                let engine = Engine::default().resolved_for_netlist(&deck);
+                let op = engine.run_dc_op(&deck).unwrap();
+                assert!((op.try_voltage_named("a").unwrap() - sign).abs() < 1e-10);
+                let sweep = engine
+                    .run_dc_sweep(&deck, "I2", 1e-15, 2e-15, 1e-15)
+                    .unwrap();
+                assert_eq!(sweep.len(), 2);
+                for (level, point) in sweep {
+                    let value = point.try_voltage_named("a").unwrap();
+                    assert!(
+                        (value - sign * level * 1e15).abs() < 1e-10,
+                        "{level} {value}"
+                    );
+                }
+            }
+            // A small B source must survive too. An unrelated island
+            // exercises the physical residual probe on the same circuit.
+            let point = operating_point(&format!(
+                "mixed B remainder\nI1 {load} 100\nB1 {input} I=100\nB2 {input} I=1e-15\nR1 a 0 1e15\nC1 x 0 1n\n.options abstol=1e-18\n.op\n.end\n"
+            ));
+            assert!((voltage(&point, "a") - sign).abs() < 1e-10, "{point:?}");
         }
     }
 

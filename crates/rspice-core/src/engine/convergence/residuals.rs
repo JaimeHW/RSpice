@@ -67,22 +67,7 @@ impl Engine {
 
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
-            circuit.stamp_dc_direct(probe, rhs);
-            let mut correction_rhs = Vec::new();
-            self.try_stamp_operating_point_newton_system(
-                circuit,
-                probe,
-                rhs,
-                OperatingPointProbe {
-                    solution,
-                    time: 0.0,
-                    analysis: crate::xspice::AnalysisType::DcOp,
-                    junction_gmin: self
-                        .effective_device_junction_gmin(self.config.convergence_config.gmin_target),
-                },
-                true,
-                &mut correction_rhs,
-            )?;
+            self.stamp_physical_dc_probe(circuit, probe, rhs, solution)?;
             let direct = self.requires_operating_point_correction_form(circuit);
             // The conditioning diagnostic temporarily stamps its own shunts.
             // Read the original equations first, and prefer the more specific
@@ -944,6 +929,20 @@ impl Engine {
         circuit.zero_dc_nodal_floor |= gmin_floor == 0.0;
         Self::stamp_nodal_gmin(circuit, probe, gmin_floor);
         circuit.zero_dc_nodal_floor = solving_without_floor;
+        self.stamp_physical_dc_probe(circuit, probe, rhs, solution)
+    }
+
+    fn stamp_physical_dc_probe(
+        &self,
+        circuit: &mut CircuitData,
+        probe: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        if circuit.has_linear_dc_current_mix() {
+            circuit.stamp_linear_dc_current_mix(probe, rhs, solution)?;
+            return Ok(());
+        }
         circuit.stamp_dc_direct(probe, rhs);
         let mut correction_rhs = Vec::new();
         self.try_stamp_operating_point_newton_system(
