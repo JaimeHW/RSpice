@@ -1449,7 +1449,14 @@ impl<'a> ScalarDdxBuilder<'a> {
                         },
                     ));
                 }
-                Some(self.push_binary(action, derivative, factor))
+                // atan uses two divisions by hypot(1,x). Carry the tangent
+                // into the first before the squared denominator can overflow.
+                let term = self.push_binary(action, derivative, factor);
+                if *op == CfgUnaryOp::Atan {
+                    Some(self.push_binary(action, term, factor))
+                } else {
+                    Some(term)
+                }
             }
             CfgValueKind::Binary { op, left, right } => self.binary_rule(*op, *left, *right, lane),
             CfgValueKind::SumProductsDiv { terms, divisor } => {
@@ -2080,9 +2087,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                 self.push_binary(CfgBinaryOp::Div, numerator, root)
             }
             CfgUnaryOp::Atan => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let denominator = self.push_binary(CfgBinaryOp::Add, self.one, squared);
-                self.push_binary(CfgBinaryOp::Div, self.one, denominator)
+                let magnitude = self.push_binary(CfgBinaryOp::Hypot, input, self.one);
+                return (CfgBinaryOp::Div, magnitude);
             }
             CfgUnaryOp::Asinh | CfgUnaryOp::Acosh => {
                 let denominator = inverse_hyperbolic_denominator(op, input, self.one, |kind| {
@@ -2810,7 +2816,14 @@ impl<'a> AdBuilder<'a> {
                     let scale = self.constant(std::f64::consts::LOG10_E);
                     return self.sum_products_div(vec![(derivative, scale)], factor, target);
                 }
-                Some(self.lane_scalar(action, derivative, factor))
+                // atan uses two divisions by hypot(1,x). Carry the tangent
+                // into the first before the squared denominator can overflow.
+                let term = self.lane_scalar(action, derivative, factor);
+                if *op == CfgUnaryOp::Atan {
+                    Some(self.lane_scalar(action, term, factor))
+                } else {
+                    Some(term)
+                }
             }
             CfgValueKind::Binary { op, left, right } => {
                 self.binary_rule(*op, *left, *right, target)
@@ -3484,10 +3497,8 @@ impl<'a> AdBuilder<'a> {
                 self.push_binary(CfgBinaryOp::Div, numerator, root)
             }
             CfgUnaryOp::Atan => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let one = self.one;
-                let denominator = self.push_binary(CfgBinaryOp::Add, one, squared);
-                self.push_binary(CfgBinaryOp::Div, one, denominator)
+                let magnitude = self.push_binary(CfgBinaryOp::Hypot, input, self.one);
+                return (CfgBinaryOp::Div, magnitude);
             }
             CfgUnaryOp::Asinh | CfgUnaryOp::Acosh => {
                 let denominator = inverse_hyperbolic_denominator(op, input, self.one, |kind| {

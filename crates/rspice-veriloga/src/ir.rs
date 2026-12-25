@@ -5627,11 +5627,9 @@ pub mod autodiff {
                     }
                     IrFunction::Atan => {
                         let one = constant!(1.0);
-                        let outer_one = constant!(1.0);
-                        let two = constant!(2.0);
-                        let squared = binary!(BinaryOp::Pow, inner, two);
-                        let sum = binary!(BinaryOp::Add, outer_one, squared);
-                        binary!(BinaryOp::Div, one, sum)
+                        let magnitude = arena.push_call(IrFunction::Hypot, &[inner, one]);
+                        let partial = binary!(BinaryOp::Div, di, magnitude);
+                        return binary!(BinaryOp::Div, partial, magnitude);
                     }
                     IrFunction::Asinh => {
                         let one = constant!(1.0);
