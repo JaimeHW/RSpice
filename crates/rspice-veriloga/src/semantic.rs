@@ -4392,9 +4392,26 @@ impl SemanticAnalyzer {
                 let count_expr =
                     self.lower_expression_with_side_effects(&repeat.count, module, sink);
                 let result = count_expr.and_then(|count_expr| {
-                    match self.eval_const_invariant(&count_expr) {
-                        Some(count) if (count as usize) <= crate::compile_stack::unroll_limit() => {
-                            for _ in 0..(count as usize) {
+                    // Snapshot once (VAMS 2.4 §5.9.1). Use the same checked
+                    // integer conversion (§4.2.1.1) on both sides of unrolling.
+                    let count = self
+                        .eval_const_invariant(&count_expr)
+                        .map(|value| {
+                            real_to_integer(value)
+                                .map(|n| n.max(0) as usize)
+                                .map_err(|error| {
+                                    CompileError::Semantic(SemanticError::new(
+                                        SemanticErrorKind::InvalidExpression(format!(
+                                            "invalid repeat count {value}: {error}"
+                                        )),
+                                        repeat.count.span(),
+                                    ))
+                                })
+                        })
+                        .transpose()?;
+                    match count {
+                        Some(count) if count <= crate::compile_stack::unroll_limit() => {
+                            for _ in 0..count {
                                 self.analyze_statement(&repeat.body, module, sink)?;
                             }
                             Ok(())
@@ -5381,7 +5398,15 @@ impl SemanticAnalyzer {
         // fresh index. The region already sits inside the enclosing branch.
         // In the flat form an untaken branch must not evaluate the count.
         for (target, var_index, expression) in [
-            (cnt_name.clone(), cnt_index, count_expr),
+            (
+                cnt_name.clone(),
+                cnt_index,
+                Expression::Unary(UnaryExpr {
+                    op: UnaryOp::ToInteger,
+                    span: count_expr.span(),
+                    operand: Box::new(count_expr),
+                }),
+            ),
             (idx_name.clone(), idx_index, Self::number_expr(0.0, span)),
         ] {
             let mut assignment = AnalyzedAssignment {

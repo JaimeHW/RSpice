@@ -88,3 +88,37 @@ fn conditional_type_survives_unrolling_and_range_folding() {
         2.0,
     );
 }
+
+#[test]
+fn repeat_snapshots_a_checked_integer_before_entering_the_body() {
+    for (value, expected) in [
+        ("-1.5", 0.0),
+        ("0", 0.0),
+        ("0.49", 0.0),
+        ("0.5", 1.0),
+        ("1.25", 1.0),
+        ("1.5", 2.0),
+        ("1.75", 2.0),
+        ("2.5", 3.0),
+    ] {
+        for count in [value, "k", "k*V(p,n)", "snapshot"] {
+            gain(
+                &format!("parameter real k={value}; real y,snapshot;"),
+                &format!(
+                    "snapshot=k; y=0; repeat({count}) begin y=y+1; snapshot=0; end I(p,n)<+y*V(p,n);"
+                ),
+                expected,
+            );
+        }
+    }
+    for value in ["2147483648.0", "(-2147483649.0)", "(1.0/0.0)"] {
+        let text = format!(
+            "module m(p); inout p; electrical p; real y; analog begin repeat({value}) y=1; I(p)<+y; end endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(&text, None)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("repeat"), "{error}");
+    }
+}
