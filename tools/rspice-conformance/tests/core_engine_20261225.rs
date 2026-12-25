@@ -1,5 +1,4 @@
-//! Proposed public-API regressions. Kept outside Cargo's test discovery.
-//! The tests assert the intended behavior, so failures reproduce the audit.
+//! Core SPICE solver, stimulus and device regressions from the December 25 audit.
 use rspice_core::analysis::evaluate_tran_measurements;
 use rspice_core::analysis::transient::resolve_dialect_transient_maximum_step;
 use rspice_core::netlist::DcSweepSpec;

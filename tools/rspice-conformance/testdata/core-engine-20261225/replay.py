@@ -2,10 +2,11 @@
 
 Each check invokes the isolated CLI on a fresh deck. --keep DIR retains all
 the decks, stdout, stderr and CSV files in a new directory. The TSV goes to
-stdout. Exit 1 indicates at least one failed check. REVIEW rows are descriptive.
+stdout. Exit 1 indicates at least one failed check. Every case is enforced.
 """
 import argparse
 import csv
+import json
 import math
 from pathlib import Path
 import re
@@ -26,13 +27,114 @@ def simulate(exe, folder, name, body):
     deck.with_suffix(".stdout").write_text(result.stdout, encoding="utf-8")
     deck.with_suffix(".stderr").write_text(result.stderr, encoding="utf-8")
     if result.returncode:
+        if out.exists() and out.stat().st_size:
+            raise ValueError("failed simulation published a table")
         return result, [], {}
     with out.open(encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(line for line in stream if not line.startswith("#")))
-    if not rows:
-        raise ValueError("empty output")
-    op = {row["signal"]: float(row["value"]) for row in rows if "signal" in row}
+        rows, op = read_table(name, stream)
     return result, rows, op
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def check_layout(name, header, layout):
+    columns = layout["columns"]
+    require([c["name"] for c in columns] == header, "column metadata mismatch")
+    for column in columns:
+        label = column["name"]
+        if label in ("time", "frequency", "V1"):
+            quantity, unit = {"time": ("time", "s"), "frequency": ("frequency", "Hz"),
+                              "V1": ("voltage", "V")}[label]
+            # Legacy axis writers label the physical quantity without a unit.
+            valid = column["quantity"] == quantity and column["unit"] in (None, unit)
+        else:
+            if "noise_spectrum" in label:
+                unit = "A/sqrt(Hz)" if label == "inoise_spectrum" and name.startswith("14_") else "V/sqrt(Hz)"
+            elif "/I1" in label:
+                unit = "ohm"
+            else:
+                unit = "A" if "I(" in label else "V"
+            valid = column["unit"] == unit
+        require(valid, f"wrong units for {label}")
+
+
+def read_table(name, stream):
+    records = csv.reader(stream, strict=True)
+    header = next(records)
+    require(len(set(header)) == len(header), "duplicate column")
+    rows, op, layout = [], {}, None
+    for fields in records:
+        if fields[0] == "# RSpiceTableLayoutV2":
+            require(layout is None, "duplicate layout")
+            layout = json.loads(fields[1])
+            continue
+        if fields[0].startswith("#"):
+            continue
+        require(len(fields) == len(header), "ragged row")
+        row = dict(zip(header, fields))
+        if header == ["signal", "value"]:
+            require(fields[0] not in op, "duplicate signal")
+            op[fields[0]] = float(fields[1])
+        require(all(math.isfinite(float(v)) for k, v in row.items() if k != "signal"),
+                "nonfinite sample")
+        rows.append(row)
+    require(rows, "empty output")
+    if op:
+        return rows, op
+    require(layout is not None, "missing units")
+    check_layout(name, header, layout)
+    axis = [float(row[header[0]]) for row in rows]
+    if name.startswith(("03_", "04_", "13_")):
+        end = 100 * math.tau / 1e6 if name.startswith("13_") else .001
+        require(header[0] == "time" and axis[0] == 0 and math.isclose(axis[-1], end, rel_tol=1e-12)
+                and all(a < b for a, b in zip(axis, axis[1:])), "invalid time axis")
+        if name.startswith("13_"):
+            check_tank(rows, .05 if name.endswith("tight") else .10)
+    elif name.startswith("02_"):
+        require(header[0] == "V1" and axis == [1, 2], "invalid DC grid")
+    else:
+        grid = ([1000] if name == "05_Cpar" else [1] if name.startswith("10_")
+                else [1, 2] if name.startswith("14_") else [1, 1000])
+        require(header[0] == "frequency" and axis == grid, "invalid frequency grid")
+    return rows, op
+
+
+def check_tank(rows, limit):
+    phase = last = previous_t = worst = energy = 0.
+    crossings = 0
+    for row in rows:
+        t, v, i = float(row["time"]), float(row["V(A)"]), 1000 * float(row["I(L1)"])
+        require((t - previous_t) * 1e6 < math.pi / 2, "under-resolved tank")
+        angle = math.atan2(i, v)
+        crossings += last > 0 and angle < 0
+        phase += math.remainder(angle - last, math.tau)
+        worst = max(worst, abs(phase - t * 1e6))
+        energy = max(energy, abs(v*v + i*i - 1))
+        previous_t, last = t, angle
+    require(crossings == 100 and worst <= limit and energy <= .001,
+            f"tank phase error {worst:g}, energy error {energy:g}, {crossings} crossings")
+
+
+def rejected(name, result):
+    reason = (r"\bi1\b.*non-finite effective dc" if name.startswith("11_")
+              else r"source not found.*\bvmissing\b")
+    return (0 < result.returncode < 124 and "Error:" in result.stderr
+            and re.search(reason, result.stderr, re.I) is not None)
+
+
+def checked_cases(items):
+    entries = list(items)
+    with Path(__file__).with_name("baseline").joinpath("observed.tsv").open() as stream:
+        names = [row["case"] for row in csv.DictReader(stream, delimiter="\t")]
+    require(len(set(names)) == len(names) == 44 and [row[0] for row in entries] == names,
+            "incomplete or duplicated case inventory")
+    require(all((expected == "reject" and reader is None) or
+                (callable(reader) and tol is not None and tol >= 0)
+                for _, _, reader, expected, tol in entries), "missing comparison")
+    return entries
 
 
 def cases():
@@ -92,7 +194,7 @@ def cases():
         reader = (lambda r, d, s: tuple(float(r[0][f"Im(I(V{i}))"]) for i in (1, 2))) if ac else op("I(V1)", "I(V2)")
         yield "05_" + part, "\n".join(body), reader, (expect, expect), 1e-10
     shunt = "V1 a 0 1\nR1 a 0 1k Rpar=1k\nB2 mon 0 V=I(R1)*1k\nR2 mon 0 1k\n.op"
-    yield "06_lead", shunt, op("I(V1)", "V(MON)"), (-.002, 2.), None
+    yield "06_lead", shunt, op("I(V1)", "V(MON)"), (-.002, 2.), 1e-9
 
     for name, card in [("family", "dm"), ("exact", "dm.1")]:
         body = ("VD s 0 2 AC 1\nVG g 0 2\nRsrc s d 15 noiseless\n"
@@ -126,10 +228,10 @@ def cases():
     for name, options in [("default", ""), ("tight", ".options reltol=1e-6 trtol=1\n")]:
         body = ("C1 a 0 1n IC=1\nL1 a 0 1m IC=0\n" + options +
                 ".tran 0 628.31853071796u UIC\n.save V(a) I(L1)")
-        yield "13_tank_" + name, body, col("V(A)", -1), (1.,), None
+        yield "13_tank_" + name, body, col("V(A)", -1), (1.,), .002 if name == "tight" else .01
     for name, attr in [("ambient", ""), ("instance", "TEMP=27")]:
         body = f"I1 0 x AC 1\nR1 x 0 1k {attr}\n.noise v(x) I1 lin 2 1 2"
-        yield "14_temp_" + name, body, col("onoise_spectrum"), (math.sqrt(4 * 1.380649e-23 * 300.15 * 1e3),), None
+        yield "14_temp_" + name, body, col("onoise_spectrum"), (math.sqrt(4 * 1.380649e-23 * 300.15 * 1e3),), 1e-17
     for name, extra in [("alone", ""), ("floating", "R2 n m 1k\n")]:
         body = "I1 0 a 1e-14\nR1 a 0 1e14\n" + extra + ".options abstol=1e-19 reltol=1e-7\n.op"
         yield "15_" + name, body, op("V(A)"), (1.,), 2e-5
@@ -152,21 +254,25 @@ def main():
             folder.mkdir(parents=True, exist_ok=False)
         table = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
         table.writerow(("case", "status", "exit", "rows", "observed", "reference", "abs_tol"))
-        for name, body, reader, expected, tol in cases():
+        for name, body, reader, expected, tol in checked_cases(cases()):
             try:
                 proc, rows, data = simulate(exe, folder, name, body)
                 if expected == "reject":
                     obs = "rejected" if proc.returncode else str(rows[0])
-                    status = "PASS" if 0 < proc.returncode < 124 and "Error:" in proc.stderr else "FAIL"
+                    status = "PASS" if rejected(name, proc) else "FAIL"
                 elif proc.returncode:
                     obs, status = proc.stderr[-250:].strip().replace("\n", " "), "ERROR"
                 else:
                     obs = reader(rows, data, proc.stdout)
-                    if tol is None:
-                        status = "REVIEW"
-                    else:
-                        match = len(obs) == len(expected) and all(abs(x-y) <= tol for x, y in zip(obs, expected))
-                        status = "PASS" if match else "FAIL"
+                    match = len(obs) == len(expected) and all(abs(x-y) <= tol for x, y in zip(obs, expected))
+                    if name.startswith("01_"):
+                        match &= abs(data["V(A)"] - 2/3) <= 1e-7 and abs(data["V(OUT)"] - 1/3) <= 1e-7
+                    if name.startswith(("07_", "08_", "14_", "16_")):
+                        key = "Re(V(B))" if name.startswith("16_") else "onoise_spectrum"
+                        match &= all(abs(float(row[key]) - expected[0]) <= tol for row in rows)
+                    if name.startswith("16_"):
+                        match &= all(abs(float(row["Im(V(B))"])) <= tol for row in rows)
+                    status = "PASS" if match else "FAIL"
                 table.writerow((name, status, proc.returncode, len(rows), obs, expected, tol))
             except Exception as exc:
                 status = "ERROR"
