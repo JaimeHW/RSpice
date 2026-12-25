@@ -10,4 +10,3 @@ module sample(p);
     I(p)<+(V(p)-level)/1000;
   end
 endmodule
-

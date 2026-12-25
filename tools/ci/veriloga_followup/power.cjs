@@ -95,4 +95,3 @@ console.log("n="+n+" classified="+err+" unexpected=0 controls="+replacePower);
     process.chdir(origin);
     fs.rmSync(scratch,{recursive:true,force:true});
 }
-

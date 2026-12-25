@@ -27,8 +27,6 @@ mod analog_case_equality;
 mod analog_change_events;
 #[cfg(feature = "veriloga")]
 mod analog_event_subscriptions;
-#[cfg(feature = "veriloga")]
-mod digital_power;
 mod assertions;
 #[cfg(feature = "veriloga")]
 mod authored_connect_modules;
@@ -50,6 +48,8 @@ mod dc_saved_modules;
 #[cfg(feature = "veriloga")]
 mod deck_connect_rules;
 mod device_engine_roundtrip;
+#[cfg(feature = "veriloga")]
+mod digital_power;
 mod diode_native;
 #[cfg(feature = "veriloga")]
 mod driver_access;

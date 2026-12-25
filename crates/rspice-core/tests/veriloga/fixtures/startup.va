@@ -9,4 +9,3 @@ module sample(p);
     I(p)<+(V(p)-q)/1000;
   end
 endmodule
-
