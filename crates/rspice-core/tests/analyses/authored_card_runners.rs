@@ -1443,3 +1443,98 @@ fn a_one_iteration_budget_on_the_card_stops_a_rectifier_solve() {
         result.result.iterations
     );
 }
+
+#[test]
+fn rf_audit_r11_r12_shooting_conversion_retains_the_refined_orbit() {
+    use rspice_core::analysis::PssConfig;
+    let engine = Engine::default();
+    for (points, deck) in [
+        (
+            16,
+            include_str!("../../../../RF_AUDIT/decks/casmix16_2.cir"),
+        ),
+        (
+            32,
+            include_str!("../../../../RF_AUDIT/decks/casmix32_2.cir"),
+        ),
+    ] {
+        let netlist = Netlist::parse(deck).unwrap();
+        let carrier = engine
+            .run_pss_operating_point_with_abort(
+                &netlist,
+                PssConfig::new(1e3)
+                    .with_harmonics(4)
+                    .with_points_per_period(points)
+                    .with_tstab_periods(2),
+                &NoAbort,
+            )
+            .unwrap();
+        assert!(carrier.spectral_harmonic_capacity() >= 14);
+        let Some(AnalysisCommand::Pxf(card)) = netlist.analyses.last() else {
+            panic!("expected PXF")
+        };
+        let pxf = engine
+            .run_pxf_card_from_pss_with_abort(&netlist, card, &carrier, &NoAbort)
+            .unwrap();
+        assert_eq!(pxf.points.len(), 2);
+        for (point, offset) in pxf.points.iter().zip([10.0, 20.0]) {
+            assert_eq!(point.freq_in, offset);
+            assert!(
+                point.transfer.norm() <= 1e-8,
+                "aliased H20 {:?}",
+                point.transfer
+            );
+        }
+        let mut dc = (**card).clone();
+        dc.output_sideband = 0;
+        let baseband = engine
+            .run_pxf_card_from_pss_with_abort(&netlist, &dc, &carrier, &NoAbort)
+            .unwrap();
+        for point in baseband.points {
+            assert!(
+                (point.transfer - 0.5).norm() <= 1e-8,
+                "missing H00 {:?}",
+                point.transfer
+            );
+        }
+        let doc = AnalysisResultDocument::from_pxf(instance(&netlist, "pxf-001"), card, &pxf)
+            .unwrap()
+            .build()
+            .unwrap();
+        let reopened = AnalysisResultDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        let ResultPayload::Pxf(payload) = reopened.payload() else {
+            panic!("expected PXF")
+        };
+        assert!(payload.conversion_solve.is_some());
+    }
+}
+
+#[test]
+fn rf_audit_g01_valid_shunt_survives_document_round_trip() {
+    let netlist = Netlist::parse(include_str!("../../../../RF_AUDIT/decks/shunt.cir")).unwrap();
+    let run = Engine::new(SimulationConfig {
+        temperature: 290.0,
+        ..SimulationConfig::default()
+    })
+    .run_sp_with_abort(&netlist, netlist.analyses.last().unwrap(), &NoAbort)
+    .unwrap();
+    assert_eq!(run.scattering.data.len(), 3);
+    let noise = run.port_noise.unwrap();
+    assert_eq!(noise.points.len(), 3);
+    let doc = AnalysisResultDocument::from_port_noise(instance(&netlist, "sp-001"), &noise)
+        .unwrap()
+        .build()
+        .unwrap();
+    let reopened = AnalysisResultDocument::from_json(&doc.to_json().unwrap()).unwrap();
+    let ResultPayload::PortNoise(payload) = reopened.payload() else {
+        panic!("expected port noise")
+    };
+    assert_eq!(payload.two_port.len(), 3);
+    for point in &payload.two_port {
+        assert!((point.noise_factor - 2.0).abs() < 1e-8);
+        assert_eq!(point.noise_resistance_ohm, 0.0);
+        assert!(point.minimum_noise_factor.is_none());
+        assert!(point.optimum_source_reflection.is_none());
+        assert!(point.optimum_unavailable.is_some());
+    }
+}
