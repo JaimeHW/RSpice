@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 mod admission;
 mod noise;
 pub use noise::SpectrumParameters;
+mod origins;
+pub(crate) use origins::Origin;
 pub(crate) mod reading;
 mod release_patch;
 pub use admission::{BoundedFileSystemSourceProvider, SourceResource, SourceResourceLimit};
@@ -229,6 +231,7 @@ pub struct PreprocessedInclude {
 /// Source origin for one contiguous range of the expanded compiler input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreprocessedSourceSegment {
+    pub origin: Option<Origin>,
     pub expanded_start: usize,
     pub expanded_end: usize,
     pub logical_path: PathBuf,
@@ -248,6 +251,7 @@ impl PreprocessedSource {
             let expanded_start = self.source.len();
             self.source.push_str(line);
             self.segments.push(PreprocessedSourceSegment {
+                origin: None,
                 expanded_start,
                 expanded_end: self.source.len(),
                 logical_path: logical_path.to_path_buf(),
@@ -275,6 +279,7 @@ impl PreprocessedSource {
         self.segments.insert(
             0,
             PreprocessedSourceSegment {
+                origin: None,
                 expanded_start: 0,
                 expanded_end: length,
                 logical_path: logical_path.to_path_buf(),
@@ -539,7 +544,7 @@ impl MacroDef {
         let mut result = String::with_capacity(self.body.len());
         self.append_to(&self.substitutions(), args, &mut result, usize::MAX)
             .expect("an unbounded macro expansion cannot exceed its limit");
-        finish_macro_quotes(result, None)
+        finish_macro_quotes(result, None, None)
     }
 
     // Match only original tokens. Each occurrence points directly to its
@@ -598,6 +603,7 @@ struct Substitution {
 
 /// Compile once per definition, including definitions supplied by the host.
 struct DefinedMacro {
+    site: Option<std::sync::Arc<origins::Definition>>,
     def: MacroDef,
     substitutions: Box<[Substitution]>,
 }
@@ -605,9 +611,16 @@ struct DefinedMacro {
 /// IEEE 1800-2017 §22.5.1. Keep the macro quotes open while rescanning
 /// nested invocations, then emit ordinary and escaped quotes. Literal strings
 /// and the operators they contain are skipped by the same scanner.
-fn finish_macro_quotes(text: String, trace: Option<&mut reading::ExpansionTrace>) -> String {
+fn finish_macro_quotes(
+    text: String,
+    trace: Option<&mut reading::ExpansionTrace>,
+    mut origins: Option<&mut origins::Trace>,
+) -> String {
     if !text.contains("`\"") {
         return text;
+    }
+    if let Some(o) = origins.as_deref_mut() {
+        o.begin();
     }
     let mut cursor = TextCursor { text: &text, at: 0 };
     let mut edits = Vec::new();
@@ -624,6 +637,9 @@ fn finish_macro_quotes(text: String, trace: Option<&mut reading::ExpansionTrace>
         out.push_str(quote);
         if trace.is_some() {
             edits.push((start..cursor.at, before..out.len()));
+        }
+        if let Some(trace) = origins.as_deref_mut() {
+            trace.edit(start..cursor.at, before..out.len(), None);
         }
         copied = cursor.at;
     }
@@ -728,8 +744,14 @@ impl Preprocessor {
     /// Define a macro
     pub fn define(&mut self, name: impl Into<String>, def: MacroDef) {
         let substitutions = def.substitutions();
-        self.macros
-            .insert(name.into(), DefinedMacro { def, substitutions });
+        self.macros.insert(
+            name.into(),
+            DefinedMacro {
+                def,
+                substitutions,
+                site: None,
+            },
+        );
     }
 
     /// Check if a macro is defined
@@ -1242,17 +1264,24 @@ impl Preprocessor {
         // Strip comments first so directives inside comments are inert and
         // trailing comments never leak into directive arguments or macro
         // bodies. Newlines are preserved to keep line numbers stable.
-        let mut runs = self.recorder.as_ref().map(|_| Vec::new());
+        let bom = written.len() - source.len();
+        let mut runs = (self.recorder.is_some()
+            || (source.contains('`')
+                && (bom != 0
+                    || (!source.is_ascii() && source.contains("\r\n"))
+                    || source.contains("/*")
+                    || source.contains("//"))))
+        .then(Vec::new);
         let mut continued_comments = Vec::new();
         let source = self.strip_comments(source, runs.as_mut(), &mut continued_comments)?;
-        if let (Some(recorder), Some(runs)) = (self.recorder.as_deref_mut(), runs) {
+        if let Some(recorder) = self.recorder.as_deref_mut() {
             recorder.begin(
                 self.current_file
                     .clone()
                     .unwrap_or_else(|| PathBuf::from("<input>")),
                 written.len() - strip_utf8_bom(written).len(),
                 source.clone(),
-                runs,
+                runs.take().unwrap(),
             );
         }
 
@@ -1657,11 +1686,16 @@ impl Preprocessor {
                 // Expand macros inline so that `define/`undef ordering is
                 // honored. A function-like invocation may span multiple
                 // lines, so pull lines until its parentheses balance.
+                let mut origins = origins::Trace::default();
                 let mut logical = line.to_string();
                 while self.invocation_needs_more_input(&logical) {
                     match lines.next() {
                         Some((_, next_line)) => {
                             logical.push('\n');
+                            origins.next_line(
+                                logical.len(),
+                                next_line.as_ptr() as usize - line.as_ptr() as usize,
+                            );
                             logical.push_str(next_line);
                         }
                         None => break,
@@ -1687,10 +1721,12 @@ impl Preprocessor {
                             line_num + 1,
                         ));
                     }
-                    self.expand_macros_at(
+                    self.expand_macros_traced(
                         &logical,
                         line_num + 1,
                         provider.limits().max_expanded_bytes,
+                        None,
+                        Some(&mut origins),
                     )?
                 };
 
@@ -1698,7 +1734,18 @@ impl Preprocessor {
                 // swallowed embedded newlines from a multi-line invocation.
                 let consumed_newlines = logical.matches('\n').count();
                 let emitted_newlines = expanded.matches('\n').count();
+                let first = output.segments.len();
                 output.push_source(&expanded, &current_path, line_num + 1);
+                if let Some(runs) = &runs {
+                    origins.restore_comments(
+                        written,
+                        bom,
+                        runs,
+                        line.as_ptr() as usize - source.as_ptr() as usize,
+                        logical.len(),
+                    );
+                }
+                origins.attach(&logical, &mut output.segments[first..]);
                 output.push_source("\n", &current_path, line_num + 1 + emitted_newlines);
                 for _ in emitted_newlines..consumed_newlines {
                     output.push_source("\n", &current_path, line_num + 1);
@@ -2295,6 +2342,16 @@ impl Preprocessor {
             let body = after_name.trim();
             self.define(name, MacroDef::simple(body));
         }
+        if let Some(definition) = self.macros.get_mut(name) {
+            definition.site = Some(std::sync::Arc::new(origins::Definition {
+                path: self
+                    .current_file
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("<input>")),
+                line: line_num,
+                name: name.to_owned(),
+            }));
+        }
 
         Ok(())
     }
@@ -2353,9 +2410,13 @@ impl Preprocessor {
             logical.replace_range(offset..end, &stand_in);
         }
         let mut trace = reading::ExpansionTrace::default();
-        let Ok(expanded) =
-            self.expand_macros_traced(logical, line_num + 1, max_expanded_bytes, Some(&mut trace))
-        else {
+        let Ok(expanded) = self.expand_macros_traced(
+            logical,
+            line_num + 1,
+            max_expanded_bytes,
+            Some(&mut trace),
+            None,
+        ) else {
             return String::new();
         };
         let pieces = trace.pieces(logical, &expanded);
@@ -2379,7 +2440,7 @@ impl Preprocessor {
         line_num: usize,
         max_expanded_bytes: usize,
     ) -> Result<String, PreprocessorError> {
-        self.expand_macros_traced(line, line_num, max_expanded_bytes, None)
+        self.expand_macros_traced(line, line_num, max_expanded_bytes, None, None)
     }
 
     /// [`Self::expand_macros_at`], following each macro use of `line`
@@ -2390,6 +2451,7 @@ impl Preprocessor {
         line_num: usize,
         max_expanded_bytes: usize,
         mut trace: Option<&mut reading::ExpansionTrace>,
+        mut origins: Option<&mut origins::Trace>,
     ) -> Result<String, PreprocessorError> {
         // Each pass expands one level of nesting, so this bounds how deeply
         // invocations may nest (`F(`F(...)) or a chain of bodies).
@@ -2406,14 +2468,18 @@ impl Preprocessor {
                 return Ok(result);
             }
             edits.clear();
+            if let Some(o) = origins.as_deref_mut() {
+                o.begin();
+            }
             let Some(expanded) = self.expand_macros_single_pass(
                 &result,
                 max_expanded_bytes,
                 line_num,
                 trace.is_some().then_some(&mut edits),
+                origins.as_deref_mut(),
             )?
             else {
-                return Ok(finish_macro_quotes(result, trace));
+                return Ok(finish_macro_quotes(result, trace, origins));
             };
             // An invocation that reproduces itself is recursive, even when
             // it leaves the line unchanged.
@@ -2437,7 +2503,7 @@ impl Preprocessor {
             result = expanded;
         }
         if invoked_macro_names(&result).next().is_none() {
-            return Ok(finish_macro_quotes(result, trace));
+            return Ok(finish_macro_quotes(result, trace, origins));
         }
 
         let message = match cycle.or_else(|| self.macro_cycle(line, false)) {
@@ -2545,6 +2611,7 @@ impl Preprocessor {
         max_expanded_bytes: usize,
         line_num: usize,
         mut edits: Option<&mut Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>,
+        mut origins: Option<&mut origins::Trace>,
     ) -> Result<Option<String>, PreprocessorError> {
         let mut result = String::new();
         let mut chars = TextCursor { text: line, at: 0 };
@@ -2598,8 +2665,18 @@ impl Preprocessor {
                         max_expanded_bytes,
                     )
                     .map_err(limit)?;
+                if let Some(trace) = origins.as_deref_mut() {
+                    trace.edit(
+                        written..chars.at,
+                        before..result.len(),
+                        Some((definition, line, &args)),
+                    );
+                }
             } else if let Some(value) = self.predefined_macro(name, line_num) {
                 push_str_bounded(&mut result, &value, max_expanded_bytes).map_err(limit)?;
+                if let Some(trace) = origins.as_deref_mut() {
+                    trace.edit(written..chars.at, before..result.len(), None);
+                }
             } else {
                 // A name on the line itself is refused at its column before
                 // expansion. This one came from a body or directive operand.

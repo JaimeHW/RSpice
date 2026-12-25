@@ -232,6 +232,9 @@ pub(crate) fn macro_note<'a>(
     span: &MappedSourceSpan<'_>,
     files: impl IntoIterator<Item = (String, &'a str)>,
 ) -> Option<String> {
+    if let Some(note) = &span.note {
+        return Some(note.clone());
+    }
     macro_note_at(
         span.source.get(span.byte_start..)?,
         &crate::source::display_path(span.path),
@@ -287,6 +290,7 @@ pub(crate) fn macro_note_at<'a>(
 /// Borrows the exact source snapshot, so editor consumers can authenticate it
 /// while filesystem consumers need not clone entire documents into each error.
 pub(crate) struct MappedSourceSpan<'a> {
+    note: Option<String>,
     pub path: &'a Path,
     pub source: &'a str,
     pub byte_start: usize,
@@ -304,6 +308,27 @@ impl PreprocessedSource {
         let offset = usize::try_from(span.byte_start).ok()?;
         let segment = self.segment_at(offset)?;
         let source = source_for_path(&segment.logical_path)?;
+        if let Some(origin) = &segment.origin {
+            let base = source_line_range(source, origin.first_line())?.start;
+            let start = offset - segment.expanded_start;
+            let end = usize::try_from(span.byte_end)
+                .ok()?
+                .min(segment.expanded_end)
+                .saturating_sub(segment.expanded_start);
+            let mapped = origin.locate(&segment.logical_path, start..end);
+            let byte_start = base + mapped.range.start;
+            let byte_end = base + mapped.range.end;
+            source.get(byte_start..byte_end)?;
+            return Some(MappedSourceSpan {
+                path: &segment.logical_path,
+                source,
+                byte_start,
+                byte_end,
+                line: mapped.line,
+                column: mapped.column,
+                note: Some(mapped.note),
+            });
+        }
         let line_range = source_line_range(source, segment.source_line)?;
         let expanded_line = &self.source[segment.expanded_start..segment.expanded_end];
         let original_line = &source[line_range.clone()];
@@ -343,6 +368,7 @@ impl PreprocessedSource {
                 )
             };
         Some(MappedSourceSpan {
+            note: None,
             path: &segment.logical_path,
             source,
             byte_start,

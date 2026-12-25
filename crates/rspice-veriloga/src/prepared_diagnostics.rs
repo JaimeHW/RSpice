@@ -31,6 +31,7 @@ struct SourceSegment {
     /// What a finding inside the line's expansion adds: the macro and where
     /// it is defined.
     macro_note: Option<String>,
+    origin: Option<crate::preprocessor::Origin>,
 }
 
 impl crate::runtime_report::SiteLines for PreparedSourceMap {
@@ -62,6 +63,7 @@ impl PreparedSourceMap {
                     exact: true,
                     alignment: None,
                     macro_note: None,
+                    origin: None,
                 }
             })
             .collect();
@@ -133,7 +135,9 @@ impl PreparedSourceMap {
                 continue;
             };
             let Some(original) = segment
-                .source_line
+                .origin
+                .as_ref()
+                .map_or(segment.source_line, |origin| origin.first_line())
                 .checked_sub(1)
                 .and_then(|line| lines.get(line))
             else {
@@ -144,8 +148,8 @@ impl PreparedSourceMap {
             let expanded_content =
                 preprocessed.source[expanded.clone()].trim_end_matches(['\r', '\n']);
             let exact = expanded_content == original_content;
-            let alignment =
-                (!exact).then(|| LineAlignment::new(expanded_content, original_content));
+            let alignment = (!exact && segment.origin.is_none())
+                .then(|| LineAlignment::new(expanded_content, original_content));
             let macro_note = alignment.as_ref().and_then(|alignment| {
                 crate::source_diagnostics::macro_note_at(
                     &source[original.start + alignment.prefix()..],
@@ -164,6 +168,7 @@ impl PreparedSourceMap {
                 exact,
                 alignment,
                 macro_note,
+                origin: segment.origin.clone(),
             });
         }
         result
@@ -201,7 +206,7 @@ impl PreparedSourceMap {
                     message: diagnostic.message
                         + mapped
                             .as_ref()
-                            .and_then(|span| span.note)
+                            .and_then(|span| span.note.as_deref())
                             .unwrap_or_default(),
                     path: mapped
                         .as_ref()
@@ -266,6 +271,18 @@ impl PreparedSourceMap {
         let local_end = usize::try_from(span.byte_end)
             .ok()?
             .saturating_sub(segment.expanded.start);
+        if let Some(origin) = &segment.origin {
+            let path = &self.paths[segment.path];
+            let mapped = origin.locate(path, local_start..local_end.min(segment.expanded.len()));
+            return Some(SourceCoordinates {
+                path,
+                range: segment.original.start + mapped.range.start
+                    ..segment.original.start + mapped.range.end,
+                line: mapped.line,
+                column: mapped.column,
+                note: Some(mapped.note),
+            });
+        }
         let start = local_start.min(segment.original.len());
         let end = local_end.min(segment.original.len()).max(start);
         let expanded_line = &source[segment.expanded.clone()];
@@ -288,7 +305,7 @@ impl PreparedSourceMap {
             let (range, column) = alignment.map(content, local_start, local_end);
             let clamp = |offset: usize| segment.original.start + offset.min(segment.original.len());
             if range.start == alignment.prefix() {
-                note = segment.macro_note.as_deref();
+                note = segment.macro_note.clone();
             }
             (clamp(range.start)..clamp(range.end), column)
         } else {
@@ -310,5 +327,5 @@ pub(crate) struct SourceCoordinates<'a> {
     pub(crate) line: usize,
     pub(crate) column: usize,
     /// What a finding inside a macro's expansion adds to its message.
-    pub(crate) note: Option<&'a str>,
+    pub(crate) note: Option<String>,
 }
