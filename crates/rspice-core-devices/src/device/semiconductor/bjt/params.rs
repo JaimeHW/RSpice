@@ -1397,10 +1397,17 @@ impl Bjt {
         }
     }
 
-    /// Select Xyce's legacy GP compatibility contract, including its physical
-    /// constants and limiter-only device-convergence flag. A subsequent
-    /// temperature refresh applies the constant selection to all
-    /// temperature-scaled model quantities.
+    /// Select historical constants independently of the GP model dialect.
+    /// VBIC uses its own thermal constants.
+    #[doc(hidden)]
+    pub fn set_gp_constants(&mut self, constants: crate::config::JunctionConstants) {
+        if self.gp_constants != constants && self.uses_legacy_gummel_poon() {
+            self.gp_constants = constants;
+            self.refresh_operating_scaling();
+        }
+    }
+
+    /// Select Xyce's legacy GP leakage and limiting conventions.
     #[doc(hidden)]
     pub fn set_xyce_compatibility(&mut self, enabled: bool) {
         self.xyce_compatibility = enabled;
@@ -1464,8 +1471,7 @@ impl Bjt {
         }
     }
 
-    /// A subsequent temperature refresh applies ngspice's const.h thermal
-    /// constants to every GP temperature-scaled quantity. VBIC owns its pair.
+    /// Select ngspice's reverse saturation current scaling.
     #[doc(hidden)]
     pub fn set_ngspice_compatibility(&mut self, enabled: bool) {
         if self.ngspice_compatibility != enabled {

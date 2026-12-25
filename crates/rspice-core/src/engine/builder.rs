@@ -9394,6 +9394,7 @@ impl Engine {
                         self.config.spice_dialect == SpiceDialect::Ngspice,
                     );
                     bjt.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
+                    bjt.set_gp_constants(self.config.gp_constants);
                     bjt.set_temperature(self.config.temperature);
                     bjt.validate_legacy_temperature_parameters()
                         .map_err(SimulationError::Circuit)?;
@@ -13723,6 +13724,43 @@ mod tests {
                     .to_string()
                     .contains("expected SWITCH, VSWITCH, ISWITCH")
             );
+        }
+    }
+
+    #[test]
+    fn archived_gp_thermal_voltage_is_independent_of_input_dialect_and_diode_law() {
+        use crate::config::JunctionConstants::{Codata2014, Si, Spice3};
+        use crate::constants::PhysicalConstants;
+        let deck = Netlist::parse(
+            "GP voltage\nV1 c 0 1\nV2 b 0 .6\nQ1 c b 0 qmod\n.model qmod NPN (IS=1e-16)\n.end\n",
+        )
+        .unwrap();
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            for (gp_constants, pair) in [
+                (Si, PhysicalConstants::CODATA_2018),
+                (Spice3, PhysicalConstants::XYCE_7_10),
+                (Codata2014, PhysicalConstants::NGSPICE_46),
+            ] {
+                let engine = Engine::new(SimulationConfig {
+                    gp_constants,
+                    diode_constants: if gp_constants == Si { Spice3 } else { Si },
+                    ..SimulationConfig::default().with_spice_dialect(dialect)
+                });
+                let mut circuit = engine.build_circuit(&deck).unwrap();
+                let bjt = &mut circuit.bjts.devices[0];
+                for temperature in [300.15, 288.15, 348.15] {
+                    bjt.set_temperature(temperature);
+                    let expected = pair.boltzmann * temperature / pair.electron_charge;
+                    assert!(
+                        (bjt.vt - expected).abs() < 1e-15,
+                        "{dialect:?} {gp_constants:?}"
+                    );
+                }
+            }
         }
     }
 

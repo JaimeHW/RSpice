@@ -1162,8 +1162,11 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     let mut hasher = blake3::Hasher::new();
     // The domain tag changes whenever the engine changes the trajectory an
     // unchanged configuration resumes, so an image from before is refused.
-    hasher.update(b"rspice-transient-resolved-config-v135\0");
+    // v136 preserves order on target-only Newton recovery and changes
+    // the T input sampled at a clock edge under Xyce time control.
+    hasher.update(b"rspice-transient-resolved-config-v136\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
+    hash_field(&mut hasher, "gp_constants", config.gp_constants);
     hash_field(&mut hasher, "classic_mos_model", config.classic_mos_model);
     hash_field(&mut hasher, "mos_noise_model", config.mos_noise_model);
     hash_field(

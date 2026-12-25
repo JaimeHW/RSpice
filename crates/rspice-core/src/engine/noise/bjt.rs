@@ -403,12 +403,9 @@ mod tests {
 
     #[test]
     fn gp_private_noise_adjoint_retains_excess_phase() {
-        // The native GP model reads ngspice's const.h pair in the Ngspice
-        // dialect, so the oracle must state the junction bias with the same
-        // thermal voltage the device uses: the exponential turns the
-        // seventh-digit difference from the SI pair into one part in 1e5 of
-        // gm, five times this test's tolerance. The device's own value is
-        // asserted below rather than assumed.
+        // An Ngspice deck still uses the SI pair unless archived GP
+        // constants are explicitly selected. Even a small k/q change
+        // shifts gm enough to exceed this test's tolerance.
         let vt = crate::constants::PhysicalConstants::CODATA_2018.boltzmann * 300.15
             / crate::constants::PhysicalConstants::CODATA_2018.electron_charge;
         let current = 1e-16 * (0.7 / vt).exp_m1();

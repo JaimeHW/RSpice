@@ -311,6 +311,9 @@ fn hb_resolved_simulation_identity(config: &super::SimulationConfig) -> String {
         "diode_constants",
         &[config.diode_constants as u8],
     );
+    if config.gp_constants != crate::config::JunctionConstants::Si {
+        hb_identity_field(&mut hasher, "gp_constants", &[config.gp_constants as u8]);
+    }
     for (name, value) in [
         ("tolerance", config.tolerance),
         ("temperature", config.temperature),

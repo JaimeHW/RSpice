@@ -889,9 +889,11 @@ pub struct Bjt {
     ambient_temperature: Value,
     /// Active device temperature (K)
     pub temperature: Value,
-    /// Select Xyce's historical SPICE device constants for `kT/q`.
+    /// Thermal constants for the native Gummel–Poon equations.
+    gp_constants: crate::config::JunctionConstants,
+    /// Legacy Xyce leakage and limiting conventions.
     xyce_compatibility: bool,
-    /// Use the thermal constants embedded in ngspice's native GP model.
+    /// Legacy ngspice area and charge conventions.
     ngspice_compatibility: bool,
     /// Whether the legacy Gummel-Poon load owns Newton junction limiting.
     /// Xyce's global `DEVICE VOLTLIM` defaults this on and may disable both
@@ -2030,6 +2032,7 @@ impl Bjt {
             tnom: crate::constants::TEMP_REFERENCE,
             ambient_temperature: crate::constants::TEMP_REFERENCE,
             temperature: crate::constants::TEMP_REFERENCE,
+            gp_constants: crate::config::JunctionConstants::Si,
             xyce_compatibility: false,
             ngspice_compatibility: false,
             voltage_limiting_enabled: true,
@@ -2316,7 +2319,7 @@ impl Bjt {
         let constants = if self.charge_model == BjtChargeModel::Vbic {
             PhysicalConstants::VBIC_1_3
         } else {
-            PhysicalConstants::CODATA_2018
+            self.gp_constants.pair()
         };
         constants.boltzmann * temp_k.max(1.0) / constants.electron_charge
     }

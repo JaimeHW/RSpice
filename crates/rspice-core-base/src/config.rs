@@ -720,18 +720,21 @@ pub enum ClassicMosModel {
     Xyce,
 }
 
-/// Thermal constants for archived native diode reference measurements.
+/// Thermal constants for archived native junction reference measurements.
 /// This independent model control is never inferred from SPICE syntax.
 /// Current SI values apply to ordinary simulation and Verilog-A built-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DiodeConstants {
+pub enum JunctionConstants {
     #[default]
     Si,
     Codata2014,
     Spice3,
 }
 
-impl DiodeConstants {
+/// Original name for the diode model's thermal constant selection.
+pub use JunctionConstants as DiodeConstants;
+
+impl JunctionConstants {
     #[must_use]
     pub const fn pair(self) -> crate::constants::PhysicalConstants {
         use crate::constants::PhysicalConstants;
@@ -968,6 +971,9 @@ pub struct SimulationConfig {
     pub numerical_policy: Option<NumericalPolicy>,
     /// Optional reproduction of archived diode data at a historical k/q.
     pub diode_constants: DiodeConstants,
+    /// Optional reproduction of archived Gummel–Poon data at a historical k/q.
+    /// Independent of both the input dialect and the diode model.
+    pub gp_constants: JunctionConstants,
     /// Equation family for classic level 1 through 3 MOSFETs.
     pub classic_mos_model: ClassicMosModel,
     /// Gain used to normalize the output noise spectrum.
@@ -1769,6 +1775,7 @@ impl Default for SimulationConfig {
             spice_dialect: SpiceDialect::BestAvailable,
             numerical_policy: None,
             diode_constants: DiodeConstants::Si,
+            gp_constants: JunctionConstants::Si,
             classic_mos_model: ClassicMosModel::Native,
             noise_reference: NoiseReference::UnitSource,
             mos_noise_model: MosNoiseModel::Nlev,
