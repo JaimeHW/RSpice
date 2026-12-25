@@ -50,6 +50,7 @@ mod periodic_capability_contract;
 mod periodic_capacitor_ic;
 mod periodic_gmin;
 mod pnoise_folding;
+mod pnoise_line;
 mod pnoise_oscillator;
 mod psp_conversion;
 mod psp_noise;

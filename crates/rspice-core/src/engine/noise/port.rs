@@ -16,6 +16,7 @@ pub(in crate::engine) struct PortNoiseLinearization {
     pub bias: Vec<Value>,
     temperature: Value,
     noise_sources: Vec<NoiseSource>,
+    line_sources: Vec<(NoiseSourceIdentity, LineNoise)>,
     noise_temperatures: Vec<Option<Value>>,
     private_bjts: Vec<usize>,
     correlated_noise_sources: Vec<CorrelatedNoisePair>,
@@ -265,6 +266,7 @@ impl Engine {
             port_rhs[port * size + branch_index] = Complex64::new(-1.0, 0.0);
         }
 
+        let line_sources = Self::line_noise_sources(&circuit, false)?;
         Ok(PreparedPortNoise {
             circuit,
             matrix,
@@ -272,6 +274,7 @@ impl Engine {
                 bias: dc_solution,
                 temperature,
                 noise_sources,
+                line_sources,
                 noise_temperatures: elementary_absolute_temperatures,
                 private_bjts,
                 correlated_noise_sources,
@@ -569,6 +572,33 @@ impl PortNoiseLinearization {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
+        }
+
+        if !self.line_sources.is_empty() {
+            let mut amplitude = vec![Complex64::ZERO; self.num_ports];
+            for (identity, source) in &self.line_sources {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                for [u, v] in source
+                    .factors(frequency, self.temperature)
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!("{identity} at {frequency} Hz: {error}"))
+                    })?
+                {
+                    for (slot, value) in amplitude.iter_mut().enumerate() {
+                        let [a, b] = source
+                            .rows
+                            .map(|row| workspace.port_adjoint[slot * stride + row]);
+                        *value = a * u + b * v;
+                    }
+                    Engine::add_port_noise_outer_product(
+                        &mut covariance,
+                        &mut compensation,
+                        &amplitude,
+                    )?;
+                }
+            }
         }
 
         // N-ports: each independent factor of their branch-row noise.

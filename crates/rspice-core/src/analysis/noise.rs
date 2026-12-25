@@ -21,6 +21,8 @@
 
 pub use crate::constants::PhysicalConstants;
 pub(crate) mod correlated;
+mod line;
+pub use line::LineNoise;
 use crate::{Complex64, Value};
 pub use correlated::{Bsim4CorrelatedNoiseSample, Bsim4CorrelatedNoiseWaveform};
 use std::sync::Arc;

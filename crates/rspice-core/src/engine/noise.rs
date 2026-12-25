@@ -30,9 +30,9 @@ use super::transient::device_noise::processes::{
 };
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::noise::{
-    Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, NoiseContribution, NoisePort,
-    NoiseResult, NoiseSource, NoiseSourceIdentity, NoiseTotals, PortNoiseCorrelationResult,
-    ResistorAcNoise, SpiceNoiseBand,
+    Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, LineNoise, NoiseContribution,
+    NoisePort, NoiseResult, NoiseSource, NoiseSourceIdentity, NoiseTotals,
+    PortNoiseCorrelationResult, ResistorAcNoise, SpiceNoiseBand,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
@@ -161,6 +161,64 @@ struct ComplexBinAccumulator {
 }
 
 impl Engine {
+    /// Build this schedule once per sweep. A dissipative line has one
+    /// contributor and two correlated port equations. A lossless line
+    /// has no independent noise, even at a singular through frequency.
+    pub(in crate::engine) fn line_noise_sources(
+        circuit: &CircuitData,
+        periodic: bool,
+    ) -> Result<Vec<(NoiseSourceIdentity, LineNoise)>, SimulationError> {
+        for line in &circuit.coupled_tlines {
+            if !circuit.device_is_noiseless(&line.name) && line.lossless_frequency_data().is_none()
+            {
+                return Err(SimulationError::unsupported_capability(
+                    "analysis.noise.lossy_cpl",
+                    format!(
+                        "Coupled line '{}' has no exact distributed thermal covariance",
+                        line.name
+                    ),
+                ));
+            }
+        }
+        let mut sources = Vec::new();
+        // hb_stamp_periodic_mna_branches appends private delay-line ports
+        // after the canonical branches in device order.
+        let mut next = circuit.num_nodes() + circuit.num_branches();
+        for line in &circuit.tlines {
+            let rows = if periodic {
+                match line
+                    .zero_length_branch_ordinals()
+                    .or_else(|| line.rg_branch_ordinals())
+                    .or_else(|| line.ltra_branch_ordinals())
+                {
+                    Some((a, b)) => [circuit.num_nodes() + a - 1, circuit.num_nodes() + b - 1],
+                    None => {
+                        next += 2;
+                        [next - 2, next - 1]
+                    }
+                }
+            } else {
+                match line.branch_matrix_indices() {
+                    Some((a, b)) if a > 0 && b > 0 => [a - 1, b - 1],
+                    _ => [usize::MAX; 2],
+                }
+            };
+            if circuit.device_is_noiseless(&line.name) {
+                continue;
+            }
+            if let Some(source) = LineNoise::new(line, rows, periodic) {
+                if !periodic && rows.iter().any(|&row| row >= circuit.matrix_size()) {
+                    return Err(SimulationError::Circuit(format!(
+                        "Thermal noise of line '{}' has no AC branch rows",
+                        line.name
+                    )));
+                }
+                sources.push((NoiseSourceIdentity::device(line.name.clone()), source));
+            }
+        }
+        Ok(sources)
+    }
+
     /// A VDMOS's noise sources at the bias `solution`: the thermal noise of
     /// its series drain, source, gate and body-diode resistances, its
     /// channel's thermal and flicker noise, and, where the dialect carries it,
@@ -3678,6 +3736,7 @@ impl Engine {
             &noise_sources,
             &elementary_absolute_temperatures,
         )?;
+        let line_sources = Self::line_noise_sources(&circuit, false)?;
         let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
             // Frequency, two densities and gain per point, plus optional RMS.
             let count = frequencies.len().saturating_mul(4);
@@ -3700,6 +3759,7 @@ impl Engine {
                     .saturating_add(
                         maximum_elementary_sources
                             .saturating_add(correlated_noise_sources.len())
+                            .saturating_add(line_sources.len())
                             .saturating_add(circuit.nports.len())
                             .saturating_mul(3),
                     ),
@@ -3718,6 +3778,7 @@ impl Engine {
                     .extend(final_sources.iter().map(|source| source.identity.clone()));
             }
             contribution_catalog.extend(process_catalog);
+            contribution_catalog.extend(line_sources.iter().map(|(id, _)| id.clone()));
             contribution_catalog.extend(
                 circuit
                     .nports
@@ -3974,6 +4035,43 @@ impl Engine {
                 contributions.push(NoiseContribution {
                     identity: source.identity.clone(),
                     noise_type: source.noise_type,
+                    output_contribution: output_v2,
+                    input_contribution: 0.0,
+                    percentage: 0.0,
+                });
+            }
+
+            for (identity, source) in &line_sources {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let [a, b] = source.rows.map(|row| transfer_solution[row]);
+                let output_v2 = source
+                    .factors(freq, temperature)
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!("{identity} at {freq} Hz: {error}"))
+                    })?
+                    .into_iter()
+                    .map(|[u, v]| (a * u + b * v).norm_sqr())
+                    .sum::<Value>();
+                if !output_v2.is_finite() {
+                    return Err(SimulationError::Circuit(format!(
+                        "Thermal noise of line '{identity}' overflowed at {freq} Hz"
+                    )));
+                }
+                Self::add_noise_density(
+                    &mut total_noise_v2_hz,
+                    &mut total_noise_compensation,
+                    output_v2,
+                    freq,
+                )?;
+                if spectra_only {
+                    Self::referred_noise_density(identity, output_v2, input_gain, freq)?;
+                    continue;
+                }
+                contributions.push(NoiseContribution {
+                    identity: identity.clone(),
+                    noise_type: crate::analysis::noise::NoiseSourceType::Thermal,
                     output_contribution: output_v2,
                     input_contribution: 0.0,
                     percentage: 0.0,
