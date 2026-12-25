@@ -552,6 +552,9 @@ pub struct CmContext {
     /// the stepper's floor and breakpoint tolerance
     /// ([`crate::numerics::integration::code_model_coincidence`]).
     pub(crate) coincidence: Value,
+    /// The run's integration policy, independent of input syntax and
+    /// integration order. The engine restores it from the run configuration.
+    pub(crate) timestep_policy: crate::config::TimestepPolicy,
     /// Companion-model coefficients selected by the transient integrator.
     ///
     /// Code models that own reactive state use these coefficients to assemble
@@ -836,6 +839,7 @@ impl CmContext {
             timestep: 1e-9,
             // No floor and no schedule: the compatibility window alone.
             coincidence: crate::numerics::integration::code_model_coincidence(0.0, 0.0),
+            timestep_policy: crate::config::TimestepPolicy::Native,
             transient_companion: CompanionCoefficients::backward_euler(),
             xyce_one_step_order2: false,
             transient_step_hint: None,
@@ -2686,6 +2690,7 @@ impl CmContext {
             time_prev,
             timestep,
             coincidence,
+            timestep_policy,
             xyce_one_step_order2,
             transient_step_hint,
             transient_stop_time,
@@ -2741,6 +2746,7 @@ impl CmContext {
         self.time_prev = *time_prev;
         self.timestep = *timestep;
         self.coincidence = *coincidence;
+        self.timestep_policy = *timestep_policy;
         self.xyce_one_step_order2 = *xyce_one_step_order2;
         self.transient_step_hint = *transient_step_hint;
         self.transient_stop_time = *transient_stop_time;

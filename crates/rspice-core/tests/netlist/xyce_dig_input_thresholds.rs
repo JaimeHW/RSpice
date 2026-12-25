@@ -42,6 +42,48 @@ fn logic_level(voltage: f64) -> bool {
 }
 
 #[test]
+fn tff_shared_step_sampling_follows_the_controller_independently_of_the_input_dialect() {
+    use rspice_core::config::{NumericalPolicy, SimulationConfig, SpiceDialect};
+
+    // DIGITAL/tff_unit_test.cir. At 2012 ns CLK rises through 1.8 V.
+    // T falls through 1 V at 2013 1/3 ns in the same Xyce step. Q has
+    // toggled five times so far and is low just before that clock.
+    let deck = Netlist::parse(&format!(
+        "* shared clock and toggle interval\n\
+         vdpwr dpwr 0 3\n\
+         vt t 0 pulse(3 0 0 20n 20n 960n 2000n)\n\
+         vclk clk 0 pulse(3 0 100n 20n 20n 80n 200n)\n\
+         atff dpwr 0 t clk q qbar dmod\n\
+         rq q 0 100k\nrqbar qbar 0 100k\n{}\n\
+         .options timeint reltol=1e-3\n.tran 10n 2.5u\n.end",
+        dig_card("xyce_d_tff", 1.8, 1.0)
+    ))
+    .unwrap();
+    for (policy, expected_q) in [
+        (NumericalPolicy::NATIVE, true),
+        (NumericalPolicy::XYCE, false),
+    ] {
+        let run = Engine::new(SimulationConfig {
+            spice_dialect: SpiceDialect::Xyce,
+            numerical_policy: Some(policy),
+            ..Default::default()
+        })
+        .run_tran(&deck, 2.5e-6, 20e-9)
+        .unwrap();
+        let q = run.try_voltage_waveform_named("q").unwrap();
+        let qbar = run.try_voltage_waveform_named("qbar").unwrap();
+        let before = run.time.partition_point(|&t| t < 2e-6) - 1;
+        assert!(!logic_level(q[before]) && logic_level(qbar[before]));
+        assert_eq!(logic_level(*q.last().unwrap()), expected_q, "{policy:?}");
+        assert_eq!(
+            logic_level(*qbar.last().unwrap()),
+            !expected_q,
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
 fn buffer_dcop_input_between_thresholds_seeds_from_s0vhi() {
     for ((s0vhi, s1vlo), expected) in IN_BAND_DECODES {
         let deck = format!(

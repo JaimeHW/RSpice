@@ -4218,6 +4218,10 @@ impl XspiceInstance {
         self.context.set_digital_delay_type(digital_delay_type);
     }
 
+    pub(crate) fn set_timestep_policy(&mut self, policy: crate::config::TimestepPolicy) {
+        self.context.timestep_policy = policy;
+    }
+
     //=========================================================================
     // Circuit Integration Methods
     //=========================================================================
