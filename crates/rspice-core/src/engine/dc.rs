@@ -2625,39 +2625,6 @@ impl Engine {
         #[cfg(feature = "veriloga")]
         lifecycle.start_mixed_point(&mut circuit)?;
 
-        if circuit.matrix_size() == 0 {
-            engine.ensure_result_shape(sweep_points.len(), 2)?;
-            let mut results = Vec::with_capacity(sweep_points.len());
-            let mut matrix = Self::model_observation_matrix()?;
-            circuit.link_indices(&matrix);
-            for &value in coordinates {
-                lifecycle.sweep_value = value;
-                let (initial_step, final_step) = lifecycle.flags()?;
-                circuit
-                    .prepare_veriloga_dc_analysis_point(initial_step, final_step)
-                    .map_err(SimulationError::Circuit)?;
-                engine.finalize_dc_sweep_candidate(
-                    netlist,
-                    &mut circuit,
-                    &mut matrix,
-                    Vec::new(),
-                    lifecycle,
-                    abort,
-                )?;
-                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
-                results.push(DcSweepPointResult {
-                    sweep_value: value,
-                    result: Self::build_empty_dc_result(),
-                    device_op_report: crate::circuit::DeviceOpReport::default(),
-                });
-                if lifecycle.finished {
-                    break;
-                }
-            }
-            lifecycle.carry_accepted_state(&circuit)?;
-            return Ok(results);
-        }
-
         // Find source index (case-insensitive comparison - SPICE standard)
         let source_name_upper = source_name.to_uppercase();
         let sweep_source = if let Some(index) = circuit
@@ -2710,6 +2677,42 @@ impl Engine {
                 source_name
             )));
         };
+
+        // Ground-only circuits can still have independent current sources.
+        // Resolve the requested axis before publishing even an empty result.
+        if circuit.matrix_size() == 0 {
+            engine.ensure_result_shape(sweep_points.len(), 2)?;
+            let mut results = Vec::with_capacity(sweep_points.len());
+            let mut matrix = Self::model_observation_matrix()?;
+            circuit.link_indices(&matrix);
+            for (&level, &value) in sweep_points.iter().zip(coordinates) {
+                sweep_source.set_value(&mut circuit, level);
+                lifecycle.sweep_value = value;
+                let (initial_step, final_step) = lifecycle.flags()?;
+                circuit
+                    .prepare_veriloga_dc_analysis_point(initial_step, final_step)
+                    .map_err(SimulationError::Circuit)?;
+                engine.finalize_dc_sweep_candidate(
+                    netlist,
+                    &mut circuit,
+                    &mut matrix,
+                    Vec::new(),
+                    lifecycle,
+                    abort,
+                )?;
+                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
+                results.push(DcSweepPointResult {
+                    sweep_value: value,
+                    result: Self::build_empty_dc_result(),
+                    device_op_report: crate::circuit::DeviceOpReport::default(),
+                });
+                if lifecycle.finished {
+                    break;
+                }
+            }
+            lifecycle.carry_accepted_state(&circuit)?;
+            return Ok(results);
+        }
 
         // Build matrix structure (done once)
         let matrix = engine.build_matrix(&circuit)?;

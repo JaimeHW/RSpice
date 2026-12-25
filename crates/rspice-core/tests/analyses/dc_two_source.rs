@@ -61,6 +61,22 @@ fn sweeping_an_unknown_source_is_a_circuit_error() {
 }
 
 #[test]
+fn empty_dc_system_still_resolves_the_source() {
+    let engine = Engine::default();
+    let circuit = Netlist::parse("* no unknowns\nI1 0 0 0\n.end\n").unwrap();
+    let valid = engine.run_dc_sweep(&circuit, "i1", 1., 3., 1.).unwrap();
+    assert_eq!(valid.len(), 3);
+    let error = engine
+        .run_dc_sweep(&circuit, "Vmissing", 1., 3., 1.)
+        .unwrap_err();
+    assert!(
+        matches!(&error, SimulationError::Circuit(message)
+        if message.contains("Source not found") && message.contains("Vmissing")),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn xyce_dc_upgrade_sweep_modes_parse_and_generate_points() {
     let list = single_dc_analysis(".dc vt1 list -17 12 188 5");
     assert!(matches!(list.mode, DcSweepMode::List(_)));
