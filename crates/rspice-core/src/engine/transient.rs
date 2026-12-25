@@ -9101,6 +9101,18 @@ impl Engine {
         let has_exact_transient_history = has_bjt_delay_history
             || bjt_history.weil_phase.iter().any(Option::is_some)
             || has_line_events;
+        // A smooth native linear solve can test a proposed interval for
+        // charge/flux truncation before deciding whether it crosses a
+        // requested checkpoint. Keep external models and event histories
+        // inside the interruption even during trial evaluations.
+        let probe_checkpoint_truncation = interrupting
+            && adaptive_storage
+            && native_storage
+            && is_strictly_linear_transient
+            && !has_exact_transient_history
+            && !circuit.has_xspice_devices()
+            && !circuit.has_any_veriloga_devices()
+            && !circuit.has_event_driven_boundaries();
 
         // Adaptive integration may legitimately take far more attempts than
         // `TSTOP / DELMAX`: rejected local trials and accepted steps below the
@@ -10053,19 +10065,12 @@ impl Engine {
             // A synthetic breakpoint at an already accepted time would
             // equalize earlier intervals, round dt by subtraction and
             // restart the controller at one tenth of its proposal. Only
-            // impose a stop if this trial would actually pass it. Refit
-            // the proposal before evaluating or committing any device.
-            if let Some(stop) = checkpoint_stop
-                && step_time > stop
+            // impose a stop if this trial would actually pass it.
+            let overrun = checkpoint_stop.filter(|&stop| step_time > stop);
+            if let Some(stop) = overrun
+                && (!probe_checkpoint_truncation || at_breakpoint || analysis_first_step_pending)
             {
-                if !breakpoints.add(stop) {
-                    // The breakpoint manager can merge two nearby clocks.
-                    // Never execute or publish a trial past the user stop.
-                    return Err(SimulationError::Circuit(format!(
-                        "cannot separate transient checkpoint at {stop:.17e} s from \
-                         a nearby breakpoint (proposed time {step_time:.17e} s)"
-                    )));
-                }
+                checkpoint_stop::insert_stop(&mut breakpoints, stop, step_time)?;
                 continue;
             }
             // A coupled code-model event is landed exactly, but one whose
@@ -12911,6 +12916,17 @@ impl Engine {
                     total_middle_nanos += middle_phase_start.elapsed().as_nanos();
                     continue;
                 }
+            }
+
+            // A truncation retry may land naturally at the requested time.
+            // In that case the loop above kept its original interval. If
+            // the step really does overrun, discard this linear trial and
+            // refit it before changing any accepted history.
+            if let Some(stop) = overrun {
+                restore_rejected_transient_nonlinear_state!();
+                checkpoint_stop::insert_stop(&mut breakpoints, stop, step_time)?;
+                total_middle_nanos += middle_phase_start.elapsed().as_nanos();
+                continue;
             }
 
             // Check LTE for physics accuracy

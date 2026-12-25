@@ -356,7 +356,15 @@ fn native_source_limits_survive_interruptions_around_an_edge_and_burst_end() {
     check_adaptive_interruptions(
         "* coincident edges\nI1 0 a EXP(0 1m 100u 0.1n 100u 1.1n)\nC1 a 0 1p\nR1 a 0 100G\n.tran 0 1m\n.end",
         (1e-3, 1e-3 / 1024.0),
-        &[99.5e-6, 100e-6, 100e-6 + 1e-11],
+        // The first smooth step is followed by two charge retries. A stop
+        // at either accepted time must not force a premature breakpoint.
+        &[
+            99.5e-6,
+            100e-6,
+            100e-6 + 4e-12,
+            100e-6 + 7e-12,
+            100e-6 + 1e-11,
+        ],
     );
     check_adaptive_interruptions(
         "* burst end\nV1 a 0 SIN(0 1 1Meg 0 0 30 1)\nR1 a 0 1k\n.tran 10u 1m\n.end",
