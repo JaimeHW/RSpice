@@ -192,3 +192,49 @@ fn signed_method_receivers_survive_folding_and_inlining() {
     );
     runtime_host::run_both("signed-receivers", &code);
 }
+
+#[test]
+fn integer_power_defaults_match_stamps_and_noise_bit_for_bit() {
+    let code = host(
+        &[(
+            "powers",
+            r#"parameter real p=1.3;
+            parameter real exponent=3.0;
+            parameter real cube=pow(p,3.0);
+            parameter real other=p**3.0;
+            parameter real dynamic=pow(p,exponent);
+            parameter real quartic=pow(p,4.0);
+            parameter real constant=pow(1.3,3.0);
+            analog begin
+                I(y)<+(cube==pow(p,3.0) && dynamic==pow(p,3.0) &&
+                       other==p**3.0 && quartic==pow(p,4.0) ? 1.0 : 2.0)*V(x);
+                I(y)<+white_noise(pow(p,3.0),"cube")+white_noise(pow(p,4.0),"quartic");
+            end"#,
+        )],
+        r#"
+        let mut i = powers::Instance::new(&[1, 2]);
+        for p in [1.3_f64, 0.7, 1.1, 1.3] {
+            if p != i.parameter_state("p").unwrap().0 {
+                i.set_parameter("p", p).unwrap();
+            }
+            let cube = p.va_powf(3.0);
+            let quartic = p.va_powf(4.0);
+            for (key, expected) in [("cube", cube), ("other", cube),
+                   ("dynamic", cube), ("quartic", quartic), ("constant", 1.3_f64.va_powf(3.0))] {
+                assert_eq!(i.parameter_state(key).unwrap().0.to_bits(), expected.to_bits(), "{key} at {p}");
+            }
+            let (value, g, rhs, _) = point(1.0, |ctx, s, _| {
+                i.stamp(ctx, s);
+                let mut psd = Vec::new();
+                i.evaluate_noise_processes_at_frequency(ctx, 1., &mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>| {
+                    if p.active { psd.push(p.psd.to_bits()); }
+                    true
+                }).unwrap();
+                assert_eq!(psd, [cube.to_bits(), quartic.to_bits()]);
+            });
+            assert_eq!((value, g, rhs), (1., 1., 0.));
+        }
+        "#,
+    );
+    runtime_host::run_both("power-defaults", &code);
+}

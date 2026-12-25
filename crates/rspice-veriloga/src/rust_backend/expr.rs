@@ -1148,8 +1148,6 @@ mod portable_math;
 
 #[cfg(test)]
 mod tests {
-    use super::{binary_value, power_value_expr};
-
     #[test]
     fn mathematical_noise_values_preserve_zero_signs_and_domains() {
         let mut source = String::from(
@@ -1230,23 +1228,6 @@ mod tests {
             ran.status.success(),
             "{}",
             String::from_utf8_lossy(&ran.stderr)
-        );
-    }
-
-    #[test]
-    fn expression_backend_specializes_integer_power_values() {
-        assert_eq!(power_value_expr("x", "0.0"), "1.0");
-        assert_eq!(power_value_expr("x", "1.0"), "x");
-        assert_eq!(power_value_expr("x", "2.0"), "{let pb=x;pb*pb}");
-        assert_eq!(power_value_expr("x", "(3.0)"), "{let pb=x;pb*pb*pb}");
-        assert_eq!(
-            power_value_expr("x", "4.0_f64"),
-            "{let pb=x;let ps=pb*pb;ps*ps}"
-        );
-        assert_eq!(power_value_expr("x", "0.5"), "(x).va_powf(0.5)");
-        assert_eq!(
-            binary_value("Pow", "x", "2.0").expect("pow value"),
-            "{let pb=x;pb*pb}"
         );
     }
 }
@@ -1397,51 +1378,9 @@ pub(super) fn extremum_value_expr(left: &str, right: &str, minimum: bool) -> Str
 }
 
 pub(super) fn power_value_expr(base: &str, exponent: &str) -> String {
-    if let Some(exponent) = integer_power_exponent_literal(exponent) {
-        constant_integer_power_value_expr(base, exponent)
-    } else {
-        format!("{}.va_powf({exponent})", f64_binary_receiver(base))
-    }
-}
-
-fn constant_integer_power_value_expr(base: &str, exponent: i32) -> String {
-    match exponent {
-        0 => "1.0".to_string(),
-        1 => base.to_string(),
-        2 => repeated_integer_power_value_expr(base, 2),
-        3 => repeated_integer_power_value_expr(base, 3),
-        4 => quartic_integer_power_value_expr(base),
-        _ => format!("{}.va_powi({exponent})", f64_binary_receiver(base)),
-    }
-}
-
-fn repeated_integer_power_value_expr(base: &str, factors: usize) -> String {
-    debug_assert!(factors >= 2);
-    let mut product = String::from("pb");
-    for _ in 1..factors {
-        product.push_str("*pb");
-    }
-    format!("{{let pb={base};{product}}}")
-}
-
-fn quartic_integer_power_value_expr(base: &str) -> String {
-    format!("{{let pb={base};let ps=pb*pb;ps*ps}}")
-}
-
-fn integer_power_exponent_literal(value: &str) -> Option<i32> {
-    let value = trim_enclosing_parentheses(value);
-    let value = value.strip_suffix("_f64").unwrap_or(value);
-    integer_power_exponent_value(value.parse::<f64>().ok()?)
-}
-
-fn integer_power_exponent_value(value: f64) -> Option<i32> {
-    if !value.is_finite() || value.fract() != 0.0 {
-        return None;
-    }
-    if value < i32::MIN as f64 || value > i32::MAX as f64 {
-        return None;
-    }
-    Some(value as i32)
+    // Match constant folding and the live CFG, including rounding for
+    // integral exponents. The runtime handles exact special cases.
+    format!("{}.va_powf({exponent})", f64_binary_receiver(base))
 }
 
 pub(super) fn is_ddt_name(name: &str) -> bool {
