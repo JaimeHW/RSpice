@@ -2388,10 +2388,12 @@ impl Engine {
         solution: &mut [Value],
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<(), SimulationError> {
-        if abort.is_aborted() {
-            return Err(SimulationError::Aborted);
-        }
         if !circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty() {
+            // The ordinary sweep already polls at the solve and before
+            // publication. Poll again only when entering a charge solve.
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
             self.settle_bias_charge(circuit, matrix, solution, &[], None, abort)?;
         }
         self.ensure_solved_dc_paths_to_ground(circuit, matrix, solution)?;
