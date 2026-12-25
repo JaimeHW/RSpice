@@ -2356,6 +2356,7 @@ fn noise_measurement_output_traces_preserve_live_occurrence_state() {
             currents: Vec::new(),
             output_noise_density: 0.0,
             input_referred_density: 0.0,
+            input_gain_magnitude: 1.0,
             input_gain_squared: 1.0,
             contribution_catalog: Default::default(),
             mechanisms_unavailable: Default::default(),

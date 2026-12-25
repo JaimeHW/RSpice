@@ -12731,6 +12731,7 @@ mod tests {
             frequency,
             output_noise_density: 4.0,
             input_referred_density: 9.0,
+            input_gain_magnitude: 2.0 / 3.0,
             input_gain_squared: 4.0 / 9.0,
             contribution_catalog: Default::default(),
             mechanisms_unavailable: Default::default(),
@@ -12754,6 +12755,7 @@ mod tests {
             frequency,
             output_noise_density: 10.0 * scale,
             input_referred_density: 2.5 * scale,
+            input_gain_magnitude: 2.0,
             input_gain_squared: 4.0,
             contribution_catalog: vec![
                 NoiseSourceIdentity::device("R4"),

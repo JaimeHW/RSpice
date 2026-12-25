@@ -76,9 +76,15 @@ impl CircuitData {
     }
 }
 
-/// The least squared gain input-referred noise divides by: N_MINGAIN in
+/// Compatibility floor for input referral. N_MINGAIN in
 /// ngspice-46 (`noisedef.h`) and Xyce 7.10, and the floor QSPICE applies.
 const MIN_NOISE_GAIN_SQUARED: Value = 1.0e-20;
+
+#[derive(Clone, Copy, Debug)]
+struct NoiseGain {
+    magnitude: Value,
+    divisor: Value,
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum NoiseOutputPort<'a> {
@@ -556,15 +562,12 @@ impl Engine {
         )
     }
 
-    /// The squared input-to-output transfer `|H|^2` that input-referred noise
-    /// divides by, floored at [`MIN_NOISE_GAIN_SQUARED`]. A transfer null, a
-    /// balanced bridge read differentially say, refers its output noise
-    /// through the floor rather than refusing the analysis.
-    fn effective_noise_gain_squared(
+    fn noise_gain(
         gain: Complex64,
         source_name: &str,
         frequency: Value,
-    ) -> Result<Value, SimulationError> {
+        dialect: crate::config::SpiceDialect,
+    ) -> Result<NoiseGain, SimulationError> {
         if !gain.re.is_finite() || !gain.im.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Input-referred noise gain is non-finite for source '{source_name}' at {frequency} Hz"
@@ -577,13 +580,18 @@ impl Engine {
                 "Input-referred noise gain squared overflowed for source '{source_name}' at {frequency} Hz"
             )));
         }
-        Ok(squared.max(MIN_NOISE_GAIN_SQUARED))
+        let divisor = if dialect == crate::config::SpiceDialect::BestAvailable {
+            squared
+        } else {
+            squared.max(MIN_NOISE_GAIN_SQUARED)
+        };
+        Ok(NoiseGain { magnitude, divisor })
     }
 
     fn referred_noise_density(
         label: impl std::fmt::Display,
         output_density: Value,
-        gain_squared: Value,
+        gain: NoiseGain,
         frequency: Value,
     ) -> Result<Value, SimulationError> {
         if output_density == 0.0 {
@@ -591,7 +599,17 @@ impl Engine {
         }
         // A quotient below the binary64 range rounds to a subnormal or to
         // zero, as the output contribution it refers does.
-        let referred = output_density / gain_squared;
+        let referred = if gain.divisor >= Value::MIN_POSITIVE {
+            output_density / gain.divisor
+        } else if gain.magnitude != 0.0 {
+            // Squaring an extremely small transfer can underflow even when the
+            // quotient is representable. Both divisions increase the result.
+            output_density / gain.magnitude / gain.magnitude
+        } else {
+            // No finite referral at a null. The channel is omitted by consumers
+            // via NoiseResult::input_referral_available, preserving output PSD.
+            return Ok(0.0);
+        };
         if !referred.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Input-referred noise for '{label}' overflowed at {frequency} Hz"
@@ -3883,7 +3901,7 @@ impl Engine {
                 Err(error) => return Err(SimulationError::Solver(error)),
             }
 
-            let input_gain_sq = if let Some(input) = &input_reference {
+            let input_gain = if let Some(input) = &input_reference {
                 let gain = if noise_reference == crate::config::NoiseReference::AcOutput {
                     Self::differential_noise_output_complex(
                         ac_solution,
@@ -3894,9 +3912,17 @@ impl Engine {
                 } else {
                     input.gain(transfer_solution)?
                 };
-                Self::effective_noise_gain_squared(gain, input_source.unwrap_or("<unknown>"), freq)?
+                Self::noise_gain(
+                    gain,
+                    input_source.unwrap_or("<unknown>"),
+                    freq,
+                    engine.config.spice_dialect,
+                )?
             } else {
-                1.0
+                NoiseGain {
+                    magnitude: 1.0,
+                    divisor: 1.0,
+                }
             };
 
             for &index in &private_bjts {
@@ -3942,7 +3968,7 @@ impl Engine {
                 if spectra_only {
                     // Preserve the per-source overflow diagnostic even when
                     // no attribution survives this point.
-                    Self::referred_noise_density(&source.identity, output_v2, input_gain_sq, freq)?;
+                    Self::referred_noise_density(&source.identity, output_v2, input_gain, freq)?;
                     continue;
                 }
                 contributions.push(NoiseContribution {
@@ -3996,7 +4022,7 @@ impl Engine {
                 }
                 let identity = NoiseSourceIdentity::device(port.name.clone());
                 if spectra_only {
-                    Self::referred_noise_density(&identity, output_v2, input_gain_sq, freq)?;
+                    Self::referred_noise_density(&identity, output_v2, input_gain, freq)?;
                     continue;
                 }
                 contributions.push(NoiseContribution {
@@ -4044,7 +4070,7 @@ impl Engine {
                     Self::referred_noise_density(
                         format_args!("{device}:{}", process.mechanism),
                         output_v2,
-                        input_gain_sq,
+                        input_gain,
                         freq,
                     )?;
                     continue;
@@ -4097,7 +4123,7 @@ impl Engine {
                         Self::referred_noise_density(
                             &source.identity,
                             output_v2,
-                            input_gain_sq,
+                            input_gain,
                             freq,
                         )?;
                         continue;
@@ -4135,7 +4161,7 @@ impl Engine {
                     Self::referred_noise_density(
                         &contrib.identity,
                         contrib.output_contribution,
-                        input_gain_sq,
+                        input_gain,
                         freq,
                     )?
                 } else {
@@ -4147,7 +4173,7 @@ impl Engine {
                 Self::referred_noise_density(
                     input_source.unwrap_or("<unknown>"),
                     total_noise_v2_hz,
-                    input_gain_sq,
+                    input_gain,
                     freq,
                 )?
             } else {
@@ -4172,7 +4198,8 @@ impl Engine {
                 currents,
                 output_noise_density: total_noise_v2_hz,
                 input_referred_density,
-                input_gain_squared: input_gain_sq,
+                input_gain_squared: input_gain.divisor,
+                input_gain_magnitude: input_gain.magnitude,
                 contribution_catalog: unique_catalog.clone(),
                 mechanisms_unavailable: mechanisms_unavailable.clone(),
                 contributions,
@@ -4996,9 +5023,17 @@ mod tests {
         assert_eq!(compose(1.0, i32::MIN), 0);
 
         let refer = |output: f64, gain_squared: f64| {
-            Engine::referred_noise_density("rounding", output, gain_squared, 1.0e3)
-                .expect("a referred density below the binary64 range rounds")
-                .to_bits()
+            Engine::referred_noise_density(
+                "rounding",
+                output,
+                super::NoiseGain {
+                    magnitude: gain_squared.sqrt(),
+                    divisor: gain_squared,
+                },
+                1.0e3,
+            )
+            .expect("a referred density below the binary64 range rounds")
+            .to_bits()
         };
         assert_eq!(refer(f64::from_bits(8), 2.0), 4);
         assert_eq!(refer(f64::from_bits(1), 4.0), 0);
@@ -5023,41 +5058,33 @@ mod tests {
     }
 
     #[test]
-    fn gain_floor_is_n_mingain_and_overflow_fails_closed() {
-        for gain in [0.0, 1.0e-200, 1.0e-11] {
-            assert_eq!(
-                Engine::effective_noise_gain_squared(
-                    crate::Complex64::new(gain, 0.0),
-                    "VIN",
-                    1.0e3
-                )
-                .expect("a transfer below the floor takes the floor"),
-                1.0e-20
-            );
+    fn native_referral_scales_tiny_transfers_and_compatibility_uses_n_mingain() {
+        use crate::config::SpiceDialect::*;
+        let transfer = |value, dialect| {
+            Engine::noise_gain(crate::Complex64::new(value, 0.0), "VIN", 1.0e3, dialect)
+        };
+        for gain in [0.0, 1e-200, 1e-11, 1e-10, 1e-9, 0.5] {
+            assert_eq!(transfer(gain, BestAvailable).unwrap().divisor, gain * gain);
+            for dialect in [Ngspice, Xyce] {
+                assert_eq!(
+                    transfer(gain, dialect).unwrap().divisor,
+                    (gain * gain).max(1e-20)
+                );
+            }
         }
-        assert_eq!(
-            Engine::effective_noise_gain_squared(crate::Complex64::new(0.0, 0.5), "VIN", 1.0e3)
-                .expect("an ordinary transfer is its own square"),
-            0.25
-        );
+        let tiny = transfer(1e-200, BestAvailable).unwrap();
+        let referred = Engine::referred_noise_density("tiny", 1e-300, tiny, 1e3).unwrap();
+        assert!((referred / 1e100 - 1.0).abs() < 1e-14);
         assert!(
-            Engine::effective_noise_gain_squared(
-                crate::Complex64::new(1.0e200, 0.0),
-                "VIN",
-                1.0e3,
-            )
-            .expect_err("nonrepresentable squared gain must fail")
-            .to_string()
-            .contains("overflowed")
+            transfer(1e200, BestAvailable)
+                .unwrap_err()
+                .to_string()
+                .contains("overflow")
         );
     }
 
-    /// A transfer null refers the output noise through the 1e-20 floor in
-    /// every dialect. A balanced bridge read differentially: QSPICE gives
-    /// onoise 1.6576e-17 V^2/Hz, 4kT times 500 Ohm from each leg, and inoise
-    /// 1657.6 V^2/Hz.
     #[test]
-    fn a_transfer_null_refers_through_the_gain_floor() {
+    fn a_transfer_null_preserves_output_and_exposes_compatibility_floor() {
         let bridge = Netlist::parse(
             "Balanced bridge
              VIN in 0 0 AC 1
@@ -5086,6 +5113,13 @@ mod tests {
                         &crate::abort_signal::NoAbort,
                     )
                     .expect("a transfer null refers through the gain floor");
+            if dialect == crate::config::SpiceDialect::BestAvailable {
+                assert_eq!(result[0].input_gain_squared, 0.0);
+                assert!(!result[0].input_referral_available());
+                assert!(result[0].output_noise_density > 0.0);
+                continue;
+            }
+            assert!(result[0].input_referral_capped());
             assert_eq!(result[0].input_gain_squared, 1.0e-20);
             let output = result[0].output_noise_density;
             assert!(

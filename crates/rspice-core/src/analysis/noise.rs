@@ -1267,15 +1267,17 @@ pub struct NoiseResult {
     pub currents: Vec<Complex64>,
     /// Total output voltage noise spectral density (V²/Hz)
     pub output_noise_density: Value,
-    /// Input-referred noise spectral density (V²/Hz or A²/Hz, per `input_quantity`).
+    /// Physical magnitude of the selected transfer, before compatibility limiting.
+    pub input_gain_magnitude: Value,
+    /// Input-referred density in squared volts or amperes per Hz. Read only when
+    /// [Self::input_referral_available] is true. Unavailable slots hold zero.
     pub input_referred_density: Value,
     /// Squared small-signal gain used to refer output noise to the input.
     /// BestAvailable and Ngspice use the selected source's unit transfer;
     /// Xyce uses the differential output from the full authored AC excitation.
     /// The ngspice and Xyce compatibility dialects retain their shared
     /// `N_MINGAIN=1e-20` floor. The native best-available dialect reports the
-    /// physical gain and rejects positive output noise at an exact transfer
-    /// null instead of manufacturing a finite input-referred value.
+    /// physical gain. A transfer null with positive output noise has no referral.
     pub input_gain_squared: Value,
     /// Valid contribution identities exported by the device models.  This
     /// catalog is independent of operating-point activation so a valid zero
@@ -1463,6 +1465,18 @@ pub struct IntegratedContribution {
 }
 
 impl NoiseResult {
+    /// A transfer null cannot refer positive noise to a finite input.
+    pub fn input_referral_available(&self) -> bool {
+        self.input_gain_squared > 0.0
+            || self.input_gain_magnitude > 0.0
+            || self.output_noise_density == 0.0
+    }
+
+    /// True only when the compatibility floor actually changed this divisor.
+    pub fn input_referral_capped(&self) -> bool {
+        self.input_gain_squared > self.input_gain_magnitude * self.input_gain_magnitude
+    }
+
     /// Number of retained numeric values, including complex AC samples and
     /// the three scalars per noise contribution. Identity strings are not values.
     pub fn retained_value_count(&self) -> usize {
@@ -2320,7 +2334,6 @@ impl SpiceNoiseBand {
             ln_freq: point.frequency.max(1e-38).ln(),
             ln_last_freq: last.frequency.max(1e-38).ln(),
         };
-        let gain_inverse = 1.0 / point.input_gain_squared.max(1e-20);
         // Iterate in the upper point's order as SPICE does, integrating
         // only those elementary sources that exist at both endpoints.
         for_each_source_pair(
@@ -2332,7 +2345,12 @@ impl SpiceNoiseBand {
                     let step_output =
                         step.integral(density, ln(density), ln(previous.output_contribution));
                     self.output += step_output;
-                    self.input += gain_inverse * step_output;
+                    if point.input_gain_squared >= Value::MIN_POSITIVE {
+                        self.input += step_output / point.input_gain_squared;
+                    } else if point.input_gain_magnitude > 0.0 {
+                        self.input +=
+                            step_output / point.input_gain_magnitude / point.input_gain_magnitude;
+                    }
                 }
             },
         );
@@ -2718,6 +2736,7 @@ mod summary_tests {
             currents: Vec::new(),
             output_noise_density,
             input_referred_density,
+            input_gain_magnitude: 1.0,
             input_gain_squared: 1.0,
             contribution_catalog: contributions
                 .iter()
@@ -2738,6 +2757,7 @@ mod summary_tests {
             currents: Vec::new(),
             output_noise_density: r1 + d1,
             input_referred_density: r1 + d1,
+            input_gain_magnitude: 1.0,
             input_gain_squared: 1.0,
             contribution_catalog: vec![
                 NoiseSourceIdentity::device("r1"),
@@ -2873,6 +2893,7 @@ mod summary_tests {
             currents: Vec::new(),
             output_noise_density: 4.0,
             input_referred_density: 4.0,
+            input_gain_magnitude: 1.0,
             input_gain_squared: 1.0,
             contribution_catalog: vec![
                 NoiseSourceIdentity::mechanism("M1", "rd"),

@@ -914,6 +914,7 @@ fn integrated_noise_contribution_range_and_ranking_in_wasm() {
             currents: Vec::new(),
             output_noise_density: small + large,
             input_referred_density: small + large,
+            input_gain_magnitude: 1.0,
             input_gain_squared: 1.0,
             contribution_catalog: Default::default(),
             mechanisms_unavailable: Default::default(),
