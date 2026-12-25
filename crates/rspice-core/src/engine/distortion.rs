@@ -86,15 +86,22 @@ impl Engine {
         let branch_names: Arc<[String]> = circuit.ac_branch_names().into();
         let mut points = Vec::with_capacity(frequencies.len());
 
+        let mut context = VolterraContext {
+            circuit: &mut circuit,
+            matrix: &matrix,
+            operating_state: &dc_solution,
+            num_nodes,
+            abort,
+        };
+        // F2 is relative to the first F1, then fixed for this bias. Keep
+        // the cache local so no source, model or temperature change can
+        // reuse it. Mixed Volterra terms still depend on the current F1.
+        let fixed = match (f2, rhs_f2) {
+            (Some(frequency), Some(rhs)) => Some(context.fixed_tone(frequency, &rhs)?),
+            _ => None,
+        };
         for (index, &f1) in frequencies.iter().enumerate() {
             check_abort(abort)?;
-            let mut context = VolterraContext {
-                circuit: &mut circuit,
-                matrix: &matrix,
-                operating_state: &dc_solution,
-                num_nodes,
-                abort,
-            };
             let h1 = context.solve(f1, &rhs_f1)?;
             let fundamental_f1 = make_ac_result(
                 context.circuit,
@@ -108,12 +115,11 @@ impl Engine {
                 },
             );
 
-            let point = if let (Some(f2), Some(rhs_f2)) = (f2, rhs_f2.as_ref()) {
+            let point = if let Some(fixed) = fixed.as_ref() {
                 context.two_tone_point(
                     f1,
-                    f2,
+                    fixed,
                     &h1,
-                    rhs_f2,
                     fundamental_f1,
                     &node_names,
                     &branch_names,
@@ -199,6 +205,18 @@ fn validate_source_tone(
     Ok(())
 }
 
+struct FixedTone {
+    frequency: Value,
+    h2: Vec<Complex64>,
+    h2_conjugate: Vec<Complex64>,
+    h22: Vec<Complex64>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SOLVES: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct VolterraContext<'a> {
     circuit: &'a mut CircuitData,
     matrix: &'a StaticMatrix,
@@ -225,6 +243,8 @@ impl VolterraContext<'_> {
             self.operating_state,
             2.0 * PI * frequency,
         )?;
+        #[cfg(test)]
+        SOLVES.with_borrow_mut(|solves| solves.push(frequency));
         let solution = operator.solve(rhs)?;
         ensure_finite_vector(&solution, "distortion solve")?;
         check_abort(self.abort)?;
@@ -289,24 +309,38 @@ impl VolterraContext<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn fixed_tone(
+        &mut self,
+        frequency: Value,
+        rhs: &[Complex64],
+    ) -> Result<FixedTone, SimulationError> {
+        let h2 = self.solve(frequency, rhs)?;
+        let forcing = self.second_order_forcing(2.0 * frequency, &h2, &h2)?;
+        let h22 = self.solve_forcing(2.0 * frequency, &forcing)?;
+        Ok(FixedTone {
+            frequency,
+            h2_conjugate: conjugate_vector(&h2),
+            h2,
+            h22,
+        })
+    }
+
     fn two_tone_point(
         &mut self,
         f1: Value,
-        f2: Value,
+        fixed: &FixedTone,
         h1: &[Complex64],
-        rhs_f2: &[Complex64],
         fundamental_f1: AcResult,
         node_names: &Arc<[String]>,
         branch_names: &Arc<[String]>,
     ) -> Result<DistortionPointResult, SimulationError> {
-        let h2 = self.solve(f2, rhs_f2)?;
-        let h2_conjugate = conjugate_vector(&h2);
+        let f2 = fixed.frequency;
+        let (h2, h2_conjugate, h22) = (&fixed.h2, &fixed.h2_conjugate, &fixed.h22);
 
-        let forcing_sum = self.second_order_forcing(f1 + f2, h1, &h2)?;
+        let forcing_sum = self.second_order_forcing(f1 + f2, h1, h2)?;
         let h12 = self.solve_forcing(f1 + f2, &forcing_sum)?;
 
-        let forcing_difference = self.second_order_forcing(f1 - f2, h1, &h2_conjugate)?;
+        let forcing_difference = self.second_order_forcing(f1 - f2, h1, h2_conjugate)?;
         let h1m2 = self.solve_forcing(f1 - f2, &forcing_difference)?;
 
         // The third-order 2F1-F2 recurrence also needs H2(F1,F1).
@@ -314,16 +348,13 @@ impl VolterraContext<'_> {
         let h11 = self.solve_forcing(2.0 * f1, &forcing_2f1)?;
         let output_frequency = 2.0 * f1 - f2;
 
-        let h11m2 =
-            self.third_order_difference(output_frequency, h1, &h2_conjugate, &h11, &h1m2)?;
-        let forcing_2f2 = self.second_order_forcing(2.0 * f2, &h2, &h2)?;
-        let h22 = self.solve_forcing(2.0 * f2, &forcing_2f2)?;
+        let h11m2 = self.third_order_difference(output_frequency, h1, h2_conjugate, &h11, &h1m2)?;
         let other_frequency = 2.0 * f2 - f1;
         let h22m1 = self.third_order_difference(
             other_frequency,
-            &h2,
+            h2,
             &conjugate_vector(h1),
-            &h22,
+            h22,
             &conjugate_vector(&h1m2),
         )?;
 
@@ -332,7 +363,7 @@ impl VolterraContext<'_> {
             fundamental_f2: Some(make_ac_result(
                 self.circuit,
                 f2,
-                &h2,
+                h2,
                 2.0,
                 DistortionNaming {
                     num_nodes: self.num_nodes,
@@ -393,7 +424,7 @@ impl VolterraContext<'_> {
                     self.circuit,
                     DistortionProduct::SecondHarmonicF2,
                     2.0 * f2,
-                    &h22,
+                    h22,
                     2.0,
                     DistortionNaming {
                         num_nodes: self.num_nodes,
@@ -863,6 +894,64 @@ mod tests {
                 (actual - expected).abs() <= 1.0e-10 * expected,
                 "distortion operator retained stale FREQ conductance: actual={actual:e}, expected={expected:e}"
             );
+        }
+    }
+
+    #[test]
+    fn fixed_tone_is_solved_once_per_bias_and_matches_independent_points() {
+        let engine = Engine::new(crate::engine::SimulationConfig::default());
+        // Distinct output frequencies make the two invariant solves countable.
+        // All the single-point ratios are exactly representable.
+        let frequencies = [1024., 2048., 4096.];
+        let fixed = 640.;
+        let compare = |a: &AcResult, b: &AcResult| {
+            assert_eq!(a.frequency, b.frequency);
+            assert_eq!(a.voltages, b.voltages);
+            assert_eq!(a.currents, b.currents);
+        };
+        for (bias, amplitude, resistance, temperature) in [
+            (0.0, 0.003, 1.0, 27.0),
+            (0.1, 0.003, 1.0, 27.0),
+            (0.1, 0.006, 1.0, 27.0),
+            (0.1, 0.006, 2.0, 27.0),
+            (0.1, 0.006, 2.0, 75.0),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "fixed tone\nV1 in 0 DC {bias} DISTOF1 0.01 37 DISTOF2 {amplitude} -61\nR1 in out {resistance} TC=0.002\nB1 out 0 I={{.0001*freq*v(out)+.3*v(out)^2+.4*v(out)^3}}\nC1 out 0 100u\n.temp {temperature}\n.end\n"
+            )).unwrap();
+            SOLVES.with_borrow_mut(Vec::clear);
+            let sweep = engine
+                .run_distortion_with_abort(
+                    &netlist,
+                    &frequencies,
+                    Some(fixed / frequencies[0]),
+                    &NoAbort,
+                )
+                .unwrap();
+            SOLVES.with_borrow(|solves| {
+                assert_eq!(solves.len(), 6 * frequencies.len() + 2);
+                for frequency in [fixed, 2. * fixed] {
+                    assert_eq!(solves.iter().filter(|&&f| f == frequency).count(), 1);
+                }
+            });
+            for (point, f1) in sweep.points.iter().zip(frequencies) {
+                let independent = engine
+                    .run_distortion_with_abort(&netlist, &[f1], Some(fixed / f1), &NoAbort)
+                    .unwrap();
+                let other = &independent.points[0];
+                compare(&point.fundamental_f1, &other.fundamental_f1);
+                compare(
+                    point.fundamental_f2.as_ref().unwrap(),
+                    other.fundamental_f2.as_ref().unwrap(),
+                );
+                assert_eq!(point.products.len(), 6);
+                for product in &point.products {
+                    compare(
+                        &product.response,
+                        &other.product(product.product).unwrap().response,
+                    );
+                }
+            }
         }
     }
 
