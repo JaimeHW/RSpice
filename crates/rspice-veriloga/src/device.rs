@@ -10361,17 +10361,31 @@ impl VerilogADevice {
         M: FnMut(usize, usize, f64),
         R: FnMut(usize, f64),
     {
-        self.try_initialize_analysis()?;
-        self.begin_charge_load(mode);
-        let result = self
-            .try_stamp_dispatch(circuit_voltages, matrix_add, rhs_add, mode)
-            .and_then(|()| {
-                self.finish_charge_load();
-                self.run_deferred_event_pass(|pass| {
-                    pass.try_stamp_dispatch(circuit_voltages, |_, _, _| {}, |_, _| {}, mode)
-                })
-            });
+        let result = StampScratch::with(|scratch| {
+            self.try_initialize_analysis()?;
+            self.begin_charge_load(mode);
+            self.try_stamp_dispatch(scratch, circuit_voltages, mode)?;
+            self.finish_charge_load();
+            self.run_deferred_event_pass(|pass| {
+                // The event image must pass exactly the same checks. Append
+                // its entries in the same scratch, retaining only the solved
+                // left limit for publication.
+                let matrix = scratch.matrix.len();
+                let sources = scratch.sources.len();
+                pass.try_stamp_dispatch(scratch, circuit_voltages, mode)?;
+                scratch.matrix.truncate(matrix);
+                scratch.sources.truncate(sources);
+                Ok(())
+            })?;
+            scratch.publish(matrix_add, rhs_add);
+            Ok(())
+        });
         self.context.numerical_evaluation_valid = result.is_ok();
+        if result.is_err() {
+            self.context.charge_ledger.discard_load();
+            self.context.discard_trial_candidate();
+            self.context.invalidate_task_candidate();
+        }
         result
     }
 
@@ -10529,17 +10543,12 @@ impl VerilogADevice {
             });
     }
 
-    fn try_stamp_dispatch<M, R>(
+    fn try_stamp_dispatch(
         &mut self,
+        scratch: &mut StampScratch,
         circuit_voltages: &[f64],
-        matrix_add: M,
-        rhs_add: R,
         mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
+    ) -> Result<(), VmError> {
         #[cfg(feature = "frame-oracle")]
         if self
             .context
@@ -10547,42 +10556,27 @@ impl VerilogADevice {
             .as_deref()
             .is_some_and(|frame| !frame.interpreted())
         {
-            return self.try_stamp_against_frame_oracle(
-                circuit_voltages,
-                matrix_add,
-                rhs_add,
-                mode,
-            );
+            return self.try_stamp_against_frame_oracle(scratch, circuit_voltages, mode);
         }
-        self.try_stamp_route(circuit_voltages, matrix_add, rhs_add, mode)
+        self.try_stamp_route(scratch, circuit_voltages, mode)
     }
 
-    fn try_stamp_route<M, R>(
+    fn try_stamp_route(
         &mut self,
+        scratch: &mut StampScratch,
         circuit_voltages: &[f64],
-        matrix_add: M,
-        rhs_add: R,
         mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
+    ) -> Result<(), VmError> {
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         if self.fused_stamp_driver_is_active() {
             // The frame oracle's interpreted twin stamps program by program.
             #[cfg(feature = "frame-oracle")]
             if Self::interprets_periodic_frame(&self.context) {
-                return self.try_stamp_scalar_with_mode(
-                    circuit_voltages,
-                    matrix_add,
-                    rhs_add,
-                    mode,
-                );
+                return self.scalar_stamp_in(scratch, circuit_voltages, mode);
             }
-            return self.try_stamp_fused_kernel(circuit_voltages, matrix_add, rhs_add, mode);
+            return self.fused_stamp_in(scratch, circuit_voltages, mode);
         }
-        self.try_stamp_scalar_with_mode(circuit_voltages, matrix_add, rhs_add, mode)
+        self.scalar_stamp_in(scratch, circuit_voltages, mode)
     }
 
     /// Stamp under a periodic frame both on the compiled code and on an
@@ -10590,32 +10584,21 @@ impl VerilogADevice {
     /// record or a variable a reader can observe: the differential test of
     /// the compiled frame. Never shipped.
     #[cfg(feature = "frame-oracle")]
-    fn try_stamp_against_frame_oracle<M, R>(
+    fn try_stamp_against_frame_oracle(
         &mut self,
+        scratch: &mut StampScratch,
         circuit_voltages: &[f64],
-        mut matrix_add: M,
-        mut rhs_add: R,
         mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError>
-    where
-        M: FnMut(usize, usize, f64),
-        R: FnMut(usize, f64),
-    {
+    ) -> Result<(), VmError> {
         type Stamps = (Vec<(usize, usize, f64)>, Vec<(usize, f64)>);
         fn run(
             device: &mut VerilogADevice,
             circuit_voltages: &[f64],
             mode: crate::vm::VerilogAEvaluationMode,
         ) -> (Result<(), VmError>, Stamps) {
-            let mut matrix = Vec::new();
-            let mut rhs = Vec::new();
-            let result = device.try_stamp_route(
-                circuit_voltages,
-                |row, column, value| matrix.push((row, column, value)),
-                |row, value| rhs.push((row, value)),
-                mode,
-            );
-            (result, (matrix, rhs))
+            let mut scratch = StampScratch::default();
+            let result = device.try_stamp_route(&mut scratch, circuit_voltages, mode);
+            (result, (scratch.matrix, scratch.sources))
         }
         // Each stamp summed in the order it arrived, as a solver assembles it.
         // Only one of the two stamps the entries that are always zero.
@@ -10754,13 +10737,10 @@ impl VerilogADevice {
             self.model.name,
             differences.join("\n")
         );
-        for (row, column, value) in compiled.0 {
-            matrix_add(row, column, value);
-        }
-        for (row, value) in compiled.1 {
-            rhs_add(row, value);
-        }
-        compiled_result
+        compiled_result?;
+        scratch.matrix.extend(compiled.0);
+        scratch.sources.extend(compiled.1);
+        Ok(())
     }
 
     /// Whether stamping dispatches the fused whole-model driver rather than
@@ -10796,21 +10776,6 @@ impl VerilogADevice {
     /// solver actually sees exists once. The backends already share their
     /// fusion predicate; sharing this too is what keeps that agreement
     /// meaningful.
-    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fn try_stamp_fused_kernel(
-        &mut self,
-        circuit_voltages: &[f64],
-        matrix_add: impl FnMut(usize, usize, f64),
-        rhs_add: impl FnMut(usize, f64),
-        mode: crate::vm::VerilogAEvaluationMode,
-    ) -> Result<(), VmError> {
-        StampScratch::with(|scratch| {
-            self.fused_stamp_in(scratch, circuit_voltages, mode)?;
-            scratch.publish(matrix_add, rhs_add);
-            Ok(())
-        })
-    }
-
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fn fused_stamp_in(
         &mut self,
@@ -10994,6 +10959,7 @@ impl VerilogADevice {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
     fn try_stamp_scalar_with_mode(
         &mut self,
         circuit_voltages: &[f64],

@@ -180,6 +180,56 @@ endmodule
 "#;
 
 #[test]
+fn failed_deferred_stamp_publishes_nothing_and_can_be_retried() {
+    let mut device = compile_device(
+        "S",
+        "module badstamp(p,n); inout p,n; electrical p,n; real held;
+         analog begin
+            @(timer(1.0)) begin held = -2.0*V(p,n); $strobe(\"edge\"); end
+            I(p,n) <+ V(p,n)*sqrt(1.0+held) + ddt(V(p,n));
+         end endmodule",
+    );
+    device.set_analysis_type(2);
+    stamp_once(&mut device, &[0.0]);
+    device.advance_state();
+    device.set_time(1.0);
+    device.set_timestep(1.0);
+    let mut fresh = device.clone();
+    let mut matrix = vec![(99, 99, 1.0)];
+    let mut rhs = vec![(99, 1.0)];
+    let error = device
+        .try_stamp(
+            &[1.0],
+            |r, c, v| matrix.push((r, c, v)),
+            |r, v| rhs.push((r, v)),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("non-finite"), "{error}");
+    assert_eq!(matrix, [(99, 99, 1.0)]);
+    assert_eq!(rhs, [(99, 1.0)]);
+    assert!(device.validate_advance_state().is_err());
+    assert_eq!(device.drain_accepted_analog_tasks().count(), 0);
+    #[cfg(debug_assertions)]
+    assert!(device.accepted_state_is_that_of(&fresh));
+    let retry = |device: &mut VerilogADevice| {
+        let mut matrix = Vec::new();
+        let mut rhs = Vec::new();
+        device
+            .try_stamp(
+                &[-1.0],
+                |r, c, v| matrix.push((r, c, v)),
+                |r, v| rhs.push((r, v)),
+            )
+            .unwrap();
+        device.advance_state();
+        assert_eq!(device.variable_after_events("held"), Some(2.0));
+        assert_eq!(device.drain_accepted_analog_tasks().count(), 1);
+        (matrix, rhs, device.checkpoint_state().unwrap())
+    };
+    assert_eq!(retry(&mut device), retry(&mut fresh));
+}
+
+#[test]
 fn deferred_newton_hint_requests_one_retry_per_trial_independent_of_transient_hint() {
     for extra in ["", "$discontinuity(0);"] {
         for stamp in [false, true] {

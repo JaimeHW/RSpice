@@ -57,12 +57,18 @@ impl ChargeLedger {
     ) {
         self.recording = record;
         if !record {
-            self.balance.discard_load();
+            self.discard_load();
             return;
         }
         (self.slots, self.nodes, self.unknowns) = (slots, nodes, nodes + branches);
         let partials = slots + slots * (self.unknowns + 1);
         self.balance.begin_load(charges, self.unknowns, partials);
+    }
+
+    /// A failed evaluation did not publish a system the solver can use.
+    pub(crate) fn discard_load(&mut self) {
+        self.recording = false;
+        self.balance.discard_load();
     }
 
     /// Whether compiled code is to pass its derivatives here.
