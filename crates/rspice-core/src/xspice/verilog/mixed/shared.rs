@@ -1650,7 +1650,45 @@ struct CircuitAnalogParticipant<'a, 'p> {
     external: Option<&'p mut dyn DigitalActiveParticipant>,
 }
 
+impl CircuitAnalogParticipant<'_, '_> {
+    fn producer(&mut self, index: usize) -> Option<AnalogModelParticipant<'_>> {
+        let host = self.hosts.get_mut(index)?;
+        let map = self.maps.get(index)?;
+        Some(AnalogModelParticipant {
+            participant: index,
+            instance: &host.instance,
+            analog: &mut host.analog,
+            inputs: &host.discrete_inputs,
+            probes: &host.analog_probes,
+            event_probes: &host.state.digital.plan().analog_probes,
+            origins: host
+                .trial
+                .as_ref()
+                .map_or(&[], |trial| &trial.vectors.analog_events),
+            prepared: &mut host.prepared_analog,
+            solution: self.solution,
+            signals: Some(&map.signals),
+            probe_ids: Some(&map.analog_probes),
+            left: left_limit_image(host.trial.as_ref()),
+        })
+    }
+}
+
 impl DigitalActiveParticipant for CircuitAnalogParticipant<'_, '_> {
+    fn return_explicit_events(
+        &mut self,
+        exchange: &DigitalActiveExchange<'_>,
+        triggered: &[usize],
+        returns: &mut std::collections::VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<(), DigitalRunError> {
+        for &index in triggered {
+            if let Some(mut producer) = self.producer(index) {
+                producer.explicit_returns(exchange, returns)?;
+            }
+        }
+        Ok(())
+    }
+
     fn holds_hidden_step_state(&self) -> bool {
         self.external
             .as_ref()
@@ -1676,21 +1714,8 @@ impl DigitalActiveParticipant for CircuitAnalogParticipant<'_, '_> {
         let requested = exchange.analog_sample_requests();
         let mut samples = Vec::new();
         for &index in self.takers {
-            let index = index as usize;
-            let (Some(host), Some(map)) = (self.hosts.get_mut(index), self.maps.get(index)) else {
+            let Some(mut producer) = self.producer(index as usize) else {
                 continue;
-            };
-            let mut producer = AnalogModelParticipant {
-                participant: index,
-                instance: &host.instance,
-                analog: &mut host.analog,
-                inputs: &host.discrete_inputs,
-                probes: &host.analog_probes,
-                prepared: &mut host.prepared_analog,
-                solution: self.solution,
-                signals: Some(&map.signals),
-                probe_ids: Some(&map.analog_probes),
-                left: left_limit_image(host.trial.as_ref()),
             };
             producer.sample_into(exchange, &requested, &mut samples)?;
         }

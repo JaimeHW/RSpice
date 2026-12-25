@@ -233,7 +233,11 @@ impl AnalogEdgeLatch {
     /// Verilog-AMS 2023 §8.5.3.6. Sample after all blocking activity in
     /// this Active round, before either Inactive (#0) or NBA runs. Never
     /// resample an earlier edge when the digital process resumes.
-    pub(crate) fn finish_active(store: &mut DigitalSignalStore, _tick: u64) {
+    pub(crate) fn finish_active(
+        store: &mut DigitalSignalStore,
+        _tick: u64,
+        triggered: &mut Vec<usize>,
+    ) {
         if store.analog_edges().pending.is_empty() {
             return;
         }
@@ -247,6 +251,7 @@ impl AnalogEdgeLatch {
             if !inputs.iter().any(|input| edge(input) == Some(1.0)) {
                 continue;
             }
+            triggered.push(*participant);
             let samples = inputs
                 .iter()
                 .flat_map(|input| {

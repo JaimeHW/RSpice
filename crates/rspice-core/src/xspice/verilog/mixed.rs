@@ -7065,8 +7065,6 @@ endmodule
         let mut host =
             MixedSignalHost::compile(source, None, "sample", &[1], SchedulerLimits::default())
                 .unwrap();
-        host.begin_analog_analysis(2).unwrap();
-        host.start_digital_execution().unwrap();
         let log = trace::capture(|| {
             begin(&mut host, 0);
             current(&mut host);
@@ -7076,9 +7074,11 @@ endmodule
                 begin(&mut host, 1);
                 for _ in 0..3 {
                     current(&mut host);
+                    assert_eq!(host.read_digital("data").unwrap(), format!("{:032b}", 12));
                 }
                 if reject {
                     host.reject_trial().unwrap();
+                    assert_eq!(host.read_digital("data").unwrap(), format!("{:032b}", 0));
                 } else {
                     host.accept_trial().unwrap();
                 }

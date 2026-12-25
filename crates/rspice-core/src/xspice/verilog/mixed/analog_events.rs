@@ -24,6 +24,15 @@ impl AnalogEventTrial {
         Some(occurrence)
     }
 
+    /// Compare a tentative explicit event with the subscriber's live
+    /// counter. The full candidate still validates the occurrence journal,
+    /// and skips occurrences whose counters have already been published.
+    pub(super) fn explicit_target(&self, counter: u32, held: u32) -> Option<u32> {
+        let occurrence = counter.wrapping_sub(self.analog_origin) & COUNTER_MASK;
+        self.pending(occurrence, held)
+            .then(|| self.target(occurrence))
+    }
+
     fn pending(&self, occurrence: u32, held: u32) -> bool {
         (held.wrapping_sub(self.digital_origin) & COUNTER_MASK) < occurrence
     }

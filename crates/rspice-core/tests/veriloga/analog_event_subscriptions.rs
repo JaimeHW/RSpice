@@ -53,6 +53,50 @@ fn voltage(result: &TransientResult, name: &str, time: f64) -> f64 {
         .expect("node index in range")[sample]
 }
 
+fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
+    let source = Source::new(text);
+    let deck = Netlist::parse(&format!(
+        "* {label}\nX1 p sample\nRp p 0 1k\n.va \"{}\" sample module=sample\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+    let end = *result.time.last().unwrap();
+    assert!((end - 2e-9).abs() < 1e-17);
+    for (time, want) in [(0.0, initial), (end, expected)] {
+        let actual = voltage(&result, "p", time);
+        assert!(
+            (actual - want).abs() < 1e-7,
+            "{label} at {time} s gave {actual} V, expected {want}"
+        );
+    }
+}
+
+#[test]
+fn explicit_returns_wake_subscribers_before_inactive_and_nba() {
+    let feedback = include_str!("fixtures/feedback.va");
+    let two = include_str!("fixtures/two.va");
+    for (label, text, expected) in [
+        ("feedback-active", feedback.to_owned(), 0.5),
+        ("feedback-held", feedback.replace("d<=1;", ""), 0.5),
+        ("feedback-blocking", feedback.replace("d<=1;", "d=1;"), 1.0),
+        (
+            "feedback-delayed",
+            feedback.replace("d<=1;", "#0.25 d<=1;"),
+            0.5,
+        ),
+        (
+            "feedback-inactive",
+            feedback.replace("d<=1;", "#0 d=1;"),
+            0.5,
+        ),
+        ("two-rounds", two.to_owned(), 6.0),
+        ("two-separated", two.replace("d<=1;", "#0.25 d<=1;"), 6.0),
+    ] {
+        event_divider(label, &text, 0.0, expected);
+    }
+}
+
 #[test]
 fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates() {
     for (updates, expected) in [

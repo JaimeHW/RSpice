@@ -5214,6 +5214,17 @@ impl VerilogADevice {
         true
     }
 
+    /// Prepare the tentative assignment journal at an Active-region
+    /// boundary. Independent timer/cross events wait for the settled bank.
+    /// This neither commits histories nor publishes task effects.
+    #[doc(hidden)]
+    pub fn try_explicit_events(&mut self, solution: &[f64]) -> Result<(), VmError> {
+        self.context.preview_explicit_events(true);
+        let result = self.try_stamp(solution, |_, _, _| {}, |_, _| {});
+        self.context.preview_explicit_events(false);
+        result
+    }
+
     /// Supply a discrete-domain input through its canonical state-variable lane.
     /// The mixed host restores these inputs when rejecting a speculative trial.
     pub fn sample_discrete_state(&mut self, index: usize, value: f64) -> Result<(), VmError> {
