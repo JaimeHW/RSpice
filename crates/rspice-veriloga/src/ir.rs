@@ -5705,13 +5705,12 @@ pub mod autodiff {
                 let dy = differentiate!(y);
                 let dx = differentiate!(x);
                 let (scale, y, x) = normalized_coordinates(arena, y, x, false);
-                let from_ordinate = binary!(BinaryOp::Mul, x, dy);
-                let from_abscissa = binary!(BinaryOp::Mul, y, dx);
-                let num = binary!(BinaryOp::Sub, from_ordinate, from_abscissa);
+                let negative = arena.push(Node::Unary(IrUnaryOp::Neg, y));
                 let x_squared = binary!(BinaryOp::Mul, x, x);
                 let y_squared = binary!(BinaryOp::Mul, y, y);
                 let den = binary!(BinaryOp::Add, x_squared, y_squared);
-                let normalized = binary!(BinaryOp::Div, num, den);
+                let normalized =
+                    arena.push_call(IrFunction::SumProductsDiv, &[dy, x, dx, negative, den]);
                 binary!(BinaryOp::Div, normalized, scale)
             }
             Node::Call {

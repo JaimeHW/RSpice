@@ -2007,23 +2007,26 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
-                let numerator = match (d_left, d_right) {
-                    (Some(a), Some(b)) => {
-                        let a = self.push_binary(CfgBinaryOp::Mul, a, right);
-                        let b = self.push_binary(CfgBinaryOp::Mul, b, left);
-                        self.push_binary(CfgBinaryOp::Sub, a, b)
-                    }
-                    (Some(a), None) => self.push_binary(CfgBinaryOp::Mul, a, right),
-                    (None, Some(b)) => {
-                        let b = self.push_binary(CfgBinaryOp::Mul, b, left);
-                        self.push_unary(CfgUnaryOp::Neg, b)
-                    }
-                    (None, None) => return None,
-                };
+                // The normalized coordinates have magnitude <= 1, but the
+                // difference of two finite products can still overflow.
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dy) = d_left {
+                    terms.push((dy, right));
+                }
+                if let Some(dx) = d_right {
+                    let negative = self.push_unary(CfgUnaryOp::Neg, left);
+                    terms.push((dx, negative));
+                }
                 let left_square = self.push_binary(CfgBinaryOp::Mul, left, left);
                 let right_square = self.push_binary(CfgBinaryOp::Mul, right, right);
                 let denominator = self.push_binary(CfgBinaryOp::Add, left_square, right_square);
-                let normalized = self.push_binary(CfgBinaryOp::Div, numerator, denominator);
+                let normalized = self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::SumProductsDiv {
+                        terms,
+                        divisor: denominator,
+                    },
+                );
                 Some(self.push_binary(CfgBinaryOp::Div, normalized, scale))
             }
             CfgBinaryOp::Eq
@@ -3425,23 +3428,20 @@ impl<'a> AdBuilder<'a> {
                 let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
-                let numerator = match (d_left, d_right) {
-                    (Some(d_left), Some(d_right)) => {
-                        let from_ordinate = self.scale(d_left, right);
-                        let from_abscissa = self.scale(d_right, left);
-                        self.lane_binary(CfgBinaryOp::Sub, from_ordinate, from_abscissa, target)
-                    }
-                    (Some(d_left), None) => self.scale(d_left, right),
-                    (None, Some(d_right)) => {
-                        let from_abscissa = self.scale(d_right, left);
-                        self.negate(from_abscissa)
-                    }
-                    (None, None) => return None,
-                };
+                // The normalized coordinates have magnitude <= 1, but the
+                // difference of two finite products can still overflow.
+                let mut terms = Vec::with_capacity(2);
+                if let Some(dy) = d_left {
+                    terms.push((dy, right));
+                }
+                if let Some(dx) = d_right {
+                    let negative = self.push_unary(CfgUnaryOp::Neg, left);
+                    terms.push((dx, negative));
+                }
                 let ordinate = self.push_binary(CfgBinaryOp::Mul, left, left);
                 let abscissa = self.push_binary(CfgBinaryOp::Mul, right, right);
                 let denominator = self.push_binary(CfgBinaryOp::Add, ordinate, abscissa);
-                let normalized = self.lane_scalar(CfgBinaryOp::Div, numerator, denominator);
+                let normalized = self.sum_products_div(terms, denominator, target)?;
                 Some(self.lane_scalar(CfgBinaryOp::Div, normalized, scale))
             }
             CfgBinaryOp::Eq

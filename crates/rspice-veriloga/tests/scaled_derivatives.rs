@@ -252,3 +252,31 @@ fn saturated_tanh_carries_tangents_before_squaring() {
         &[(0., 1., 0.), (1e-20, 1., -2e-20), (-1e-20, 1., 2e-20)],
     );
 }
+
+#[test]
+fn atan2_avoids_overflow_in_normalized_cross_products() {
+    use std::f64::consts::{FRAC_PI_4, PI};
+    for args in [
+        "1e308*V(p),1e308*(2.0-V(p))",
+        "1e308*(V(p)-1.0)+1e308,1e308*(1.0-V(p))+1e308",
+        "V(p),2.0-V(p)",
+    ] {
+        let f = format!("atan2({args})");
+        check(&f, &[(1., FRAC_PI_4, 1.)]);
+        check(&format!("ddx({f},V(p))"), &[(1., 1., 0.)]);
+    }
+    check("atan2(1e308*V(p),1e308*V(p))", &[(1., FRAC_PI_4, 0.)]);
+    check(
+        "atan2(V(p),-1.0)",
+        &[
+            (0., PI, -1.),
+            (-0., -PI, -1.),
+            (1., 3. * FRAC_PI_4, -0.5),
+            (-1., -3. * FRAC_PI_4, -0.5),
+        ],
+    );
+    check(
+        "ddx(atan2(V(p),-1.0),V(p))",
+        &[(1., -0.5, 0.5), (-1., -0.5, -0.5)],
+    );
+}
