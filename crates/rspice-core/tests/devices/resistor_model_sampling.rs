@@ -316,3 +316,42 @@ fn resistor_lead_works_in_feedback_and_with_series_and_dynamic_shunts() {
     }
     assert!(resistor.last().unwrap() > &1.5e-3);
 }
+
+#[test]
+fn resistor_sweep_and_sampled_multipliers_bind_all_helpers_once() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "resistor copy sweep\n.param copies=1\nV1 a 0 1\n\
+         R1 a 0 1k MULT={copies} Rser=500 Rpar=1k\n.end\n",
+    )
+    .unwrap();
+    let runs = engine.run_step(&deck, "copies", &[1., 3., 1.]).unwrap();
+    assert_eq!(runs.len(), 3);
+    for (copies, op) in runs {
+        close(op.branch_current_named("V1").unwrap(), -copies * 1e-3);
+        close(op.branch_current_named("R1").unwrap(), copies * 1e-3);
+        close(
+            op.branch_current_named("R1.__INTERNAL").unwrap(),
+            copies * 5e-4,
+        );
+    }
+
+    // Check both the sampled device and its successor. Re-evaluating the
+    // owner's M for a helper would shift the draw used by R2.
+    let sample = |extra: &str| {
+        let deck = Netlist::parse(&format!(
+            "sampled copies\n.options SEED=37\nV1 a 0 1\nV2 b 0 1\n\
+             R1 a 0 1k M={{aunif(3,0.2)}} {extra}\n\
+             R2 b 0 1k M={{aunif(3,0.2)}}\n.end\n"
+        ))
+        .unwrap();
+        engine.run_dc_op(&deck).unwrap()
+    };
+    let single = sample("");
+    let pair = sample("Rpar=1k");
+    let first = single.branch_current_named("V1").unwrap();
+    let second = single.branch_current_named("V2").unwrap();
+    assert_ne!(first, second);
+    close(pair.branch_current_named("V1").unwrap(), 2. * first);
+    close(pair.branch_current_named("V2").unwrap(), second);
+}
