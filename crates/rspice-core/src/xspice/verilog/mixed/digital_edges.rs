@@ -58,6 +58,7 @@ struct WatchList {
 
 /// Signal -> (watched edge mask, index in the participant table).
 /// Only watched signals need storage, even in a large integrated netlist.
+#[cfg(test)]
 type WatchIndex = BTreeMap<usize, Vec<(u8, usize)>>;
 
 #[derive(Clone)]
@@ -88,7 +89,11 @@ pub(crate) struct AnalogEdgeLatch {
     /// so another edge later in the same tick starts a fresh event body.
     pending: Vec<u8>,
     participants: Arc<[(usize, Vec<DiscreteAnalogInput>)]>,
+    // The measured indexed alternative remains test-only. No index or
+    // dirty scratch is built or cloned by a production host.
+    #[cfg(test)]
     index: Option<Arc<WatchIndex>>,
+    #[cfg(test)]
     changed: Vec<usize>,
     #[cfg(test)]
     visits: usize,
@@ -112,22 +117,10 @@ impl AnalogEdgeLatch {
             mut watched,
             participants,
         } = watches;
-        // For small designs a linear walk costs less than maintaining
-        // another signal index. Share the large immutable index on rollback.
-        self.index = (participants.len() >= 32).then(|| {
-            let mut index = WatchIndex::new();
-            for (position, (_, inputs)) in participants.iter().enumerate() {
-                for input in inputs {
-                    if let Some(edge) = input.edge {
-                        index
-                            .entry(usize::from(input.signal))
-                            .or_default()
-                            .push((edge_bit(edge), position));
-                    }
-                }
-            }
-            Arc::new(index)
-        });
+        #[cfg(test)]
+        {
+            self.index = None;
+        }
         self.participants = participants.into();
         if let Some(computed) = &self.computed {
             for signal in computed.inputs.keys() {
@@ -143,14 +136,26 @@ impl AnalogEdgeLatch {
     }
 
     #[cfg(test)]
-    pub(crate) fn use_reference_scan(&mut self) {
-        self.index = None;
+    pub(crate) fn enable_sparse_experiment(&mut self) {
+        let mut index = WatchIndex::new();
+        for (position, (_, inputs)) in self.participants.iter().enumerate() {
+            for input in inputs {
+                if let Some(edge) = input.edge {
+                    index
+                        .entry(usize::from(input.signal))
+                        .or_default()
+                        .push((edge_bit(edge), position));
+                }
+            }
+        }
+        self.index = Some(Arc::new(index));
     }
 
     /// Keep another store's watch list, with nothing seen.
     pub(crate) fn inherit(&mut self, source: &Self) {
         self.watched = Arc::clone(&source.watched);
         self.participants = Arc::clone(&source.participants);
+        #[cfg(test)]
         self.index.clone_from(&source.index);
         self.clear();
     }
@@ -204,6 +209,7 @@ impl AnalogEdgeLatch {
             self.seen.resize(self.watched.len(), 0);
             self.seen[index] |= edges;
             self.pending.resize(self.watched.len(), 0);
+            #[cfg(test)]
             if self.index.is_some() && self.pending[index] == 0 {
                 self.changed.push(index);
             }
@@ -256,12 +262,38 @@ impl AnalogEdgeLatch {
     pub(crate) fn clear(&mut self) {
         self.seen.clear();
         self.pending.clear();
+        #[cfg(test)]
         self.changed.clear();
         self.rounds.clear();
     }
 
     pub(crate) fn rounds(&self, participant: usize) -> Option<&DigitalEventRounds> {
         self.rounds.get(&participant)
+    }
+
+    /// Experimental index, compared with the released linear scan. Reuse
+    /// the trigger vector and restore elaboration order before sampling.
+    #[cfg(test)]
+    fn select_sparse(&mut self, triggered: &mut Vec<usize>) -> bool {
+        self.visits = self.participants.len();
+        let Some(index) = self
+            .index
+            .as_ref()
+            .filter(|_| self.changed.len() <= self.participants.len() / 4)
+        else {
+            return false;
+        };
+        for &signal in &self.changed {
+            for &(bit, position) in &index[&signal] {
+                if self.pending[signal] & bit != 0 {
+                    triggered.push(position);
+                }
+            }
+        }
+        triggered.sort_unstable();
+        triggered.dedup();
+        self.visits = triggered.len();
+        true
     }
 
     /// Verilog-AMS 2023 §8.5.3.6. Sample after all blocking activity in
@@ -276,50 +308,30 @@ impl AnalogEdgeLatch {
             return;
         }
         let mut latch = std::mem::take(store.analog_edges_mut());
-        // Reuse the host's trigger scratch. A signal and a participant
-        // can each occur more than once in an Active round. Restore source
-        // order before sampling, independent of transition order.
-        debug_assert!(triggered.is_empty());
-        if let Some(index) = &latch.index
-            && latch.changed.len() <= latch.participants.len() / 4
-        {
-            for &signal in &latch.changed {
-                let mask = latch.pending[signal];
-                for &(bit, position) in &index[&signal] {
-                    if mask & bit != 0 {
-                        triggered.push(position);
-                    }
-                }
-            }
-            triggered.sort_unstable();
-            triggered.dedup();
-            #[cfg(test)]
-            {
-                latch.visits = triggered.len();
-            }
+        #[cfg(test)]
+        let indexed = latch.select_sparse(triggered);
+        #[cfg(not(test))]
+        let indexed = false;
+        let visits = if indexed {
+            triggered.len()
         } else {
-            for (position, (_, inputs)) in latch.participants.iter().enumerate() {
-                if inputs.iter().any(|input| {
-                    input.edge.is_some_and(|edge| {
-                        flag(latch.pending[usize::from(input.signal)], edge) == 1.0
-                    })
-                }) {
-                    triggered.push(position);
-                }
-            }
-            #[cfg(test)]
-            {
-                latch.visits = latch.participants.len();
-            }
-        }
-        for position in triggered {
-            let (participant, inputs) = &latch.participants[*position];
-            *position = *participant;
+            latch.participants.len()
+        };
+        for i in 0..visits {
+            let position = if indexed { triggered[i] } else { i };
+            let (participant, inputs) = &latch.participants[position];
             let edge = |input: &DiscreteAnalogInput| {
                 input
                     .edge
                     .map(|event| flag(latch.pending[usize::from(input.signal)], event))
             };
+            if indexed {
+                triggered[i] = *participant;
+            } else if inputs.iter().any(|input| edge(input) == Some(1.0)) {
+                triggered.push(*participant);
+            } else {
+                continue;
+            }
             let samples = inputs
                 .iter()
                 .filter(|input| {
@@ -351,6 +363,7 @@ impl AnalogEdgeLatch {
             Arc::make_mut(latch.rounds.entry(*participant).or_default()).push(samples);
         }
         latch.pending.clear();
+        #[cfg(test)]
         latch.changed.clear();
         *store.analog_edges_mut() = latch;
     }
@@ -391,6 +404,7 @@ mod sparse_tests {
                 .map(|map| (host.discrete_inputs.as_slice(), Some(map.as_slice()))),
         );
         store.analog_edges_mut().watch(watches);
+        store.analog_edges_mut().enable_sparse_experiment();
         (store, signals)
     }
 

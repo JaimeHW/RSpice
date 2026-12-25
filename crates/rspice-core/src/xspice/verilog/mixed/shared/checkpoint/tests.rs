@@ -139,12 +139,12 @@ fn sparse_watcher_trace_matches_linear_scan_across_retry_and_checkpoint() {
         let mut coordinator = template
             .restored_checkpoint(&before, Default::default())
             .unwrap();
-        if !indexed {
+        if indexed {
             coordinator
                 .digital
                 .make_mut()
                 .analog_edges_mut()
-                .use_reference_scan();
+                .enable_sparse_experiment();
         }
         let mut hosts: Vec<_> = templates
             .iter()
