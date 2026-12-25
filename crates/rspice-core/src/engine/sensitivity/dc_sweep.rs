@@ -422,7 +422,7 @@ impl Engine {
             primary,
             sweep2.map_or(&[][..], std::slice::from_ref),
             Some(&mut linearize),
-            false,
+            crate::engine::dc::DcRetention::Full,
             abort,
         )?;
         if let Some(error) = refused {

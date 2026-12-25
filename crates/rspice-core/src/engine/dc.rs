@@ -202,22 +202,34 @@ struct DcOuterLevel {
     points: Vec<Value>,
 }
 
+/// Indexed API callers always retain the complete node and branch vectors.
+/// Only a flat export may renumber them to just the authored operands.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::engine) enum DcRetention {
+    Full,
+    IndexedSaves,
+    Export,
+}
+
 /// What a DC sweep keeps of each point when it honours the deck's save list:
 /// the operating-point observables (`I(R1)`, `P(R1)`, `R1:R`) and device
-/// values (`@m1[gm]`) the list names. The node voltages and branch currents
-/// stay whole: every reader indexes them by node, and they are a small part
-/// of a point beside a large circuit's per-device values.
+/// values (`@m1[gm]`) the list names.
 struct DcSweepKept {
+    export: bool,
     saves: crate::netlist::SaveSet,
 }
 
 impl DcSweepKept {
     /// What `netlist`'s save list keeps of each point, or `None` when every
     /// point keeps everything.
-    fn of(netlist: &Netlist) -> Option<Self> {
-        (netlist.control_script.is_none()
+    fn of(netlist: &Netlist, retention: DcRetention) -> Option<Self> {
+        (retention != DcRetention::Full
+            && netlist.control_script.is_none()
             && !netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Dc, "dc"))
         .then(|| Self {
+            export: retention == DcRetention::Export
+                && netlist.bias_files.saves.is_empty()
+                && netlist.measurements.is_empty(),
             saves: netlist.saves.clone(),
         })
     }
@@ -2055,7 +2067,7 @@ impl Engine {
             primary,
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2079,7 +2091,7 @@ impl Engine {
             primary,
             outer,
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2106,7 +2118,7 @@ impl Engine {
             primary,
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
-            true,
+            DcRetention::IndexedSaves,
             &mut [],
             abort,
         )
@@ -2129,7 +2141,7 @@ impl Engine {
             primary,
             outer,
             None,
-            true,
+            DcRetention::IndexedSaves,
             &mut [],
             abort,
         )
@@ -2138,7 +2150,7 @@ impl Engine {
     /// [`Self::run_nested_dc_sweep_spec_with_report_and_abort`], with
     /// `linearize` run against every converged point before it is accepted,
     /// and of each point only what the deck's save list names when
-    /// `keep_saves` is set.
+    /// a saved output mode is requested.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_dc_sweep2_spec_with_linearization_and_abort(
         &self,
@@ -2147,7 +2159,7 @@ impl Engine {
         primary: &crate::netlist::DcSweepSpec,
         outer: &[crate::netlist::DcSecondSweep],
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
-        keep_saves: bool,
+        retention: DcRetention,
         bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2161,7 +2173,7 @@ impl Engine {
                 source_name,
                 primary,
                 linearize,
-                keep_saves,
+                retention,
                 bindings,
                 abort,
             );
@@ -2204,7 +2216,7 @@ impl Engine {
                 )
             })?;
         let mut lifecycle = DcSweepLifecycle::new(total_point_count, bindings)?;
-        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
+        lifecycle.kept = DcSweepKept::of(netlist, retention);
         lifecycle.restart = primary.restart;
         lifecycle.sweep_label = sweep2.source.clone();
 
@@ -2450,7 +2462,7 @@ impl Engine {
             source_name,
             spec,
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2463,7 +2475,7 @@ impl Engine {
         source_name: &str,
         spec: &crate::netlist::DcSweepSpec,
         linearize: Option<DcSweepLinearization<'_, '_>>,
-        keep_saves: bool,
+        retention: DcRetention,
         bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2478,7 +2490,7 @@ impl Engine {
             ));
         }
         let mut lifecycle = DcSweepLifecycle::new(sweep_points.len(), bindings)?;
-        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
+        lifecycle.kept = DcSweepKept::of(netlist, retention);
         lifecycle.restart = spec.restart;
         let mut results = self.run_dc_sweep_points_with_lifecycle_and_abort(
             netlist,
@@ -2740,9 +2752,17 @@ impl Engine {
 
         let sorted_node_names = circuit.node_names_sorted();
         let branch_names = circuit.branch_names_sorted();
+        let projection = lifecycle
+            .kept
+            .as_ref()
+            .filter(|kept| kept.export)
+            .and_then(|_| {
+                saved::SavedVoltages::resolve(&circuit, &sorted_node_names, &netlist.saves)
+            });
         let mut saved = lifecycle
             .kept
             .as_ref()
+            .filter(|_| projection.is_none())
             .map(|_| SavedLayout::new(&circuit, &netlist.saves));
 
         let node_hints = if lifecycle.next_public_point == 0 {
@@ -2881,10 +2901,10 @@ impl Engine {
                 {
                     // Nodal resistor indices have changed. Resolve the saves
                     // again while preserving the sweep's public branch layout.
-                    saved = lifecycle
-                        .kept
-                        .as_ref()
-                        .map(|_| SavedLayout::new(&circuit, &netlist.saves));
+                    // Conditioning changes branch indices, never the node IDs.
+                    if saved.is_some() {
+                        saved = Some(SavedLayout::new(&circuit, &netlist.saves));
+                    }
                 }
                 engine.settle_and_check_dc_solution(
                     &mut circuit,
@@ -2930,23 +2950,30 @@ impl Engine {
                     .held_findings
                     .note(&circuit, lifecycle.sweep_value, findings);
 
-                // Build result
-                let mut result = SimulationResult::new(circuit.num_nodes(), circuit.num_branches());
-                result.node_names = std::iter::once("0".to_string())
-                    .chain(sorted_node_names.iter().cloned())
-                    .collect();
-                result.branch_names = branch_names.clone();
-                populate_public_dc_solution(&circuit, &solution, &mut result)?;
-                result.branch_currents.truncate(branch_names.len());
-                let device_op_report = Self::populate_dc_observables(
-                    netlist,
-                    &mut circuit,
-                    &solution,
-                    &mut result,
-                    saved.as_ref(),
-                )?;
-                circuit.append_passive_names(&mut result.branch_names);
-                circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+                let (result, device_op_report) = if let Some(projection) = &projection {
+                    (projection.project(&solution)?, Default::default())
+                } else {
+                    // Build result
+                    let mut result =
+                        SimulationResult::new(circuit.num_nodes(), circuit.num_branches());
+                    result.node_names = std::iter::once("0".to_string())
+                        .chain(sorted_node_names.iter().cloned())
+                        .collect();
+                    result.branch_names = branch_names.clone();
+                    populate_public_dc_solution(&circuit, &solution, &mut result)?;
+                    result.branch_currents.truncate(branch_names.len());
+                    let device_op_report = Self::populate_dc_observables(
+                        netlist,
+                        &mut circuit,
+                        &solution,
+                        &mut result,
+                        saved.as_ref(),
+                    )?;
+                    circuit.append_passive_names(&mut result.branch_names);
+                    circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+
+                    (result, device_op_report)
+                };
 
                 let mut point = DcSweepPointResult {
                     sweep_value: coordinate,

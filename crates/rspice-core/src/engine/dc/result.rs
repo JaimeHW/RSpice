@@ -1,7 +1,8 @@
 //! Complete DC sweep coordinates shared by direct and control execution.
 
 use super::{
-    DcSweepLinearization, DcSweepPointResult, Engine, SimulationError, bounded_dc_sweep_points,
+    DcRetention, DcSweepLinearization, DcSweepPointResult, Engine, SimulationError,
+    bounded_dc_sweep_points,
 };
 use crate::netlist::{DcSecondSweep, DcSweepSpec};
 use crate::{AbortSignal, Netlist, Value};
@@ -70,7 +71,7 @@ impl Engine {
             primary,
             outer.map_or(&[][..], std::slice::from_ref),
             None,
-            false,
+            DcRetention::Full,
             abort,
         )
     }
@@ -87,7 +88,13 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         self.run_dc_analysis_with_linearization_and_abort(
-            netlist, source, primary, outer, None, false, abort,
+            netlist,
+            source,
+            primary,
+            outer,
+            None,
+            DcRetention::Full,
+            abort,
         )
     }
 
@@ -112,7 +119,51 @@ impl Engine {
             )
         });
         self.run_dc_analysis_with_linearization_and_abort(
-            netlist, source, primary, outer, None, direct, abort,
+            netlist,
+            source,
+            primary,
+            outer,
+            None,
+            if direct {
+                DcRetention::IndexedSaves
+            } else {
+                DcRetention::Full
+            },
+            abort,
+        )
+    }
+
+    /// Flat export only. Point indices are local to their result, so exporters
+    /// must use the returned names. The indexed analysis methods above retain
+    /// their original layout. Complex saves and whole-deck readers fall back
+    /// to that layout automatically.
+    pub fn run_nested_dc_export_with_abort(
+        &self,
+        netlist: &Netlist,
+        source: &str,
+        primary: &DcSweepSpec,
+        outer: &[DcSecondSweep],
+        abort: &dyn AbortSignal,
+    ) -> Result<DcSweepResult, SimulationError> {
+        use crate::netlist::SaveSignal;
+        if !netlist
+            .saves
+            .signals
+            .iter()
+            .all(|signal| matches!(signal, SaveSignal::Voltage(_) | SaveSignal::VoltageDiff(..)))
+        {
+            return self.run_nested_dc_analysis_keeping_saves_with_abort(
+                netlist, source, primary, outer, abort,
+            );
+        }
+        self.run_dc_analysis_with_linearization_and_abort(
+            netlist,
+            source,
+            primary,
+            outer,
+            None,
+            DcRetention::Export,
+            abort,
         )
     }
 
@@ -126,7 +177,7 @@ impl Engine {
         primary: &DcSweepSpec,
         outer: &[DcSecondSweep],
         linearize: Option<DcSweepLinearization<'_, '_>>,
-        keep_saves: bool,
+        retention: DcRetention,
         abort: &dyn AbortSignal,
     ) -> Result<DcSweepResult, SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
@@ -177,7 +228,7 @@ impl Engine {
             primary,
             outer,
             linearize,
-            keep_saves,
+            retention,
             &mut bindings,
             abort,
         )?;

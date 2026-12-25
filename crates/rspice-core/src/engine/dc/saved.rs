@@ -6,6 +6,68 @@ use crate::engine::transient::SavedDeviceOps;
 use crate::netlist::{SaveSet, SaveSignal, flat_instance_path};
 use std::collections::{HashMap, HashSet};
 
+/// Resolve only once per built topology. Keep the full solution for model
+/// state and continuation, copying just the requested operands for export.
+pub(super) struct SavedVoltages {
+    rows: Vec<usize>,
+    template: SimulationResult,
+    public_len: usize,
+}
+
+impl SavedVoltages {
+    pub(super) fn resolve(
+        circuit: &CircuitData,
+        names: &[String],
+        saves: &SaveSet,
+    ) -> Option<Self> {
+        let rows = names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| saves.retains_voltage_operand(name).then_some(i))
+            .collect::<Vec<_>>();
+        // A module branch, thermal net or event-only signal needs its own
+        // metadata and diagnostics. Keep the ordinary projection for these.
+        let kinds = circuit.instance_unknown_kinds();
+        let units = circuit.potential_units();
+        if rows.is_empty()
+            || rows.iter().any(|&i| {
+                kinds[i + 1].is_some()
+                    || units[i + 1].is_some()
+                    || circuit.event_only_net_kind(i + 1).is_some()
+            })
+        {
+            return None;
+        }
+        let mut template = SimulationResult::new(rows.len(), 0);
+        for (dest, &row) in template.node_names[1..].iter_mut().zip(&rows) {
+            dest.clone_from(&names[row]);
+        }
+        Some(Self {
+            rows,
+            template,
+            public_len: circuit.num_nodes().checked_add(circuit.num_branches())?,
+        })
+    }
+
+    pub(super) fn project(
+        &self,
+        solution: &[Value],
+    ) -> Result<SimulationResult, super::SimulationError> {
+        if solution.len() < self.public_len
+            || !solution[..self.public_len].iter().all(|v| v.is_finite())
+        {
+            return Err(super::SimulationError::Circuit(
+                "Incomplete or non-finite DC solution before voltage export".into(),
+            ));
+        }
+        let mut result = self.template.clone();
+        for (dest, &row) in result.node_voltages[1..].iter_mut().zip(&self.rows) {
+            *dest = solution[row];
+        }
+        Ok(result)
+    }
+}
+
 pub(super) struct SavedLayout<'a> {
     pub nodal: ResistorFields,
     pub branch: ResistorFields,
@@ -175,6 +237,50 @@ mod tests {
     use crate::NoAbort;
     use crate::engine::Engine;
     use crate::netlist::{DcSweepSpec, Netlist};
+
+    #[test]
+    fn flat_sweep_projects_only_voltage_operands_and_preserves_indexed_apis() {
+        let netlist = Netlist::parse(
+            "export\nV1 in 0 0\nR1 in mid 1k\nR2 mid out 2k\nR3 out 0 1k\n.save V(out,mid)\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let spec = DcSweepSpec::linear(-1., 1., 0.25);
+        let full = engine
+            .run_nested_dc_analysis_keeping_saves_with_abort(&netlist, "v1", &spec, &[], &NoAbort)
+            .unwrap();
+        let compact = engine
+            .run_nested_dc_export_with_abort(&netlist, "v1", &spec, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(full.axes, compact.axes);
+        assert_eq!(compact.points.len(), 9);
+        for (whole, saved) in full.points.iter().zip(&compact.points) {
+            assert_eq!(whole.sweep_value, saved.sweep_value);
+            assert_eq!(whole.result.node_names.len(), 4);
+            assert_eq!(whole.result.branch_names.len(), 1);
+            assert_eq!(saved.result.node_names, ["0", "MID", "OUT"]);
+            assert!(saved.result.branch_names.is_empty());
+            assert_eq!(
+                &whole.result.node_voltages[2..],
+                &saved.result.node_voltages[1..]
+            );
+        }
+    }
+
+    #[test]
+    fn voltage_saves_do_not_hide_measurement_inputs() {
+        let netlist = Netlist::parse("measure\nV1 in 0 0\nR1 in out 1k\nR2 out 0 1k\n.save V(out)\n.meas dc top MAX V(in)\n.end\n").unwrap();
+        let result = Engine::default()
+            .run_nested_dc_export_with_abort(
+                &netlist,
+                "v1",
+                &DcSweepSpec::linear(0., 1., 0.5),
+                &[],
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(result.points[2].result.node_voltages, [0., 1., 0.5]);
+    }
 
     #[test]
     fn dc_saved_layout_matches_unrestricted_rows_in_circuit_order() {
