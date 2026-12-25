@@ -5398,6 +5398,23 @@ pub mod autodiff {
                     BinaryOp::Add => binary!(BinaryOp::Add, dl, dr),
                     BinaryOp::Sub => binary!(BinaryOp::Sub, dl, dr),
                     BinaryOp::Mul => {
+                        // Rescue a finite product when the adjacent derivative
+                        // sum would overflow. Keep normal sum/product rounding.
+                        for (scalar, tangent) in [(left, dr), (right, dl)] {
+                            if let Node::Const(k) = *arena.node(scalar)
+                                && let Some(scale) = crate::derivative_rules::split_sum_scale(k)
+                                && let Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) =
+                                    *arena.node(tangent)
+                            {
+                                let one = constant!(1.0);
+                                let sign = constant!(if op == BinaryOp::Add { 1.0 } else { -1.0 });
+                                let two = constant!(2.0);
+                                let half = arena
+                                    .push_call(IrFunction::SumProductsDiv, &[a, one, b, sign, two]);
+                                let doubled = constant!(scale);
+                                return binary!(BinaryOp::Mul, half, doubled);
+                            }
+                        }
                         // Product rule: d(f*g) = f'*g + f*g'
                         let from_left = binary!(BinaryOp::Mul, dl, right);
                         let from_right = binary!(BinaryOp::Mul, left, dr);

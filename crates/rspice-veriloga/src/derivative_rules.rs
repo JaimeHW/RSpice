@@ -194,3 +194,11 @@ pub(crate) const TANH_SLOPE_LIMIT: f64 = 400.0;
 pub(crate) fn power_uses_ratio(b: f64) -> bool {
     b < 1.0
 }
+
+/// Only split literal scales small enough that any subnormal half sum
+/// already has zero final magnitude. For two finite tangents a and b,
+/// (a + b)/2 always fits. The power-of-two shift preserves the ordinary
+/// multiply rounding and permits exact recovery of an overflowing sum.
+pub(crate) fn split_sum_scale(scale: f64) -> Option<f64> {
+    (scale != 0.0 && scale.abs() < f64::EPSILON / 4.0).then_some(2.0 * scale)
+}

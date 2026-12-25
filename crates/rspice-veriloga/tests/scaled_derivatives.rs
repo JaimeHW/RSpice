@@ -280,3 +280,30 @@ fn atan2_avoids_overflow_in_normalized_cross_products() {
         &[(1., -0.5, 0.5), (-1., -0.5, -0.5)],
     );
 }
+
+#[test]
+fn tiny_literal_scales_rescue_a_finite_sum_of_tangents() {
+    let f = "1e-308*(1e308*V(p)*(V(p)-1.0)+1e308*(V(p)-1.0))";
+    check(f, &[(1., 0., 2.)]);
+    check(
+        "1e-308*(1e308*(V(p)-1.0)-1e308*(1.0-V(p)))",
+        &[(1., 0., 2.)],
+    );
+    check(
+        "(1e308*(1.0-V(p))+1e308*(1.0-V(p)))*1e-308",
+        &[(1., 0., -2.)],
+    );
+    check("1e-308*(1e308*V(p)-1e308*V(p))", &[(1., 0., 0.)]);
+    check("1e-308*(1e-200*V(p)+1e-200*V(p))", &[(1., 0., 0.)]);
+    check(
+        "V(p)>0.0 ? 1e-308*(1e308*V(p)+1e308*V(p)) : V(p)",
+        &[(-1., -1., 1.)],
+    );
+    let model = DeviceFixture::compile(
+        "module huge(p); inout p; electrical p; analog I(p)<+1e308*(V(p)-1.0)+1e308*(V(p)-1.0); endmodule",
+    );
+    let mut device = model.device("X", &[1]);
+    device.begin_analysis(0);
+    device.update_voltages(&[1.]);
+    assert!(device.try_stamp(&[1.], |_, _, _| {}, |_, _| {}).is_err());
+}

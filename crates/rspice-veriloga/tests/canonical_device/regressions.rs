@@ -118,6 +118,10 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
                 "angle_ext",
                 "analog I(y)<+atan2(1e308*V(x),1e308*(2.0-V(x)));",
             ),
+            (
+                "sum_ext",
+                "analog I(y)<+1e-308*(1e308*V(x)*(V(x)-1.0)+1e308*(V(x)-1.0));",
+            ),
             ("tiny", "analog I(y)<+pow(1e-310*V(x),0.001);"),
             ("dtiny", "analog I(y)<+ddx(pow(1e-310*V(x),0.001),V(x));"),
             ("square", "analog I(y)<+1e240*pow(1e120*V(x),-2.0);"),
@@ -147,6 +151,7 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
         check_stamp!(t_ext, 0., 0., 1e100/400.0_f64.cosh()/400.0_f64.cosh()*1e247);
         check_stamp!(t_scaled, 0., 0., 1e300/380.0_f64.cosh()/380.0_f64.cosh()*1e30);
         check_stamp!(angle_ext, 1., std::f64::consts::FRAC_PI_4, 1.);
+        check_stamp!(sum_ext, 1., 0., 2.);
         let power = 1e-310_f64.powf(0.001);
         check_stamp!(tiny, 1., power, 0.001*power);
         check_stamp!(dtiny, 1., 0.001*power, -0.999*0.001*power);

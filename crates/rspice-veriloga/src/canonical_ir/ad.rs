@@ -910,6 +910,31 @@ fn ddx_direction_liveness(
     }
 }
 
+/// Match just one add/subtract under a tiny literal multiplier. Restrict
+/// this to derivative values so the user's primal order stays unchanged.
+fn scaled_pair(
+    values: &[CfgValue],
+    input: ValueId,
+    scalar: ValueId,
+) -> Option<(ValueId, ValueId, f64, f64)> {
+    let CfgValueKind::RealConstant(scale) = values[usize::from(scalar)].kind else {
+        return None;
+    };
+    let doubled = crate::derivative_rules::split_sum_scale(scale)?;
+    let (op, left, right) = match values[usize::from(input)].kind {
+        CfgValueKind::Binary { op, left, right } | CfgValueKind::LaneBinary { op, left, right } => {
+            (op, left, right)
+        }
+        _ => return None,
+    };
+    let sign = match op {
+        CfgBinaryOp::Add => 1.0,
+        CfgBinaryOp::Sub => -1.0,
+        _ => return None,
+    };
+    Some((left, right, sign, doubled))
+}
+
 /// Normalize homogeneous functions without squaring or summing raw operands.
 /// The positive scale is arbitrary: holding it fixed under differentiation
 /// preserves every derivative order and avoids cancelling abs/max derivatives.
@@ -1830,6 +1855,23 @@ impl<'a> ScalarDdxBuilder<'a> {
         }
     }
 
+    fn scale_tangent(&mut self, input: ValueId, scalar: ValueId) -> ValueId {
+        let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
+            return self.push_binary(CfgBinaryOp::Mul, input, scalar);
+        };
+        let sign = self.constant(sign);
+        let divisor = self.constant(2.0);
+        let half = self.push(
+            CfgValueType::Real,
+            CfgValueKind::SumProductsDiv {
+                terms: vec![(a, self.one), (b, sign)],
+                divisor,
+            },
+        );
+        let scale = self.constant(doubled);
+        self.push_binary(CfgBinaryOp::Mul, half, scale)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn binary_rule(
         &mut self,
@@ -1859,8 +1901,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                     let second = self.push_binary(CfgBinaryOp::Mul, b, left);
                     Some(self.push_binary(CfgBinaryOp::Add, first, second))
                 }
-                (Some(a), None) => Some(self.push_binary(CfgBinaryOp::Mul, a, right)),
-                (None, Some(b)) => Some(self.push_binary(CfgBinaryOp::Mul, b, left)),
+                (Some(a), None) => Some(self.scale_tangent(a, right)),
+                (None, Some(b)) => Some(self.scale_tangent(b, left)),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
@@ -3273,6 +3315,22 @@ impl<'a> AdBuilder<'a> {
         }
     }
 
+    fn scale_tangent(
+        &mut self,
+        input: ValueId,
+        scalar: ValueId,
+        target: ShapeId,
+    ) -> Option<ValueId> {
+        let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
+            return Some(self.scale(input, scalar));
+        };
+        let sign = self.constant(sign);
+        let divisor = self.constant(2.0);
+        let half = self.sum_products_div(vec![(a, self.one), (b, sign)], divisor, target)?;
+        let scale = self.constant(doubled);
+        Some(self.scale(half, scale))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn binary_rule(
         &mut self,
@@ -3306,8 +3364,8 @@ impl<'a> AdBuilder<'a> {
                     let second = self.scale(d_right, left);
                     Some(self.lane_binary(CfgBinaryOp::Add, first, second, target))
                 }
-                (Some(d_left), None) => Some(self.scale(d_left, right)),
-                (None, Some(d_right)) => Some(self.scale(d_right, left)),
+                (Some(d_left), None) => self.scale_tangent(d_left, right, target),
+                (None, Some(d_right)) => self.scale_tangent(d_right, left, target),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
