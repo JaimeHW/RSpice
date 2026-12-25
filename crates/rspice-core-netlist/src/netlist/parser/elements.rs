@@ -891,18 +891,8 @@ fn expand_passive_parasitics(
     mut params: ElementParamSink<'_>,
 ) {
     let tag = name.to_ascii_uppercase();
-    let instance_params = &*params.instance_params;
-    // A `noiseless` passive's parasitic resistors are as quiet as it is.
-    let helper_params = || {
-        instance_params
-            .iter()
-            .filter(|(key, _)| key.eq_ignore_ascii_case("NOISY"))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let rser_params = helper_params();
-    let rpar_params = helper_params();
-
+    // The builder binds the owner's final noise policy after hierarchy,
+    // model selection and parameter substitution.
     // The parallel parts of a capacitor or an inductor sit across the whole
     // part, outside its series ones, as in LTspice: `C 1u Rser=10 Rpar=10`
     // fed through 10 ohm holds 1/2 V. QSPICE puts a capacitor's across the
@@ -943,7 +933,7 @@ fn expand_passive_parasitics(
                 value: rser,
                 value_expr: rser_expr,
                 model: None,
-                instance_params: rser_params,
+                instance_params: Vec::new(),
                 deferred_params: Vec::new(),
             },
             nodes: vec![outer_pos, internal],
@@ -962,7 +952,7 @@ fn expand_passive_parasitics(
                 value: rpar,
                 value_expr: rpar_expr,
                 model: None,
-                instance_params: rpar_params,
+                instance_params: Vec::new(),
                 deferred_params: Vec::new(),
             },
             nodes: vec![shunt_pos.clone(), nodes[1].clone()],

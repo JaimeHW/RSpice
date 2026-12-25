@@ -796,3 +796,44 @@ fn absolute_resistor_noise_temperature_is_dialect_specific() {
         }
     }
 }
+
+#[test]
+fn generated_resistors_inherit_resolved_passive_noise_controls() {
+    for (flag, q, enabled) in [
+        ("noiseless", 0, false),
+        ("noiseless=1", 0, false),
+        ("NOISE=0", 0, false),
+        ("NOISY=0", 0, false),
+        ("noisy={qflag}", 0, false),
+        ("noisy={qflag}", 1, true),
+    ] {
+        let net = Netlist::parse(&format!(
+            "helper noise\nR1 out 0 1k noiseless\nX1 out 0 cell qflag={q}\n\
+             .subckt cell p n params: qflag=1\nC1 p n 1p Rpar=1k {flag}\n.ends\n\
+             .tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n"
+        ))
+        .unwrap();
+        for f in [1., 1000.] {
+            let point = ordinary(&net, f);
+            let periodic = pnoise(&net, f);
+            if enabled {
+                let expected = 4. * K_BOLTZMANN * TEMPERATURE * 1e-3
+                    / (4e-6 + (std::f64::consts::TAU * f * 1e-12).powi(2));
+                assert_relative(point.output_noise_density, expected, 1e-8, "helper noise");
+                assert_relative(
+                    periodic.output_noise[0],
+                    expected,
+                    1e-8,
+                    "periodic helper noise",
+                );
+            } else {
+                assert!(point.contributions.is_empty());
+                assert_eq!(point.output_noise_density, 0.);
+                assert_eq!(periodic.output_noise[0], 0.);
+            }
+        }
+        let transient = Engine::default().run_tran(&net, 32e-9, 1e-9).unwrap();
+        let v = transient.try_voltage_waveform_named("out").unwrap();
+        assert_eq!(v.iter().any(|x| x.abs() > 1e-15), enabled);
+    }
+}

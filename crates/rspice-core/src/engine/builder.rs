@@ -8070,37 +8070,55 @@ impl Engine {
             if matches!(element.kind, ElementKind::Mosfet { .. }) {
                 continue;
             }
-            let noiseless = element_model_name(&element.kind)
-                .and_then(|model| netlist.exact_model(model))
-                .is_some_and(|model| flagged(&model.params))
-                || match &element.kind {
-                    ElementKind::Resistor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Capacitor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Inductor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Diode {
-                        instance_params, ..
-                    }
-                    | ElementKind::Bjt {
-                        instance_params, ..
-                    }
-                    | ElementKind::Jfet {
-                        instance_params, ..
-                    }
-                    | ElementKind::Mesfet {
-                        instance_params, ..
-                    } => flagged(instance_params),
-                    _ => false,
-                };
+            let model =
+                element_model_name(&element.kind).and_then(|model| netlist.exact_model(model));
+            let noiseless = match &element.kind {
+                ElementKind::Resistor {
+                    instance_params, ..
+                }
+                | ElementKind::Capacitor {
+                    instance_params, ..
+                }
+                | ElementKind::Inductor {
+                    instance_params, ..
+                } => {
+                    passive_is_noiseless(netlist, model, instance_params, self.config.temperature)?
+                }
+                ElementKind::Diode {
+                    instance_params, ..
+                }
+                | ElementKind::Bjt {
+                    instance_params, ..
+                }
+                | ElementKind::Jfet {
+                    instance_params, ..
+                }
+                | ElementKind::Mesfet {
+                    instance_params, ..
+                } => flagged(instance_params) || model.is_some_and(|model| flagged(&model.params)),
+                _ => model.is_some_and(|model| flagged(&model.params)),
+            };
             if noiseless {
                 circuit
                     .noiseless_devices
                     .insert(element.name.to_ascii_uppercase());
+            }
+        }
+
+        // Helpers may precede their owner. Inherit only after every owner
+        // has resolved its model and instance settings, without drawing
+        // parameters a second time for its series or shunt resistor.
+        if has_passive_helpers && !circuit.noiseless_devices.is_empty() {
+            for element in &flat_elements {
+                if let crate::netlist::ElementProvenance::GeneratedPassiveHelper { owner, .. } =
+                    &element.provenance
+                    && matches!(element.kind, ElementKind::Resistor { .. })
+                    && circuit.device_is_noiseless(owner)
+                {
+                    circuit
+                        .noiseless_devices
+                        .insert(element.name.to_ascii_uppercase());
+                }
             }
         }
 
