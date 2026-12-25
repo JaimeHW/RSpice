@@ -565,7 +565,7 @@ impl Engine {
                 circuit,
                 &coarse,
                 &fine,
-                PssSampleMap::Retained(&retained),
+                PssSampleMap::Enriched(&retained),
                 abort,
             )?;
             if config.verbose {

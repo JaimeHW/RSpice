@@ -119,6 +119,7 @@ enum PssGeneratedRows {
 enum PssSampleMap<'a> {
     Doubled,
     Retained(&'a [usize]),
+    Enriched(&'a [usize]),
     Identical,
 }
 
@@ -126,7 +127,7 @@ impl PssSampleMap<'_> {
     fn index(self, coarse_index: usize) -> usize {
         match self {
             Self::Doubled => 2 * coarse_index,
-            Self::Retained(indices) => indices[coarse_index],
+            Self::Retained(indices) | Self::Enriched(indices) => indices[coarse_index],
             Self::Identical => coarse_index,
         }
     }
@@ -3587,7 +3588,9 @@ impl Engine {
         let fine = &fine.waveform;
         let sample_count_matches = match samples {
             PssSampleMap::Doubled => fine.time.len() == 2 * coarse.time.len().saturating_sub(1) + 1,
-            PssSampleMap::Retained(indices) => indices.len() == coarse.time.len(),
+            PssSampleMap::Retained(indices) | PssSampleMap::Enriched(indices) => {
+                indices.len() == coarse.time.len()
+            }
             PssSampleMap::Identical => fine.time.len() == coarse.time.len(),
         };
         if coarse.time.len() < 2
@@ -3682,7 +3685,10 @@ impl Engine {
             // Companion branch currents contain one-sided differences and
             // the trapezoidal derivative's alternating mode. Their shared
             // clocks above still have to agree under step doubling.
-            if index >= coarse.voltages.len() || error > 0.5 || peak == 0.0 {
+            if (index >= coarse.voltages.len() && !matches!(samples, PssSampleMap::Enriched(_)))
+                || error > 0.5
+                || peak == 0.0
+            {
                 continue;
             }
             if matches!(samples, PssSampleMap::Doubled) {
@@ -3715,7 +3721,7 @@ impl Engine {
                     error = error.max(tolerance.deviation(old_peak, peak));
                 }
             }
-            if let PssSampleMap::Retained(indices) = samples {
+            if let PssSampleMap::Retained(indices) | PssSampleMap::Enriched(indices) = samples {
                 // Newly propagated echoes can be narrower than the old grid.
                 // Compare them against its interpolated waveform too; checking
                 // only old clocks can otherwise certify an entirely missed pulse.
@@ -3736,13 +3742,19 @@ impl Engine {
                         // A jump landing on an authored or delayed corner
                         // need not follow a ramp. Only new extrema outside
                         // the span of the retained endpoints need resolving.
-                        if fine_value < lo.min(hi) || fine_value > lo.max(hi) {
+                        if matches!(samples, PssSampleMap::Enriched(_)) {
+                            // A newly propagated echo has no corresponding
+                            // corner yet. Retain the physical interpolation
+                            // check, including the terminal currents.
                             let weight = (fine.time[point] - left) / width;
                             error = error.max(tolerance.deviation_from_line(
                                 (lo, hi),
                                 weight,
                                 fine_value,
                             ));
+                        } else {
+                            let nearest = fine_value.clamp(lo.min(hi), lo.max(hi));
+                            error = error.max(tolerance.deviation(nearest, fine_value));
                         }
                     }
                 }
