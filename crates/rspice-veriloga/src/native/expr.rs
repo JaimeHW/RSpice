@@ -4194,7 +4194,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     // scaled products. Keep the short integer and half-power paths.
     fn scaled_algebra(&self, op: &str, left: ExprId, right: ExprId) -> bool {
         match op {
-            "Pow" => self.constant_number(right).is_none_or(|b| {
+            "Pow" => self.constant_number(right).is_some_and(|b| {
                 b != 0.0 && b != 0.5 && crate::derivative_rules::power_uses_ratio(b)
             }),
             "Mul" => [(left, right), (right, left)].into_iter().any(|(id, operand)| {
@@ -4544,14 +4544,30 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
-    // b - (b != 0) preserves the ordinary power rule and avoids
-    // evaluating a potentially overflowing reciprocal when b=0.
+    // For a runtime exponent keep u^b below one, then divide by u
+    // after multiplying the incoming tangent. Do not form the exponent
+    // term at all when a parameter is independent of the requested axis.
     fn lower_reduced_exponent(&mut self, right: ExprId) -> JitResult<()> {
         self.lower(right)?;
         self.lower(right)?;
-        self.push(NativeOp::Const(0.0))?;
-        self.append_compare("Ne")?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_compare("Ge")?;
         self.append_arithmetic("Sub")
+    }
+
+    fn apply_runtime_power_divisor(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        order: f64,
+    ) -> JitResult<()> {
+        self.lower(right)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_compare("Lt")?;
+        self.lower_power_rule_base(left, right, order)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_ifelse()?;
+        self.append_sum_products_div(1)
     }
 
     fn lower_pow_derivative(
@@ -4591,7 +4607,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
             self.lower_derivative(left, wrt)?;
-            self.append_arithmetic("Mul")?;
+            self.apply_runtime_power_divisor(left, right, 1.0)?;
             emitted = true;
         }
 
@@ -4662,9 +4678,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Log))
     }
 
-    /// The base curvature is b*(b-1)*u^(b-2)*u1*u2. For b<1
-    /// retain u^(b-1), apply one tangent, then use a scaled product
-    /// with the other tangent and divide by u. One power in either case.
+    /// The base curvature is b*(b-1)*u^(b-2)*u1*u2. For runtime b<1,
+    /// retain u^b and apply each tangent as a scaled product divided by u.
     fn lower_base_curvature(
         &mut self,
         left: ExprId,
@@ -4699,21 +4714,19 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
         self.append_arithmetic("Mul")?;
         self.lower_derivative(left, first)?;
+        if literal.is_none() {
+            self.apply_runtime_power_divisor(left, right, 2.0)?;
+            self.lower_derivative(left, second)?;
+            return self.apply_runtime_power_divisor(left, right, 2.0);
+        }
         self.append_arithmetic("Mul")?;
         self.lower_derivative(left, second)?;
-        match literal {
-            Some(b) if b > 0.0 && b < 1.0 => self.lower_power_rule_base(left, right, 2.0)?,
-            Some(_) => return self.append_arithmetic("Mul"),
-            None => {
-                self.lower(right)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_compare("Lt")?;
-                self.lower_power_rule_base(left, right, 2.0)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_ifelse()?;
-            }
+        if literal.is_some_and(|b| b > 0.0 && b < 1.0) {
+            self.lower_power_rule_base(left, right, 2.0)?;
+            self.append_sum_products_div(1)
+        } else {
+            self.append_arithmetic("Mul")
         }
-        self.append_sum_products_div(1)
     }
 
     fn lower_pow_second_derivative(
@@ -4793,12 +4806,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.lower_second_derivative(left, first, second)?;
                 self.lower(right)?;
                 self.lower_power_rule_base(left, right, 1.0)?;
-                self.lower(right)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_arithmetic("Sub")?;
+                self.lower_reduced_exponent(right)?;
                 self.append_binary_math("Pow")?;
                 self.append_arithmetic("Mul")?;
-                self.append_arithmetic("Mul")?;
+                self.apply_runtime_power_divisor(left, right, 1.0)?;
                 if emitted {
                     self.append_arithmetic("Add")?;
                 }
