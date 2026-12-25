@@ -73,6 +73,23 @@ fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
 }
 
 #[test]
+fn explicit_returns_chain_and_settle_across_multiple_instances() {
+    let text = include_str!("fixtures/two.va")
+        .replace("clk2<=1;", "")
+        .replace("data=data*10+q;", "data=data*10+q; clk2=1;");
+    let source = Source::new(&text);
+    let deck = Netlist::parse(&format!(
+        "* chained\nX1 p sample\nX2 r sample\nRp p 0 1k\nRr r 0 1k\n.va \"{}\" sample module=sample\n.end\n",source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+    for node in ["p", "r"] {
+        // Both assignments wake a subscribed process before d<=1.
+        let actual = voltage(&result, node, 1.7e-9);
+        assert!((actual - 5.5).abs() < 1e-7, "{node} = {actual}");
+    }
+}
+
+#[test]
 fn explicit_returns_do_not_override_independent_timer_or_crossing_reads() {
     let timer = include_str!("fixtures/timer.va");
     let edge = "analog @(posedge clk) q=5.0;";
