@@ -103,11 +103,12 @@ fn rf_and_monte_carlo_budgets_include_every_retained_data_array() {
         frequency: 1e9,
         noise_resistance_ohm: 50.0,
         noise_factor: 2.0,
-        minimum_noise_factor: 1.0,
-        optimum_source_reflection: ComplexSample {
+        minimum_noise_factor: Some(1.0),
+        optimum_unavailable: None,
+        optimum_source_reflection: Some(ComplexSample {
             real: 0.1,
             imaginary: -0.2,
-        },
+        }),
     }];
     // Frequency, resistance, factor, minimum factor, and both complex components.
     assert_eq!(ResultPayload::PortNoise(payload).value_count(), 6);

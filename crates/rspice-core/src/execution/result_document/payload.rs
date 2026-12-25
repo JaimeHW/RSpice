@@ -1507,6 +1507,14 @@ pub enum PortNoiseCovarianceNormalization {
     AmpereSquaredPerHertz,
 }
 
+/// Reason that a valid matched noise factor has no usable optimum.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MissingNoiseOptimum {
+    /// A pure shunt approaches its lower bound only at infinite conductance.
+    InfiniteSourceConductance,
+}
+
 /// The standard two-port noise parameters at one frequency.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1519,9 +1527,12 @@ pub struct TwoPortNoiseEntry {
     pub noise_factor: f64,
     /// Minimum noise factor over all source admittances, linear rather than
     /// dB.
-    pub minimum_noise_factor: f64,
+    pub minimum_noise_factor: Option<f64>,
     /// Source reflection coefficient that achieves the minimum noise factor.
-    pub optimum_source_reflection: ComplexSample,
+    pub optimum_source_reflection: Option<ComplexSample>,
+    /// Absent for ordinary complete records and legacy documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimum_unavailable: Option<MissingNoiseOptimum>,
 }
 
 impl PortNoisePayload {
@@ -1556,15 +1567,25 @@ impl PortNoisePayload {
             finite("two-port noise frequency", entry.frequency)?;
             finite("two-port noise resistance", entry.noise_resistance_ohm)?;
             finite("two-port noise factor", entry.noise_factor)?;
-            finite("two-port minimum noise factor", entry.minimum_noise_factor)?;
-            finite(
-                "two-port optimum source reflection",
-                entry.optimum_source_reflection.real,
-            )?;
-            finite(
-                "two-port optimum source reflection",
-                entry.optimum_source_reflection.imaginary,
-            )?;
+            match (
+                entry.minimum_noise_factor,
+                entry.optimum_source_reflection,
+                entry.optimum_unavailable,
+            ) {
+                (Some(minimum), Some(reflection), None) => {
+                    finite("two-port minimum noise factor", minimum)?;
+                    finite("two-port optimum source reflection", reflection.real)?;
+                    finite("two-port optimum source reflection", reflection.imaginary)?;
+                }
+                (None, None, Some(MissingNoiseOptimum::InfiniteSourceConductance))
+                    if entry.noise_resistance_ohm == 0.0 && entry.noise_factor >= 1.0 => {}
+                _ => {
+                    return Err(ResultDocumentError::Malformed {
+                        location: "port-noise payload",
+                        detail: "inconsistent optimum availability".into(),
+                    });
+                }
+            }
         }
         Ok(())
     }

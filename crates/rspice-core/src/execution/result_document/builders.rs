@@ -1510,11 +1510,18 @@ impl AnalysisResultDocument {
                         frequency: *frequency,
                         noise_resistance_ohm: parameter.noise_resistance,
                         noise_factor: parameter.noise_factor,
-                        minimum_noise_factor: parameter.minimum_noise_factor,
-                        optimum_source_reflection: ComplexSample {
-                            real: parameter.optimum_source_reflection.re,
-                            imaginary: parameter.optimum_source_reflection.im,
-                        },
+                        minimum_noise_factor: parameter
+                            .has_finite_optimum()
+                            .then_some(parameter.minimum_noise_factor),
+                        optimum_source_reflection: parameter.has_finite_optimum().then_some(
+                            ComplexSample {
+                                real: parameter.optimum_source_reflection.re,
+                                imaginary: parameter.optimum_source_reflection.im,
+                            },
+                        ),
+                        optimum_unavailable: (!parameter.has_finite_optimum()).then_some(
+                            super::payload::MissingNoiseOptimum::InfiniteSourceConductance,
+                        ),
                     })
                     .collect()
             }

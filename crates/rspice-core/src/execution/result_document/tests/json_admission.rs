@@ -89,11 +89,12 @@ fn optional_payload_data_and_missing_complex_samples_are_charged() {
             frequency: 1e9,
             noise_resistance_ohm: 50.0,
             noise_factor: 2.0,
-            minimum_noise_factor: 1.0,
-            optimum_source_reflection: ComplexSample {
+            minimum_noise_factor: Some(1.0),
+            optimum_unavailable: None,
+            optimum_source_reflection: Some(ComplexSample {
                 real: 0.1,
                 imaginary: 0.2,
-            },
+            }),
         });
     }
     if let ResultPayload::Tran(payload) = &mut documents[2].payload {

@@ -1309,20 +1309,22 @@ fn sparameter_export_table(
                 complex(&real_values(|parameter| parameter.noise_factor)),
                 SignalUnit::Dimensionless,
             );
-            push(
-                "minimum_noise_factor_linear".to_string(),
-                complex(&real_values(|parameter| parameter.minimum_noise_factor)),
-                SignalUnit::Dimensionless,
-            );
-            let optimum = parameters
-                .iter()
-                .map(|parameter| parameter.optimum_source_reflection)
-                .collect::<Vec<_>>();
-            push(
-                "optimum_source_reflection".to_string(),
-                complex(&optimum),
-                SignalUnit::Dimensionless,
-            );
+            if parameters.iter().all(|p| p.has_finite_optimum()) {
+                push(
+                    "minimum_noise_factor_linear".to_string(),
+                    complex(&real_values(|parameter| parameter.minimum_noise_factor)),
+                    SignalUnit::Dimensionless,
+                );
+                let optimum = parameters
+                    .iter()
+                    .map(|parameter| parameter.optimum_source_reflection)
+                    .collect::<Vec<_>>();
+                push(
+                    "optimum_source_reflection".to_string(),
+                    complex(&optimum),
+                    SignalUnit::Dimensionless,
+                );
+            }
         }
     }
     // Append references so established matrix/noise column ordering stays

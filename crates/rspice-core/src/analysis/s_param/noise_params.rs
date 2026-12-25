@@ -35,6 +35,14 @@ pub struct TwoPortNoise {
 }
 
 impl TwoPortNoise {
+    /// A pure input shunt has only an infimum as source conductance
+    /// tends to infinity. Its limiting reflection is not a usable match.
+    pub fn has_finite_optimum(&self) -> bool {
+        self.valid
+            && !(self.noise_resistance == 0.0
+                && self.optimum_source_reflection == Complex64::new(-1.0, 0.0))
+    }
+
     /// The all-NaN, `valid = false` result.
     pub fn undefined() -> Self {
         Self {
@@ -122,13 +130,29 @@ pub fn derive_two_port_noise(
     }
 
     if c11.re < -covariance_tolerance
-        || c22.re <= covariance_tolerance
+        || c22.re < -covariance_tolerance
         || c11.im.abs() > covariance_tolerance
         || c22.im.abs() > covariance_tolerance
     {
         return TwoPortNoise::undefined();
     }
 
+    // For a pure shunt, F(Ys) = 1 + C11/(4 k T Re(Ys)).
+    // There is a finite matched factor but no minimizing finite Ys.
+    // PSD requires zero cross-correlation when C22 vanishes.
+    if c22.re <= 0.0 {
+        let noise_factor = 1.0 + c11.re.max(0.0) * input_reference_impedance;
+        if c12.norm() > covariance_tolerance || !noise_factor.is_finite() {
+            return TwoPortNoise::undefined();
+        }
+        return TwoPortNoise {
+            noise_resistance: 0.0,
+            noise_factor,
+            minimum_noise_factor: 1.0,
+            optimum_source_reflection: Complex64::new(-1.0, 0.0),
+            valid: true,
+        };
+    }
     let noise_resistance = c22.re.max(0.0) / y21_power;
     if !noise_resistance.is_finite() || noise_resistance <= 0.0 {
         return TwoPortNoise::undefined();
@@ -262,6 +286,19 @@ mod tests {
         let nan = vec![vec![Complex64::new(f64::NAN, 0.0); 2]; 2];
         assert!(!derive_two_port_noise(&nan, &cy, 50.0, 300.15).valid);
         assert!(!derive_two_port_noise(&y, &nan, 50.0, 300.15).valid);
+    }
+
+    #[test]
+    fn shunt_noise_has_a_matched_factor_but_no_finite_optimum() {
+        let (y, mut cy) = series_resistor(50.0, 290.0);
+        cy[0][1] = Complex64::ZERO;
+        cy[1].fill(Complex64::ZERO);
+        let n = derive_two_port_noise(&y, &cy, 50.0, 290.0);
+        assert!(n.valid && !n.has_finite_optimum());
+        assert!((n.noise_factor - 2.0).abs() < 1e-12);
+        cy[0][1] = cy[0][0];
+        cy[1][0] = cy[0][0];
+        assert!(!derive_two_port_noise(&y, &cy, 50.0, 290.0).valid);
     }
 
     #[test]

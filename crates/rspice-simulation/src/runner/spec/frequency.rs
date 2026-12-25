@@ -304,6 +304,7 @@ fn run_sparameter(
             }
         }
         if let Some(parameters) = noise.two_port {
+            let has_optimum = parameters.iter().all(|p| p.has_finite_optimum());
             let mut resistance = Vec::with_capacity(parameters.len());
             let mut factor = Vec::with_capacity(parameters.len());
             let mut minimum = Vec::with_capacity(parameters.len());
@@ -318,6 +319,9 @@ fn run_sparameter(
                 ("F", "1", factor),
                 ("Fmin", "1", minimum),
             ] {
+                if name == "Fmin" && !has_optimum {
+                    continue;
+                }
                 insert_scalar_waveform(
                     &mut waveforms,
                     name.to_owned(),
@@ -326,16 +330,18 @@ fn run_sparameter(
                     unit,
                 );
             }
-            let mut optimum = complex_waveform(
-                "Sopt".to_owned(),
-                &frequencies,
-                parameters
-                    .iter()
-                    .map(|parameter| parameter.optimum_source_reflection),
-                abort,
-            )?;
-            optimum.y_unit = "1".to_owned();
-            waveforms.insert("Sopt".to_owned(), optimum);
+            if has_optimum {
+                let mut optimum = complex_waveform(
+                    "Sopt".to_owned(),
+                    &frequencies,
+                    parameters
+                        .iter()
+                        .map(|parameter| parameter.optimum_source_reflection),
+                    abort,
+                )?;
+                optimum.y_unit = "1".to_owned();
+                waveforms.insert("Sopt".to_owned(), optimum);
+            }
         }
     }
     let result = SimulationResult::Ac {
