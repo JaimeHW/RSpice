@@ -1273,22 +1273,23 @@ impl DigitalSignalStore {
         self.ready_update(update, sequence);
     }
 
-    /// Take every deferred update belonging to one region, oldest first.
+    /// Apply every deferred update belonging to one region, oldest first.
     ///
     /// Partitioned rather than drained wholesale so a promotion moves exactly
     /// one region: a nonblocking update must not be applied in the same pass as
     /// an inactive-region one, or `#0` would stop meaning "after the active
     /// region and before the nonblocking one".
-    pub(crate) fn take_deferred_in(
+    pub(crate) fn apply_deferred_in<E>(
         &mut self,
         region: DigitalSchedulingRegion,
-    ) -> Vec<DigitalDeferredUpdate> {
+        mut apply: impl FnMut(&mut Self, DigitalDeferredUpdate) -> Result<(), E>,
+    ) -> Result<bool, E> {
         if !self
             .deferred
             .iter()
             .any(|ready| ready.update.region == region)
         {
-            return Vec::new();
+            return Ok(false);
         }
         // Normal NBA traffic is append-only and already ordered. Event capture
         // delivery can arrive from replaying an earlier transition, so sort
@@ -1297,17 +1298,27 @@ impl DigitalSignalStore {
             self.deferred.sort_by_key(|ready| ready.order);
             self.deferred_ordered = true;
         }
-        let mut due = Vec::new();
-        let mut held = Vec::with_capacity(self.deferred.len());
-        for ready in std::mem::take(&mut self.deferred) {
-            if ready.update.region == region {
-                due.push(ready.update);
-            } else {
-                held.push(ready);
+        // Lend the original queue to the promotion. Extraction compacts
+        // later regions in place. On error the unexecuted tail of this
+        // region still drains, exactly as when the whole batch was taken
+        // before applying its first item.
+        let mut queue = std::mem::take(&mut self.deferred);
+        let mut result = Ok(true);
+        for ready in queue.extract_if(.., |ready| ready.update.region == region) {
+            if result.is_ok() {
+                result = apply(self, ready.update).map(|()| true);
             }
         }
-        self.deferred = held;
-        due
+        // A new update generated during promotion belongs to a later
+        // iteration, never to the region currently being drained.
+        if !self.deferred.is_empty() {
+            self.deferred_ordered &= queue
+                .last()
+                .is_none_or(|last| last.order <= self.deferred[0].order);
+            queue.append(&mut self.deferred);
+        }
+        self.deferred = queue;
+        result
     }
 
     /// Value changes since the last drain, oldest first.
@@ -2367,6 +2378,55 @@ mod tests {
         for (index, bit) in TABLE_ORDER.into_iter().enumerate() {
             assert_eq!(bit_index(bit), index);
         }
+    }
+
+    #[test]
+    fn deferred_regions_reuse_storage_and_drain_only_the_failing_batch() {
+        use DigitalSchedulingRegion::{Inactive, NonBlockingAssign as Nba};
+        use rspice_veriloga::canonical_ir::digital_eval::DigitalUpdate;
+        let plan = CanonicalDigitalPlan {
+            signals: vec![signal(0, "q", 1, true)],
+            ..Default::default()
+        };
+        let mut store = DigitalSignalStore::new(&plan);
+        let update = |region, bits| DigitalDeferredUpdate {
+            target: DigitalWriteTarget {
+                signal: DigitalSignalId::from(0usize),
+                select: DigitalWriteSelect::Whole,
+            },
+            value: DigitalUpdate::FourState(value(bits)),
+            region,
+            wait: None,
+        };
+        // Late delivery of an earlier capture needs sorting once, and
+        // co-timed updates retain their order within the region.
+        store.ready_update(update(Nba, "0"), 3);
+        store.ready_update(update(Inactive, "x"), 2);
+        store.ready_update(update(Nba, "1"), 1);
+        store.ready_update(update(Nba, "z"), 3);
+        let capacity = store.deferred.capacity();
+        let mut seen = Vec::new();
+        let result = store.apply_deferred_in(Nba, |store, update_now| {
+            seen.push(update_now.value);
+            if seen.len() == 1 {
+                store.ready_update(update(Nba, "x"), 4);
+                Ok(())
+            } else {
+                Err("stop after second update")
+            }
+        });
+        assert_eq!(result, Err("stop after second update"));
+        assert_eq!(seen, [update(Nba, "1").value, update(Nba, "0").value]);
+        assert_eq!(store.deferred.capacity(), capacity);
+        for region in [Inactive, Nba] {
+            let result = store.apply_deferred_in(region, |_, actual| {
+                assert_eq!(actual, update(region, "x"));
+                Ok::<_, ()>(())
+            });
+            assert_eq!(result, Ok(true));
+        }
+        assert!(store.deferred.is_empty());
+        assert_eq!(store.deferred.capacity(), capacity);
     }
 
     #[test]

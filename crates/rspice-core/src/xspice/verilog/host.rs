@@ -1803,7 +1803,7 @@ impl DigitalHost {
                         physical_seconds,
                     })?;
                     self.resume_analog_waiters(tick)?;
-                } else if !self.promote_region(tick)? {
+                } else if !self.promote_region(tick, bound)? {
                     // Every region of the step has drained: the value change
                     // dump records what the step left (IEEE 1364-2005 section
                     // 18.1).
@@ -1940,7 +1940,7 @@ impl DigitalHost {
     /// [`DigitalSchedulingRegion::ORDERED`] order and only the first non-empty
     /// one is promoted, so a nonblocking update scheduled by an inactive-region
     /// process still lands after every process in the slot has run.
-    fn promote_region(&mut self, tick: u64) -> Result<bool, DigitalRunError> {
+    fn promote_region(&mut self, tick: u64, at: Instant) -> Result<bool, DigitalRunError> {
         super::mixed::digital_edges::AnalogEdgeLatch::finish_active(&mut self.store);
         self.set_event_clock(tick, None)?;
         for region in DigitalSchedulingRegion::ORDERED {
@@ -1976,21 +1976,18 @@ impl DigitalHost {
             // nonblocking writes to different bits of one signal in one slot
             // both survive: `apply_deferred` resolves the target now, against
             // whatever the signal holds at this moment.
-            let due = self.store.take_deferred_in(region);
-            if !due.is_empty() {
-                let at = self.instant_of(tick);
-                let resolution = self.resolution;
-                for update in &due {
-                    self.scheduler
-                        .note_external_activation(at, self.nba_target)
-                        .map_err(|error| name_oscillating_tick(resolution, error))?;
-                    apply_deferred_update(&self.plan, &mut self.store, update).map_err(
-                        |error| DigitalRunError::Evaluation {
-                            process: format!("a {} update", region.name()),
-                            error,
-                        },
-                    )?;
-                }
+            let resolution = self.resolution;
+            if self.store.apply_deferred_in(region, |store, update| {
+                self.scheduler
+                    .note_external_activation(at, self.nba_target)
+                    .map_err(|error| name_oscillating_tick(resolution, error))?;
+                apply_deferred_update(&self.plan, store, &update).map_err(|error| {
+                    DigitalRunError::Evaluation {
+                        process: format!("a {} update", region.name()),
+                        error,
+                    }
+                })
+            })? {
                 self.dispatch(tick)?;
                 promoted = true;
             }
