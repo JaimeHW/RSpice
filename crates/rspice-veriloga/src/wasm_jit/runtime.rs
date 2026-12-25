@@ -990,6 +990,13 @@ pub fn with_runtime_session<R>(
     (Ok(result), active.session)
 }
 
+/// Helpers that load the variable array or validate a slot against its length.
+/// Keep the worker and the independent Wasmi harness on the same contract.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn helper_reads_variables(opcode: i32) -> bool {
+    matches!(opcode, 1 | 2 | 463)
+}
+
 /// Host capability imported by generated secondary modules.
 ///
 /// The JavaScript worker forwards the call to this primary-module export. A
@@ -1010,6 +1017,11 @@ pub fn eval_op_v1(
 ) -> f64 {
     let Some((frame, variables)) = (unsafe { validated_frame_and_variables(frame_offset) }) else {
         return 0.0;
+    };
+    let variables = if helper_reads_variables(opcode) {
+        variables
+    } else {
+        &[]
     };
     let operands = [operand0, operand1, operand2, operand3, operand4];
     let result = if is_stateful_opcode(opcode) {
@@ -1468,6 +1480,27 @@ mod tests {
         }
     }
     use crate::vm::IntegrationCoefficients;
+
+    #[test]
+    fn analog_occurrence_rejects_invalid_or_missing_slots() {
+        for (slot, len) in [(0.0, 0), (1.0, 1), (-1.0, 1), (0.5, 1), (f64::NAN, 1)] {
+            let mut context = VmContext::new(0);
+            context.variables.resize(len, 0.0);
+            context.begin_stateful_evaluation();
+            let mut session = WasmJitRuntimeSession::new(context);
+            let result = evaluate_helper_with_session(
+                463,
+                0,
+                0,
+                0,
+                [1.0, slot, 0.0, 0.0, 0.0],
+                &[0.0; 1][..len],
+                Some(&mut session),
+            );
+            assert_eq!(result, Err(HelperError::StatefulRuntimeFailed));
+            assert!(session.take_error().unwrap().contains("slot is invalid"));
+        }
+    }
 
     #[test]
     fn analog_occurrences_keep_order_and_ignore_observations() {

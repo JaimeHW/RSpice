@@ -2231,6 +2231,14 @@ endmodule
                 .configure_event_state_variables(&report.model.event_state_variables)
                 .unwrap();
             context.configure_system_calls(&report.model.analog_system_calls);
+            let slots =
+                crate::analog_occurrences::counter_slots(&report.model, &report.canonical_ir)
+                    .unwrap();
+            if !slots.is_empty() {
+                context.analog_occurrences = Some(Box::new(
+                    crate::analog_occurrences::AnalogOccurrenceJournal::new(&slots),
+                ));
+            }
             context
                 .configure_evaluation_inputs(
                     &report.model.evaluation_input_variables,
@@ -2267,7 +2275,7 @@ endmodule
                           operand3: f64,
                           operand4: f64|
                           -> f64 {
-                        let variables = if matches!(opcode, 1 | 2) {
+                        let variables = if super::runtime::helper_reads_variables(opcode) {
                             memory.data(&caller)[Self::VARIABLES as usize
                                 ..Self::VARIABLES as usize + variable_count * 8]
                                 .chunks_exact(8)
@@ -2542,6 +2550,69 @@ endmodule
                 .export(WasmJitExecutableEntry::Jacobian { stamp, entry })
                 .expect("Jacobian export")
                 .to_owned()
+        }
+    }
+
+    #[test]
+    fn generated_assignment_records_one_occurrence_per_timer_trial() {
+        let source = "module wakes(p); inout p; electrical p; real sample; integer seen;
+                      initial seen=0; always @(sample) seen=seen+1;
+                      analog begin @(timer(1.0)) sample=0.5; I(p)<+V(p); end endmodule";
+        let options = || CompilerOptions {
+            enable_ams: true,
+            ..Default::default()
+        };
+        let report = VerilogACompiler::new(options())
+            .compile_runtime(source, None)
+            .unwrap();
+        let slots =
+            crate::analog_occurrences::counter_slots(&report.model, &report.canonical_ir).unwrap();
+        assert_eq!(slots.len(), 1);
+        for postfix in [false, true] {
+            let mut harness =
+                FusedKernelHarness::for_source_with_options(source, "wakes", postfix, options());
+            let kernel = harness
+                .artifact
+                .evaluation_kernel_export()
+                .unwrap()
+                .to_owned();
+            for attempt in 0..2 {
+                harness.reset();
+                let ctx = harness.store.data_mut().context_mut();
+                ctx.analysis_type = 2;
+                ctx.time = 1.0;
+                ctx.set_timestep(1.0);
+                ctx.event_pass = true;
+                ctx.begin_stateful_evaluation();
+                // The worker lends the VM's variable array to the kernel.
+                // Wasmi owns separate memory. Restore each trial's accepted
+                // variables there too, including the counter's origin.
+                let variables = ctx.variables.to_vec();
+                for (slot, value) in variables.into_iter().enumerate() {
+                    harness.write_f64(FusedKernelHarness::VARIABLES as usize + slot * 8, value);
+                }
+                harness.write_f64(super::abi::FRAME_TIME_OFFSET as usize, 1.0);
+                assert_eq!(
+                    harness.call(&kernel),
+                    0,
+                    "postfix={postfix}, attempt={attempt}: {:?}",
+                    harness.store.data_mut().take_error()
+                );
+                let ctx = harness.store.data_mut().context_mut();
+                let events = ctx.analog_occurrences.as_ref().unwrap().records().unwrap();
+                assert_eq!(events.len(), 1, "postfix={postfix}");
+                assert_eq!(events[0].variable, slots[0]);
+                assert_eq!(events[0].counter, 1);
+                ctx.discard_trial_candidate();
+                assert!(
+                    ctx.analog_occurrences
+                        .as_ref()
+                        .unwrap()
+                        .records()
+                        .unwrap()
+                        .is_empty()
+                );
+            }
         }
     }
 

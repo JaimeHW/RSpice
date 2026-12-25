@@ -674,6 +674,10 @@ fn a_transient_assertion_report_crosses_the_worker_exactly() {
 // binary exports them (`src/main.rs`); this test is a module of its own, so it
 // exports the same four over the same library functions.
 
+thread_local! {
+    static OCCURRENCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn rspice_ui_wasm_jit_eval_op_v1(
@@ -688,6 +692,9 @@ pub extern "C" fn rspice_ui_wasm_jit_eval_op_v1(
     operand3: f64,
     operand4: f64,
 ) -> f64 {
+    if opcode == 463 {
+        OCCURRENCE_CALLS.set(OCCURRENCE_CALLS.get() + 1);
+    }
     rspice_worker::rspice_ui_wasm_jit_eval_op_v1(
         frame_offset,
         opcode,
@@ -955,6 +962,68 @@ fn a_manual_decks_sealed_hdl_runs_in_the_worker() {
     let (deck, runtimes) =
         deck_with_sealed_module("Worker HDL clock", &[("clk.v", CLOCK)], &["clk.v"], "clk");
     assert_sealed_clock_runs_in_the_worker(11, &deck, runtimes);
+}
+
+#[wasm_bindgen_test]
+fn worker_dispatches_analog_assignment_occurrences_once_per_accepted_timer() {
+    const SOURCE: &str = "`timescale 1ps/1ps
+        module wakes(p); inout p; electrical p; real sample; integer seen;
+        initial seen=0;
+        always @(sample) seen=seen+1;
+        analog begin
+            @(timer(100p,200p)) sample=0.5;
+            I(p)<+(V(p)-seen)/1000;
+        end endmodule";
+    let (deck, runtimes) = deck_with_sealed_module(
+        "Worker occurrences",
+        &[("wakes.vams", SOURCE)],
+        &["wakes.vams"],
+        "wakes",
+    );
+    let mut request = worker_request_json(
+        43,
+        serde_json::json!({"Transient":{
+            "stop_time": 6e-10, "step_time": 1e-11, "start_time": 0.0,
+            "max_timestep": 1e-11, "uic": false
+        }}),
+        &deck,
+    );
+    request["request"]["request"]["project_veriloga_runtimes"] = runtimes;
+    let (token, calls) = install_counted_wasm_jit_models(&request);
+    OCCURRENCE_CALLS.set(0);
+    let response =
+        structured_clone(&rspice_worker::run_prepared_rspice_ui_wasm_jit_request(token).unwrap());
+    let metadata: serde_json::Value =
+        serde_wasm_bindgen::from_value(property(&response, "response")).unwrap();
+    let tran = &metadata["outcome"]["Success"]["Transient"];
+    let trace = tran["waveforms"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{metadata}"))
+        .iter()
+        .find(|wave| {
+            wave["y_unit"] == "V"
+                && wave["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("q"))
+        })
+        .unwrap();
+    assert!(
+        calls.get() > 0 && OCCURRENCE_CALLS.get() >= 3,
+        "missing JIT occurrence calls"
+    );
+    let buffers = property(&response, "buffers")
+        .dyn_into::<js_sys::Array>()
+        .unwrap();
+    let values = transferred_series(&buffers, &trace["y_values"]).to_vec();
+    let times = transferred_series(&buffers, &tran["time"]).to_vec();
+    for (t, expected) in [(5e-11, 0.0), (2e-10, 0.5), (4e-10, 1.0), (6e-10, 1.5)] {
+        let i = times.iter().position(|&time| time >= t).unwrap();
+        assert!(
+            (values[i] - expected).abs() < 1e-6,
+            "time={t}, V(q)={}",
+            values[i]
+        );
+    }
 }
 
 /// The installed secondary module must actually run during the solve.
