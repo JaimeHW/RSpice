@@ -1296,16 +1296,15 @@ impl VerilogACompiler {
         )?;
         let mut model = model;
         model.limexp = analyzed.limexp;
-        Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
-        Self::plan_charges(&mut model, &canonical_ir);
-        Self::locate_analog_tasks(
+        Self::finish_runtime_model(
             &mut model,
             &executable,
             &canonical_ir,
             source_package,
             preprocessed,
             source_map,
-        );
+            measurements,
+        )?;
         measurements.checkpoint(PipelinePhase::RuntimeQualification)?;
         let phase_started = web_time::Instant::now();
         let mut report = RuntimeCompileReport::from_artifacts(model, canonical_ir, qualifications);
@@ -1353,40 +1352,30 @@ impl VerilogACompiler {
         Ok(report)
     }
 
-    /// Put the compiled model's state slots into the canonical per-site
-    /// numbering.
-    ///
-    /// Both runtime entry points build the bytecode model and the canonical
-    /// artifact from one analyzed module, and this is the seam between them:
-    /// the generator numbers an analog operator's record once per *emission*,
-    /// the runtimes address one record per *site*, and
-    /// [`codegen::state_renumbering`] rewrites the first into the second. It
-    /// runs here rather than inside the generator because the canonical HIR —
-    /// which defines the site numbering — does not exist until this point.
-    ///
-    /// Record the file and line of every analog task call, the way a digital
-    /// system call is located: through the prepared source map when there is
-    /// one, else by counting the compiled text's lines.
-    ///
-    /// Contributions are located the same way, with their text, so a run-time
-    /// refusal of one can say which line of the model it was, and so is every
-    /// analog operator with state, by the record it owns, so an analysis that
-    /// cannot carry one can say where it was written.
+    fn derivative_slot(
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        layout: &canonical_ir::CanonicalStateLayout,
+        operator: canonical_ir::ExprId,
+    ) -> Option<u32> {
+        let executed = canonical_ir
+            .hir
+            .executed_correspondence
+            .executed(operator)?;
+        let site = layout.site(executed)?;
+        (site.kind == canonical_ir::state::CanonicalStateOperator::Ddt).then_some(site.slot)
+    }
+
     /// The `ddt` records harmonic balance carries as unknowns of their own,
     /// by the slot the renumbered state layout gives the executed site each
     /// body-copy operator names.
     fn derivative_slots(
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        layout: &canonical_ir::CanonicalStateLayout,
         operators: Vec<canonical_ir::ExprId>,
     ) -> Option<Vec<u32>> {
-        let hir = &canonical_ir.hir;
-        let layout = canonical_ir::state::CanonicalStateLayout::from_hir(hir);
         operators
             .into_iter()
-            .map(|operator| {
-                let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
-                (site.kind == canonical_ir::state::CanonicalStateOperator::Ddt).then_some(site.slot)
-            })
+            .map(|operator| Self::derivative_slot(canonical_ir, layout, operator))
             .collect()
     }
 
@@ -1395,6 +1384,7 @@ impl VerilogACompiler {
     fn rate_flow(
         model: &CompiledModel,
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        layout: &canonical_ir::CanonicalStateLayout,
         cfg: &canonical_ir::CfgModel,
     ) -> Option<codegen::RateFlow> {
         let potentials: Vec<usize> = (model.stamp_programs.iter().enumerate())
@@ -1415,14 +1405,14 @@ impl VerilogACompiler {
         let formed = |found: canonical_ir::charge::FormedFrom| {
             Some(codegen::FormedFrom {
                 nodes: found.nodes.into_iter().map(stamp_index).collect(),
-                rates: Self::derivative_slots(canonical_ir, found.rates)?,
+                rates: Self::derivative_slots(canonical_ir, layout, found.rates)?,
             })
         };
         let (operands, voltages) = canonical_ir::charge::rate_flow(cfg, &potentials);
         Some(codegen::RateFlow {
             operands: (operands.into_iter())
                 .map(|(operator, found)| {
-                    let slot = Self::derivative_slots(canonical_ir, vec![operator])?[0];
+                    let slot = Self::derivative_slot(canonical_ir, layout, operator)?;
                     Some((slot, formed(found)?))
                 })
                 .collect::<Option<_>>()?,
@@ -1440,14 +1430,14 @@ impl VerilogACompiler {
     fn noise_operators(
         model: &CompiledModel,
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        layout: &canonical_ir::CanonicalStateLayout,
         cfg: Option<&canonical_ir::CfgModel>,
     ) -> (Vec<codegen::NoiseOperatorSite>, bool) {
-        use canonical_ir::state::{CanonicalStateLayout, CanonicalStateOperator as Operator};
+        use canonical_ir::state::CanonicalStateOperator as Operator;
         if model.noise_sources.is_empty() {
             return (Vec::new(), false);
         }
         let hir = &canonical_ir.hir;
-        let layout = CanonicalStateLayout::from_hir(hir);
         let read = || {
             let operators = canonical_ir::noise_operators::NoiseOperators::of(cfg?);
             let mut sites = std::collections::BTreeMap::new();
@@ -1491,57 +1481,123 @@ impl VerilogACompiler {
         (sites, moves)
     }
 
+    /// Finish the runtime model identically for file, source and backend
+    /// compilation. Keep one observed graph and one layout for every analysis
+    /// after renumbering, including the per-operator rate lookups.
+    fn finish_runtime_model(
+        model: &mut CompiledModel,
+        executable: &semantic::AnalyzedModule,
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        source_package: &str,
+        source: &str,
+        source_map: Option<&prepared_diagnostics::PreparedSourceMap>,
+        measurements: &mut metrics::MetricsRecorder,
+    ) -> CompileResult<()> {
+        measurements.checkpoint(PipelinePhase::StateRenumbering)?;
+        let started = web_time::Instant::now();
+        Self::renumber_state_slots(model, canonical_ir, measurements.control())?;
+        measurements.record(PipelinePhase::StateRenumbering, started.elapsed());
+
+        Self::plan_charges(model, canonical_ir, measurements, |model, layout| {
+            Self::locate_analog_tasks(
+                model,
+                executable,
+                canonical_ir,
+                layout,
+                source_package,
+                source,
+                source_map,
+            )
+        })
+    }
+
     /// The contributions that integrate their own charges (see
     /// [`row_charge`]), compiled into the model's programs, and the `ddt`
     /// records harmonic balance carries. A model whose contributions
     /// integrate reads a coefficient that routes a charge by operating mode
     /// as the generated route does; any other keeps each site's own history,
     /// and harmonic balance carries such a site.
-    fn plan_charges(model: &mut CompiledModel, canonical_ir: &canonical_ir::CanonicalIrArtifact) {
+    ///
+    /// Publish the layout to the location pass while it is still available.
+    /// A bytecode replay already has locations.
+    fn plan_charges(
+        model: &mut CompiledModel,
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        measurements: &mut metrics::MetricsRecorder,
+        locate: impl FnOnce(&mut CompiledModel, &canonical_ir::CanonicalStateLayout),
+    ) -> CompileResult<()> {
         use canonical_ir::charge::{MergeReading, lowered_periodic_derivative_operators};
+        measurements.checkpoint(PipelinePhase::ObservedCfgLowering)?;
+        let started = web_time::Instant::now();
         let cfg = canonical_ir::CfgModel::from_hir_with_observations(
             &canonical_ir.hir,
             &canonical_ir.mir,
         )
         .ok();
+        measurements.record(PipelinePhase::ObservedCfgLowering, started.elapsed());
+
+        measurements.checkpoint(PipelinePhase::RowChargePlanning)?;
+        let started = web_time::Instant::now();
+        let layout = canonical_ir::CanonicalStateLayout::from_hir(&canonical_ir.hir);
         let carried = |reading| {
             let cfg = cfg.as_ref()?;
             lowered_periodic_derivative_operators(canonical_ir, cfg, reading).ok()
         };
         (model.noise_operators, model.noise_moves_at_fixed_bias) =
-            Self::noise_operators(model, canonical_ir, cfg.as_ref());
+            Self::noise_operators(model, canonical_ir, &layout, cfg.as_ref());
         let routing = carried(MergeReading::Routing);
         model.row_charges = None;
-        if let Some((plan, code)) = routing
-            .as_ref()
-            .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried))
-        {
+        let candidate = routing.as_ref().and_then(|carried| {
+            row_charge::RowChargePlan::from_observed_graph(
+                model,
+                canonical_ir,
+                cfg.as_ref()?,
+                &layout,
+                carried,
+            )
+        });
+        measurements.record(PipelinePhase::RowChargePlanning, started.elapsed());
+
+        // A compiled backend preflights the rewritten model here. Keep that
+        // cost separate from computing the candidate, including on refusal.
+        measurements.checkpoint(PipelinePhase::RowChargeIntegration)?;
+        let started = web_time::Instant::now();
+        if let Some((plan, code)) = candidate {
             Self::integrate_row_charges(model, canonical_ir, plan, code);
         }
+        measurements.record(PipelinePhase::RowChargeIntegration, started.elapsed());
+
+        measurements.checkpoint(PipelinePhase::RuntimeModelFinalization)?;
+        let started = web_time::Instant::now();
+        // Only a model that integrates its own rows can treat a coefficient
+        // routing charge by operating mode as fixed for harmonic balance.
         let carried = if model.row_charges.is_some() {
             routing
         } else {
             carried(MergeReading::Chosen)
         };
         model.periodic_derivative_slots =
-            carried.and_then(|carried| Self::derivative_slots(canonical_ir, carried));
+            carried.and_then(|carried| Self::derivative_slots(canonical_ir, &layout, carried));
         model.nested_derivatives = cfg.as_ref().and_then(|cfg| {
             canonical_ir::charge::nested_derivatives(cfg)
                 .into_iter()
                 .map(|(operator, rates)| {
-                    let slot = Self::derivative_slots(canonical_ir, vec![operator])?[0];
-                    let rates = Self::derivative_slots(canonical_ir, rates)?;
+                    let slot = Self::derivative_slot(canonical_ir, &layout, operator)?;
+                    let rates = Self::derivative_slots(canonical_ir, &layout, rates)?;
                     Some(codegen::NestedDerivative { slot, rates })
                 })
                 .collect()
         });
         model.rate_flow = cfg
             .as_ref()
-            .and_then(|cfg| Self::rate_flow(model, canonical_ir, cfg))
+            .and_then(|cfg| Self::rate_flow(model, canonical_ir, &layout, cfg))
             .unwrap_or_default();
         // Consume the observed graph only after all other analyses have read it.
         model.one_step_proof =
             cfg.map(|graph| canonical_ir::OneStepProof::from_observed_graph(canonical_ir, graph));
+        locate(model, &layout);
+        measurements.record(PipelinePhase::RuntimeModelFinalization, started.elapsed());
+        Ok(())
     }
 
     /// Put `plan`'s row integration into `model`'s programs. A compiled
@@ -1569,10 +1625,19 @@ impl VerilogACompiler {
         *model = rewritten;
     }
 
+    /// Record the file and line of every analog task call, the way a digital
+    /// system call is located: through the prepared source map when there is
+    /// one, else by counting the compiled text's lines.
+    ///
+    /// Contributions are located the same way, with their text, so a run-time
+    /// refusal of one can say which line of the model it was, and so is every
+    /// analog operator with state, by the record it owns, so an analysis that
+    /// cannot carry one can say where it was written.
     fn locate_analog_tasks(
         model: &mut CompiledModel,
         executable: &semantic::AnalyzedModule,
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        layout: &canonical_ir::CanonicalStateLayout,
         source_package: &str,
         source: &str,
         source_map: Option<&prepared_diagnostics::PreparedSourceMap>,
@@ -1638,7 +1703,7 @@ impl VerilogACompiler {
                         .find(|expression| expression.id == id)
                 })
         };
-        let operators = canonical_ir::state::CanonicalStateLayout::from_hir(hir)
+        let operators = layout
             .sites()
             .iter()
             .filter_map(|site| {
@@ -1675,6 +1740,17 @@ impl VerilogACompiler {
         model.locate_analog_operators(operators);
     }
 
+    /// Put the compiled model's state slots into the canonical per-site
+    /// numbering.
+    ///
+    /// Both runtime entry points build the bytecode model and the canonical
+    /// artifact from one analyzed module, and this is the seam between them:
+    /// the generator numbers an analog operator's record once per *emission*,
+    /// the runtimes address one record per *site*, and
+    /// [`codegen::state_renumbering`] rewrites the first into the second. It
+    /// runs here rather than inside the generator because the canonical HIR —
+    /// which defines the site numbering — does not exist until this point.
+    ///
     /// It runs for every runtime, not only the JIT: the VM and the JIT read the
     /// same `state_values` array through the same programs, so a model
     /// renumbered for one is renumbered for both, and a model renumbered for
@@ -1825,16 +1901,15 @@ impl VerilogACompiler {
                 Some(&check.source_map),
                 None,
             )?;
-            Self::renumber_state_slots(&mut model, &artifact, measurements.control())?;
-            Self::plan_charges(&mut model, &artifact);
-            Self::locate_analog_tasks(
+            Self::finish_runtime_model(
                 &mut model,
                 &executable,
                 &artifact,
                 &check.package,
                 source,
                 Some(&check.source_map),
-            );
+                measurements,
+            )?;
             measurements.checkpoint(PipelinePhase::RuntimeQualification)?;
             let started = web_time::Instant::now();
             let model = check.construct(model, &artifact, &analyzed, measurements.control())?;
@@ -3133,16 +3208,15 @@ impl VerilogACompiler {
         )?;
         let mut model = model;
         model.limexp = analyzed.limexp;
-        Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
-        Self::plan_charges(&mut model, &canonical_ir);
-        Self::locate_analog_tasks(
+        Self::finish_runtime_model(
             &mut model,
             &executable,
             &canonical_ir,
             &prepared.source_package,
             &prepared.source,
             Some(&prepared.source_map),
-        );
+            &mut measurements,
+        )?;
 
         let mut diagnostics = prepared.diagnostics.clone();
         let source_warnings: Vec<_> = executable

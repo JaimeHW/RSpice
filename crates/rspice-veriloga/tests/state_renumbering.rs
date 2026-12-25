@@ -22,7 +22,7 @@ use rspice_veriloga::canonical_ir::{
 };
 use rspice_veriloga::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
 use rspice_veriloga::device::VerilogADevice;
-use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+use rspice_veriloga::{CompilerOptions, PipelinePhase, VerilogACompiler};
 
 /// A `ddt` the generator compiles twice: once in the contribution's value and
 /// once in the derivative the product rule leaves it in.
@@ -50,6 +50,26 @@ fn compile_runtime_pair(source: &str, stem: &str) -> (CompiledModel, CanonicalIr
         )
         .expect("runtime compilation succeeds");
     let _ = std::fs::remove_file(&path);
+    let phases: Vec<_> = compiled
+        .metrics
+        .phases
+        .iter()
+        .map(|timing| timing.phase)
+        .collect();
+    assert!(phases.ends_with(&[
+        PipelinePhase::StateRenumbering,
+        PipelinePhase::ObservedCfgLowering,
+        PipelinePhase::RowChargePlanning,
+        PipelinePhase::RowChargeIntegration,
+        PipelinePhase::RuntimeModelFinalization,
+    ]));
+    assert_eq!(
+        phases
+            .iter()
+            .filter(|phase| **phase == PipelinePhase::ObservedCfgLowering)
+            .count(),
+        1,
+    );
     (compiled.model, compiled.canonical_ir)
 }
 

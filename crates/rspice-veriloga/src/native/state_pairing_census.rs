@@ -241,7 +241,13 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
              idempotent"
         );
         if let Some(expected) = integrated {
-            crate::VerilogACompiler::plan_charges(&mut again, artifact);
+            crate::VerilogACompiler::plan_charges(
+                &mut again,
+                artifact,
+                &mut crate::metrics::MetricsRecorder::new(0),
+                |_, _| {},
+            )
+            .expect("replay charge planning");
             assert!(again.row_charges.is_some(), "{module} lost row integration");
             assert_eq!(
                 program_digest(&mut again),

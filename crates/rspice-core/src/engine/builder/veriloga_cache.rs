@@ -2680,7 +2680,7 @@ impl rspice_veriloga::PipelineControl for VerilogACompileControl<'_> {
         _timing: rspice_veriloga::PhaseTiming,
         metrics: &rspice_veriloga::PipelineMetrics,
     ) {
-        const EXPECTED_RUNTIME_PHASES: f64 = 9.0;
+        const EXPECTED_RUNTIME_PHASES: f64 = 14.0;
         self.abort.observe_progress(
             (metrics.phases.len() as f64 / EXPECTED_RUNTIME_PHASES).clamp(0.0, 1.0),
         );

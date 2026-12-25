@@ -737,6 +737,11 @@ fn runtime_compile_reports_ordered_frontend_phase_metrics() {
         PipelinePhase::HirLowering,
         PipelinePhase::MirLowering,
         PipelinePhase::CanonicalNoisePlanning,
+        PipelinePhase::StateRenumbering,
+        PipelinePhase::ObservedCfgLowering,
+        PipelinePhase::RowChargePlanning,
+        PipelinePhase::RowChargeIntegration,
+        PipelinePhase::RuntimeModelFinalization,
         PipelinePhase::RuntimeQualification,
         PipelinePhase::IntegrityValidation,
     ] {
@@ -759,17 +764,18 @@ fn runtime_compile_reports_ordered_frontend_phase_metrics() {
     );
 }
 
-struct CancelAfterSemantic {
+struct CancelAfterPhase {
+    phase: PipelinePhase,
     cancelled: AtomicBool,
 }
 
-impl PipelineControl for CancelAfterSemantic {
+impl PipelineControl for CancelAfterPhase {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
 
     fn phase_completed(&self, timing: PhaseTiming, _metrics: &PipelineMetrics) {
-        if timing.phase == PipelinePhase::Semantic {
+        if timing.phase == self.phase {
             self.cancelled.store(true, Ordering::Relaxed);
         }
     }
@@ -777,7 +783,8 @@ impl PipelineControl for CancelAfterSemantic {
 
 #[test]
 fn runtime_compile_honors_phase_observer_cancellation() {
-    let control = CancelAfterSemantic {
+    let control = CancelAfterPhase {
+        phase: PipelinePhase::Semantic,
         cancelled: AtomicBool::new(false),
     };
     let error = compiler()
@@ -793,6 +800,26 @@ fn runtime_compile_honors_phase_observer_cancellation() {
         error,
         CompileError::Cancelled(cancelled)
             if cancelled.phase == PipelinePhase::BytecodeGeneration
+    ));
+}
+
+#[test]
+fn runtime_planning_honors_cancellation_before_observed_lowering() {
+    let control = CancelAfterPhase {
+        phase: PipelinePhase::StateRenumbering,
+        cancelled: AtomicBool::new(false),
+    };
+    let error = compiler()
+        .compile_runtime_with_qualifications_and_control(
+            SENSOR_BRIDGE_SOURCE,
+            Some("sensor_bridge"),
+            RuntimeQualificationOptions::NONE,
+            &control,
+        )
+        .expect_err("stop before lowering the observed body");
+    assert!(matches!(
+        error,
+        CompileError::Cancelled(cancelled) if cancelled.phase == PipelinePhase::ObservedCfgLowering
     ));
 }
 
