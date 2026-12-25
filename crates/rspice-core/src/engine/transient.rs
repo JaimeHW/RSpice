@@ -12114,11 +12114,18 @@ impl Engine {
                 }
             }
 
-            // ngspice cuts the step where Newton fails, and that cut is part
-            // of the grid its policy reproduces.
+            // Free-running ngspice cuts the step where Newton fails. A
+            // target-only grid cannot take that cut. Try one merit search
+            // at the original order and interval before restarting at order
+            // one, where repeated Newton solves can exhaust the retry budget.
+            // A paired grid supplies its own replay intervals.
             if !converged
                 && !merit_globalization_retry
-                && numerical.nonlinear == NonlinearPolicy::Native
+                && (numerical.nonlinear == NonlinearPolicy::Native
+                    || (numerical.nonlinear == NonlinearPolicy::Ngspice
+                        && locked_grid.is_some()
+                        && locked_step_sizes.is_none()
+                        && retry_count == 0))
                 && !is_strictly_linear_transient
                 && circuit.has_nonlinear_devices()
             {

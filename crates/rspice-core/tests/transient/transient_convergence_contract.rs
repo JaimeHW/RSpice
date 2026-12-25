@@ -912,3 +912,33 @@ fn pwl_thresholds_distinguish_equalities_and_instantaneous_jumps() {
         &[500.1e-6],
     );
 }
+
+#[test]
+fn ngspice_time_targets_recover_a_newton_cycle_without_losing_order() {
+    // At 3 ns both circuits reduce to v + clamp(2v - 0.5, 0, 1) = 1.
+    // Newton alternates between 0 and 1. The half step is the physical root.
+    for load in [
+        // The first GMIN shunt cancels this active load's initial slope.
+        "R1 n 0 1k\nB1 n 0 I={-2m*V(n)-1m*min(max(2*V(n)-0.5,0),1)}\nI1 n 0 PWL(0 0 2n 0 3n 1m)",
+        // Trapezoidal adds 2C/h = 0.5 S to 1/R. Dropping to backward
+        // Euler on the retry gives 6/11 V instead of 1/2 V.
+        "R1 n 0 2\nC1 n 0 0.25n\nB1 n 0 I={min(max(2*V(n)-0.5,0),1)}\nI1 0 n PWL(0 0 2n 0 3n 1)",
+    ] {
+        let deck = Netlist::parse(&format!("two cycle\n{load}\n.tran 1n 3n\n.end\n")).unwrap();
+        let grid = Arc::new(vec![0., 1e-9, 2e-9, 3e-9]);
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect: SpiceDialect::Ngspice,
+            numerical_policy: Some(rspice_core::config::NumericalPolicy::NGSPICE),
+            transient_nonlinear_max_iterations: Some(12),
+            locked_time_grid: Some(grid.clone()),
+            ..Default::default()
+        });
+        let result = engine.run_tran(&deck, 3e-9, 1e-9).unwrap();
+        assert_eq!(&result.time, grid.as_ref());
+        let voltage = result.try_voltage_waveform_named("n").unwrap()[3];
+        assert!((voltage - 0.5).abs() < 1e-9, "{load}: {voltage}");
+        let quality = engine.convergence_quality();
+        assert_eq!(quality.force_accepted_points, 0);
+        assert_eq!(quality.timestep_reductions, 0);
+    }
+}
