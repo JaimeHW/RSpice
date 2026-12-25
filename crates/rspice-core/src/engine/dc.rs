@@ -1882,7 +1882,9 @@ impl Engine {
                 abort,
             )?;
         }
-        if !holds_initial_conditions {
+        // The initial solve and any link retry already settle the bias.
+        // Only nonlinear polishing above can subsequently move it.
+        if !holds_initial_conditions && requires_nonlinear_observation {
             engine.settle_and_check_dc_solution(&mut circuit, &mut matrix, &mut solution, abort)?;
         }
         if requires_nonlinear_observation {
