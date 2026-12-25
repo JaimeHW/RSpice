@@ -53,15 +53,144 @@ fn voltage(result: &TransientResult, name: &str, time: f64) -> f64 {
         .expect("node index in range")[sample]
 }
 
+/// Drive the same divider through the public trial protocol. Explicitly
+/// reject each converged endpoint in the second run and resume from every
+/// accepted state, including the points immediately before and on the edge.
+fn retry_divider(label: &str, text: &str, initial: f64, expected: f64) {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    let mut reference = None;
+    for retry in [false, true] {
+        let mut host =
+            MixedSignalHost::compile(text, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap();
+        let mut accepted = Vec::new();
+        let mut previous = 0.0;
+        let mut voltage = 0.0;
+        for time in [0.0, 1e-9, 1.25e-9, 2e-9] {
+            let dt = time - previous;
+            let integration = if dt == 0.0 {
+                IntegrationCoefficients::inactive()
+            } else {
+                IntegrationCoefficients::backward_euler(dt).unwrap()
+            };
+            for reject in [true, false] {
+                if reject && !retry {
+                    continue;
+                }
+                host.begin_trial(time, dt, integration, time == 0.0, false)
+                    .unwrap();
+                let mut candidate = voltage;
+                for _ in 0..3 {
+                    while host.settle_analog_bridges(&[candidate]).unwrap() {}
+                    let mut slope = 0.001;
+                    let mut rhs = 0.0;
+                    host.stamp(
+                        &[candidate],
+                        |_, _, value| slope += value,
+                        |_, value| rhs += value,
+                    )
+                    .unwrap();
+                    candidate = rhs / slope;
+                }
+                let bound = host.analog_device().try_transient_bound_step().unwrap();
+                let edge = host.candidate_discontinuity();
+                if reject {
+                    host.reject_trial().unwrap();
+                    host.visit_accepted_analog_tasks(&mut |_| panic!("{label}: rejected callback"))
+                        .unwrap();
+                    continue;
+                }
+                host.accept_trial().unwrap();
+                let mut calls = Vec::new();
+                host.visit_accepted_analog_tasks(&mut |event| {
+                    calls.push(format!("{:?}", event.call))
+                })
+                .unwrap();
+                let timer = host.analog_device().try_transient_event_time().unwrap();
+                let state = host.analog_device().checkpoint_state().unwrap().to_words();
+                accepted.push((
+                    candidate,
+                    bound,
+                    edge,
+                    timer,
+                    calls,
+                    state,
+                    host.read_digital("data").ok(),
+                ));
+                if retry {
+                    let image = host.checkpoint().unwrap();
+                    host.restore(&image).unwrap();
+                }
+                voltage = candidate;
+            }
+            if time == 0.0 {
+                assert!(
+                    (voltage - initial).abs() < 1e-7,
+                    "{label} initial {voltage}"
+                );
+            }
+            previous = time;
+        }
+        assert!((voltage - expected).abs() < 1e-7, "{label} final {voltage}");
+        if let Some(original) = &reference {
+            assert_eq!(
+                &accepted, original,
+                "{label}: retry changed accepted history"
+            );
+        } else {
+            reference = Some(accepted);
+        }
+    }
+}
+
 fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
+    retry_divider(label, text, initial, expected);
     let source = Source::new(text);
     let deck = Netlist::parse(&format!(
         "* {label}\nX1 p sample\nRp p 0 1k\n.va \"{}\" sample module=sample\n.end\n",
         source.path()
     ))
     .unwrap();
-    let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+    let engine = Engine::default();
+    let result = engine.run_tran(&deck, 2e-9, 25e-12).unwrap();
     let end = *result.time.last().unwrap();
+    let edge = result.time.partition_point(|time| *time < 1e-9 - 1e-20);
+    let points = [result.time[edge - 1], result.time[edge]];
+    let (full, snapshots) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            2e-9,
+            25e-12,
+            TransientStartupMode::OperatingPoint,
+            &points,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(full.time, result.time, "{label} changed checkpoint axis");
+    assert_eq!(
+        full.voltages, result.voltages,
+        "{label} changed checkpoint voltage"
+    );
+    assert_eq!(snapshots.len(), 2);
+    for (entry, index) in snapshots.iter().zip([edge - 1, edge]) {
+        let bytes = entry
+            .checkpoint
+            .to_bytes(TransientCheckpointEncoding::Unpacked)
+            .unwrap();
+        let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &restored, 2e-9, 25e-12, &rspice_core::NoAbort)
+            .unwrap();
+        assert_eq!(resumed.time, full.time[index..], "{label} after restart");
+        for (wave, original) in resumed.voltages.iter().zip(&full.voltages) {
+            assert_eq!(wave, &original[index..], "{label} after restart");
+        }
+    }
     assert!((end - 2e-9).abs() < 1e-17);
     for (time, want) in [(0.0, initial), (end, expected)] {
         let actual = voltage(&result, "p", time);
