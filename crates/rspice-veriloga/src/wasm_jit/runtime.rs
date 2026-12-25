@@ -961,6 +961,20 @@ thread_local! {
     static NEXT_RUNTIME_GENERATION: Cell<u32> = const { Cell::new(0) };
 }
 
+/// Both zero generation and zero token mean an unbound frame. Rotation
+/// followed by XOR maps exactly one nonzero generation to that token.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn next_session_identity(previous: u32) -> (u32, u32) {
+    let mut generation = previous.wrapping_add(1).max(1);
+    if generation == super::abi::WASM_JIT_FRAME_MAGIC.rotate_right(13) {
+        generation = generation.wrapping_add(1).max(1);
+    }
+    (
+        generation,
+        generation.rotate_left(13) ^ super::abi::WASM_JIT_FRAME_MAGIC,
+    )
+}
+
 /// Invoke one secondary-module dispatch with exclusive ownership of its
 /// stateful runtime context installed in the primary module.
 ///
@@ -985,12 +999,11 @@ pub fn with_runtime_session<R>(
             session,
         );
     };
-    let generation = NEXT_RUNTIME_GENERATION.with(|next| {
-        let generation = next.get().wrapping_add(1).max(1);
-        next.set(generation);
-        generation
+    let (generation, token) = NEXT_RUNTIME_GENERATION.with(|next| {
+        let identity = next_session_identity(next.get());
+        next.set(identity.0);
+        identity
     });
-    let token = generation.rotate_left(13) ^ WASM_JIT_FRAME_MAGIC;
     frame.session_token = token;
     frame.session_generation = generation;
     ACTIVE_RUNTIME_SESSION.with(|active| {
@@ -1454,6 +1467,26 @@ use std::mem::{align_of, size_of};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_generation_skips_both_unbound_session_sentinels() {
+        let reserved = super::super::abi::WASM_JIT_FRAME_MAGIC.rotate_right(13);
+        for (start, expected) in [
+            (reserved - 2, reserved - 1),
+            (reserved - 1, reserved + 1),
+            (reserved, reserved + 1),
+            (reserved + 1, reserved + 2),
+            (u32::MAX, 1),
+            (0, 1),
+        ] {
+            let (generation, token) = next_session_identity(start);
+            assert_eq!(generation, expected);
+            assert_ne!(token, 0);
+            let (next, next_token) = next_session_identity(generation);
+            assert_ne!(next, generation);
+            assert_ne!(next_token, token);
+        }
+    }
 
     #[test]
     fn wasm32_memory_endpoints_include_the_last_page_without_wrapping() {
