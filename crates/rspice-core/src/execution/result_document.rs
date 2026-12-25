@@ -118,6 +118,9 @@
 //! tf          output, input
 //! stb         success, warnings[], nyquist[],     frequency, real, imaginary
 //!             circuitPoles (optional)            modes in rad/s and qualification
+//!             loopTransmission (optional)        reports -T instead of T
+//!             marginRefinement[] (optional)      frequency, real, imag of T,
+//!                                                in bracket bisection order
 //! sensitivity output, entries[]                   vectorName, element, elementKind,
 //!                                                 parameter, nominalValue,
 //!                                                 absolute, normalized
@@ -148,9 +151,7 @@
 //!             relativeSweep (relative sweeps only)
 //! pnoise      outputNode, jitterBandwidth|null,
 //!             contributors[]                      each keeps its own offset grid
-//! pstb        probeInstance, probeStateIndex|null,
-//!             probeStateProjection[], modes[],    signed current-coordinate weights,
-//!             floquetEvidence, ...                full spectrum and qualification
+//! pstb        same payload as stb                loop margins around the carrier
 //! hb          tones[], reactiveSpectra[],
 //!             continuationLimitations[]
 //! envelope    continuation, carrier, transient     transient is the tran payload

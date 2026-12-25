@@ -721,3 +721,42 @@ fn the_card_binds_its_shooting_steady_state_and_refuses_without_one() {
         ".STB FROM=PSS requires a preceding .PSS in the same deck"
     );
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn pstb_reopens_with_the_authored_grid_and_refined_crossing() {
+    use rspice_core::execution::{AnalysisInstanceId, AnalysisResultDocument};
+
+    // The isolated pump supplies the carrier. T(f) = 2 / (1 + jf / 1000).
+    let netlist = deck(
+        "* sparse carrier sweep\ne1 eo 0 ctrl 0 -2\nvprobe eo x 0\nr1 x ctrl 1k\n\
+         c1 ctrl 0 159.154943091895n\nvp pump 0 sin(0 1 1meg)\nrp pump 0 1k\n",
+    );
+    let config = StbConfig::new()
+        .with_sweep(1.0, 4001.0, 3)
+        .with_sweep_type(StbSweepType::Linear)
+        .with_probe("vprobe");
+    let (analysis, _) = around(&netlist, &steady_state(&netlist, 4), config);
+    assert_eq!(analysis.frequencies, [1.0, 2001.0, 4001.0]);
+    assert!(!analysis.result.margin_refinement.is_empty());
+    let margin = analysis.result.margins.phase_margin.unwrap();
+    assert!((margin.value - 120.0).abs() < 0.1, "{margin:?}");
+    assert!(
+        (margin.frequency / (1000. * 3f64.sqrt()) - 1.0).abs() < 1e-3,
+        "{margin:?}"
+    );
+
+    let document = AnalysisResultDocument::from_periodic_stability(
+        AnalysisInstanceId::new(AnalysisKind::Pstb, 0),
+        &analysis.result,
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    assert_eq!(document.point_count(), 3);
+    let json = document.to_json().unwrap();
+    assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+    let mut changed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    changed["payload"]["marginRefinement"][0]["frequency"] = 1.0.into();
+    assert!(AnalysisResultDocument::from_json(&changed.to_string()).is_err());
+}
