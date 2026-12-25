@@ -264,3 +264,42 @@ fn reversed_ground_is_subtraction_even_for_signed_zero() {
         }
     }
 }
+
+#[test]
+fn strict_syntax_portability_diagnostics_point_to_the_first_incompatibility() {
+    let compiler = rspice_veriloga::VerilogACompiler::default();
+    for (source, message) in [
+        (
+            "module p; parameter real x=1.; endmodule",
+            "after the decimal point",
+        ),
+        (
+            "module p; parameter real x=.2; endmodule",
+            "before the decimal point",
+        ),
+        ("module p(x) input x; endmodule", "Expected ';'"),
+        (
+            "module p(x,y,z); input x,y; output z; and #(.delay(17)) g(z,x,y); endmodule",
+            "positional delay",
+        ),
+        (
+            "module p(x,y); inout x,y; electrical x,y; capacitor c(x,y); endmodule",
+            "Undefined module",
+        ),
+        (
+            "module p; localparam real r=global_pp.roffset; endmodule",
+            "cannot reference outside",
+        ),
+        (
+            "primitive myand(y,a,b); output out; input in0; input in1; table 1 1:1; endtable endprimitive",
+            "first port",
+        ),
+    ] {
+        let error = compiler
+            .compile_runtime(source, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(message), "{source}: {error}");
+    }
+}

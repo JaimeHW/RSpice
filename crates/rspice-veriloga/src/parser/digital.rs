@@ -2245,6 +2245,16 @@ impl Parser<'_> {
         let start = self.current_span();
         let mut values = Vec::new();
         if self.match_token(TokenKind::LParen) {
+            if self.check(TokenKind::Dot) {
+                return Err(ParseError::new(
+                    ParseErrorKind::UnsupportedConstruct {
+                        context: what.to_string(),
+                        found: "a named delay argument. Use positional delay values such as #(17)"
+                            .to_string(),
+                    },
+                    self.current_span(),
+                ));
+            }
             loop {
                 values.push(self.parse_mintypmax_expression()?);
                 if !self.match_token(TokenKind::Comma) {

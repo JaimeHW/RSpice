@@ -1219,9 +1219,11 @@ impl<'a> Lexer<'a> {
             } else if ch == '.' && !has_dot && !has_exp {
                 self.advance();
                 if !self.peek_char().is_some_and(|next| next.is_ascii_digit()) {
-                    let text = self.source[start..self.pos].to_string();
+                    let text = &self.source[start..self.pos];
                     return Err(LexerError::new(
-                        LexerErrorKind::InvalidNumber(text),
+                        LexerErrorKind::InvalidNumber(format!(
+                            "{text} needs a digit after the decimal point, for example {text}0"
+                        )),
                         Span::new(self.source_id, start as u32, self.pos as u32),
                     ));
                 }
@@ -1277,7 +1279,9 @@ impl<'a> Lexer<'a> {
         let span = Span::new(self.source_id, start as u32, self.pos as u32);
         if first == '.' {
             return Err(LexerError::new(
-                LexerErrorKind::InvalidNumber(text.to_string()),
+                LexerErrorKind::InvalidNumber(format!(
+                    "{text} needs a digit before the decimal point, for example 0{text}"
+                )),
                 span,
             ));
         }
