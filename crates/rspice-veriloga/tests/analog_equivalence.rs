@@ -122,3 +122,28 @@ fn repeat_snapshots_a_checked_integer_before_entering_the_body() {
         assert!(error.to_string().contains("repeat"), "{error}");
     }
 }
+
+#[test]
+fn stateful_guard_proof_covers_every_override() {
+    for condition in ["sel ? 1 : V(p,n)>0", "sel ? V(p,n)>0 : 1", "sin(V(p,n))>0"] {
+        let source = format!(
+            "module m(p,n); inout p,n; electrical p,n;
+            parameter integer sel=1;
+            analog if ({condition}) I(p,n)<+ddt(V(p,n)); endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("ddt"), "{condition}: {error}");
+    }
+    for guard in ["sel", "sin(sel)>0", "sin(sel)>1.1", "1 ? 1 : V(p,n)>0"] {
+        let f = fixture(
+            "parameter integer sel=1;",
+            &format!("if ({guard}) I(p,n)<+ddt(V(p,n));"),
+        );
+        let mut device = f.device("fixed", &[1, 0]);
+        device.try_set_parameter("sel", 0.0).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+    }
+}

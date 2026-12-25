@@ -9,6 +9,7 @@
 
 use crate::ast::*;
 use crate::canonical_ir::digital::{AnalogDigitalEvent, DigitalEdge};
+use crate::canonical_ir::digital_value::DigitalMathFunction;
 use crate::disciplines::{Discipline, DisciplineDb, Domain, Nature};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
@@ -752,6 +753,7 @@ pub struct SemanticAnalyzer {
     /// iteration and are therefore illegal beneath such a guard (VAMS-2023
     /// section 4.5.15).
     dynamic_analog_operator_guard_depth: usize,
+    varying_guard: Option<Span>,
     /// Lowering a declaration's constant expression, where IEEE 1364-2005
     /// section 17.11's constant system functions are legal; analog behavior
     /// keeps refusing them.
@@ -887,6 +889,7 @@ impl SemanticAnalyzer {
             parameter_only_values: HashMap::new(),
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
+            varying_guard: None,
             lowering_declaration_constant: false,
             current_default_transition: Self::SIMULATOR_DEFAULT_TRANSITION,
             current_time_scale: crate::time_scale::ModuleTimeScale::default(),
@@ -1093,6 +1096,7 @@ impl SemanticAnalyzer {
                 self.runtime_loop_depth = 0;
                 self.loop_contributions = None;
                 self.dynamic_analog_operator_guard_depth = 0;
+                self.varying_guard = None;
                 self.current_default_transition = default_transition;
                 self.parameter_arrays.clear();
                 self.next_noise_process = 0;
@@ -4123,7 +4127,8 @@ impl SemanticAnalyzer {
             AnalogStatement::Conditional(cond) => {
                 let condition =
                     self.lower_expression_with_side_effects(&cond.condition, module, sink)?;
-                let dynamic_condition = !self.expression_is_simulation_invariant(&condition);
+                let varying = self.varying_operand(&condition);
+                let dynamic_condition = varying.is_some();
                 let cond_type = self.infer_type(&condition)?;
                 if !cond_type.is_condition() {
                     self.record_error_at(
@@ -4154,7 +4159,10 @@ impl SemanticAnalyzer {
                 if dynamic_condition {
                     self.dynamic_analog_operator_guard_depth += 1;
                 }
+                let previous = self.varying_guard;
+                self.varying_guard = previous.or(varying);
                 let then_result = self.analyze_statement(&cond.then_branch, module, sink);
+                self.varying_guard = previous;
                 if dynamic_condition {
                     self.dynamic_analog_operator_guard_depth -= 1;
                 }
@@ -4169,7 +4177,10 @@ impl SemanticAnalyzer {
                     if dynamic_condition {
                         self.dynamic_analog_operator_guard_depth += 1;
                     }
+                    let previous = self.varying_guard;
+                    self.varying_guard = previous.or(varying);
                     let else_result = self.analyze_statement(else_branch, module, sink);
+                    self.varying_guard = previous;
                     if dynamic_condition {
                         self.dynamic_analog_operator_guard_depth -= 1;
                     }
@@ -9845,7 +9856,7 @@ impl SemanticAnalyzer {
             SemanticErrorKind::InvalidAnalogOperator(format!(
                 "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS-2023 section 4.5.15)"
             )),
-            span,
+            self.varying_guard.unwrap_or(span),
         )))
     }
 
@@ -11556,25 +11567,56 @@ impl SemanticAnalyzer {
     /// legal as an analog-operator control expression even though it is not
     /// safe for compile-time code-shape folding.
     fn expression_is_simulation_invariant(&self, expr: &Expression) -> bool {
-        if self.eval_const(expr).is_some() {
-            return true;
-        }
-        match expr {
-            // Every resolved parameter is fixed on the instance even when its
-            // default comes from an elaboration-time service such as
-            // `$simparam` and therefore cannot be numerically folded here.
-            Expression::Identifier(identifier) => self
-                .symbols
-                .lookup(&identifier.name)
-                .is_some_and(|symbol| symbol.kind == SymbolKind::Parameter),
-            Expression::Unary(unary) => self.expression_is_simulation_invariant(&unary.operand),
-            Expression::Binary(binary) => {
-                self.expression_is_simulation_invariant(&binary.left)
-                    && self.expression_is_simulation_invariant(&binary.right)
+        self.varying_operand(expr).is_none()
+    }
+
+    /// Defaults are examples, not proofs. Only an instance-independent
+    /// condition can make an arm unreachable in every legal configuration.
+    fn varying_operand(&self, expr: &Expression) -> Option<Span> {
+        let fixed = match expr {
+            Expression::Number(_) => true,
+            Expression::Identifier(id) => {
+                id.name == "inf"
+                    || self.invariant_consts.contains_key(&id.name)
+                    || self
+                        .symbols
+                        .lookup(&id.name)
+                        .is_some_and(|s| s.kind == SymbolKind::Parameter)
             }
-            Expression::Conditional(conditional) => conditional
-                .operands()
-                .all(|operand| self.expression_is_simulation_invariant(operand)),
+            Expression::Unary(unary) => return self.varying_operand(&unary.operand),
+            Expression::Binary(binary) => {
+                return self
+                    .varying_operand(&binary.left)
+                    .or_else(|| self.varying_operand(&binary.right));
+            }
+            Expression::Conditional(c) => {
+                let mut arm = c;
+                loop {
+                    if let Some(condition) = self.eval_const_invariant_value(&arm.condition) {
+                        if condition.is_truthy() {
+                            return self.varying_operand(&arm.then_expr);
+                        }
+                    } else if let Some(span) = self
+                        .varying_operand(&arm.condition)
+                        .or_else(|| self.varying_operand(&arm.then_expr))
+                    {
+                        return Some(span);
+                    }
+                    match &*arm.else_expr {
+                        Expression::Conditional(next) => arm = next,
+                        tail => return self.varying_operand(tail),
+                    }
+                }
+            }
+            Expression::Call(call)
+                if DigitalMathFunction::from_ams_name(&call.name)
+                    .is_some_and(|function| function.arity() == call.args.len()) =>
+            {
+                return call
+                    .args
+                    .iter()
+                    .find_map(|argument| self.varying_operand(argument));
+            }
             // Physical analysis selection is fixed across its solver phases.
             // IC, static, nodeset, and step-event queries may change within it.
             // Unknown literal queries are consistently false.
@@ -11604,7 +11646,8 @@ impl SemanticAnalyzer {
                 )
             }
             _ => false,
-        }
+        };
+        (!fixed).then(|| expr.span())
     }
 
     /// Constant evaluation that only resolves instance-invariant values.
