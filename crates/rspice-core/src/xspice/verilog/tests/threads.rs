@@ -1,6 +1,6 @@
 //! Tasks, functions and procedural threads end to end.
 //!
-//! Expected text is what Icarus Verilog 13.0 printed for the same source
+//! Unless noted, expected text is what Icarus Verilog 13.0 printed for the same source
 //! (`iverilog -g2005`, `vvp -n`).
 
 use super::*;
@@ -790,4 +790,56 @@ fn a_loop_index_read_outside_its_loop_stays_in_the_implicit_list() {
          endmodule\n",
     );
     assert_eq!(printed, "y=3 y=9\n");
+}
+
+/// Unlike Icarus 13, IEEE 1364-2005 §9.7.5 excludes identifiers read
+/// only by the nested wait condition. Check against explicit sensitivity.
+#[test]
+fn wildcard_tracks_the_wait_body_separately_from_the_condition() {
+    let source = r#"`timescale 1ns/1ps
+module top;
+  reg a, enable;
+  reg [1:0] y;
+  always @* begin
+    $display("wake %0d",$time);
+    wait (enable) y={y[0],a};
+  end
+  initial begin
+    #1 enable=0; #1 a=1; #1 enable=1; #1 enable=0; #1 enable=1;
+    #1 $display("result=%b",y);
+  end
+endmodule"#;
+    for text in [source.to_string(), source.replace("@*", "@(a or y)")] {
+        assert_eq!(both_orders(&text), "wake 2\nresult=x1\n");
+    }
+    let rhs = source.replace("y[0],a", "y[0],a & enable");
+    assert_eq!(both_orders(&rhs), "wake 1\nwake 4\nresult=11\n");
+}
+
+/// The same clause includes arguments of task calls. Keep the authored
+/// list even if lowering can implement an output as an assignment.
+#[test]
+fn wildcard_retains_output_and_inout_task_arguments() {
+    let source = r#"`timescale 1ns/1ps
+module top;
+  reg a,b;
+  task copy;
+    input src;
+    output dst;
+    begin dst=src; end
+  endtask
+  always @* begin copy(a,b); $display("wake %0d",$time); end
+  initial begin #1 a=1; #1 b=0; #1 $display("result=%b",b); end
+endmodule"#;
+    assert_eq!(both_orders(source), "wake 1\nwake 2\nresult=1\n");
+    assert_eq!(
+        both_orders(&source.replace("output dst", "inout dst")),
+        both_orders(source)
+    );
+    for text in [
+        source.replace("@*", "@(a)"),
+        source.replace("copy(a,b);", "b=a;"),
+    ] {
+        assert_eq!(both_orders(&text), "wake 1\nresult=0\n");
+    }
 }

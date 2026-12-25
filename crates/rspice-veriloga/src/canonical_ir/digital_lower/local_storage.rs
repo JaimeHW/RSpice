@@ -375,7 +375,9 @@ impl ProcessLowerer<'_> {
             }
             DigitalStatement::Fork(block) => children.extend(&block.statements),
             DigitalStatement::Wait(wait) => {
-                self.event_expression_reads(&wait.condition, &mut names);
+                // IEEE 1364-2005 §9.7.5 excludes the wait condition from
+                // an outer @*. The wait has its own storage dependency above.
+                // A use in the body still contributes to the outer read set.
                 children.extend(wait.statement.as_deref());
             }
             DigitalStatement::ProceduralContinuous(statement) => {
