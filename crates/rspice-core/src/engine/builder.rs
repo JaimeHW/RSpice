@@ -2171,6 +2171,20 @@ impl Engine {
             self.config.resource_limits,
         );
         let (ac_magnitude, ac_phase) = super::extract_ac_value(spec);
+        // Flattening has applied the current multiplier, including enclosing
+        // instances. Validate the resulting excitation before allocating a
+        // branch. Omitted waveform timing arguments retain their sentinels.
+        for (quantity, value) in [
+            ("DC value", dc_value),
+            ("AC magnitude", ac_magnitude),
+            ("AC phase", ac_phase),
+        ] {
+            if !value.is_finite() {
+                return Err(SimulationError::Circuit(format!(
+                    "Source '{name}' has a non-finite effective {quantity} ({value}) after scaling"
+                )));
+            }
+        }
         let transient_spec = match spec {
             crate::netlist::SourceSpec::Distortion { .. }
             | crate::netlist::SourceSpec::RfPort { .. }
