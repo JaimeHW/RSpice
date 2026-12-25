@@ -1114,7 +1114,7 @@ impl Program {
         false
     }
 
-    fn permits_result_sharing(&self) -> bool {
+    pub(crate) fn permits_result_sharing(&self) -> bool {
         self.instructions
             .iter()
             .all(|instruction| instruction.effects.permits_result_sharing())

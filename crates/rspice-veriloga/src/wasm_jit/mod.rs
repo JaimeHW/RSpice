@@ -607,6 +607,64 @@ pub fn compile_model_value_module(
     emit_model_value_module(model, artifact, &plan)
 }
 
+/// Reuse only effect-safe programs within a single stamp. Keep store
+/// order and end the reuse region at any potentially effectful call.
+fn share_jacobian_outputs(
+    entries: &mut [(u32, codegen::JacobianValue)],
+    programs: &[PlanProgramRef<'_>],
+) -> WasmJitResult<u32> {
+    use crate::jit::ssa::{Program, plan_shared_outputs};
+    use codegen::JacobianValue;
+    use std::borrow::Cow;
+
+    if entries.len() < 2 {
+        return Ok(0);
+    }
+    let mut row: Vec<Cow<'_, Program>> = Vec::with_capacity(entries.len());
+    for &(_, value) in entries.iter() {
+        let JacobianValue::Call(index) = value else {
+            unreachable!()
+        };
+        let program = programs[index as usize];
+        row.push(match program {
+            PlanProgramRef::Blocks(block) => Cow::Borrowed(block.ssa()),
+            PlanProgramRef::Postfix(_) => Cow::Owned(
+                program
+                    .lower_to_ssa()
+                    .map_err(|error| WasmJitError::Encoding(error.to_string()))?,
+            ),
+        });
+    }
+    let mut shared = 0;
+    let mut offset = 0;
+    for region in row.split(|program| !program.permits_result_sharing()) {
+        if region.len() >= 2 {
+            for group in plan_shared_outputs(region) {
+                if group.outputs().len() < 2 {
+                    continue;
+                }
+                if shared >= locals::MAX_FUNCTION_LOCALS - 3 {
+                    return Ok(shared);
+                }
+                let first = &mut entries[offset + group.representative()].1;
+                let JacobianValue::Call(entry) = *first else {
+                    unreachable!()
+                };
+                *first = JacobianValue::Save {
+                    entry,
+                    local: shared,
+                };
+                for &index in &group.outputs()[1..] {
+                    entries[offset + index].1 = JacobianValue::Reuse(shared);
+                }
+                shared += 1;
+            }
+        }
+        offset += region.len() + 1;
+    }
+    Ok(shared)
+}
+
 fn emit_model_value_module(
     model: &CompiledModel,
     canonical_ir: &CanonicalIrArtifact,
@@ -999,23 +1057,30 @@ fn emit_model_value_module(
     let mut evaluation_kernel_export = None;
     let mut stamp_kernel_export = None;
     if plan.current_dependencies.evaluation_kernel_order_safe() {
+        let fuse_jacobians = plan.current_dependencies.stamp_kernel_order_safe()
+            && plan.limiter_corrections.iter().all(Option::is_none);
         let mut stamps = Vec::with_capacity(stamp_value_entries.len());
         let mut jacobian_output_base = 0_usize;
         for (stamp_index, value_entry) in stamp_value_entries.iter().copied().enumerate() {
             let row = stamp_jacobian_entries
                 .get(stamp_index)
                 .map_or(&[][..], Vec::as_slice);
-            let jacobian_entries = nonzero_jacobians
+            let mut jacobian_entries = nonzero_jacobians
                 .get(stamp_index)
                 .into_iter()
                 .flatten()
                 .map(|&entry| {
                     Ok((
                         u32_index(jacobian_output_base + entry, "Jacobian output")?,
-                        row[entry],
+                        codegen::JacobianValue::Call(row[entry]),
                     ))
                 })
                 .collect::<WasmJitResult<Vec<_>>>()?;
+            let shared_locals = if fuse_jacobians {
+                share_jacobian_outputs(&mut jacobian_entries, &programs)?
+            } else {
+                0
+            };
             jacobian_output_base += row.len();
             let current_pair = plan
                 .published_current_pairs
@@ -1033,6 +1098,7 @@ fn emit_model_value_module(
                 value_entry,
                 current_pair,
                 jacobian_entries,
+                shared_locals,
             });
         }
 
@@ -1044,9 +1110,7 @@ fn emit_model_value_module(
             stamps: stamps.clone(),
             with_jacobians: false,
         });
-        if plan.current_dependencies.stamp_kernel_order_safe()
-            && plan.limiter_corrections.iter().all(Option::is_none)
-        {
+        if fuse_jacobians {
             stamp_kernel_export = Some(codegen::WASM_JIT_STAMP_KERNEL_EXPORT.to_owned());
             fused.push(codegen::WasmFusedKernel {
                 export_name: codegen::WASM_JIT_STAMP_KERNEL_EXPORT,
@@ -7684,6 +7748,50 @@ endmodule
     /// another and converge on a wrong answer. So the entries are compared
     /// slot by slot against the per-entry exports, and the model is chosen so
     /// the values differ.
+    #[test]
+    fn fused_stamp_calls_each_pure_resistor_derivative_once() {
+        use wasmparser::{Operator, Parser, Payload};
+        let source = "module r(p,n); inout p,n; electrical p,n;
+            parameter real g=0.01; analog I(p,n)<+g*V(p,n); endmodule";
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        let model = compile_model_value_module(&report.model, &report.canonical_ir).unwrap();
+        let mut exports = std::collections::HashMap::new();
+        let mut bodies = Vec::new();
+        for item in Parser::new(0).parse_all(model.module().bytes()) {
+            match item.unwrap() {
+                Payload::ExportSection(section) => {
+                    for export in section {
+                        let e = export.unwrap();
+                        exports.insert(e.name, e.index);
+                    }
+                }
+                Payload::CodeSectionEntry(body) => bodies.push(body),
+                _ => {}
+            }
+        }
+        let start = exports[model.entries()[0].export_name()];
+        let index = exports[model.stamp_kernel_export().unwrap()] - start;
+        let jacobians: Vec<_> = model
+            .entries()
+            .iter()
+            .filter(|e| matches!(e.role(), WasmJitValueRole::Jacobian { .. }))
+            .map(|e| exports[e.export_name()])
+            .collect();
+        assert_eq!(jacobians.len(), 4);
+        let calls = bodies[index as usize]
+            .get_operators_reader()
+            .unwrap()
+            .into_iter()
+            .filter(|op| {
+                matches!(op, Ok(Operator::Call { function_index })
+                if jacobians.contains(function_index))
+            })
+            .count();
+        assert_eq!(calls, 2);
+    }
+
     #[test]
     fn fused_stamp_kernel_publishes_the_per_entry_jacobians() {
         use std::mem::size_of;
