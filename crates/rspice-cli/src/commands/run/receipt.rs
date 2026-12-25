@@ -258,6 +258,7 @@ fn settings(
             },
             "diode_constants":format!("{:?}",effective.diode_constants),
             "gp_constants":format!("{:?}",effective.gp_constants),
+            "xyce_tff_step_sampling":effective.xyce_tff_step_sampling,
             "classic_mos_model":format!("{:?}",effective.classic_mos_model),
             "noise_reference":format!("{:?}",effective.noise_reference),
             "mos_noise_model":format!("{:?}",effective.mos_noise_model),

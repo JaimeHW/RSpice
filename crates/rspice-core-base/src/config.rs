@@ -960,6 +960,10 @@ pub struct SimulationConfig {
     /// 0 = default transport, 1 = default inertial,
     /// 2 = force transport, 3 = force inertial.
     pub digital_delay_type: Option<i64>,
+    /// Reproduce Xyce 7.10 T flip-flop sampling at the end of the accepted
+    /// step. By default the clock samples T in crossing order, even with
+    /// Xyce time control. Enable only to reproduce historical waveforms.
+    pub xyce_tff_step_sampling: bool,
     /// Integration method for transient analysis. Trapezoidal by default,
     /// the default of ngspice, Xyce, HSPICE and Spectre; the trap/Gear-2
     /// switch is an explicit choice.
@@ -1771,6 +1775,7 @@ impl Default for SimulationConfig {
             temperature: crate::constants::TEMP_REFERENCE,
             ramptime: 0.0,
             digital_delay_type: None,
+            xyce_tff_step_sampling: false,
             integration_method: crate::numerics::integration::IntegrationMethod::Trapezoidal,
             spice_dialect: SpiceDialect::BestAvailable,
             numerical_policy: None,

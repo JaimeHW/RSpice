@@ -13,7 +13,6 @@
 //! `dpwr dgnd t clk q qbar`, with the first four ports as inputs and the last
 //! two as analog in/out conductance ports.
 
-use crate::config::TimestepPolicy;
 use crate::xspice::threshold_crossing::threshold_crossing_time;
 use crate::xspice::{
     AnalogTransition, CmContext, CmError, CmResult, CodeModel, EvaluationPhase, ParamSpec,
@@ -1114,8 +1113,8 @@ impl XyceDTff {
         // Xyce 7.10 N_DEV_Digital.C decodes all inputs before calling
         // TffData::evalTruthTable. A shared step samples the settled T
         // and the latest input crossing sets the delayed output time.
-        // Other controllers sample chronologically at the rising clock.
-        let (sampled_t, trigger_time) = if ctx.timestep_policy == TimestepPolicy::Xyce {
+        // Ordinary runs sample chronologically at the rising clock.
+        let (sampled_t, trigger_time) = if ctx.xyce_tff_step_sampling {
             (t, clk_transition_time.max(t_transition_time))
         } else if clk_changed
             && t_changed
@@ -3373,7 +3372,7 @@ mod tests {
     fn tff_samples_t_at_the_clock_even_when_both_cross_in_one_step() {
         // Clock rises through 1.8 V at 12 ns. T falls through 1 V or
         // rises through 1.8 V. Compare the scheduled output including
-        // the 20 ns propagation delay under each integration policy.
+        // the 20 ns propagation delay under both sampling conventions.
         for (start, finish, chronological, xyce) in [
             (3.0, 0.0, Some(32e-9), None),        // falls at 13 1/3 ns
             (2.0, 0.0, None, None),               // falls at 10 ns
@@ -3381,13 +3380,9 @@ mod tests {
             (0.0, 3.0, Some(32e-9), Some(32e-9)), // coincident rise
             (0.0, 4.0, Some(32e-9), Some(32e-9)), // rises at 9 ns
         ] {
-            for (policy, expected) in [
-                (TimestepPolicy::Native, chronological),
-                (TimestepPolicy::Ngspice, chronological),
-                (TimestepPolicy::Xyce, xyce),
-            ] {
+            for (archived, expected) in [(false, chronological), (true, xyce)] {
                 let mut ctx = context();
-                ctx.timestep_policy = policy;
+                ctx.xyce_tff_step_sampling = archived;
                 ctx.set_param("delay", 20e-9);
                 ctx.set_param("s0vhi", 1.8);
                 ctx.set_param("s1vlo", 1.0);
@@ -3408,7 +3403,7 @@ mod tests {
                 assert_eq!(
                     pending,
                     expected.map(|_| !initial),
-                    "{policy:?} T {start} -> {finish}"
+                    "archived={archived} T {start} -> {finish}"
                 );
                 if let Some(time) = expected {
                     assert!((ctx.state(STATE_PENDING_TIME) - time).abs() < 1e-20);

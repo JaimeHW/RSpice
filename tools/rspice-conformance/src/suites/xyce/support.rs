@@ -3901,6 +3901,9 @@ impl XyceTestRunner {
             // The input dialect alone still selects the ordinary SI constants.
             diode_constants: rspice_core::config::DiodeConstants::Spice3,
             gp_constants: rspice_core::config::JunctionConstants::Spice3,
+            // Archive the simulator's accepted-step sampling as well. A CLI
+            // selection of Xyce time control alone keeps ordered crossings.
+            xyce_tff_step_sampling: true,
             classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
             noise_reference: rspice_core::config::NoiseReference::AcOutput,
             mos_noise_model: rspice_core::config::MosNoiseModel::FixedCurrent,

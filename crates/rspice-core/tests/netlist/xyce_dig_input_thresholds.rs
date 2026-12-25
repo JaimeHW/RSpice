@@ -42,7 +42,7 @@ fn logic_level(voltage: f64) -> bool {
 }
 
 #[test]
-fn tff_shared_step_sampling_follows_the_controller_independently_of_the_input_dialect() {
+fn tff_shared_step_sampling_requires_explicit_archived_behavior() {
     use rspice_core::config::{NumericalPolicy, SimulationConfig, SpiceDialect};
 
     // DIGITAL/tff_unit_test.cir. At 2012 ns CLK rises through 1.8 V.
@@ -59,13 +59,16 @@ fn tff_shared_step_sampling_follows_the_controller_independently_of_the_input_di
         dig_card("xyce_d_tff", 1.8, 1.0)
     ))
     .unwrap();
-    for (policy, expected_q) in [
-        (NumericalPolicy::NATIVE, true),
-        (NumericalPolicy::XYCE, false),
+    for (policy, archived, expected_q) in [
+        (NumericalPolicy::NATIVE, false, true),
+        (NumericalPolicy::NGSPICE, false, true),
+        (NumericalPolicy::XYCE, false, true),
+        (NumericalPolicy::XYCE, true, false),
     ] {
         let run = Engine::new(SimulationConfig {
             spice_dialect: SpiceDialect::Xyce,
             numerical_policy: Some(policy),
+            xyce_tff_step_sampling: archived,
             ..Default::default()
         })
         .run_tran(&deck, 2.5e-6, 20e-9)
@@ -74,11 +77,15 @@ fn tff_shared_step_sampling_follows_the_controller_independently_of_the_input_di
         let qbar = run.try_voltage_waveform_named("qbar").unwrap();
         let before = run.time.partition_point(|&t| t < 2e-6) - 1;
         assert!(!logic_level(q[before]) && logic_level(qbar[before]));
-        assert_eq!(logic_level(*q.last().unwrap()), expected_q, "{policy:?}");
+        assert_eq!(
+            logic_level(*q.last().unwrap()),
+            expected_q,
+            "{policy:?}, archived={archived}"
+        );
         assert_eq!(
             logic_level(*qbar.last().unwrap()),
             !expected_q,
-            "{policy:?}"
+            "{policy:?}, archived={archived}"
         );
     }
 }

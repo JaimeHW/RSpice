@@ -4218,8 +4218,8 @@ impl XspiceInstance {
         self.context.set_digital_delay_type(digital_delay_type);
     }
 
-    pub(crate) fn set_timestep_policy(&mut self, policy: crate::config::TimestepPolicy) {
-        self.context.timestep_policy = policy;
+    pub(crate) fn set_xyce_tff_step_sampling(&mut self, enabled: bool) {
+        self.context.xyce_tff_step_sampling = enabled;
     }
 
     //=========================================================================

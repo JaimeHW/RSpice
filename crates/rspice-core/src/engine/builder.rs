@@ -12334,9 +12334,7 @@ impl Engine {
                     instance.set_temperature(self.config.temperature);
                     instance.set_ramptime(self.config.ramptime);
                     instance.set_digital_delay_type(self.config.digital_delay_type);
-                    instance.set_timestep_policy(
-                        self.config.resolved_transient_numerical_policy().timestep,
-                    );
+                    instance.set_xyce_tff_step_sampling(self.config.xyce_tff_step_sampling);
                     instance.set_resource_limits(self.config.resource_limits);
 
                     assign_xspice_output_branches(&mut circuit, &mut instance, &element.name)?;
