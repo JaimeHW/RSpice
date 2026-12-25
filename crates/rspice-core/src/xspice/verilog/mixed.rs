@@ -7158,7 +7158,7 @@ endmodule
             )
             .replace(
                 "q=1.0+d;",
-                "q=1.0+d; $bound_step(d ? 0.2n : 0.1n); $discontinuity(d);",
+                "q=1.0+d; $bound_step(d ? 0.2n : 0.1n); if (d==0) $discontinuity(0);",
             )
             .replace("I(p)<+", "@(timer(1n,2n)) timer_d=1.0+d; I(p)<+");
         for reverse in [false, true] {
