@@ -181,27 +181,65 @@ impl CircuitData {
         // A CSC slot is not an owner. The control derivative can be zero
         // at the starting bias and can share a slot with a capacitor.
         let mut feedback = vec![false; count];
-        let mut record = |column: usize, p: usize, n: usize| {
-            if let Some(i) = island_at(Some(column))
-                && [p, n]
-                    .into_iter()
-                    .filter_map(|node| node.checked_sub(1))
-                    .any(|row| positions.contains(&(row, column)))
-            {
-                feedback[i] = true;
-            }
-        };
         let g = &self.vccs;
-        for i in 0..g.node_pos.len() {
-            for ctrl in [g.ctrl_pos[i], g.ctrl_neg[i]] {
-                if ctrl != 0 {
-                    record(ctrl - 1, g.node_pos[i], g.node_neg[i]);
+        let currents = &self.behavioral_sources.current_sources;
+        if !g.node_pos.is_empty() || !currents.is_empty() {
+            // A drive and a sense port can close the same feedback loop
+            // through several capacitors or a series resistance. Follow
+            // those passive connections without joining unrelated sensors
+            // through the ground reference.
+            use super::resistor_conditioning::root;
+            let mut path: Vec<_> = (0..=self.num_nodes()).collect();
+            let links = self
+                .resistors
+                .stamps
+                .iter()
+                .map(|stamp| (stamp.pp.row, stamp.nn.row))
+                .chain(
+                    self.resistor_branches
+                        .node_pos
+                        .iter()
+                        .copied()
+                        .zip(self.resistor_branches.node_neg.iter().copied()),
+                )
+                .chain(
+                    plates
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| eligible[*i])
+                        .flat_map(|(_, edges)| {
+                            edges.iter().filter_map(|e| Some((e.near + 1, e.far? + 1)))
+                        }),
+                );
+            for (k, (p, n)) in links.enumerate() {
+                if k.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if p != 0 && n != 0 {
+                    let p = root(&mut path, p);
+                    let n = root(&mut path, n);
+                    path[p.max(n)] = p.min(n);
                 }
             }
-        }
-        for source in &self.behavioral_sources.current_sources {
-            for column in source.bound_solution_indices() {
-                record(column, source.node_pos, source.node_neg);
+            let mut record = |column: usize, p: usize, n: usize| {
+                if let Some(i) = island_at(Some(column)) {
+                    let sense = root(&mut path, column + 1);
+                    if root(&mut path, p) == sense || root(&mut path, n) == sense {
+                        feedback[i] = true;
+                    }
+                }
+            };
+            for i in 0..g.node_pos.len() {
+                for ctrl in [g.ctrl_pos[i], g.ctrl_neg[i]] {
+                    if ctrl != 0 {
+                        record(ctrl - 1, g.node_pos[i], g.node_neg[i]);
+                    }
+                }
+            }
+            for source in currents {
+                for column in source.bound_solution_indices() {
+                    record(column, source.node_pos, source.node_neg);
+                }
             }
         }
         // A short or a resistor promoted for accuracy has its own MNA
@@ -711,6 +749,26 @@ mod tests {
                 }
                 assert!((op.branch_current_named("V1").unwrap() + sign / 3.).abs() < 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn a_feedback_path_can_cross_multiple_passive_elements() {
+        for (path, expected) in [
+            ("C1 a x 1n\nR2 x out 1k", 1. / 3.),
+            ("C1 a x 1n\nR2 x out 1n", 1. / 3.),
+            ("C1 a x 1n\nC3 x out 1n", 1. / 4.),
+            ("C1 x out 1n\nR2 a x 1k", 1. / 3.),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "feedback\nV1 i 0 1\nR1 i a 1\n{path}\nC2 out 0 1n\nG1 a 0 out 0 1\n.end\n"
+            ))
+            .unwrap();
+            let op = Engine::default().run_dc_op(&deck).unwrap();
+            let out = op.try_voltage_named("out").unwrap();
+            let a = op.try_voltage_named("a").unwrap();
+            assert!((out - expected).abs() < 1e-9, "{path} {out}");
+            assert!((a + out - 1.).abs() < 1e-9, "{path} {a} {out}");
         }
     }
 
