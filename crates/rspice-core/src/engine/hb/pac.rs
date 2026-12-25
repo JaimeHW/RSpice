@@ -585,6 +585,11 @@ impl Engine {
                                     let mut voltage = solution[out * solve_count + band];
                                     if let Some(reference) = output_ref_idx {
                                         voltage -= solution[reference * solve_count + band];
+                                        if !voltage.re.is_finite() || !voltage.im.is_finite() {
+                                            return Err(AnalysisHbError::InvalidCircuit(format!(
+                                                "PAC differential output is non-representable at frequency {freq_idx}, output sideband {k}, input sideband {m}"
+                                            )));
+                                        }
                                     }
                                     if pass.compare {
                                         let prior = result.conversion_matrix.get(freq_idx, k, m)
