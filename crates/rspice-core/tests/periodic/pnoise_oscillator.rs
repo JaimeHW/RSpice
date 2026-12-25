@@ -208,6 +208,64 @@ fn integral_oscillator_noise_matches_radial_phase_diffusion() {
 }
 
 #[test]
+fn oscillator_flat_flicker_matches_doubling_thermal_noise() {
+    let run = |kf: f64, dtemp: f64| {
+        let deck = format!(
+            "* thermal oscillator
+L1 osc 0 1u
+C1 osc 0 1u
+R1 osc 0 RM 1k DTEMP={dtemp}
+.model RM R(KF={kf:e} AF=0 EF=0)
+B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)
+I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
+.end"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let engine = Engine::new(SimulationConfig::default());
+        let config = PssConfig::autonomous()
+            .with_period_guess(6.3e-6)
+            .with_tstab_periods(30)
+            .with_tolerance(1e-6)
+            .with_max_iterations(60);
+        let point = engine
+            .run_pss_operating_point_with_abort(&netlist, config.clone(), &NoAbort)
+            .unwrap();
+        let mut result = engine
+            .run_pnoise_oscillator_from_pss_with_abort(
+                &netlist,
+                config,
+                &[1e3, 1e4],
+                at("osc"),
+                &point,
+                &NoAbort,
+            )
+            .unwrap();
+        result.integrate_band().unwrap();
+        result
+    };
+    let baseline = run(0.0, 0.0);
+    for doubled in [run(4.0 * K_B * 300.15 / 1e3, 0.0), run(0.0, 300.15)] {
+        let gain_db = doubled.phase_noise_dbc[0] - baseline.phase_noise_dbc[0];
+        assert!(
+            (gain_db - 10.0 * 2.0_f64.log10()).abs() < 0.01,
+            "{gain_db} dB"
+        );
+        assert!((doubled.diffusion_constant / baseline.diffusion_constant - 2.0).abs() < 1e-6);
+        let ratio =
+            doubled.integrated_phase_noise.unwrap() / baseline.integrated_phase_noise.unwrap();
+        assert!((ratio - 2.0).abs() < 1e-6);
+        assert_eq!(doubled.phase_noise_contributors.len(), 1);
+        for (device, total) in doubled.phase_noise_contributors[0]
+            .1
+            .iter()
+            .zip(&doubled.phase_error_psd)
+        {
+            assert!((device / total - 1.0).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
 fn rlc_oscillator_phase_noise_matches_the_demir_constant() {
     // L = C = 1u (Z0 = 1 ohm, f0 = 159.155 kHz), tank R = 1k. The cubic
     // b-source restores the net -0.05 S small-signal startup conductance,

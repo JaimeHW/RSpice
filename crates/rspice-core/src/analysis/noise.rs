@@ -94,7 +94,8 @@ impl Bsim4FlickerNoise {
             electron_charge,
             ..
         } = constants;
-        if frequency <= 0.0
+        if frequency < 0.0
+            || (frequency == 0.0 && self.ef != 0.0)
             || self.cd == 0.0
             || self.leff <= 0.0
             || self.leff_noise <= 0.0
@@ -203,7 +204,8 @@ impl Bsim3FlickerNoise {
         constants: PhysicalConstants,
     ) -> Value {
         let electron_charge = constants.electron_charge;
-        if frequency <= 0.0
+        if frequency < 0.0
+            || (frequency == 0.0 && self.ef != 0.0)
             || self.cd == 0.0
             || self.leff <= 0.0
             || self.leff_noise <= 0.0
@@ -1066,14 +1068,16 @@ impl NoiseSource {
                 2.0 * self.physical_constants.electron_charge * self.parameter
             }
             NoiseSourceType::Flicker => {
-                if frequency > 0.0 {
+                // EF=0 is white even at DC. Use 1 Hz there so the scaled
+                // power-law fallback never needs to take log(0).
+                if frequency > 0.0 || (frequency == 0.0 && self.ef == 0.0) {
                     flicker_density(
                         self.parameter,
                         self.parameter_exponent,
                         self.current,
                         self.af,
                         self.ef,
-                        frequency,
+                        if self.ef == 0.0 { 1.0 } else { frequency },
                     )
                 } else {
                     0.0 // Avoid division by zero

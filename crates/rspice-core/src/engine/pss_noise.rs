@@ -936,7 +936,7 @@ impl Engine {
                 let projected = projection(source.node_pos, source.node_neg)?;
                 let source_temperature =
                     Self::elementary_noise_temperature(temperature, absolute_temperature);
-                if pss_noise_is_colored(source.noise_type) {
+                if pss_noise_is_colored(source) {
                     let amplitudes = evaluation_frequencies
                         .iter()
                         .map(|&frequency| {
@@ -1344,21 +1344,75 @@ impl From<&NoiseSource> for PssNoiseIdentity {
     }
 }
 
-fn pss_noise_is_colored(noise_type: NoiseSourceType) -> bool {
-    matches!(
-        noise_type,
+/// Classify the frequency law with the orbit state held fixed. A white
+/// source can have a time-varying amplitude or a signed projection whose
+/// mean vanishes. Its power must be averaged *after* squaring.
+fn pss_noise_is_colored(source: &NoiseSource) -> bool {
+    match source.noise_type {
         NoiseSourceType::Flicker
-            | NoiseSourceType::Burst
-            | NoiseSourceType::Table
-            | NoiseSourceType::Spectral
-            | NoiseSourceType::Bsim4Flicker
-            | NoiseSourceType::Bsim3Flicker
-    )
+        | NoiseSourceType::Bsim4Flicker
+        | NoiseSourceType::Bsim3Flicker => source.ef != 0.0,
+        NoiseSourceType::Burst => true,
+        NoiseSourceType::Table => source
+            .table
+            .as_ref()
+            .is_none_or(|table| table.0.windows(2).any(|pair| pair[0].1 != pair[1].1)),
+        NoiseSourceType::Spectral => source.spectrum.as_ref().is_none_or(|spectrum| {
+            spectrum.corner != 0.0
+                || spectrum
+                    .expression
+                    .instructions
+                    .iter()
+                    .any(|op| matches!(op, crate::expr::Instruction::PushFreq))
+        }),
+        NoiseSourceType::Thermal
+        | NoiseSourceType::Shot
+        | NoiseSourceType::White
+        | NoiseSourceType::Bsim4CorrelatedThermal => false,
+    }
 }
 
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+
+    #[test]
+    fn flat_laws_stay_white_at_zero_frequency_and_as_bias_varies() {
+        for current in [-3.0, 0.0, 2.0] {
+            let flat = NoiseSource::flicker_with_frequency_exponent(
+                "R".into(),
+                1,
+                0,
+                2.0,
+                2.0,
+                0.0,
+                current,
+            );
+            assert!(!pss_noise_is_colored(&flat));
+            assert_eq!(flat.spectral_density(0.0, 300.0), 2.0 * current * current);
+            assert_eq!(
+                flat.spectral_density(0.0, 300.0),
+                flat.spectral_density(2e9, 300.0)
+            );
+        }
+        let colored = NoiseSource::flicker_psd("R".into(), 1, 0, 2.0, 1.0);
+        assert!(pss_noise_is_colored(&colored));
+        assert_eq!(colored.spectral_density(0.0, 300.0), 0.0);
+        for log in [false, true] {
+            for middle in [3.0, 4.0] {
+                let table = NoiseSource::tabulated(
+                    "N".into(),
+                    1,
+                    0,
+                    2.0,
+                    vec![(1.0, 3.0), (100.0, middle), (1e8, 3.0)],
+                    log,
+                );
+                assert_eq!(pss_noise_is_colored(&table), middle != 3.0);
+                assert_eq!(table.spectral_density(0.0, 300.0), 6.0);
+            }
+        }
+    }
 
     #[test]
     fn oscillator_phase_error_keeps_diffusion_inside_voltage_linewidth() {
