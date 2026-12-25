@@ -5160,7 +5160,7 @@ mod tests {
 
     #[test]
     fn native_referral_scales_tiny_transfers_and_compatibility_uses_n_mingain() {
-        use crate::config::SpiceDialect::*;
+        use crate::config::SpiceDialect::{BestAvailable, Ngspice, Xyce};
         let transfer = |value, dialect| {
             Engine::noise_gain(crate::Complex64::new(value, 0.0), "VIN", 1.0e3, dialect)
         };
