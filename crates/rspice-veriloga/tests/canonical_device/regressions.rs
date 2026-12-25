@@ -29,3 +29,80 @@ fn analytic_current_and_slope_reach_the_solver() {
     );
     runtime_host::run_both("positive-receiver", &code);
 }
+
+#[test]
+fn ddx_uses_the_same_axis_in_predicates_reports_and_stamps() {
+    let code = host(
+        &[
+            (
+                "guard",
+                "analog if (ddx(V(x),V(0,x)) < -0.75) I(y)<+V(x); else I(y)<+2*V(x);",
+            ),
+            (
+                "named",
+                "branch (0,x) rev; analog if (ddx(V(x),V(rev)) < -0.75) I(y)<+V(x); else I(y)<+2*V(x);",
+            ),
+            (
+                "forward",
+                "analog if (ddx(V(x),V(x,0)) > 0.75) I(y)<+V(x); else I(y)<+2*V(x);",
+            ),
+            ("direct", "analog I(y)<+ddx(V(x),V(0,x))*V(x);"),
+            (
+                "report",
+                r#"(* units="S" *) real rev; (* units="S" *) real fwd; (* units="S" *) real diff; (* units="S" *) real nested;
+              analog begin
+                rev=ddx(V(x),V(0,x));
+                fwd=ddx(V(x),V(x,0));
+                diff=ddx(V(x,y),V(x,y));
+                nested=ddx(ddx(V(x)*V(x),V(x)),V(0,x));
+                I(y)<+V(x);
+              end"#,
+            ),
+        ],
+        r#"
+        check_stamp!(guard, 1.0, 1.0, 1.0);
+        check_stamp!(named, 1.0, 1.0, 1.0);
+        check_stamp!(forward, 1.0, 1.0, 1.0);
+        check_stamp!(direct, 1.0, -1.0, -1.0);
+        let mut i = report::Instance::new(&[1, 2]);
+        point(1.0, |ctx, s, _| {
+            i.stamp(ctx, s);
+            let mut out = [0.0; 4];
+            i.operating_point_outputs(ctx, &mut out);
+            assert_eq!(out, [-1., 1., 1., -2.]);
+        });
+        "#,
+    );
+    runtime_host::run("ddx-axes", &code);
+}
+
+#[test]
+fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
+    let code = host(
+        &[
+            ("square", "analog I(y)<+1e240*pow(1e120*V(x),-2.0);"),
+            (
+                "dsquare",
+                "analog I(y)<+ddx(1e240*pow(1e120*V(x),-2.0),V(x));",
+            ),
+            ("inverse", "analog I(y)<+1e160*pow(1e160*V(x),-1.0);"),
+            (
+                "fraction",
+                "parameter real b=-0.5; analog I(y)<+ddx(1e-100*pow(1e-200*V(x),b),V(x));",
+            ),
+            ("angle", "analog I(y)<+1e160*atan(1e160*V(x));"),
+            ("dangle", "analog I(y)<+ddx(1e160*atan(1e160*V(x)),V(x));"),
+        ],
+        r#"
+        for x in [-1., 1.] {
+            check_stamp!(square, x, 1.0, -2.0*x);
+            check_stamp!(dsquare, x, -2.0*x, 6.0);
+            check_stamp!(inverse, x, x, -1.0);
+            check_stamp!(angle, x, x*1e160*std::f64::consts::FRAC_PI_2, 1.0);
+            check_stamp!(dangle, x, 1.0, -2.0*x);
+        }
+        check_stamp!(fraction, 1.0, -0.5, 0.75);
+        "#,
+    );
+    runtime_host::run("scaled-slopes", &code);
+}
