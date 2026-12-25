@@ -1375,11 +1375,11 @@
     },
     "result_document": {
       "schema": "rspice-analysis-result",
-      "schema_version": 28
+      "schema_version": 29
     },
     "result_document_structure_blake3": {
       "ac": "9e599f8500df0569287402b23f21260e1199c3220331a5cb8e9eace6d29e6abf",
-      "noise": "006422820bb0e96d80e4231d1278865921140effe1db8f6a0de820bd5e43a1e6",
+      "noise": "270ded08380ef50211ee58acacddc66764ed8a972c1b9929abf57129d47569cb",
       "note": "BLAKE3 over each document's identity, descriptors, availability, units and payload shape, with every numeric value replaced by a placeholder: IEEE results are not bit-identical across targets, and this baseline is compared on all of them",
       "op": "2cd444d2ddacc505a1497b541af58551b4350e7aa951b23a8f6a53b27b9dfc5a",
       "tran": "bcd2874bed42768da26e9df1862443b29ae432fce16e62954e2c1c28a27f7156"
