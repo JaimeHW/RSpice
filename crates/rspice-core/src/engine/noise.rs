@@ -76,10 +76,6 @@ impl CircuitData {
     }
 }
 
-/// Compatibility floor for input referral. N_MINGAIN in
-/// ngspice-46 (`noisedef.h`) and Xyce 7.10, and the floor QSPICE applies.
-const MIN_NOISE_GAIN_SQUARED: Value = 1.0e-20;
-
 #[derive(Clone, Copy, Debug)]
 struct NoiseGain {
     magnitude: Value,
@@ -624,7 +620,7 @@ impl Engine {
         gain: Complex64,
         source_name: &str,
         frequency: Value,
-        dialect: crate::config::SpiceDialect,
+        gain_squared_floor: Value,
     ) -> Result<NoiseGain, SimulationError> {
         if !gain.re.is_finite() || !gain.im.is_finite() {
             return Err(SimulationError::Circuit(format!(
@@ -638,11 +634,7 @@ impl Engine {
                 "Input-referred noise gain squared overflowed for source '{source_name}' at {frequency} Hz"
             )));
         }
-        let divisor = if dialect == crate::config::SpiceDialect::BestAvailable {
-            squared
-        } else {
-            squared.max(MIN_NOISE_GAIN_SQUARED)
-        };
+        let divisor = squared.max(gain_squared_floor);
         Ok(NoiseGain { magnitude, divisor })
     }
 
@@ -3856,6 +3848,7 @@ impl Engine {
         // The observed AC phasors are independent of noise normalization.
         let ac_excitation_rhs = Self::build_ac_excitation_rhs(&circuit);
         let noise_reference = engine.config.noise_reference;
+        let gain_squared_floor = engine.config.resolved_noise_gain_squared_floor();
 
         // Solve one frequency using caller-owned workspaces. Keeping every
         // mutable cache/work vector explicit lets the sequential path reuse a
@@ -3979,7 +3972,7 @@ impl Engine {
                     gain,
                     input_source.unwrap_or("<unknown>"),
                     freq,
-                    engine.config.spice_dialect,
+                    gain_squared_floor,
                 )?
             } else {
                 NoiseGain {
@@ -5163,7 +5156,10 @@ mod tests {
     fn native_referral_scales_tiny_transfers_and_compatibility_uses_n_mingain() {
         use crate::config::SpiceDialect::{BestAvailable, Ngspice, Xyce};
         let transfer = |value, dialect| {
-            Engine::noise_gain(crate::Complex64::new(value, 0.0), "VIN", 1.0e3, dialect)
+            let floor = crate::SimulationConfig::default()
+                .with_spice_dialect(dialect)
+                .resolved_noise_gain_squared_floor();
+            Engine::noise_gain(crate::Complex64::new(value, 0.0), "VIN", 1.0e3, floor)
         };
         for gain in [0.0, 1e-200, 1e-11, 1e-10, 1e-9, 0.5] {
             assert_eq!(transfer(gain, BestAvailable).unwrap().divisor, gain * gain);

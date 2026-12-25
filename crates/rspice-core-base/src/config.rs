@@ -1527,6 +1527,17 @@ impl SimulationConfig {
         self.jfet_level2_model = JfetLevel2Model::DialectDefault;
     }
 
+    /// Minimum squared voltage gain for input-referred noise. Native
+    /// calculations preserve physical gain, including transfer nulls.
+    /// Compatibility runs use N_MINGAIN from ngspice-46 and Xyce 7.10.
+    #[must_use]
+    pub const fn resolved_noise_gain_squared_floor(&self) -> Value {
+        match self.spice_dialect {
+            SpiceDialect::BestAvailable => 0.0,
+            _ => 1.0e-20,
+        }
+    }
+
     /// Resolve the concrete evaluator for `NJF`/`PJF LEVEL=2`.
     pub fn resolved_jfet_level2_model(&self) -> JfetLevel2Model {
         match self.jfet_level2_model {
