@@ -410,12 +410,23 @@ const DIRECTIVE_DOCUMENTATION: &[(&str, &str)] = &[
 ];
 
 /// How each built-in is written and what it does (Verilog-AMS LRM 2.4,
-/// chapters 4 and 9). `None` arguments: written without parentheses.
+/// chapters 4 and 9, plus the 2023 math functions). A `None` argument
+/// list means the name is written without parentheses.
 const DOCUMENTATION: &[(&str, Option<&str>, &str)] = &[
     ("abs", Some("x"), "Absolute value."),
     ("sqrt", Some("x"), "Square root."),
     ("exp", Some("x"), "Exponential, e to the power x."),
+    (
+        "expm1",
+        Some("x"),
+        "Computes exp(x) − 1 accurately near x = 0.",
+    ),
     ("ln", Some("x"), "Natural logarithm."),
+    (
+        "ln1p",
+        Some("x"),
+        "Computes ln(1 + x) accurately near x = 0.",
+    ),
     ("log", Some("x"), "Base-10 logarithm."),
     ("log10", Some("x"), "Base-10 logarithm."),
     ("sin", Some("x"), "Sine of x radians."),
