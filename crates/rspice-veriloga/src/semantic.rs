@@ -5179,6 +5179,18 @@ impl SemanticAnalyzer {
                 match statement {
                     AnalyzedStatement::Task(_) => {}
                     AnalyzedStatement::Assignment(assignment) => {
+                        // The evaluator resets solver requests at every
+                        // entry and merges them explicitly across events.
+                        // Their values and single-use conversion temporaries
+                        // are never right-limit state. Retaining them here
+                        // can turn a consumed Newton hint into a physical
+                        // step or restore an expired bound at acceptance.
+                        if crate::analog_tasks::SIMULATOR_CONTROL_TASK_VARIABLES
+                            .contains(&assignment.target.as_str())
+                            || assignment.target.starts_with("$rspice$conversion_")
+                        {
+                            continue;
+                        }
                         if assignment.index.is_some() {
                             if let Some(array) = module.arrays.get(&assignment.target) {
                                 slots.extend(array.base..array.base.saturating_add(array.len));

@@ -33,6 +33,48 @@ endmodule
 "#;
 
 #[test]
+fn deferred_newton_hint_costs_one_extra_iteration_at_the_timer() {
+    for step_hint in [false, true] {
+        let cost = |retry: bool| {
+            let newton = if retry { "$discontinuity(-1);" } else { "" };
+            let transient = if step_hint { "$discontinuity(0);" } else { "" };
+            let model = write_model(
+                &format!("event_retry_{}_{retry}_{step_hint}.va", std::process::id()),
+                &format!(
+                    "module event_retry(p); inout p; electrical p;
+                         analog begin
+                            @(timer(1.0)) begin $bound_step(0.5); {newton} {transient} end
+                            I(p)<+V(p);
+                         end endmodule"
+                ),
+            );
+            let deck = Netlist::parse(&format!(
+                "event retry\nX1 out event_retry\nI1 0 out 1\n.va \"{model}\" event_retry\n.end\n"
+            ))
+            .unwrap();
+            let engine = Engine::new(SimulationConfig::default());
+            let result = engine.run_tran(&deck, 2.0, 0.25).unwrap();
+            let _ = std::fs::remove_file(model);
+            assert!(result.time.contains(&1.0));
+            let quality = engine.convergence_quality();
+            (
+                result.time,
+                quality.total_iterations,
+                quality.timestep_reductions,
+            )
+        };
+        let (points, iterations, reductions) = cost(false);
+        let (after, retried, rejected) = cost(true);
+        assert_eq!(
+            points, after,
+            "Newton-only effects do not introduce time points"
+        );
+        assert_eq!(retried, iterations + 1, "exactly one Newton retry");
+        assert_eq!(rejected, reductions);
+    }
+}
+
+#[test]
 fn a_timer_caps_exactly_the_outgoing_interval() {
     let model = write_model(
         &format!("event_cap_{}.va", std::process::id()),

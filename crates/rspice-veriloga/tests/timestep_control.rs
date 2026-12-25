@@ -233,6 +233,31 @@ fn failed_deferred_stamp_publishes_nothing_and_can_be_retried() {
 }
 
 #[test]
+fn solver_hints_do_not_create_a_physical_event_step() {
+    let mut device = compile_device(
+        "D",
+        "module hints(p,n); inout p,n; electrical p,n;
+         analog begin
+            @(timer(1.0)) begin $bound_step(V(p,n)/100.0); $discontinuity(-1); end
+            I(p,n)<+V(p,n);
+         end endmodule",
+    );
+    device.set_analysis_type(2);
+    stamp_once(&mut device, &[1.0]);
+    device.advance_state();
+    device.set_time(1.0);
+    device.set_timestep(1.0);
+    stamp_once(&mut device, &[1.0]);
+    assert!(!device.limiter_converged());
+    stamp_once(&mut device, &[1.0]);
+    assert!(device.limiter_converged());
+    device.advance_state();
+    assert_eq!(device.accepted_event_step(), None);
+    assert!(device.limiter_converged());
+    assert_eq!(device.try_transient_bound_step().unwrap(), Some(0.01));
+}
+
+#[test]
 fn deferred_newton_hint_requests_one_retry_per_trial_independent_of_transient_hint() {
     for extra in ["", "$discontinuity(0);"] {
         for stamp in [false, true] {
