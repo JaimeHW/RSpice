@@ -1005,6 +1005,78 @@ fn inverse_hyperbolic_denominator(
     emit(binary(CfgBinaryOp::Mul, below, above))
 }
 
+/// Only a differential probe with two independent terminals holds common
+/// mode fixed. A grounded probe moves its sole unknown by the full voltage.
+/// Apply weights before adding so two finite half-terms need not overflow.
+fn ddx_readback<B>(
+    builder: &mut B,
+    axis: CfgDdxAxis,
+    mut lookup: impl FnMut(&mut B, AdSeed) -> Option<ValueId>,
+    mut emit: impl FnMut(&mut B, CfgValueKind) -> ValueId,
+) -> ValueId {
+    let mut weighted = |seed, weight| {
+        let derivative = lookup(builder, seed)?;
+        Some(match weight {
+            1.0 => derivative,
+            -1.0 => emit(
+                builder,
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Neg,
+                    input: derivative,
+                },
+            ),
+            _ => {
+                let coefficient = emit(builder, CfgValueKind::RealConstant(weight));
+                emit(
+                    builder,
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::Mul,
+                        left: coefficient,
+                        right: derivative,
+                    },
+                )
+            }
+        })
+    };
+    let value = match axis {
+        CfgDdxAxis::Potential {
+            pos_node: Some(pos),
+            neg_node: Some(neg),
+        } if pos != neg => {
+            let pos = weighted(AdSeed::NodePotential(pos), 0.5);
+            let neg = weighted(AdSeed::NodePotential(neg), -0.5);
+            match (pos, neg) {
+                (Some(left), Some(right)) => Some(emit(
+                    builder,
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::Add,
+                        left,
+                        right,
+                    },
+                )),
+                (a, b) => a.or(b),
+            }
+        }
+        CfgDdxAxis::Potential {
+            pos_node: Some(pos),
+            ..
+        } => weighted(AdSeed::NodePotential(pos), 1.0),
+        CfgDdxAxis::Potential {
+            pos_node: None,
+            neg_node: Some(neg),
+        } => weighted(AdSeed::NodePotential(neg), -1.0),
+        CfgDdxAxis::Potential {
+            pos_node: None,
+            neg_node: None,
+        } => None,
+        CfgDdxAxis::BranchFlow { unknown, reversed } => weighted(
+            AdSeed::BranchUnknownFlow(unknown),
+            if reversed { -1.0 } else { 1.0 },
+        ),
+    };
+    value.unwrap_or_else(|| emit(builder, CfgValueKind::RealConstant(0.0)))
+}
+
 /// Between remainder discontinuities, d(a % b) = da - trunc(a/b) db.
 /// Express truncation using existing scalar operations, whose derivatives are
 /// zero. The two clipped terms also avoid infinity times a zero sign mask.
@@ -1237,67 +1309,15 @@ impl<'a> ScalarDdxBuilder<'a> {
     }
 
     fn resolve_ddx_kind(&mut self, value: ValueId, axis: CfgDdxAxis) -> CfgValueKind {
-        let components: Vec<(AdSeed, f64)> = match axis {
-            CfgDdxAxis::Potential {
-                pos_node: Some(pos),
-                neg_node: Some(neg),
-            } if pos != neg => vec![
-                (AdSeed::NodePotential(pos), 0.5),
-                (AdSeed::NodePotential(neg), -0.5),
-            ],
-            CfgDdxAxis::Potential {
-                pos_node: Some(pos),
-                neg_node: _,
-            } => vec![(AdSeed::NodePotential(pos), 1.0)],
-            CfgDdxAxis::Potential {
-                pos_node: None,
-                neg_node: Some(neg),
-            } => vec![(AdSeed::NodePotential(neg), -1.0)],
-            CfgDdxAxis::Potential {
-                pos_node: None,
-                neg_node: None,
-            } => Vec::new(),
-            CfgDdxAxis::BranchFlow { unknown, reversed } => vec![(
-                AdSeed::BranchUnknownFlow(unknown),
-                if reversed { -1.0 } else { 1.0 },
-            )],
-        };
-        let mut terms = Vec::with_capacity(components.len());
-        for (seed, coefficient) in components {
-            let Some(lane) = self.seed_indices.get(&seed).copied() else {
-                continue;
-            };
-            let Some(derivative) = self.derivative(value, lane) else {
-                continue;
-            };
-            let term = match coefficient {
-                1.0 => derivative,
-                -1.0 => self.push_unary(CfgUnaryOp::Neg, derivative),
-                coefficient => {
-                    let coefficient = self.constant(coefficient);
-                    self.push_binary(CfgBinaryOp::Mul, coefficient, derivative)
-                }
-            };
-            terms.push(term);
-        }
-        let derivative = match terms.as_slice() {
-            [] => CfgValueKind::RealConstant(0.0),
-            [only] => CfgValueKind::Binary {
-                op: CfgBinaryOp::Mul,
-                left: self.one,
-                right: *only,
+        let derivative = ddx_readback(
+            self,
+            axis,
+            |this, seed| {
+                let lane = *this.seed_indices.get(&seed)?;
+                this.derivative(value, lane)
             },
-            [left, right] => CfgValueKind::Binary {
-                op: CfgBinaryOp::Add,
-                left: *left,
-                right: *right,
-            },
-            _ => unreachable!("a ddx axis has at most two components"),
-        };
-        let derivative = match derivative {
-            CfgValueKind::RealConstant(value) => self.constant(value),
-            kind => self.push(CfgValueType::Real, kind),
-        };
+            |this, kind| this.push(CfgValueType::Real, kind),
+        );
         CfgValueKind::Binary {
             op: CfgBinaryOp::CheckedValue,
             left: value,
@@ -2636,61 +2656,12 @@ impl<'a> AdBuilder<'a> {
     ///
     /// A lane the value does not carry is a structural zero and folds away here.
     fn resolve_ddx(&mut self, result: ValueId, value: ValueId, axis: CfgDdxAxis) {
-        let kind = match axis {
-            CfgDdxAxis::Potential { pos_node, neg_node } => {
-                let positive = self.extract_lane(value, pos_node.map(AdSeed::NodePotential));
-                let negative = self.extract_lane(value, neg_node.map(AdSeed::NodePotential));
-                if neg_node.is_some() {
-                    match (positive, negative) {
-                        (None, None) => CfgValueKind::RealConstant(0.0),
-                        (positive, negative) => {
-                            let positive = positive.unwrap_or_else(|| self.constant(0.0));
-                            let negative = negative.unwrap_or_else(|| self.constant(0.0));
-                            let difference = self.push(
-                                CfgValueType::Real,
-                                CfgValueKind::Binary {
-                                    op: CfgBinaryOp::Sub,
-                                    left: positive,
-                                    right: negative,
-                                },
-                            );
-                            CfgValueKind::Binary {
-                                op: CfgBinaryOp::Mul,
-                                left: self.constant(0.5),
-                                right: difference,
-                            }
-                        }
-                    }
-                } else {
-                    match positive {
-                        Some(positive) => CfgValueKind::Binary {
-                            op: CfgBinaryOp::Mul,
-                            left: self.one,
-                            right: positive,
-                        },
-                        None => CfgValueKind::RealConstant(0.0),
-                    }
-                }
-            }
-            CfgDdxAxis::BranchFlow { unknown, reversed } => {
-                match self.extract_lane(value, Some(AdSeed::BranchUnknownFlow(unknown))) {
-                    Some(derivative) if reversed => CfgValueKind::Unary {
-                        op: CfgUnaryOp::Neg,
-                        input: derivative,
-                    },
-                    Some(derivative) => CfgValueKind::Binary {
-                        op: CfgBinaryOp::Mul,
-                        left: self.one,
-                        right: derivative,
-                    },
-                    None => CfgValueKind::RealConstant(0.0),
-                }
-            }
-        };
-        let derivative = match kind {
-            CfgValueKind::RealConstant(value) => self.constant(value),
-            kind => self.push(CfgValueType::Real, kind),
-        };
+        let derivative = ddx_readback(
+            self,
+            axis,
+            |this, seed| this.extract_lane(value, seed),
+            |this, kind| this.push(CfgValueType::Real, kind),
+        );
         self.values[usize::from(result)].kind = CfgValueKind::Binary {
             op: CfgBinaryOp::CheckedValue,
             left: value,
@@ -2699,8 +2670,7 @@ impl<'a> AdBuilder<'a> {
     }
 
     /// The scalar partial of `value` with respect to one solver unknown.
-    fn extract_lane(&mut self, value: ValueId, seed: Option<AdSeed>) -> Option<ValueId> {
-        let seed = seed?;
+    fn extract_lane(&mut self, value: ValueId, seed: AdSeed) -> Option<ValueId> {
         let lane = self.lanes.iter().position(|candidate| *candidate == seed)?;
         let lane = u32::try_from(lane).ok()?;
         let array = self.derivatives[usize::from(value)]?;
