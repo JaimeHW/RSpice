@@ -485,7 +485,13 @@ impl Engine {
         };
         if self.tries_zero_dc_nodal_floor(circuit) {
             loop {
-                assemble(circuit, matrix, &mut rhs, 0.0)?;
+                // Mark this assembly just like the nonlinear bias attempt.
+                // Extra rounding protection for open resistive islands
+                // belongs to the bias only, never the transient companion.
+                circuit.zero_dc_nodal_floor = true;
+                let assembled = assemble(circuit, matrix, &mut rhs, 0.0);
+                circuit.zero_dc_nodal_floor = false;
+                assembled?;
                 let direct_result = matrix.solve(&rhs);
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
@@ -1902,7 +1908,7 @@ impl Engine {
             // of the group's potentials must be in the nullspace, including
             // all external equations (feedback may set its common mode).
             // Test the grouped column sums in one pass over the CSC entries.
-            let mut products = std::collections::HashMap::new();
+            let mut products = rustc_hash::FxHashMap::default();
             let mut free = vec![true; circuit.dc_floating_component_nodes.len()];
             for (row, column, value) in matrix.stored_entries() {
                 if value != 0.
@@ -2001,13 +2007,28 @@ impl Engine {
             .settled_compact_model_private_nodes
             .as_deref()
             .unwrap_or_default();
-        (0..circuit.num_nodes().min(circuit.matrix_size()))
+        if circuit.dc_floating_component_nodes.is_empty() {
+            return Vec::new();
+        }
+        let count = circuit.num_nodes().min(circuit.matrix_size());
+        // Thousands of capacitor plates can already have a local hold
+        // by the time transient startup asks for the remaining rows.
+        let mut skipped = vec![false; count];
+        for row in settled
+            .iter()
+            .filter_map(|node| node.checked_sub(1))
+            .chain(circuit.dc_floor_held_nodes.iter().copied())
+        {
+            if row < count {
+                skipped[row] = true;
+            }
+        }
+        (0..count)
             .filter(|&row| {
-                circuit.receives_nodal_gmin(row)
+                !skipped[row]
+                    && circuit.receives_nodal_gmin(row)
                     && circuit.dc_floating_component_for_matrix_row(row).is_some()
                     && circuit.event_only_net_kind(row + 1).is_none()
-                    && !settled.contains(&(row + 1))
-                    && !circuit.dc_floor_held_nodes.contains(&row)
             })
             .collect()
     }

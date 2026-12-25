@@ -385,9 +385,9 @@ impl Engine {
                 if !circuit.is_non_electrical_state_matrix_index(row) {
                     *value -= gmin_floor * solution[row];
                 }
-                if circuit.dc_floor_held_nodes.contains(&row) {
-                    *value -= held_gmin * solution[row];
-                }
+            }
+            for &row in &circuit.dc_floor_held_nodes {
+                conditioned_rhs[row] -= held_gmin * solution[row];
             }
             conditioned_rhs.as_slice()
         } else {
