@@ -124,7 +124,7 @@ How each analysis is requested from a deck or from `rspice run`:
 | Envelope | `.ENVELOPE` | Envelope continuation over a preceding `.HB` |
 | Periodic steady state | `.PSS`, `--pss-freq` | Shooting method; driven or autonomous |
 | Periodic AC, transfer function and noise | `.PAC`, `.PXF`, `.PNOISE` | Linearized around the preceding `.PSS` or `.HB`; phase noise by Floquet projection, PPV for oscillators |
-| Periodic stability | `.PSTB` | Floquet multipliers of a shooting `.PSS` |
+| Periodic stability | `.PSTB` | Loop gain, crossover frequencies and margins around a shooting `.PSS` |
 | Quasi-periodic | `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | Multi-tone steady state and its small-signal analyses |
 | Periodic S-parameters, HB S-parameters, HB noise | Configured studies | `rspice study` and the application |
 | Optimization | Configured studies | `rspice study` and the application |
@@ -137,6 +137,24 @@ is decided before any solver work, from one table in the engine indexed by
 analysis and by the families of instances the circuit holds. A deck that asks
 for something this build does not formulate is refused by name, with the
 analysis, the instance and the reason, rather than approximated.
+
+A shooting `.PSS` reports Floquet stability for the orbit. To measure loop
+gain and margins, place a 0 V voltage source in the feedback path and name
+it in a `.PSTB` sweep. This loop crosses unity near 1.732 kHz with a phase
+margin of 120 degrees.
+
+```spice
+* Periodic loop gain
+E1 eo 0 ctrl 0 -2
+Vprobe eo x 0
+R1 x ctrl 1k
+C1 ctrl 0 159.154943091895n
+Vp pump 0 SIN(0 1 10meg)
+Rp pump 0 1k
+.PSS FUND=10meg HARMS=4 POINTS=64
+.PSTB DEC 40 1 1meg PROBE=Vprobe
+.end
+```
 
 ## Devices
 

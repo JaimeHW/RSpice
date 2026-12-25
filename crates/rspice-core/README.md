@@ -148,7 +148,7 @@ with a source-located error rather than parsed and dropped.
 .PAC    DEC|LIN|OCT <np> <fstart> <fstop> KEY=VALUE ...
 .PXF    DEC|LIN|OCT <np> <fstart> <fstop> KEY=VALUE ...
 .PNOISE DEC|LIN|OCT <np> <fstart> <fstop> KEY=VALUE ...
-.PSTB PROBE=<instance> [KEY=VALUE ...]
+.PSTB   DEC|LIN|OCT <np> <fstart> <fstop> PROBE=<instance> [KEY=VALUE ...]
 .ENVELOPE TSTOP=<t> [MAXSTEP=<t>] [FREEZE=(<source>[,<source>...])]
 ```
 
@@ -158,7 +158,7 @@ with a source-located error rather than parsed and dropped.
 | `.PAC` | `INPUT` and `OUT` (required), `MAXSIDEBAND`, `SIDEBANDMIN`, `SIDEBANDMAX`, `RELTOL`, `ABSTOL`, `PACMAG`, `INCLUDEDC`, `FROM` |
 | `.PXF` | `INPUT` and `OUT` (required), `INPUTSIDEBAND`, `OUTSIDEBAND`, `MAXSIDEBAND`, `RELTOL`, `ABSTOL`, `FROM` |
 | `.PNOISE` | `OUT` (required), `INPUT`, `MAXSIDEBAND`, `INPUTSIDEBAND`, `OUTSIDEBAND`, `NOISEREF`, `INTEGRATEDNOISE`, `NOISESUMMARY`, `FROM`; sampling controls `SAMPLING`, `SAMPLEPHASE`, `REFOUT`, `PERIODS`, `THRESHOLD`, `DIRECTION`, `OCCURRENCE`, `PHASETOL`, `MINSLEW`, and the `REF`-prefixed forms of the last five |
-| `.PSTB` | `PROBE` (required), `MAXHARM`, `STABILITYTHRESHOLD`, `DETECTSUBHARMONICS` |
+| `.PSTB` | `PROBE` (required), `PROBE2`, `LOOP`, `NYQUIST`, `LOOPGAIN` |
 | `.ENVELOPE` | `TSTOP` (required), `MAXSTEP`, `FREEZE` |
 
 The positional `.PSS` form is ngspice's oscillator card. Its fields bind
@@ -166,6 +166,24 @@ The positional `.PSS` form is ngspice's oscillator card. Its fields bind
 `MAXITER`, and ngspice's trailing `steadycoeff` and `uic` are refused.
 `FROM=PSS|HB` names the carrier a dependent card linearizes; `.PSTB` reads a
 shooting `.PSS` and takes none.
+
+A shooting `.PSS` reports Floquet stability for the orbit. To measure loop
+gain and margins, place a 0 V voltage source in the feedback path and name
+it in a `.PSTB` sweep. This loop crosses unity near 1.732 kHz with a phase
+margin of 120 degrees.
+
+```spice
+* Periodic loop gain
+E1 eo 0 ctrl 0 -2
+Vprobe eo x 0
+R1 x ctrl 1k
+C1 ctrl 0 159.154943091895n
+Vp pump 0 SIN(0 1 10meg)
+Rp pump 0 1k
+.PSS FUND=10meg HARMS=4 POINTS=64
+.PSTB DEC 40 1 1meg PROBE=Vprobe
+.end
+```
 
 ## Boundaries
 
