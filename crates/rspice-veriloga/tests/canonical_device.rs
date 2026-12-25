@@ -24,12 +24,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[path = "canonical_device/filter_cases.rs"]
 mod filter_cases;
-#[path = "canonical_device/regressions.rs"]
-mod regressions;
 #[path = "support/portable_math.rs"]
 mod portable_math;
 #[path = "support/portable_vectors.rs"]
 mod portable_vectors;
+#[path = "canonical_device/regressions.rs"]
+mod regressions;
 #[path = "canonical_device/runtime_host.rs"]
 mod runtime_host;
 mod support;
