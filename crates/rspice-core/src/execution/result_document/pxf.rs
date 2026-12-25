@@ -34,15 +34,15 @@ pub(super) fn validate(
     // Negating the nonnegative depth is safe, including i32::MAX. In contrast,
     // saturating_abs would admit i32::MIN into that symmetric span.
     let span = -payload.max_sideband..=payload.max_sideband;
-    if let Some(solve) = payload.conversion_solve {
-        solve
-            .validate(-payload.max_sideband, payload.max_sideband)
-            .map_err(malformed)?;
-    }
     if !span.contains(&payload.input_sideband) || !span.contains(&payload.output_sideband) {
         return Err(malformed(
             "conversion path is outside the analyzed sideband span",
         ));
+    }
+    if let Some(solve) = payload.conversion_solve {
+        solve
+            .validate(-payload.max_sideband, payload.max_sideband)
+            .map_err(malformed)?;
     }
     let [axis] = document.axes.as_slice() else {
         return Err(malformed(
