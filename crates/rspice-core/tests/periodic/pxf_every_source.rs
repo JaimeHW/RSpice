@@ -525,6 +525,83 @@ fn an_ideal_multiplier_reads_each_source_in_closed_form() {
     );
 }
 
+fn check_multistage_conversion(network: &str, depth: i32, harmonics: usize, expected: f64) {
+    let netlist = deck(&format!(
+        "* multistage conversion\nvin rf 0 0\nvlo lo 0 sin(0 1 1meg)\n{network}\nrl out 0 50\n\
+         .pxf lin 2 10k 20k out=v(out) sources=(vin) maxsideband={depth} {CARD_TOLERANCES}\n\
+         .pxf lin 2 10k 20k out=v(out) input=vin inputsideband=0 outsideband=0 \
+             maxsideband={depth} {CARD_TOLERANCES}\n"
+    ));
+    let carrier = steady_state(&netlist, harmonics);
+    let every = solved(&netlist, &carrier, &card(&netlist));
+    let Some(AnalysisCommand::Pxf(single)) = netlist.analyses.last() else {
+        panic!("expected a scalar transfer card")
+    };
+    let engine = Engine::default();
+    let scalar = engine
+        .run_pxf_card_from_hb_with_abort(&netlist, single, &carrier.operating_point, &NoAbort)
+        .unwrap();
+    let forward = engine
+        .run_pac_from_hb_with_abort(
+            &netlist,
+            PacConfig::from(single.as_ref()),
+            &carrier.operating_point,
+            &NoAbort,
+        )
+        .unwrap()
+        .result;
+    assert_eq!(every.sidebands, (-depth..=depth).collect::<Vec<_>>());
+    assert!(every.solved_sideband_max - every.solved_sideband_min <= harmonics as i32);
+    for point in 0..2 {
+        for value in [
+            transfer(&every, point, "vin", 0),
+            scalar.points[point].transfer,
+            forward.conversion_matrix.get(point, 0, 0).unwrap(),
+        ] {
+            assert!(
+                (value - expected).norm() < 1e-9,
+                "depth {depth}, point {point}, transfer {value}, expected {expected} for {network}"
+            );
+        }
+    }
+}
+
+#[test]
+fn multistage_conversion_includes_paths_that_leave_and_return_to_the_reported_bands() {
+    // The DC coefficient of sin(t)^(2n) is C(2n,n) / 4^n.
+    let mut chain = String::new();
+    let mut input = "rf".to_string();
+    for stage in 1..=8 {
+        chain.push_str(&format!("b{stage} n{stage} 0 v=v({input})*v(lo)\n"));
+        input = format!("n{stage}");
+        let expected = match stage {
+            4 => 3.0 / 8.0,
+            6 => 5.0 / 16.0,
+            8 => 35.0 / 128.0,
+            _ => continue,
+        };
+        let network = format!("{chain}bout out 0 v=v({input})");
+        for depth in [0, 1] {
+            check_multistage_conversion(&network, depth, 10, expected);
+        }
+    }
+    check_multistage_conversion(
+        &format!("{chain}bout out 0 v=v(n8)-0.2734375*v(rf)"),
+        0,
+        10,
+        0.0,
+    );
+}
+
+#[test]
+fn multistage_conversion_resolves_feedback_against_the_full_window_and_closed_form() {
+    // The mean of 1 / (1 - a sin(t)) is 1 / sqrt(1 - a²).
+    let feedback = "bmix mix 0 v=0.5*v(lo)*v(out)\nbout out 0 v=v(rf)+v(mix)";
+    for depth in [0, 10] {
+        check_multistage_conversion(feedback, depth, 20, 2.0 / 3.0_f64.sqrt());
+    }
+}
+
 /// A level-1 MOS held in saturation is an exact square law: through a drain
 /// resistor R the gate hears sideband 0 as `-R*KP*(W/L)*(VB - VTO)` and
 /// sidebands +1 and -1 as `+/- R*KP*(W/L)*A/(2j)`, the RF and LO sources

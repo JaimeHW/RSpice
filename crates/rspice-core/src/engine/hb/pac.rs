@@ -179,9 +179,7 @@ impl Engine {
             state,
             node_names,
             branch_names,
-            lifted_unknowns,
-            solve_sideband_min,
-            solve_sideband_max,
+            sweep,
             ..
         } = self.prepare_periodic_ac(
             netlist,
@@ -193,21 +191,6 @@ impl Engine {
         let num_nodes = node_names.len();
         let branch_count = branch_names.len();
         let sideband_count = config.num_sidebands();
-        // The solve window holds the asked sidebands `lead` rows into each
-        // unknown's block of it.
-        let (solve_count, lead) = match (
-            usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1),
-            usize::try_from(i64::from(config.sideband_min) - i64::from(solve_sideband_min)),
-        ) {
-            (Ok(count), Ok(lead)) if lead + sideband_count <= count => (count, lead),
-            _ => {
-                return Err(SimulationError::Circuit(format!(
-                    "PAC solve window {solve_sideband_min} to {solve_sideband_max} does not hold \
-                     the reported sidebands {} to {}",
-                    config.sideband_min, config.sideband_max
-                )));
-            }
-        };
 
         // Resolve the named source to an exact unit small-signal excitation.
         let input_port = Self::pac_input_port(&circuit, &input_name, num_nodes)?;
@@ -350,206 +333,142 @@ impl Engine {
             branch_excitations.push(branch_voltage.as_slice());
         }
 
-        for freq_idx in 0..result.frequencies.len() {
-            let offset = result.frequencies[freq_idx];
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            let mut published = 0;
-            solver
-                .solve_periodic_ac_each_with_branch_voltages(
-                    &state,
-                    PeriodicSidebandWindow {
-                        offset_hz: offset,
-                        sideband_min: solve_sideband_min,
-                        sideband_max: solve_sideband_max,
-                    },
-                    &excitations,
-                    &branch_excitations,
-                    |col, solution| {
-                        if abort.is_aborted() {
-                            return Err(AnalysisHbError::Aborted);
-                        }
-                        if solution.len() != lifted_unknowns {
-                            return Err(AnalysisHbError::InvalidCircuit(format!(
-                                "PAC solver returned {} values for a {lifted_unknowns}-value lifted MNA system",
-                                solution.len()
-                            )));
-                        }
-                        if let Some((index, value)) = solution
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .find(|(_, value)| !value.re.is_finite() || !value.im.is_finite())
-                        {
-                            return Err(AnalysisHbError::InvalidCircuit(format!(
-                                "PAC solver returned a non-finite value at lifted MNA index {index} ({:+.6e}{:+.6e}j)",
-                                value.re, value.im
-                            )));
-                        }
-                        let m = excitations.get(col).ok_or_else(|| {
-                            AnalysisHbError::InvalidCircuit(format!(
-                                "PAC returned unexpected excitation column {col}"
-                            ))
-                        })?.sideband;
-                        if col != published {
-                            return Err(AnalysisHbError::InvalidCircuit(format!(
-                                "PAC expected excitation column {published}, got {col}"
-                            )));
-                        }
-                        if m == 0 {
-                            for k_idx in 0..sideband_count {
-                                let k = i64::from(config.sideband_min)
-                                    .checked_add(i64::try_from(k_idx).map_err(|_| {
-                                        AnalysisHbError::InvalidCircuit(
-                                            "PAC sideband offset exceeds i64".to_string(),
-                                        )
-                                    })?)
-                                    .and_then(|value| i32::try_from(value).ok())
-                                    .ok_or_else(|| {
-                                        AnalysisHbError::InvalidCircuit(
-                                            "PAC sideband index exceeds i32".to_string(),
-                                        )
-                                    })?;
-                                let data = result
-                                    .get_sideband_data_mut(freq_idx, k)
-                                    .ok_or_else(|| {
+        sweep.run(self, &config, |pass| {
+            let (solve_sideband_min, solve_sideband_max) = pass.bounds;
+            let (solve_count, lifted_unknowns) = (pass.count, pass.lifted_unknowns);
+            let lead = usize::try_from(i64::from(config.sideband_min) - i64::from(solve_sideband_min))
+                .ok().filter(|&lead| lead + sideband_count <= solve_count)
+                .ok_or_else(|| SimulationError::Circuit(format!(
+                    "PAC solve window {solve_sideband_min} to {solve_sideband_max} does not hold the reported sidebands {} to {}",
+                    config.sideband_min, config.sideband_max
+                )))?;
+            for freq_idx in 0..result.frequencies.len() {
+                let offset = result.frequencies[freq_idx];
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let mut published = 0;
+                solver
+                    .solve_periodic_ac_each_with_branch_voltages(
+                        &state,
+                        PeriodicSidebandWindow {
+                            offset_hz: offset,
+                            sideband_min: solve_sideband_min,
+                            sideband_max: solve_sideband_max,
+                        },
+                        &excitations,
+                        &branch_excitations,
+                        |col, solution| {
+                            if abort.is_aborted() {
+                                return Err(AnalysisHbError::Aborted);
+                            }
+                            if solution.len() != lifted_unknowns {
+                                return Err(AnalysisHbError::InvalidCircuit(format!(
+                                    "PAC solver returned {} values for a {lifted_unknowns}-value lifted MNA system",
+                                    solution.len()
+                                )));
+                            }
+                            if let Some((index, value)) = solution
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .find(|(_, value)| !value.re.is_finite() || !value.im.is_finite())
+                            {
+                                return Err(AnalysisHbError::InvalidCircuit(format!(
+                                    "PAC solver returned a non-finite value at lifted MNA index {index} ({:+.6e}{:+.6e}j)",
+                                    value.re, value.im
+                                )));
+                            }
+                            pass.inspect(&solution);
+                            let m = excitations.get(col).ok_or_else(|| {
+                                AnalysisHbError::InvalidCircuit(format!(
+                                    "PAC returned unexpected excitation column {col}"
+                                ))
+                            })?.sideband;
+                            if col != published {
+                                return Err(AnalysisHbError::InvalidCircuit(format!(
+                                    "PAC expected excitation column {published}, got {col}"
+                                )));
+                            }
+                            for (k_idx, k) in reported.clone().enumerate() {
+                                let band = lead + k_idx;
+                                if m == 0 {
+                                    let data = result.get_sideband_data_mut(freq_idx, k).ok_or_else(|| {
                                         AnalysisHbError::InvalidCircuit(format!(
                                             "PAC result is missing frequency {freq_idx}, sideband {k}"
                                         ))
                                     })?;
-                                if data.node_voltages.len() != num_nodes
-                                    || data.branch_currents.len() != branch_count
-                                {
-                                    return Err(AnalysisHbError::InvalidCircuit(format!(
-                                        "PAC sideband result cardinality differs at frequency {freq_idx}, sideband {k}: {} nodes/{} branches; expected {num_nodes}/{branch_count}",
-                                        data.node_voltages.len(),
-                                        data.branch_currents.len()
-                                    )));
+                                    if data.node_voltages.len() != num_nodes
+                                        || data.branch_currents.len() != branch_count
+                                        || num_nodes + branch_count > solution.len() / solve_count
+                                    {
+                                        return Err(AnalysisHbError::InvalidCircuit(format!(
+                                            "PAC spectrum shape differs at frequency {freq_idx}, sideband {k}"
+                                        )));
+                                    }
+                                    // Physical branches immediately follow nodes. Auxiliary
+                                    // equation coordinates are left in the solver.
+                                    let entries = data.node_voltages.iter_mut()
+                                        .chain(&mut data.branch_currents);
+                                    for (slot, row) in entries.zip(solution.chunks_exact(solve_count)) {
+                                        pass.observe(*slot, row[band]);
+                                        *slot = row[band];
+                                    }
                                 }
-                                for node in 0..num_nodes {
-                                    let index = node
-                                        .checked_mul(solve_count)
-                                        .and_then(|row| row.checked_add(lead + k_idx))
-                                        .ok_or_else(|| {
-                                            AnalysisHbError::InvalidCircuit(
-                                                "PAC node-spectrum index overflows usize"
-                                                    .to_string(),
-                                            )
-                                        })?;
-                                    let value = *solution.get(index).ok_or_else(|| {
-                                        AnalysisHbError::InvalidCircuit(format!(
-                                            "PAC solution is missing node {node}, sideband {k}"
-                                        ))
-                                    })?;
-                                    data.set_voltage(node, value).map_err(|error| {
-                                        AnalysisHbError::InvalidCircuit(format!(
-                                            "PAC node-spectrum publication failed: {error}"
-                                        ))
-                                    })?;
-                                }
-                                for branch in 0..branch_count {
-                                    let row = num_nodes.checked_add(branch).ok_or_else(|| {
-                                        AnalysisHbError::InvalidCircuit(
-                                            "PAC branch-row index overflows usize".to_string(),
-                                        )
-                                    })?;
-                                    let index = row
-                                        .checked_mul(solve_count)
-                                        .and_then(|row| row.checked_add(lead + k_idx))
-                                        .ok_or_else(|| {
-                                            AnalysisHbError::InvalidCircuit(
-                                                "PAC branch-spectrum index overflows usize"
-                                                    .to_string(),
-                                            )
-                                        })?;
-                                    let value = *solution.get(index).ok_or_else(|| {
-                                        AnalysisHbError::InvalidCircuit(format!(
-                                            "PAC solution is missing branch {branch}, sideband {k}"
-                                        ))
-                                    })?;
-                                    data.set_current(branch, value).map_err(|error| {
-                                        AnalysisHbError::InvalidCircuit(format!(
-                                            "PAC branch-spectrum publication failed: {error}"
-                                        ))
-                                    })?;
-                                }
-                            }
-                        }
-
-                        if let Some(out) = output_idx && reported.contains(&m) {
-                            for k_idx in 0..sideband_count {
-                                let k = i64::from(config.sideband_min)
-                                    .checked_add(i64::try_from(k_idx).map_err(|_| {
-                                        AnalysisHbError::InvalidCircuit(
-                                            "PAC sideband offset exceeds i64".to_string(),
-                                        )
-                                    })?)
-                                    .and_then(|value| i32::try_from(value).ok())
-                                    .ok_or_else(|| {
-                                        AnalysisHbError::InvalidCircuit(
-                                            "PAC sideband index exceeds i32".to_string(),
-                                        )
-                                    })?;
-                                let output = solution[out * solve_count + lead + k_idx];
-                                let output_voltage = if let Some(reference) = output_ref_idx {
-                                    output - solution[reference * solve_count + lead + k_idx]
-                                } else {
-                                    output
-                                };
-                                if !output_voltage.re.is_finite()
-                                    || !output_voltage.im.is_finite()
-                                {
-                                    return Err(AnalysisHbError::InvalidCircuit(format!(
-                                        "PAC differential output is non-representable at offset {offset:.6e} Hz, input sideband {m}, output sideband {k}"
-                                    )));
-                                }
-                                result
-                                    .conversion_matrix
-                                    .set(freq_idx, k, m, output_voltage)
-                                    .map_err(|error| {
-                                        AnalysisHbError::InvalidCircuit(format!(
+                                if let Some(out) = output_idx && reported.contains(&m) {
+                                    let mut voltage = solution[out * solve_count + band];
+                                    if let Some(reference) = output_ref_idx {
+                                        voltage -= solution[reference * solve_count + band];
+                                    }
+                                    if pass.compare {
+                                        let prior = result.conversion_matrix.get(freq_idx, k, m)
+                                            .map_err(|error| AnalysisHbError::InvalidCircuit(error.to_string()))?;
+                                        pass.observe(prior, voltage);
+                                    }
+                                    result.conversion_matrix.set(freq_idx, k, m, voltage)
+                                        .map_err(|error| AnalysisHbError::InvalidCircuit(format!(
                                             "PAC conversion publication failed: {error}"
-                                        ))
-                                    })?;
+                                        )))?;
+                                }
                             }
-                        }
-                        published += 1;
-                        if abort.is_aborted() {
-                            return Err(AnalysisHbError::Aborted);
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|error| match error {
-                    AnalysisHbError::Aborted => SimulationError::Aborted,
-                    error => SimulationError::Circuit(
-                        matches!(error, AnalysisHbError::SingularMatrix)
-                            .then(|| {
-                                circuit.translated_transfer_on(
-                                    (solve_sideband_min..=solve_sideband_max).map(|sideband| {
-                                        offset + f64::from(sideband) * config.fundamental_freq
-                                    }),
-                                    "small-signal",
-                                )
-                            })
-                            .flatten()
-                            .unwrap_or_else(|| {
-                                format!("PAC solve failed at offset {offset:.6e} Hz: {error}")
-                            }),
-                    ),
-                })?;
+                            published += 1;
+                            if abort.is_aborted() {
+                                return Err(AnalysisHbError::Aborted);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(|error| match error {
+                        AnalysisHbError::Aborted => SimulationError::Aborted,
+                        error => SimulationError::Circuit(
+                            matches!(error, AnalysisHbError::SingularMatrix)
+                                .then(|| {
+                                    circuit.translated_transfer_on(
+                                        (solve_sideband_min..=solve_sideband_max).map(|sideband| {
+                                            offset + f64::from(sideband) * config.fundamental_freq
+                                        }),
+                                        "small-signal",
+                                    )
+                                })
+                                .flatten()
+                                .unwrap_or_else(|| {
+                                    format!("PAC solve failed at offset {offset:.6e} Hz: {error}")
+                                }),
+                        ),
+                    })?;
 
-            if published != excitation_count {
-                return Err(SimulationError::Circuit(format!(
-                    "PAC published {published} of {excitation_count} excitation columns at {offset:.6e} Hz"
-                )));
+                if published != excitation_count {
+                    return Err(SimulationError::Circuit(format!(
+                        "PAC published {published} of {excitation_count} excitation columns at {offset:.6e} Hz"
+                    )));
+                }
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
             }
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-        }
 
+            Ok(())
+        })?;
         result.set_convergence_info(state.iteration.max(1), state.residual_norm);
 
         Ok(PacAnalysisResult {

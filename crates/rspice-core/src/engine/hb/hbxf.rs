@@ -131,8 +131,7 @@ impl Engine {
             mut solver,
             state,
             node_names,
-            solve_sideband_min,
-            solve_sideband_max,
+            sweep,
             ..
         } = self.prepare_periodic_ac(
             netlist,
@@ -178,59 +177,73 @@ impl Engine {
             })?;
 
         let observation = [output];
-        for &output_hz in &output_frequencies_hz {
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            let adjoints = solver
-                .solve_periodic_adjoints(
-                    &state,
-                    PeriodicSidebandWindow {
-                        offset_hz: output_hz,
-                        sideband_min: solve_sideband_min,
-                        sideband_max: solve_sideband_max,
-                    },
-                    &observation,
-                    None,
-                    abort,
-                )
-                .map_err(|error| match error {
-                    AnalysisHbError::Aborted => SimulationError::Aborted,
-                    error => SimulationError::Circuit(format!(
-                        ".PXF solve failed at {output_hz:.6e} Hz: {error}"
-                    )),
-                })?;
-            let adjoint = |unknown: usize, sideband: i32| -> Result<Complex64, SimulationError> {
-                usize::try_from(i64::from(sideband) - i64::from(solve_sideband_min))
-                    .ok()
-                    .and_then(|band| unknown.checked_mul(adjoints.sidebands)?.checked_add(band))
-                    .and_then(|index| adjoints.values.get(index).copied())
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            ".PXF adjoint has no unknown {unknown} at sideband {sideband}"
-                        ))
-                    })
-            };
-            for source in &sources {
-                for &sideband in &sidebands {
-                    let value = match source.excitation {
-                        SourceExcitation::Branch(unknown) => adjoint(unknown, sideband)?,
-                        SourceExcitation::Injection { from, into } => {
-                            let mut value = Complex64::new(0.0, 0.0);
-                            if let Some(node) = from {
-                                value -= adjoint(node, sideband)?;
+        let (solve_sideband_min, solve_sideband_max) = sweep.run(self, &config, |pass| {
+            let (solve_sideband_min, solve_sideband_max) = pass.bounds;
+            let mut index = 0;
+            for &output_hz in &output_frequencies_hz {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let adjoints = solver
+                    .solve_periodic_adjoints(
+                        &state,
+                        PeriodicSidebandWindow {
+                            offset_hz: output_hz,
+                            sideband_min: solve_sideband_min,
+                            sideband_max: solve_sideband_max,
+                        },
+                        &observation,
+                        None,
+                        abort,
+                    )
+                    .map_err(|error| match error {
+                        AnalysisHbError::Aborted => SimulationError::Aborted,
+                        error => SimulationError::Circuit(format!(
+                            ".PXF solve failed at {output_hz:.6e} Hz: {error}"
+                        )),
+                    })?;
+                pass.inspect(&adjoints.values);
+                let adjoint = |unknown: usize,
+                               sideband: i32|
+                 -> Result<Complex64, SimulationError> {
+                    usize::try_from(i64::from(sideband) - i64::from(solve_sideband_min))
+                        .ok()
+                        .and_then(|band| unknown.checked_mul(adjoints.sidebands)?.checked_add(band))
+                        .and_then(|index| adjoints.values.get(index).copied())
+                        .ok_or_else(|| {
+                            SimulationError::Circuit(format!(
+                                ".PXF adjoint has no unknown {unknown} at sideband {sideband}"
+                            ))
+                        })
+                };
+                for source in &sources {
+                    for &sideband in &sidebands {
+                        let value = match source.excitation {
+                            SourceExcitation::Branch(unknown) => adjoint(unknown, sideband)?,
+                            SourceExcitation::Injection { from, into } => {
+                                let mut value = Complex64::new(0.0, 0.0);
+                                if let Some(node) = from {
+                                    value -= adjoint(node, sideband)?;
+                                }
+                                if let Some(node) = into {
+                                    value += adjoint(node, sideband)?;
+                                }
+                                value
                             }
-                            if let Some(node) = into {
-                                value += adjoint(node, sideband)?;
-                            }
-                            value
+                        };
+                        if let Some(prior) = transfers.get_mut(index) {
+                            pass.observe(*prior, value);
+                            *prior = value;
+                        } else {
+                            transfers.push(value);
                         }
-                    };
-                    transfers.push(value);
+                        index += 1;
+                    }
                 }
             }
-        }
 
+            Ok(())
+        })?;
         let result = HbxfResult {
             output: match &card.output {
                 HbxfOutput::Voltage { node, reference } => HbxfObservation::Voltage {

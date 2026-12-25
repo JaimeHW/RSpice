@@ -44,9 +44,7 @@ pub(super) struct PreparedPeriodicAc {
     pub branch_names: Vec<String>,
     pub rf_ports: Vec<MaterializedRfPort>,
     pub lifted_unknowns: usize,
-    /// The sidebands solved, which hold the asked ones.
-    pub solve_sideband_min: i32,
-    pub solve_sideband_max: i32,
+    pub sweep: ConversionSweep,
     /// The farthest harmonic one conversion step of the steady state
     /// reaches; zero for port scattering, which does not read it.
     pub conversion_reach: usize,
@@ -411,51 +409,33 @@ impl Engine {
             )));
         }
 
-        // Node spectra are solved on every sideband one conversion step of
-        // the steady state reaches from the asked ones, and reported on the
-        // asked ones. A solve cut at the reported window drops each
-        // conversion path that leaves it and comes back, so the reported
-        // transfers would depend on how few sidebands were asked for. How far
-        // a step reaches is read from the pumped conductance and capacitance
-        // spectra: a smooth pump's die out within a few harmonics, a hard
-        // switch's do not, and its answer needs the wider window. Port
-        // scattering solves its asked window.
-        let (solve_sideband_min, solve_sideband_max, conversion_reach) = match output {
+        // One conversion step gives the initial window. The solved signals
+        // determine whether a second step can take a path outside it.
+        let edges = match output {
             PeriodicAcOutput::NodeSpectra
             | PeriodicAcOutput::LoopGain
             | PeriodicAcOutput::SourceTransfers => {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                let reach = solver
-                    .conversion_reach(&state, config.reltol)
+                solver
+                    .conversion_edges(
+                        &state,
+                        config.reltol,
+                        matches!(output, PeriodicAcOutput::SourceTransfers),
+                    )
                     .map_err(|error| {
                         SimulationError::Circuit(format!(
                             "{} could not read the steady state's conversion spectra: {error}",
                             output.analysis()
                         ))
-                    })?;
-                let (low, high) = conversion_window(base_min, base_max, reach, op_harmonics);
-                if matches!(
-                    output,
-                    PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::SourceTransfers
-                ) && (low, high) != (config.sideband_min, config.sideband_max)
-                {
-                    log::info!(
-                        "{}",
-                        solved_window_line(
-                            output.analysis(),
-                            config,
-                            (low, high),
-                            reach,
-                            op_harmonics
-                        )
-                    );
-                }
-                (low, high, reach)
+                    })?
             }
-            PeriodicAcOutput::PortScattering => (config.sideband_min, config.sideband_max, 0),
+            PeriodicAcOutput::PortScattering => Vec::new(),
         };
+        let conversion_reach = edges.iter().map(|&(_, reach)| reach).max().unwrap_or(0);
+        let (solve_sideband_min, solve_sideband_max) =
+            conversion_window(base_min, base_max, conversion_reach, op_harmonics);
         let solve_sideband_count =
             usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
                 .map_err(|_| SimulationError::Circuit("PAC solve window is empty".to_string()))?;
@@ -473,11 +453,133 @@ impl Engine {
             branch_names,
             rf_ports,
             lifted_unknowns,
-            solve_sideband_min,
-            solve_sideband_max,
+            sweep: ConversionSweep {
+                analysis,
+                base: (base_min, base_max),
+                periodic_unknowns,
+                reach: conversion_reach,
+                harmonics: op_harmonics,
+                edges,
+            },
             conversion_reach,
             harmonics: op_harmonics,
         })
+    }
+}
+
+/// A sweep uses one common window so every reported point, including a
+/// phase derivative, is measured on the same truncated operator.
+pub(super) struct ConversionSweep {
+    analysis: &'static str,
+    base: (i32, i32),
+    periodic_unknowns: usize,
+    reach: usize,
+    harmonics: usize,
+    edges: Vec<(usize, usize)>,
+}
+
+pub(super) struct ConversionPass<'a> {
+    pub bounds: (i32, i32),
+    pub lifted_unknowns: usize,
+    pub count: usize,
+    pub compare: bool,
+    config: &'a PacConfig,
+    edges: &'a [(usize, usize)],
+    active: bool,
+    changed: bool,
+}
+
+impl ConversionPass<'_> {
+    /// A path may be invisible at the observation for several successive
+    /// windows. Check every unknown that *drives* a pumped coefficient,
+    /// including intermediate branch equations and the adjoint's rows.
+    pub fn inspect(&mut self, solution: &[Complex64]) {
+        if !self.active {
+            self.active = active_edges(self.edges, solution, self.count, self.config.reltol);
+        }
+    }
+
+    /// Compare prior and current results in place, before replacing them.
+    /// A near-cancelled differential signal needs an absolute error term.
+    pub fn observe(&mut self, prior: Complex64, value: Complex64) {
+        if self.compare && !self.changed {
+            self.changed = (prior - value).norm()
+                > self.config.abstol + self.config.reltol * prior.norm().max(value.norm());
+        }
+    }
+}
+
+/// If an edge can pump across the boundary, even equal observations on two
+/// grids can be premature. Use a stricter test here than on the observed
+/// value, relative to each unknown's own scale to keep weak paths visible.
+pub(super) fn active_edges(
+    edges: &[(usize, usize)],
+    solution: &[Complex64],
+    count: usize,
+    reltol: Value,
+) -> bool {
+    edges.iter().any(|&(unknown, reach)| {
+        let row = &solution[unknown * count..(unknown + 1) * count];
+        let width = reach.min(count);
+        let peak = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, Value::max);
+        let boundary = peak(&row[..width]).max(peak(&row[count - width..]));
+        boundary > 0.0 && boundary > reltol.min(1e-8) * peak(row)
+    })
+}
+
+impl ConversionSweep {
+    pub fn run(
+        &self,
+        engine: &Engine,
+        config: &PacConfig,
+        mut solve: impl FnMut(&mut ConversionPass<'_>) -> Result<(), SimulationError>,
+    ) -> Result<(i32, i32), SimulationError> {
+        let window = |reach| conversion_window(self.base.0, self.base.1, reach, self.harmonics);
+        let widest = window(self.harmonics);
+        let mut reach = self.reach;
+        loop {
+            let bounds = window(reach);
+            let count = usize::try_from(i64::from(bounds.1) - i64::from(bounds.0) + 1)
+                .map_err(|_| SimulationError::Circuit("PAC solve window is empty".into()))?;
+            let lifted_unknowns = lifted_dimension(self.periodic_unknowns, count)?;
+            engine.ensure_matrix_unknowns(lifted_unknowns)?;
+            let mut pass = ConversionPass {
+                bounds,
+                count,
+                lifted_unknowns,
+                config,
+                compare: reach != self.reach && bounds != widest,
+                edges: if bounds == widest { &[] } else { &self.edges },
+                active: false,
+                changed: false,
+            };
+            solve(&mut pass)?;
+            if bounds == widest || (!pass.active && !pass.changed) {
+                if reach != self.reach {
+                    let reason = if bounds == widest {
+                        "the widest window the steady state supports"
+                    } else {
+                        "the requested responses settled and no significant boundary coupling remains"
+                    };
+                    log::info!(
+                        "{} solved sidebands {} to {} to report {} to {} after widening for multistage conversion, {}.",
+                        self.analysis,
+                        bounds.0,
+                        bounds.1,
+                        config.sideband_min,
+                        config.sideband_max,
+                        reason
+                    );
+                } else if bounds != (config.sideband_min, config.sideband_max) {
+                    log::info!(
+                        "{}",
+                        solved_window_line(self.analysis, config, bounds, reach, self.harmonics)
+                    );
+                }
+                return Ok(bounds);
+            }
+            reach = reach.saturating_mul(2).max(1).min(self.harmonics);
+        }
     }
 }
 
