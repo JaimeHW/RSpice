@@ -778,9 +778,9 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
     };
 
     let mut retained_scalars = scalars(shape);
-    if analysis == AnalysisKind::Stb {
+    if matches!(analysis, AnalysisKind::Stb | AnalysisKind::Pstb) {
         // Generate the required DC/margin availability from these same samples.
-        // Generic metadata alone is no longer a valid STB document.
+        // Both stability families retain the same loop-gain evidence.
         let gains: Vec<_> = shape
             .magnitudes
             .iter()
@@ -789,7 +789,12 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
         let response = rspice_core::analysis::stb::StbAnalyzer::new(Default::default())
             .analyze_with_abort(&shape.axis_values(), &gains, &NoAbort)
             .unwrap();
-        let measured = AnalysisResultDocument::from_stability(analysis_id(analysis), &response)
+        let project = if analysis == AnalysisKind::Stb {
+            AnalysisResultDocument::from_stability
+        } else {
+            AnalysisResultDocument::from_periodic_stability
+        };
+        let measured = project(analysis_id(analysis), &response)
             .unwrap()
             .build()
             .unwrap();
@@ -808,7 +813,11 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
     }
     let axis_unit = if matches!(
         analysis,
-        AnalysisKind::Distortion | AnalysisKind::Pac | AnalysisKind::Pxf | AnalysisKind::Stb
+        AnalysisKind::Distortion
+            | AnalysisKind::Pac
+            | AnalysisKind::Pxf
+            | AnalysisKind::Stb
+            | AnalysisKind::Pstb
     ) {
         SignalUnit::Hertz
     } else {

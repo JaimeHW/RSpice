@@ -7,7 +7,7 @@ pub(super) fn validate(
     document: &AnalysisResultDocument,
     abort: &dyn AbortSignal,
 ) -> Result<(), ResultDocumentError> {
-    let ResultPayload::Stb(payload) = &document.payload else {
+    let (ResultPayload::Stb(payload) | ResultPayload::Pstb(payload)) = &document.payload else {
         return Ok(());
     };
     validate_margins(document, abort)?;
