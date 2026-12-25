@@ -346,7 +346,9 @@ impl EngineBridge {
             retain_contribution_evidence(rows, contributors, config.contribution_detail);
         let (total_rms, input_rms) = retain_integrated_totals(
             integrated.total_output_noise(),
-            integrated.total_input_referred_noise(),
+            input_noise
+                .as_ref()
+                .map(|_| integrated.total_input_referred_noise()),
             config.integration_mode,
         );
         let summary = rspice_results::noise::NoiseSummary {
@@ -678,11 +680,11 @@ fn retain_contribution_evidence(
 
 fn retain_integrated_totals(
     output_rms: f64,
-    input_rms: f64,
+    input_rms: Option<f64>,
     mode: NoiseIntegrationMode,
 ) -> (Option<f64>, Option<f64>) {
     match mode {
-        NoiseIntegrationMode::Enabled => (Some(output_rms), Some(input_rms)),
+        NoiseIntegrationMode::Enabled => (Some(output_rms), input_rms),
         NoiseIntegrationMode::OutputNoiseOnly => (Some(output_rms), None),
         NoiseIntegrationMode::Disabled => (None, None),
     }
@@ -963,15 +965,19 @@ R3 n 0 3k
         assert_eq!(all_contributors.len(), 60);
 
         assert_eq!(
-            retain_integrated_totals(3.0, 2.0, NoiseIntegrationMode::Enabled),
+            retain_integrated_totals(3.0, Some(2.0), NoiseIntegrationMode::Enabled),
             (Some(3.0), Some(2.0))
         );
         assert_eq!(
-            retain_integrated_totals(3.0, 2.0, NoiseIntegrationMode::OutputNoiseOnly),
+            retain_integrated_totals(3.0, None, NoiseIntegrationMode::Enabled),
             (Some(3.0), None)
         );
         assert_eq!(
-            retain_integrated_totals(3.0, 2.0, NoiseIntegrationMode::Disabled),
+            retain_integrated_totals(3.0, Some(2.0), NoiseIntegrationMode::OutputNoiseOnly),
+            (Some(3.0), None)
+        );
+        assert_eq!(
+            retain_integrated_totals(3.0, Some(2.0), NoiseIntegrationMode::Disabled),
             (None, None)
         );
     }

@@ -3495,8 +3495,8 @@ impl Engine {
             last.contributions = Vec::new();
         }
         Ok(NoiseTotals {
+            spice_band_totals: band.totals(&points),
             points,
-            spice_band_totals: band.totals(),
         })
     }
 
@@ -3738,8 +3738,9 @@ impl Engine {
         )?;
         let line_sources = Self::line_noise_sources(&circuit, false)?;
         let unique_catalog: Arc<[NoiseSourceIdentity]> = if totals_only {
-            // Frequency, two densities and gain per point, plus optional RMS.
-            let count = frequencies.len().saturating_mul(4);
+            let count = frequencies
+                .len()
+                .saturating_mul(NoiseResult::SCALARS_PER_POINT);
             engine.ensure_result_values(count.saturating_add(if integrate { 2 } else { 0 }))?;
             Arc::default()
         } else {
@@ -3755,7 +3756,7 @@ impl Engine {
                 circuit
                     .ac_output_size()
                     .saturating_mul(2)
-                    .saturating_add(4)
+                    .saturating_add(NoiseResult::SCALARS_PER_POINT)
                     .saturating_add(
                         maximum_elementary_sources
                             .saturating_add(correlated_noise_sources.len())

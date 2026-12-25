@@ -1250,6 +1250,7 @@ pub struct NoiseTotals {
     pub points: Vec<NoiseResult>,
     /// Band-integrated RMS noise (output, input). Integrating just the
     /// retained total densities would not reconstruct these quantities.
+    /// The input total is NaN if any point has no finite referral.
     pub spice_band_totals: (Value, Value),
 }
 
@@ -1310,6 +1311,7 @@ pub struct NoiseContribution {
     /// Contribution to output noise (V²/Hz)
     pub output_contribution: Value,
     /// Contribution referred to the input (V²/Hz or A²/Hz, per result input quantity).
+    /// Only meaningful when [NoiseResult::input_referral_available] is true.
     pub input_contribution: Value,
     /// Percentage of total noise
     pub percentage: Value,
@@ -1336,6 +1338,8 @@ pub struct NoiseContributionProbe {
 pub enum NoiseContributionProbeError {
     InvalidSyntax(String),
     InvalidArity(usize),
+    /// Positive output noise cannot be referred through a zero transfer.
+    InputReferralUnavailable,
     UnknownDevice(String),
     UnknownMechanism {
         device: String,
@@ -1360,6 +1364,9 @@ impl std::fmt::Display for NoiseContributionProbeError {
                     formatter,
                     "DNO/DNI requires one or two arguments, got {count}"
                 )
+            }
+            Self::InputReferralUnavailable => {
+                formatter.write_str("input noise is undefined at a transfer null")
             }
             Self::UnknownDevice(device) => {
                 write!(formatter, "noise device '{device}' was not found")
@@ -1471,6 +1478,9 @@ pub struct IntegratedContribution {
 }
 
 impl NoiseResult {
+    /// Frequency, two densities, physical magnitude and effective squared gain.
+    pub(crate) const SCALARS_PER_POINT: usize = 5;
+
     /// A transfer null cannot refer positive noise to a finite input.
     pub fn input_referral_available(&self) -> bool {
         self.input_gain_squared > 0.0
@@ -1490,7 +1500,7 @@ impl NoiseResult {
             .len()
             .saturating_add(self.currents.len())
             .saturating_mul(2)
-            .saturating_add(4)
+            .saturating_add(Self::SCALARS_PER_POINT)
             .saturating_add(self.contributions.len().saturating_mul(3))
     }
 
@@ -1536,6 +1546,9 @@ impl NoiseResult {
                 mechanism: probe.mechanism.clone().unwrap_or_default(),
             });
         }
+        if probe.kind == NoiseContributionKind::Input && !self.input_referral_available() {
+            return Err(NoiseContributionProbeError::InputReferralUnavailable);
+        }
         let mut sum = 0.0;
         let mut compensation = 0.0;
         for value in self
@@ -1573,9 +1586,15 @@ impl NoiseResult {
         self.output_noise_density.sqrt()
     }
 
-    /// Get input-referred noise in V/√Hz
+    /// Get input-referred noise in V/√Hz or A/√Hz, or NaN at an
+    /// unavailable transfer null. The stored density remains finite for
+    /// consumers that carry their own missing-sample mask.
     pub fn input_referred_rms(&self) -> Value {
-        self.input_referred_density.sqrt()
+        if self.input_referral_available() {
+            self.input_referred_density.sqrt()
+        } else {
+            Value::NAN
+        }
     }
 }
 
@@ -2293,11 +2312,15 @@ impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
         (summary, output)
     }
 
-    /// Calculate integrated input-referred noise (V RMS)
+    /// Calculate integrated input-referred noise (V or A RMS)
     ///
     /// Integrated source by source like [`Self::total_output_noise`], and NaN
-    /// under the same invalid-series contract.
+    /// under the same invalid-series contract or when any point is
+    /// unavailable. A missing input sample cannot close a band interval.
     pub fn total_input_referred_noise(&self) -> Value {
+        if self.results.iter().any(|p| !p.input_referral_available()) {
+            return Value::NAN;
+        }
         self.band_rms(
             |result| result.input_referred_density,
             |contribution| contribution.input_contribution,
@@ -2309,13 +2332,14 @@ impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
     /// power law between its ends, and the input-referred part divides each
     /// step's output by the gain at the step's upper frequency (ngspice
     /// noisean.c, each device's INT_NOIZ pass; cktnoise.c:121 takes the root
-    /// unless `sqrnoise` is set). Returns `(output, input)`.
+    /// unless `sqrnoise` is set). Returns `(output, input)`, with a NaN
+    /// input total if any input sample is unavailable.
     pub fn spice_band_totals(&self) -> (Value, Value) {
         let mut band = SpiceNoiseBand::default();
         for pair in self.results.windows(2) {
             band.add_step(&pair[0], &pair[1]);
         }
-        band.totals()
+        band.totals(&self.results)
     }
 
     /// Get all results
@@ -2362,8 +2386,15 @@ impl SpiceNoiseBand {
         );
     }
 
-    pub(crate) fn totals(&self) -> (Value, Value) {
-        (self.output.sqrt(), self.input.sqrt())
+    pub(crate) fn totals(&self, points: &[NoiseResult]) -> (Value, Value) {
+        // This check also covers a null at the first frequency, which
+        // never supplies the upper endpoint divisor of a SPICE step.
+        let input = if points.iter().all(NoiseResult::input_referral_available) {
+            self.input.sqrt()
+        } else {
+            Value::NAN
+        };
+        (self.output.sqrt(), input)
     }
 }
 
@@ -2934,6 +2965,38 @@ mod summary_tests {
         assert_eq!(summary[1].mechanism, "rs");
         assert!((summary[0].percentage - 75.0).abs() < 1.0e-12);
         assert!((summary[1].percentage - 25.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn missing_referral_invalidates_only_the_input_band_and_input_probes() {
+        for gap in 0..3 {
+            let mut points = vec![
+                result_at(1.0, 3.0, 1.0),
+                result_at(2.0, 3.0, 1.0),
+                result_at(3.0, 3.0, 1.0),
+            ];
+            let point = &mut points[gap];
+            point.input_gain_magnitude = 0.0;
+            point.input_gain_squared = 0.0;
+            point.input_referred_density = 0.0;
+            for source in &mut point.contributions {
+                source.input_contribution = 0.0;
+            }
+            assert!(point.input_referred_rms().is_nan());
+            assert_eq!(
+                point.contribution(&NoiseContributionProbe::parse("DNO(r1)").unwrap()),
+                Ok(3.0)
+            );
+            assert_eq!(
+                point.contribution(&NoiseContributionProbe::parse("DNI(r1)").unwrap()),
+                Err(NoiseContributionProbeError::InputReferralUnavailable)
+            );
+            let band = IntegratedNoise::from_slice(&points);
+            assert!(band.total_input_referred_noise().is_nan());
+            assert!(band.spice_band_totals().1.is_nan());
+            assert!((band.total_output_noise() - 8.0_f64.sqrt()).abs() < 1e-14);
+            assert!((band.spice_band_totals().0 - 8.0_f64.sqrt()).abs() < 1e-14);
+        }
     }
 
     #[test]

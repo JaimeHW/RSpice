@@ -213,7 +213,7 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
     let band = rspice_core::analysis::IntegratedNoise::from_slice(&detailed);
     let expected = band.spice_band_totals();
     assert!(expected.0 > 0. && expected.1 > 0.);
-    let budget = frequencies.len() * 4 + 2;
+    let budget = frequencies.len() * 5 + 2;
     let limited = |n| {
         let mut config = SimulationConfig::default();
         config.resource_limits.max_result_values = n;
@@ -241,12 +241,13 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
     let verify = |points: &[NoiseResult]| {
         assert_eq!(points.len(), detailed.len());
         for (point, full) in points.iter().zip(&detailed) {
-            assert_eq!(point.retained_value_count(), 4);
+            assert_eq!(point.retained_value_count(), 5);
             assert!(point.contribution_catalog.is_empty());
             assert_eq!(point.contributions.capacity(), 0);
             assert!(point.node_names.is_empty() && point.branch_names.is_empty());
             assert_eq!(point.frequency, full.frequency);
             assert_eq!(point.input_quantity, full.input_quantity);
+            assert_eq!(point.input_gain_magnitude, full.input_gain_magnitude);
             assert_eq!(point.input_gain_squared, full.input_gain_squared);
             assert_eq!(point.output_noise_density, full.output_noise_density);
             assert_eq!(point.input_referred_density, full.input_referred_density);
@@ -267,7 +268,7 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
             &NoAbort,
         )
     };
-    let spectrum_budget = frequencies.len() * 4;
+    let spectrum_budget = frequencies.len() * 5;
     verify(&spectra(1, spectrum_budget).unwrap());
     #[cfg(feature = "parallel")]
     rayon::ThreadPoolBuilder::new()
