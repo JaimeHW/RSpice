@@ -218,7 +218,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 26;
 /// Version 80 passes an operator's derivative inside a noise gain the noise
 /// process it is along.
 /// Version 81 emits accurate expm1, ln1p and scaled derivative operations.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 81;
+/// Version 82 follows the updated voltage, AD and fused output plans.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 82;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

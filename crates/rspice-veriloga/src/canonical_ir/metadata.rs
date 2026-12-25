@@ -325,7 +325,9 @@ use smol_str::SmolStr;
 /// Version 215 adds indexed activation slots for automatic arrays.
 /// Version 216 retains generated file-open calls, modes and name selectors.
 /// Version 217 adds expm1 and ln1p in continuous and discrete expressions.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 217;
+/// Version 218 scopes discrete captures to their event controls and
+/// corrects conditional types, setup, probe and derivative semantics.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 218;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
