@@ -22,9 +22,9 @@
 pub use crate::constants::PhysicalConstants;
 pub(crate) mod correlated;
 mod line;
-pub use line::LineNoise;
 use crate::{Complex64, Value};
 pub use correlated::{Bsim4CorrelatedNoiseSample, Bsim4CorrelatedNoiseWaveform};
+pub use line::LineNoise;
 use std::sync::Arc;
 
 //=============================================================================
@@ -1167,7 +1167,11 @@ impl NoiseSource {
 
     /// Interpolate a sorted (f, p) table at `frequency`, clamping to the
     /// endpoints outside the covered range
-    fn interpolate_table(points: &[(Value, Value)], log_interp: bool, frequency: Value) -> Value {
+    pub(crate) fn interpolate_table(
+        points: &[(Value, Value)],
+        log_interp: bool,
+        frequency: Value,
+    ) -> Value {
         match points {
             [] => return 0.0,
             [only] => return only.1,

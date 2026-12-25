@@ -209,13 +209,13 @@ fn integral_oscillator_noise_matches_radial_phase_diffusion() {
 
 #[test]
 fn oscillator_flat_flicker_matches_doubling_thermal_noise() {
-    let run = |kf: f64, dtemp: f64| {
+    let run = |kf: f64, dtemp: f64, ef: f64| {
         let deck = format!(
             "* thermal oscillator
 L1 osc 0 1u
 C1 osc 0 1u
 R1 osc 0 RM 1k DTEMP={dtemp}
-.model RM R(KF={kf:e} AF=0 EF=0)
+.model RM R(KF={kf:e} AF=0 EF={ef})
 B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)
 I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
 .end"
@@ -243,8 +243,9 @@ I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
         result.integrate_band().unwrap();
         result
     };
-    let baseline = run(0.0, 0.0);
-    for doubled in [run(4.0 * K_B * 300.15 / 1e3, 0.0), run(0.0, 300.15)] {
+    let thermal = 4.0 * K_B * 300.15 / 1e3;
+    let baseline = run(0.0, 0.0, 0.0);
+    for doubled in [run(thermal, 0.0, 0.0), run(0.0, 300.15, 0.0)] {
         let gain_db = doubled.phase_noise_dbc[0] - baseline.phase_noise_dbc[0];
         assert!(
             (gain_db - 10.0 * 2.0_f64.log10()).abs() < 0.01,
@@ -262,6 +263,20 @@ I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
         {
             assert!((device / total - 1.0).abs() < 1e-10);
         }
+    }
+    // The signed PPV of this weakly nonlinear tank is nearly a sinusoid.
+    // Give the 1/f source the same density as thermal noise at the carrier.
+    // Its first two sidebands contribute half each, even when its mean
+    // projection vanishes. Allow for the tank's higher harmonics.
+    let carrier = baseline.period.recip();
+    let colored = run(thermal * carrier, 0.0, 1.0);
+    for (i, &offset) in colored.frequencies.iter().enumerate() {
+        let expected = 0.5 * carrier * ((carrier - offset).recip() + (carrier + offset).recip());
+        let extra = colored.phase_error_psd[i] / baseline.phase_error_psd[i] - 1.0;
+        assert!(
+            (extra / expected - 1.0).abs() < 0.01,
+            "{offset}: {extra} vs {expected}"
+        );
     }
 }
 

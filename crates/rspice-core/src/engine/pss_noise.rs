@@ -45,6 +45,7 @@ use crate::numerics::integration::CompanionCoefficients;
 use crate::numerics::integration::IntegrationMethod;
 use crate::{Netlist, Value};
 use std::collections::HashMap;
+mod colored;
 
 /// The voltage an oscillator's periodic noise is read at: `V(node)`, or
 /// `V(node, reference)` for a differential output.
@@ -451,8 +452,13 @@ impl Engine {
     /// network, and evaluates Demir's white- and colored-noise coefficients.
     /// This includes disabled/noisy resistor semantics, temperature offsets,
     /// diode and BJT shot noise, MOS/JFET/EKV/BSIM channel and flicker noise,
-    /// tabulated and Verilog-A sources, and correlated BSIM4 thermal noise. Circuit structures are rebuilt from the same authenticated
-    /// netlist, but the periodic orbit is never solved again.
+    /// tabulated and Verilog-A sources, and correlated BSIM4 thermal noise.
+    /// Separable flicker, Lorentzian and tabulated spectra fold through the
+    /// resolved signed PPV harmonics. Converge the shooting grid and use
+    /// offsets small compared with the carrier for the phase reduction.
+    /// Frequency expressions that also depend on the orbit retain the
+    /// low-frequency signed-mean approximation. The correlated BSIM4 pair
+    /// retains its local cross power at the requested offset.
     ///
     /// The phase noise is a property of the orbit; `output` names the voltage
     /// whose single-sideband PM noise is reported beside it in V²/Hz.
@@ -804,6 +810,7 @@ impl Engine {
         let mut previous_devices: HashMap<String, Vec<Value>> = HashMap::new();
         let mut colored_integrals: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
         let mut previous_colored: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
+        let mut folded = HashMap::<PssNoiseKey, colored::Projection>::new();
         let mut found_noise_source = !line_sources.is_empty();
         let mut rhs_scratch = vec![0.0; size];
         let mut network_adjoint = vec![0.0; size];
@@ -969,6 +976,28 @@ impl Engine {
                 let source_temperature =
                     Self::elementary_noise_temperature(temperature, absolute_temperature);
                 if pss_noise_is_colored(source) {
+                    let identity = PssNoiseIdentity::from(source);
+                    let occurrence = colored_occurrences.entry(identity.clone()).or_default();
+                    let key = PssNoiseKey {
+                        identity,
+                        occurrence: *occurrence,
+                    };
+                    *occurrence += 1;
+                    if let Some((law, amplitude)) = colored::sample(source, source_temperature, f0)?
+                    {
+                        let next_count = folded.len().saturating_add(1);
+                        let waveform = match folded.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                self.ensure_result_values(next_count.saturating_mul(n_grid))?;
+                                entry.insert(colored::Projection::new(law.clone(), n_grid))
+                            }
+                        };
+                        waveform.set(k, projected * amplitude, &law, &source.identity)?;
+                        continue;
+                    }
+                    // A general frequency expression may change its shape
+                    // with bias. Retain the signed low-frequency projection.
                     let amplitudes = evaluation_frequencies
                         .iter()
                         .map(|&frequency| {
@@ -984,13 +1013,6 @@ impl Engine {
                             })
                         })
                         .collect::<Result<Vec<_>, SimulationError>>()?;
-                    let identity = PssNoiseIdentity::from(source);
-                    let occurrence = colored_occurrences.entry(identity.clone()).or_default();
-                    let key = PssNoiseKey {
-                        identity,
-                        occurrence: *occurrence,
-                    };
-                    *occurrence += 1;
                     colored.insert(key, amplitudes);
                 } else {
                     let density = Self::evaluated_noise_density(source, 0.0, source_temperature)?;
@@ -1167,6 +1189,36 @@ impl Engine {
                 // it is not the average of the squared projection used for
                 // white noise (ICCAD 1998, Eqs. 89-93).
                 *coefficient += (integral / period).powi(2);
+            }
+        }
+        if !folded.is_empty() {
+            let samples = n_grid - 1; // the last point closes the period
+            let mut fft =
+                crate::analysis::harmonic_balance::HbFft::try_with_size((samples - 1) / 2, samples)
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!("oscillator PPV transform: {error}"))
+                    })?;
+            for (key, waveform) in folded {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let device = device_integrals
+                    .entry(key.identity.device_name.clone())
+                    .or_insert_with(|| vec![0.0; evaluation_frequencies.len()]);
+                let spectrum = waveform.spectrum(&base.times, period, &mut fft);
+                for (i, &offset) in evaluation_frequencies.iter().enumerate() {
+                    if abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    let power = waveform.power(&spectrum, offset, f0).map_err(|reason| {
+                        SimulationError::Circuit(format!(
+                            "oscillator source '{}' at {offset} Hz: {reason}",
+                            key.identity.device_name
+                        ))
+                    })?;
+                    device[i] += power;
+                    coefficients[i] += power;
+                }
             }
         }
         // Device PSDs are one-sided. Demir's c is a variance growth rate,
@@ -1384,6 +1436,7 @@ struct PssNoiseKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PssNoiseIdentity {
     device_name: String,
+    mechanism: Option<String>,
     noise_type: NoiseSourceType,
     node_pos: usize,
     node_neg: usize,
@@ -1393,6 +1446,7 @@ impl From<&NoiseSource> for PssNoiseIdentity {
     fn from(source: &NoiseSource) -> Self {
         Self {
             device_name: source.identity.device.clone(),
+            mechanism: source.identity.mechanism.clone(),
             noise_type: source.noise_type,
             node_pos: source.node_pos,
             node_neg: source.node_neg,
