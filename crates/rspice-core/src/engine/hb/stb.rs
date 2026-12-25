@@ -12,15 +12,15 @@
 //! With nothing pumped the sidebands decouple and it is `.STB`'s loop gain.
 //!
 //! A conversion path can leave sideband zero and come back after any number
-//! of steps around a closed loop, so the solve window is not one conversion
-//! step wide, as PAC's is. Sideband zero is solved alone, then one conversion
+//! of steps around a closed loop. Sideband zero is solved alone, then one conversion
 //! step wide on each side, then twice that and so on, until the loop gain
-//! moves by less than RELTOL; it stops at what the steady state holds. RELTOL
+//! settles within RELTOL and neither probe pumps a significant boundary
+//! signal, or the window reaches what the steady state holds. RELTOL
 //! here is the run's, from `.options reltol`.
 
 use super::periodic_ac::{
-    PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc, active_edges, conversion_window,
-    lifted_dimension,
+    PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc, active_edges, boundary_threshold,
+    conversion_window, lifted_dimension,
 };
 use super::*;
 use crate::analysis::HbError as AnalysisHbError;
@@ -322,15 +322,17 @@ impl PeriodicLoop<'_> {
     ) -> Result<Settled, SimulationError> {
         let widest = conversion_window(0, 0, self.harmonics, self.harmonics);
         let mut window = (0, 0);
-        let (mut gain, _) = self.loop_gain(offset, window, abort)?;
+        let (mut gain, _) = self.loop_gain(offset, window, None, abort)?;
         let mut reach = self.reach;
         while reach > 0 && window != widest {
             let wider = conversion_window(0, 0, reach, self.harmonics);
-            let (wider_gain, active) = self.loop_gain(offset, wider, abort)?;
+            let threshold =
+                (wider != widest).then(|| boundary_threshold(self.reltol, window != (0, 0)));
+            let (wider_gain, active) = self.loop_gain(offset, wider, threshold, abort)?;
             let settled = (wider_gain - gain).norm() <= self.reltol * wider_gain.norm();
             window = wider;
             gain = wider_gain;
-            if settled && (!active || window == widest) {
+            if settled && !active {
                 return Ok(Settled {
                     gain,
                     window,
@@ -351,6 +353,7 @@ impl PeriodicLoop<'_> {
         &mut self,
         offset: Value,
         (low, high): (i32, i32),
+        threshold: Option<Value>,
         abort: &dyn AbortSignal,
     ) -> Result<(Complex64, bool), SimulationError> {
         if abort.is_aborted() {
@@ -441,9 +444,10 @@ impl PeriodicLoop<'_> {
             )
             .map_err(solve_error)?;
         let [voltage, current] = solutions;
-        let threshold = self.reltol.min(1e-8);
-        let active = active_edges(&self.edges, &voltage, count, threshold)
-            || active_edges(&self.edges, &current, count, threshold);
+        let active = threshold.is_some_and(|threshold| {
+            active_edges(&self.edges, &voltage, count, threshold)
+                || active_edges(&self.edges, &current, count, threshold)
+        });
 
         let first = rows(&self.first);
         let first_row = self

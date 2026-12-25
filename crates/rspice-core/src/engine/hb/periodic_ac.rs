@@ -502,15 +502,7 @@ impl ConversionPass<'_> {
     /// including intermediate branch equations and the adjoint's rows.
     pub fn inspect(&mut self, solution: &[Complex64]) {
         if !self.active {
-            // On the first window we have no reference. On a wider window
-            // every published value must also agree with its previous value.
-            // Avoid chasing an edge five decades below the requested RELTOL
-            // in that case, particularly for smooth rectifier tails.
-            let threshold = if self.compare {
-                self.config.reltol.min(1e-3)
-            } else {
-                self.config.reltol.min(1e-8)
-            };
+            let threshold = boundary_threshold(self.config.reltol, self.compare);
             self.active = active_edges(self.edges, solution, self.count, threshold);
         }
     }
@@ -523,6 +515,13 @@ impl ConversionPass<'_> {
                 > self.config.abstol + self.config.reltol * prior.norm().max(value.norm());
         }
     }
+}
+
+/// The first pumped window has no pumped reference. On wider windows
+/// every observation must also agree with its previous value, so avoid
+/// following tails far below RELTOL, including shooting projection noise.
+pub(super) fn boundary_threshold(reltol: Value, compare: bool) -> Value {
+    reltol.min(if compare { 1e-3 } else { 1e-8 })
 }
 
 /// If an edge can pump across the boundary, even equal observations on two

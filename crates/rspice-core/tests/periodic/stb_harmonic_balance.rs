@@ -430,6 +430,38 @@ fn an_intermediate_mixer_can_return_after_two_apparently_equal_loop_gains() {
     }
 }
 
+/// On the centre excitation, multiplication by sin² has eigenvalues
+/// {1/2} through ±1 and {0, 3/4} through ±2. The polynomial below vanishes
+/// on both windows. Even after two pumped solves agree, a further mixer
+/// can still return a significant signal at the default tolerances.
+#[test]
+fn two_equal_pumped_windows_still_need_quiet_intermediate_sidebands() {
+    let netlist = Netlist::parse(
+        "* delayed return beyond two pumped windows\nvlo lo 0 sin(0 1 1meg)\n\
+         b1 a 0 v=v(lo)*v(x)\nb2 b 0 v=v(lo)*v(a)\nb3 c 0 v=v(lo)*v(b)\n\
+         b4 d 0 v=v(lo)*v(c)\nb5 e 0 v=v(lo)*v(d)\n\
+         b6 eo 0 v=-0.5*v(x)-0.4*(v(lo)*v(e)-1.25*v(d)+0.375*v(b))\n\
+         vprobe eo x 0\n.end\n",
+    )
+    .unwrap();
+    let (result, _) = around(
+        &netlist,
+        &steady_state(&netlist, 32),
+        sweep(1e3, 1e4, 2, "vprobe"),
+    );
+    let inverse = (0..4096)
+        .map(|n| {
+            let x = (2.0 * PI * f64::from(n) / 4096.0).sin().powi(2);
+            1.0 / (1.5 + 0.4 * x * (x - 0.5) * (x - 0.75))
+        })
+        .sum::<f64>();
+    let reference = 4096.0 / inverse - 1.0;
+    assert!((reference - 0.5).abs() > 0.01);
+    for gain in result.loop_gains {
+        assert!((gain - reference).norm() < 1e-5, "{gain} vs {reference}");
+    }
+}
+
 /// Labelled for what it checks. A shooting steady state is projected onto the
 /// same spectral basis and solved by the same system, so agreement here says
 /// the two steady states carry the loop alike, not that the solve is right;
