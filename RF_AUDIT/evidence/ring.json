@@ -1,0 +1,140 @@
+[
+  {
+    "model": "exact",
+    "temp_c": 27,
+    "resistance_ohm": 1000,
+    "capacitance_f": 1e-09,
+    "load_f": 0,
+    "amplitude_control_v": 1.0,
+    "tran_samples": 15437,
+    "pss_samples": 2049,
+    "transient_hz": 275660.98826309806,
+    "pss_hz": 275664.2259328197,
+    "period_scatter": 2.0443202686237782e-11,
+    "transient_relative_error": 1.1745113960737186e-05,
+    "exact_hz": 275664.447710896,
+    "waveform_peak_error_relative": 4.7835000818730045e-06,
+    "pss_relative_error": 8.045218677921184e-07,
+    "offsets": [
+      {
+        "hz": 1000.0,
+        "exact_dbc_hz": -128.53999369737804,
+        "phase_dbc_hz": -128.53996882713938,
+        "output_v2_hz": 6.997966925456691e-14,
+        "output_relative_error": 2.8804097818024843e-06
+      },
+      {
+        "hz": 10000.000000000002,
+        "exact_dbc_hz": -148.53999369737804,
+        "phase_dbc_hz": -148.53996882713938,
+        "output_v2_hz": 6.997966925456689e-16,
+        "output_relative_error": 2.8804097815804397e-06
+      },
+      {
+        "hz": 100000.00000000003,
+        "exact_dbc_hz": -168.53999369737804,
+        "phase_dbc_hz": -168.53996882713938,
+        "output_v2_hz": 6.997966925456687e-18,
+        "output_relative_error": 2.8804097811363505e-06
+      }
+    ],
+    "passed": true
+  },
+  {
+    "model": "exact",
+    "temp_c": -40,
+    "resistance_ohm": 800,
+    "capacitance_f": 9e-10,
+    "load_f": 0,
+    "amplitude_control_v": 1.1,
+    "tran_samples": 15437,
+    "pss_samples": 2049,
+    "transient_hz": 382862.4836990618,
+    "pss_hz": 382866.9804622497,
+    "period_scatter": 2.042188640416498e-11,
+    "transient_relative_error": 1.1745113139616237e-05,
+    "exact_hz": 382867.2884873556,
+    "waveform_peak_error_relative": 4.783706452099468e-06,
+    "pss_relative_error": 8.045218673480292e-07,
+    "offsets": [
+      {
+        "hz": 1000.0,
+        "exact_dbc_hz": -128.58062673826228,
+        "phase_dbc_hz": -128.58060188213196,
+        "output_v2_hz": 8.388686232819457e-14,
+        "output_relative_error": 2.877524039268664e-06
+      },
+      {
+        "hz": 10000.000000000002,
+        "exact_dbc_hz": -148.58062673826228,
+        "phase_dbc_hz": -148.580601882132,
+        "output_v2_hz": 8.388686232819456e-16,
+        "output_relative_error": 2.877524038824575e-06
+      },
+      {
+        "hz": 100000.00000000003,
+        "exact_dbc_hz": -168.58062673826228,
+        "phase_dbc_hz": -168.580601882132,
+        "output_v2_hz": 8.388686232819452e-18,
+        "output_relative_error": 2.8775240386025303e-06
+      }
+    ],
+    "passed": true
+  },
+  {
+    "model": "exact",
+    "temp_c": 125,
+    "resistance_ohm": 1200,
+    "capacitance_f": 1.1e-09,
+    "load_f": 1e-10,
+    "amplitude_control_v": 0.9,
+    "tran_samples": 15437,
+    "pss_samples": 2049,
+    "transient_hz": 191431.2418495325,
+    "pss_hz": 191433.49023112483,
+    "period_scatter": 2.041966595811573e-11,
+    "transient_relative_error": 1.1745113130956497e-05,
+    "exact_hz": 191433.6442436778,
+    "waveform_peak_error_relative": 4.782308944850655e-06,
+    "pss_relative_error": 8.045218674590515e-07,
+    "offsets": [
+      {
+        "hz": 1000.0,
+        "exact_dbc_hz": -128.77319754388947,
+        "phase_dbc_hz": -128.77317269538412,
+        "output_v2_hz": 5.372006341661598e-14,
+        "output_relative_error": 2.8733000194680614e-06
+      },
+      {
+        "hz": 10000.000000000002,
+        "exact_dbc_hz": -148.77319754388947,
+        "phase_dbc_hz": -148.77317269538412,
+        "output_v2_hz": 5.372006341661596e-16,
+        "output_relative_error": 2.8733000192460167e-06
+      },
+      {
+        "hz": 100000.00000000003,
+        "exact_dbc_hz": -168.77319754388947,
+        "phase_dbc_hz": -168.77317269538412,
+        "output_v2_hz": 5.372006341661594e-18,
+        "output_relative_error": 2.8733000188019275e-06
+      }
+    ],
+    "passed": true
+  },
+  {
+    "model": "tanh",
+    "temp_c": 27,
+    "resistance_ohm": 1000,
+    "capacitance_f": 1e-09,
+    "load_f": 0,
+    "amplitude_control_v": 1.0,
+    "tran_samples": 15439,
+    "pss_samples": 2049,
+    "transient_hz": 277533.3211380204,
+    "pss_hz": 277537.0902568004,
+    "period_scatter": 3.970591812008095e-07,
+    "transient_relative_error": 1.3580779290256473e-05,
+    "passed": true
+  }
+]

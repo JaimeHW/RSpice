@@ -1,0 +1,146 @@
+{
+  "fanout64": {
+    "baseline": {
+      "samples": 257,
+      "modes": 64,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.054634812529102e-05,
+      "max_backward_error": 0.0
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 64,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.0546347972302286e-05,
+      "max_backward_error": 0.0
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 3.432809592140984e-13
+  },
+  "coupled64": {
+    "baseline": {
+      "samples": 257,
+      "modes": 64,
+      "max_waveform_v": 0.00014576537426252978,
+      "max_relative_rate_error": 0.00012684486913316917,
+      "max_backward_error": 1.3032433421172057e-15
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 64,
+      "max_waveform_v": 0.00014576537426252978,
+      "max_relative_rate_error": 0.00012684487459480032,
+      "max_backward_error": 1.697809398224787e-15
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 5.46096501352622e-12
+  },
+  "fanout128": {
+    "baseline": {
+      "samples": 257,
+      "modes": 128,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.054634812529102e-05,
+      "max_backward_error": 0.0
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 128,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.0546347972302286e-05,
+      "max_backward_error": 0.0
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 3.432809592140984e-13
+  },
+  "coupled128": {
+    "baseline": {
+      "samples": 257,
+      "modes": 128,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053386443,
+      "max_backward_error": 1.685894859026352e-15
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 128,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053386443,
+      "max_backward_error": 1.685894859026352e-15
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 0.0
+  },
+  "fanout256": {
+    "baseline": {
+      "samples": 257,
+      "modes": 256,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.054634812529102e-05,
+      "max_backward_error": 0.0
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 256,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.0546347972302286e-05,
+      "max_backward_error": 0.0
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 3.432809592140984e-13
+  },
+  "coupled256": {
+    "baseline": {
+      "samples": 257,
+      "modes": 256,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053808327,
+      "max_backward_error": 1.5068288414355845e-15
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 256,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053808327,
+      "max_backward_error": 1.5068288414355845e-15
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 0.0
+  },
+  "fanout512": {
+    "baseline": {
+      "samples": 257,
+      "modes": 512,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.054634812529102e-05,
+      "max_backward_error": 0.0
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 512,
+      "max_waveform_v": 0.00014573445784560324,
+      "max_relative_rate_error": 5.0546347972302286e-05,
+      "max_backward_error": 0.0
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 3.432809592140984e-13
+  },
+  "coupled512": {
+    "baseline": {
+      "samples": 257,
+      "modes": 512,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053763919,
+      "max_backward_error": 1.1965751622457664e-15
+    },
+    "candidate": {
+      "samples": 257,
+      "modes": 512,
+      "max_waveform_v": 0.0001466132034438905,
+      "max_relative_rate_error": 0.00012890904053763919,
+      "max_backward_error": 1.1965751622457664e-15
+    },
+    "max_delta_v": 0.0,
+    "max_relative_rate_delta": 0.0
+  }
+}
