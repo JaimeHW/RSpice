@@ -27,6 +27,11 @@ pub(super) fn validate(
         return Err(malformed("residual norm must be finite and nonnegative"));
     }
     let range = payload.sideband_minimum..=payload.sideband_maximum;
+    if let Some(solve) = payload.conversion_solve {
+        solve
+            .validate(payload.sideband_minimum, payload.sideband_maximum)
+            .map_err(malformed)?;
+    }
     if range.is_empty() || payload.sidebands.is_empty() {
         return Err(malformed(
             "a PAC result requires a nonempty sideband range and retained sidebands",

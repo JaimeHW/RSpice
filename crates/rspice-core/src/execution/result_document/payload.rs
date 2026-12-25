@@ -2887,6 +2887,9 @@ impl From<FloquetOrbitTag> for FloquetOrbitKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PacPayload {
+    /// Absent on older documents and event-orbit solves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_solve: Option<crate::analysis::pac::ConversionSolve>,
     /// PSS fundamental frequency in hertz.
     pub fundamental_frequency: f64,
     pub sideband_minimum: i32,
@@ -2929,6 +2932,7 @@ impl PacPayload {
         sidebands
             .saturating_add(conversion)
             .saturating_add(relative)
+            .saturating_add(4 * usize::from(self.conversion_solve.is_some()))
     }
 }
 
@@ -2979,13 +2983,16 @@ pub struct PacConversionEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PxfPayload {
+    /// Absent on older documents and event-orbit solves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_solve: Option<crate::analysis::pac::ConversionSolve>,
     /// Large-signal fundamental of the carrier, in hertz.
     pub fundamental_frequency: f64,
     /// Sideband the drive was applied at.
     pub input_sideband: i32,
     /// Sideband the response was read at.
     pub output_sideband: i32,
-    /// Conversion depth the solve spanned: sidebands `-n..=n` participated.
+    /// Authored conversion depth. The solver can include additional bins.
     /// Never smaller than either end of the measured path.
     pub max_sideband: i32,
     /// Independent source the transfer was driven from.
@@ -3019,7 +3026,10 @@ pub struct PxfGroupDelaySample {
 
 impl PxfPayload {
     fn value_count(&self) -> usize {
-        self.group_delay.len().saturating_mul(2)
+        self.group_delay
+            .len()
+            .saturating_mul(2)
+            .saturating_add(4 * usize::from(self.conversion_solve.is_some()))
     }
 }
 

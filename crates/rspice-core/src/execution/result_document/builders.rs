@@ -3192,6 +3192,7 @@ impl AnalysisResultDocument {
         ];
 
         let payload = PacPayload {
+            conversion_solve: result.conversion_solve,
             fundamental_frequency: result.fundamental_frequency,
             sideband_minimum: result.sideband_min,
             sideband_maximum: result.sideband_max,
@@ -3417,6 +3418,7 @@ impl AnalysisResultDocument {
             .transpose()?;
 
         let payload = PxfPayload {
+            conversion_solve: result.conversion_solve,
             fundamental_frequency: result.fundamental_freq,
             input_sideband: card.input_sideband,
             output_sideband: card.output_sideband,

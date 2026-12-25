@@ -323,6 +323,8 @@ impl TransferPoint {
 /// Result of PXF analysis
 #[derive(Debug, Clone)]
 pub struct PxfResult {
+    /// None for a non-spectral solve or when no window evidence was recorded.
+    pub conversion_solve: Option<crate::analysis::pac::ConversionSolve>,
     /// Fundamental (LO) frequency
     pub fundamental_freq: Value,
 
@@ -357,6 +359,7 @@ impl PxfResult {
         Self {
             fundamental_freq,
             input_sideband: input_sb,
+            conversion_solve: None,
             output_sideband: output_sb,
             points: Vec::new(),
             node_names: Vec::new(),

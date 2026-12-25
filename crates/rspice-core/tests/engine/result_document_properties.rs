@@ -632,6 +632,7 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
             ResultAxisKind::OffsetFrequency,
             axis_values.clone(),
             ResultPayload::Pac(PacPayload {
+                conversion_solve: None,
                 fundamental_frequency: 1e9,
                 sideband_minimum: -1,
                 sideband_maximum: 1,
@@ -682,6 +683,7 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
             ResultAxisKind::OffsetFrequency,
             axis_values.clone(),
             ResultPayload::Pxf(PxfPayload {
+                conversion_solve: None,
                 fundamental_frequency: 1e9,
                 input_sideband: 1,
                 output_sideband: -1,

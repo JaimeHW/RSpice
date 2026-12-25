@@ -45,6 +45,57 @@ pub use conversion_matrix::{ConversionMatrix, SidebandTransfer};
 pub use result::{PacResult, PacSidebandData};
 pub use solver::PacError;
 
+/// Why a spectral PAC or PXF run stopped widening its internal system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversionStop {
+    /// No conversion coefficient exceeded the configured threshold.
+    Uncoupled,
+    /// No significant signal could leave the first solve window.
+    BoundaryQuiet,
+    /// The reported values settled on a wider window with quiet edges.
+    Converged,
+    /// The steady state's harmonic span ran out. Convergence beyond this
+    /// truncation is unknown, even if the large-signal Newton solve converged.
+    CarrierLimit,
+}
+
+/// Actual spectral bounds and convergence evidence shared by all offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConversionSolve {
+    pub sideband_min: i32,
+    pub sideband_max: i32,
+    pub carrier_harmonics: usize,
+    pub windows: usize,
+    pub stop: ConversionStop,
+}
+
+impl ConversionSolve {
+    pub(crate) fn validate(self, first: i32, last: i32) -> Result<(), &'static str> {
+        if self.sideband_min > first.min(0) || self.sideband_max < last.max(0) {
+            return Err("conversion window omits the central bin or a requested sideband");
+        }
+        let span = i64::from(self.sideband_max) - i64::from(self.sideband_min);
+        let capacity = i64::try_from(self.carrier_harmonics).unwrap_or(i64::MAX);
+        if capacity == 0 || span > capacity || self.windows == 0 || self.windows > 33 {
+            return Err("invalid conversion span, carrier capacity or window count");
+        }
+        let valid = match self.stop {
+            ConversionStop::Uncoupled => {
+                self.windows == 1
+                    && (self.sideband_min, self.sideband_max) == (first.min(0), last.max(0))
+            }
+            ConversionStop::BoundaryQuiet => self.windows == 1 && span < capacity,
+            ConversionStop::Converged => self.windows > 1 && span < capacity,
+            ConversionStop::CarrierLimit => span == capacity,
+        };
+        valid
+            .then_some(())
+            .ok_or("conversion stop reason conflicts with the solve window")
+    }
+}
+
 /// Signed sideband coordinate, evaluated with the solver's single rounding.
 /// Callers validate finiteness; taking an absolute value or splitting the
 /// multiply-add would change the retained spectral coordinate.

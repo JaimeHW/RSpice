@@ -6,6 +6,32 @@ fn wire() -> Value {
 }
 
 #[test]
+fn spectral_solve_evidence_round_trips_and_cannot_misstate_the_carrier_limit() {
+    for kind in [AnalysisResultKind::Pac, AnalysisResultKind::Pxf] {
+        let mut wire: Value = serde_json::from_str(&document_for(kind).to_json().unwrap()).unwrap();
+        assert!(wire["payload"].get("conversionSolve").is_none());
+        let evidence = json!({
+            "sidebandMin": -8, "sidebandMax": 8, "carrierHarmonics": 16,
+            "windows": 2, "stop": "carrierLimit"
+        });
+        wire["payload"]["conversionSolve"] = evidence.clone();
+        let decoded = AnalysisResultDocument::from_json(&wire.to_string()).unwrap();
+        let encoded: Value = serde_json::from_str(&decoded.to_json().unwrap()).unwrap();
+        assert_eq!(encoded["payload"]["conversionSolve"], evidence);
+        for (field, invalid) in [
+            ("sidebandMin", json!(1)),
+            ("carrierHarmonics", json!(17)),
+            ("windows", json!(0)),
+            ("stop", json!("converged")),
+        ] {
+            let mut broken = wire.clone();
+            broken["payload"]["conversionSolve"][field] = invalid;
+            assert!(AnalysisResultDocument::from_json(&broken.to_string()).is_err());
+        }
+    }
+}
+
+#[test]
 fn pac_import_rejects_inconsistent_frequency_geometry() {
     let original = wire();
     for defect in [

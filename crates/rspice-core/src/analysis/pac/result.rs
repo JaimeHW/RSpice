@@ -143,6 +143,8 @@ impl PacSidebandData {
 /// and sidebands.
 #[derive(Debug, Clone)]
 pub struct PacResult {
+    /// None for a non-spectral solve or when no window evidence was recorded.
+    pub conversion_solve: Option<super::ConversionSolve>,
     /// Fundamental frequency from PSS (Hz)
     pub fundamental_frequency: Value,
 
@@ -340,6 +342,7 @@ impl PacResult {
 
         Ok(Self {
             fundamental_frequency,
+            conversion_solve: None,
             frequencies,
             sideband_min,
             sideband_max,
