@@ -2357,6 +2357,67 @@ impl PssCircuit {
         Ok(())
     }
 
+    /// Apply the transpose of the instantaneous physical state observation
+    /// to the oscillator's adjoint. Return false for bases with additional
+    /// rate coordinates that require their own derivative law.
+    pub(in crate::engine) fn physical_observation_transpose(
+        &self,
+        weights: &[Value],
+        linearize_at: &[Value],
+        rhs: &mut [Value],
+    ) -> bool {
+        if weights.len() != self.physical_state_dimension() {
+            return false;
+        }
+        rhs.fill(0.0);
+        let mut add = |node: usize, weight| {
+            if node != 0 {
+                rhs[node - 1] += weight;
+            }
+        };
+        for (index, branch) in self.basis.charge_branches.iter().enumerate() {
+            let weight = weights[index];
+            match *branch {
+                ChargeBranch::Bsim3Nqs { device, .. } => {
+                    let model = &self.circuit.bsim3v3.devices[device];
+                    let (_, derivatives) = model.shooting_nqs_state(linearize_at);
+                    for (node, derivative) in
+                        model.periodic_coupling_nodes().into_iter().zip(derivatives)
+                    {
+                        add(node, weight * derivative);
+                    }
+                }
+                ChargeBranch::Bsim4Nqs { device, .. } => {
+                    let model = &self.circuit.bsim4v8.devices[device];
+                    let (_, derivatives) = model.shooting_nqs_state(linearize_at);
+                    for (node, derivative) in
+                        model.periodic_coupling_nodes().into_iter().zip(derivatives)
+                    {
+                        add(node, weight * derivative);
+                    }
+                }
+                _ => {
+                    let (pos, neg) = self.basis.voltage_nodes(&self.circuit, index);
+                    add(pos, weight);
+                    add(neg, -weight);
+                }
+            }
+        }
+        for (&index, &weight) in self
+            .basis
+            .currents
+            .representatives
+            .iter()
+            .zip(&weights[self.basis.charge_branches.len()..])
+        {
+            add(
+                self.num_nodes() + self.inductors.branch_indices[index],
+                weight,
+            );
+        }
+        true
+    }
+
     /// Map an MNA solution perturbation into independent coordinates while
     /// holding expression integrals fixed. Oscillator noise separately projects
     /// their instantaneous input derivatives into the integral-rate coordinates.
@@ -2423,6 +2484,30 @@ impl PssCircuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_observation_transpose_matches_direct_differential_and_current_projections() {
+        let netlist =
+            Netlist::parse("PPV transpose\nC1 a b 1u\nC2 b 0 2u\nL1 a 0 3u\nR1 a b 100\n.end\n")
+                .unwrap();
+        let engine = Engine::default();
+        let circuit = PssCircuit::new(engine.build_circuit(&netlist).unwrap()).unwrap();
+        let size = circuit.matrix_size();
+        let state = vec![0.0; size];
+        let weights = [1.25, -0.5, 3.0];
+        let mut rhs = vec![Value::NAN; size];
+        assert!(circuit.physical_observation_transpose(&weights, &state, &mut rhs));
+        for row in 0..size {
+            let mut direction = vec![0.0; size];
+            direction[row] = 1.0;
+            let expected: Value = circuit
+                .project_perturbation(&direction, &state)
+                .zip(weights)
+                .map(|(a, b)| a * b)
+                .sum();
+            assert_eq!(rhs[row], expected);
+        }
+    }
 
     #[test]
     fn bjt_initialization_failure_preserves_shooting_and_bias_state() {
@@ -2496,6 +2581,10 @@ mod tests {
                 .project_perturbation(&direction, &seed)
                 .next()
                 .unwrap();
+            let mut rhs = vec![0.0; direction.len()];
+            assert!(circuit.physical_observation_transpose(&[1.0], &seed, &mut rhs));
+            let transpose: Value = rhs.iter().zip(&direction).map(|(x, y)| x * y).sum();
+            assert!((transpose - projected).abs() < 1e-12 * projected.abs().max(1e-10));
             let h = 1e-5;
             let shifted = |sign: Value| {
                 seed.iter()

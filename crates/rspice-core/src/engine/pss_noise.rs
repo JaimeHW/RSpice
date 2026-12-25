@@ -619,12 +619,9 @@ impl Engine {
         // state column.
         // ------------------------------------------------------------------
         let fd_step = 1e-8;
-        let mut phi: Vec<Vec<Vec<Value>>> = vec![vec![vec![0.0; n_state]; n_state]; n_grid];
-        for step in phi.iter_mut().take(n_grid) {
-            for (i, row) in step.iter_mut().enumerate().take(n_state) {
-                row[i] = 0.0; // filled below
-            }
-        }
+        // Both consumers need Phi^T. Each trajectory pair writes one
+        // contiguous row, avoiding a second transpose at every phase.
+        let mut phi_t = vec![vec![vec![0.0; n_state]; n_state]; n_grid];
         for j in 0..n_state {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -677,14 +674,14 @@ impl Engine {
                 abort,
             )?;
 
-            for (k, step) in phi.iter_mut().enumerate().take(n_grid) {
-                for ((row, &plus), &minus) in step
+            for (k, step) in phi_t.iter_mut().enumerate() {
+                for ((entry, &plus), &minus) in step[j]
                     .iter_mut()
                     .zip(&tr_plus.states[k])
                     .zip(&tr_minus.states[k])
                     .take(n_state)
                 {
-                    row[j] = (plus - minus) / (2.0 * h);
+                    *entry = (plus - minus) / (2.0 * h);
                 }
             }
         }
@@ -715,19 +712,15 @@ impl Engine {
         };
         let tangent = |k| trajectory_rate(k, &base.states);
 
-        let monodromy = &phi[n_grid - 1];
         let mut v1_0 = vec![1.0; n_state];
         // Inverse iteration on (M^T - (1+eps) I) for the unity left mode.
+        let mut shifted = phi_t[n_grid - 1].clone();
+        for (index, row) in shifted.iter_mut().enumerate() {
+            row[index] -= 1.0 + 1e-9;
+        }
         for _ in 0..50 {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
-            }
-            let mut shifted = vec![vec![0.0; n_state]; n_state];
-            for r in 0..n_state {
-                for cidx in 0..n_state {
-                    shifted[r][cidx] = monodromy[cidx][r]; // transpose
-                }
-                shifted[r][r] -= 1.0 + 1e-9;
             }
             let next = self.pss_solve_linear_system(&shifted, &v1_0)?;
             let norm: Value = next.iter().map(|v| v * v).sum::<Value>().sqrt();
@@ -736,6 +729,7 @@ impl Engine {
             }
             v1_0 = next.iter().map(|v| v / norm).collect();
         }
+        drop(shifted);
         // Demir Remark 4.3 normalization: v1^T(0) * ds/dt(0) = 1.
         let t0 = tangent(0);
         let proj: Value = v1_0.iter().zip(&t0).map(|(a, b)| a * b).sum();
@@ -752,22 +746,16 @@ impl Engine {
         // renormalized against the local tangent (exact in exact arithmetic;
         // numerically this absorbs grid-level drift).
         let mut v1: Vec<Vec<Value>> = Vec::with_capacity(n_grid);
-        for (k, step) in phi.iter().enumerate().take(n_grid) {
+        // pss_solve_linear_system solves A x = -b.
+        let neg: Vec<Value> = v1_0.iter().map(|v| -v).collect();
+        for (k, step) in phi_t.into_iter().enumerate() {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
             let v1_k = if k == 0 {
                 v1_0.clone()
             } else {
-                let mut phit = vec![vec![0.0; n_state]; n_state];
-                for (r, transposed) in phit.iter_mut().enumerate().take(n_state) {
-                    for (entry, source) in transposed.iter_mut().zip(step).take(n_state) {
-                        *entry = source[r];
-                    }
-                }
-                // pss_solve_linear_system solves A x = -b, so negate.
-                let neg: Vec<Value> = v1_0.iter().map(|v| -v).collect();
-                self.pss_solve_linear_system(&phit, &neg)?
+                self.pss_solve_linear_system(&step, &neg)?
             };
             let tk = tangent(k);
             let p: Value = v1_k.iter().zip(&tk).map(|(a, b)| a * b).sum();
@@ -780,8 +768,7 @@ impl Engine {
         }
 
         // ------------------------------------------------------------------
-        // Noise projection: per grid point, solve the instantaneously frozen
-        // linearized network for each source's unit current injection.
+        // Noise projection: one frozen network adjoint per physical phase.
         // Physical companions and SDT must use the same derivative coefficient.
         // Integral entries come from analytic input derivatives at held state;
         // subtracting tiny trial increments from accepted history loses them.
@@ -818,6 +805,8 @@ impl Engine {
         let mut colored_integrals: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
         let mut previous_colored: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
         let mut found_noise_source = !line_sources.is_empty();
+        let mut rhs_scratch = vec![0.0; size];
+        let mut network_adjoint = vec![0.0; size];
         for (k, v1_k) in v1.iter().enumerate().take(n_grid) {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -854,7 +843,7 @@ impl Engine {
                     rate(stamp.pp.row) - rate(stamp.nn.row)
                 })
                 .collect();
-            let mut rhs_scratch = vec![0.0; size];
+            rhs_scratch.fill(0.0);
             circuit.prepare_prescribed_forcing(base.times[k] + dt_freeze, abort)?;
             self.pss_stamp_system(
                 &mut circuit,
@@ -889,12 +878,44 @@ impl Engine {
                 frozen_rate,
                 circuit.bjt_noise_snapshots(),
             );
+            // For state observer P, frozen network M and source b,
+            // v^T P M^-1 b = (M^-T P^T v)^T b. Most injections are
+            // simply a signed pair of entries of this one solution.
+            let use_transpose =
+                (!sources.is_empty() || !correlated_sources.is_empty() || !line_sources.is_empty())
+                    && circuit.physical_observation_transpose(v1_k, &solution, &mut rhs_scratch);
+            if use_transpose {
+                matrix
+                    .solve_transpose_into(&rhs_scratch, &mut network_adjoint)
+                    .map_err(SimulationError::Solver)?;
+            }
             let mut projection =
                 |node_pos: usize, node_neg: usize| -> Result<Value, SimulationError> {
-                    let mut injection = vec![0.0; size];
-                    bjt_projection.stamp(node_pos, 1.0, &mut injection)?;
-                    bjt_projection.stamp(node_neg, -1.0, &mut injection)?;
-                    let delta = matrix.solve(&injection).map_err(SimulationError::Solver)?;
+                    if use_transpose && node_pos <= size && node_neg <= size {
+                        let at = |node: usize| {
+                            if node == 0 {
+                                0.0
+                            } else {
+                                network_adjoint[node - 1]
+                            }
+                        };
+                        return Ok((at(node_pos) - at(node_neg)) * frozen_rate);
+                    }
+                    rhs_scratch.fill(0.0);
+                    bjt_projection.stamp(node_pos, 1.0, &mut rhs_scratch)?;
+                    bjt_projection.stamp(node_neg, -1.0, &mut rhs_scratch)?;
+                    if use_transpose {
+                        let value: Value = network_adjoint
+                            .iter()
+                            .zip(&rhs_scratch)
+                            .map(|(a, b)| a * b)
+                            .sum();
+                        return Ok(value * frozen_rate);
+                    }
+                    // SDT coordinates use the direct derivative path.
+                    let delta = matrix
+                        .solve(&rhs_scratch)
+                        .map_err(SimulationError::Solver)?;
 
                     let physical_count = n_state - integral_count;
                     let physical: Value = v1_k
