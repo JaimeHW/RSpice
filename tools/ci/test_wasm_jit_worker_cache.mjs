@@ -2,6 +2,7 @@
 // private worker functions in a fresh module without starting a simulation.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { qualifyAbi } from "./wasm_jit_abi_probe.mjs";
 
 const worker = await readFile(new URL("../../crates/rspice-app/web/simulation-worker.js", import.meta.url), "utf8");
 const startup = worker.indexOf("async function initializeWorkerModule()");
@@ -67,3 +68,30 @@ await assert.rejects(install({ ...a, abiVersion: 0 }), /ABI version/);
 await assert.rejects(install({ ...a, emitterVersion: 0 }), /emitter version/);
 assert.throws(() => kernel(layouts[0], 2), /kernel count/);
 assert.equal(bridge.dispatchWasmJitEntry(a.cacheKey, value, 0), layouts[0][1]);
+
+// The release fixture runs rejected helpers before its positive checks.
+// Neither binding layout may leak scratch space across those calls.
+{
+  const helper = () => { throw new Error("test helper stopped"); };
+  const wasm = {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    rspice_ui_wasm_jit_eval_op_v1: helper,
+    rspice_ui_wasm_jit_eval_op_slice_v1: helper,
+    rspice_ui_wasm_jit_math1_v1: helper,
+    rspice_ui_wasm_jit_math2_v1: helper,
+  };
+  const calls = [];
+  await assert.rejects(qualifyAbi({
+    ...wasm,
+    __wbindgen_malloc(size, align) { calls.push([size, align]); return 1024; },
+    __wbindgen_free(ptr, size, align) { calls.push([ptr, size, align]); },
+  }), /test helper stopped/);
+  assert.deepEqual(calls, [[8368, 16], [1024, 8368, 16]]);
+  const deltas = [];
+  await assert.rejects(qualifyAbi({
+    ...wasm,
+    __wbindgen_add_to_stack_pointer(bytes) { deltas.push(bytes); return 1024; },
+  }), /test helper stopped/);
+  assert.deepEqual(deltas, [-8368, 8368]);
+  await assert.rejects(qualifyAbi(wasm), /scratch allocation/);
+}

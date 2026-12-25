@@ -3,7 +3,7 @@
 const ABI = 26;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
 const FRAME_BYTES = 8368; // Header plus the bounded 1,024-element operand region.
-const STACK_BYTES = 8368; // Preserve the WASM stack's 16-byte alignment.
+const FRAME_ALIGNMENT = 16;
 const FRAME_MAGIC = 0x5253574a;
 const ERROR_OFFSET = 24;
 
@@ -50,7 +50,7 @@ export function helperModule() {
 }
 
 export async function qualifyAbi(wasm) {
-  for (const exportName of ["__wbindgen_add_to_stack_pointer",
+  for (const exportName of [
     "rspice_ui_wasm_jit_eval_op_v1", "rspice_ui_wasm_jit_math2_v1",
     "rspice_ui_wasm_jit_eval_op_slice_v1", "rspice_ui_wasm_jit_math1_v1"]) {
     if (typeof wasm[exportName] !== "function") throw new Error(`Missing ${exportName}.`);
@@ -64,10 +64,17 @@ export async function qualifyAbi(wasm) {
       eval_op_slice_v1: wasm.rspice_ui_wasm_jit_eval_op_slice_v1,
     },
   });
-  // Reserve scratch space through the stack export used by the wasm-bindgen
-  // version in Cargo.lock. Heap allocator export names are not stable.
-  // All work below is synchronous; restore the stack before yielding again.
-  const frame = wasm.__wbindgen_add_to_stack_pointer(-STACK_BYTES) >>> 0;
+  // Multi-value bindings can omit the legacy stack export entirely.
+  // Always return the frame through the same allocation interface, even
+  // when a negative control deliberately makes a helper fail.
+  const heap = typeof wasm.__wbindgen_malloc === "function" &&
+    typeof wasm.__wbindgen_free === "function";
+  if (!heap && typeof wasm.__wbindgen_add_to_stack_pointer !== "function") {
+    throw new Error("Missing worker scratch allocation exports.");
+  }
+  const frame = (heap
+    ? wasm.__wbindgen_malloc(FRAME_BYTES, FRAME_ALIGNMENT)
+    : wasm.__wbindgen_add_to_stack_pointer(-FRAME_BYTES)) >>> 0;
   let checks = 0;
   const view = () => new DataView(wasm.memory.buffer, frame, FRAME_BYTES);
   function reset() {
@@ -94,7 +101,7 @@ export async function qualifyAbi(wasm) {
     checks += 1;
   }
   try {
-    if (!frame || frame % 16) throw new Error("Invalid ABI fixture stack alignment.");
+    if (!frame || frame % FRAME_ALIGNMENT) throw new Error("Invalid ABI fixture frame alignment.");
     for (const [label, opcode, operands, expected] of [
       ["tiny expm1", 119, [1e-20], 1e-20],
       ["tiny ln1p", 120, [-1e-20], -1e-20],
@@ -265,7 +272,11 @@ export async function qualifyAbi(wasm) {
     }
     return { abiVersion: ABI, checks };
   } finally {
-    wasm.__wbindgen_add_to_stack_pointer(STACK_BYTES);
+    if (heap) {
+      if (frame) wasm.__wbindgen_free(frame, FRAME_BYTES, FRAME_ALIGNMENT);
+    } else {
+      wasm.__wbindgen_add_to_stack_pointer(FRAME_BYTES);
+    }
   }
 }
 
