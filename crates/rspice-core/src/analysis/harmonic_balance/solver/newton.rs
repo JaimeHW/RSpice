@@ -1,5 +1,8 @@
 //! Full nonlinear harmonic-balance Newton iteration helpers.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod allocation_profile;
+
 use super::*;
 use crate::solver::convergence::{PseudoTransient, SourceStepper};
 use crate::solver::limit_pn_voltage;
