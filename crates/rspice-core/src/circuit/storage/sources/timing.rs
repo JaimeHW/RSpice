@@ -127,7 +127,39 @@ impl SourceStepLimits {
                     *signal_freq,
                     context,
                 );
-                self.tone(*amplitude, carrier.abs() + (index * signal).abs(), *delay);
+                // Resolve both the instantaneous deviation and the rate at
+                // which it changes. A small index can still modulate a slow
+                // carrier much faster than its own frequency.
+                let rate = if index == 0.0 {
+                    carrier.abs()
+                } else {
+                    (carrier.abs() + (index * signal).abs()).max(signal.abs())
+                };
+                let start = if VoltageSources::sffm_reads_delay(context) {
+                    *delay
+                } else {
+                    0.0
+                };
+                self.tone(*amplitude, rate, start);
+            }
+            SourceSpec::Am {
+                modulation_offset,
+                modulation_amplitude,
+                modulating_freq,
+                carrier_freq,
+                delay,
+                ..
+            } => {
+                let (signal, carrier) =
+                    VoltageSources::am_frequencies(*modulating_freq, *carrier_freq, context);
+                // The product introduces both sidebands. Their greater
+                // absolute frequency is |fc| + |fm|, and exceeds that of
+                // any unsuppressed carrier.
+                if *modulation_amplitude != 0.0 {
+                    self.tone(*modulation_amplitude, carrier.abs() + signal.abs(), *delay);
+                } else {
+                    self.tone(*modulation_offset, carrier.abs(), *delay);
+                }
             }
             _ => {}
         }
@@ -173,6 +205,52 @@ impl SourceStepLimits {
 mod tests {
     use super::*;
     use crate::config::SpiceDialect;
+
+    #[test]
+    fn modulation_limits_follow_the_active_spectrum_and_the_dialects_delay() {
+        let limit = |spec, dialect, time| {
+            let mut limits = SourceStepLimits::default();
+            limits.include(
+                &spec,
+                Some(VoltageSources::stateless_preview_context(
+                    0.01,
+                    1.0,
+                    crate::netlist::SourceRules::from(dialect),
+                )),
+            );
+            limits.limit(time, 1.0)
+        };
+        let am = |modulation_amplitude| SourceSpec::Am {
+            offset: 0.0,
+            modulation_offset: 1.0,
+            modulation_amplitude,
+            modulating_freq: 900.0,
+            carrier_freq: 100.0,
+            delay: 0.1,
+            phase_modulation: 0.0,
+            phase_carrier: 0.0,
+        };
+        let fm = |modulation_index| SourceSpec::Sffm {
+            offset: 0.0,
+            amplitude: 1.0,
+            modulation_index,
+            signal_freq: 1000.0,
+            carrier_freq: 100.0,
+            delay: 0.1,
+            phase_modulation: 0.0,
+            phase_carrier: 0.0,
+        };
+        let native = SpiceDialect::BestAvailable;
+        let carrier = limit(am(0.0), native, 0.1);
+        let sideband = limit(am(0.5), native, 0.1);
+        assert!((carrier / sideband - 10.0).abs() < 1e-12);
+        assert_eq!(limit(am(0.5), native, 0.05), 1.0);
+        assert_eq!(limit(fm(0.0), native, 0.05), carrier);
+        assert_eq!(limit(fm(0.01), native, 0.05), sideband);
+        assert!(limit(fm(10.0), native, 0.05) < sideband / 10.0);
+        assert_eq!(limit(fm(0.01), SpiceDialect::Ngspice, 0.05), 1.0);
+        assert_eq!(limit(fm(0.01), SpiceDialect::Ngspice, 0.1), sideband);
+    }
 
     #[test]
     fn exponential_limits_start_at_each_resolved_edge_and_expire_locally() {
