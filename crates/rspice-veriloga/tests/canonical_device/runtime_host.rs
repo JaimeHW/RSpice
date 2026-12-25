@@ -61,6 +61,17 @@ fn runtime_libraries() -> ([PathBuf; 2], Vec<String>) {
 }
 
 pub(super) fn run(name: &str, code: &str) {
+    compile_and_run(name, code, false);
+}
+
+/// Exercise both debug and optimized emitted code independently of the
+/// profile used to compile the Verilog-A compiler itself.
+pub(super) fn run_both(name: &str, code: &str) {
+    compile_and_run(name, code, false);
+    compile_and_run(name, code, true);
+}
+
+fn compile_and_run(name: &str, code: &str, optimize: bool) {
     let root = scratch().join(name);
     std::fs::create_dir_all(&root).unwrap();
     let main = root.join("main.rs");
@@ -68,6 +79,9 @@ pub(super) fn run(name: &str, code: &str) {
     let binary = root.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
     let ([runtime, matrix], search) = runtime_libraries();
     let mut compiler = Command::new("rustc");
+    if optimize {
+        compiler.arg("-O");
+    }
     for path in search {
         compiler.arg("-L").arg(path);
     }
