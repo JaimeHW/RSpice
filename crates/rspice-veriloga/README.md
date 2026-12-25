@@ -126,14 +126,18 @@ package. Cargo consumers of the generated models get it via the runtime.
 
 ### Capability matrix
 
-This snapshot covers RSpice 0.1.0 as of 2026-12-16 with
-[canonical IR 216](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 22, emitter 72](src/wasm_jit/mod.rs). For a particular run, record the
+Run `python3 tools/ci/veriloga_audit.py --update-versions` after changing
+the serialization or browser contracts. CI checks this snapshot against
+the compiler sources.
+
+RSpice 0.1.0 uses
+[canonical IR 217](src/canonical_ir/metadata.rs) and
+[browser JIT ABI 26, emitter 81](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |
 | :--- | :--- | :--- |
-| `.va` and `.vams` | Both use the Verilog-AMS 2.4 subset. `compile-va --show-usage` prints a deck example, expanding vector ports from the left index. | [Interface and instantiation](../rspice-cli/tests/compile_va.rs). Run a deck to exercise overrides and measure the outputs. |
+| `.va` and `.vams` | Both use the Verilog-AMS 2.4 subset with selected 2023 math functions. `compile-va --show-usage` prints a deck example, expanding vector ports from the left index. | [Interface and instantiation](../rspice-cli/tests/compile_va.rs). Run a deck to exercise overrides and measure the outputs. |
 | Project or browser source | A virtual bundle supplies the source, dependencies and build profile. Built-in headers remain available. | [Saved profiles, relocation and export](../rspice-cli/tests/compile_va.rs). A virtual compile cannot read arbitrary files from the host. |
 | Bytecode VM and native JIT | The interpreter runs bytecode. `compile-va --backend native` requires native construction with module defaults. | [Target checks](tests/runtime_compile_report.rs). The [comparison of both compiler paths](tests/route_parity.rs) requires x86-64 and `native-bytecode-contract-tests`. AArch64 needs its own run. |
 | Browser JIT | The worker instantiates a WebAssembly module per model. | [Browser check](../../tools/ci/check_wasm_jit_browser.py) requires the packaged worker and Chrome or Chromium. Compiling a bundle alone leaves worker execution unverified. |
@@ -462,6 +466,12 @@ The `$dumpvars` companion uses `0` for a numerical failure because VCD
 cannot store NaN or infinity. This code does not retain their bit patterns.
 
 ## Language support
+
+The 2023 math functions `expm1(x)` and `ln1p(x)` and their dollar-prefixed
+forms use dedicated kernels in analog and digital expressions. Use them
+when subtracting one from an exponential or adding a small value to one
+would lose precision. The derivative of `expm1(x)` uses `exp(x)` even when
+the function value rounds to −1. The logarithm uses the spelling `ln1p`.
 
 Use digits on both sides of a decimal point in HDL, for example `0.5` and
 `12.0`. The [lexer](src/lexer.rs) rejects `.5` and `12.`. Deeply nested

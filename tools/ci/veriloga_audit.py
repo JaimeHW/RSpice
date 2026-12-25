@@ -263,6 +263,28 @@ def run_sar(executable):
         print(f"sar: {len(codes)} ordered conversions, finish at 31.95 us")
 
 
+def check_capability_versions(update=False):
+    """Make the published compiler and worker contract follow their declarations."""
+    crate = ROOT / "crates/rspice-veriloga"
+    readme = crate / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    expected = text
+    for module, name, label in (
+        ("canonical_ir/metadata.rs", "CANONICAL_IR_SCHEMA_VERSION", "canonical IR"),
+        ("wasm_jit/mod.rs", "WASM_JIT_ABI_VERSION", "browser JIT ABI"),
+        ("wasm_jit/mod.rs", "WASM_JIT_EMITTER_VERSION", "emitter"),
+    ):
+        source = (crate / "src" / module).read_text(encoding="utf-8")
+        version, = re.findall(rf"^pub const {name}: u32 = ([0-9]+);", source, re.M)
+        expected, count = re.subn(rf"{label} [0-9]+(?=[,\]])", f"{label} {version}", expected)
+        if count != 1:
+            raise ValueError(f"expected a single capability entry for {name}")
+    if text != expected:
+        if not update:
+            raise ValueError("refresh the capability matrix with veriloga_audit.py --update-versions")
+        readme.write_text(expected, encoding="utf-8")
+
+
 if __name__ == "__main__":
     from veriloga_followup import runner
 
@@ -275,7 +297,10 @@ if __name__ == "__main__":
                         help="separate 1,241-observation follow-up and harness self-tests")
     parser.add_argument("--followup-out", type=Path, help="new directory for fresh JSON and prior replay TSVs")
     parser.add_argument("--followup-cli", type=Path, help="shipped binary for --followup principal or release")
+    parser.add_argument("--update-versions", action="store_true",
+                        help="refresh the compiler README's capability versions")
     args = parser.parse_args()
+    check_capability_versions(args.update_versions)
     if args.followup_cli and args.followup not in ("principal", "release"):
         parser.error("--followup-cli is only for --followup principal or release")
     if args.followup_out and not args.followup:
