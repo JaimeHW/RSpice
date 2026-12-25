@@ -5,9 +5,8 @@ use super::state::Instance;
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, L11, L12, L13, L2, L3, L4, L5, L6, L7, L9, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 impl Instance {
     pub fn stamp(&mut self, ctx: &GeneratedEvalContext<'_>, stamper: &mut GeneratedStamper<'_>) {
-        if ctx.limiting_enabled() {
-            self.canonical_limit.active = false;
-        }
+        let mut trial_limit = self.canonical_limit.as_ref().clone();
+        trial_limit.active = false;
         let parameters = &self.params.values;
         let multiplicity = self.multiplicity;
         let temperature = ctx.temperature();
@@ -59,7 +58,7 @@ impl Instance {
             }
         };
         let limiting_enabled = ctx.limiting_enabled();
-        let limit_state = self.canonical_limit.as_mut();
+        let limit_state = &mut trial_limit;
         let limit_anchor = limit_state.previous;
         let limit_initialized = limit_state.initialized;
         let limit_previous = move |slot: usize, proposed: f64| -> f64 {
@@ -2016,6 +2015,7 @@ impl Instance {
 		let AUH=JE[3];let JS=EW[0];let JT=EW[1];let JU=EW[2];let JV=EW[3];let JW=EW[4];let AUI=EW[5];
 		let JX=APT[0];let JY=APT[1];let JZ=APU[0];let KA=APU[1];let KB=RY[0];let KC=RY[1];let KD=RY[2];
 		let KE=(BL* AHF);
+        if ctx.evaluation_failed() { return; }
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(8),
             Some(9),
@@ -2383,6 +2383,7 @@ impl Instance {
                 &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11])],
             );
         }
+        if ctx.limiting_enabled() && !ctx.evaluation_failed() && stamper.non_finite_contribution().is_none() { *self.canonical_limit = trial_limit; }
         self.canonical_reactive[0] = EC;
         self.canonical_reactive[1] = ED;
         self.canonical_reactive[2] = EE;

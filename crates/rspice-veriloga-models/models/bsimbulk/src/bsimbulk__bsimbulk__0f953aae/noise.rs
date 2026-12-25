@@ -15968,7 +15968,7 @@ impl Instance {
 		};
 		let BNH=A+IAB;
 		let IAD=if BNE!=0.0{
-		let IAC=-APY;
+		let IAC=A-APY;
 		IAC
 		}else{
 		BNF

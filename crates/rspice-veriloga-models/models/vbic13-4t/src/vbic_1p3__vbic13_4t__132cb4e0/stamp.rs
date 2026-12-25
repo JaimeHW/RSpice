@@ -5,9 +5,8 @@ use super::state::Instance;
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, L10, L12, L13, L14, L2, L3, L4, L5, L6, L7, L8, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 impl Instance {
     pub fn stamp(&mut self, ctx: &GeneratedEvalContext<'_>, stamper: &mut GeneratedStamper<'_>) {
-        if ctx.limiting_enabled() {
-            self.canonical_limit.active = false;
-        }
+        let mut trial_limit = self.canonical_limit.as_ref().clone();
+        trial_limit.active = false;
         let parameters = &self.params.values;
         let parameter_given = &*self.param_given;
         let event_state = if ctx.dynamic_operators_enabled() { &*self.event_state_accepted } else { &*self.event_state_candidate };
@@ -61,7 +60,7 @@ impl Instance {
             }
         };
         let limiting_enabled = ctx.limiting_enabled();
-        let limit_state = self.canonical_limit.as_mut();
+        let limit_state = &mut trial_limit;
         let limit_anchor = limit_state.previous;
         let limit_initialized = limit_state.initialized;
         let limit_previous = move |slot: usize, proposed: f64| -> f64 {
@@ -4623,6 +4622,7 @@ impl Instance {
 		let OX=HU[0];let OY=HU[1];let OZ=HU[2];let PA=HU[3];let PB=HU[4];let BRL=HU[5];let PC=YO[0];
 		let PD=YO[1];let BRM=YO[2];let PE=BNJ[0];let PF=BNJ[1];let PG=OJ[0];let PH=OJ[1];let PI=OJ[2];
 		let BRN=OJ[3];let PJ=EXC;let PK=EXD;let PL=BNK[0];let BRO=BNK[1];
+        if ctx.evaluation_failed() { return; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[0] = EN; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[1] = LF; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[2] = IC; }
@@ -5222,6 +5222,7 @@ impl Instance {
                 &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13])],
             );
         }
+        if ctx.limiting_enabled() && !ctx.evaluation_failed() && stamper.non_finite_contribution().is_none() { *self.canonical_limit = trial_limit; }
         self.canonical_reactive[0] = GA;
         self.canonical_reactive[1] = GB;
         self.canonical_reactive[2] = GC;

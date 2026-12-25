@@ -472,7 +472,7 @@ impl Instance {
 		let WT=parameters[81];let WU=parameters[76];let WW=parameters[1];let WX=parameters[95];
 		let FN=parameters[83];let WZ=parameters[9];let XA=staged[10];let XC=parameters[62];
 		let XD=parameters[87];let XF=parameters[61];let XI=parameters[89];let NO=parameters[64];
-		let BBJ=600f64;let FO=1f64;let XJ=parameters[90];let NP=parameters[65];let XK=parameters[85];
+		let BBI=600f64;let FO=1f64;let XJ=parameters[90];let NP=parameters[65];let XK=parameters[85];
 		let XL=parameters[86];let CR=parameters[54];let XN=staged[11];let FP=staged[12];
 		let NQ=parameters[57];let XP=staged[13];let XR=parameters[59];let XS=parameters[99];
 		let NR=parameters[21];let XU=parameters[100];let NS=parameters[22];let XW=parameters[91];
@@ -685,14 +685,14 @@ impl Instance {
 		DX=BAI;AL=E;
 		}else{
 		let BAJ=MW>600f64;
+		let BBJ;
 		let BBK;
-		let BBL;
 		if BAJ{
-		BBK=BBJ;BBL=E;
+		BBJ=BBI;BBK=E;
 		}else{
-		BBK=MW;BBL=FO;
+		BBJ=MW;BBK=FO;
 		}
-		DX=BBK;AL=BBL;
+		DX=BBJ;AL=BBK;
 		}
 		oDX=DX;
 		let DY=(UP*DX)/UQ;let FJ=(AL* UP)/ UQ;let AG=A/DY;let BR=product_div(FJ,(-AG),DY);let AM=DX-ND;
@@ -723,16 +723,17 @@ impl Instance {
 		let WY=((WX*W)-(FN*BT)).va_exp();let BBC=WZ*WY;let BBD=(((X* WX)- (BU* FN))* WY)* WZ;
 		let XB=(XA*W).va_exp();let BBE=XC*XB;let BBF=((X* XA)* XB)* XC;let XE=(XD*W).va_exp();
 		let XG=XF*XE;let XH=A/XG;let BBG=product_div((((X* XD)* XE)* XF),(-XH),XG);
-		let BBH=NO*(A+(XI*AM));let BBI=(AL* XI)* NO;
+		let BBH=NO*(A+(XI*AM));
 		let BBO;
 		let BBP;
 		let BBQ;
 		let BBR;
 		if TQ{
-		let BBM=NP*(A-(XJ*AM));let BBN=((AL* XJ)* B)* NP;
-		BBO=BBM;BBP=NO;BBQ=BBN;BBR=E;
+		let BBL=NP*(A-(XJ*AM));let BBM=((AL* XJ)* B)* NP;
+		BBO=BBL;BBP=NO;BBQ=BBM;BBR=E;
 		}else{
-		BBO=NP;BBP=BBH;BBQ=E;BBR=BBI;
+		let BBN=(AL* XI)* NO;
+		BBO=NP;BBP=BBH;BBQ=E;BBR=BBN;
 		}
 		let XM=XL*AM;let BBS=CR*((A+(XK*AM))+(XM*AM));
 		let BBT=((AL* XK)+ (((AL* XL)* AM)+ (AL* XM)))* CR;
@@ -1988,6 +1989,7 @@ impl Instance {
 		let LX=TE[0];let LY=TE[1];let LZ=TE[2];let MA=AVB[0];let MB=AVB[1];let MC=AVC[0];let MD=AVC[1];
 		let ME=LD[0];let MF=LD[1];let MG=LD[2];let MH=LD[3];let MI=ES[0];let MJ=ES[1];let MK=ES[2];
 		let ML=ES[3];let MM=ES[4];let MN=BQJ;let MO=BQK;let MP=BSG;let MQ=(BRW* B);
+        if ctx.evaluation_failed() { return; }
         {
             let record = &mut *self.canonical_output_record;
             record[0] = MV;

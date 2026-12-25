@@ -3938,6 +3938,7 @@ impl Instance {
 		let WZ=AJA[2];let CHF=CBL[0];let CHG=CBL[1];let XA=DRA;let XB=DRB;let XC=DRC;let CHH=DUK;
 		let CHI=DUL;let CHJ=DVP;let CHK=(DTF* C);let CHL=LE[0];let CHM=LE[1];let CHN=LE[2];
 		let CHO=LE[3];let CHP=LE[4];let CHQ=CBM[0];let CHR=CBM[1];let CHS=DVQ;let CHT=(DTH* C);
+        if ctx.evaluation_failed() { return; }
         {
             let record = &mut *self.canonical_output_record;
             record[0] = XG;
