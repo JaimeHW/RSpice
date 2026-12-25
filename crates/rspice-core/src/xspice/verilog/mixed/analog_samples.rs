@@ -113,6 +113,7 @@ impl PreparedAnalogStamp {
 
 /// The same producer implementation serves local and circuit-linked processes.
 pub(super) struct AnalogModelParticipant<'a> {
+    pub(super) participant: usize,
     pub(super) instance: &'a str,
     pub(super) analog: &'a mut MixedCell<VerilogADevice>,
     pub(super) inputs: &'a [DiscreteAnalogInput],
@@ -156,6 +157,9 @@ impl AnalogModelParticipant<'_> {
         let result = (|| -> Result<(), MixedSignalError> {
             let analog = self.analog.make_mut();
             if evaluate {
+                if analog.set_digital_event_rounds(exchange.event_rounds(self.participant)) {
+                    self.prepared.invalidate();
+                }
                 for input in self.inputs {
                     let signal = self
                         .signals
@@ -271,6 +275,7 @@ impl MixedSignalHost {
         ) -> Result<T, DigitalRunError>,
     ) -> Result<T, MixedSignalError> {
         let mut producer = AnalogModelParticipant {
+            participant: 0,
             instance: &self.instance,
             analog: &mut self.analog,
             inputs: &self.discrete_inputs,

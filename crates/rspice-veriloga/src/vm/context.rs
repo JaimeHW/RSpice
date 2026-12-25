@@ -570,7 +570,7 @@ pub struct VmContext {
     pub(crate) event_deferral: u8,
     /// Set on the copy that runs an accepted point's deferred events, whose
     /// evaluation fires them in place.
-    pub(crate) event_pass: bool,
+    event_pass: EventPass,
     /// The event-state lane the deferred events left at the evaluation's
     /// point, committed in place of the left-limit evaluation's own; see
     /// [`crate::device::VerilogADevice::run_deferred_event_pass`]. Empty
@@ -892,6 +892,13 @@ pub(crate) const EVENT_DEFER: u8 = 1;
 /// [`VmContext::event_deferral`]: this evaluation deferred an event.
 pub(crate) const EVENT_DEFERRED: u8 = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventPass {
+    Ordinary,
+    Deferred,
+    Continuation,
+}
+
 /// Accepted, trajectory-affecting VM state. Solver proposals, integration
 /// coefficients, terminal values, and other recomputable caches are excluded.
 #[derive(Debug, Clone, PartialEq)]
@@ -982,7 +989,7 @@ impl Default for VmContext {
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
             event_deferral: 0,
-            event_pass: false,
+            event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
             event_lane_stepped: false,
             event_newton_retry: None,
@@ -1297,7 +1304,7 @@ impl VmContext {
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
             event_deferral: 0,
-            event_pass: false,
+            event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
             event_lane_stepped: false,
             event_newton_retry: None,
@@ -2471,7 +2478,8 @@ impl VmContext {
             .clone_from(&self.accepted_event_variables);
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
-        self.event_deferral = if !self.event_pass
+        let continuing = self.event_pass == EventPass::Continuation;
+        self.event_deferral = if self.event_pass == EventPass::Ordinary
             && self.analysis_type == 2
             && self.timestep > 0.0
             && self.periodic_frame.is_none()
@@ -2489,6 +2497,11 @@ impl VmContext {
                 *flag = gate_analog_event(&mut self.event_deferral, *flag);
             }
         }
+        if continuing {
+            // The first event pass already handled coincident crossings
+            // and timers. Later rounds fire only the new digital flags.
+            self.event_deferral = EVENT_DEFER;
+        }
         self.apply_transition_input_step_origin();
         self.prepare_procedural_replay();
         for &index in &self.event_slots.state_derivatives {
@@ -2502,15 +2515,21 @@ impl VmContext {
         }
         self.numerical_evaluation_valid = false;
         self.record_task_effects = record_tasks;
-        if record_tasks && let Some(journal) = &mut self.analog_effects {
+        if record_tasks
+            && !continuing
+            && let Some(journal) = &mut self.analog_effects
+        {
             journal.discard_candidate();
         }
-        if record_tasks && let Some(files) = &mut self.analog_files {
+        if record_tasks
+            && !continuing
+            && let Some(files) = &mut self.analog_files
+        {
             files.begin_evaluation();
         }
         // A pass that records nothing is an observation of the point: its
         // calls see the accepted state on a copy and leave the candidate.
-        if let Some(system) = &mut self.analog_system {
+        if !continuing && let Some(system) = &mut self.analog_system {
             if record_tasks {
                 system.begin_evaluation();
             } else {
@@ -2525,7 +2544,10 @@ impl VmContext {
         {
             self.variables.write_evaluated(index, accepted);
         }
-        if record_tasks && let Some(journal) = &mut self.analog_occurrences {
+        if record_tasks
+            && !continuing
+            && let Some(journal) = &mut self.analog_occurrences
+        {
             journal.reset(&self.variables);
         }
         for (status, older_candidate) in self
@@ -2848,6 +2870,24 @@ impl VmContext {
     /// Whether the latest evaluation deferred an analog event.
     pub(crate) fn deferred_an_event(&self) -> bool {
         self.event_deferral & EVENT_DEFERRED != 0
+    }
+
+    pub(crate) fn start_event_pass(&mut self) {
+        self.event_pass = EventPass::Deferred;
+    }
+
+    /// Only on the isolated event image: carry forward the procedural
+    /// assignments and journals, never rotate the integrator histories.
+    pub(crate) fn continue_event_pass(&mut self) {
+        self.event_pass = EventPass::Continuation;
+        for (&slot, value) in self
+            .event_slots
+            .state
+            .iter()
+            .zip(&mut self.accepted_event_variables)
+        {
+            *value = self.variables[slot];
+        }
     }
 
     /// Keep what the deferred events left on `pass`, the copy that ran them

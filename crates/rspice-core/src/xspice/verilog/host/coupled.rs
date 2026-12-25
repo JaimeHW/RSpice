@@ -188,6 +188,12 @@ impl DigitalActiveExchange<'_> {
     pub(crate) fn analog_edge(&self, signal: DigitalSignalId) -> u8 {
         self.host.get().analog_edges().seen(signal)
     }
+    pub(crate) fn event_rounds(
+        &self,
+        participant: usize,
+    ) -> Option<&super::super::mixed::digital_edges::DigitalEventRounds> {
+        self.host.get().analog_edges().rounds(participant)
+    }
     pub(crate) fn analog_sample_requests(&self) -> Vec<DigitalAnalogProbeId> {
         let mut probes = BTreeSet::new();
         let host = self.host.get();

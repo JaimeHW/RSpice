@@ -2084,6 +2084,16 @@ fn every_uninstantiated_module_is_a_linked_root() {
 }
 
 #[test]
+fn a_digital_clocked_process_reads_data_before_the_nba_in_either_schedule() {
+    let source = r#"module tb;
+        reg clk, d, q;
+        initial begin clk=0; d=0; #1 clk=1; d<=1; #1 $display("q=%b d=%b",q,d); end
+        always @(posedge clk) q=d;
+    endmodule"#;
+    assert_eq!(both_orders(source), "q=0 d=1\n");
+}
+
+#[test]
 fn root_discovery_distinguishes_event_controls_from_instantiations() {
     for (name, event) in [
         ("victim", "@victim"),

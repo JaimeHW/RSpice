@@ -217,7 +217,7 @@ impl MixedDigitalCoordinator {
                 }
                 #[cfg(debug_assertions)]
                 for (index, (host, map)) in hosts.iter().zip(&self.maps).enumerate() {
-                    let (differs, edges_differ) = view_differs(&self.digital, host, map);
+                    let (differs, edges_differ) = view_differs(&self.digital, index, host, map);
                     debug_assert!(
                         visit.binary_search(&(index as u32)).is_ok() || !(differs || edges_differ),
                         "the view of {} moved without a logged change",
@@ -342,6 +342,7 @@ impl MixedDigitalCoordinator {
 /// digital edge.
 fn view_differs(
     digital: &DigitalHost,
+    index: usize,
     host: &MixedSignalHost,
     map: &DigitalLinkedInstance,
 ) -> (bool, bool) {
@@ -357,11 +358,17 @@ fn view_differs(
     // A digital edge an analog event control waits on can move the analog
     // inputs with no net change of value: a pulse inside one settle.
     let edges_differ = match &*host.state.digital {
-        MixedDigital::View(view) => super::super::digital_edges::view_differs(
-            &view.edges,
-            &map.signals,
-            digital.analog_edges(),
-        ),
+        MixedDigital::View(view) => {
+            (match (&view.rounds, digital.analog_edges().rounds(index)) {
+                (None, None) => false,
+                (Some(local), Some(shared)) => !Arc::ptr_eq(local, shared),
+                _ => true,
+            }) || super::super::digital_edges::view_differs(
+                &view.edges,
+                &map.signals,
+                digital.analog_edges(),
+            )
+        }
         MixedDigital::Owned(_) => false,
     };
     (differs, edges_differ)
@@ -378,7 +385,7 @@ fn refresh(
     host: &mut MixedSignalHost,
     map: &DigitalLinkedInstance,
 ) -> Result<bool, MixedSignalError> {
-    let (differs, edges_differ) = view_differs(digital, host, map);
+    let (differs, edges_differ) = view_differs(digital, index as usize, host, map);
     if !differs && !edges_differ {
         return Ok(false);
     }
@@ -387,7 +394,7 @@ fn refresh(
     {
         rollback.keep(index, &host.state.digital);
     }
-    write_view(digital, host, map, edges_differ)?;
+    write_view(digital, index as usize, host, map, edges_differ)?;
     Ok(true)
 }
 
@@ -395,6 +402,7 @@ fn refresh(
 /// edges when `edges_differ`.
 fn write_view(
     digital: &DigitalHost,
+    index: usize,
     host: &mut MixedSignalHost,
     map: &DigitalLinkedInstance,
     edges_differ: bool,
@@ -414,6 +422,7 @@ fn write_view(
         }
     }
     if edges_differ {
+        view.rounds = digital.analog_edges().rounds(index).cloned();
         super::super::digital_edges::refresh_view(
             &mut view.edges,
             &map.signals,

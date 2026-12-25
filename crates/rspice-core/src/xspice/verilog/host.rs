@@ -1941,6 +1941,7 @@ impl DigitalHost {
     /// one is promoted, so a nonblocking update scheduled by an inactive-region
     /// process still lands after every process in the slot has run.
     fn promote_region(&mut self, tick: u64) -> Result<bool, DigitalRunError> {
+        super::mixed::digital_edges::AnalogEdgeLatch::finish_active(&mut self.store);
         self.set_event_clock(tick, None)?;
         for region in DigitalSchedulingRegion::ORDERED {
             let mut promoted = false;

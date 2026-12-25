@@ -54,6 +54,46 @@ fn voltage(result: &TransientResult, name: &str, time: f64) -> f64 {
 }
 
 #[test]
+fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates() {
+    for (updates, expected) in [
+        ("clk=1; d<=1;", 0.5),
+        ("clk=1; d=1;", 1.0),
+        ("clk=1;", 0.5),
+        ("clk=1; d<=1; clk<=0;", 0.5),
+        ("clk<=1; d<=1;", 1.0),
+        // A #0 assignment resumes in Inactive, after this edge's
+        // Active-region sample (Verilog-AMS 2023 §8.5.1, §8.5.3.6).
+        ("clk=1; #0 d=1;", 0.5),
+    ] {
+        let source = Source::new(&format!(
+            r#"`timescale 1ns/1ps
+                module sample(p);
+                    inout p; electrical p;
+                    reg clk,d; real q;
+                    initial begin clk=0; d=0; #1 {updates} end
+                    analog begin
+                        @(initial_step) q=0.0;
+                        @(posedge clk) q=1.0+d;
+                        I(p)<+(V(p)-q)/1000;
+                    end
+                endmodule"#
+        ));
+        let deck = Netlist::parse(&format!(
+            "* event sampling\nX1 p sample\nRp p 0 1k\n.va \"{}\" sample module=sample\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+        assert!(voltage(&result, "p", 0.6e-9).abs() < 1e-6);
+        let actual = voltage(&result, "p", 1.6e-9);
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "{updates} gave {actual} V"
+        );
+    }
+}
+
+#[test]
 fn analog_cross_and_timer_subscriptions_survive_hierarchy_and_independent_clocks() {
     let source = Source::new(
         r#"

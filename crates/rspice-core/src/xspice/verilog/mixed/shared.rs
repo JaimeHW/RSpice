@@ -31,6 +31,7 @@ pub(super) struct SignalView {
     /// The circuit latch's digital edges for this instance's signals, for its
     /// analog event controls; see `digital_edges.rs`. Empty when none.
     edges: Vec<u8>,
+    rounds: Option<super::digital_edges::DigitalEventRounds>,
 }
 
 impl SignalView {
@@ -54,6 +55,7 @@ impl SignalView {
             plan,
             bits,
             edges: Vec::new(),
+            rounds: None,
         }
     }
 }
@@ -126,10 +128,19 @@ impl MixedDigital {
             Self::View(view) => !view.edges.is_empty(),
         }
     }
+    pub(super) fn event_rounds(&self) -> Option<&super::digital_edges::DigitalEventRounds> {
+        match self {
+            Self::Owned(host) => host.analog_edges().rounds(0),
+            Self::View(view) => view.rounds.as_ref(),
+        }
+    }
     pub(super) fn clear_analog_edges(&mut self) {
         match self {
             Self::Owned(host) => host.analog_edges_mut().clear(),
-            Self::View(view) => view.edges.clear(),
+            Self::View(view) => {
+                view.edges.clear();
+                view.rounds = None;
+            }
         }
     }
     pub(super) fn declared_range(&self, signal: DigitalSignalId) -> VectorBounds {
@@ -1660,6 +1671,7 @@ impl DigitalActiveParticipant for CircuitAnalogParticipant<'_, '_> {
                 continue;
             };
             let mut producer = AnalogModelParticipant {
+                participant: index,
                 instance: &host.instance,
                 analog: &mut host.analog,
                 inputs: &host.discrete_inputs,

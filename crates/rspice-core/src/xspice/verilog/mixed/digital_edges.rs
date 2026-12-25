@@ -33,7 +33,7 @@
 //!
 //! Small-signal analyses run no trial and see no events.
 
-use super::super::store::TransitionValues;
+use super::super::store::{DigitalSignalStore, TransitionValues};
 use super::*;
 use rspice_veriloga::canonical_ir::digital::CanonicalDigitalPlan;
 use rspice_veriloga::canonical_ir::digital::{AnalogDigitalEvent, DigitalSensitivityTerm};
@@ -45,6 +45,16 @@ use std::collections::BTreeMap;
 /// Other bits mark the directly watched events. Keep the single load in the
 /// write path even for plans without expression observers.
 const COMPUTED: u8 = 8;
+
+/// One participant's edge flags and event operands, by analog slot. Shared
+/// with its view and candidate; only a triggered participant takes a sample.
+pub(crate) use rspice_veriloga::device::DigitalEventRounds;
+
+#[derive(Default)]
+struct WatchList {
+    watched: Vec<u8>,
+    participants: Vec<(usize, Vec<DiscreteAnalogInput>)>,
+}
 
 #[derive(Clone)]
 struct ComputedEvents {
@@ -70,6 +80,11 @@ pub(crate) struct AnalogEdgeLatch {
     watched: Arc<[u8]>,
     /// Per signal, the watched edges seen. Empty until one is.
     seen: Vec<u8>,
+    /// Edges since the last Active quiescence. Separate from the aggregate
+    /// so another edge later in the same tick starts a fresh event body.
+    pending: Vec<u8>,
+    participants: Arc<[(usize, Vec<DiscreteAnalogInput>)]>,
+    rounds: BTreeMap<usize, DigitalEventRounds>,
     /// Part of the trial image. On restart these pure baselines are rebuilt
     /// from the restored signal values, so checkpoints carry no extra state.
     computed: Option<Box<ComputedEvents>>,
@@ -80,11 +95,16 @@ impl AnalogEdgeLatch {
     /// state `saved` was; see `DigitalHost::repeats`.
     pub(crate) fn same_step_state(&self, saved: &Self) -> bool {
         // The store's signal comparison already covers the pure baselines.
-        self.watched == saved.watched && self.seen == saved.seen
+        self.watched == saved.watched && self.seen == saved.seen && self.pending == saved.pending
     }
 
     /// Install the watch list, indexed by this store's signal ids.
-    pub(crate) fn watch(&mut self, mut watched: Vec<u8>) {
+    fn watch(&mut self, watches: WatchList) {
+        let WatchList {
+            mut watched,
+            participants,
+        } = watches;
+        self.participants = participants.into();
         if let Some(computed) = &self.computed {
             for signal in computed.inputs.keys() {
                 watched[usize::from(*signal)] |= COMPUTED;
@@ -95,13 +115,14 @@ impl AnalogEdgeLatch {
         } else {
             Arc::from([])
         };
-        self.seen.clear();
+        self.clear();
     }
 
     /// Keep another store's watch list, with nothing seen.
     pub(crate) fn inherit(&mut self, source: &Self) {
         self.watched = Arc::clone(&source.watched);
-        self.seen.clear();
+        self.participants = Arc::clone(&source.participants);
+        self.clear();
     }
 
     pub(crate) fn rebase(&mut self, plan: &CanonicalDigitalPlan, previous: Vec<DigitalScalar>) {
@@ -152,6 +173,8 @@ impl AnalogEdgeLatch {
         if edges != 0 {
             self.seen.resize(self.watched.len(), 0);
             self.seen[index] |= edges;
+            self.pending.resize(self.watched.len(), 0);
+            self.pending[index] |= edges;
         }
         watched & COMPUTED != 0
     }
@@ -199,6 +222,53 @@ impl AnalogEdgeLatch {
 
     pub(crate) fn clear(&mut self) {
         self.seen.clear();
+        self.pending.clear();
+        self.rounds.clear();
+    }
+
+    pub(crate) fn rounds(&self, participant: usize) -> Option<&DigitalEventRounds> {
+        self.rounds.get(&participant)
+    }
+
+    /// Verilog-AMS 2023 §8.5.3.6. Sample after all blocking activity in
+    /// this Active round, before either Inactive (#0) or NBA runs. Never
+    /// resample an earlier edge when the digital process resumes.
+    pub(crate) fn finish_active(store: &mut DigitalSignalStore) {
+        if store.analog_edges().pending.is_empty() {
+            return;
+        }
+        let mut latch = std::mem::take(store.analog_edges_mut());
+        for (participant, inputs) in latch.participants.iter() {
+            let edge = |input: &DiscreteAnalogInput| {
+                input
+                    .edge
+                    .map(|event| flag(latch.pending[usize::from(input.signal)], event))
+            };
+            if !inputs.iter().any(|input| edge(input) == Some(1.0)) {
+                continue;
+            }
+            let samples = inputs
+                .iter()
+                .flat_map(|input| {
+                    let value = edge(input)
+                        .or_else(|| {
+                            if input.real {
+                                store.real_value(input.signal)
+                            } else {
+                                store
+                                    .value(input.signal)
+                                    .and_then(|bits| input.four_state_value(bits))
+                            }
+                        })
+                        .filter(|value| value.is_finite());
+                    let [value, valid] = DiscreteAnalogInput::lanes(value);
+                    [(input.variable, value), (input.validity, valid)]
+                })
+                .collect();
+            Arc::make_mut(latch.rounds.entry(*participant).or_default()).push(samples);
+        }
+        latch.pending.clear();
+        *store.analog_edges_mut() = latch;
     }
 }
 
@@ -207,20 +277,30 @@ impl AnalogEdgeLatch {
 fn watch_list<'a>(
     signals: usize,
     inputs: impl Iterator<Item = (&'a [DiscreteAnalogInput], Option<&'a [DigitalSignalId]>)>,
-) -> Vec<u8> {
-    let mut watched = vec![0; signals];
-    for (inputs, map) in inputs {
-        for input in inputs {
-            let Some(edge) = input.edge else {
-                continue;
-            };
-            let signal = map.map_or(input.signal, |map| map[usize::from(input.signal)]);
-            if let Some(slot) = watched.get_mut(usize::from(signal)) {
-                *slot |= edge_bit(edge);
-            }
+) -> WatchList {
+    let mut watches = WatchList {
+        watched: vec![0; signals],
+        ..Default::default()
+    };
+    for (participant, (inputs, map)) in inputs.enumerate() {
+        if !inputs.iter().any(|input| input.edge.is_some()) {
+            continue;
         }
+        let sampled = inputs
+            .iter()
+            .filter(|input| input.edge.is_some() || input.event_read)
+            .map(|input| {
+                let mut input = input.clone();
+                input.signal = map.map_or(input.signal, |map| map[usize::from(input.signal)]);
+                if let Some(edge) = input.edge {
+                    watches.watched[usize::from(input.signal)] |= edge_bit(edge);
+                }
+                input
+            })
+            .collect();
+        watches.participants.push((participant, sampled));
     }
-    watched
+    watches
 }
 
 /// Watch every enrolled instance's digital edges on the circuit's shared store.
@@ -329,6 +409,7 @@ impl MixedSignalHost {
             }
         }
         if watched && self.state.digital.has_analog_edges() {
+            self.analog.make_mut().set_digital_event_rounds(None);
             self.state.digital.make_mut().clear_analog_edges();
         }
     }

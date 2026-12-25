@@ -4136,6 +4136,11 @@ impl MixedSignalHost {
 
     fn sample_discrete_inputs(&mut self) -> Result<bool, MixedSignalError> {
         let mut changed = false;
+        let rounds = self.state.digital.event_rounds();
+        if rounds.is_some() && self.analog.make_mut().set_digital_event_rounds(rounds) {
+            self.prepared_analog.invalidate();
+            changed = true;
+        }
         let left = left_limit_image(self.trial.as_ref());
         for input in &self.discrete_inputs {
             let sampled = match left {
@@ -5170,6 +5175,7 @@ impl MixedSignalHost {
     /// values the device was holding a moment ago; if one is, the refusal worth
     /// reporting is the caller's rather than a consequence of it.
     fn unwind(&mut self, trial: ActiveTrial) {
+        self.analog.make_mut().set_digital_event_rounds(None);
         if let Some(standalone) = &mut self.standalone {
             standalone.reject();
         }

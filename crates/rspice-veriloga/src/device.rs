@@ -995,6 +995,12 @@ fn trailing_operands(
     Some(operands)
 }
 
+/// Batches of (analog input slot, sampled value) pairs, one batch for
+/// each digital Active region that triggered this instance's event controls.
+/// The host and isolated analog event image share the immutable batches.
+#[doc(hidden)]
+pub type DigitalEventRounds = std::sync::Arc<Vec<Box<[(usize, f64)]>>>;
+
 /// A Verilog-A device instance in a circuit
 ///
 /// Holds the compiled model, runtime context, and circuit connectivity.
@@ -1012,6 +1018,7 @@ pub struct VerilogADevice {
     model: std::sync::Arc<CompiledModel>,
     /// Runtime execution context
     context: VmContext,
+    digital_event_rounds: Option<DigitalEventRounds>,
     /// Mapping from terminal index to circuit node ID (0 = ground)
     node_mapping: std::sync::Arc<Vec<usize>>,
     /// Mapping from internal node index to circuit node ID
@@ -1112,6 +1119,7 @@ impl Clone for VerilogADevice {
             name,
             model,
             context,
+            digital_event_rounds,
             node_mapping,
             internal_node_indices,
             internal_node_names,
@@ -1146,6 +1154,7 @@ impl Clone for VerilogADevice {
             name: name.clone(),
             model: model.clone(),
             context: context.clone(),
+            digital_event_rounds: digital_event_rounds.clone(),
             node_mapping: node_mapping.clone(),
             internal_node_indices: internal_node_indices.clone(),
             internal_node_names: internal_node_names.clone(),
@@ -1183,6 +1192,7 @@ impl Clone for VerilogADevice {
             name,
             model,
             context,
+            digital_event_rounds,
             node_mapping,
             internal_node_indices,
             internal_node_names,
@@ -1217,6 +1227,7 @@ impl Clone for VerilogADevice {
         self.name.clone_from(name);
         share(&mut self.model, model);
         self.context.clone_from(context);
+        self.digital_event_rounds.clone_from(digital_event_rounds);
         share(&mut self.node_mapping, node_mapping);
         share(&mut self.internal_node_indices, internal_node_indices);
         share(&mut self.internal_node_names, internal_node_names);
@@ -3736,6 +3747,7 @@ impl VerilogADevice {
             name,
             model,
             context,
+            digital_event_rounds: None,
             node_mapping: std::sync::Arc::new(node_mapping),
             internal_node_indices: std::sync::Arc::new(vec![0; num_internal_nodes]),
             internal_node_names: std::sync::Arc::from([]),
@@ -4332,13 +4344,58 @@ impl VerilogADevice {
     /// next evaluation starts from the accepted state.
     fn run_deferred_event_pass(
         &mut self,
-        evaluate: impl FnOnce(&mut Self) -> Result<(), VmError>,
+        mut evaluate: impl FnMut(&mut Self) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         if !self.context.deferred_an_event() {
             self.context.event_newton_retry = None;
             return Ok(());
         }
-        let mut pass = self.event_image(false, evaluate)?;
+        let mut pass = self.event_image(false, |pass| {
+            let Some(rounds) = pass.digital_event_rounds.take() else {
+                return evaluate(pass);
+            };
+            // Analog time stands still across Active / Inactive / NBA
+            // rounds. Carry only procedural state forward on this image.
+            let mut flags = 0;
+            let mut bound = f64::INFINITY;
+            let mut timer = f64::INFINITY;
+            for (round, samples) in rounds.iter().enumerate() {
+                if round != 0 {
+                    pass.context.continue_event_pass();
+                }
+                for &(slot, value) in samples {
+                    pass.sample_discrete_state(slot, value)?;
+                }
+                evaluate(pass)?;
+                pass.validate_discontinuity_state()?;
+                flags |= pass.discontinuity_flags().unwrap_or_default() as u8;
+                if let Some(slot) = pass.facts.bound_step_slot {
+                    bound = bound.min(pass.context.variables[slot]);
+                }
+                timer = timer.min(pass.context.timer_event_bound);
+            }
+            if let Some(slot) = pass.facts.discontinuity_slot {
+                pass.context
+                    .variables
+                    .write_evaluated(slot, f64::from(flags));
+            }
+            if let Some(slot) = pass.facts.bound_step_slot {
+                pass.context.variables.write_evaluated(slot, bound);
+            }
+            pass.context.timer_event_bound = timer;
+            Ok(())
+        })?;
+        // Operand samples are inputs local to the event pass. Keep the
+        // settled input lanes in accepted state and in checkpoint images.
+        if let Some(rounds) = &self.digital_event_rounds
+            && let Some(samples) = rounds.last()
+        {
+            for &(slot, _) in samples {
+                pass.context
+                    .variables
+                    .write_evaluated(slot, self.context.variables[slot]);
+            }
+        }
         self.merge_event_discontinuity(&pass)?;
         self.context
             .take_event_pass(&mut pass.context, self.facts.bound_step_slot);
@@ -5143,6 +5200,20 @@ impl VerilogADevice {
         Ok(())
     }
 
+    /// Install the open trial's digital event operands. The owner appends
+    /// new rounds by copy-on-write, so identity detects a changed image.
+    #[doc(hidden)]
+    pub fn set_digital_event_rounds(&mut self, rounds: Option<&DigitalEventRounds>) -> bool {
+        let rounds = rounds.filter(|rounds| !rounds.is_empty());
+        match (self.digital_event_rounds.as_ref(), rounds) {
+            (None, None) => return false,
+            (Some(old), Some(new)) if std::sync::Arc::ptr_eq(old, new) => return false,
+            _ => {}
+        }
+        self.digital_event_rounds = rounds.cloned();
+        true
+    }
+
     /// Supply a discrete-domain input through its canonical state-variable lane.
     /// The mixed host restores these inputs when rejecting a speculative trial.
     pub fn sample_discrete_state(&mut self, index: usize, value: f64) -> Result<(), VmError> {
@@ -5609,7 +5680,7 @@ impl VerilogADevice {
         let buffers = std::mem::take(&mut self.context.delay_buffers);
         let mut pass = self.clone();
         pass.context.delay_buffers = buffers;
-        pass.context.event_pass = true;
+        pass.context.start_event_pass();
         let proposals = pass
             .context
             .delay_buffers
@@ -14869,6 +14940,7 @@ endmodule
 
         let mut device = VerilogADevice {
             name: SmolStr::new("NTEST"),
+            digital_event_rounds: None,
             facts: model_facts::ModelFacts::of(&model),
             delay_inputs: None,
             model,
