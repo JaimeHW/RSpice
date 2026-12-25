@@ -3648,7 +3648,7 @@ impl Engine {
                     .zip(&fine.branch_currents)
                     .map(|pair| (pair, self.current_abstol())),
             );
-        for ((coarse_values, fine_values), abstol) in channels {
+        for (index, ((coarse_values, fine_values), abstol)) in channels.enumerate() {
             // The estimator normalizes current/charge states into voltage
             // units. Use that same scale here, and retain the circuit's
             // physical accuracy floor when TIMEINT asks for a looser bound.
@@ -3678,7 +3678,14 @@ impl Engine {
                 let b = fine_values[samples.index(index)];
                 error = error.max(tolerance.deviation(a, b));
             }
-            if matches!(samples, PssSampleMap::Doubled) && error <= 0.5 && peak > 0.0 {
+            // Only node potentials are point samples on every phase.
+            // Companion branch currents contain one-sided differences and
+            // the trapezoidal derivative's alternating mode. Their shared
+            // clocks above still have to agree under step doubling.
+            if index >= coarse.voltages.len() || error > 0.5 || peak == 0.0 {
+                continue;
+            }
+            if matches!(samples, PssSampleMap::Doubled) {
                 let count = fine.time.len() - 1;
                 let (fft, data, scratch) = spectral.get_or_insert_with(|| {
                     use rustfft::{FftPlanner, num_complex::Complex};
@@ -3690,11 +3697,23 @@ impl Engine {
                     *out = (value / peak).into();
                 }
                 fft.process_with_scratch(data, scratch);
-                // Bound the missing waveform at any phase by the L1 norm
-                // of its discarded spectrum, including the coarse Nyquist.
+                // Each alias is a complex coefficient. Test them individually:
+                // summing magnitudes would charge unrelated solver roundoff
+                // once per bin and could worsen with each refinement.
                 let first = (coarse.time.len() - 1).div_ceil(2);
-                let tail: Value = data[first..=count - first].iter().map(|z| z.norm()).sum();
-                error = error.max(tolerance.deviation(0.0, (tail / count as Value) * peak));
+                let largest = data[first..=count - first]
+                    .iter()
+                    .map(|z| z.norm_sqr())
+                    .fold(0.0, Value::max)
+                    .sqrt();
+                error = error.max(tolerance.deviation(0.0, (largest / count as Value) * peak));
+                let old_peak = coarse_values.iter().map(|v| v.abs()).fold(0.0, Value::max);
+                // A narrow pulse can distribute its energy over many bins.
+                // A peak absent from a coarse mesh with negligible signal is
+                // significant even if no one coefficient exceeds tolerance.
+                if old_peak < 0.5 * peak {
+                    error = error.max(tolerance.deviation(old_peak, peak));
+                }
             }
             if let PssSampleMap::Retained(indices) = samples {
                 // Newly propagated echoes can be narrower than the old grid.
@@ -3712,12 +3731,19 @@ impl Engine {
                         if point & 0x3ff == 0 && abort.is_aborted() {
                             return Err(SimulationError::Aborted);
                         }
-                        let weight = (fine.time[point] - left) / width;
-                        error = error.max(tolerance.deviation_from_line(
-                            (coarse_values[interval], coarse_values[interval + 1]),
-                            weight,
-                            fine_value,
-                        ));
+                        let lo = coarse_values[interval];
+                        let hi = coarse_values[interval + 1];
+                        // A jump landing on an authored or delayed corner
+                        // need not follow a ramp. Only new extrema outside
+                        // the span of the retained endpoints need resolving.
+                        if fine_value < lo.min(hi) || fine_value > lo.max(hi) {
+                            let weight = (fine.time[point] - left) / width;
+                            error = error.max(tolerance.deviation_from_line(
+                                (lo, hi),
+                                weight,
+                                fine_value,
+                            ));
+                        }
                     }
                 }
             }
