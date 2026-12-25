@@ -3749,6 +3749,47 @@ impl Engine {
         Some(RailGuess { voltages, driven })
     }
 
+    /// At zero bias an otherwise well-defined storage node can have an
+    /// empty voltage column: for example I = k*V^3 has zero tangent there.
+    /// A controlled current can still make the KCL row nonempty. Retry
+    /// only the singular startup linearization, closing such columns in
+    /// a copy. A zero result on every added diagonal means it carried no
+    /// current. Newton still checks the original devices and physical KCL.
+    fn transient_zero_column_seed(
+        circuit: &CircuitData,
+        matrix: &StaticMatrix,
+        rhs: &[Value],
+        solution: &[Value],
+    ) -> Option<(Vec<Value>, Vec<usize>)> {
+        let capacitors = &circuit.capacitors;
+        let mut rows = Vec::new();
+        for (i, stamp) in capacitors.stamps.iter().enumerate() {
+            let row = match (stamp.pp.row, stamp.nn.row) {
+                (0, n) | (n, 0) if n != 0 => n - 1,
+                _ => continue,
+            };
+            if solution[row] == 0.
+                && rhs[row] == 0.
+                && capacitors.ic_branch_indices[i].is_none()
+                && capacitors.value_expressions[i].is_none()
+                && capacitors.capacitances[i].is_finite()
+                && capacitors.capacitances[i] > 0.
+                && matrix.column_is_deficient(row)
+            {
+                rows.push(row);
+            }
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let candidate = matrix.solve_in_a_copy_with_diagonal(&rows, 1., rhs).ok()?;
+        rows.iter()
+            .all(|&row| candidate[row] == 0.)
+            .then_some((candidate, rows))
+    }
+
     fn solve_nonlinear_transient_op_from_start(
         &self,
         circuit: &mut CircuitData,
@@ -3906,8 +3947,26 @@ impl Engine {
                 Self::solve_dc_newton_iteration(matrix, &rhs, &mut raw_solution)
                     .map_err(SimulationError::Solver)
             };
+            let mut zero_columns = Vec::new();
             match solve_result {
                 Ok(()) => {}
+                Err(SimulationError::Solver(SolverError::SingularMatrix))
+                    if gmin_floor == 0.
+                        && node_constraints.is_empty()
+                        && let Some((candidate, rows)) =
+                            Self::transient_zero_column_seed(circuit, matrix, &rhs, &solution) =>
+                {
+                    zero_columns = rows;
+                    raw_solution = candidate;
+                    // The same zero-column test applies in correction
+                    // coordinates: both the old voltage and its update
+                    // must vanish. Restore absolute unknowns as usual.
+                    if uses_direct_correction {
+                        for (value, old) in raw_solution.iter_mut().zip(&solution) {
+                            *value += old;
+                        }
+                    }
+                }
                 Err(err)
                     if !use_transient_current_seed
                         && circuit.has_xyce_core_inductors()
@@ -4055,28 +4114,36 @@ impl Engine {
             let nonlinear_residual_converged = if !voltage_converged || !device_converged {
                 false
             } else if node_constraints.is_empty() {
-                self.nonlinear_residual_converged_with_linear_stamp_for_operating_point(
-                    circuit,
-                    matrix,
-                    OperatingPointProbe {
-                        solution: new_solution,
-                        time,
-                        analysis: crate::xspice::AnalysisType::Transient,
-                        junction_gmin,
-                    },
-                    |circuit, matrix, rhs| {
-                        circuit.refresh_jiles_atherton_inductances(new_solution);
-                        if use_transient_current_seed {
-                            Self::stamp_transient_current_seed_linear(
-                                circuit, matrix, rhs, time, gmin_floor, false,
-                            );
-                        } else {
-                            Self::stamp_transient_operating_point_linear(
-                                circuit, matrix, rhs, time, gmin_floor, false,
-                            );
-                        }
-                    },
-                )
+                zero_columns.iter().all(|&row| new_solution[row] == 0.)
+                    && self.nonlinear_residual_converged_with_linear_stamp_for_operating_point(
+                        circuit,
+                        matrix,
+                        OperatingPointProbe {
+                            solution: new_solution,
+                            time,
+                            analysis: crate::xspice::AnalysisType::Transient,
+                            junction_gmin,
+                        },
+                        |circuit, matrix, rhs| {
+                            // The fixed-point check factors the Jacobian
+                            // again. Close the same columns in its scratch
+                            // matrix. Their exact zero voltage leaves the
+                            // physical current residual unchanged.
+                            for &row in &zero_columns {
+                                matrix.add(row, row, 1.);
+                            }
+                            circuit.refresh_jiles_atherton_inductances(new_solution);
+                            if use_transient_current_seed {
+                                Self::stamp_transient_current_seed_linear(
+                                    circuit, matrix, rhs, time, gmin_floor, false,
+                                );
+                            } else {
+                                Self::stamp_transient_operating_point_linear(
+                                    circuit, matrix, rhs, time, gmin_floor, false,
+                                );
+                            }
+                        },
+                    )
             } else {
                 self.constrained_transient_op_residual_converged(
                     circuit,
@@ -4517,6 +4584,24 @@ mod correction_constraint_tests {
                 "mixed B remainder\nI1 {load} 100\nB1 {input} I=100\nB2 {input} I=1e-15\nR1 a 0 1e15\nC1 x 0 1n\n.options abstol=1e-18\n.op\n.end\n"
             ));
             assert!((voltage(&point, "a") - sign).abs() < 1e-10, "{point:?}");
+        }
+    }
+
+    #[test]
+    fn transient_startup_closes_a_zero_tangent_without_sinking_an_unbalanced_current() {
+        let engine = Engine::default();
+        for (bias, law, valid) in [("0", "V(out)^3", true), ("1", "0*V(out)", false)] {
+            let deck = crate::Netlist::parse(&format!(
+                "storage node\nV1 drive 0 {bias}\nR1 drive 0 1k\nF1 out 0 V1 2\nC1 out 0 2p\nB1 out 0 I={{.001*({law})}}\nIref 0 weak 10f\nRref weak 0 1e14\n.options gmin=0 abstol=1e-19\n.end\n"
+            )).unwrap();
+            let result = engine.run_tran(&deck, 2e-12, 1e-12);
+            if valid {
+                let point = result.unwrap();
+                assert_eq!(point.try_voltage_at_named("out", 0), Some(0.));
+                assert!((point.try_voltage_at_named("weak", 0).unwrap() - 1.).abs() < 1e-10);
+            } else {
+                assert!(result.is_err(), "temporary rank repair absorbed a current");
+            }
         }
     }
 

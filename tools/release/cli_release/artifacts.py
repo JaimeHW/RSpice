@@ -1,5 +1,6 @@
 """Independent evidence checks for waveform conversion, comparison and promotion."""
 
+import math
 import re
 import shutil
 import statistics
@@ -8,6 +9,33 @@ import xml.etree.ElementTree as ET
 from .reports import junit, summary
 from .runner import decode, digest, near, number, require
 from .signals import RC, STEP, events, first_step, noise, store, table
+
+
+# The 10 ns ceiling in chunks.cir includes three shorter startup
+# intervals. Keep the row and resource limits independent of the output.
+CHUNK_ROWS = 10_004
+
+
+def check_chunk_response(rows):
+    """Closed-form zero-state response of the 1 kΩ, 1 µF low-pass filter."""
+    tau = 1e-3
+    omega = math.tau * 1000
+    x = omega * tau
+    previous = None
+    for t, vin, vout, source, resistor, capacitor in rows:
+        if previous is None:
+            near(t, 0.0)
+        else:
+            require(0 < t - previous <= 1.000001e-8, "invalid chunk time grid")
+        previous = t
+        drive = math.sin(omega * t)
+        response = (drive - x * math.cos(omega * t) + x * math.exp(-t / tau)) / (1 + x*x)
+        current = (drive - response) / 1000
+        near(vin, drive)
+        near(vout, response, 1e-9)
+        near(source, -current)
+        near(resistor, current)
+        near(capacitor, current)
 
 
 def comparison(c, command, *, signals, points=None, passed=True, bless=False):
@@ -287,7 +315,8 @@ def stores(suite):
                     "published VCD differs from original")
     with suite.case("chunk_run", "chunks.cir tiny.toml", "chunks") as c:
         c.invoke("run chunks.cir -o full.csv -f csv")
-        rows = table(c.read("full.csv"), RC, 10002)
+        rows = table(c.read("full.csv"), RC, CHUNK_ROWS)
+        check_chunk_response(rows)
         require(store(c.path / "full.rsr") == len(rows), "incomplete source")
         near(rows[-1][0], 1e-4)
         c.record["rows"] = len(rows)
@@ -328,7 +357,7 @@ def promotion_and_limits(suite):
             c.invoke(f"compare {source} {golden} --bless", status, reason=reason)
             require(digest(c.path / golden) == before, "unsupported promotion changed prior data")
     with suite.case("limit_boundary", group="chunks") as c:
-        count = 10002 * len(RC)
+        count = CHUNK_ROWS * len(RC)
         c.record["values"] = count
         for source in ("full.rsr", "full.csv"):
             for limit in (count, count - 1):
@@ -358,14 +387,14 @@ def store_failures(suite):
                     and c.error["requested"] > 10, "wrong resource budget")
             require(not output or c.read(output) == "prior", "failed conversion replaced output")
     with suite.case("partial_bless", group="chunks") as c:
-        require(store(c.path / "full.rsr") == 10002, "missing complete source")
+        require(store(c.path / "full.rsr") == CHUNK_ROWS, "missing complete source")
         shutil.copytree(c.path / "full.rsr", c.path / "partial.rsr")
         segment = c.path / "partial.rsr/runs/000000.rsr"
         with segment.open("r+b") as file:
             file.truncate(segment.stat().st_size * 3 // 4)
         golden = c.path / "prev.csv"
         shutil.copyfile(c.path / "full.csv", golden)
-        table(c.read("prev.csv"), RC, 10002)
+        table(c.read("prev.csv"), RC, CHUNK_ROWS)
         before = digest(golden)
         try:
             c.invoke("compare partial.rsr prev.csv --bless --json", 3, reason="no sound END|incomplete")
