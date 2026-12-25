@@ -5619,13 +5619,28 @@ pub mod autodiff {
                     IrFunction::Cosh => arena.push_call(IrFunction::Sinh, &[inner]),
                     IrFunction::Tanh => {
                         let magnitude = arena.push_call(IrFunction::Abs, &[inner]);
-                        let bound = constant!(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                        let x = arena.push_call(IrFunction::Min, &[magnitude, bound]);
-                        let cosh = arena.push_call(IrFunction::Cosh, &[x]);
+                        // Match scalar ddx. Keep the near-zero curvature of
+                        // 1/cosh and avoid large sinh/cosh intermediates.
                         let one = constant!(1.0);
-                        let sech = binary!(BinaryOp::Div, one, cosh);
-                        let two = constant!(2.0);
-                        binary!(BinaryOp::Pow, sech, two)
+                        let small = binary!(BinaryOp::Le, magnitude, one);
+                        let x = arena.push_call(IrFunction::Min, &[magnitude, one]);
+                        let cosh = arena.push_call(IrFunction::Cosh, &[x]);
+                        let near = binary!(BinaryOp::Div, one, cosh);
+                        let negative = arena.push(Node::Unary(IrUnaryOp::Neg, magnitude));
+                        let decay = arena.push_call(IrFunction::Exp, &[negative]);
+                        let value = arena.push_call(IrFunction::Abs, &[expr]);
+                        let weight = binary!(BinaryOp::Add, one, value);
+                        let tail = binary!(BinaryOp::Mul, decay, weight);
+                        let sech = arena.push(Node::Conditional(small, near, tail));
+                        // Balance both factors before another AD pass.
+                        let abs = arena.push_call(IrFunction::Abs, &[di]);
+                        let gain = arena.push_call(IrFunction::Max, &[abs, one]);
+                        let root = arena.push_call(IrFunction::Sqrt, &[gain]);
+                        let scale = arena.push(Node::FreezeDerivative(root));
+                        let reduced = binary!(BinaryOp::Div, di, scale);
+                        let first = binary!(BinaryOp::Mul, reduced, sech);
+                        let second = binary!(BinaryOp::Mul, scale, sech);
+                        return binary!(BinaryOp::Mul, first, second);
                     }
                     IrFunction::Asin => {
                         let one = constant!(1.0);

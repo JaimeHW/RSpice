@@ -109,6 +109,11 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
                 "h_switch",
                 "analog if (ddx(hypot(1e-200+1e200*V(x),1e200),V(x))>0) I(y)<+V(x); else I(y)<+2.0*V(x);",
             ),
+            ("t_ext", "analog I(y)<+1e247*(tanh(400.0+1e100*V(x))-1.0);"),
+            (
+                "t_scaled",
+                "analog I(y)<+1e30*(tanh(380.0+1e300*V(x))-1.0);",
+            ),
             ("tiny", "analog I(y)<+pow(1e-310*V(x),0.001);"),
             ("dtiny", "analog I(y)<+ddx(pow(1e-310*V(x),0.001),V(x));"),
             ("square", "analog I(y)<+1e240*pow(1e120*V(x),-2.0);"),
@@ -135,6 +140,8 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
         check_stamp!(fraction, 1.0, -0.5, 0.75);
         check_stamp!(h_ext, 0., 0., 1.);
         check_stamp!(h_switch, 0., 0., 1.);
+        check_stamp!(t_ext, 0., 0., 1e100/400.0_f64.cosh()/400.0_f64.cosh()*1e247);
+        check_stamp!(t_scaled, 0., 0., 1e300/380.0_f64.cosh()/380.0_f64.cosh()*1e30);
         let power = 1e-310_f64.powf(0.001);
         check_stamp!(tiny, 1., power, 0.001*power);
         check_stamp!(dtiny, 1., 0.001*power, -0.999*0.001*power);

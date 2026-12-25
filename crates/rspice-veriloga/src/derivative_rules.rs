@@ -183,6 +183,7 @@ impl<T> Flat<T> {
 // tanh'(x) = (1 / cosh(x))². Above |x|=400 even the mathematical
 // slope rounds to zero in binary64. Saturate the argument there to keep
 // cosh, sinh and higher derivatives finite, and square *after* inversion.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) const TANH_SLOPE_LIMIT: f64 = 400.0;
 
 /// At b<1 the reduced power can overflow at a positive subnormal base

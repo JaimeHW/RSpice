@@ -1473,8 +1473,21 @@ impl<'a> ScalarDdxBuilder<'a> {
                         },
                     ));
                 }
-                // atan uses two divisions by hypot(1,x). Carry the tangent
-                // into the first before the squared denominator can overflow.
+                // Carry the tangent into the first factor. Squaring first
+                // can overflow hypot(1,x) or underflow sech(x).
+                if *op == CfgUnaryOp::Tanh {
+                    // This expression will be differentiated again. Split
+                    // dx across the two factors so d(dx*sech) cannot
+                    // overflow before the remaining sech rescales it.
+                    let abs = self.push_unary(CfgUnaryOp::Abs, derivative);
+                    let gain = self.push_binary(CfgBinaryOp::Max, abs, self.one);
+                    let root = self.push_unary(CfgUnaryOp::Sqrt, gain);
+                    let scale = self.push_unary(CfgUnaryOp::FreezeDerivative, root);
+                    let reduced = self.push_binary(CfgBinaryOp::Div, derivative, scale);
+                    let first = self.push_binary(CfgBinaryOp::Mul, reduced, factor);
+                    let second = self.push_binary(CfgBinaryOp::Mul, scale, factor);
+                    return Some(self.push_binary(CfgBinaryOp::Mul, first, second));
+                }
                 let term = self.push_binary(action, derivative, factor);
                 if *op == CfgUnaryOp::Atan {
                     Some(self.push_binary(action, term, factor))
@@ -2099,11 +2112,30 @@ impl<'a> ScalarDdxBuilder<'a> {
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
                 let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
-                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
+                // sech(x) = exp(-|x|) * (1 + |tanh(x)|). Even after tanh
+                // rounds to one, the exponential retains the slope.
+                let negative = self.push_unary(CfgUnaryOp::Neg, magnitude);
+                let decay = self.push_unary(CfgUnaryOp::Exp, negative);
+                let value = self.push_unary(CfgUnaryOp::Tanh, input);
+                let absolute = self.push_unary(CfgUnaryOp::Abs, value);
+                let weight = self.push_binary(CfgBinaryOp::Add, self.one, absolute);
+                let tail = self.push_binary(CfgBinaryOp::Mul, decay, weight);
+                // A subsequent derivative of the product cancels at small x.
+                // Preserve sinh(x) there, keeping cosh bounded if both
+                // operands of the select execute.
+                let x = self.push_binary(CfgBinaryOp::Min, magnitude, self.one);
                 let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
-                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
-                self.push_binary(CfgBinaryOp::Mul, sech, sech)
+                let near = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
+                let small =
+                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Le, magnitude, self.one);
+                self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::Select {
+                        condition: small,
+                        then_value: near,
+                        else_value: tail,
+                    },
+                )
             }
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {
                 let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
@@ -2846,10 +2878,10 @@ impl<'a> AdBuilder<'a> {
                     let scale = self.constant(std::f64::consts::LOG10_E);
                     return self.sum_products_div(vec![(derivative, scale)], factor, target);
                 }
-                // atan uses two divisions by hypot(1,x). Carry the tangent
-                // into the first before the squared denominator can overflow.
+                // Carry the tangent into the first factor. Squaring first
+                // can overflow hypot(1,x) or underflow sech(x).
                 let term = self.lane_scalar(action, derivative, factor);
-                if *op == CfgUnaryOp::Atan {
+                if matches!(op, CfgUnaryOp::Atan | CfgUnaryOp::Tanh) {
                     Some(self.lane_scalar(action, term, factor))
                 } else {
                     Some(term)
@@ -3507,11 +3539,14 @@ impl<'a> AdBuilder<'a> {
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
                 let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
-                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
-                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
-                let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
-                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
-                self.push_binary(CfgBinaryOp::Mul, sech, sech)
+                // sech(x) = exp(-|x|) * (1 + |tanh(x)|). Even after tanh
+                // rounds to one, the exponential retains the slope.
+                let negative = self.push_unary(CfgUnaryOp::Neg, magnitude);
+                let decay = self.push_unary(CfgUnaryOp::Exp, negative);
+                let value = self.push_unary(CfgUnaryOp::Tanh, input);
+                let absolute = self.push_unary(CfgUnaryOp::Abs, value);
+                let weight = self.push_binary(CfgBinaryOp::Add, self.one, absolute);
+                self.push_binary(CfgBinaryOp::Mul, decay, weight)
             }
             // `1 / sqrt(1 - x²)`, shared with `acos` up to the sign.
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {

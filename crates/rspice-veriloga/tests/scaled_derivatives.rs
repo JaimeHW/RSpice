@@ -54,7 +54,7 @@ fn check(expression: &str, points: &[(f64, f64, f64)]) {
                     rhs += value;
                 },
             )
-            .unwrap();
+            .unwrap_or_else(|err| panic!("{expression} at {x}: {err}"));
         ctx.voltages[0] = x;
         let mut vm = Vm::new(&mut ctx);
         let legacy_current = vm.execute(&stamp.value_program).unwrap();
@@ -215,5 +215,40 @@ fn hypot_retains_disparate_coordinates_before_rescaling() {
             (tiny, tiny, 2. * k),
             (1e308, 1e308_f64.hypot(1e308), 2. * k),
         ],
+    );
+}
+
+#[test]
+fn saturated_tanh_carries_tangents_before_squaring() {
+    for (bias, gain, outer) in [
+        (380.0_f64, 1e300, 1e30),
+        (-380., 1e300, 1e30),
+        (400., 1e100, 1e247),
+        (425., 1e100, 1e270),
+        (350., 1e300, 1e30),
+        (710., 1e308, 1e300),
+    ] {
+        let slope = gain / bias.cosh() / bias.cosh();
+        let f = format!("tanh({bias:e}+{gain:e}*V(p))");
+        check(
+            &format!("{outer:e}*({f}-({:e}))", bias.signum()),
+            &[(0., 0., outer * slope)],
+        );
+        if bias.abs() < 700. {
+            check(
+                &format!("ddx({f},V(p))"),
+                &[(0., slope, -2.0 * bias.tanh() * slope * gain)],
+            );
+        }
+    }
+    let slope = 1e100 / 400.0_f64.cosh() / 400.0_f64.cosh();
+    check("tanh(1e100*(V(p)-1.0)+400.0)", &[(1., 1., slope)]);
+    check(
+        "1e300*tanh(1e100*(V(p)-1.0)+400.0)",
+        &[(1., 1e300, slope * 1e300)],
+    );
+    check(
+        "ddx(tanh(V(p)),V(p))",
+        &[(0., 1., 0.), (1e-20, 1., -2e-20), (-1e-20, 1., 2e-20)],
     );
 }
