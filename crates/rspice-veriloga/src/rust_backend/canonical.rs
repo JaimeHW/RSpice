@@ -1884,37 +1884,52 @@ impl ModelPlan {
         }
 
         let schedule = schedule_with_parameter_scopes(&function, &parameter_scopes);
-        // A coefficient held during AC differentiation can still vary between
-        // timepoints or Newton iterates. Its reactive primitive is not a
-        // conservative charge suitable for OneStep's F/Q history split.
-        let frozen_coefficients_static = function.values.iter().all(|value| {
-            !matches!(
-                value.kind,
-                CfgValueKind::Unary {
-                    op: CfgUnaryOp::FreezeDerivative,
-                    ..
+        // Only charge recovery's held coefficients enter the F/Q proof.
+        // AD also freezes a numerical scale for hypot and atan2. That scale
+        // can vary with bias even for an exact charge, so follow the primal
+        // sites through optimization instead of scanning every derivative.
+        let held_coefficients = cfg
+            .function
+            .values
+            .iter()
+            .filter_map(|value| {
+                if !matches!(
+                    value.kind,
+                    CfgValueKind::Unary {
+                        op: CfgUnaryOp::FreezeDerivative,
+                        ..
+                    }
+                ) {
+                    return None;
                 }
-            ) || schedule.class(value.id) <= InvalidationClass::Temperature
-        });
-        one_step_dae_split_safe &= frozen_coefficients_static;
-        // Harmonic balance asks only whether a held coefficient's value moves
-        // with bias, not whether a bias-dependent guard encloses it (see
-        // `Schedule::value_classes`), as the proof that chose the carried
-        // sites did.
-        let held_values = schedule.value_classes_reading(
-            &function,
-            &parameter_scopes,
-            crate::canonical_ir::charge::MergeReading::Routing,
-        );
-        let frozen_coefficients_fixed = function.values.iter().all(|value| match value.kind {
-            CfgValueKind::Unary {
-                op: CfgUnaryOp::FreezeDerivative,
-                input,
-            } => held_values[usize::from(input)] <= InvalidationClass::Temperature,
-            _ => true,
-        });
-        carry_every_ddt |=
-            !frozen_coefficients_fixed && harmonic_balance_refusal.is_none() && proved_charge_form;
+                let id = stamp_primal_values[usize::from(value.id)]?;
+                match function.value(id).kind {
+                    CfgValueKind::Unary {
+                        op: CfgUnaryOp::FreezeDerivative,
+                        input,
+                    } => Some((id, input)),
+                    _ => None, // folded to a constant
+                }
+            })
+            .collect::<Vec<_>>();
+        if !held_coefficients.is_empty() {
+            // The conservative transient split also requires a static guard.
+            one_step_dae_split_safe &= held_coefficients
+                .iter()
+                .all(|&(id, _)| schedule.class(id) <= InvalidationClass::Temperature);
+            // Harmonic balance asks only whether the coefficient itself
+            // moves with bias, as the proof that chose carried sites did.
+            let held_values = schedule.value_classes_reading(
+                &function,
+                &parameter_scopes,
+                crate::canonical_ir::charge::MergeReading::Routing,
+            );
+            carry_every_ddt |= proved_charge_form
+                && harmonic_balance_refusal.is_none()
+                && held_coefficients.iter().any(|&(_, input)| {
+                    held_values[usize::from(input)] > InvalidationClass::Temperature
+                });
+        }
         if carry_every_ddt && !row_charges.rows.is_empty() {
             // The row-integration proof found every row charge held by
             // coefficients fixed once the temperature is; this schedule

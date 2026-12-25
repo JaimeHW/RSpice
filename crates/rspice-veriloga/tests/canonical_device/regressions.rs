@@ -430,3 +430,31 @@ fn model_cache_sweeps_amortize_and_release_dead_cards() {
         static CANONICAL_MODEL_CACHE:"#);
     runtime_host::run("card-sweeps", &code);
 }
+
+#[test]
+fn derivative_normalization_does_not_disqualify_an_exact_charge() {
+    let code = host(
+        &[
+            ("norm", "analog I(y)<+ddt(hypot(-3.0,V(x)));"),
+            ("angle", "analog I(y)<+ddt(atan2(V(x),2.0));"),
+            ("held", "analog I(y)<+V(x)*ddt(V(x));"),
+        ],
+        r#"
+        macro_rules! reactive {
+            ($name:ident, $exact:expr, $slope:expr) => {{
+                assert_eq!($name::Instance::ONE_STEP_DAE_SPLIT_SAFE, $exact);
+                let mut i = $name::Instance::new(&[1,2]);
+                let (_,_,_,imag) = point(4.0,|ctx,s,r| {
+                    i.stamp(ctx,s);
+                    i.stamp_reactive(ctx,r);
+                });
+                close(imag,$slope);
+            }}
+        }
+        reactive!(norm,true,0.8);
+        reactive!(angle,true,0.1);
+        reactive!(held,false,4.0);
+        "#,
+    );
+    runtime_host::run("exact-charge", &code);
+}
