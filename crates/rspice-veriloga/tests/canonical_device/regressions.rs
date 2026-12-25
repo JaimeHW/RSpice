@@ -798,3 +798,40 @@ fn generated_parameter_guards_skip_only_inactive_integer_faults() {
     );
     runtime_host::run_both("guarded-parameter-defaults", &code);
 }
+
+#[test]
+fn rejected_trial_preserves_the_last_valid_limit_anchor() {
+    let code = host(
+        &[(
+            "limited",
+            "integer k; analog begin
+            I(y)<+$limit(V(x),0.25);
+            k=1/$rtoi(V(x)-1.0);
+            if (V(x)>1.5) I(x)<+exp(1000.0*V(x));
+        end",
+        )],
+        r#"
+        for bad in [1.0,2.0] {
+            let mut device=limited::Instance::new(&[1,2]);
+            let mut a=StaticMatrix::from_triplets(2,2,&[(0,0,0.),(1,0,0.),(1,1,0.)]).unwrap();
+            let mut cache=GeneratedStaticStampCache::default();
+            cache.link(&a,&[1,2],&[],2);
+            for (x,anchor) in [(0.0,0.0),(bad,0.0),(-0.75,-0.25)] {
+                a.clear_values();
+                let mut rhs=[0.;2];
+                let v=[x,0.0];
+                let ctx=GeneratedEvalContext::with_analysis(&v,300.15,2,GeneratedAnalysisKind::Dc);
+                assert!(ctx.limiting_enabled());
+                device.begin_stateful_evaluation();
+                let mut s=GeneratedStamper::new_with_static_cache(&mut a,&mut rhs,&v,&cache);
+                device.stamp(&ctx,&mut s);
+                let rejected=ctx.evaluation_failed() || s.non_finite_contribution().is_some();
+                assert_eq!(rejected,x==bad);
+                assert_eq!(device.canonical_limit.previous.as_slice(),[anchor],"at {x}");
+                assert_eq!(device.limiter_converged(),anchor==0.0);
+            }
+        }
+        "#,
+    );
+    runtime_host::run_both("retry-limiter", &code);
+}
