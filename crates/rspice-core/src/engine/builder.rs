@@ -994,15 +994,20 @@ fn bind_passive_copy_counts(
         if index.is_multiple_of(256) {
             check_build_abort(abort)?;
         }
-        if let ElementKind::Capacitor {
+        if let ElementKind::Resistor {
+            instance_params, ..
+        }
+        | ElementKind::Capacitor {
             instance_params, ..
         }
         | ElementKind::Inductor {
             instance_params, ..
         } = &element.kind
-            && let Some(m) = instance_param(instance_params, &["M", "MULT"])
         {
-            copies.insert(element.name.to_ascii_uppercase(), m);
+            let m = instance_param(instance_params, &["M", "MULT"]);
+            if m.is_some() || instance_param(instance_params, &["NOISY"]).is_some() {
+                copies.insert(element.name.to_ascii_uppercase(), m);
+            }
         }
     }
     for index in helpers {
@@ -1019,7 +1024,13 @@ fn bind_passive_copy_counts(
                 instance_params, ..
             } = &mut helper.kind
         {
-            upsert_numeric_parameter(instance_params, "M".to_owned(), m);
+            // Discard the parser's NOISY hint on R/C/L helpers. Only
+            // the final owner controls noise after a sweep. RF ports
+            // aren't passive owners; retain their zero-K NOISY flag.
+            instance_params.retain(|(key, _)| !key.eq_ignore_ascii_case("NOISY"));
+            if let Some(m) = m {
+                upsert_numeric_parameter(instance_params, "M".to_owned(), m);
+            }
         }
     }
     Ok(true)
@@ -2168,6 +2179,20 @@ impl Engine {
             self.config.resource_limits,
         );
         let (ac_magnitude, ac_phase) = super::extract_ac_value(spec);
+        // Flattening has applied the current multiplier, including enclosing
+        // instances. Validate the resulting excitation before allocating a
+        // branch. Omitted waveform timing arguments retain their sentinels.
+        for (quantity, value) in [
+            ("DC value", dc_value),
+            ("AC magnitude", ac_magnitude),
+            ("AC phase", ac_phase),
+        ] {
+            if !value.is_finite() {
+                return Err(SimulationError::Circuit(format!(
+                    "Source '{name}' has a non-finite effective {quantity} ({value}) after scaling"
+                )));
+            }
+        }
         let transient_spec = match spec {
             crate::netlist::SourceSpec::Distortion { .. }
             | crate::netlist::SourceSpec::RfPort { .. }
@@ -2874,7 +2899,7 @@ fn validate_xyce_memristor_generated_namespaces(
         else {
             continue;
         };
-        let Some(model_def) = find_model_def(netlist, model) else {
+        let Some(model_def) = netlist.exact_model(model) else {
             continue;
         };
         if !deferred_params.is_empty()
@@ -5070,7 +5095,10 @@ fn add_generated_xspice_auto_bridge_resistor(
         .device_zero_resistance_tol
         .unwrap_or(XYCE_DEFAULT_ZERO_RESISTANCE_TOL)
         .max(0.0);
-    if resistance.is_finite() && resistance.abs() <= zero_resistance_tol {
+    if resistance.is_finite()
+        && (resistance.abs() <= zero_resistance_tol
+            || small_signal_resistance.abs() < f64::MIN_POSITIVE)
+    {
         if !small_signal_resistance.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Generated auto-bridge resistor '{}' resolved to non-finite branch-form small-signal resistance {}",
@@ -5089,22 +5117,18 @@ fn add_generated_xspice_auto_bridge_resistor(
                 reported_resistance: resolved.reported_resistance,
             },
         );
-        if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-            let temp_k = crate::constants::celsius_to_kelvin(temp);
+        let noise = evaluation.noise_policy()?;
+        if let Some(temperature) = noise.absolute_temperature {
             circuit
                 .resistor_branches
-                .set_last_absolute_noise_temperature(temp_k + resolved.tnom_celsius);
-        } else if let Some(noise_dtemp) = instance_param(instance_params, &["DTEMP"])
-            && noise_dtemp != 0.0
-        {
+                .set_last_absolute_noise_temperature(temperature);
+        } else if noise.temperature_offset != 0.0 {
             circuit
                 .resistor_branches
-                .set_last_noise_temperature_offset(noise_dtemp);
+                .set_last_noise_temperature_offset(noise.temperature_offset);
         }
-        if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-            circuit.resistor_branches.set_last_noisy(noisy != 0.0);
-        }
-        if let Some(flicker) = evaluation.flicker_noise()? {
+        circuit.resistor_branches.set_last_noisy(noise.enabled);
+        if let Some(flicker) = noise.flicker {
             circuit.resistor_branches.set_last_flicker_noise(flicker);
         }
     } else {
@@ -5118,18 +5142,14 @@ fn add_generated_xspice_auto_bridge_resistor(
                 reported_resistance: resolved.reported_resistance,
             },
         );
-        if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
-            let temp_k = crate::constants::celsius_to_kelvin(temp);
-            circuit.set_last_resistor_absolute_noise_temperature(temp_k + resolved.tnom_celsius);
-        } else if let Some(noise_dtemp) = instance_param(instance_params, &["DTEMP"])
-            && noise_dtemp != 0.0
-        {
-            circuit.set_last_resistor_noise_temperature_offset(noise_dtemp);
+        let noise = evaluation.noise_policy()?;
+        if let Some(temperature) = noise.absolute_temperature {
+            circuit.set_last_resistor_absolute_noise_temperature(temperature);
+        } else if noise.temperature_offset != 0.0 {
+            circuit.set_last_resistor_noise_temperature_offset(noise.temperature_offset);
         }
-        if let Some(noisy) = instance_param(instance_params, &["NOISY", "NOISE"]) {
-            circuit.resistors.set_last_noisy(noisy != 0.0);
-        }
-        if let Some(flicker) = evaluation.flicker_noise()? {
+        circuit.resistors.set_last_noisy(noise.enabled);
+        if let Some(flicker) = noise.flicker {
             circuit.resistors.set_last_flicker_noise(flicker);
         }
     }
@@ -7670,11 +7690,13 @@ impl Engine {
                 self.config.resource_limits.max_flattened_elements,
             )?
         };
+        let mut metered_resistors = HashSet::new();
         for meter in lead_current_meters::meter_loads_and_passives(
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
             has_passive_helpers,
+            self.config.spice_dialect == SpiceDialect::BestAvailable,
             match request {
                 Some(BranchRequest::TerminalCurrent(name)) => Some(name),
                 _ => None,
@@ -7685,6 +7707,9 @@ impl Engine {
             let private = circuit.get_or_create_node(&meter.private);
             let external = circuit.get_or_create_node(&meter.external);
             circuit.terminal_probe_nodes.insert(private, external);
+            if meter.shunted_resistor {
+                metered_resistors.insert(meter.load.to_ascii_uppercase());
+            }
             lead_meters.push((meter.load, meter.meter));
         }
         validate_xyce_memristor_generated_namespaces(
@@ -7743,7 +7768,8 @@ impl Engine {
                     element.name, model
                 )));
             }
-            let Some(model_def) = find_model_def(netlist, model)
+            let Some(model_def) = netlist
+                .exact_model(model)
                 .filter(|definition| definition.model_type.eq_ignore_ascii_case("CORE"))
             else {
                 return Err(SimulationError::Circuit(format!(
@@ -8046,39 +8072,45 @@ impl Engine {
 
         // LTspice and QSPICE quiet every device built from a model card
         // flagged `noiseless`, and QSPICE a device whose own card is.
+        let flagged = |params: &[(String, Value)]| {
+            params
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("NOISELESS") && *value != 0.0)
+        };
         for element in &flat_elements {
-            let flagged = |params: &[(String, Value)]| {
-                params
-                    .iter()
-                    .any(|(name, value)| name.eq_ignore_ascii_case("NOISELESS") && *value != 0.0)
+            // An M line may name a bin family. Use the selected model below
+            // rather than resolving its geometry and expressions twice.
+            if matches!(element.kind, ElementKind::Mosfet { .. }) {
+                continue;
+            }
+            let model =
+                element_model_name(&element.kind).and_then(|model| netlist.exact_model(model));
+            let noiseless = match &element.kind {
+                ElementKind::Resistor {
+                    instance_params, ..
+                }
+                | ElementKind::Capacitor {
+                    instance_params, ..
+                }
+                | ElementKind::Inductor {
+                    instance_params, ..
+                } => {
+                    passive_is_noiseless(netlist, model, instance_params, self.config.temperature)?
+                }
+                ElementKind::Diode {
+                    instance_params, ..
+                }
+                | ElementKind::Bjt {
+                    instance_params, ..
+                }
+                | ElementKind::Jfet {
+                    instance_params, ..
+                }
+                | ElementKind::Mesfet {
+                    instance_params, ..
+                } => flagged(instance_params) || model.is_some_and(|model| flagged(&model.params)),
+                _ => model.is_some_and(|model| flagged(&model.params)),
             };
-            let noiseless = element_model_name(&element.kind)
-                .and_then(|model| find_model_def(netlist, model))
-                .is_some_and(|model| flagged(&model.params))
-                || match &element.kind {
-                    ElementKind::Resistor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Capacitor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Inductor {
-                        instance_params, ..
-                    }
-                    | ElementKind::Diode {
-                        instance_params, ..
-                    }
-                    | ElementKind::Bjt {
-                        instance_params, ..
-                    }
-                    | ElementKind::Jfet {
-                        instance_params, ..
-                    }
-                    | ElementKind::Mesfet {
-                        instance_params, ..
-                    } => flagged(instance_params),
-                    _ => false,
-                };
             if noiseless {
                 circuit
                     .noiseless_devices
@@ -8086,11 +8118,33 @@ impl Engine {
             }
         }
 
-        let resistors_read_as_currents = if self.config.spice_dialect == SpiceDialect::Xyce {
+        // Helpers may precede their owner. Inherit only after every owner
+        // has resolved its model and instance settings, without drawing
+        // parameters a second time for its series or shunt resistor.
+        if has_passive_helpers && !circuit.noiseless_devices.is_empty() {
+            for element in &flat_elements {
+                if let crate::netlist::ElementProvenance::GeneratedPassiveHelper { owner, .. } =
+                    &element.provenance
+                    && matches!(element.kind, ElementKind::Resistor { .. })
+                    && circuit.device_is_noiseless(owner)
+                {
+                    circuit
+                        .noiseless_devices
+                        .insert(element.name.to_ascii_uppercase());
+                }
+            }
+        }
+
+        let mut resistors_read_as_currents = if self.config.spice_dialect == SpiceDialect::Xyce {
             HashSet::new()
         } else {
             resistor_currents::read_as_currents(&flat_elements)
         };
+
+        // Keep the intrinsic resistor branch as I(R.__INTERNAL), even
+        // when no expression reads the public current. Adding a reader
+        // therefore cannot change the equivalent circuit.
+        resistors_read_as_currents.extend(metered_resistors);
 
         // State machines read nodes any element may create, so they are built
         // once every other element is.
@@ -8356,6 +8410,10 @@ impl Engine {
                     if thermal_state.is_none()
                         && resistance.is_finite()
                         && (resistance.abs() <= zero_resistance_tol
+                            // AC can short an ordinary DC resistance. A
+                            // branch keeps both values without taking the
+                            // reciprocal of zero or a subnormal resistance.
+                            || small_signal_resistance.abs() < f64::MIN_POSITIVE
                             || (!resistors_read_as_currents.is_empty()
                                 && resistors_read_as_currents
                                     .contains(&element.name.to_ascii_uppercase())))
@@ -8388,7 +8446,8 @@ impl Engine {
                                 .resistor_branches
                                 .set_last_noise_temperature_offset(noise.temperature_offset);
                         }
-                        circuit.resistor_branches.set_last_noisy(noise.enabled);
+                        let enabled = noise.enabled && !circuit.device_is_noiseless(&element.name);
+                        circuit.resistor_branches.set_last_noisy(enabled);
                         if let Some(flicker) = noise.flicker {
                             circuit.resistor_branches.set_last_flicker_noise(flicker);
                         }
@@ -8421,7 +8480,8 @@ impl Engine {
                         circuit
                             .set_last_resistor_noise_temperature_offset(noise.temperature_offset);
                     }
-                    circuit.resistors.set_last_noisy(noise.enabled);
+                    let enabled = noise.enabled && !circuit.device_is_noiseless(&element.name);
+                    circuit.resistors.set_last_noisy(enabled);
                     if let Some(flicker) = noise.flicker {
                         circuit.resistors.set_last_flicker_noise(flicker);
                     }
@@ -8596,7 +8656,8 @@ impl Engine {
                     // hysteretic inductor; plain L/IND cards and modelless
                     // instances stay linear.
                     let core_model = model.as_deref().and_then(|model_name| {
-                        find_model_def(netlist, model_name)
+                        netlist
+                            .exact_model(model_name)
                             .filter(|def| is_magnetic_core_model_type(&def.model_type))
                             .map(|_| model_name)
                     });
@@ -8741,7 +8802,7 @@ impl Engine {
                     #[cfg(not(feature = "veriloga-builtins-base"))]
                     let _ = deferred_params;
 
-                    let selected_diode_model = find_model_def(netlist, model);
+                    let selected_diode_model = netlist.exact_model(model);
                     model_safety::record(
                         &mut circuit,
                         &element.name,
@@ -9127,7 +9188,7 @@ impl Engine {
                         .map(|n| circuit.get_or_create_node(n))
                         .unwrap_or(0);
                     // Resolve polarity from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let generic_model = model_def
                         .is_none()
                         .then(|| {
@@ -9506,6 +9567,11 @@ impl Engine {
                                 "generated MOSFET",
                             ));
                         }
+                        if model_def.is_some_and(|model| flagged(&model.params)) {
+                            circuit
+                                .noiseless_devices
+                                .insert(element.name.to_ascii_uppercase());
+                        }
                         continue;
                     }
 
@@ -9516,6 +9582,11 @@ impl Engine {
                         self.config.temperature,
                     )?;
                     let model_def = resolved_model.as_deref();
+                    if model_def.is_some_and(|model| flagged(&model.params)) {
+                        circuit
+                            .noiseless_devices
+                            .insert(element.name.to_ascii_uppercase());
+                    }
 
                     let params_map = model_def
                         .map(|device_model| model_params_upper_map(&device_model.params))
@@ -10238,7 +10309,7 @@ impl Engine {
                     let source = circuit.get_or_create_node(&element.nodes[2]);
 
                     // Resolve NJF/PJF from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let generic_model = model_def
                         .is_none()
                         .then(|| {
@@ -10255,11 +10326,7 @@ impl Engine {
                         model_def,
                         generic_model,
                     );
-                    let model_order = netlist
-                        .models
-                        .iter()
-                        .position(|m| m.name.eq_ignore_ascii_case(model))
-                        .unwrap_or(usize::MAX);
+                    let model_order = netlist.exact_card(model).unwrap_or(usize::MAX);
                     let resolved_jfet_type = if let Some(device_model) = model_def {
                         resolve_jfet_type_from_model(&device_model.model_type).ok_or_else(|| {
                             SimulationError::Circuit(format!(
@@ -10482,7 +10549,7 @@ impl Engine {
                             element.name
                         )));
                     }
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Xyce memristor '{}' references unknown model '{}'",
                             element.name, model
@@ -10583,7 +10650,7 @@ impl Engine {
                     ..
                 } => {
                     // Resolve NMF/PMF from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let igbt_card = resolve_native_model_card(
                         netlist,
                         model_def,
@@ -10617,11 +10684,7 @@ impl Engine {
                         model_def,
                         generic_model,
                     );
-                    let model_order = netlist
-                        .models
-                        .iter()
-                        .position(|m| m.name.eq_ignore_ascii_case(model))
-                        .unwrap_or(usize::MAX);
+                    let model_order = netlist.exact_card(model).unwrap_or(usize::MAX);
                     let resolved_model = resolve_native_model_card(
                         netlist,
                         model_def,
@@ -11398,7 +11461,7 @@ impl Engine {
                         continue;
                     }
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Voltage-controlled switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11575,7 +11638,7 @@ impl Engine {
                         continue;
                     }
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Current-controlled switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11646,7 +11709,7 @@ impl Engine {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Generic switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11737,7 +11800,7 @@ impl Engine {
                     }
 
                     if let Some(model_name) = model.as_deref() {
-                        if let Some(model_def) = find_model_def(netlist, model_name) {
+                        if let Some(model_def) = netlist.exact_model(model_name) {
                             if model_def.model_type.eq_ignore_ascii_case("CPL") {
                                 build_cpl_multiconductor_line(
                                     &mut circuit,
@@ -12150,7 +12213,7 @@ impl Engine {
                         // consumed by the Core dispatch/group registration
                         // above; they do not create a separate linear mutual
                         // overlay.
-                        if find_model_def(netlist, model).is_some_and(|definition| {
+                        if netlist.exact_model(model).is_some_and(|definition| {
                             definition.model_type.eq_ignore_ascii_case("CORE")
                         }) {
                             continue;
@@ -12585,7 +12648,7 @@ impl Engine {
             .iter()
             .filter(|group| group.windings.len() >= 2)
         {
-            let model_def = find_model_def(netlist, &group.model).ok_or_else(|| {
+            let model_def = netlist.exact_model(&group.model).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "Xyce Core group '{}' references unknown model '{}'",
                     group.core_name, group.model
@@ -12704,7 +12767,7 @@ impl Engine {
         // A device read through its meter answers to its own name.
         for (device, meter) in &lead_meters {
             if circuit.get_branch_by_name(device).is_some() {
-                // The physical winding or plate keeps its own branch. Only
+                // The physical resistor, winding or plate keeps its own branch. Only
                 // the outside meter answers to I(device).
                 let internal = lead_current_meters::unused_name(
                     &format!("{device}.__INTERNAL"),
@@ -13331,7 +13394,7 @@ mod tests {
 
     #[test]
     fn generated_auto_bridge_resistor_noise_metadata_matches_branch_and_nodal_storage() {
-        let build = |zero_resistance_tolerance: Value| {
+        let build = |zero_resistance_tolerance: Value, dialect| {
             let generated = Netlist::parse(&format!(
                 "generated bridge resistor noise metadata\n\
                  RAUTO bridge 0 0.6 RMOD AC=1.2 TEMP=37 DTEMP=999 NOISY=0\n\
@@ -13351,14 +13414,30 @@ mod tests {
                 &ModelResolution::new(&generated, &NoAbort),
                 element,
                 crate::constants::TEMP_REFERENCE,
-                SpiceDialect::Xyce,
+                dialect,
             )
             .expect("generated resistor is added to the auto-bridge subcircuit");
             circuit
         };
 
-        let nodal = build(0.0);
-        let branch = build(1.0);
+        for (dialect, expected) in [
+            (SpiceDialect::BestAvailable, 310.15),
+            (SpiceDialect::Ngspice, 337.15),
+            (SpiceDialect::Xyce, 337.15),
+        ] {
+            assert_eq!(
+                build(0., dialect).resistor_absolute_noise_temperature(0),
+                Some(expected)
+            );
+            assert_eq!(
+                build(1., dialect)
+                    .resistor_branches
+                    .absolute_noise_temperatures[0],
+                Some(expected)
+            );
+        }
+        let nodal = build(0.0, SpiceDialect::Xyce);
+        let branch = build(1.0, SpiceDialect::Xyce);
         assert_eq!(nodal.resistors.len(), 1);
         assert_eq!(branch.resistor_branches.len(), 1);
         assert_eq!(

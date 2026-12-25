@@ -335,6 +335,9 @@ pub struct Resistors {
     pub reported_resistances: Vec<Value>,
     /// Small-signal conductances used by AC/PZ/noise analyses.
     pub small_signal_conductances: Vec<Value>,
+    /// First AC short that cannot use a scalar branch (thermal state
+    /// or an open DC circuit). Bias and transient runs remain valid.
+    pub(crate) unsupported_ac_short: Option<Box<str>>,
     /// Per-instance thermal-noise temperature offsets in kelvin (ngspice
     /// `dtemp` semantics: noise runs at the analysis temperature plus this).
     pub noise_temperature_offsets: Vec<Value>,
@@ -433,10 +436,21 @@ impl Resistors {
         self.device_owners.push(None);
         self.names.push(name);
         self.stamps.push(TwoTerminalStamp::new(node_pos, node_neg));
-        self.conductances.push(1.0 / resistance);
+        let conductance = 1.0 / resistance;
+        self.conductances.push(conductance);
         self.reported_resistances.push(reported_resistance);
-        self.small_signal_conductances
-            .push(1.0 / small_signal_resistance);
+        // Ordinary zero-ohm AC overrides already have a branch. A
+        // self-heating resistor or a DC open needs its nodal stamp.
+        // Keep the DC derivative for large-signal consumers, and refuse
+        // its frequency-domain override before any AC matrix is stamped.
+        let ac_conductance = if small_signal_resistance.abs() <= 1.0 / Value::MAX {
+            self.unsupported_ac_short
+                .get_or_insert_with(|| self.names.last().expect("just added").as_str().into());
+            conductance
+        } else {
+            1.0 / small_signal_resistance
+        };
+        self.small_signal_conductances.push(ac_conductance);
         self.noise_temperature_offsets.push(0.0);
         self.noisy.push(true);
         self.flicker.push(None);
@@ -570,6 +584,15 @@ impl Resistors {
             .get(index)
             .copied()
             .unwrap_or(0.0)
+    }
+
+    pub(crate) fn validate_ac_overrides(&self) -> Result<(), crate::SimulationError> {
+        if let Some(name) = &self.unsupported_ac_short {
+            return Err(crate::SimulationError::Circuit(format!(
+                "Resistor '{name}' cannot represent an AC short with self-heating or an open DC resistance"
+            )));
+        }
+        Ok(())
     }
 
     #[inline]

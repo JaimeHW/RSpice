@@ -32,8 +32,8 @@ mod storage;
 pub(crate) use magnetic::XyceCoreCompanionMode;
 pub(crate) use storage::{
     CapacitanceAtInstant, PrescribedParts, PwlSnapshot, ResistorValues,
-    SolutionDependentCompanionStep, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive,
-    ThermalUpdateError, capacitor_loop_sources, inline_pwl_points,
+    SolutionDependentCompanionStep, SourceExcitation, SourceStepLimits, SourceTimeBasis,
+    SourceTimeSide, SteadyDrive, ThermalUpdateError, capacitor_loop_sources, inline_pwl_points,
 };
 pub use storage::{
     Capacitors, CurrentSources, Diodes, InductorIcMode, Inductors, PreparedSourceSpec,

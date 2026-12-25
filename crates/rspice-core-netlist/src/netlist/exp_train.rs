@@ -161,6 +161,11 @@ impl ExpTrain {
         if time < self.td1 || (left && time == self.td1) {
             return (0.0, 0.0);
         }
+        let (train, index, start) = self.qspice_pulse(time, left);
+        self.qspice_curve(time - start + self.repeat_shift(train, index))
+    }
+
+    fn qspice_pulse(&self, time: Value, left: bool) -> (u64, u64, Value) {
         let train = self
             .burst
             .map_or(0, |burst| latest_index(time, self.td1, burst, left));
@@ -169,8 +174,7 @@ impl ExpTrain {
         if let Some(pulses) = self.pulses {
             index = index.min(pulses - 1);
         }
-        let s = time - (train_start + index as Value * self.period);
-        self.qspice_curve(s + self.repeat_shift(train, index))
+        (train, index, train_start + index as Value * self.period)
     }
 
     /// The first pulse's curve. A repeat that picks up below `V1`, on a tail
@@ -190,6 +194,22 @@ impl ExpTrain {
     }
 
     fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        let (mut shape, mut slope) = (0.0, 0.0);
+        self.visit_ltspice_pulses(time, |start| {
+            let (rise, rise_slope, rise_settled) =
+                onset(time - (self.td1 + start), self.tau1, left);
+            let (fall, fall_slope, fall_settled) =
+                onset(time - (self.td2 + start), self.tau2, left);
+            shape += rise - fall;
+            slope += rise_slope - fall_slope;
+            rise_settled && fall_settled
+        });
+        (shape, slope)
+    }
+
+    /// Newest first within each train. A true result means that no
+    /// older pulse can change the answer.
+    fn visit_ltspice_pulses(&self, time: Value, mut done: impl FnMut(Value) -> bool) {
         let first = self.first_edge();
         let spacing = self.burst.unwrap_or(0.0);
         let latest_train = self
@@ -198,23 +218,15 @@ impl ExpTrain {
         let trains_are_disjoint = self
             .pulses
             .is_some_and(|pulses| pulses as Value * self.period <= spacing);
-        let (mut shape, mut slope) = (0.0, 0.0);
         'trains: for train in (0..=latest_train).rev() {
             let train_start = train as Value * spacing;
             let mut latest = latest_index(time, first + train_start, self.period, false);
             if let Some(pulses) = self.pulses {
                 latest = latest.min(pulses - 1);
             }
-            // Newest first: a settled pulse adds nothing, nor does any older.
             for index in (0..=latest).rev() {
                 let start = train_start + index as Value * self.period;
-                let (rise, rise_slope, rise_settled) =
-                    onset(time - (self.td1 + start), self.tau1, left);
-                let (fall, fall_slope, fall_settled) =
-                    onset(time - (self.td2 + start), self.tau2, left);
-                shape += rise - fall;
-                slope += rise_slope - fall_slope;
-                if rise_settled && fall_settled {
+                if done(start) {
                     if index == latest && trains_are_disjoint {
                         break 'trains;
                     }
@@ -222,7 +234,36 @@ impl ExpTrain {
                 }
             }
         }
-        (shape, slope)
+    }
+
+    /// Most recent rise and fall clocks controlling the active tails.
+    /// A QSPICE repeat replaces the old curve. LTspice superposes the
+    /// tails, so the newest rise and fall can belong to different pulses.
+    #[doc(hidden)]
+    pub fn recent_edges(&self, time: Value) -> [Option<Value>; 2] {
+        if time < self.first_edge() {
+            return [None; 2];
+        }
+        match self.dialect {
+            ExpTrainDialect::Qspice => {
+                let (train, index, _) = self.qspice_pulse(time, false);
+                self.pulse_edges(train, index)
+                    .map(|t| (t <= time).then_some(t))
+            }
+            ExpTrainDialect::Ltspice => {
+                let mut recent: [Option<Value>; 2] = [None; 2];
+                self.visit_ltspice_pulses(time, |start| {
+                    for (latest, td) in recent.iter_mut().zip([self.td1, self.td2]) {
+                        let edge = td + start;
+                        if edge <= time && latest.is_none_or(|t| t < edge) {
+                            *latest = Some(edge);
+                        }
+                    }
+                    time >= self.td1 + start && time >= self.td2 + start
+                });
+                recent
+            }
+        }
     }
 
     /// Every rise and fall edge up to `stop`, in pulse order.
@@ -294,7 +335,7 @@ fn latest_index(time: Value, base: Value, period: Value, left: bool) -> u64 {
         time > boundary || (time == boundary && !left)
     };
     let index = ((time - base) / period).floor() as u64;
-    if reached(index + 1) {
+    if index < u64::MAX && reached(index + 1) {
         index + 1
     } else if index > 0 && !reached(index) {
         index - 1
@@ -437,6 +478,25 @@ mod tests {
         assert_samples(
             &train,
             &[(6.0, 0.599795), (9.0, 0.135000), (21.0, 0.000335)],
+        );
+    }
+
+    #[test]
+    fn recent_edges_follow_replacement_and_superposition() {
+        let q = qspice([1.0, 1.0, 5.0, 2.0, 7.0], Some(3), Some(24.0));
+        assert_eq!(q.recent_edges(0.0), [None, None]);
+        for train in 0..3 {
+            for index in 0..3 {
+                let [rise, fall] = q.pulse_edges(train, index);
+                assert_eq!(q.recent_edges(rise), [Some(rise), None]);
+                assert_eq!(q.recent_edges(fall), [Some(rise), Some(fall)]);
+            }
+        }
+        // The previous train's last fall is still the newest one.
+        let lt = ltspice([1.0, 1.0, 5.0, 2.0, 7.0], Some(3), Some(24.0));
+        assert_eq!(
+            lt.recent_edges(26.0 * US),
+            [Some(lt.pulse_edges(1, 0)[0]), Some(lt.pulse_edges(0, 2)[1])]
         );
     }
 

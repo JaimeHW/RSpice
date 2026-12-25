@@ -170,3 +170,284 @@ fn behavioral_resistor_policy_does_not_discard_a_model_sample() {
     let expected = seeded_values(1)[0];
     assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
+
+#[test]
+fn resistor_copies_include_series_and_parallel_parasitics() {
+    for mult in [1, 3] {
+        for tol in [0, 2000] {
+            for (parasitic, conductance, cap) in [
+                ("Rser=1k", 1. / 2100., 0.),
+                ("Rpar=1k", 1. / 1100. + 1e-3, 0.),
+                ("Cpar=1u", 1. / 1100., 1e-6),
+            ] {
+                let deck = Netlist::parse(&format!(
+                    "nested copies\n.options DEVICE ZERORESISTANCETOL={tol}\n\
+                     V1 a 0 1 AC 1\nX1 a outer copies={mult}\n\
+                     .subckt outer a params: copies=1\nX2 a inner count={{copies}}\n.ends\n\
+                     .subckt inner p params: count=1\n\
+                     R1 p 0 1k TC1=0.01 DTEMP=10 {parasitic} M={{count}}\n.ends\n.end\n"
+                ))
+                .unwrap();
+                let engine = Engine::default();
+                let current = -(mult as f64) * conductance;
+                close(
+                    engine
+                        .run_dc_op(&deck)
+                        .unwrap()
+                        .branch_current_named("V1")
+                        .unwrap(),
+                    current,
+                );
+                let ac = engine.run_ac(&deck, &[1000.]).unwrap();
+                let index = ac[0].branch_names.iter().position(|n| n == "V1").unwrap();
+                let i = ac[0].currents[index];
+                close(i.re, current);
+                close(i.im, -(mult as f64) * std::f64::consts::TAU * 1000. * cap);
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_ac_short_preserves_bias_and_noise_with_or_without_a_reader() {
+    use rspice_core::{NoAbort, constants::K_BOLTZMANN};
+    for reader in ["", "B1 probe 0 V={1000*I(R1)}"] {
+        for ac in [0., 1e-3] {
+            let deck = Netlist::parse(&format!(
+                "AC short\nV1 a 0 1 AC 1\nR1 a b 1k AC={ac}\nR2 b 0 1k NOISY=0\n{reader}\n.end\n"
+            ))
+            .unwrap();
+            let engine = Engine::default();
+            close(
+                engine
+                    .run_dc_op(&deck)
+                    .unwrap()
+                    .try_voltage_named("b")
+                    .unwrap(),
+                0.5,
+            );
+            let gain = 1000. / (1000. + ac);
+            for point in engine.run_ac(&deck, &[1., 1000.]).unwrap() {
+                let i = point.node_names.iter().position(|n| n == "B").unwrap();
+                close(point.voltages[i].re, gain);
+                close(point.voltages[i].im, 0.);
+            }
+            for point in engine
+                .run_noise_named_with_input_source_and_abort(
+                    &deck,
+                    "b",
+                    None,
+                    "V1",
+                    &[1., 1000.],
+                    300.15,
+                    &NoAbort,
+                )
+                .unwrap()
+            {
+                close(
+                    point.output_noise_density,
+                    4. * K_BOLTZMANN * 300.15 * ac * gain * gain,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shunted_resistor_lead_is_the_sum_of_its_physical_currents() {
+    let engine = Engine::default();
+    for reader in ["", "B1 monitor 0 V={1000*I(R1)}"] {
+        let deck = Netlist::parse(&format!(
+            "shunted resistor\nV1 a 0 1 AC 1\nR1 a 0 1k Rpar=1k Cpar=1u\n{reader}\n.end\n"
+        ))
+        .unwrap();
+        let op = engine.run_dc_op(&deck).unwrap();
+        close(op.branch_current_named("V1").unwrap(), -2e-3);
+        close(op.branch_current_named("R1").unwrap(), 2e-3);
+        close(op.branch_current_named("R1.__INTERNAL").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("I(R1)").unwrap(), 2e-3);
+        close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("W(R1)").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("R1:R").unwrap(), 1000.);
+        if !reader.is_empty() {
+            close(op.try_voltage_named("monitor").unwrap(), 2.);
+        }
+        for (v, point) in engine.run_dc_sweep(&deck, "V1", -1., 1., 1.).unwrap() {
+            assert!((point.branch_current_named("R1").unwrap() - v * 2e-3).abs() < 1e-12);
+            assert!((point.try_dc_observable_named("I(R1)").unwrap() - v * 2e-3).abs() < 1e-12);
+            assert!((point.try_dc_observable_named("P(R1)").unwrap() - v * v * 1e-3).abs() < 1e-12);
+        }
+        for point in engine.run_ac(&deck, &[1000.]).unwrap() {
+            let branch =
+                |name| point.currents[point.branch_names.iter().position(|n| n == name).unwrap()];
+            let i = branch("R1");
+            close(i.re, 2e-3);
+            close(i.im, std::f64::consts::TAU * 1e-3);
+            assert!((i + branch("V1")).norm() < 1e-12);
+            close(branch("R1.__INTERNAL").re, 1e-3);
+            if !reader.is_empty() {
+                let monitor = point
+                    .node_names
+                    .iter()
+                    .position(|n| n == "MONITOR")
+                    .unwrap();
+                assert!((point.voltages[monitor] - i * 1000.).norm() < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn resistor_lead_works_in_feedback_and_with_series_and_dynamic_shunts() {
+    let engine = Engine::default();
+    let deck =
+        Netlist::parse("feedback\nV1 a 0 1\nR1 a b 1k Rpar=1k\nB1 b 0 V={500*I(R1)}\n.end\n")
+            .unwrap();
+    close(
+        engine
+            .run_dc_op(&deck)
+            .unwrap()
+            .try_voltage_named("b")
+            .unwrap(),
+        0.5,
+    );
+    let deck = Netlist::parse(
+        "series and shunts\nV1 a 0 PWL(0 0 1m 1)\n\
+         R1 a 0 1k Rser=100 Rpar=1k Cpar=1u\n\
+         B1 monitor 0 V={1000*I(R1)}\n.end\n",
+    )
+    .unwrap();
+    let tr = engine.run_tran(&deck, 1e-3, 1e-5).unwrap();
+    let source = tr.try_branch_current_waveform_named("V1").unwrap();
+    let resistor = tr.try_branch_current_waveform_named("R1").unwrap();
+    let monitor = tr.try_voltage_waveform_named("monitor").unwrap();
+    for ((&s, &i), &v) in source.iter().zip(resistor).zip(monitor) {
+        assert!((s + i).abs() < 1e-12 && (v - 1000. * i).abs() < 1e-9);
+    }
+    assert!(resistor.last().unwrap() > &1.5e-3);
+}
+
+#[test]
+fn resistor_sweep_and_sampled_multipliers_bind_all_helpers_once() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "resistor copy sweep\n.param copies=1\nV1 a 0 1\n\
+         R1 a 0 1k MULT={copies} Rser=500 Rpar=1k\n.end\n",
+    )
+    .unwrap();
+    let runs = engine.run_step(&deck, "copies", &[1., 3., 1.]).unwrap();
+    assert_eq!(runs.len(), 3);
+    for (copies, op) in runs {
+        close(op.branch_current_named("V1").unwrap(), -copies * 1e-3);
+        close(op.branch_current_named("R1").unwrap(), copies * 1e-3);
+        close(
+            op.branch_current_named("R1.__INTERNAL").unwrap(),
+            copies * 5e-4,
+        );
+    }
+
+    // Check both the sampled device and its successor. Re-evaluating the
+    // owner's M for a helper would shift the draw used by R2.
+    let sample = |extra: &str| {
+        let deck = Netlist::parse(&format!(
+            "sampled copies\n.options SEED=37\nV1 a 0 1\nV2 b 0 1\n\
+             R1 a 0 1k M={{aunif(3,0.2)}} {extra}\n\
+             R2 b 0 1k M={{aunif(3,0.2)}}\n.end\n"
+        ))
+        .unwrap();
+        engine.run_dc_op(&deck).unwrap()
+    };
+    let single = sample("");
+    let pair = sample("Rpar=1k");
+    let first = single.branch_current_named("V1").unwrap();
+    let second = single.branch_current_named("V2").unwrap();
+    assert_ne!(first, second);
+    close(pair.branch_current_named("V1").unwrap(), 2. * first);
+    close(pair.branch_current_named("V2").unwrap(), second);
+}
+
+#[test]
+fn reversed_resistor_preserves_dialect_specific_terminal_and_intrinsic_values() {
+    use rspice_core::engine::{SimulationConfig, SpiceDialect};
+    let deck = Netlist::parse("reversed resistor\nV1 a 0 1\nR1 0 a 1k Rpar=1k\n.end\n").unwrap();
+    for spice_dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect,
+            ..SimulationConfig::default()
+        });
+        let op = engine.run_dc_op(&deck).unwrap();
+        let native = spice_dialect == SpiceDialect::BestAvailable;
+        close(op.branch_current_named("V1").unwrap(), -2e-3);
+        close(
+            op.try_dc_observable_named("I(R1)").unwrap(),
+            if native { -2e-3 } else { -1e-3 },
+        );
+        close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+        assert_eq!(op.branch_current_named("R1.__INTERNAL").is_some(), native);
+    }
+}
+
+#[test]
+fn an_ac_short_on_a_thermal_resistor_or_dc_open_only_blocks_small_signal_runs() {
+    let engine = Engine::default();
+    for (device, gain) in [("RMOD L=1 A=1", 0.5), ("1e308 SCALE=2", 0.)] {
+        let deck = Netlist::parse(&format!(
+            "AC short outside the scalar branch model\n\
+             V1 a 0 1 AC 1\nR1 a b {device} AC=0\nR2 b 0 1k\n\
+             .model RMOD R (LEVEL=2 RESISTIVITY=1000 HEATCAPACITY=1)\n.end\n"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert!(
+            circuit
+                .resistor_storage()
+                .small_signal_conductances
+                .iter()
+                .all(|g| g.is_finite())
+        );
+        let op = engine.run_dc_op(&deck).unwrap();
+        assert!((op.try_voltage_named("b").unwrap() - gain).abs() < 1e-9);
+        for (v, point) in engine.run_dc_sweep(&deck, "V1", 0., 1., 1.).unwrap() {
+            assert!((point.try_voltage_named("b").unwrap() - gain * v).abs() < 1e-9);
+        }
+        let ac = engine.run_ac(&deck, &[1.]).unwrap_err();
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "b",
+                None,
+                "V1",
+                &[1.],
+                300.15,
+                &rspice_core::NoAbort,
+            )
+            .unwrap_err();
+        for error in [ac, noise] {
+            let message = error.to_string();
+            assert!(
+                message.contains("R1") && message.contains("AC short"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn behavioral_resistor_lead_agrees_with_controlled_sources_and_keeps_its_own_power() {
+    let deck = Netlist::parse(
+        "behavioral resistor lead\nV1 a 0 1\n\
+         R1 a 0 {900+100*V(a)} Rpar=1k\n\
+         B1 monitor 0 V={1000*I(R1)}\nF1 0 obs R1 1\nR2 obs 0 1k\n.end\n",
+    )
+    .unwrap();
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    close(op.branch_current_named("R1").unwrap(), 2e-3);
+    close(op.try_dc_observable_named("I(R1)").unwrap(), 2e-3);
+    close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+    close(op.try_voltage_named("monitor").unwrap(), 2.);
+    close(op.try_voltage_named("obs").unwrap(), 2.);
+}

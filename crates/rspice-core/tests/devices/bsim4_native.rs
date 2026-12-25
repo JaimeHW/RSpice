@@ -4134,3 +4134,66 @@ fn bsim4_inverter_solves_with_voltage_limiting_disabled() {
         "V(out) {limited} limited, {unlimited} unlimited"
     );
 }
+
+#[test]
+fn selected_bin_controls_mos_noise_at_shared_edges_and_after_a_size_change() {
+    use rspice_core::netlist::AnalysisCommand;
+    let engine = Engine::default();
+    let parse = |model: &str, length: f64| {
+        Netlist::parse(&format!(
+            "quiet MOS bin\nVD s 0 2 AC 1\nVG g 0 2\nRsrc s d 15 noiseless\n\
+             .param len={length}\nM1 d g 0 0 {model} W=20u L={{len}}\n\
+             .model dm.1 nmos(level=14 vth0=1 lmin=.5u lmax=1.5u wmin=1u wmax=25u noiseless)\n\
+             .model dm.2 nmos(level=14 vth0=1 lmin=1.5u lmax=3u wmin=1u wmax=25u)\n\
+             .step param len list 1u 1.5u 2u 1u\n.end\n"
+        ))
+        .unwrap()
+    };
+    let run = |net: &Netlist| {
+        engine
+            .run_noise_named_with_input_source_and_abort(
+                net,
+                "d",
+                None,
+                "VD",
+                &[1., 1000.],
+                300.15,
+                &rspice_core::NoAbort,
+            )
+            .unwrap()
+    };
+    let deck = parse("dm", 1e-6);
+    let step = deck
+        .analyses
+        .iter()
+        .find_map(|cmd| match cmd {
+            AnalysisCommand::Step(step) => Some(step),
+            _ => None,
+        })
+        .unwrap();
+    let runs = engine
+        .step_netlists_for_command(&deck, step, &[1e-6, 1.5e-6, 2e-6, 1e-6])
+        .unwrap();
+    assert_eq!(runs.len(), 4);
+    for ((length, stepped), quiet) in runs.iter().zip([true, false, false, true]) {
+        let direct = run(&parse(if quiet { "dm.1" } else { "dm.2" }, *length));
+        let family = run(stepped);
+        assert_eq!(family.len(), 2);
+        for (actual, expected) in family.iter().zip(&direct) {
+            assert_eq!(actual.output_noise_density, expected.output_noise_density);
+            if quiet {
+                assert!(actual.output_noise_density.sqrt() <= 1e-20);
+                assert!(actual.contributions.is_empty());
+            } else {
+                assert!(actual.output_noise_density > 0.);
+                assert!(
+                    actual.contributions.iter().any(|c| c
+                        .identity
+                        .device
+                        .eq_ignore_ascii_case("M1")
+                        && c.output_contribution > 0.)
+                );
+            }
+        }
+    }
+}

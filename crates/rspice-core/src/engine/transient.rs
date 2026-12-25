@@ -1192,6 +1192,7 @@ use companion_stamps::{BreakpointLanding, LandingClock, TwoTerminalStampSlots};
 mod charge_event;
 mod charge_stamper;
 mod periodic_endpoint;
+mod phase_step;
 pub(in crate::engine) use charge_stamper::StaticMatrixChargeStamper;
 mod damped_status;
 pub(in crate::engine) mod device_noise;
@@ -2395,6 +2396,43 @@ impl TransientCapturePlan {
     }
 }
 
+/// Source dialect determines what a waveform means. Timestep policy
+/// determines which devices may limit a step of the adaptive integrator.
+enum DeviceStepLimits {
+    Native(crate::circuit::SourceStepLimits),
+    Xyce,
+    None,
+}
+
+impl DeviceStepLimits {
+    fn new(engine: &Engine, circuit: &crate::circuit::CircuitData) -> Self {
+        // Explicit USEDEVICEMAX selects Xyce VSRC ceilings even under
+        // a different controller. A false value disables every source cap.
+        let policy = match engine.config.transient_use_device_max_timestep {
+            Some(false) => return Self::None,
+            Some(true) => TimestepPolicy::Xyce,
+            None => engine.config.resolved_transient_numerical_policy().timestep,
+        };
+        match policy {
+            TimestepPolicy::Native => Self::Native(crate::circuit::SourceStepLimits::new(circuit)),
+            TimestepPolicy::Xyce => Self::Xyce,
+            TimestepPolicy::Ngspice => Self::None,
+        }
+    }
+
+    #[inline]
+    fn limit(&self, circuit: &crate::circuit::CircuitData, time: Value, maximum: Value) -> Value {
+        match self {
+            Self::Native(limits) => limits.limit(time, maximum),
+            Self::Xyce => circuit
+                .voltage_sources
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, time)
+                .map_or(maximum, |device| maximum.min(device)),
+            Self::None => maximum,
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn uses_xyce_damped_transient_solver(
         config: &super::SimulationConfig,
@@ -2407,42 +2445,6 @@ impl Engine {
             // correction-form Newton for its ill-conditioned Schur system.
             && !circuit.has_xyce_core_shared_level2()
             && !circuit.has_xyce_core_shared_level1_ill_conditioned()
-    }
-
-    /// The step ceiling the sources ask for. Read the native way, every sine
-    /// source's waveform is resolved whatever TSTEP says, as QSPICE resolves
-    /// it. Xyce 7.10 enables `TIMEINT USEDEVICEMAX` by default and asks each
-    /// VSRC waveform for its current ceiling. ngspice asks for none.
-    #[inline]
-    fn transient_device_max_timestep(
-        &self,
-        circuit: &crate::circuit::CircuitData,
-        time: Value,
-        global_max_step: Value,
-    ) -> Value {
-        // Explicit USEDEVICEMAX requests Xyce VSRC ceilings on the selected
-        // controller. A false value disables source-provided caps.
-        let policy = match self.config.transient_use_device_max_timestep {
-            Some(false) => return global_max_step,
-            Some(true) => TimestepPolicy::Xyce,
-            None => self.config.resolved_transient_numerical_policy().timestep,
-        };
-        if policy == TimestepPolicy::Native {
-            return [
-                circuit.voltage_sources.waveform_max_timestep_at(time),
-                circuit.current_sources.waveform_max_timestep_at(time),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(global_max_step, Value::min);
-        }
-
-        circuit
-            .voltage_sources
-            .xyce_max_timestep_at(policy, time)
-            .map_or(global_max_step, |device_max| {
-                global_max_step.min(device_max)
-            })
     }
 
     /// Whether a grid point is far enough above the run's start to be a target
@@ -5983,7 +5985,14 @@ impl Engine {
                 let held_rows = Self::initial_condition_rows(
                     &self.collect_initial_condition_hints(netlist, &circuit),
                 );
-                circuit.settle_capacitive_islands(&matrix, &mut solution, &held_rows);
+                self.settle_transient_charge(
+                    &mut circuit,
+                    &mut matrix,
+                    &mut solution,
+                    &held_rows,
+                    contract,
+                    abort,
+                )?;
                 (solution, mode, contract)
             };
         let mut origin_model_finish = None;
@@ -6032,6 +6041,14 @@ impl Engine {
                     )?;
                     solution = finalized.values;
                     accepted_transient_op = finalized.accepted_contract;
+                    self.settle_transient_charge(
+                        &mut circuit,
+                        &mut matrix,
+                        &mut solution,
+                        &Self::initial_condition_rows(&constraints),
+                        accepted_transient_op,
+                        abort,
+                    )?;
                 }
             }
         }
@@ -6618,8 +6635,10 @@ impl Engine {
                 tstop,
             )
         };
+        let device_steps = DeviceStepLimits::new(self, &circuit);
         let startup_raw_max_dt = if numerical.timestep == TimestepPolicy::Xyce {
-            self.transient_device_max_timestep(&circuit, resume_time, hinted_max_step)
+            device_steps
+                .limit(&circuit, resume_time, hinted_max_step)
                 .min(startup_span_ceiling.unwrap_or(Value::INFINITY))
         } else {
             configured_initial_step
@@ -9082,6 +9101,18 @@ impl Engine {
         let has_exact_transient_history = has_bjt_delay_history
             || bjt_history.weil_phase.iter().any(Option::is_some)
             || has_line_events;
+        // A smooth native linear solve can test a proposed interval for
+        // charge/flux truncation before deciding whether it crosses a
+        // requested checkpoint. Keep external models and event histories
+        // inside the interruption even during trial evaluations.
+        let probe_checkpoint_truncation = interrupting
+            && adaptive_storage
+            && native_storage
+            && is_strictly_linear_transient
+            && !has_exact_transient_history
+            && !circuit.has_xspice_devices()
+            && !circuit.has_any_veriloga_devices()
+            && !circuit.has_event_driven_boundaries();
 
         // Adaptive integration may legitimately take far more attempts than
         // `TSTOP / DELMAX`: rejected local trials and accepted steps below the
@@ -9287,6 +9318,7 @@ impl Engine {
                 let taken = quiet.take(
                     self,
                     QuietState {
+                        device_steps: &device_steps,
                         circuit: &mut circuit,
                         matrix: &mut matrix,
                         load,
@@ -9513,7 +9545,8 @@ impl Engine {
             if locked_grid.is_none() {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
                 timestep.set_max_dt(
-                    self.transient_device_max_timestep(&circuit, t, hinted_max_step)
+                    device_steps
+                        .limit(&circuit, t, hinted_max_step)
                         .min(span_ceiling.unwrap_or(Value::INFINITY)),
                 );
             }
@@ -10032,19 +10065,12 @@ impl Engine {
             // A synthetic breakpoint at an already accepted time would
             // equalize earlier intervals, round dt by subtraction and
             // restart the controller at one tenth of its proposal. Only
-            // impose a stop if this trial would actually pass it. Refit
-            // the proposal before evaluating or committing any device.
-            if let Some(stop) = checkpoint_stop
-                && step_time > stop
+            // impose a stop if this trial would actually pass it.
+            let overrun = checkpoint_stop.filter(|&stop| step_time > stop);
+            if let Some(stop) = overrun
+                && (!probe_checkpoint_truncation || at_breakpoint || analysis_first_step_pending)
             {
-                if !breakpoints.add(stop) {
-                    // The breakpoint manager can merge two nearby clocks.
-                    // Never execute or publish a trial past the user stop.
-                    return Err(SimulationError::Circuit(format!(
-                        "cannot separate transient checkpoint at {stop:.17e} s from \
-                         a nearby breakpoint (proposed time {step_time:.17e} s)"
-                    )));
-                }
+                checkpoint_stop::insert_stop(&mut breakpoints, stop, step_time)?;
                 continue;
             }
             // A coupled code-model event is landed exactly, but one whose
@@ -12350,6 +12376,7 @@ impl Engine {
                 } else {
                     None
                 };
+            let previous_span = mosfet_history.accepted_dt_prev;
             let interpolation_relative = storage_interpolation_relative.filter(|_| {
                 effective_companion_method == IntegrationMethod::Trapezoidal
                     && !first_accepted_transient_step
@@ -12889,6 +12916,17 @@ impl Engine {
                     total_middle_nanos += middle_phase_start.elapsed().as_nanos();
                     continue;
                 }
+            }
+
+            // A truncation retry may land naturally at the requested time.
+            // In that case the loop above kept its original interval. If
+            // the step really does overrun, discard this linear trial and
+            // refit it before changing any accepted history.
+            if let Some(stop) = overrun {
+                restore_rejected_transient_nonlinear_state!();
+                checkpoint_stop::insert_stop(&mut breakpoints, stop, step_time)?;
+                total_middle_nanos += middle_phase_start.elapsed().as_nanos();
+                continue;
             }
 
             // Check LTE for physics accuracy
@@ -14927,8 +14965,8 @@ impl Engine {
             };
             if first_accepted_transient_step {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
-                let accepted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let accepted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(accepted_max_step);
                 let next_dt = if xyce_iteration_error_control {
@@ -14946,8 +14984,8 @@ impl Engine {
                 timestep.force_step(next_dt);
             } else {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
-                let accepted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let accepted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(accepted_max_step);
                 if xyce_iteration_error_control {
@@ -15038,8 +15076,8 @@ impl Engine {
                 };
                 let span_ceiling =
                     xyce_breakpoint_span_ceiling.anchor(t, breakpoints.next_after(t), tstop);
-                let restarted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let restarted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(restarted_max_step);
                 // Xyce's completeStep leaves the step that landed on the stop
@@ -15139,6 +15177,27 @@ impl Engine {
                 && !growth_ceiling_of_an_event_cut(limit)
             {
                 Self::hold_next_step_to(&mut timestep, limit);
+            }
+            // Only the smooth native trapezoidal path has an interpolation
+            // budget and a phase estimate. Use the same independent charge
+            // and flux histories as its two truncation walks. A coupling,
+            // nonlinear core, locked mesh or discontinuity stays under its
+            // own controller. No rejected trial reaches this proposal.
+            if interpolation_relative.is_some()
+                && is_strictly_linear_transient
+                && step_trap_order == 2
+                && capacitor_truncation_limit.is_some()
+                && inductor_truncation_limit.is_some()
+                && !restarts_step
+                && let Some(width) = phase_step::limit(
+                    &circuit,
+                    previous_span,
+                    dt,
+                    transient_lte_abstol,
+                    self.current_abstol(),
+                )
+            {
+                Self::hold_next_step_to(&mut timestep, width);
             }
             // Verilog-A `$bound_step(0)` requests the solver's smallest
             // supported step. Invalid negative/non-finite requests fail in
@@ -20241,7 +20300,7 @@ D1 D 0 DMOD
                 assert_eq!(engine.config.resolved_transient_numerical_policy(), policy);
                 assert_eq!(engine.transient_newton_iteration_budget(false), 7);
                 assert_eq!(
-                    engine.transient_device_max_timestep(&circuit, 0., 1.),
+                    DeviceStepLimits::new(&engine, &circuit).limit(&circuit, 0., 1.),
                     maximum
                 );
             }

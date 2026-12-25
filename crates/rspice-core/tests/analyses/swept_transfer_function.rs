@@ -266,3 +266,55 @@ fn a_swept_transfer_to_a_missing_node_is_refused_by_name() {
         .expect_err("an unknown output node is refused");
     assert!(error.to_string().contains("nowhere"), "{error}");
 }
+
+#[test]
+fn swept_current_sources_match_authored_unit_ac_on_a_complex_load() {
+    let engine = Engine::default();
+    for source in [
+        "I1 0 out DC 0 AC 1 M=4",
+        ".subckt cell out\nI1 0 out DC 0 AC 1 M=2\n.ends\nX1 out cell M=2",
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "unit AC\n{source}\nI2 out 0 0\nR1 out 0 1k\nC1 out 0 1u\n.end\n"
+        ))
+        .unwrap();
+        let ac = engine.run_ac(&netlist, &FREQUENCIES).unwrap();
+        let swept = engine
+            .run_swept_transfer_function_with_abort(
+                &netlist,
+                "out",
+                None,
+                false,
+                &FREQUENCIES,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(swept.sources.len(), 2);
+        for (i, point) in ac.iter().enumerate() {
+            let index = point
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("out"))
+                .unwrap();
+            let z = 1000.0 / Complex64::new(1., std::f64::consts::TAU * 1e-3 * FREQUENCIES[i]);
+            assert_phasor_close(point.voltages[index], 4.0 * z, source);
+            for curve in &swept.sources {
+                let expected = if curve.source == "I2" {
+                    -z
+                } else {
+                    point.voltages[index]
+                };
+                assert_phasor_close(curve.transfer[i], expected, &curve.source);
+            }
+        }
+    }
+}
+
+#[test]
+fn swept_current_source_rejects_a_nonfinite_unit_response() {
+    let netlist = Netlist::parse("overflow\nI1 0 out 0 M=1e308\nR1 out 0 1k\n.end\n").unwrap();
+    let error = Engine::default()
+        .run_swept_transfer_function_with_abort(&netlist, "out", None, false, &[1.0], &NoAbort)
+        .unwrap_err();
+    assert!(error.to_string().contains("I1"), "{error}");
+}

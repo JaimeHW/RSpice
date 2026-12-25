@@ -69,20 +69,23 @@ pub(super) fn materialize(
 pub(super) struct LoadMeter {
     pub(super) load: String,
     pub(super) meter: String,
+    /// A shunted resistor keeps its own current separate from the meter.
+    pub(super) shunted_resistor: bool,
     /// The node between the meter and the load.
     pub(super) private: String,
     /// The deck's node the meter carries the load's terminal to.
     pub(super) external: String,
 }
 
-/// Electronic loads need a solved current in every analysis. Composite
-/// passives need one only when a control reads it during the solve: ordinary
-/// output requests can add the shunt currents at observation time.
+/// Electronic loads and native resistors with a bypass need an external
+/// current independent of the internal current. For L and C an ordinary
+/// output projection suffices unless a control reads the current.
 pub(super) fn meter_loads_and_passives(
     elements: &mut Vec<Element>,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
     has_passive_helpers: bool,
+    native_resistor_leads: bool,
     terminal_current: Option<&str>,
 ) -> Result<Vec<LoadMeter>, SimulationError> {
     let mut reads = HashSet::new();
@@ -108,18 +111,23 @@ pub(super) fn meter_loads_and_passives(
             }
         }
     }
+    let pins = if has_passive_helpers && (native_resistor_leads || !reads.is_empty()) {
+        terminal_probes::PassivePins::new(elements)
+    } else {
+        terminal_probes::PassivePins::default()
+    };
+    let shunted_resistor = |element: &Element| {
+        native_resistor_leads
+            && matches!(element.kind, ElementKind::Resistor { .. })
+            && pins.needs_meter(element)
+    };
     if reads.is_empty()
-        && !elements
-            .iter()
-            .any(|element| matches!(element.kind, ElementKind::ElectronicLoad { .. }))
+        && !elements.iter().any(|element| {
+            matches!(element.kind, ElementKind::ElectronicLoad { .. }) || shunted_resistor(element)
+        })
     {
         return Ok(Vec::new());
     }
-    let pins = if reads.is_empty() {
-        terminal_probes::PassivePins::default()
-    } else {
-        terminal_probes::PassivePins::new(elements)
-    };
     let known_device_names = known_device_names.of(elements);
     let mut nodes = elements
         .iter()
@@ -130,8 +138,12 @@ pub(super) fn meter_loads_and_passives(
     let mut pairs = Vec::new();
     for index in 0..elements.len() {
         let element = &elements[index];
+        let shunted_resistor = shunted_resistor(element);
         if !(matches!(element.kind, ElementKind::ElectronicLoad { .. })
-            || (pins.needs_meter(element) && reads.contains(&element.name.to_ascii_uppercase())))
+            || shunted_resistor
+            || (!matches!(element.kind, ElementKind::Resistor { .. })
+                && pins.needs_meter(element)
+                && reads.contains(&element.name.to_ascii_uppercase())))
         {
             continue;
         }
@@ -146,6 +158,7 @@ pub(super) fn meter_loads_and_passives(
             provenance: Default::default(),
         });
         pairs.push(LoadMeter {
+            shunted_resistor,
             load,
             meter,
             private,

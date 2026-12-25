@@ -307,9 +307,17 @@ fn restart_schedules_restart_resumes_and_state_captures_write_their_rows_to_a_si
 /// Interrupt at actual accepted points, with no artificial source corner
 /// there. The next step must keep its original order and width.
 fn check_adaptive_interruptions(deck: &str, window: (f64, f64), targets: &[f64]) {
+    check_interruptions(deck, window, targets, TransientStartupMode::OperatingPoint);
+}
+
+fn check_interruptions(
+    deck: &str,
+    window: (f64, f64),
+    targets: &[f64],
+    mode: TransientStartupMode,
+) {
     let netlist = Netlist::parse(deck).unwrap();
     let engine = Engine::default();
-    let mode = TransientStartupMode::OperatingPoint;
     let whole = engine
         .run_tran_with_startup_mode_and_abort(&netlist, window.0, window.1, mode, &NoAbort)
         .unwrap();
@@ -341,6 +349,38 @@ fn check_adaptive_interruptions(deck: &str, window: (f64, f64), targets: &[f64])
             );
         }
     }
+}
+
+#[test]
+fn native_source_limits_survive_interruptions_around_an_edge_and_burst_end() {
+    check_adaptive_interruptions(
+        "* coincident edges\nI1 0 a EXP(0 1m 100u 0.1n 100u 1.1n)\nC1 a 0 1p\nR1 a 0 100G\n.tran 0 1m\n.end",
+        (1e-3, 1e-3 / 1024.0),
+        // The first smooth step is followed by two charge retries. A stop
+        // at either accepted time must not force a premature breakpoint.
+        &[
+            99.5e-6,
+            100e-6,
+            100e-6 + 4e-12,
+            100e-6 + 7e-12,
+            100e-6 + 1e-11,
+        ],
+    );
+    check_adaptive_interruptions(
+        "* burst end\nV1 a 0 SIN(0 1 1Meg 0 0 30 1)\nR1 a 0 1k\n.tran 10u 1m\n.end",
+        (1e-3, 1e-3 / 1024.0),
+        &[1e-6],
+    );
+}
+
+#[test]
+fn phase_proposal_restarts_from_the_accepted_storage_differences() {
+    check_interruptions(
+        "* LC\nC1 a 0 1n IC=1\nL1 a 0 1m IC=0\n.tran 0 100u UIC\n.end",
+        (100e-6, 100e-6 / 1024.0),
+        &[20e-6, 73e-6],
+        TransientStartupMode::Uic,
+    );
 }
 
 #[test]

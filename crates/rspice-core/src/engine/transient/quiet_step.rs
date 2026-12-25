@@ -38,6 +38,7 @@ pub(super) struct QuietRun {
 
 /// The loop's own state, which quiet steps advance.
 pub(super) struct QuietState<'a, 'h> {
+    pub(super) device_steps: &'a DeviceStepLimits,
     pub(super) circuit: &'a mut CircuitData,
     pub(super) matrix: &'a mut crate::solver::StaticMatrix,
     pub(super) load: &'a mut NetworkLoad,
@@ -131,7 +132,7 @@ impl QuietSteps {
                 time: step.time,
                 dt: step.dt,
             })?;
-            self.propose_next(engine, &mut state, &step);
+            self.propose_next(&mut state, &step);
             if !goes_on {
                 break;
             }
@@ -418,14 +419,12 @@ impl QuietSteps {
     }
 
     /// Propose the width of the step after an accepted one.
-    fn propose_next(&self, engine: &Engine, state: &mut QuietState<'_, '_>, step: &Candidate) {
+    fn propose_next(&self, state: &mut QuietState<'_, '_>, step: &Candidate) {
         let QuietRun { method, linear, .. } = self.run;
         let timestep = &mut *state.timestep;
-        let max_step = engine.transient_device_max_timestep(
-            state.circuit,
-            step.time,
-            self.run.hinted_max_step,
-        );
+        let max_step = state
+            .device_steps
+            .limit(state.circuit, step.time, self.run.hinted_max_step);
         timestep.set_max_dt(max_step);
         Engine::recover_timestep_after_accepted_step(
             timestep,

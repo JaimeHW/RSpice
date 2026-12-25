@@ -643,7 +643,7 @@ impl<'a> ResistorEvaluation<'a> {
             ..
         } = context;
         let model_def = if let Some(model_name) = model_name {
-            let model_def = find_model_def(netlist, model_name).ok_or_else(|| {
+            let model_def = netlist.exact_model(model_name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "Resistor '{}' references unknown model '{}'",
                     element_name, model_name
@@ -738,12 +738,18 @@ impl<'a> ResistorEvaluation<'a> {
         &self,
     ) -> Result<crate::circuit::ResistorNoisePolicy, SimulationError> {
         let params = self.context.instance_params;
-        // An RF port specifies NOISETEMP in kelvin. With TEMP, ngspice
-        // resnoise.c resolves TEMP_K + TNOM_C. Keep the absolute value
-        // directly so a large ambient cannot cancel its low bits.
+        // Ports specify NOISETEMP in kelvin. Native TEMP is an absolute
+        // Celsius temperature. Keep it absolute even for a very hot ambient.
+        // Preserve ngspice resnoise.c's TEMP_K + TNOM_C and the pre-existing
+        // Xyce behavior on those explicit compatibility paths.
         let absolute_temperature = instance_param(params, &["NOISETEMP"]).or_else(|| {
-            instance_param(params, &["TEMP"])
-                .map(|c| crate::constants::celsius_to_kelvin(c) + self.tnom_celsius)
+            instance_param(params, &["TEMP"]).map(|c| {
+                let kelvin = crate::constants::celsius_to_kelvin(c);
+                match self.context.spice_dialect {
+                    SpiceDialect::BestAvailable => kelvin,
+                    SpiceDialect::Ngspice | SpiceDialect::Xyce => kelvin + self.tnom_celsius,
+                }
+            })
         });
         Ok(crate::circuit::ResistorNoisePolicy {
             enabled: instance_param(params, &["NOISY", "NOISE"]) != Some(0.),

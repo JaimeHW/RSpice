@@ -85,13 +85,22 @@ fn close(actual: Value, expected: Value) {
 
 #[test]
 fn qpnoise_resistor_catalog_preserves_temperature_ac_resistance_flicker_and_own_current() {
+    use crate::config::SpiceDialect;
+    check_resistor_catalog(SpiceDialect::BestAvailable, 323.15);
+    check_resistor_catalog(SpiceDialect::Ngspice, 323.15 + 27.);
+}
+
+fn check_resistor_catalog(spice_dialect: crate::config::SpiceDialect, temperature: Value) {
     let mut nodal_voltage = None;
     for tolerance in [0, 2000] {
         let deck = format!(
             "noise catalog\nI1 0 out 1m\nR1 out 0 RM 1k AC=2k TEMP=50\nRquiet out 0 4k NOISY=0\n.model RM R(KF=1e-12 AF=2 EF=1)\n.options device zeroresistancetol={tolerance}\n.end\n"
         );
         let netlist = Netlist::parse(&deck).unwrap();
-        let engine = Engine::new(Default::default());
+        let engine = Engine::new(crate::SimulationConfig {
+            spice_dialect,
+            ..Default::default()
+        });
         let point = engine.run_qpss(&netlist, config()).unwrap();
         let sources = engine
             .qpss_noise_sources_with_abort(&netlist, &point, &NoAbort)
@@ -112,8 +121,7 @@ fn qpnoise_resistor_catalog_preserves_temperature_ac_resistance_flicker_and_own_
         let points = noise(&engine, &netlist, &point, &sources, &outputs, vec![100.0]);
         let z = 1.0 / (1.0 / 2000.0 + 1.0 / 4000.0);
         let kb = crate::constants::K_BOLTZMANN;
-        // The existing ngspice-compatible resistor law uses TEMP_K + model TNOM_C.
-        let white_current = 4.0 * kb * (323.15 + 27.0) / 2000.0;
+        let white_current = 4.0 * kb * temperature / 2000.0;
         let dc_current = 0.001 * 4000.0 / 5000.0;
         let flicker_current = 1e-12 * dc_current * dc_current / 100.0;
         for (index, q) in [white_current, flicker_current].into_iter().enumerate() {

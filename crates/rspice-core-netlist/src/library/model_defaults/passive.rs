@@ -6,6 +6,13 @@ pub(super) const RESISTOR_BEST_XYCE: &[ModelParameterDefault] = &[
     p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
     p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
     p("KF", 0.0, "", "flicker-noise coefficient"),
+    p(
+        "NOISELESS",
+        0.0,
+        "",
+        "nonzero to suppress resistor and parasitic noise",
+    ),
+    p("NOISY", 1.0, "", "enable noise unless NOISELESS is set").aka(&["NOISE"]),
     p("R", 1.0, "Ω", "resistance multiplier of a part's value").aka(&[
         "R0",
         "RES",
@@ -19,6 +26,13 @@ pub(super) const RESISTOR_NGSPICE: &[ModelParameterDefault] = &[
     p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
     p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
     p("KF", 0.0, "", "flicker-noise coefficient"),
+    p(
+        "NOISELESS",
+        0.0,
+        "",
+        "nonzero to suppress resistor and parasitic noise",
+    ),
+    p("NOISY", 1.0, "", "enable noise unless NOISELESS is set").aka(&["NOISE"]),
     p("TCE", 0.0, "%/K", "exponential temperature coefficient"),
 ];
 

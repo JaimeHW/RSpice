@@ -240,6 +240,31 @@ Rp pump 0 1k
   timestep control and breakpoint handling. Integration order is 1 or 2, and
   Xyce's `TIMEINT MINORD`/`MAXORD` accept only those values.
 
+### Choosing transient accuracy
+
+Native adaptive stepping follows the active frequencies of SIN, AM and SFFM
+sources. It resolves each EXP time constant locally, even if both transitions
+start together. A negative SIN frequency reverses the phase while the burst
+still lasts `NCYCLES / abs(FREQ)` seconds. The carrier stops limiting the step
+at that boundary. A continuing damping envelope and other sources can still
+limit it. Explicit `USEDEVICEMAX` and compatibility timestep policies retain
+their own rules.
+
+Phase and energy can drift independently. For smooth, linear circuits with
+capacitors and uncoupled inductors, native second-order trapezoidal stepping
+estimates how quickly the changes in stored voltage and current rotate.
+It aims for at most 0.04 radians per step on a resolved mode. Mixed modes
+and long runs can still accumulate significant phase error. Check the period
+and phase against a run with a smaller maximum step. For tighter precision,
+try `.options reltol=1e-6 trtol=1`.
+
+The [oscillator regression](tests/transient/oscillator_phase.rs) measures
+phase at accepted points in a 1 nF, 1 mH lossless tank, starting at 1 V and
+0 A. Over 100 periods, the default run used 15,706 points with 0.084 rad
+maximum phase error. The precision settings used 25,951 points with
+0.036 rad error. Both runs kept the relative energy error below 0.01%.
+These measurements apply to this example.
+
 ## Persisted formats
 
 - **Result document.** `execution::AnalysisResultDocument`, identified by

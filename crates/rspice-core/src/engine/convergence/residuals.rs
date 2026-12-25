@@ -59,13 +59,167 @@ impl Engine {
         }
 
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
-        if gmin_floor == 0.0 {
+        let risky = circuit.dc_nodal_floor_retained
+            || (!circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty());
+        if gmin_floor == 0.0 && !risky && circuit.dc_floor_held_nodes.is_empty() {
             return Ok(Vec::new());
         }
 
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
-            circuit.stamp_dc_direct(probe, rhs);
+            self.stamp_physical_dc_probe(circuit, probe, rhs, solution)?;
+            let direct = self.requires_operating_point_correction_form(circuit);
+            // The conditioning diagnostic temporarily stamps its own shunts.
+            // Read the original equations first, and prefer the more specific
+            // topology diagnostic when both checks would reject a candidate.
+            let balance = if risky {
+                self.check_physical_bias(circuit, probe, solution, rhs, direct)
+            } else {
+                Ok(())
+            };
+            let violating = self.conditioning_dependent_kcl_violation_nodes_from_probe(
+                circuit, probe, rhs, solution, gmin_floor, direct,
+            )?;
+            if violating.is_empty() {
+                balance?;
+            }
+            Ok(violating)
+        });
+        circuit.restore_nonlinear_state(snapshot);
+        result
+    }
+
+    /// Both a normal bias and a final-step re-solve seed transient
+    /// capacitor history. A constrained seed may only shift islands
+    /// independent of the held initial conditions.
+    pub(in crate::engine) fn settle_transient_charge(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &mut [Value],
+        held: &[usize],
+        contract: Option<AcceptedTransientOperatingPointContract>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        if circuit.dc_floating_component_nodes.is_empty() || circuit.capacitors.is_empty() {
+            return Ok(());
+        }
+        if let Some(contract) = contract {
+            self.settle_bias_charge(circuit, matrix, solution, held, Some(contract), abort)
+        } else {
+            let limits = self.config.resource_limits;
+            if let Some(rows) = circuit.capacitive_islands(matrix, held, limits, abort)? {
+                if rows.coupled {
+                    return Err(SimulationError::Circuit(
+                        "Cannot solve a feedback-controlled capacitive island from a constrained transient seed".into()
+                    ));
+                }
+                rows.settle_passive(circuit, solution, limits, abort)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Couple a feedback load's actual physical equations to the charge
+    /// constraints. Each Newton probe restores the same device snapshot.
+    /// A rejected iterate is never observed or committed as model state.
+    pub(in crate::engine) fn settle_bias_charge(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &mut [Value],
+        held: &[usize],
+        transient: Option<AcceptedTransientOperatingPointContract>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let limits = self.config.resource_limits;
+        let Some(rows) = circuit.capacitive_islands(matrix, held, limits, abort)? else {
+            return Ok(());
+        };
+        if !rows.coupled {
+            return rows.settle_passive(circuit, solution, limits, abort);
+        }
+        let direct = transient.is_none_or(|c| c.junction_gmin.is_some())
+            && self.requires_operating_point_correction_form(circuit);
+        // The charge constraint supplies its own reference. Do not
+        // inject artificial currents into these physical KCL equations,
+        // even for a very tight ABSTOL. Unrelated null modes still need
+        // their own local references for the simultaneous solve.
+        let mut other_holds = circuit
+            .dc_floor_held_nodes
+            .iter()
+            .copied()
+            .filter(|&row| !rows.contains_row(circuit, row))
+            .collect();
+        let mut candidate = solution.to_vec();
+        for iteration in 0..=12 {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let snapshot = circuit.nonlinear_state_snapshot();
+            std::mem::swap(&mut circuit.dc_floor_held_nodes, &mut other_holds);
+            let result = matrix.with_probe_values(|probe, rhs| {
+                if let Some(contract) = transient {
+                    self.stamp_transient_bias_probe(circuit, probe, rhs, &candidate, 0., contract)?;
+                } else {
+                    self.stamp_dc_static_probe_system(circuit, probe, rhs, &candidate, 0.)?;
+                }
+                if iteration != 0 {
+                    match self.check_physical_bias(circuit, probe, &candidate, rhs, direct) {
+                        Ok(()) => return Ok(None),
+                        Err(error) if iteration == 12 => return Err(error),
+                        Err(SimulationError::Circuit(_)) => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                rows.solve_coupled(probe, rhs, &candidate, direct, limits, abort)
+                    .map(Some)
+            });
+            std::mem::swap(&mut circuit.dc_floor_held_nodes, &mut other_holds);
+            circuit.restore_nonlinear_state(snapshot);
+            match result? {
+                Some(next) => candidate = next,
+                None => {
+                    solution.copy_from_slice(&candidate);
+                    return Ok(());
+                }
+            }
+        }
+        unreachable!("last iteration returns the physical residual diagnostic")
+    }
+
+    fn stamp_transient_bias_probe(
+        &self,
+        circuit: &mut CircuitData,
+        probe: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        contract: AcceptedTransientOperatingPointContract,
+    ) -> Result<(), SimulationError> {
+        if let Some(junction_gmin) = contract.junction_gmin {
+            if !junction_gmin.is_finite() || junction_gmin < 0.0 {
+                return Err(SimulationError::Circuit(
+                    "accepted transient operating-point contract has an invalid junction GMIN"
+                        .to_string(),
+                ));
+            }
+            circuit.refresh_jiles_atherton_inductances(solution);
+            match contract.linear_system {
+                TransientOperatingPointLinearSystem::IdealInductorShorts => {
+                    Self::stamp_transient_operating_point_linear(
+                        circuit, probe, rhs, time, 0.0, false,
+                    );
+                }
+                TransientOperatingPointLinearSystem::CurrentSeededInductors => {
+                    Self::stamp_transient_current_seed_linear(
+                        circuit, probe, rhs, time, 0.0, false,
+                    );
+                }
+            }
             let mut correction_rhs = Vec::new();
             self.try_stamp_operating_point_newton_system(
                 circuit,
@@ -73,25 +227,25 @@ impl Engine {
                 rhs,
                 OperatingPointProbe {
                     solution,
-                    time: 0.0,
-                    analysis: crate::xspice::AnalysisType::DcOp,
-                    junction_gmin: self
-                        .effective_device_junction_gmin(self.config.convergence_config.gmin_target),
+                    time,
+                    analysis: crate::xspice::AnalysisType::Transient,
+                    junction_gmin,
                 },
                 true,
                 &mut correction_rhs,
             )?;
-            self.conditioning_dependent_kcl_violation_nodes_from_probe(
+        } else {
+            Self::stamp_linear_transient_operating_point_system(
                 circuit,
                 probe,
                 rhs,
-                solution,
-                gmin_floor,
-                self.requires_operating_point_correction_form(circuit),
-            )
-        });
-        circuit.restore_nonlinear_state(snapshot);
-        result
+                time,
+                0.0,
+                contract.linear_system,
+            )?;
+        }
+
+        Ok(())
     }
 
     /// Audit the exact t=0 transient operating-point equation family that
@@ -121,68 +275,39 @@ impl Engine {
         // A node held alone through GMIN is conditioned as the floor would
         // condition it: the physical system leaves its hold out, so a
         // current the hold alone balances is found here.
-        if contract.nodal_gmin == 0.0 && circuit.dc_floor_held_nodes.is_empty() {
+        if contract.nodal_gmin == 0.0
+            && circuit.dc_floor_held_nodes.is_empty()
+            && (circuit.dc_floating_component_nodes.is_empty() || circuit.capacitors.is_empty())
+        {
             return Ok(Vec::new());
         }
         let held_nodes = std::mem::take(&mut circuit.dc_floor_held_nodes);
 
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
-            if let Some(junction_gmin) = contract.junction_gmin {
-                if !junction_gmin.is_finite() || junction_gmin < 0.0 {
-                    return Err(SimulationError::Circuit(
-                        "accepted transient operating-point contract has an invalid junction GMIN"
-                            .to_string(),
-                    ));
-                }
-                circuit.refresh_jiles_atherton_inductances(solution);
-                match contract.linear_system {
-                    TransientOperatingPointLinearSystem::IdealInductorShorts => {
-                        Self::stamp_transient_operating_point_linear(
-                            circuit, probe, rhs, time, 0.0, false,
-                        );
-                    }
-                    TransientOperatingPointLinearSystem::CurrentSeededInductors => {
-                        Self::stamp_transient_current_seed_linear(
-                            circuit, probe, rhs, time, 0.0, false,
-                        );
-                    }
-                }
-                let mut correction_rhs = Vec::new();
-                self.try_stamp_operating_point_newton_system(
-                    circuit,
-                    probe,
-                    rhs,
-                    OperatingPointProbe {
-                        solution,
-                        time,
-                        analysis: crate::xspice::AnalysisType::Transient,
-                        junction_gmin,
-                    },
-                    true,
-                    &mut correction_rhs,
-                )?;
+            self.stamp_transient_bias_probe(circuit, probe, rhs, solution, time, contract)?;
+            let direct = contract.junction_gmin.is_some()
+                && self.requires_operating_point_correction_form(circuit);
+            let balance = if !circuit.dc_floating_component_nodes.is_empty()
+                && !circuit.capacitors.is_empty()
+            {
+                self.check_physical_bias(circuit, probe, solution, rhs, direct)
             } else {
-                Self::stamp_linear_transient_operating_point_system(
-                    circuit,
-                    probe,
-                    rhs,
-                    time,
-                    0.0,
-                    contract.linear_system,
-                )?;
-            }
-
+                Ok(())
+            };
             circuit.dc_floor_held_nodes.clone_from(&held_nodes);
-            self.conditioning_dependent_kcl_violation_nodes_from_probe(
+            let violating = self.conditioning_dependent_kcl_violation_nodes_from_probe(
                 circuit,
                 probe,
                 rhs,
                 solution,
                 contract.nodal_gmin,
-                contract.junction_gmin.is_some()
-                    && self.requires_operating_point_correction_form(circuit),
-            )
+                direct,
+            )?;
+            if violating.is_empty() {
+                balance?;
+            }
+            Ok(violating)
         });
         circuit.dc_floor_held_nodes = held_nodes;
         circuit.restore_nonlinear_state(snapshot);
@@ -245,9 +370,9 @@ impl Engine {
                 if !circuit.is_non_electrical_state_matrix_index(row) {
                     *value -= gmin_floor * solution[row];
                 }
-                if circuit.dc_floor_held_nodes.contains(&row) {
-                    *value -= held_gmin * solution[row];
-                }
+            }
+            for &row in &circuit.dc_floor_held_nodes {
+                conditioned_rhs[row] -= held_gmin * solution[row];
             }
             conditioned_rhs.as_slice()
         } else {
@@ -455,6 +580,73 @@ impl Engine {
                 }
             })
             .collect()
+    }
+
+    /// Check the complete installed system after a risky bias correction.
+    /// Unlike a topology diagnostic this also catches a broken voltage
+    /// constraint or a KCL error unrelated to the numerical shunt.
+    fn check_physical_bias(
+        &self,
+        circuit: &CircuitData,
+        probe: &StaticMatrix,
+        solution: &[Value],
+        rhs: &[Value],
+        direct: bool,
+    ) -> Result<(), SimulationError> {
+        let rows = if direct {
+            probe.scaled_explicit_residual_norms_by_row_prefix(
+                rhs,
+                &Self::operating_point_rounding_point(circuit, solution),
+                self.residual_reltol(),
+                solution.len(),
+                self.direct_row_abstol(circuit),
+            )?
+        } else {
+            probe.scaled_residual_norms_by_row_prefix(
+                solution,
+                rhs,
+                self.residual_reltol(),
+                solution.len(),
+                self.direct_row_abstol(circuit),
+            )?
+        };
+        let worst = rows
+            .into_iter()
+            .enumerate()
+            .filter(|(row, norm)| {
+                (!norm.is_finite() || *norm > 1.)
+                    && !circuit.is_non_electrical_state_matrix_index(*row)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((row, norm)) = worst else {
+            return Ok(());
+        };
+        let residual = if direct {
+            rhs[row]
+        } else {
+            probe.residual_vector(solution, rhs)?[row]
+        };
+        let (kind, name) = if row < circuit.num_nodes() {
+            ("KCL at node", circuit.node_names_sorted().get(row).cloned())
+        } else {
+            (
+                "constraint at branch",
+                circuit
+                    .branch_names_sorted()
+                    .get(row - circuit.num_nodes())
+                    .cloned(),
+            )
+        };
+        let action = if circuit.dc_nodal_floor_retained {
+            "global nodal GMIN fallback"
+        } else {
+            "capacitive island settlement"
+        };
+        Err(SimulationError::Circuit(format!(
+            "Physical operating-point {kind} {} failed after {action}: residual {residual:e}, tolerance {:e} (scaled residual {norm:e})",
+            name.unwrap_or_else(|| format!("#{}", row + 1)),
+            residual.abs() / norm
+        )))
     }
 
     fn operating_point_node_residuals(
@@ -737,6 +929,20 @@ impl Engine {
         circuit.zero_dc_nodal_floor |= gmin_floor == 0.0;
         Self::stamp_nodal_gmin(circuit, probe, gmin_floor);
         circuit.zero_dc_nodal_floor = solving_without_floor;
+        self.stamp_physical_dc_probe(circuit, probe, rhs, solution)
+    }
+
+    fn stamp_physical_dc_probe(
+        &self,
+        circuit: &mut CircuitData,
+        probe: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        if circuit.has_linear_dc_current_mix() {
+            circuit.stamp_linear_dc_current_mix(probe, rhs, solution)?;
+            return Ok(());
+        }
         circuit.stamp_dc_direct(probe, rhs);
         let mut correction_rhs = Vec::new();
         self.try_stamp_operating_point_newton_system(
@@ -1797,5 +2003,42 @@ mod indirect_tolerance_tests {
                 .unwrap()
                 < 1.0
         );
+    }
+}
+
+#[cfg(test)]
+mod physical_bias_tests {
+    use super::*;
+
+    #[test]
+    fn physical_probe_rejects_perturbed_currents_and_constraints_and_preserves_live_stamps() {
+        let deck =
+            crate::Netlist::parse("test\nV1 a 0 1\nR1 a 0 1k\n.options rshunt=1k\n.op\n.end\n")
+                .unwrap();
+        let engine = Engine::default().resolved_for_netlist(&deck);
+        let mut circuit = engine.build_circuit(&deck).unwrap();
+        let mut matrix = engine.build_matrix(&circuit).unwrap();
+        circuit.link_indices(&matrix);
+        let solution = engine
+            .solve_dc_operating_point(&deck, &mut circuit, &mut matrix)
+            .unwrap();
+        assert!((solution[1] + 0.002).abs() < 1e-12);
+        let before = matrix.stored_entries().collect::<Vec<_>>();
+        // Exercise the post-correction gate even though this small deck
+        // needed no stabilization of its own.
+        circuit.dc_nodal_floor_retained = true;
+        for (candidate, expected) in [
+            ([1., 0.], "KCL at node A"),
+            ([0., 0.], "constraint at branch V1"),
+        ] {
+            let error = engine
+                .ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &candidate)
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        engine
+            .ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)
+            .unwrap();
+        assert_eq!(before, matrix.stored_entries().collect::<Vec<_>>());
     }
 }

@@ -3662,6 +3662,7 @@ impl Engine {
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
+        circuit.resistors.validate_ac_overrides()?;
         Self::ensure_device_noise_implemented(&circuit, super::CapabilityAnalysis::Noise)?;
         let resolve_node = |name: &str| {
             circuit.get_node_by_name(name.trim()).ok_or_else(|| {
