@@ -74,7 +74,7 @@ fn measure(
         previous = phase;
         errors.phase = errors.phase.max((angle - damped * t).abs());
         errors.amplitude = errors.amplitude.max((x.hypot(y) - 1.0).abs());
-        // The physical stored energy, normalized to the initial charge.
+        // The physical stored energy, normalized to the initial energy.
         let expected_i = (damped * t).sin() * omega / damped;
         let expected_v = (damped * t).cos() - loss * expected_i;
         let expected_energy = envelope.powi(2) * (expected_v.powi(2) + expected_i.powi(2));
@@ -161,6 +161,12 @@ fn trapezoidal_dispersion_converges_quadratically_with_the_step_ceiling() {
     // The two steps compare integration error independently of interpolation.
     assert!((3.8..4.2).contains(&(coarse.phase / fine.phase)));
     assert!(coarse.energy < 0.001 && fine.energy < 0.001);
+
+    // BDF2 at the same fine ceiling introduces measurable damping and
+    // roughly four times the phase lag of trapezoidal integration.
+    let gear = run(10, 1.0, 0.0, ".options method=gear", Some(10e-9));
+    assert!((3.8..4.2).contains(&(gear.phase / fine.phase)));
+    assert!((1e-5..1e-4).contains(&gear.energy));
 }
 
 #[test]
