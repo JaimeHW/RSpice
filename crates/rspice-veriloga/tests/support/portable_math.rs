@@ -57,11 +57,11 @@ pub fn rustc() -> Command {
     static LIB: OnceLock<PathBuf> = OnceLock::new();
     let library = LIB.get_or_init(|| {
         let executable = std::env::current_exe().unwrap();
-        let target = executable.parent().unwrap().join("fixture-math");
-        // These fixtures invoke the host rustc directly. Cargo's default
-        // target can be a different architecture during cross builds.
+        // The target may live outside the checkout, where rustup selects a
+        // different toolchain. Keep the caller's working directory and give
+        // each compiler version a separate rlib, even with concurrent tests.
         let host = Command::new("rustc")
-            .args(["--print", "host-tuple"])
+            .arg("-vV")
             .output()
             .expect("query rustc host target");
         assert!(
@@ -69,12 +69,24 @@ pub fn rustc() -> Command {
             "{}",
             String::from_utf8_lossy(&host.stderr)
         );
-        let host = std::str::from_utf8(&host.stdout).unwrap().trim();
+        let version = blake3::hash(&host.stdout).to_hex();
+        let target = executable
+            .parent()
+            .unwrap()
+            .join("fixture-math")
+            .join(&version[..16]);
+        // Direct rustc targets the host even during a cross build.
+        let host = std::str::from_utf8(&host.stdout)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .expect("rustc -vV host triple");
         let project = math_fixture(&target);
         let cargo = Command::new(env!("CARGO"))
-            .current_dir(&project)
+            .args(["build", "--manifest-path"])
+            .arg(project.join("Cargo.toml"))
+            .env("RUSTC", "rustc")
             .args([
-                "build",
                 "--offline",
                 "--locked",
                 "--release",
