@@ -9562,6 +9562,15 @@ impl VerilogADevice {
         )?;
         Self::validate_native_parameter_storage(context, native.num_parameters)?;
         Self::validate_native_variable_storage(context, native.num_variables)?;
+        // Pure algebraic kernels never address the integration, table or
+        // event arrays. The prelude is still checked against this instance.
+        if native.only_requires_prelude_storage() {
+            return Self::validate_native_runtime_storage_len(
+                "prelude slot storage",
+                native.required_storage().prelude_slots,
+                context.prelude_slots.len(),
+            );
+        }
         Self::validate_native_runtime_storage(context, native.required_storage())
     }
 
