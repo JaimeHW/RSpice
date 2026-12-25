@@ -1212,7 +1212,8 @@ impl Engine {
                 .evaluate(solution, 0.0)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             let power = voltage * current;
-            result.push_dc_observable(format!("I({})", source.name), current);
+            let lead_current = circuit.dc_resistor_lead_current(&source.name, solution, current);
+            result.push_dc_observable(format!("I({})", source.name), lead_current);
             result.push_dc_observable(format!("P({})", source.name), power);
             result.push_dc_observable(format!("W({})", source.name), power);
         }

@@ -436,3 +436,19 @@ fn an_ac_short_on_a_thermal_resistor_or_dc_open_only_blocks_small_signal_runs() 
         }
     }
 }
+
+#[test]
+fn behavioral_resistor_lead_agrees_with_controlled_sources_and_keeps_its_own_power() {
+    let deck = Netlist::parse(
+        "behavioral resistor lead\nV1 a 0 1\n\
+         R1 a 0 {900+100*V(a)} Rpar=1k\n\
+         B1 monitor 0 V={1000*I(R1)}\nF1 0 obs R1 1\nR2 obs 0 1k\n.end\n",
+    )
+    .unwrap();
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    close(op.branch_current_named("R1").unwrap(), 2e-3);
+    close(op.try_dc_observable_named("I(R1)").unwrap(), 2e-3);
+    close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+    close(op.try_voltage_named("monitor").unwrap(), 2.);
+    close(op.try_voltage_named("obs").unwrap(), 2.);
+}

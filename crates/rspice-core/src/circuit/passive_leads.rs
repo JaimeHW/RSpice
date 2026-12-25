@@ -85,7 +85,15 @@ impl CircuitData {
                 leads.resistor_meters.insert(name.clone(), ordinal - 1);
             }
         }
-        for name in &self.resistors.names {
+        // A solution-dependent resistor installs a behavioral current
+        // source, so its accepted DC current needs the same projection.
+        let behavioral = self
+            .behavioral_sources
+            .current_sources
+            .iter()
+            .filter(|source| source.has_two_terminal_observables())
+            .map(|source| &source.name);
+        for name in self.resistors.names.iter().chain(behavioral) {
             if owners.contains_key(name.as_str())
                 && let Some(ordinal) = self.get_branch_by_name(name)
             {
