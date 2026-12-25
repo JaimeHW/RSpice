@@ -147,3 +147,42 @@ fn stateful_guard_proof_covers_every_override() {
         device.try_resolve_parameter_defaults().unwrap();
     }
 }
+
+#[test]
+fn pure_math_has_the_same_meaning_in_bounds_and_equations() {
+    for call in [
+        "sin(1.0)",
+        "cos(1.0)",
+        "tan(1.0)",
+        "sinh(1.0)",
+        "cosh(1.0)",
+        "tanh(1.0)",
+        "asin(0.5)",
+        "acos(0.5)",
+        "atan(1.0)",
+        "asinh(1.0)",
+        "acosh(2.0)",
+        "atanh(0.5)",
+        "expm1(1.0)",
+        "ln1p(1.0)",
+        "exp(1.0)",
+        "ln(2.0)",
+        "log(2.0)",
+        "log10(2.0)",
+        "floor(1.5)",
+        "ceil(1.5)",
+        "sqrt(2.0)",
+        "abs(-1.0)",
+        "hypot(1.0,2.0)",
+        "max(1.0,2.0)",
+        "min(1.0,2.0)",
+        "pow(1.5,2.0)",
+        "atan2(1.0,2.0)",
+    ] {
+        gain(
+            &format!("parameter real k=4 from ({call}:inf); parameter real z={call};"),
+            &format!("I(p,n)<+(k+(z-({call})))*V(p,n);"),
+            4.0,
+        );
+    }
+}

@@ -11967,27 +11967,25 @@ impl SemanticAnalyzer {
                 })
             }
             Expression::Call(call) => {
-                let args: Option<Vec<ConstantValue>> = call.args.iter().map(eval).collect();
-                let args = args?;
-                match (call.name.as_str(), args.as_slice()) {
-                    ("abs", [ConstantValue::Integer(value)]) => {
-                        Some(ConstantValue::Integer(value.checked_abs()?))
-                    }
-                    ("abs", [value]) => Some(ConstantValue::Real(value.as_f64().abs())),
-                    ("sqrt", [value]) => Some(ConstantValue::Real(value.as_f64().sqrt())),
-                    ("exp", [value]) => Some(ConstantValue::Real(value.as_f64().va_exp())),
-                    // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
-                    ("ln", [value]) => Some(ConstantValue::Real(value.as_f64().va_ln())),
-                    ("log" | "log10", [value]) => {
-                        Some(ConstantValue::Real(value.as_f64().va_log10()))
-                    }
-                    ("floor", [value]) => Some(ConstantValue::Real(value.as_f64().floor())),
-                    ("ceil", [value]) => Some(ConstantValue::Real(value.as_f64().ceil())),
-                    ("min", [a, b]) => Some(Self::constant_min(*a, *b)),
-                    ("max", [a, b]) => Some(Self::constant_max(*a, *b)),
-                    ("pow", [a, b]) => Some(ConstantValue::Real(a.as_f64().va_powf(b.as_f64()))),
-                    _ => None,
+                // Use the same arities and portable scalar math as constant
+                // calls in digital expressions. Preserve integral overloads.
+                let function = DigitalMathFunction::from_ams_name(&call.name)?;
+                if call.args.len() != function.arity() {
+                    return None;
                 }
+                let x = eval(&call.args[0])?;
+                if let Some(second) = call.args.get(1) {
+                    let y = eval(second)?;
+                    return Some(match function {
+                        DigitalMathFunction::Min => Self::constant_min(x, y),
+                        DigitalMathFunction::Max => Self::constant_max(x, y),
+                        _ => ConstantValue::Real(function.apply(&[x.as_f64(), y.as_f64()])),
+                    });
+                }
+                if let (DigitalMathFunction::Abs, ConstantValue::Integer(value)) = (function, x) {
+                    return Some(ConstantValue::Integer(value.checked_abs()?));
+                }
+                Some(ConstantValue::Real(function.apply(&[x.as_f64()])))
             }
             Expression::Identifier(ident) => match ident.name.as_str() {
                 "inf" => Some(ConstantValue::Real(f64::INFINITY)),
@@ -13158,11 +13156,8 @@ impl SemanticAnalyzer {
                 valid
             }
             Expression::Call(call) => {
-                let expected_arity = match call.name.as_str() {
-                    "abs" | "sqrt" | "exp" | "ln" | "log" | "log10" | "floor" | "ceil" => Some(1),
-                    "min" | "max" | "pow" => Some(2),
-                    _ => None,
-                };
+                let expected_arity =
+                    DigitalMathFunction::from_ams_name(&call.name).map(DigitalMathFunction::arity);
                 let Some(expected_arity) = expected_arity else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
