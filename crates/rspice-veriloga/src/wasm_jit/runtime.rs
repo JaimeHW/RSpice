@@ -1016,7 +1016,10 @@ pub fn eval_op_v1(
     operand4: f64,
 ) -> f64 {
     let Some((frame, variables)) = (unsafe { validated_frame_and_variables(frame_offset) }) else {
-        return 0.0;
+        // The generated caller checks status in the frame. On a malformed
+        // frame there may be nowhere to write one. Trap across the Wasm
+        // import boundary before any helper or session can run.
+        core::arch::wasm32::unreachable();
     };
     let variables = if helper_reads_variables(opcode) {
         variables
@@ -1227,30 +1230,39 @@ fn is_stateful_opcode(opcode: i32) -> bool {
     )
 }
 
+/// Wasm32 addresses fit in u32, but the exclusive end of the last page
+/// is 2^32. Widen the page count and every endpoint before arithmetic.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn memory_byte_len(pages: usize) -> u64 {
+    (pages as u64) * 65_536
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn checked_region_end(offset: u32, len: u64, memory_bytes: u64) -> Option<u64> {
+    let end = u64::from(offset).checked_add(len)?;
+    (end <= memory_bytes).then_some(end)
+}
+
 #[cfg(target_arch = "wasm32")]
 unsafe fn validated_frame(frame_offset: u32) -> Option<&'static mut WasmJitEvalFrame> {
-    let memory_bytes = core::arch::wasm32::memory_size(0).checked_mul(65_536)?;
+    let memory_bytes = memory_byte_len(core::arch::wasm32::memory_size(0));
     let frame = unsafe { validated_frame_header(frame_offset, memory_bytes) }?;
     if frame.byte_len < WASM_JIT_EVAL_FRAME_BYTES || frame.byte_len > WASM_JIT_MAX_EVAL_FRAME_BYTES
     {
         return None;
     }
-    let frame_start = usize::try_from(frame_offset).ok()?;
-    let frame_end = frame_start.checked_add(usize::try_from(frame.byte_len).ok()?)?;
-    if frame_end > memory_bytes {
-        return None;
-    }
+    checked_region_end(frame_offset, frame.byte_len.into(), memory_bytes)?;
     Some(frame)
 }
 
 #[cfg(target_arch = "wasm32")]
 unsafe fn validated_frame_header(
     frame_offset: u32,
-    memory_bytes: usize,
+    memory_bytes: u64,
 ) -> Option<&'static mut WasmJitEvalFrame> {
-    let frame_start = usize::try_from(frame_offset).ok()?;
-    let header_end = frame_start.checked_add(WASM_JIT_EVAL_FRAME_BYTES as usize)?;
-    if frame_start % align_of::<WasmJitEvalFrame>() != 0 || header_end > memory_bytes {
+    checked_region_end(frame_offset, WASM_JIT_EVAL_FRAME_BYTES.into(), memory_bytes)?;
+    let frame_start = frame_offset as usize;
+    if frame_start == 0 || !frame_start.is_multiple_of(align_of::<WasmJitEvalFrame>()) {
         return None;
     }
     let frame = unsafe { &mut *(frame_start as *mut WasmJitEvalFrame) };
@@ -1262,12 +1274,12 @@ unsafe fn validated_frame_header(
 
 #[cfg(target_arch = "wasm32")]
 unsafe fn record_frame_status(frame_offset: u32, status: i32) {
-    let Some(memory_bytes) = core::arch::wasm32::memory_size(0).checked_mul(65_536) else {
-        return;
+    let Some(frame) = (unsafe { validated_frame(frame_offset) }) else {
+        // A bad operand count on a valid frame has a status. A malformed
+        // frame cannot safely carry one, just as in the scalar helper.
+        core::arch::wasm32::unreachable();
     };
-    if let Some(frame) = unsafe { validated_frame_header(frame_offset, memory_bytes) } {
-        frame.error_status = status;
-    }
+    frame.error_status = status;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1286,12 +1298,12 @@ unsafe fn validated_frame_and_slice_operands(
     if usize::try_from(frame.byte_len).ok()? < required_len {
         return None;
     }
-    let operands_start = usize::try_from(frame_offset)
-        .ok()?
-        .checked_add(usize::try_from(WASM_JIT_SLICE_OPERANDS_OFFSET).ok()?)?;
     let operands = if operand_count == 0 {
         &[]
     } else {
+        let operands_start =
+            usize::try_from(u64::from(frame_offset) + u64::from(WASM_JIT_SLICE_OPERANDS_OFFSET))
+                .ok()?;
         unsafe { std::slice::from_raw_parts(operands_start as *const f64, operand_count) }
     };
     Some((frame, operands))
@@ -1309,7 +1321,7 @@ unsafe fn validated_frame_and_slice_operands(
 #[cfg(target_arch = "wasm32")]
 struct ValidatedFrameCache {
     frame_offset: u32,
-    memory_bytes: usize,
+    memory_bytes: u64,
     byte_len: u32,
     variables_ptr: u32,
     variables_len: u32,
@@ -1324,7 +1336,7 @@ thread_local! {
 unsafe fn validated_frame_and_variables(
     frame_offset: u32,
 ) -> Option<(&'static mut WasmJitEvalFrame, &'static [f64])> {
-    let memory_bytes = core::arch::wasm32::memory_size(0).checked_mul(65_536)?;
+    let memory_bytes = memory_byte_len(core::arch::wasm32::memory_size(0));
     let cached = VALIDATED_FRAME.with(|slot| {
         let cached = slot.take();
         let hit = cached.as_ref().is_some_and(|entry| {
@@ -1386,32 +1398,28 @@ unsafe fn validated_frame_and_variables(
 #[cfg(target_arch = "wasm32")]
 unsafe fn validate_frame_and_variables_uncached(
     frame_offset: u32,
-    memory_bytes: usize,
+    memory_bytes: u64,
 ) -> Option<(&'static mut WasmJitEvalFrame, &'static [f64])> {
-    let frame_start = usize::try_from(frame_offset).ok()?;
+    let frame_start = u64::from(frame_offset);
     let frame = unsafe { validated_frame(frame_offset) }?;
-    let frame_end = frame_start.checked_add(usize::try_from(frame.byte_len).ok()?)?;
-    let variables_start = usize::try_from(frame.variables_ptr).ok()?;
-    let variables_len = usize::try_from(frame.variables_len).ok()?;
-    let variable_bytes = variables_len.checked_mul(size_of::<f64>())?;
-    let variables_end = variables_start.checked_add(variable_bytes)?;
-    if variables_start % align_of::<f64>() != 0
-        || variables_end > memory_bytes
-        || ranges_overlap(frame_start, frame_end, variables_start, variables_end)
+    let frame_end = frame_start + u64::from(frame.byte_len);
+    let variables_start = u64::from(frame.variables_ptr);
+    let variables_len = frame.variables_len as usize;
+    let variable_bytes = u64::from(frame.variables_len) * size_of::<f64>() as u64;
+    let variables_end = checked_region_end(frame.variables_ptr, variable_bytes, memory_bytes)?;
+    if !variables_start.is_multiple_of(align_of::<f64>() as u64)
+        || (variables_len != 0 && variables_start == 0)
+        || variable_bytes > isize::MAX as u64
+        || (variables_len != 0 && frame_start < variables_end && variables_start < frame_end)
     {
         return None;
     }
     let variables = if variables_len == 0 {
         &[]
     } else {
-        unsafe { std::slice::from_raw_parts(variables_start as *const f64, variables_len) }
+        unsafe { std::slice::from_raw_parts(frame.variables_ptr as *const f64, variables_len) }
     };
     Some((frame, variables))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn ranges_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
-    a_start < b_end && b_start < a_end
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1420,6 +1428,22 @@ use std::mem::{align_of, size_of};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wasm32_memory_endpoints_include_the_last_page_without_wrapping() {
+        let full = memory_byte_len(65_536);
+        let almost = memory_byte_len(65_535);
+        assert_eq!(full, 1_u64 << 32);
+        assert_eq!(almost, full - 65_536);
+        for size in [almost, full] {
+            let last = (size - 1) as u32;
+            assert_eq!(checked_region_end(last, 1, size), Some(size));
+            assert_eq!(checked_region_end(last - 7, 8, size), Some(size));
+            assert_eq!(checked_region_end(last, 2, size), None);
+            assert_eq!(checked_region_end(last, u64::MAX, size), None);
+        }
+        assert_eq!(checked_region_end(u32::MAX, 1, almost), None);
+    }
 
     /// The register helpers find each table operation by its code alone and
     /// answer what the general decoding answers, bit for bit.

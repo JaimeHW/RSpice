@@ -236,7 +236,22 @@ export async function qualifyAbi(wasm) {
       reset();
       if (invoke(250, [2, 3, 1, 1]) !== 6) throw new Error("Valid frame warmup failed.");
       view().setUint32(offset, invalid, true);
-      expect(label, invoke(250, [2, 3, 1, 1]), 0);
+      // No status slot can be trusted. Both imports must trap, even if a
+      // warm frame used this offset before the corruption.
+      const before = new Uint8Array(wasm.memory.buffer, frame, HEADER_BYTES).slice();
+      for (const call of [() => invoke(250, [2, 3, 1, 1]), () => invokeSlice(3, sliceTerms)]) {
+        try {
+          call();
+          throw new Error(`ABI ${ABI} accepted ${label}.`);
+        } catch (error) {
+          if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+        }
+        const after = new Uint8Array(wasm.memory.buffer, frame, HEADER_BYTES);
+        if (before.some((value, index) => value !== after[index])) {
+          throw new Error(`ABI ${ABI} modified ${label}.`);
+        }
+      }
+      checks += 1;
     }
     return { abiVersion: ABI, checks };
   } finally {
