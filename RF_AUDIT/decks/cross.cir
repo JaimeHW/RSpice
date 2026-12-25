@@ -1,0 +1,7 @@
+* synthetic crossing test
+E1 eo 0 ctrl 0 -2
+VPROBE eo x 0
+R1 x ctrl 1k
+B1 ctrl 0 I={1m*(1+0.5*cos(3.141592653589793*FREQ))*V(ctrl)}
+.stb lin 101 1 101 probe=VPROBE
+.end

@@ -1,0 +1,8 @@
+amplifier
+P1 p1 0 PORT=1 Z0=50
+P2 p2 0 PORT=2 Z0=50
+S1 p1 p2 0 amp
+.model amp S TSTONEFILE=amp.s2p
+.temp 16.85
+.sp lin 3 1g 2g 1
+.end

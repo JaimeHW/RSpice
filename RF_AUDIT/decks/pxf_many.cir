@@ -1,0 +1,9 @@
+PXF test
+V1 in 0 SIN(0 0.7 1meg)
+R1 in out 1k
+C1 out 0 100p
+D1 out 0 di
+.model di d(is=1e-12)
+.HB 1meg HARMS=24
+.PXF LIN 101 1k 400k OUT=V(out) SOURCES=(V1) MAXSIDEBAND=12
+.end

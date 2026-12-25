@@ -1,0 +1,6 @@
+* AF=0 EF=0 resistor check
+I1 0 osc DC 0.001 AC 1
+R1 osc 0 RM 1k
+.model RM R(KF=0 AF=0 EF=0)
+.noise V(osc) I1 DEC 1 1k 100k
+.end

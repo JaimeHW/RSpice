@@ -1,0 +1,7 @@
+JFET reverse
+Vd d 0 -2
+Vg g 0 SIN(-3 .1 1k)
+J1 0 g d n
+.model n NJF(VTO=-2 BETA=1m)
+.HB 1k HARMS=4
+.end

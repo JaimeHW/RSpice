@@ -1,0 +1,11 @@
+* matched RG line
+V1 in 0 SIN(0 1 1meg)
+RS in a 50
+Rleft a b 23.1058578630005
+Rmid b 0 42.5459064119661
+Rright b out 23.1058578630005
+.model line LTRA r=50 g=0.02 len=1
+RL out 0 50
+.HB 1meg
+.PNOISE DEC 2 1k 10k OUT=V(out,0) INPUT=V1 MAXSIDEBAND=1
+.end

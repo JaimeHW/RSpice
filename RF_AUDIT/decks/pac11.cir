@@ -1,0 +1,8 @@
+* analytical mixer
+V1 in 0 0
+Vlo lo 0 SIN(0 1 1meg)
+Bmix out 0 V=V(in)*V(lo)
+RL out 0 50
+.HB 1meg
+.PAC LIN 2 10k 20k INPUT=V1 OUT=V(out) SIDEBANDMIN=1 SIDEBANDMAX=1
+.end

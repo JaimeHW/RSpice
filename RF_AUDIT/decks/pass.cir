@@ -1,0 +1,6 @@
+test
+P1 p1 0 PORT=1 Z0=50
+S1 p1 0 amp interp=spline passivity=enforce
+.model amp S TSTONEFILE=passive.s1p
+.sp lin 3 2g 3g
+.end

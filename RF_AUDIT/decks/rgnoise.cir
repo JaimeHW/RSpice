@@ -1,0 +1,9 @@
+* matched RG line
+V1 in 0 AC 1
+RS in a 50
+O1 a 0 out 0 line
+.model line LTRA r=50 g=0.02 len=1
+RL out 0 50
+
+.noise V(out) V1 lin 2 1k 2k
+.end

@@ -1,0 +1,6 @@
+Diode-free B-source
+V1 in 0 DISTOF1 1m
+B1 out 0 V={V(in)*V(in)+V(in)*V(in)*V(in)}
+R1 out 0 1k
+.disto lin 2 1k 2k
+.end

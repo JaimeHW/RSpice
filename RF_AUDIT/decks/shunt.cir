@@ -1,0 +1,8 @@
+shunt
+P1 p1 0 PORT=1 Z0=50
+P2 p2 0 PORT=2 Z0=50
+RIN p1 0 50
+G21 p2 0 p1 0 0.04
+.temp 16.85
+.sp lin 3 1g 2g 1
+.end

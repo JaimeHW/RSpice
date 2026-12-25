@@ -1,0 +1,10 @@
+* inverting loop
+e1 eo 0 ctrl 0 -2
+vprobe eo x 0
+r1 x ctrl 1k
+c1 ctrl 0 159.154943091895n
+Vp pump 0 SIN(0 1 10meg)
+Rp pump 0 1k
+.PSS FUND=10meg HARMS=4 POINTS=64
+.PSTB lin 501 1 1000001 probe=vprobe
+.end

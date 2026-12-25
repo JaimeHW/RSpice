@@ -1,0 +1,7 @@
+* inverting loop
+e1 eo 0 ctrl 0 -2
+vprobe eo x 0
+r1 x ctrl 1k
+c1 ctrl 0 159.154943091895n
+.stb lin 501 1 1000001 probe=vprobe
+.end

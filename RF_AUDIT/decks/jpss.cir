@@ -1,0 +1,7 @@
+JFET reverse
+Vd d 0 -2
+Vg g 0 SIN(-3 .1 1k)
+J1 d g 0 n
+.model n NJF(VTO=-2 BETA=1m)
+.PSS FUND=1k HARMS=4 POINTS=64
+.end

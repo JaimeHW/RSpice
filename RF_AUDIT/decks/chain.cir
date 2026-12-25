@@ -1,0 +1,16 @@
+* four cascaded ideal mixers
+V1 in 0 0
+Vlo lo 0 SIN(0 1 1meg)
+R1 in 0 1k
+R2 lo 0 1k
+Ba a 0 V=V(in)*V(lo)
+Bb b 0 V=V(a)*V(lo)
+Bc c 0 V=V(b)*V(lo)
+Bd out 0 V=V(c)*V(lo)
+RL out 0 50
+.HB 1meg
+.PAC LIN 2 10k 20k INPUT=V1 OUT=V(out) MAXSIDEBAND=0
+.PAC LIN 2 10k 20k INPUT=V1 OUT=V(out) MAXSIDEBAND=1
+.PXF LIN 2 10k 20k INPUT=V1 OUT=V(out) INPUTSIDEBAND=0 OUTSIDEBAND=0 MAXSIDEBAND=0
+.PXF LIN 2 10k 20k INPUT=V1 OUT=V(out) INPUTSIDEBAND=0 OUTSIDEBAND=0 MAXSIDEBAND=1
+.end

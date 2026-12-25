@@ -1,0 +1,9 @@
+* reference delay
+V1 in 0 SIN(0 1 1meg)
+RS in out 50
+RL out 0 50
+Vss gnd 0 SIN(0 0.25 1meg)
+Rss gnd 0 10k
+.HB 1meg
+.PNOISE DEC 2 1k 10k OUT=V(out) MAXSIDEBAND=1 SAMPLING=delay REFOUT=V(out,gnd) PERIODS=1
+.end

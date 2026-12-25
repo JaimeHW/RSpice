@@ -1,0 +1,10 @@
+* autonomous thermal oscillator
+L1 osc 0 1u
+C1 osc 0 1u
+R1 osc 0 RM 1k DTEMP=300.15
+.model RM R(KF=0 AF=0 EF=0)
+B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)
+I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
+.PSS AUTONOMOUS=TRUE PERIODGUESS=6.3u TSTABPERIODS=30 MAXITER=60 DAMPING=0.8 MAXPERIODCHANGE=0.05
+.PNOISE DEC 1 1k 100k OUT=V(osc)
+.end

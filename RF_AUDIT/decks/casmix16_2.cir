@@ -1,0 +1,13 @@
+PSS square
+V1 in 0 SIN(0 1 7k 0 0 0)
+Rin in 0 1k
+V2 lo 0 SIN(0 1 1k)
+Rlo lo 0 1k
+Vrf rf 0 DC 1
+Rrf rf 0 1k
+B1 out 0 V={V(rf)*V(mid)}
+B2 mid 0 V={V(in)*V(in)}
+R1 out 0 1k
+.PSS FUND=1k HARMS=4 POINTS=16 TSTABPERIODS=2
+.PXF LIN 2 10 20 INPUT=Vrf OUT=V(out) MAXSIDEBAND=2 INPUTSIDEBAND=0 OUTSIDEBAND=2 FROM=PSS
+.end
