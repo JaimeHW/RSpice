@@ -19,7 +19,8 @@
 //! here is the run's, from `.options reltol`.
 
 use super::periodic_ac::{
-    PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc, conversion_window, lifted_dimension,
+    PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc, active_edges, conversion_window,
+    lifted_dimension,
 };
 use super::*;
 use crate::analysis::HbError as AnalysisHbError;
@@ -59,6 +60,7 @@ struct PeriodicLoop<'a> {
     first: PeriodicProbe,
     pair: Option<(PeriodicProbe, f64)>,
     reach: usize,
+    edges: Vec<(usize, usize)>,
     harmonics: usize,
     reltol: Value,
 }
@@ -155,6 +157,7 @@ impl Engine {
             state,
             node_names,
             conversion_reach,
+            sweep: conversion,
             harmonics,
             ..
         } = self.prepare_periodic_ac(
@@ -201,6 +204,7 @@ impl Engine {
             first,
             pair,
             reach: conversion_reach,
+            edges: conversion.edges,
             harmonics,
             reltol,
         };
@@ -305,8 +309,9 @@ impl Engine {
 impl PeriodicLoop<'_> {
     /// The loop gain at `offset`. Sideband zero is solved alone first, then
     /// with one conversion step of the pump on each side, then with twice
-    /// that and so on, until two windows in a row agree within RELTOL or the
-    /// steady state holds no wider one. The lone sideband costs one solve of
+    /// that and so on, until two windows agree and neither probe solution
+    /// can couple significantly beyond their boundary, or the carrier's
+    /// widest window supplies the reference. The lone sideband costs one solve of
     /// the circuit's own size and gives the first pumped window something to
     /// be checked against. With nothing pumped it is the answer: sideband
     /// zero is coupled to no other.
@@ -317,15 +322,15 @@ impl PeriodicLoop<'_> {
     ) -> Result<Settled, SimulationError> {
         let widest = conversion_window(0, 0, self.harmonics, self.harmonics);
         let mut window = (0, 0);
-        let mut gain = self.loop_gain(offset, window, abort)?;
+        let (mut gain, _) = self.loop_gain(offset, window, abort)?;
         let mut reach = self.reach;
         while reach > 0 && window != widest {
             let wider = conversion_window(0, 0, reach, self.harmonics);
-            let wider_gain = self.loop_gain(offset, wider, abort)?;
+            let (wider_gain, active) = self.loop_gain(offset, wider, abort)?;
             let settled = (wider_gain - gain).norm() <= self.reltol * wider_gain.norm();
             window = wider;
             gain = wider_gain;
-            if settled {
+            if settled && (!active || window == widest) {
                 return Ok(Settled {
                     gain,
                     window,
@@ -347,7 +352,7 @@ impl PeriodicLoop<'_> {
         offset: Value,
         (low, high): (i32, i32),
         abort: &dyn AbortSignal,
-    ) -> Result<Complex64, SimulationError> {
+    ) -> Result<(Complex64, bool), SimulationError> {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -436,13 +441,15 @@ impl PeriodicLoop<'_> {
             )
             .map_err(solve_error)?;
         let [voltage, current] = solutions;
+        let active = active_edges(&self.edges, &voltage, count, self.reltol)
+            || active_edges(&self.edges, &current, count, self.reltol);
 
         let first = rows(&self.first);
         let first_row = self
             .solver
             .periodic_ac_row(&self.state, window, first.positive)
             .map_err(solve_error)?;
-        match &self.pair {
+        let gain = match &self.pair {
             None => {
                 loop_gain::extract(first_row.iter().copied(), &voltage, &current, &first, abort)
             }
@@ -463,6 +470,7 @@ impl PeriodicLoop<'_> {
                     abort,
                 )
             }
-        }
+        }?;
+        Ok((gain, active))
     }
 }

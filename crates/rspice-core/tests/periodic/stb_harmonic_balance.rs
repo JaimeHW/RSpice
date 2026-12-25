@@ -401,6 +401,35 @@ fn a_loop_pumped_through_a_multiplier_reads_its_closed_form() {
     );
 }
 
+/// sin^4 and sin²/2 cancel at DC in both the zero and +/-1 windows. The
+/// return via +/-2 only appears when the intermediate stages can use it.
+#[test]
+fn an_intermediate_mixer_can_return_after_two_apparently_equal_loop_gains() {
+    let netlist = deck(
+        "* delayed return through a mixer chain\nvlo lo 0 sin(0 1 1meg)\n\
+         b1 a 0 v=v(lo)*v(x)\nb2 b 0 v=v(lo)*v(a)\nb3 c 0 v=v(lo)*v(b)\n\
+         b4 eo 0 v=-0.5*v(x)-0.1*(v(lo)*v(c)-0.5*v(b))\nvprobe eo x 0\n",
+    );
+    let (result, _) = around(
+        &netlist,
+        &steady_state(&netlist, 32),
+        sweep(1e3, 1e4, 2, "vprobe"),
+    );
+    // In this memoryless loop the closed-loop sensitivity is 1/(1+L(t)).
+    // Opening the probe at sideband zero reads 1/mean(sensitivity) - 1.
+    let sum = (0..4096)
+        .map(|n| {
+            let s = (2.0 * PI * f64::from(n) / 4096.0).sin();
+            1.0 / (1.5 + 0.1 * (s.powi(4) - 0.5 * s.powi(2)))
+        })
+        .sum::<f64>();
+    let reference = 4096.0 / sum - 1.0;
+    assert!((reference - 0.5).abs() > 0.01);
+    for gain in result.loop_gains {
+        assert!((gain - reference).norm() < 1e-9, "{gain} vs {reference}");
+    }
+}
+
 /// Labelled for what it checks. A shooting steady state is projected onto the
 /// same spectral basis and solved by the same system, so agreement here says
 /// the two steady states carry the loop alike, not that the solve is right;

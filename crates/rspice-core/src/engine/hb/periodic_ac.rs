@@ -482,7 +482,7 @@ pub(super) struct ConversionSweep {
     periodic_unknowns: usize,
     reach: usize,
     harmonics: usize,
-    edges: Vec<(usize, usize)>,
+    pub edges: Vec<(usize, usize)>,
 }
 
 pub(super) struct ConversionPass<'a> {
