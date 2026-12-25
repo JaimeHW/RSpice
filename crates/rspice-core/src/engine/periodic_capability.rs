@@ -641,7 +641,7 @@ pub(crate) const fn periodic_capability_descriptor(
                 "lines with exact frequency-domain data: memoryless RG and LEN=0 through \
                  connections, LTRA RLC/RC lines, and lossless delay lines",
             ),
-            noise: Inapplicable,
+            noise: Complete,
             pss_state: Restricted(
                 "memoryless RG/LEN=0 lines and exact lossless scalar lines with a full sampled delay-state basis",
             ),
@@ -1861,6 +1861,28 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
     }
 
     gaps
+}
+
+/// The quasi-periodic catalog does not fold stationary, multi-row line
+/// sources. Reject those cases instead of silently discarding the loss.
+pub(in crate::engine) fn line_noise_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    circuit
+        .tlines
+        .iter()
+        .filter(|line| {
+            !circuit.device_is_noiseless(&line.name)
+                && crate::analysis::noise::LineNoise::new(line, [0, 1], true).is_some()
+        })
+        .map(|line| {
+            CapabilityGap::new(
+                PeriodicDeviceFamily::TransmissionLine,
+                format!(
+                    "line '{}': correlated thermal noise on its two port rows",
+                    line.name
+                ),
+            )
+        })
+        .collect()
 }
 
 /// N-port blocks that add noise, for an analysis whose noise catalog does

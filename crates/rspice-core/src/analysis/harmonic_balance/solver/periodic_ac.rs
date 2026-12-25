@@ -2707,8 +2707,8 @@ pub struct PeriodicNoiseSource {
     /// One shared channel/gate process whose ports and frequency shape vary
     /// over the orbit. Mutually exclusive with the scalar mechanisms above.
     pub correlated: Option<crate::analysis::noise::Bsim4CorrelatedNoiseWaveform>,
-    /// An N-port block's stationary noise, correlated across its ports and
-    /// shaped by its file. Mutually exclusive with every mechanism above.
+    /// A network's stationary noise, correlated across its port branches.
+    /// Mutually exclusive with every mechanism above.
     pub nport: Option<PeriodicNPortNoise>,
 }
 
@@ -2717,11 +2717,59 @@ pub struct PeriodicNoiseSource {
 /// between sidebands.
 #[derive(Debug, Clone)]
 pub struct PeriodicNPortNoise {
-    pub port: std::sync::Arc<crate::device::nport::NPort>,
+    pub port: std::sync::Arc<dyn StationaryPortNoise>,
     /// The zero-based periodic-state row of each port's branch, in port order.
     pub rows: Vec<usize>,
     /// The circuit temperature in kelvin.
     pub temperature: Value,
+}
+
+/// Independent factors of the covariance on a network's branch equations.
+/// An implementation must use the same row scaling as its signal stamp.
+pub trait StationaryPortNoise: std::fmt::Debug + Send + Sync {
+    fn ports(&self) -> usize;
+    fn visit_factors(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        visit: &mut dyn FnMut(&[Complex64]),
+    ) -> Result<(), &'static str>;
+}
+
+impl StationaryPortNoise for crate::device::nport::NPort {
+    fn ports(&self) -> usize {
+        self.ports()
+    }
+
+    fn visit_factors(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        visit: &mut dyn FnMut(&[Complex64]),
+    ) -> Result<(), &'static str> {
+        for factor in self.noise_factors(frequency, temperature) {
+            visit(&factor);
+        }
+        Ok(())
+    }
+}
+
+impl StationaryPortNoise for crate::analysis::noise::LineNoise {
+    fn ports(&self) -> usize {
+        2
+    }
+
+    fn visit_factors(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        visit: &mut dyn FnMut(&[Complex64]),
+    ) -> Result<(), &'static str> {
+        for factor in self.factors(frequency, temperature)? {
+            visit(&factor.map(Complex64::from));
+        }
+        Ok(())
+    }
 }
 
 /// Modulated stationary colored-noise model: i(t) = u(t) n(t), where n has

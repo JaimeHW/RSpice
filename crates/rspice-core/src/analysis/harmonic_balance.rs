@@ -53,6 +53,7 @@ pub use solver::{
     DepletionCap, HbError, HbSolver, HbSolverState, HbSwitchNodes, HbVoltageSwitchModel,
     NonlinearDeviceInstance, NonlinearDeviceParams, NonlinearDeviceType, PeriodicAcExcitation,
     PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseRow, PeriodicNoiseSource,
+    StationaryPortNoise,
 };
 pub(crate) use solver::{
     ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicNoiseOutput, PeriodicNoiseProjection,

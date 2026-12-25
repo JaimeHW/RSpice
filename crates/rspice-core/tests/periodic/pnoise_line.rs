@@ -10,6 +10,65 @@ const T: f64 = 300.15;
 const FOUR_KT: f64 = 4.0 * K * T;
 
 #[test]
+fn periodic_line_mixer_folds_the_physical_sideband_frequencies() {
+    let engine = Engine::default();
+    for (params, r, l, g, c) in [
+        ("R=50 G=0.02", 50.0, 0.0, 0.02, 0.0),
+        ("R=50 C=1n", 50.0, 0.0, 0.0, 1e-9),
+        ("R=5 L=1u C=1n", 5.0, 1e-6, 0.0, 1e-9),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "line and ideal voltage mixer
+Rs a 0 50
+O1 a 0 out 0 line
+.model line LTRA {params} LEN=1
+Rl out 0 50
+Vm mix 0 SIN(0 1 10meg)
+B1 probe 0 V=V(out)*V(mix)
+.end"
+        ))
+        .unwrap();
+        let offsets = [1e4, 2e6];
+        let equilibrium = |hz: f64| {
+            let omega = std::f64::consts::TAU * hz;
+            let z = Complex64::new(r, omega * l);
+            let y = Complex64::new(g, omega * c);
+            let gamma = (z * y).sqrt();
+            let y0 = (y / z).sqrt();
+            let diagonal = y0 / gamma.tanh() + 0.02;
+            let cross = -y0 / gamma.sinh();
+            // Both ports are terminated in 50 ohms, all components at T.
+            FOUR_KT * (diagonal / (diagonal * diagonal - cross * cross)).re
+        };
+        for (node, bands) in [("out", 0), ("out", 2), ("probe", 2)] {
+            let result = engine
+                .run_pnoise(&netlist, 1e7, &offsets, node, None, None, bands)
+                .unwrap();
+            assert_eq!(
+                result
+                    .contributors
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("O1"))
+                    .count(),
+                1
+            );
+            for (index, &offset) in offsets.iter().enumerate() {
+                let expected = if node == "out" {
+                    equilibrium(offset)
+                } else {
+                    0.25 * (equilibrium(offset - 1e7) + equilibrium(offset + 1e7))
+                };
+                let actual = result.output_noise[index];
+                assert!(
+                    (actual / expected - 1.0).abs() < 1e-8,
+                    "{params}, {node}, {offset}, {bands} bands: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn matched_rg_line_balances_thermal_noise_and_reports_one_contributor() {
     let engine = Engine::default();
     for dtemp in [0.0, 100.0] {

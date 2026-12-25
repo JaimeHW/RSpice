@@ -35,6 +35,7 @@ impl Engine {
         if analysis != "pnoise" {
             gaps.extend(periodic_capability::code_model_port_noise_gaps(circuit));
             gaps.extend(periodic_capability::nport_noise_gaps(circuit));
+            gaps.extend(periodic_capability::line_noise_gaps(circuit));
         }
         if let Some(summary) = periodic_capability::summarize(&gaps) {
             return Err(SimulationError::unsupported_capability(
@@ -388,6 +389,25 @@ impl Engine {
         sources.extend(Self::code_model_periodic_noise_sources(
             solver, state, abort,
         )?);
+        // The thermal bath of a passive line is stationary. Evaluate its
+        // branch covariance at each physical sideband, including DC.
+        for (identity, line) in Self::line_noise_sources(circuit, true)? {
+            sources.push(PeriodicNoiseSource {
+                name: identity.device,
+                node_pos: usize::MAX,
+                node_neg: usize::MAX,
+                further_rows: Vec::new(),
+                psd: Vec::new(),
+                binary_scale_exponent: 0,
+                flicker: None,
+                correlated: None,
+                nport: Some(crate::analysis::harmonic_balance::PeriodicNPortNoise {
+                    port: std::sync::Arc::new(line),
+                    rows: line.rows.to_vec(),
+                    temperature,
+                }),
+            });
+        }
         // An N-port's noise is stationary: its file's correlation at each
         // sideband, on the rows of its port branches.
         for port in &circuit.nports {

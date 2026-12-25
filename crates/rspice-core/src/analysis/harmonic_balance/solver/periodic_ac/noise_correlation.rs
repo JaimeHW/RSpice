@@ -486,13 +486,18 @@ impl HbSolver {
                     let sideband = (i64::from(sideband_min) + band as i64) as Value;
                     let frequency =
                         sideband.mul_add(self.config.fundamental_freq, window.offset_hz);
-                    for factor in block.port.noise_factors(frequency, block.temperature) {
+                    let mut malformed = false;
+                    let mut accumulate = |factor: &[Complex64]| {
+                        if factor.len() != block.rows.len() {
+                            malformed = true;
+                            return;
+                        }
                         for (channel, amplitude) in amplitudes.iter_mut().enumerate() {
                             let adjoint = &adjoints[channel * size..(channel + 1) * size];
                             *amplitude = block
                                 .rows
                                 .iter()
-                                .zip(&factor)
+                                .zip(factor)
                                 .map(|(&row, &weight)| adjoint[row * s + band] * weight)
                                 .sum();
                         }
@@ -502,6 +507,21 @@ impl HbSolver {
                                     amplitudes[row] * amplitudes[column].conj();
                             }
                         }
+                    };
+                    block
+                        .port
+                        .visit_factors(frequency, block.temperature, &mut accumulate)
+                        .map_err(|error| {
+                            HbError::InvalidCircuit(format!(
+                                "pnoise source '{}' at {frequency} Hz: {error}",
+                                source.name
+                            ))
+                        })?;
+                    if malformed {
+                        return Err(HbError::InvalidCircuit(format!(
+                            "pnoise source '{}' has a covariance factor with the wrong port count",
+                            source.name
+                        )));
                     }
                 }
                 if covariance.iter().any(|value| !complex_is_finite(*value)) {

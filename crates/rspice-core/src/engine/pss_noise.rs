@@ -795,6 +795,17 @@ impl Engine {
         });
         let frozen_rate = coeff.coeff_g / dt_freeze;
         let temperature = self.config.temperature;
+        // Delay histories were refused above. Memoryless RG lines have
+        // frequency-independent branch factors, shared across the orbit.
+        let line_sources = Self::line_noise_sources(&circuit, false)?
+            .into_iter()
+            .map(|(identity, line)| {
+                let factors = line.factors(0.0, temperature).map_err(|error| {
+                    SimulationError::Circuit(format!("oscillator line '{identity}': {error}"))
+                })?;
+                Ok((identity, line.rows, factors))
+            })
+            .collect::<Result<Vec<_>, SimulationError>>()?;
         let mut evaluation_frequencies = Vec::with_capacity(offsets.len() + 1);
         evaluation_frequencies.push(0.0);
         evaluation_frequencies.extend_from_slice(offsets);
@@ -806,7 +817,7 @@ impl Engine {
         let mut previous_devices: HashMap<String, Vec<Value>> = HashMap::new();
         let mut colored_integrals: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
         let mut previous_colored: HashMap<PssNoiseKey, Vec<Value>> = HashMap::new();
-        let mut found_noise_source = false;
+        let mut found_noise_source = !line_sources.is_empty();
         for (k, v1_k) in v1.iter().enumerate().take(n_grid) {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -984,6 +995,30 @@ impl Engine {
                                 ));
                             }
                         }
+                    }
+                }
+            }
+
+            for (identity, rows, factors) in &line_sources {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let first = projection(rows[0] + 1, 0)?;
+                let second = projection(rows[1] + 1, 0)?;
+                let contribution = factors
+                    .iter()
+                    .map(|&[u, v]| (first * u + second * v).powi(2))
+                    .sum::<Value>();
+                let device = devices
+                    .entry(identity.device.clone())
+                    .or_insert_with(|| vec![0.0; evaluation_frequencies.len()]);
+                for (value, total) in device.iter_mut().zip(&mut white) {
+                    *value += contribution;
+                    *total += contribution;
+                    if !total.is_finite() {
+                        return Err(SimulationError::Circuit(format!(
+                            "PSS line noise overflowed for '{identity}'"
+                        )));
                     }
                 }
             }
