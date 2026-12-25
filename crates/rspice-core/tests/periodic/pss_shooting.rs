@@ -1496,7 +1496,7 @@ fn behavioral_polynomial_harmonics_drive_an_accurate_refined_rc_orbit() {
         let result = &point.analysis().result;
         let steps = result.time.len() - 1;
         assert!(steps > 2 * 64 * power);
-        assert_eq!(point.spectral_harmonic_capacity(), steps / 2);
+        assert_eq!(point.spectral_harmonic_capacity(), (steps - 1) / 2);
         let restored = rspice_core::engine::PssOperatingPoint::try_from_authenticated_parts(
             point.producer_identity().unwrap().clone(),
             point.config().clone(),
@@ -4356,5 +4356,25 @@ fn event_shooting_keeps_a_prescribed_winding_voltage_under_time_scaling() {
                 input - output
             );
         }
+    }
+}
+
+#[test]
+fn pss_exact_nyquist_request_refines_before_saving_the_orbit() {
+    let netlist = Netlist::parse(
+        "quadrature at the starting Nyquist limit\nV1 in 0 SIN(0 1 8k 0 0 23)\nR1 in 0 1k\n.end\n",
+    )
+    .unwrap();
+    let config = PssConfig::new(1e3)
+        .with_harmonics(8)
+        .with_points_per_period(16);
+    let point = Engine::default()
+        .run_pss_operating_point_with_abort(&netlist, config, &NoAbort)
+        .unwrap();
+    assert!(point.spectral_harmonic_capacity() >= 8);
+    let result = &point.analysis().result;
+    assert!(result.time.len() > 17);
+    for (&t, &y) in result.time.iter().zip(&result.waveforms[0].values) {
+        assert!((y - (std::f64::consts::TAU * 8e3 * t + 23_f64.to_radians()).sin()).abs() < 1e-10);
     }
 }

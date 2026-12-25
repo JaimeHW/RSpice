@@ -1396,15 +1396,19 @@ impl PssOperatingPoint {
     /// count is intentionally not part of this capacity: dependent analyses
     /// consume the authenticated orbit, not the optional display spectrum.
     pub fn spectral_harmonic_capacity(&self) -> usize {
-        let time = &self.analysis.result.time;
-        let largest_phase_gap = time
+        Self::harmonic_capacity(&self.analysis.result.time, self.analysis.period)
+    }
+
+    fn harmonic_capacity(time: &[Value], period: Value) -> usize {
+        // The endpoint repeats the initial phase. At exactly two clocks
+        // per cycle the two quadratures are indistinguishable. Round the
+        // largest gap conservatively even when local corners add samples.
+        let gap = time
             .windows(2)
-            .map(|pair| (pair[1] - pair[0]) / self.analysis.period)
+            .map(|pair| (pair[1] - pair[0]) / period)
             .fold(0.0, Value::max);
-        // Uniform knots are rounded independently. Allow their clock-rounding
-        // error without treating a dense cluster of extra knots as bandwidth.
-        let gap = (largest_phase_gap - 64.0 * Value::EPSILON).max(Value::MIN_POSITIVE);
-        ((0.5 / gap).floor() as usize).min(time.len().saturating_sub(1) / 2)
+        let gap_limit = (0.5 / (gap + 64.0 * Value::EPSILON)).floor() as usize;
+        gap_limit.min(time.len().saturating_sub(2) / 2)
     }
 
     /// Reconstruct a retained operating point after authenticated transport.
@@ -1694,6 +1698,12 @@ impl PssOperatingPoint {
         }) {
             return Err(SimulationError::Circuit(
                 "retained PSS orbit has an integration gap larger than its configured grid"
+                    .to_owned(),
+            ));
+        }
+        if config.num_harmonics > Self::harmonic_capacity(&analysis.result.time, analysis.period) {
+            return Err(SimulationError::Circuit(
+                "retained PSS grid cannot resolve both quadratures of the requested harmonics"
                     .to_owned(),
             ));
         }
@@ -2656,6 +2666,14 @@ impl Engine {
             config.is_autonomous(),
             abort,
         )?;
+        // POINTS is the starting resolution. Preserve source defaults in
+        // config while moving an exact Nyquist request off the boundary.
+        if config.num_harmonics >= circuit.integration_steps.div_ceil(2) {
+            circuit.integration_steps =
+                circuit.integration_steps.checked_mul(2).ok_or_else(|| {
+                    PssError::InvalidConfig("PSS starting grid size overflowed".to_owned())
+                })?;
+        }
         let delay_steps = circuit
             .tlines
             .iter()
@@ -7444,7 +7462,7 @@ mod tests {
         let operating_point =
             PssOperatingPoint::try_from_parts(config, analysis, shooting_state).unwrap();
         assert!(operating_point.shooting_state().is_empty());
-        assert_eq!(operating_point.spectral_harmonic_capacity(), 8);
+        assert_eq!(operating_point.spectral_harmonic_capacity(), 7);
     }
 
     #[test]
@@ -7463,7 +7481,7 @@ mod tests {
             shooting_state.clone(),
         )
         .unwrap();
-        assert_eq!(point.spectral_harmonic_capacity(), 8);
+        assert_eq!(point.spectral_harmonic_capacity(), 7);
         analysis.result.time[40] += 0.01;
         let error =
             PssOperatingPoint::try_from_parts(config, analysis, shooting_state).unwrap_err();

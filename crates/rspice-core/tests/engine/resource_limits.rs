@@ -174,7 +174,7 @@ fn narrow_source_pulses_use_bounded_local_meshes_including_scaled_files() {
             result.time.len() - 1
         );
         assert!(result.time.len() - 1 < 1024);
-        assert_eq!(point.spectral_harmonic_capacity(), 128);
+        assert_eq!(point.spectral_harmonic_capacity(), 127);
         let restored = rspice_core::engine::PssOperatingPoint::try_from_authenticated_parts(
             point.producer_identity().unwrap().clone(),
             point.config().clone(),

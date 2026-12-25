@@ -731,7 +731,7 @@ fn mockup_sideband_span_uses_orbit_nyquist_capacity_not_saved_harmonic_count() {
     let netlist = linear_deck();
     let operating_point = retained_linear_operating_point(&engine, &netlist);
     assert_eq!(operating_point.config().num_harmonics, 20);
-    assert_eq!(operating_point.spectral_harmonic_capacity(), 128);
+    assert_eq!(operating_point.spectral_harmonic_capacity(), 127);
     let pac = PacConfig::new()
         .with_fundamental(F0)
         .with_sweep(1.0e3, 1.0e3, 1)
