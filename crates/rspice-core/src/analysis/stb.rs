@@ -29,6 +29,10 @@
 
 mod circuit_poles;
 mod interpolation;
+#[cfg(test)]
+std::thread_local! {
+    static STENCIL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub(crate) mod refinement;
 pub use circuit_poles::{CircuitPoleEvidence, CircuitPoleFailure};
 
@@ -1014,6 +1018,8 @@ impl StbAnalyzer {
         };
         let bracket = |step| {
             interpolation::Bracket::new(step, points.len(), |i| {
+                #[cfg(test)]
+                STENCIL_VISITS.set(STENCIL_VISITS.get() + 1);
                 let p = &points[i];
                 (p.magnitude_db.is_some() && p.phase_deg.is_some()).then(|| p.frequency.log10())
             })

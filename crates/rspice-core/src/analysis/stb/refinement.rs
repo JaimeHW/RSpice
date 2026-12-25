@@ -191,6 +191,51 @@ mod tests {
     use crate::NoAbort;
 
     #[test]
+    fn crossing_work_is_bounded_per_step_on_linear_sweeps() {
+        use super::super::{STENCIL_VISITS, StbAnalyzer};
+        for n in [501, 1001, 2001] {
+            for crossings in [false, true] {
+                // Same return ratio as RF_AUDIT/decks/cross.cir.
+                let gain = |frequency: f64| {
+                    let modulation = if crossings {
+                        (std::f64::consts::PI * frequency).cos()
+                    } else {
+                        1.0
+                    };
+                    Complex64::new(2.0 / (2.0 + 0.5 * modulation), 0.0)
+                };
+                let mut solves = 0;
+                let mut points = Vec::new();
+                walk(
+                    n,
+                    |i| {
+                        let frequency = (i + 1) as f64;
+                        (frequency, gain(frequency))
+                    },
+                    |f| {
+                        solves += 1;
+                        Ok(gain(f))
+                    },
+                    |(f, g)| points.push(BodePoint::from_loop_gain(f, g)),
+                    |e| e,
+                    &NoAbort,
+                )
+                .unwrap();
+                STENCIL_VISITS.set(0);
+                let margins = StbAnalyzer::extract_margins(&points, &[], false, &NoAbort).unwrap();
+                let visits = STENCIL_VISITS.get();
+                let expected = if crossings { n - 1 } else { 0 };
+                assert_eq!(margins.num_crossovers, expected);
+                assert_eq!(visits, 6 * expected);
+                assert!(solves < 250 && (crossings || solves == 0));
+                eprintln!(
+                    "{n} points, {expected} crossings, {visits} stencil visits, {solves} extra solves"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn no_crossover_or_near_zero_gain_needs_no_additional_solves() {
         for gain in [0.0, 1e-300, 0.5] {
             walk(
