@@ -756,7 +756,7 @@ fn checked_sweep_level(
     let effective = level * multiplier;
     if !effective.is_finite() {
         return Err(SimulationError::Circuit(format!(
-            "Source '{name}' has a non-finite effective DC value ({effective}) after scaling {level} by {multiplier}"
+            "Source '{name}' has a non-finite effective DC value ({effective}) after scaling {level:e} by {multiplier:e}"
         )));
     }
     Ok(effective)
