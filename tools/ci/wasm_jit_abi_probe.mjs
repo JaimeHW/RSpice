@@ -94,6 +94,10 @@ export async function qualifyAbi(wasm) {
     if (!frame || frame % 16) throw new Error("Invalid ABI fixture stack alignment.");
     for (const [label, opcode, operands, expected, terms] of [
       // Verilog-AMS 2023 section 4.2.1.1 requires rounding to nearest.
+      ["tiny expm1", 119, [1e-20], 1e-20],
+      ["tiny ln1p", 120, [-1e-20], -1e-20],
+      ["signed expm1", 119, [-0], -0],
+      ["signed ln1p", 120, [-0], -0],
       ["integer rounding", 300, [-7.75], -8],
       ["signed integer addition", 330, [-2147483648, 1], -2147483647],
       ["checked derivative", 340, [4, 0.25], 0.25],
