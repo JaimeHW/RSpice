@@ -626,14 +626,7 @@ fn resolve_ddx_primal_with_control(
         // Even a report-only readback needs its inner readbacks materialized.
         // Its outermost derivative can still use the ordinary packed pass.
         let second_order = match second_order_roots {
-            Some(roots) => {
-                let mut roots = roots.to_vec();
-                roots.extend(resolved.values.iter().filter_map(|value| match value.kind {
-                    CfgValueKind::Ddx { value, .. } => Some(value),
-                    _ => None,
-                }));
-                ancestors_of(&resolved, &roots)
-            }
+            Some(roots) => derivative_ancestors(&resolved, roots),
             None => vec![true; resolved.values.len()],
         };
         let reaches =
@@ -700,41 +693,47 @@ fn resolve_ddx_primal_with_control(
     }
 }
 
+/// A readback used only in a report or a predicate still needs its
+/// operand's derivatives, independent of which rows the solver stamps.
+fn derivative_ancestors(function: &CfgFunction, roots: &[ValueId]) -> Vec<bool> {
+    let mut roots = roots.to_vec();
+    roots.extend(function.values.iter().filter_map(|value| match value.kind {
+        CfgValueKind::Ddx { value, .. } => Some(value),
+        _ => None,
+    }));
+    ancestors_of(function, &roots)
+}
+
 /// Values whose primals can reach one of `roots`. Merge inputs participate in
 /// the walk, so a `ddx` selected by a conditional equation is still recognized
 /// as stamp-relevant.
 fn ancestors_of(function: &CfgFunction, roots: &[ValueId]) -> Vec<bool> {
     let incoming = incoming_arguments(function);
     let mut ancestors = vec![false; function.values.len()];
-    for root in roots {
-        if let Some(slot) = ancestors.get_mut(usize::from(*root)) {
+    let mut pending = Vec::with_capacity(roots.len());
+    for &root in roots {
+        if let Some(slot) = ancestors.get_mut(usize::from(root))
+            && !*slot
+        {
             *slot = true;
+            pending.push(root);
         }
     }
-    loop {
-        let mut changed = false;
-        for value in function.values.iter().rev() {
-            if !ancestors[usize::from(value.id)] {
-                continue;
+    // Walk each reachable definition once, including merge back-edges.
+    while let Some(id) = pending.pop() {
+        let dependencies = match &function.value(id).kind {
+            CfgValueKind::BlockParameter => incoming.get(&id).cloned().unwrap_or_default(),
+            kind => kind.operands(),
+        };
+        for dependency in dependencies {
+            let slot = &mut ancestors[usize::from(dependency)];
+            if !*slot {
+                *slot = true;
+                pending.push(dependency);
             }
-            let dependencies = match &value.kind {
-                CfgValueKind::BlockParameter => {
-                    incoming.get(&value.id).cloned().unwrap_or_default()
-                }
-                kind => kind.operands(),
-            };
-            for dependency in dependencies {
-                let slot = &mut ancestors[usize::from(dependency)];
-                if !*slot {
-                    *slot = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            return ancestors;
         }
     }
+    ancestors
 }
 
 /// Directional shadows are needed only on paths feeding a `ddx` operand. A
@@ -2459,7 +2458,13 @@ fn differentiate_with_control_for_optional_roots(
     let resolved = resolve_ddx_primal_with_control(function, roots, control)?;
     let live = lane_liveness_with_control(&resolved, lanes, control)
         .map_err(DifferentiationError::Cancelled)?;
-    let mut builder = AdBuilder::new(&resolved, lanes, &live, control)
+    // The generated stamp requests only a subset of derivatives. Leave
+    // the primal graph and its checked operations intact. An additional
+    // backward walk is not worthwhile for small graphs.
+    let needed = roots
+        .filter(|_| resolved.values.len() >= 256)
+        .map(|roots| derivative_ancestors(&resolved, roots));
+    let mut builder = AdBuilder::new(&resolved, lanes, &live, needed.as_deref(), control)
         .map_err(DifferentiationError::Cancelled)?;
     builder
         .add_block_parameters(control)
@@ -2540,6 +2545,7 @@ impl<'a> AdBuilder<'a> {
         source: &'a CfgFunction,
         lanes: &[AdSeed],
         live: &LaneLiveness,
+        needed: Option<&[bool]>,
         control: &dyn PipelineControl,
     ) -> Result<Self, PipelineCancelled> {
         let mut values = source.values.clone();
@@ -2574,7 +2580,7 @@ impl<'a> AdBuilder<'a> {
                 check_cancelled(control)?;
             }
             let value = ValueId::from(index);
-            if live.is_empty(value) {
+            if live.is_empty(value) || needed.is_some_and(|mask| !mask[index]) {
                 continue;
             }
             let lanes: Vec<u32> = live
@@ -2592,7 +2598,10 @@ impl<'a> AdBuilder<'a> {
             if ordinal.is_multiple_of(1024) {
                 check_cancelled(control)?;
             }
-            let shape = builder.target[usize::from(value)].expect("a seed carries its own lane");
+            let Some(shape) = builder.target[usize::from(value)] else {
+                // This seed reaches no requested derivative.
+                continue;
+            };
             let seed = builder.splat(1.0, shape);
             builder.derivatives[usize::from(value)] = Some(seed);
         }
@@ -3833,6 +3842,56 @@ fn reverse_postorder(function: &CfgFunction) -> Vec<BlockId> {
 mod tests {
     use super::{LaneLiveness, LaneLivenessStorage};
     use crate::canonical_ir::ValueId;
+
+    #[cfg(feature = "rust-codegen")]
+    #[test]
+    fn stamp_demand_keeps_report_readbacks_without_differentiating_report_only_math() {
+        use crate::canonical_ir::{AdSeed, CfgEvalInputs, CfgModel, evaluate_cfg};
+        let report = (1..=80)
+            .map(|i| format!("tanh(V(q)*{i}.0)"))
+            .collect::<Vec<_>>()
+            .join("+");
+        let source = format!(
+            r#"
+            module dut(p,q); inout p,q; electrical p,q;
+            (* units="A" *) real result;
+            analog begin
+                result = {report};
+                I(p) <+ 2.0*V(p);
+                $bound_step(1.0+ddx(exp(V(q)),V(q)));
+            end
+            endmodule"#
+        );
+        let ir = crate::VerilogACompiler::default()
+            .compile_canonical_ir(&source)
+            .unwrap();
+        let cfg = CfgModel::from_hir(&ir.hir, &ir.mir).unwrap();
+        let lanes = [
+            AdSeed::NodePotential(0.into()),
+            AdSeed::NodePotential(1.into()),
+        ];
+        let full = super::differentiate(&cfg.function, &lanes).unwrap();
+        let Ok(mut sliced) = super::differentiate_with_control_for_roots(
+            &cfg.function,
+            &lanes,
+            &cfg.residuals,
+            &super::NoPipelineControl,
+        ) else {
+            panic!("stamp differentiation failed")
+        };
+        assert!(sliced.function.values.len() < full.function.values.len());
+        let row = sliced.derivative_row(cfg.residuals[0]);
+        assert!(row[1].is_none());
+        let input = CfgEvalInputs {
+            node_potentials: vec![1.0_f64, 0.25],
+            multiplicity: 1.,
+            ..Default::default()
+        };
+        let values = evaluate_cfg(&sliced.function, &input).unwrap();
+        assert_eq!(values.value(row[0].unwrap()), Some(2.));
+        let bound = values.value(cfg.timestep_bound.unwrap()).unwrap();
+        assert!((bound - (1. + 0.25_f64.exp())).abs() < 1e-13);
+    }
 
     #[test]
     fn compact_lane_liveness_crosses_word_boundaries() {
