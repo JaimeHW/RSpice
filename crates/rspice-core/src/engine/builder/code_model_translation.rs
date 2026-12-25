@@ -231,7 +231,7 @@ fn noiseless_part(netlist: &ModelResolution<'_>, element: &Element) -> Option<&'
     let ElementKind::Xspice { model, .. } = &element.kind else {
         return None;
     };
-    let card = find_model_def(netlist, model);
+    let card = netlist.exact_model(model);
     let model_type = card.map_or(model.as_str(), |card| card.model_type.as_str());
     let name = NOISELESS_PARTS
         .iter()
@@ -270,7 +270,8 @@ fn translatable_model_type<'a>(
     else {
         return None;
     };
-    let model_type = find_model_def(netlist, model)
+    let model_type = netlist
+        .exact_model(model)
         .map_or(model.as_str(), |definition| definition.model_type.as_str());
     translated_name(model_type)
 }

@@ -726,19 +726,28 @@ impl<'a> ModelResolution<'a> {
     /// The declaration order of the first card named `name`, in any case:
     /// the card [`find_model_def`] finds.
     pub(super) fn exact_card(&self, name: &str) -> Option<usize> {
-        self.bins
-            .exact
-            .get_or_init(|| {
-                let mut exact = HashMap::with_capacity(self.netlist.models.len());
-                for (declaration_order, model) in self.netlist.models.iter().enumerate() {
-                    exact
-                        .entry(model.name.to_ascii_uppercase())
-                        .or_insert(declaration_order);
-                }
+        let exact = self.bins.exact.get_or_init(|| {
+            let mut exact = HashMap::with_capacity(self.netlist.models.len());
+            for (declaration_order, model) in self.netlist.models.iter().enumerate() {
                 exact
-            })
-            .get(&name.to_ascii_uppercase())
-            .copied()
+                    .entry(model.name.to_ascii_uppercase())
+                    .or_insert(declaration_order);
+            }
+            exact
+        });
+        if name.bytes().any(|c| c.is_ascii_lowercase()) {
+            exact.get(&name.to_ascii_uppercase()).copied()
+        } else {
+            exact.get(name).copied()
+        }
+    }
+
+    /// The active deck is immutable throughout this build. Keep the original
+    /// card (including its provenance and deferred values) and index only its
+    /// name. A rebuild with scoped or sampled cards gets a new resolution.
+    pub(super) fn exact_model(&self, name: &str) -> Option<&'a crate::netlist::ModelDef> {
+        self.exact_card(name)
+            .map(|index| &self.netlist.models[index])
     }
 
     /// The declaration order of every card the family name `family` reaches:
@@ -1177,6 +1186,11 @@ D1 a 0 dup
         )
         .expect("deck parses");
         let model = find_model_def(&netlist, "Dup").expect("the model is defined");
+        let resolution = ModelResolution::new(&netlist, &NoAbort);
+        for name in ["dup", "DUP", "Dup"] {
+            assert!(std::ptr::eq(resolution.exact_model(name).unwrap(), model));
+        }
+        assert!(resolution.exact_model("unknown").is_none());
         let saturation = model
             .params
             .iter()

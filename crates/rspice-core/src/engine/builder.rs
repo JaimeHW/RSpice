@@ -2891,7 +2891,7 @@ fn validate_xyce_memristor_generated_namespaces(
         else {
             continue;
         };
-        let Some(model_def) = find_model_def(netlist, model) else {
+        let Some(model_def) = netlist.exact_model(model) else {
             continue;
         };
         if !deferred_params.is_empty()
@@ -7760,7 +7760,8 @@ impl Engine {
                     element.name, model
                 )));
             }
-            let Some(model_def) = find_model_def(netlist, model)
+            let Some(model_def) = netlist
+                .exact_model(model)
                 .filter(|definition| definition.model_type.eq_ignore_ascii_case("CORE"))
             else {
                 return Err(SimulationError::Circuit(format!(
@@ -8070,7 +8071,7 @@ impl Engine {
                     .any(|(name, value)| name.eq_ignore_ascii_case("NOISELESS") && *value != 0.0)
             };
             let noiseless = element_model_name(&element.kind)
-                .and_then(|model| find_model_def(netlist, model))
+                .and_then(|model| netlist.exact_model(model))
                 .is_some_and(|model| flagged(&model.params))
                 || match &element.kind {
                     ElementKind::Resistor {
@@ -8617,7 +8618,8 @@ impl Engine {
                     // hysteretic inductor; plain L/IND cards and modelless
                     // instances stay linear.
                     let core_model = model.as_deref().and_then(|model_name| {
-                        find_model_def(netlist, model_name)
+                        netlist
+                            .exact_model(model_name)
                             .filter(|def| is_magnetic_core_model_type(&def.model_type))
                             .map(|_| model_name)
                     });
@@ -8762,7 +8764,7 @@ impl Engine {
                     #[cfg(not(feature = "veriloga-builtins-base"))]
                     let _ = deferred_params;
 
-                    let selected_diode_model = find_model_def(netlist, model);
+                    let selected_diode_model = netlist.exact_model(model);
                     model_safety::record(
                         &mut circuit,
                         &element.name,
@@ -9148,7 +9150,7 @@ impl Engine {
                         .map(|n| circuit.get_or_create_node(n))
                         .unwrap_or(0);
                     // Resolve polarity from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let generic_model = model_def
                         .is_none()
                         .then(|| {
@@ -10259,7 +10261,7 @@ impl Engine {
                     let source = circuit.get_or_create_node(&element.nodes[2]);
 
                     // Resolve NJF/PJF from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let generic_model = model_def
                         .is_none()
                         .then(|| {
@@ -10276,11 +10278,7 @@ impl Engine {
                         model_def,
                         generic_model,
                     );
-                    let model_order = netlist
-                        .models
-                        .iter()
-                        .position(|m| m.name.eq_ignore_ascii_case(model))
-                        .unwrap_or(usize::MAX);
+                    let model_order = netlist.exact_card(model).unwrap_or(usize::MAX);
                     let resolved_jfet_type = if let Some(device_model) = model_def {
                         resolve_jfet_type_from_model(&device_model.model_type).ok_or_else(|| {
                             SimulationError::Circuit(format!(
@@ -10503,7 +10501,7 @@ impl Engine {
                             element.name
                         )));
                     }
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Xyce memristor '{}' references unknown model '{}'",
                             element.name, model
@@ -10604,7 +10602,7 @@ impl Engine {
                     ..
                 } => {
                     // Resolve NMF/PMF from model card when available.
-                    let model_def = find_model_def(netlist, model);
+                    let model_def = netlist.exact_model(model);
                     let igbt_card = resolve_native_model_card(
                         netlist,
                         model_def,
@@ -10638,11 +10636,7 @@ impl Engine {
                         model_def,
                         generic_model,
                     );
-                    let model_order = netlist
-                        .models
-                        .iter()
-                        .position(|m| m.name.eq_ignore_ascii_case(model))
-                        .unwrap_or(usize::MAX);
+                    let model_order = netlist.exact_card(model).unwrap_or(usize::MAX);
                     let resolved_model = resolve_native_model_card(
                         netlist,
                         model_def,
@@ -11419,7 +11413,7 @@ impl Engine {
                         continue;
                     }
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Voltage-controlled switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11596,7 +11590,7 @@ impl Engine {
                         continue;
                     }
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Current-controlled switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11667,7 +11661,7 @@ impl Engine {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
 
-                    let model_def = find_model_def(netlist, model).ok_or_else(|| {
+                    let model_def = netlist.exact_model(model).ok_or_else(|| {
                         SimulationError::Circuit(format!(
                             "Generic switch '{}' references unknown model '{}'",
                             element.name, model
@@ -11758,7 +11752,7 @@ impl Engine {
                     }
 
                     if let Some(model_name) = model.as_deref() {
-                        if let Some(model_def) = find_model_def(netlist, model_name) {
+                        if let Some(model_def) = netlist.exact_model(model_name) {
                             if model_def.model_type.eq_ignore_ascii_case("CPL") {
                                 build_cpl_multiconductor_line(
                                     &mut circuit,
@@ -12171,7 +12165,7 @@ impl Engine {
                         // consumed by the Core dispatch/group registration
                         // above; they do not create a separate linear mutual
                         // overlay.
-                        if find_model_def(netlist, model).is_some_and(|definition| {
+                        if netlist.exact_model(model).is_some_and(|definition| {
                             definition.model_type.eq_ignore_ascii_case("CORE")
                         }) {
                             continue;
@@ -12606,7 +12600,7 @@ impl Engine {
             .iter()
             .filter(|group| group.windings.len() >= 2)
         {
-            let model_def = find_model_def(netlist, &group.model).ok_or_else(|| {
+            let model_def = netlist.exact_model(&group.model).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "Xyce Core group '{}' references unknown model '{}'",
                     group.core_name, group.model

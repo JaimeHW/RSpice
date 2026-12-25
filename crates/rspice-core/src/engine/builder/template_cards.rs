@@ -368,7 +368,7 @@ fn settle(
     }
     let Some(definition) = model
         .as_deref()
-        .and_then(|model| find_model_def(generated, model))
+        .and_then(|model| generated.exact_model(model))
     else {
         return Ok(None);
     };

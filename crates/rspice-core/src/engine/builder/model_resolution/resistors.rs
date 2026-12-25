@@ -643,7 +643,7 @@ impl<'a> ResistorEvaluation<'a> {
             ..
         } = context;
         let model_def = if let Some(model_name) = model_name {
-            let model_def = find_model_def(netlist, model_name).ok_or_else(|| {
+            let model_def = netlist.exact_model(model_name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "Resistor '{}' references unknown model '{}'",
                     element_name, model_name
