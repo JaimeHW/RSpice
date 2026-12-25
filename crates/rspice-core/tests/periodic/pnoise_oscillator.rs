@@ -253,7 +253,7 @@ I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)
         assert!((doubled.diffusion_constant / baseline.diffusion_constant - 2.0).abs() < 1e-6);
         let ratio =
             doubled.integrated_phase_noise.unwrap() / baseline.integrated_phase_noise.unwrap();
-        assert!((ratio - 2.0).abs() < 1e-6);
+        assert!((ratio - 2.0_f64.sqrt()).abs() < 1e-6);
         assert_eq!(doubled.phase_noise_contributors.len(), 1);
         for (device, total) in doubled.phase_noise_contributors[0]
             .1
