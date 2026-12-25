@@ -817,6 +817,80 @@ fn merged_is_the_default_and_gives_one_instance_for_a_whole_fanout() {
 }
 
 #[test]
+fn opposing_bindings_preserve_the_selected_rule_and_each_direction_in_either_order() {
+    const BIDIR: &str = "connectmodule bridge(d,a);
+        inout d,a; ddiscrete d; electrical a;
+        endmodule";
+    for reverse in [false, true] {
+        let mut signal = fanout(2, PortDirection::Input);
+        let links = &mut signal.segments[2].children;
+        links[1].direction = PortDirection::Output;
+        if reverse {
+            links.reverse();
+        }
+        for mode in ["merged", "split"] {
+            let rules = format!(
+                "{BIDIR}
+                connectrules chosen;
+                    connect bridge {mode} #(.vsup(vdd));
+                endconnectrules"
+            );
+            let planned = plan(&signal, &rules).unwrap();
+            assert_eq!(
+                planned.insertions.len(),
+                if mode == "merged" { 1 } else { 2 }
+            );
+            let rules = table(&rules);
+            for insertion in &planned.insertions {
+                let rule = &rules.insertions()[insertion.rule_index];
+                assert_eq!(rule.direction, ConnectDirection::Bidirectional);
+                assert_eq!(rule.supply_net().unwrap().as_str(), "vdd");
+                if mode == "merged" {
+                    assert_eq!(insertion.direction, ConnectDirection::Bidirectional);
+                }
+                for binding in &insertion.bindings {
+                    assert_eq!(
+                        binding.required,
+                        if binding.instance == "u0" {
+                            ConnectDirection::AnalogToDiscrete
+                        } else {
+                            ConnectDirection::DiscreteToAnalog
+                        }
+                    );
+                    if mode == "split" {
+                        assert_eq!(insertion.direction, binding.required);
+                    }
+                }
+            }
+        }
+        for (supply, conflict) in [("vdd", false), ("other", true)] {
+            let rules = format!(
+                "{BIDIR}
+                connectrules chosen;
+                    connect bridge merged #(.vsup(vdd));
+                    connect bridge merged #(.vsup({supply})) input electrical, output ddiscrete;
+                endconnectrules"
+            );
+            let planned = plan(&signal, &rules);
+            if conflict {
+                assert!(matches!(
+                    planned,
+                    Err(ConnectError::ConflictingMergedRules { .. })
+                ));
+            } else {
+                let planned = planned.unwrap();
+                assert_eq!(planned.insertions.len(), 1);
+                assert_eq!(planned.insertions[0].rule_index, 0);
+                assert_eq!(
+                    planned.insertions[0].direction,
+                    ConnectDirection::Bidirectional
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn split_gives_one_instance_per_port_named_after_the_port() {
     let source = format!(
         "{LRM_CONNECT_MODULES}\
@@ -873,6 +947,7 @@ fn the_plan_names_the_insertion_context_and_both_sides_of_every_binding() {
                 instance: "u0".into(),
                 port: "port".into(),
                 direction: PortDirection::Output,
+                required: ConnectDirection::DiscreteToAnalog,
             },
             ConnectModuleBinding {
                 upper: 2,
@@ -880,6 +955,7 @@ fn the_plan_names_the_insertion_context_and_both_sides_of_every_binding() {
                 instance: "u1".into(),
                 port: "port".into(),
                 direction: PortDirection::Output,
+                required: ConnectDirection::DiscreteToAnalog,
             },
         ]
     );

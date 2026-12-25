@@ -663,7 +663,7 @@ fn prepare_boundaries(
                             path
                         },
                         insertion.connect_module,
-                        insertion.direction,
+                        binding.required,
                         insertion.mode,
                         boundary.signal.segments[binding.upper].name,
                         binding.instance,
@@ -683,21 +683,7 @@ fn prepare_boundaries(
                 ));
             }
             let lower_kind = boundary.sites[&insertion.bindings[0].lower].kind;
-            let value_kind = boundary.signal.segments[if lower_kind.is_some() {
-                insertion.bindings[0].lower
-            } else {
-                0
-            }]
-            .value_kind;
-            let rule = analyzed
-                .connect_rules
-                .select_typed(
-                    &insertion.continuous,
-                    &insertion.discrete,
-                    insertion.direction,
-                    value_kind,
-                )
-                .map_err(|cause| error(cause.to_string(), span))?;
+            let rule = &analyzed.connect_rules.insertions()[insertion.rule_index];
             // Connect rules have no parent instance parameter scope. Validate
             // their constants before ordinary hierarchy override resolution.
             rule.numeric_parameters()

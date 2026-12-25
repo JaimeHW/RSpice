@@ -1050,6 +1050,55 @@ connectrules chosen; connect custom {mode}; endconnectrules
 }
 
 #[test]
+fn opposing_ports_share_only_the_selected_bidirectional_converter_in_either_order() {
+    // Clamp the physical port to 1 V. Each fallback converter loads it
+    // by 2 mA, and a specific output rule by 1 mA. This counts inserted
+    // devices through the terminal current independent of digital timing.
+    for (rules, expected) in [
+        ("connect bridge merged;", -2e-3),
+        ("connect bridge split;", -4e-3),
+        ("connect bridge merged; connect drive merged;", -3e-3),
+    ] {
+        for instances in ["source src(p); sink dst(p);", "sink dst(p); source src(p);"] {
+            let model = Source::new(&format!(
+                r#"
+                module source(r);
+                    output r; wrealsum r; assign r=1.0;
+                endmodule
+                module sink(r);
+                    input r; wrealsum r; real seen; always @(r) seen=r;
+                endmodule
+                module top(p);
+                    inout p; electrical p; {instances}
+                endmodule
+                connectmodule bridge(a,r);
+                    inout a; electrical a; inout r; logic r; wrealsum r;
+                    analog I(a)<+V(a)/500.0;
+                endmodule
+                connectmodule drive(a,r);
+                    output a; electrical a; input r; logic r; wrealsum r;
+                    analog I(a)<+V(a)/1000.0;
+                endmodule
+                connectrules selected; {rules} endconnectrules
+            "#
+            ));
+            let deck = Netlist::parse(&format!(
+                "* opposing ports\nX1 p top\nVp p 0 1\n.va \"{}\" top module=top\n.end\n",
+                model.path()
+            ))
+            .unwrap();
+            let result = Engine::default().run_tran(&deck, 1e-9, 50e-12).unwrap();
+            let current = result.try_branch_current_waveform_named("vp").unwrap();
+            let measured = current[current.len() - 1];
+            assert!(
+                (measured - expected).abs() < 1e-9,
+                "{rules} {instances}: {measured} A"
+            );
+        }
+    }
+}
+
+#[test]
 fn hierarchy_connect_insertion_keeps_bidirectional_real_drivers_and_loading() {
     for (mode, initial) in [("merged", 2.0), ("split", 1.2)] {
         let model = format!(

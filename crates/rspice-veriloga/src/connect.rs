@@ -167,6 +167,22 @@ pub struct InsertionRule {
 }
 
 impl InsertionRule {
+    /// Two direction overrides of the same module may describe one
+    /// merged instance only if they give it the same supplies and values.
+    fn same_configuration(&self, other: &Self) -> Result<bool, ConnectError> {
+        let parameters = |rule: &Self| -> Result<_, ConnectError> {
+            let mut values = rule.numeric_parameters()?;
+            values.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(values)
+        };
+        Ok(self.supply_net() == other.supply_net()
+            && self
+                .supplies
+                .iter()
+                .all(|port| self.supply_port_net(&port.name) == other.supply_port_net(&port.name))
+            && parameters(self)? == parameters(other)?)
+    }
+
     /// Whether `parameter` binds one of the module's supply ports rather than
     /// setting a parameter: `connect d2a_sup #(.vsup(vdd));` names the port
     /// `vsup` when the module has one.
@@ -462,11 +478,22 @@ impl ConnectRuleTable {
         required: ConnectDirection,
         value_kind: Option<ConnectValueKind>,
     ) -> Result<&InsertionRule, ConnectError> {
-        let mut best: Option<&InsertionRule> = None;
-        let mut best_rank = 0u8;
-        let mut tied: Option<&InsertionRule> = None;
+        self.select_index(continuous, discrete, required, value_kind)
+            .map(|index| &self.insertions[index])
+    }
 
-        for rule in &self.insertions {
+    fn select_index(
+        &self,
+        continuous: &str,
+        discrete: &str,
+        required: ConnectDirection,
+        value_kind: Option<ConnectValueKind>,
+    ) -> Result<usize, ConnectError> {
+        let mut best: Option<usize> = None;
+        let mut best_rank = 0u8;
+        let mut tied: Option<usize> = None;
+
+        for (index, rule) in self.insertions.iter().enumerate() {
             if value_kind.is_some_and(|kind| rule.discrete.value_kind != Some(kind))
                 || !rule.direction.admits(required)
                 || rule.continuous.discipline != continuous
@@ -479,10 +506,10 @@ impl ConnectRuleTable {
                 Some(_) if rank < best_rank => {}
                 Some(previous) if rank == best_rank => {
                     tied = Some(previous);
-                    best = Some(rule);
+                    best = Some(index);
                 }
                 _ => {
-                    best = Some(rule);
+                    best = Some(index);
                     best_rank = rank;
                     tied = None;
                 }
@@ -495,8 +522,8 @@ impl ConnectRuleTable {
                 continuous: continuous.into(),
                 discrete: discrete.into(),
                 direction: required,
-                first: other.connect_module.clone(),
-                second: rule.connect_module.clone(),
+                first: self.insertions[other].connect_module.clone(),
+                second: self.insertions[rule].connect_module.clone(),
             }),
             (None, _) => Err(ConnectError::NoConnectRule {
                 net: SmolStr::default(),
@@ -969,11 +996,16 @@ pub struct ConnectModuleBinding {
     pub instance: SmolStr,
     pub port: SmolStr,
     pub direction: PortDirection,
+    /// Direction of conversion for this port, independent of other bindings.
+    pub required: ConnectDirection,
 }
 
 /// One planned connect module instance.
 #[derive(Debug, Clone)]
 pub struct ConnectModuleInsertion {
+    /// Index in the planning table's insertion rules. Keep the exact
+    /// selected rule (including parameters and supplies) through merging.
+    pub rule_index: usize,
     /// Section 7.8.5's generated instance name.
     pub instance: String,
     pub connect_module: SmolStr,
@@ -988,6 +1020,8 @@ pub struct ConnectModuleInsertion {
     /// The same for the discrete side.
     pub discrete: SmolStr,
     pub discrete_port: SmolStr,
+    /// Required by the group. Opposing bindings require a bidirectional
+    /// converter even when the first binding alone only used one direction.
     pub direction: ConnectDirection,
     /// Every design port this one instance bridges, in traversal order. More
     /// than one is section 7.8.3.1's `merged`.
@@ -1056,8 +1090,8 @@ pub fn plan_connect_modules(
             };
             let value_kind = signal.segments[discrete_segment].value_kind;
 
-            let rule = table
-                .select_typed(continuous, discrete, required, value_kind)
+            let rule_index = table
+                .select_index(continuous, discrete, required, value_kind)
                 .map_err(|error| match error {
                     // The selector knows the disciplines but not the net; the
                     // diagnostic clause 7 asks for names both.
@@ -1075,12 +1109,14 @@ pub fn plan_connect_modules(
                     other => other,
                 })?;
 
+            let rule = &table.insertions[rule_index];
             let binding = ConnectModuleBinding {
                 upper,
                 lower: link.lower,
                 instance: link.instance.clone(),
                 port: link.port.clone(),
                 direction: link.direction,
+                required,
             };
             let bottom_discipline = SmolStr::from(lower_discipline);
 
@@ -1091,13 +1127,50 @@ pub fn plan_connect_modules(
                     bottom_discipline.clone(),
                 );
                 if let Some(existing) = merged.get(&key) {
-                    plan.insertions[*existing].bindings.push(binding);
+                    let insertion = &mut plan.insertions[*existing];
+                    if insertion.direction != required {
+                        insertion.direction = ConnectDirection::Bidirectional;
+                    }
+                    // Direction overrides can select two statements naming
+                    // the same module. A single §7.8.4 merged instance needs
+                    // one compatible rule. Never let traversal order choose
+                    // its parameters, supply or effective port directions.
+                    if insertion.rule_index != rule_index {
+                        let previous = &table.insertions[insertion.rule_index];
+                        let conflict = || ConnectError::ConflictingMergedRules {
+                            net: segment.name.clone(),
+                            module: rule.connect_module.clone(),
+                        };
+                        let group = if previous.direction.admits(insertion.direction) {
+                            insertion.rule_index
+                        } else if rule.direction.admits(insertion.direction) {
+                            rule_index
+                        } else {
+                            table
+                                .select_index(continuous, discrete, insertion.direction, value_kind)
+                                .map_err(|_| conflict())?
+                        };
+                        let selected = &table.insertions[group];
+                        if selected.connect_module != rule.connect_module
+                            || selected.mode != ConnectMode::Merged
+                            || !selected.same_configuration(rule)?
+                            || !selected.same_configuration(previous)?
+                        {
+                            return Err(conflict());
+                        }
+                        if group != insertion.rule_index {
+                            insertion.rule_index = group;
+                            insertion.parameters.clone_from(&selected.parameters);
+                        }
+                    }
+                    insertion.bindings.push(binding);
                     continue;
                 }
                 merged.insert(key, plan.insertions.len());
             }
 
             plan.insertions.push(ConnectModuleInsertion {
+                rule_index,
                 instance: insertion_instance_name(rule, segment, &binding, &bottom_discipline),
                 connect_module: rule.connect_module.clone(),
                 mode: rule.mode,
@@ -1713,6 +1786,12 @@ pub enum ConnectError {
         first: SmolStr,
         second: SmolStr,
     },
+
+    #[error(
+        "net '{net}' requires incompatible directions, parameters or supplies on a single merged \
+         '{module}' instance. Use one bidirectional configuration or split the connections"
+    )]
+    ConflictingMergedRules { net: SmolStr, module: SmolStr },
 
     #[error(
         "net '{net}' connects incompatible disciplines '{left}' and '{right}' (Verilog-AMS 2023 section 3.11)"
