@@ -129,6 +129,41 @@ fn finite_burst_resolves_the_active_cycle_and_releases_the_carrier() {
 }
 
 #[test]
+fn signed_delayed_burst_holds_phase_while_the_envelope_and_other_carrier_continue() {
+    use std::f64::consts::TAU;
+    let deck = Netlist::parse(
+        "* delayed burst and continuous tone\n\
+         I1 0 a AC 1 SIN(0 1m -1Meg 10u 10k 30 1.25)\nR1 a 0 1k\n\
+         V2 b 0 SIN(0 1 50k)\nR2 b 0 1k\n.tran 0 1m\n.save I(I1) V(b)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default()
+        .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+        .unwrap();
+    let i = result.try_branch_current_waveform_named("I1").unwrap();
+    let b = result.try_voltage_waveform_named("b").unwrap();
+    let delay = 10.0 * 1e-6;
+    let end = delay + 1.25 / 1e6;
+    assert!(result.time.iter().any(|t| (t - end).abs() < 1e-18));
+    let mut released = false;
+    for (n, &t) in result.time.iter().enumerate().skip(1) {
+        let age = (t - delay).max(0.0);
+        let phase = 30.0_f64.to_radians() - TAU * (age * 1e6).min(1.25);
+        let expected = phase.sin() * (-1e4 * age).exp();
+        assert!((1e3 * i[n] - expected).abs() < 1e-10);
+        assert!((b[n] - (TAU * 5e4 * t).sin()).abs() < 1e-10);
+        let dt = t - result.time[n - 1];
+        if t > delay + 1e-18 && t <= end + 1e-18 {
+            assert!(dt < 25e-9);
+        } else if t > end {
+            assert!(dt < 500e-9);
+            released |= dt > 250e-9;
+        }
+    }
+    assert!(released);
+}
+
+#[test]
 fn source_current_uses_the_solved_side_at_both_pwl_edges() {
     for second in ["", "I2 0 a PWL(0 0 1n 0 1n -250u 1001p -250u 1001p 0)"] {
         let deck = Netlist::parse(&format!(
