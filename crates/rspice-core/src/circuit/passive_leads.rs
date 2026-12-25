@@ -17,6 +17,7 @@ struct Lead {
 pub(super) struct PassiveLeads {
     branches: BTreeMap<usize, Lead>,
     capacitors: BTreeMap<usize, Lead>,
+    resistor_meters: HashMap<String, usize>,
 }
 
 impl CircuitData {
@@ -73,9 +74,42 @@ impl CircuitData {
                 }
             }
         }
-        if !leads.branches.is_empty() || !leads.capacitors.is_empty() {
+        // A shunted R has an external meter in the native dialect. Its
+        // internal branch keeps the authored device name in storage, so
+        // model, noise and dissipation still describe the intrinsic part.
+        for (index, name) in self.resistor_branches.names.iter().enumerate() {
+            if owners.contains_key(name.as_str())
+                && let Some(ordinal) = self.get_branch_by_name(name)
+                && ordinal != self.resistor_branches.branch_indices[index]
+            {
+                leads.resistor_meters.insert(name.clone(), ordinal - 1);
+            }
+        }
+        for name in &self.resistors.names {
+            if owners.contains_key(name.as_str())
+                && let Some(ordinal) = self.get_branch_by_name(name)
+            {
+                leads.resistor_meters.insert(name.clone(), ordinal - 1);
+            }
+        }
+        if !leads.branches.is_empty()
+            || !leads.capacitors.is_empty()
+            || !leads.resistor_meters.is_empty()
+        {
             self.passive_leads = Some(Box::new(leads));
         }
+    }
+
+    pub(crate) fn dc_resistor_lead_current(
+        &self,
+        name: &str,
+        solution: &[Value],
+        intrinsic: Value,
+    ) -> Value {
+        self.passive_leads
+            .as_ref()
+            .and_then(|leads| leads.resistor_meters.get(name))
+            .map_or(intrinsic, |&index| solution[self.num_nodes() + index])
     }
 
     pub(crate) fn append_passive_names(&self, names: &mut Vec<String>) {

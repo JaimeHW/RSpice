@@ -7682,11 +7682,13 @@ impl Engine {
                 self.config.resource_limits.max_flattened_elements,
             )?
         };
+        let mut metered_resistors = HashSet::new();
         for meter in lead_current_meters::meter_loads_and_passives(
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
             has_passive_helpers,
+            self.config.spice_dialect == SpiceDialect::BestAvailable,
             match request {
                 Some(BranchRequest::TerminalCurrent(name)) => Some(name),
                 _ => None,
@@ -7697,6 +7699,9 @@ impl Engine {
             let private = circuit.get_or_create_node(&meter.private);
             let external = circuit.get_or_create_node(&meter.external);
             circuit.terminal_probe_nodes.insert(private, external);
+            if meter.shunted_resistor {
+                metered_resistors.insert(meter.load.to_ascii_uppercase());
+            }
             lead_meters.push((meter.load, meter.meter));
         }
         validate_xyce_memristor_generated_namespaces(
@@ -8122,11 +8127,16 @@ impl Engine {
             }
         }
 
-        let resistors_read_as_currents = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let mut resistors_read_as_currents = if self.config.spice_dialect == SpiceDialect::Xyce {
             HashSet::new()
         } else {
             resistor_currents::read_as_currents(&flat_elements)
         };
+
+        // Keep the intrinsic resistor branch as I(R.__INTERNAL), even
+        // when no expression reads the public current. Adding a reader
+        // therefore cannot change the equivalent circuit.
+        resistors_read_as_currents.extend(metered_resistors);
 
         // State machines read nodes any element may create, so they are built
         // once every other element is.
@@ -12747,7 +12757,7 @@ impl Engine {
         // A device read through its meter answers to its own name.
         for (device, meter) in &lead_meters {
             if circuit.get_branch_by_name(device).is_some() {
-                // The physical winding or plate keeps its own branch. Only
+                // The physical resistor, winding or plate keeps its own branch. Only
                 // the outside meter answers to I(device).
                 let internal = lead_current_meters::unused_name(
                     &format!("{device}.__INTERNAL"),

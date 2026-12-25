@@ -252,3 +252,67 @@ fn scalar_ac_short_preserves_bias_and_noise_with_or_without_a_reader() {
         }
     }
 }
+
+#[test]
+fn shunted_resistor_lead_is_the_sum_of_its_physical_currents() {
+    let engine = Engine::default();
+    for reader in ["", "B1 monitor 0 V={1000*I(R1)}"] {
+        let deck = Netlist::parse(&format!(
+            "shunted resistor\nV1 a 0 1 AC 1\nR1 a 0 1k Rpar=1k Cpar=1u\n{reader}\n.end\n"
+        ))
+        .unwrap();
+        let op = engine.run_dc_op(&deck).unwrap();
+        close(op.branch_current_named("V1").unwrap(), -2e-3);
+        close(op.branch_current_named("R1").unwrap(), 2e-3);
+        close(op.branch_current_named("R1.__INTERNAL").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("I(R1)").unwrap(), 2e-3);
+        close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+        if !reader.is_empty() {
+            close(op.try_voltage_named("monitor").unwrap(), 2.);
+        }
+        for (v, point) in engine.run_dc_sweep(&deck, "V1", -1., 1., 1.).unwrap() {
+            close(point.branch_current_named("R1").unwrap(), v * 2e-3);
+            close(point.try_dc_observable_named("I(R1)").unwrap(), v * 2e-3);
+        }
+        for point in engine.run_ac(&deck, &[1000.]).unwrap() {
+            let branch = |name| {
+                point.branch_currents[point.branch_names.iter().position(|n| n == name).unwrap()]
+            };
+            let i = branch("R1");
+            close(i.re, 2e-3);
+            close(i.im, std::f64::consts::TAU * 1e-3);
+            assert!((i + branch("V1")).norm() < 1e-12);
+            close(branch("R1.__INTERNAL").re, 1e-3);
+        }
+    }
+}
+
+#[test]
+fn resistor_lead_works_in_feedback_and_with_series_and_dynamic_shunts() {
+    let engine = Engine::default();
+    let deck =
+        Netlist::parse("feedback\nV1 a 0 1\nR1 a b 1k Rpar=1k\nB1 b 0 V={500*I(R1)}\n.end\n")
+            .unwrap();
+    close(
+        engine
+            .run_dc_op(&deck)
+            .unwrap()
+            .try_voltage_named("b")
+            .unwrap(),
+        0.5,
+    );
+    let deck = Netlist::parse(
+        "series and shunts\nV1 a 0 PWL(0 0 1m 1)\n\
+         R1 a 0 1k Rser=100 Rpar=1k Cpar=1u\n\
+         B1 monitor 0 V={1000*I(R1)}\n.end\n",
+    )
+    .unwrap();
+    let tr = engine.run_tran(&deck, 1e-3, 1e-5).unwrap();
+    let source = tr.try_branch_current_waveform_named("V1").unwrap();
+    let resistor = tr.try_branch_current_waveform_named("R1").unwrap();
+    let monitor = tr.try_voltage_waveform_named("monitor").unwrap();
+    for ((&s, &i), &v) in source.iter().zip(resistor).zip(monitor) {
+        assert!((s + i).abs() < 1e-12 && (v - 1000. * i).abs() < 1e-9);
+    }
+    assert!(resistor.last().unwrap() > &1.5e-3);
+}
