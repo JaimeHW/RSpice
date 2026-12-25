@@ -1,12 +1,39 @@
 //! Independent value and Jacobian checks for models whose intermediates
 //! are outside the directly representable range of a reduced power.
 mod support;
+use rspice_veriloga::codegen::StampIndex;
+use rspice_veriloga::vm::{Vm, VmContext};
+use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 use support::DeviceFixture;
+
+fn close(actual: f64, expected: f64, scale: f64) -> bool {
+    actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= 1e-12 * scale
+}
+
+#[test]
+fn comparison_preserves_tiny_slopes_and_signs() {
+    for expected in [1e-150, 3.398_683_404_233_271e-16, -1e-150] {
+        for bad in [0.0, -expected, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!close(bad, expected, expected.abs()));
+        }
+        assert!(close(expected, expected, expected.abs()));
+    }
+}
 
 fn check(expression: &str, points: &[(f64, f64, f64)]) {
     let source = format!(
-        "module numeric(p); inout p; electrical p; parameter real b=-2.0; analog I(p)<+{expression}; endmodule"
+        "module numeric(p); inout p; electrical p; parameter real b=-2.0, tiny=0.001; analog I(p)<+{expression}; endmodule"
     );
+    // Execute separately compiled expression IR even in native builds. A
+    // canonical runtime device can bypass these bytecode programs entirely.
+    let legacy = VerilogACompiler::new(CompilerOptions::default())
+        .compile(&source)
+        .unwrap();
+    let mut ctx = VmContext::new(legacy.num_terminals);
+    for (i, param) in legacy.parameters.iter().enumerate() {
+        ctx.set_param(i, param.default);
+    }
+    let stamp = &legacy.stamp_programs[0];
     let model = DeviceFixture::compile(&source);
     let mut device = model.device("X", &[1]);
     assert_eq!(device.is_using_native(), cfg!(feature = "native"));
@@ -28,19 +55,34 @@ fn check(expression: &str, points: &[(f64, f64, f64)]) {
                 },
             )
             .unwrap();
+        ctx.voltages[0] = x;
+        let mut vm = Vm::new(&mut ctx);
+        let legacy_current = vm.execute(&stamp.value_program).unwrap();
+        let legacy_slope = stamp
+            .jacobian_programs
+            .iter()
+            .filter(|e| {
+                matches!(
+                    (&e.row, &e.col),
+                    (StampIndex::Terminal(0), StampIndex::Terminal(0))
+                )
+            })
+            .map(|entry| entry.sign * vm.execute(&entry.program).unwrap())
+            .sum::<f64>();
         for (field, actual, target) in [
+            ("legacy current", legacy_current, expected),
+            ("legacy slope", legacy_slope, slope),
             ("current", current, expected),
             ("slope", g, slope),
             ("RHS", rhs, x * slope - expected),
         ] {
-            let tolerance = 2e-12
-                * if field == "RHS" {
-                    expected.abs().max((x * slope).abs())
-                } else {
-                    target.abs()
-                };
+            let scale = if field == "RHS" {
+                expected.abs().max((x * slope).abs())
+            } else {
+                target.abs()
+            };
             assert!(
-                actual.is_finite() && (actual - target).abs() <= tolerance,
+                close(actual, target, scale),
                 "{field} of {expression} at {x}: {actual:e}, expected {target:e}"
             );
         }
@@ -104,5 +146,24 @@ fn vams_2023_math_preserves_small_arguments_and_derivatives() {
     check(
         "1e-14*expm1(V(p)/0.025)+1e-12*0.025*ln1p(V(p)/0.025)",
         &[(0., 0., 1.4e-12)],
+    );
+}
+
+#[test]
+fn scaled_derivative_controls_include_curvature() {
+    check("ddx(1e120*pow(1e-300*V(p),0.4),V(p))", &[(1., 0.4, -0.24)]);
+    check(
+        "ddx(1e-100*pow(1e-200*V(p),-0.5),V(p))",
+        &[(1., -0.5, 0.75)],
+    );
+    check(
+        "1e100*(hypot(1e-100+1e100*V(p),1e100)-1e100)",
+        &[(0., 0., 1.)],
+    );
+    let slope = 1e57 / 350.0_f64.cosh() / 350.0_f64.cosh() * 1e247;
+    check("1e247*(tanh(350.0+1e57*V(p))-1.0)", &[(0., 0., slope)]);
+    check(
+        "atan2(1e-200*V(p),1e-200)",
+        &[(1., std::f64::consts::FRAC_PI_4, 0.5)],
     );
 }
