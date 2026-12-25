@@ -1101,7 +1101,7 @@ impl ConverterRoot {
 /// numbering. Resolving those names to circuit nodes is this table, built once
 /// when the module is wired and never touched again — which is why it lives
 /// beside the port declarations rather than in the rollback image.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum AnalogProbeWiring {
     Solution {
         positive: usize,
@@ -1582,6 +1582,8 @@ struct ActiveTrial {
 #[derive(Clone)]
 pub struct MixedSignalCheckpoint {
     source_digest: String,
+    /// Immutable wiring is validated against the receiving host, never installed.
+    analog_probes: Vec<AnalogProbeWiring>,
     analog_checkpoint: VerilogADeviceCheckpoint,
     /// The analog device itself, carried beside its accepted-state checkpoint
     /// because it is no longer inside `state`.
@@ -5240,6 +5242,7 @@ impl MixedSignalHost {
         let analog_checkpoint = self.analog.checkpoint_state().map_err(analog_error)?;
         Ok(MixedSignalCheckpoint {
             source_digest: self.source_digest.clone(),
+            analog_probes: self.analog_probes.clone(),
             analog_checkpoint,
             analog: self.analog.clone(),
             analog_inputs: self.analog_inputs,
@@ -5267,6 +5270,16 @@ impl MixedSignalHost {
         self.analog
             .validate_checkpoint_state(&checkpoint.analog_checkpoint)
             .map_err(analog_error)?;
+        // Device validation checks shape, including the number of internal
+        // nodes and branches. Their solver indices and the host's external
+        // probes can still differ between two instances of the same model.
+        if !analog_solver_nodes(&self.analog).eq(analog_solver_nodes(&checkpoint.analog))
+            || self.analog_probes != checkpoint.analog_probes
+        {
+            return Err(MixedSignalError::TrialProtocol {
+                detail: "checkpoint solver nodes or probes do not match this mixed module".into(),
+            });
+        }
         let mut standalone = checkpoint.standalone.clone();
         if let (Some(restored), Some(current)) = (&mut standalone, &self.standalone) {
             restored.retain_policy_from(current);
@@ -5279,10 +5292,7 @@ impl MixedSignalHost {
         self.digital_started = true;
         self.scratch.ledger.clear();
         self.solved_step_kept = false;
-        self.max_circuit_node = (0..self.analog.num_terminals())
-            .map(|terminal| self.analog.node_for_terminal(terminal))
-            .max()
-            .unwrap_or(0);
+        // Keep the receiving topology's full solution bound, including probes.
         Ok(())
     }
 
@@ -7021,6 +7031,98 @@ endmodule
         begin(&mut host, 3);
         assert!((current(&mut host) + 5e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
+    }
+
+    #[test]
+    fn standalone_restore_checks_solver_wiring_and_preserves_the_full_solution_bound() {
+        use rspice_veriloga::device::VerifiedArtifact;
+
+        let runtime = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            ..Default::default()
+        })
+        .compile_runtime(
+            r#"module probe(p);
+                inout p; electrical p, inner; reg sampled;
+                initial begin
+                  sampled = V(inner) > 0.5;
+                  #1 sampled = ($cds_get_analog_value("external") > 0.5);
+                end
+                analog begin V(p,inner) <+ 0.0; I(inner) <+ V(inner); end
+            endmodule"#,
+            None,
+        )
+        .unwrap();
+        let artifact = VerifiedArtifact::verify(runtime.canonical_ir).unwrap();
+        let make = |terminal, internal, branch, external| {
+            let mut host = MixedSignalHost::from_compiled_with_analog_setup(
+                "xprobe",
+                runtime.model.clone().into(),
+                &artifact,
+                &[terminal],
+                &[],
+                SchedulerLimits::default(),
+                Default::default(),
+                &rspice_veriloga::NoPipelineControl,
+                &mut |device| {
+                    device.set_internal_node_indices(&[internal]);
+                    device.set_branch_current_indices(&[branch]);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let request = host.external_probe_requests().remove(0);
+            host.bind_external_probe(request.slot, external);
+            on_a_wheel(host)
+        };
+        let mut host = make(1, 2, 4, 5);
+        let values = [0.0, 0.0, 1.0, 0.0, 1.0];
+        begin(&mut host, 0);
+        settle_and_accept(&mut host, &values);
+        assert_eq!(host.read_digital("sampled").unwrap(), "0");
+        let image = host.checkpoint().unwrap();
+        for mut other in [
+            make(3, 2, 4, 5),
+            make(1, 3, 4, 5),
+            make(1, 2, 3, 5),
+            make(1, 2, 4, 3),
+        ] {
+            let before = other.checkpoint().unwrap();
+            assert!(other.restore(&image).is_err());
+            assert_eq!(
+                other.analog.checkpoint_state().unwrap(),
+                before.analog_checkpoint
+            );
+            assert!(analog_solver_nodes(&other.analog).eq(analog_solver_nodes(&before.analog)));
+            assert!(other.analog_probes == before.analog_probes);
+            assert_eq!(other.read_digital("sampled").unwrap(), "x");
+            let internal = other.analog.internal_node_index(0).unwrap();
+            begin(&mut other, 0);
+            settle_and_accept(&mut other, &values);
+            assert_eq!(
+                other.read_digital("sampled").unwrap(),
+                if internal == 3 { "1" } else { "0" }
+            );
+        }
+        begin(&mut host, 1);
+        settle_and_accept(&mut host, &values);
+        assert_eq!(host.read_digital("sampled").unwrap(), "1");
+        let uninterrupted = host.checkpoint().unwrap();
+        host.restore(&image).unwrap();
+        begin(&mut host, 1);
+        assert!(matches!(
+            host.stamp(&values[..4], |_, _, _| {}, |_, _| {}),
+            Err(MixedSignalError::TrialProtocol { .. })
+        ));
+        assert_eq!(host.read_digital("sampled").unwrap(), "0");
+        host.reject_trial().unwrap();
+        begin(&mut host, 1);
+        settle_and_accept(&mut host, &values);
+        assert_eq!(host.read_digital("sampled").unwrap(), "1");
+        assert_eq!(
+            host.analog.checkpoint_state().unwrap(),
+            uninterrupted.analog_checkpoint
+        );
     }
 
     #[test]
