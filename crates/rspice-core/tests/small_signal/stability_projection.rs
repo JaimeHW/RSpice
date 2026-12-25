@@ -229,3 +229,19 @@ fn margins_use_each_odd_half_turn_without_losing_phase_winding() {
         assert!(result.margins.phase_margin.unwrap().value.abs() < 1e-10);
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn stability_sparse_bracket_cannot_overshoot_its_endpoints() {
+    let frequency = [1.0, 2001.0, 4001.0, 6001.0, 8001.0, 10001.0];
+    let gain = frequency.map(|f| 2.0 / Complex64::new(1.0, f / 1000.0));
+    let analyzer = StbAnalyzer::new(StbConfig::default());
+    let sparse = analyzer
+        .analyze_with_abort(&frequency, &gain, &NoAbort)
+        .unwrap();
+    let chord = analyzer
+        .analyze_with_abort(&frequency[..2], &gain[..2], &NoAbort)
+        .unwrap();
+    assert_eq!(sparse.margins, chord.margins);
+    assert!((115.0..180.0).contains(&sparse.margins.phase_margin.unwrap().value));
+}

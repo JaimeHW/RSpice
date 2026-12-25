@@ -28,6 +28,7 @@
 //! evidence; positive margins alone do not establish it.
 
 mod circuit_poles;
+mod interpolation;
 pub use circuit_poles::{CircuitPoleEvidence, CircuitPoleFailure};
 
 use crate::Value;
@@ -996,7 +997,7 @@ impl StbAnalyzer {
 
     /// Extract measured margins over every resolved crossing. Each crossing
     /// is solved on an interpolant through up to six samples around its
-    /// step, against log-frequency ([`MarginInterpolant`]), and the other
+    /// step, against log-frequency ([`interpolation::Bracket`]), and the other
     /// ordinate is read there: the Results sheets read a loop's margins the
     /// same way, so the measured and the drawn margins are one number.
     pub(crate) fn extract_margins(
@@ -1005,7 +1006,14 @@ impl StbAnalyzer {
     ) -> Result<StabilityMargins, StbAnalysisError> {
         ensure_not_aborted(abort)?;
         let points: Vec<BodePoint> = points.into_iter().collect();
-        let interpolant = MarginInterpolant { points: &points };
+        let bracket = |step| {
+            interpolation::Bracket::new(step, points.len(), |i| {
+                let p = &points[i];
+                (p.magnitude_db.is_some() && p.phase_deg.is_some()).then(|| p.frequency.log10())
+            })
+        };
+        let magnitude = |i: usize| points[i].magnitude_db.expect("defined bracket");
+        let phase = |i: usize| points[i].phase_deg.expect("defined bracket");
         let mut phase_margin = None;
         let mut gain_margin = None;
         let mut count = 0;
@@ -1071,8 +1079,14 @@ impl StbAnalyzer {
             let step = index - 1;
             if (m0 < 0.0 && m1 > 0.0) || (m0 > 0.0 && m1 < 0.0) {
                 count += 1;
-                let (frequency, phase) = match interpolant.solve(step, |p| p.magnitude_db, 0.0) {
-                    Some(x) => (10.0_f64.powf(x), interpolant.at(step, |p| p.phase_deg, x)),
+                let (frequency, phase) = match bracket(step).and_then(|b| {
+                    let x = b.solve(magnitude, 0.0)?;
+                    Some((
+                        10.0_f64.powf(x).clamp(previous.frequency, point.frequency),
+                        b.at(phase, x),
+                    ))
+                }) {
+                    Some(pair) => pair,
                     None => {
                         let alpha = -m0 / (m1 - m0);
                         (
@@ -1094,11 +1108,14 @@ impl StbAnalyzer {
             // establish how many turns occurred before the sweep began.
             let target = 180.0 + 360.0 * ((p0.min(p1) - 180.0) / 360.0).ceil();
             if target > p0.min(p1) && target < p0.max(p1) {
-                let (frequency, decibels) = match interpolant.solve(step, |p| p.phase_deg, target) {
-                    Some(x) => (
-                        10.0_f64.powf(x),
-                        interpolant.at(step, |p| p.magnitude_db, x),
-                    ),
+                let (frequency, decibels) = match bracket(step).and_then(|b| {
+                    let x = b.solve(phase, target)?;
+                    Some((
+                        10.0_f64.powf(x).clamp(previous.frequency, point.frequency),
+                        b.at(magnitude, x),
+                    ))
+                }) {
+                    Some(pair) => pair,
                     None => {
                         let alpha = (target - p0) / (p1 - p0);
                         (
@@ -1120,97 +1137,6 @@ impl StbAnalyzer {
             phase_margin: phase_margin.map(measured),
             dc_loop_gain: None,
         })
-    }
-}
-
-/// Samples a margin interpolant passes through.
-const MARGIN_STENCIL: usize = 6;
-
-/// A sampled loop's magnitude and phase against log-frequency, through up to
-/// [`MARGIN_STENCIL`] samples around a step, three either side where the
-/// sweep has them. A straight chord across a decade sweep's step costs half
-/// a decibel and two degrees at a crossing; through six samples a loop of
-/// three coincident poles reads its margins within 0.01 dB and 0.05° at
-/// five points a decade.
-struct MarginInterpolant<'a> {
-    points: &'a [BodePoint],
-}
-
-impl MarginInterpolant<'_> {
-    fn defined(point: &BodePoint) -> bool {
-        point.frequency > 0.0 && point.magnitude_db.is_some() && point.phase_deg.is_some()
-    }
-
-    /// The samples around step `index` (from sample `index` to the next),
-    /// inside the run of defined samples that holds the step.
-    fn stencil(&self, index: usize) -> std::ops::Range<usize> {
-        let mut first = index;
-        while first > 0 && Self::defined(&self.points[first - 1]) {
-            first -= 1;
-        }
-        let mut last = index + 2;
-        while last < self.points.len() && Self::defined(&self.points[last]) {
-            last += 1;
-        }
-        let start = index.saturating_sub(MARGIN_STENCIL / 2 - 1).max(first);
-        let end = (start + MARGIN_STENCIL).min(last);
-        (end.saturating_sub(MARGIN_STENCIL).max(first).min(index))..end
-    }
-
-    /// `ordinate` interpolated at log-frequency `x` by Lagrange's form.
-    fn at(&self, index: usize, ordinate: fn(&BodePoint) -> Option<Value>, x: Value) -> Value {
-        let nodes = &self.points[self.stencil(index)];
-        let mut total = 0.0;
-        for (i, node) in nodes.iter().enumerate() {
-            let mut term = ordinate(node).unwrap_or(Value::NAN);
-            let xi = node.frequency.log10();
-            for (j, other) in nodes.iter().enumerate() {
-                if i != j {
-                    let xj = other.frequency.log10();
-                    term *= (x - xj) / (xi - xj);
-                }
-            }
-            total += term;
-        }
-        total
-    }
-
-    /// The log-frequency inside step `index` where `ordinate` reaches
-    /// `target` on the interpolant, by bisection: the step's own samples
-    /// bracket the root, and the interpolant passes through them.
-    fn solve(
-        &self,
-        index: usize,
-        ordinate: fn(&BodePoint) -> Option<Value>,
-        target: Value,
-    ) -> Option<Value> {
-        let (mut lo, mut hi) = (
-            self.points[index].frequency.log10(),
-            self.points[index + 1].frequency.log10(),
-        );
-        if lo.is_nan() || hi.is_nan() || lo >= hi {
-            return None;
-        }
-        let value = |x: Value| self.at(index, ordinate, x) - target;
-        let (low, high) = (value(lo), value(hi));
-        if !(low.is_finite() && high.is_finite()) || low * high > 0.0 {
-            return None;
-        }
-        if low == 0.0 {
-            return Some(lo);
-        }
-        if high == 0.0 {
-            return Some(hi);
-        }
-        for _ in 0..80 {
-            let middle = 0.5 * (lo + hi);
-            if value(lo) * value(middle) <= 0.0 {
-                hi = middle;
-            } else {
-                lo = middle;
-            }
-        }
-        Some(0.5 * (lo + hi))
     }
 }
 

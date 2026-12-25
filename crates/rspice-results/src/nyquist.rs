@@ -188,8 +188,10 @@ pub fn loop_gain_traces<W: AsRef<RetainedWaveform>>(
     ))
 }
 
-/// Samples each margin interpolant passes through.
-const STENCIL_SAMPLES: usize = 6;
+// Keep standalone readers independent of the engine while sharing the
+// numerical policy used to measure and validate its stability margins.
+#[path = "../../rspice-core/src/analysis/stb/interpolation.rs"]
+mod interpolation;
 
 /// The most a gain margin read at five points a decade is off the loop's own,
 /// for a loop of three coincident poles: the interpolation's stated error.
@@ -810,77 +812,21 @@ impl MeasuredBranch {
         self.solve(&self.log_magnitude, index, 0.0)
     }
 
-    /// Solve `values(x) = target` inside step `index`, on the interpolant.
-    ///
-    /// Bisection rather than a formula because the interpolant is a cubic:
-    /// the root is bracketed by the step's own samples, which the interpolant
-    /// reproduces exactly, so bisection converges on it to the last bit and
-    /// cannot wander outside the step.
+    fn bracket(&self, index: usize) -> Option<interpolation::Bracket> {
+        interpolation::Bracket::new(index, self.len(), |i| {
+            self.log_magnitude[i]
+                .is_finite()
+                .then_some(self.log_frequency[i])
+        })
+    }
+
     fn solve(&self, values: &[f64], index: usize, target: f64) -> Option<f64> {
-        let (mut lo, mut hi) = (self.log_frequency[index], self.log_frequency[index + 1]);
-        // `>=` rather than `!(lo < hi)`: the two differ only on NaN, and
-        // `log_frequency` cannot hold one. `MeasuredBranch::new` admits a
-        // point only when `frequency > 0.0`, which NaN fails, so every entry
-        // here is `log10` of a positive number. The guard is about ordering
-        // alone — an unordered or empty bracket has no root to find.
-        if lo >= hi {
-            return None;
-        }
-        let at = |x: f64| self.interpolate(values, index, x) - target;
-        let (low_value, high_value) = (at(lo), at(hi));
-        if low_value == 0.0 {
-            return Some(lo);
-        }
-        if high_value == 0.0 {
-            return Some(hi);
-        }
-        if low_value * high_value > 0.0 {
-            return None;
-        }
-        for _ in 0..80 {
-            let middle = 0.5 * (lo + hi);
-            if at(lo) * at(middle) <= 0.0 {
-                hi = middle;
-            } else {
-                lo = middle;
-            }
-        }
-        Some(0.5 * (lo + hi))
+        self.bracket(index)?.solve(|i| values[i], target)
     }
 
-    /// `values` interpolated against log-frequency at `x`.
-    ///
-    /// Lagrange through up to six samples around step `index`, three either
-    /// side where the sweep has them. A decade sweep is coarse, five or ten
-    /// points per decade is normal, and a straight chord across one of its
-    /// steps costs half a dB and two degrees at a crossing; a cubic still
-    /// costs 0.04 dB and 0.2° at five points a decade. Through six samples a
-    /// loop of three coincident poles reads its margins within
-    /// [`MARGIN_ERROR_DECIBELS`] and [`MARGIN_ERROR_DEGREES`] at five points a
-    /// decade, wherever the sweep's samples fall, and within a hundredth of
-    /// those at ten.
     fn interpolate(&self, values: &[f64], index: usize, x: f64) -> f64 {
-        let (start, end) = self.stencil(index);
-        let (nodes, samples) = (&self.log_frequency[start..end], &values[start..end]);
-        let mut total = 0.0;
-        for (i, (&xi, &yi)) in nodes.iter().zip(samples).enumerate() {
-            let mut term = yi;
-            for (j, &xj) in nodes.iter().enumerate() {
-                if i != j {
-                    term *= (x - xj) / (xi - xj);
-                }
-            }
-            total += term;
-        }
-        total
-    }
-
-    /// Up to [`STENCIL_SAMPLES`] samples around step `index`, centred on the
-    /// step where the sweep allows and always containing it.
-    fn stencil(&self, index: usize) -> (usize, usize) {
-        let start = index.saturating_sub(STENCIL_SAMPLES / 2 - 1);
-        let end = (start + STENCIL_SAMPLES).min(self.len());
-        (end.saturating_sub(STENCIL_SAMPLES).min(index), end)
+        self.bracket(index)
+            .map_or(f64::NAN, |b| b.at(|i| values[i], x))
     }
 }
 
@@ -894,6 +840,17 @@ mod drawn_tests;
 mod tests {
     use super::*;
     use num_complex::Complex64;
+
+    #[test]
+    fn a_sparse_linear_sweep_cannot_extrapolate_a_negative_phase_margin() {
+        let frequency = [1.0, 2001.0, 4001.0, 6001.0, 8001.0, 10001.0];
+        let gain = frequency.map(|f| 2.0 / Complex64::new(1.0, f / 1000.0));
+        let curve =
+            NyquistData::from_arrays("L", &frequency, &gain.map(|g| g.re), &gain.map(|g| g.im));
+        let margin = curve.phase_margin().unwrap();
+        assert!((115.0..180.0).contains(&margin.value));
+        assert!((1.0..2001.0).contains(&margin.frequency));
+    }
 
     /// A log-spaced sweep of a closed-form loop gain, retained the way an STB
     /// run retains its contour: positive frequencies only, ascending.
