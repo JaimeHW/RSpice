@@ -2394,7 +2394,8 @@ impl Engine {
         if !circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty() {
             circuit.settle_capacitive_islands(matrix, solution, &[]);
         }
-        self.ensure_solved_dc_paths_to_ground(circuit, matrix, solution)
+        self.ensure_solved_dc_paths_to_ground(circuit, matrix, solution)?;
+        circuit.verify_dc_link_currents(solution, self.current_abstol())
     }
 
     pub(in crate::engine) fn ensure_solved_dc_paths_to_ground(

@@ -11,6 +11,83 @@ pub(crate) struct DcLinkGroups {
 }
 
 impl CircuitData {
+    /// Only families whose complete DC terminal currents are available
+    /// without advancing a device's state may participate in the audit.
+    fn has_dc_link_inventory(&self) -> bool {
+        !(Family::ALL.into_iter().any(|f| {
+            !matches!(
+                f,
+                Family::Resistor
+                    | Family::ResistorBranch
+                    | Family::VoltageSource
+                    | Family::CurrentSource
+                    | Family::Vcvs
+                    | Family::Vccs
+                    | Family::Cccs
+                    | Family::Ccvs
+                    | Family::BehavioralSource
+                    | Family::Diode
+                    | Family::Capacitor
+            ) && f.instance_count(self) != 0
+        }) || !self.behavioral_sources.has_smooth_physical_equations()
+            || self
+                .capacitors
+                .ic_branch_indices
+                .iter()
+                .any(Option::is_some))
+    }
+
+    /// Verify the external KCL of preselected strong links. The two
+    /// terminal voltages can round equal even when the current is real.
+    pub(crate) fn verify_dc_link_currents(
+        &self,
+        x: &[Value],
+        abstol: Value,
+    ) -> Result<(), SimulationError> {
+        let rb = &self.resistor_branches;
+        if rb.names.is_empty() || (self.diodes.devices.is_empty() && self.capacitors.is_empty()) {
+            return Ok(());
+        }
+        let links = rb
+            .node_pos
+            .iter()
+            .copied()
+            .zip(rb.node_neg.iter().copied())
+            .zip(&rb.resistances)
+            .filter_map(|((p, n), r)| {
+                (p != 0
+                    && n != 0
+                    && p != n
+                    && *r != 0.
+                    && x[p - 1].abs().max(x[n - 1].abs()) * Value::EPSILON > abstol * r.abs())
+                .then_some((p, n))
+            });
+        let mut links = links.peekable();
+        if links.peek().is_none() || !self.has_dc_link_inventory() {
+            return Ok(());
+        }
+        let mut group: Vec<_> = (0..=self.num_nodes()).collect();
+        for (p, n) in links {
+            let p = root(&mut group, p);
+            let n = root(&mut group, n);
+            group[p.max(n)] = p.min(n);
+        }
+        let mut watched = vec![false; group.len()];
+        for i in 1..group.len() {
+            let owner = root(&mut group, i);
+            group[i] = owner;
+            if owner != i {
+                watched[owner] = true;
+            }
+        }
+        DcLinkGroups {
+            group,
+            watched,
+            abstol,
+        }
+        .verify(self, x)
+    }
+
     /// Controlled and behavioral sources can exceed every independent
     /// source level. Only a memoryless circuit with the complete current
     /// inventory below may be re-solved without advancing any model state.
@@ -47,23 +124,7 @@ impl CircuitData {
                 candidates.push(i);
             }
         }
-        if candidates.is_empty()
-            || Family::ALL.into_iter().any(|f| {
-                !matches!(
-                    f,
-                    Family::Resistor
-                        | Family::ResistorBranch
-                        | Family::VoltageSource
-                        | Family::CurrentSource
-                        | Family::Vcvs
-                        | Family::Vccs
-                        | Family::Cccs
-                        | Family::Ccvs
-                        | Family::BehavioralSource
-                ) && f.instance_count(self) != 0
-            })
-            || !self.behavioral_sources.has_smooth_physical_equations()
-        {
+        if candidates.is_empty() || !self.has_dc_link_inventory() {
             return Ok(None);
         }
 
@@ -136,6 +197,14 @@ impl DcLinkGroups {
             for (k, &ordinal) in ordinals.iter().enumerate() {
                 add(p[k], n[k], branch(ordinal));
             }
+        }
+        for diode in &c.diodes.devices {
+            let (p, n) = (diode.node_anode, diode.node_cathode);
+            add(
+                p,
+                n,
+                diode.stamped_conduction_current(voltage(p) - voltage(n)),
+            );
         }
         let i = &c.current_sources;
         for (k, &amps) in i.dc_values.iter().enumerate() {
@@ -222,6 +291,40 @@ mod tests {
     use crate::engine::SimulationConfig;
     use crate::{Engine, Netlist};
     use std::sync::Arc;
+
+    #[test]
+    fn strong_links_keep_open_caps_and_reverse_junctions_at_their_dc_current() {
+        for r in ["1n", "10n", "1u", "100u"] {
+            for sign in [-1., 1.] {
+                for load in [
+                    "",
+                    "C1 b 0 1u",
+                    if sign > 0. { "D1 0 b dm" } else { "D1 b 0 dm" },
+                ] {
+                    let deck = Netlist::parse(&format!(
+                        "strong link\nV1 a 0 {sign}\nR1 a b {r}\n{load}\n.model dm D(Is=1n)\n.options gmin=0\n.end\n"
+                    )).unwrap();
+                    let engine = Engine::default().resolved_for_netlist(&deck);
+                    let expected = if load.starts_with('D') {
+                        1e-9 * sign
+                    } else {
+                        0.
+                    };
+                    for (_, point) in engine
+                        .run_dc_sweep(&deck, "V1", sign, 2. * sign, sign)
+                        .unwrap()
+                    {
+                        let v = point.branch_current_named("V1").unwrap();
+                        let link = point.try_dc_observable_named("I(R1)").unwrap();
+                        assert!(
+                            (v + expected).abs() <= 1e-12 && (link - expected).abs() <= 1e-12,
+                            "{load} R={r}: {v}, {link}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn ordinary_controlled_ladders_keep_the_nodal_pattern_and_one_solve() {
