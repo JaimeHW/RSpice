@@ -58,6 +58,11 @@ impl DigitalActiveParticipant for StandaloneInputs {
 }
 
 impl StandaloneExecution {
+    #[cfg(test)]
+    pub(super) fn end_hdl_step(&mut self, time: f64) -> Result<(), MixedSignalError> {
+        self.coordinator.end_hdl_step(time)
+    }
+
     pub(super) fn set_absdelta_expression_tolerance(&mut self, tolerance: f64) {
         self.coordinator
             .set_absdelta_expression_tolerance(tolerance);

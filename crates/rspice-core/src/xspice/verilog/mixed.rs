@@ -7040,6 +7040,87 @@ endmodule
     }
 
     #[test]
+    fn analog_edges_replay_each_active_round_and_monitors_publish_only_on_acceptance() {
+        // Two rising edges in separate Active rounds. The first reads
+        // data[2:1] = 0 before its NBA; a later NBA causes a second rise
+        // whose Active region sees data[2:1] = 2. The clock returns to 0.
+        let source = r#"module sample(p);
+            inout p; electrical p;
+            reg clk; reg [3:0] data;
+            real q;
+            initial begin
+                clk=0; data=0;
+                $monitor("clk=%b", clk);
+                #1 clk=1; data<=4'b0010;
+            end
+            always @(posedge clk) clk<=0;
+            always @(negedge clk) if (data[1]) begin clk<=1; data<=4'b0100; end
+            analog begin
+                @(initial_step) q=0.0;
+                @(posedge (clk & 1'b1)) q=10.0*q+1.0+data[2:1];
+                I(p)<+(V(p)-q)/1000;
+            end
+        endmodule"#;
+        for reverse in [false, true] {
+            let output = Arc::new(crate::config::HdlOutputCollector::new());
+            let mut host =
+                MixedSignalHost::compile(source, None, "sample", &[1], SchedulerLimits::default())
+                    .unwrap();
+            host.begin_analog_analysis(2).unwrap();
+            let mut coordinator = shared::MixedDigitalCoordinator::enroll(
+                std::slice::from_mut(&mut host),
+                &Default::default(),
+                &rspice_veriloga::NoPipelineControl,
+            )
+            .unwrap();
+            coordinator.test_schedule_and_output(reverse, output.clone());
+            host.standalone = Some(Box::new(StandaloneExecution::new(coordinator)));
+            host.start_digital_execution().unwrap();
+            begin(&mut host, 0);
+            current(&mut host);
+            host.accept_trial().unwrap();
+            host.standalone.as_mut().unwrap().end_hdl_step(0.0).unwrap();
+            assert_eq!(output.take().len(), 1);
+            let before = host.checkpoint().unwrap();
+            for replay in [false, true] {
+                if replay {
+                    host.restore(&before).unwrap();
+                }
+                for reject in [true, false] {
+                    begin(&mut host, 1);
+                    assert!(current(&mut host).abs() < 1e-12);
+                    assert_eq!(host.read_digital("clk").unwrap(), "0");
+                    assert_eq!(host.read_digital("data").unwrap(), "0100");
+                    assert_eq!(host.analog.variable_after_events("q"), Some(13.0));
+                    assert!(output.take().is_empty());
+                    if reject {
+                        host.reject_trial().unwrap();
+                        assert_eq!(host.read_digital("data").unwrap(), "0000");
+                        assert_eq!(
+                            host.analog.checkpoint_state().unwrap(),
+                            before.analog_checkpoint
+                        );
+                        assert!(output.take().is_empty());
+                    } else {
+                        host.accept_trial().unwrap();
+                        host.standalone
+                            .as_mut()
+                            .unwrap()
+                            .end_hdl_step(1e-9)
+                            .unwrap();
+                        let records = output.take();
+                        assert_eq!(records.len(), 1);
+                        assert_eq!(records[0].text, "clk=0\n");
+                    }
+                }
+                begin(&mut host, 2);
+                assert!((current(&mut host) - 13e-3).abs() < 1e-12);
+                host.accept_trial().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn standalone_restore_checks_solver_wiring_and_preserves_the_full_solution_bound() {
         use rspice_veriloga::device::VerifiedArtifact;
 

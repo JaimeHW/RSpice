@@ -738,6 +738,16 @@ impl MixedDigitalCoordinator {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn test_schedule_and_output(
+        &mut self,
+        reverse: bool,
+        sink: Arc<crate::config::HdlOutputCollector>,
+    ) {
+        self.digital.make_mut().set_reverse_active(reverse);
+        self.hdl_output = Some(sink);
+    }
+
     /// The run's HDL file options, which the analog instances share with
     /// the digital design.
     pub(crate) fn hdl_file_options(&self) -> &super::super::effects::files::HdlFileOptions {
