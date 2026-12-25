@@ -170,3 +170,40 @@ fn behavioral_resistor_policy_does_not_discard_a_model_sample() {
     let expected = seeded_values(1)[0];
     assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
 }
+
+#[test]
+fn resistor_copies_include_series_and_parallel_parasitics() {
+    for mult in [1, 3] {
+        for tol in [0, 2000] {
+            for (parasitic, conductance, cap) in [
+                ("Rser=1k", 1. / 2100., 0.),
+                ("Rpar=1k", 1. / 1100. + 1e-3, 0.),
+                ("Cpar=1u", 1. / 1100., 1e-6),
+            ] {
+                let deck = Netlist::parse(&format!(
+                    "nested copies\n.options DEVICE ZERORESISTANCETOL={tol}\n\
+                     V1 a 0 1 AC 1\nX1 a outer copies={mult}\n\
+                     .subckt outer a params: copies=1\nX2 a inner count={{copies}}\n.ends\n\
+                     .subckt inner p params: count=1\n\
+                     R1 p 0 1k TC1=0.01 DTEMP=10 {parasitic} M={{count}}\n.ends\n.end\n"
+                ))
+                .unwrap();
+                let engine = Engine::default();
+                let current = -(mult as f64) * conductance;
+                close(
+                    engine
+                        .run_dc_op(&deck)
+                        .unwrap()
+                        .branch_current_named("V1")
+                        .unwrap(),
+                    current,
+                );
+                let ac = engine.run_ac(&deck, &[1000.]).unwrap();
+                let index = ac[0].branch_names.iter().position(|n| n == "V1").unwrap();
+                let i = ac[0].branch_currents[index];
+                close(i.re, current);
+                close(i.im, -(mult as f64) * std::f64::consts::TAU * 1000. * cap);
+            }
+        }
+    }
+}

@@ -994,7 +994,10 @@ fn bind_passive_copy_counts(
         if index.is_multiple_of(256) {
             check_build_abort(abort)?;
         }
-        if let ElementKind::Capacitor {
+        if let ElementKind::Resistor {
+            instance_params, ..
+        }
+        | ElementKind::Capacitor {
             instance_params, ..
         }
         | ElementKind::Inductor {
