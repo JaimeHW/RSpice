@@ -607,7 +607,12 @@ impl PortNoiseLinearization {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            for factor in port.noise_factors(frequency, self.temperature) {
+            for factor in port
+                .noise_factors(frequency, self.temperature)
+                .map_err(|why| {
+                    SimulationError::Circuit(format!("{} at {frequency} Hz: {why}", port.name))
+                })?
+            {
                 let amplitude = (0..self.num_ports)
                     .map(|slot| {
                         let adjoint = &workspace.port_adjoint[slot * stride..(slot + 1) * stride];

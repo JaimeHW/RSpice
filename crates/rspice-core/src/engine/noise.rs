@@ -4088,7 +4088,9 @@ impl Engine {
                 if matches!(port.noise, crate::device::nport::NPortNoise::Off) {
                     continue;
                 }
-                let factors = port.noise_factors(freq, temperature);
+                let factors = port.noise_factors(freq, temperature).map_err(|why| {
+                    SimulationError::Circuit(format!("{} at {freq} Hz: {why}", port.name))
+                })?;
                 let transfer: Vec<Complex64> = port
                     .branches
                     .iter()

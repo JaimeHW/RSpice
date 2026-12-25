@@ -92,7 +92,7 @@ pub enum NPortNoise {
     Thermal { trise: f64 },
     /// A two-port's noise parameters from the file, read at their nearest
     /// point outside their band.
-    Parameters(Vec<noise::TwoPortNoise>),
+    Parameters(Vec<noise::InputCovariance>),
 }
 
 /// One N-port block in the circuit.
@@ -186,11 +186,10 @@ impl NPort {
                 ))
             }
             NPortNoise::Parameters(table) => {
-                let parameters = noise::parameters_at(table, frequency_hz)?;
-                Some(noise::from_parameters(
+                let covariance = noise::InputCovariance::at(table, frequency_hz)?;
+                Some(covariance.branch_rows(
                     &self.scattering(frequency_hz),
                     self.network.reference_ohms(),
-                    &parameters,
                 ))
             }
         }
@@ -198,38 +197,39 @@ impl NPort {
 
     /// Columns `l` whose `Σ l·lᴴ` is the noise correlation on the branch
     /// rows of all `m` copies, by a pivoted Cholesky factorisation that
-    /// drops what rounding leaves at or below zero; none when the block
-    /// adds no noise. Each column is one independent source's amplitudes.
-    pub fn noise_factors(&self, frequency_hz: f64, temperature_k: f64) -> Vec<Vec<Complex64>> {
-        let Some(mut a) = self.noise_correlation(frequency_hz, temperature_k) else {
-            return Vec::new();
+    /// checks the full residual before accepting a rank-deficient source.
+    pub fn noise_factors(
+        &self,
+        frequency_hz: f64,
+        temperature_k: f64,
+    ) -> Result<Vec<Vec<Complex64>>, &'static str> {
+        let Some(mut covariance) = self.noise_correlation(frequency_hz, temperature_k) else {
+            return if matches!(self.noise, NPortNoise::Off) {
+                Ok(Vec::new())
+            } else {
+                Err("missing N-port noise data")
+            };
         };
-        let n = self.ports();
-        for value in &mut a {
+        for value in &mut covariance {
             *value /= self.multiplicity;
         }
-        let largest = (0..n).map(|i| a[i * n + i].re).fold(0.0, f64::max);
-        let mut factors = Vec::with_capacity(n);
-        for _ in 0..n {
-            let Some(pivot) = (0..n).max_by(|&i, &j| a[i * n + i].re.total_cmp(&a[j * n + j].re))
-            else {
-                break;
-            };
-            let diagonal = a[pivot * n + pivot].re;
-            // A NaN diagonal stops the factorisation too.
-            if diagonal.partial_cmp(&(1e-12 * largest)) != Some(std::cmp::Ordering::Greater) {
-                break;
-            }
-            let root = diagonal.sqrt();
-            let column: Vec<Complex64> = (0..n).map(|i| a[i * n + pivot] / root).collect();
-            for i in 0..n {
-                for j in 0..n {
-                    a[i * n + j] -= column[i] * column[j].conj();
-                }
-            }
-            factors.push(column);
-        }
-        factors
+        // The passive projection holds singular values to 1 + 1e-12.
+        // Near a lossless direction I - S Sᴴ cancels, so account for
+        // that tolerance against kT, not against a vanishing residual.
+        let roundoff = if let NPortNoise::Thermal { trise } = self.noise {
+            let resistance = self
+                .network
+                .reference_ohms()
+                .iter()
+                .copied()
+                .fold(0.0, f64::max);
+            4e-12
+                * (4.0 * noise::BOLTZMANN * (temperature_k + trise).max(0.0) * resistance
+                    / self.multiplicity)
+        } else {
+            0.0
+        };
+        noise::factors(covariance, self.ports(), roundoff)
     }
 
     /// The branch-row coefficients for scattering matrix `s`: for row `k`,

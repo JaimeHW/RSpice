@@ -2754,7 +2754,7 @@ impl StationaryPortNoise for crate::device::nport::NPort {
         temperature: Value,
         visit: &mut dyn FnMut(&[Complex64]),
     ) -> Result<(), &'static str> {
-        for factor in self.noise_factors(frequency, temperature) {
+        for factor in self.noise_factors(frequency, temperature)? {
             visit(&factor);
         }
         Ok(())

@@ -16,7 +16,7 @@ use num_complex::Complex64;
 use rspice_core_base::numerics::vector_fitting::clip_singular_values;
 
 /// Boltzmann's constant, J/K.
-const BOLTZMANN: f64 = 1.380_649e-23;
+pub(super) const BOLTZMANN: f64 = 1.380_649e-23;
 /// The noise parameters' reference temperature, K.
 const T0: f64 = 290.0;
 
@@ -63,84 +63,243 @@ pub(super) fn thermal_passive(
     out
 }
 
-/// The branch-row noise correlation (V²/Hz, by rows) of a two-port with
-/// scattering matrix `s` and noise parameters `noise`, both at one frequency.
-pub fn from_parameters(
-    s: &[Complex64],
-    reference_ohms: &[f64],
-    noise: &TwoPortNoise,
-) -> Vec<Complex64> {
-    let zero = Complex64::new(0.0, 0.0);
-    let one = Complex64::new(1.0, 0.0);
-    let four_kt0 = 4.0 * BOLTZMANN * T0;
-    let y_opt = (one - noise.gamma_opt) / (one + noise.gamma_opt) / noise.reference_ohms;
-    let rn = noise.rn_ohms;
-    let cross = Complex64::new((noise.fmin - 1.0) / 2.0, 0.0) - y_opt.conj() * rn;
-    // ⟨[v; i]·[v; i]ᴴ⟩ of the input noise voltage and current.
-    let chain = [
-        [Complex64::new(rn, 0.0) * four_kt0, cross * four_kt0],
-        [
-            cross.conj() * four_kt0,
-            Complex64::new(rn * y_opt.norm_sqr(), 0.0) * four_kt0,
-        ],
-    ];
-    // The input sources seen as port noise waves: with the noiseless network
-    // behind them, c = M·[v; i].
-    let r1 = reference_ohms[0];
-    let scale = 1.0 / (2.0 * r1.sqrt());
-    let (s11, s21) = (s[0], s[2]);
-    let m = [
-        [(one - s11) * scale, -(one + s11) * r1 * scale],
-        [-s21 * scale, -s21 * r1 * scale],
-    ];
-    let mut waves = [[zero; 2]; 2];
-    for (i, row) in waves.iter_mut().enumerate() {
-        for (j, value) in row.iter_mut().enumerate() {
-            *value = (0..2)
-                .flat_map(|a| (0..2).map(move |b| (a, b)))
-                .map(|(a, b)| m[i][a] * chain[a][b] * m[j][b].conj())
-                .sum();
-        }
-    }
-    let mut out = vec![zero; 4];
-    for i in 0..2 {
-        for j in 0..2 {
-            out[i * 2 + j] = waves[i][j] * 4.0 * (reference_ohms[i] * reference_ohms[j]).sqrt();
-        }
-    }
-    out
+/// Hermitian input noise covariance divided by 4 k T0, with the same
+/// physical voltage/current coordinates for every Touchstone reference.
+/// Store only the independent entries. A convex combination is again PSD.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InputCovariance {
+    frequency_hz: f64,
+    vv: f64,
+    vi: Complex64,
+    ii: f64,
 }
 
-/// The parameters at `frequency_hz` from a table ascending in frequency:
-/// interpolated linearly inside it, its nearest end outside.
-pub fn parameters_at(table: &[TwoPortNoise], frequency_hz: f64) -> Option<TwoPortNoise> {
-    let first = table.first()?;
-    let last = table.last()?;
-    if frequency_hz <= first.frequency_hz {
-        return Some(*first);
+impl TryFrom<TwoPortNoise> for InputCovariance {
+    type Error = &'static str;
+
+    fn try_from(p: TwoPortNoise) -> Result<Self, Self::Error> {
+        if !p.frequency_hz.is_finite()
+            || p.frequency_hz < 0.0
+            || !p.fmin.is_finite()
+            || p.fmin < 1.0
+            || !p.rn_ohms.is_finite()
+            || p.rn_ohms < 0.0
+            || !p.reference_ohms.is_finite()
+            || p.reference_ohms <= 0.0
+            || !p.gamma_opt.norm().is_finite()
+            || p.gamma_opt.norm() > 1.0 + 1e-12
+        {
+            return Err("invalid two-port noise parameters");
+        }
+        let y = (1.0 - p.gamma_opt) / (1.0 + p.gamma_opt) / p.reference_ohms;
+        let vv = p.rn_ohms;
+        let vi = (p.fmin - 1.0) * 0.5 - y.conj() * vv;
+        let ii = vv * y.norm_sqr();
+        // Cauchy-Schwarz in physical units, before the network transform
+        // can hide an indefinite direction (e.g. at a transmission zero).
+        let bound = vv.sqrt() * ii.sqrt();
+        if !vi.norm().is_finite()
+            || !ii.is_finite()
+            || vi.norm() > bound * (1.0 + 64.0 * f64::EPSILON)
+        {
+            return Err("two-port input noise covariance is not finite and positive semidefinite");
+        }
+        Ok(Self {
+            frequency_hz: p.frequency_hz,
+            vv,
+            vi,
+            ii,
+        })
     }
-    if frequency_hz >= last.frequency_hz {
-        return Some(*last);
+}
+
+impl InputCovariance {
+    /// Interpolate the physical covariance, holding the nearest end outside.
+    pub(super) fn at(table: &[Self], frequency_hz: f64) -> Option<Self> {
+        let hi = table.partition_point(|p| p.frequency_hz <= frequency_hz);
+        if hi == 0 {
+            return table.first().copied();
+        }
+        let a = table[hi - 1];
+        if hi == table.len() || frequency_hz == a.frequency_hz {
+            return Some(a);
+        }
+        let b = table[hi];
+        let t = (frequency_hz - a.frequency_hz) / (b.frequency_hz - a.frequency_hz);
+        Some(Self {
+            frequency_hz,
+            vv: (1.0 - t) * a.vv + t * b.vv,
+            vi: (1.0 - t) * a.vi + t * b.vi,
+            ii: (1.0 - t) * a.ii + t * b.ii,
+        })
     }
-    let at = table
-        .partition_point(|p| p.frequency_hz <= frequency_hz)
-        .max(1)
-        - 1;
-    let (a, b) = (&table[at], &table[at + 1]);
-    let t = (frequency_hz - a.frequency_hz) / (b.frequency_hz - a.frequency_hz);
-    let lerp = |x: f64, y: f64| x + t * (y - x);
-    Some(TwoPortNoise {
-        frequency_hz,
-        fmin: lerp(a.fmin, b.fmin),
-        gamma_opt: a.gamma_opt + (b.gamma_opt - a.gamma_opt) * t,
-        rn_ohms: lerp(a.rn_ohms, b.rn_ohms),
-        reference_ohms: a.reference_ohms,
-    })
+
+    /// Apply the *evaluated* network once. The branch mapping is the
+    /// noise-wave transform with each row scaled by 2 sqrt(R_k).
+    pub(super) fn branch_rows(self, s: &[Complex64], reference_ohms: &[f64]) -> Vec<Complex64> {
+        let r1 = reference_ohms[0];
+        let forward = -s[2] * (reference_ohms[1].sqrt() / r1.sqrt());
+        let input = [1.0 - s[0], -(1.0 + s[0]) * r1];
+        let output = [forward, forward * r1];
+        let covariance = |a: [Complex64; 2], b: [Complex64; 2]| {
+            ((a[0] * self.vv + a[1] * self.vi.conj()) * b[0].conj()
+                + (a[0] * self.vi + a[1] * self.ii) * b[1].conj())
+                * (4.0 * BOLTZMANN * T0)
+        };
+        let cross = covariance(input, output);
+        vec![
+            covariance(input, input),
+            cross,
+            cross.conj(),
+            covariance(output, output),
+        ]
+    }
+}
+
+/// Pivoted Cholesky, retaining the complete residual A - Σ l lᴴ. A small
+/// largest diagonal is only a stopping criterion. A negative diagonal or
+/// nonzero off-diagonal left behind can still disprove semidefiniteness.
+pub(super) fn factors(
+    mut covariance: Vec<Complex64>,
+    n: usize,
+    roundoff: f64,
+) -> Result<Vec<Vec<Complex64>>, &'static str> {
+    const INVALID: &str = "invalid N-port noise covariance (expected a finite Hermitian positive semidefinite matrix)";
+    if n == 0
+        || covariance.len() != n.saturating_mul(n)
+        || !roundoff.is_finite()
+        || covariance
+            .iter()
+            .any(|x| !x.re.is_finite() || !x.im.is_finite())
+    {
+        return Err(INVALID);
+    }
+    let largest = (0..n).map(|i| covariance[i * n + i].re).fold(0.0, f64::max);
+    let tolerance = 64.0 * n as f64 * f64::EPSILON * largest;
+    let mut factors = Vec::with_capacity(n);
+    for _ in 0..n {
+        let pivot = (0..n)
+            .max_by(|&i, &j| {
+                covariance[i * n + i]
+                    .re
+                    .total_cmp(&covariance[j * n + j].re)
+            })
+            .ok_or(INVALID)?;
+        let diagonal = covariance[pivot * n + pivot].re;
+        if diagonal <= tolerance {
+            break;
+        }
+        let root = diagonal.sqrt();
+        let column: Vec<Complex64> = (0..n).map(|i| covariance[i * n + pivot] / root).collect();
+        for i in 0..n {
+            for j in 0..n {
+                covariance[i * n + j] -= column[i] * column[j].conj();
+            }
+        }
+        factors.push(column);
+    }
+    // The full residual also checks Hermitian symmetry and reconstruction
+    // after early termination, without a second cubic matrix product.
+    let bound = tolerance.max(roundoff);
+    if covariance
+        .iter()
+        .any(|x| !x.re.is_finite() || !x.im.is_finite() || x.norm() > bound)
+    {
+        return Err(INVALID);
+    }
+    Ok(factors)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parameter(gamma_opt: Complex64, reference_ohms: f64) -> TwoPortNoise {
+        TwoPortNoise {
+            frequency_hz: 1e9,
+            fmin: 1.08,
+            gamma_opt,
+            rn_ohms: 5.0,
+            reference_ohms,
+        }
+    }
+
+    #[test]
+    fn physical_interpolation_preserves_resistance_and_reconstructs_unequal_ports() {
+        let a = parameter(Complex64::new(-0.3, 0.4), 25.);
+        let b = TwoPortNoise {
+            frequency_hz: 2e9,
+            ..parameter(Complex64::new(0.25, -0.15), 75.)
+        };
+        let table = [a, b].map(|p| InputCovariance::try_from(p).unwrap());
+        let mid = InputCovariance::at(&table, 1.5e9).unwrap();
+        assert_eq!(mid.vv, 5.);
+        assert_eq!(mid.vi, (table[0].vi + table[1].vi) * 0.5);
+        assert_eq!(mid.ii, (table[0].ii + table[1].ii) * 0.5);
+        assert_eq!(InputCovariance::at(&table, 0.).unwrap(), table[0]);
+        assert_eq!(InputCovariance::at(&table, 1e10).unwrap(), table[1]);
+        let s = [
+            Complex64::new(0.2, -0.5),
+            Complex64::ZERO,
+            Complex64::new(-0.4, 0.6),
+            Complex64::ZERO,
+        ];
+        let r = [30., 90.];
+        let matrix = mid.branch_rows(&s, &r);
+        let l = factors(matrix.clone(), 2, 0.).unwrap();
+        assert_eq!(l.len(), 2);
+        // Invert the branch mapping on each independent noise source.
+        // The recovered input voltage noise must equal 4 k T0 Rn.
+        let rn = l
+            .iter()
+            .map(|col| {
+                let v = (col[0] - (1.0 + s[0]) * (r[0] / r[1]).sqrt() * col[1] / s[2]) * 0.5;
+                v.norm_sqr()
+            })
+            .sum::<f64>()
+            / (4.0 * BOLTZMANN * T0);
+        assert!((rn - 5.0).abs() < 1e-12, "recovered Rn = {rn}");
+        for i in 0..2 {
+            for j in 0..2 {
+                let rebuilt: Complex64 = l.iter().map(|col| col[i] * col[j].conj()).sum();
+                assert!((rebuilt - matrix[i * 2 + j]).norm() < 1e-32);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_indefinite_endpoints_independently_of_the_network() {
+        let mut p = parameter(Complex64::ZERO, 50.0);
+        p.fmin = 1.4;
+        assert!(InputCovariance::try_from(p).is_ok(), "rank-one covariance");
+        p.fmin += 1e-6;
+        assert!(InputCovariance::try_from(p).is_err());
+        p.fmin = 1.0;
+        p.gamma_opt = Complex64::new(-1.0, 0.0);
+        assert!(InputCovariance::try_from(p).is_err());
+        p.gamma_opt = Complex64::ZERO;
+        p.rn_ohms = f64::NAN;
+        assert!(InputCovariance::try_from(p).is_err());
+    }
+
+    #[test]
+    fn covariance_residual_is_checked_even_on_early_termination() {
+        let matrix = |d, b, c| [1.0, b, c, d].map(Complex64::from).to_vec();
+        assert_eq!(
+            factors(matrix(1.0 + f64::EPSILON, 1., 1.), 2, 0.)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(factors(matrix(-1e-4, 0., 0.), 2, 0.).is_err());
+        assert!(factors(matrix(1., 0.3, 0.4), 2, 0.).is_err());
+        assert!(factors(matrix(0., f64::NAN, 0.), 2, 0.).is_err());
+        let mut residual = vec![Complex64::ZERO; 9];
+        residual[0] = Complex64::ONE;
+        residual[5] = Complex64::new(0., -0.1);
+        residual[7] = residual[5].conj();
+        assert!(factors(residual, 3, 0.).is_err());
+    }
 
     #[test]
     fn a_matched_load_is_a_resistor() {

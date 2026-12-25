@@ -6,7 +6,9 @@ use crate::abort_signal::AbortSignal;
 use crate::device::nport::{
     ClosedForm, DELAY_LINE_OHMS, DcExtrapolation, DelayLine, Equations, HfExtrapolation,
     Interpolation, NPort, NPortNoise, Network, NetworkData, RationalRealisation, TimeDomain,
-    closed_form::Pieces, noise::TwoPortNoise, time_domain::names,
+    closed_form::Pieces,
+    noise::{InputCovariance, TwoPortNoise},
+    time_domain::names,
 };
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
@@ -356,17 +358,25 @@ pub(crate) fn build_nport(
     if !has_gain && !settings.enforce_data_passivity {
         data.hold_dc_passive();
     }
-    let file_noise: Vec<TwoPortNoise> = match network.noise_parameters() {
+    let file_noise = match network.noise_parameters() {
         Ok(parameters) => parameters
             .into_iter()
-            .map(|p| TwoPortNoise {
-                frequency_hz: p.frequency_hz * settings.scale,
-                fmin: p.fmin,
-                gamma_opt: p.gamma_opt,
-                rn_ohms: p.rn_ohms,
-                reference_ohms: p.reference_ohms,
+            .map(|p| {
+                InputCovariance::try_from(TwoPortNoise {
+                    frequency_hz: p.frequency_hz * settings.scale,
+                    fmin: p.fmin,
+                    gamma_opt: p.gamma_opt,
+                    rn_ohms: p.rn_ohms,
+                    reference_ohms: p.reference_ohms,
+                })
+                .map_err(|why| {
+                    refuse(format!(
+                        "'{shown}' at {}: {why}",
+                        frequency_text(p.frequency_hz * settings.scale)
+                    ))
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, _>>()?,
         Err(error) => return Err(refuse(format!("'{shown}': {error}"))),
     };
     let noise = if !settings.noisy {
