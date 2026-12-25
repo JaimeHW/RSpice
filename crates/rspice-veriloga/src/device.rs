@@ -66,6 +66,192 @@ use crate::vm::{CURRENT_PAIR_GROUND, Shared, Vm, VmAcceptedCheckpoint, VmContext
 use crate::vm::{terminal_pair_current_endpoints, terminal_pair_current_len};
 use smol_str::SmolStr;
 
+/// Bytecode slot indices only. Accepted values, origins, and histories belong
+/// to the individual instance, including when it reuses a checked artifact.
+#[derive(Debug)]
+struct RuntimeStateLayout {
+    max_state: Option<usize>,
+    max_delay_buffer: Option<usize>,
+    max_transition_filter: Option<usize>,
+    max_slew_filter: Option<usize>,
+    max_cross_detector: Option<usize>,
+    idtmod_slots: Box<[usize]>,
+}
+
+impl RuntimeStateLayout {
+    fn of(model: &CompiledModel) -> Self {
+        #[inline]
+        fn update_max(max_slot: &mut Option<usize>, idx: usize) {
+            *max_slot = Some(max_slot.map_or(idx, |prev| prev.max(idx)));
+        }
+
+        let mut idtmod_slots = std::collections::BTreeSet::new();
+        let mut max_state = None;
+        let mut max_delay_buffer = None;
+        let mut max_transition_filter = None;
+        let mut max_slew_filter = None;
+        let mut max_cross_detector = None;
+
+        let mut scan_program = |program: &crate::codegen::BytecodeProgram| {
+            for instruction in &program.instructions {
+                if let Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) =
+                    instruction
+                {
+                    idtmod_slots.insert(*slot);
+                }
+                match instruction {
+                    Instruction::DdtState(idx)
+                    | Instruction::IdtState(idx)
+                    | Instruction::IdtModState(idx)
+                    | Instruction::DdtDerivativeState(idx)
+                    | Instruction::IdtDerivativeState(idx)
+                    | Instruction::IdtModDerivativeState(idx)
+                    | Instruction::LimitState(idx)
+                    | Instruction::NamedLimiterPrevious(idx)
+                    | Instruction::NamedLimiterStore(idx) => update_max(&mut max_state, *idx),
+                    Instruction::AbsDelayState(idx)
+                    | Instruction::AbsDelayStateMax(idx)
+                    | Instruction::AbsDelayStateMixedDerivative(idx)
+                    | Instruction::AbsDelayStateDerivative(idx)
+                    | Instruction::AbsDelayStateMixedDerivativeMax(idx)
+                    | Instruction::AbsDelayStateDerivativeMax(idx) => {
+                        update_max(&mut max_delay_buffer, *idx)
+                    }
+                    Instruction::TransitionState(idx)
+                    | Instruction::TransitionStateDerivative(idx) => {
+                        update_max(&mut max_transition_filter, *idx)
+                    }
+                    Instruction::SlewState(idx) | Instruction::SlewStateDerivative(idx) => {
+                        update_max(&mut max_slew_filter, *idx)
+                    }
+                    Instruction::CrossState(idx)
+                    | Instruction::AboveState(idx)
+                    | Instruction::LastCrossingState(idx) => {
+                        update_max(&mut max_cross_detector, *idx)
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        fn scan_steps(
+            steps: &[crate::codegen::AssignmentStep],
+            scan_program: &mut impl FnMut(&crate::codegen::BytecodeProgram),
+        ) {
+            for step in steps {
+                match step {
+                    crate::codegen::AssignmentStep::Initialization { body, .. } => {
+                        scan_steps(body, scan_program)
+                    }
+                    crate::codegen::AssignmentStep::Task(task) => {
+                        task.expressions().for_each(&mut *scan_program)
+                    }
+                    crate::codegen::AssignmentStep::Assign(assignment) => {
+                        scan_program(&assignment.program);
+                    }
+                    crate::codegen::AssignmentStep::AssignIndexed { index, value, .. } => {
+                        scan_program(index);
+                        scan_program(value);
+                    }
+                    crate::codegen::AssignmentStep::Loop { condition, body } => {
+                        scan_program(condition);
+                        scan_steps(body, scan_program);
+                    }
+                }
+            }
+        }
+
+        for parameter in &model.parameters {
+            if let Some(program) = &parameter.default_program {
+                scan_program(program);
+            }
+        }
+
+        scan_steps(&model.assignment_steps, &mut scan_program);
+        scan_steps(&model.noise_assignment_steps, &mut scan_program);
+
+        for stamp in &model.stamp_programs {
+            if let Some(condition) = &stamp.static_condition {
+                scan_program(condition);
+            }
+            scan_program(&stamp.value_program);
+            if let Some(program) = &stamp.limiter_correction {
+                scan_program(program);
+            }
+            for jac in &stamp.jacobian_programs {
+                scan_program(&jac.program);
+            }
+            for jac in &stamp.reactive_jacobians {
+                scan_program(&jac.program);
+            }
+        }
+
+        for source in &model.noise_sources {
+            scan_program(&source.psd_program);
+            if let Some(program) = &source.exponent_program {
+                scan_program(program);
+            }
+            for injection in &source.injections {
+                scan_program(&injection.gain_program);
+            }
+        }
+
+        Self {
+            max_state,
+            max_delay_buffer,
+            max_transition_filter,
+            max_slew_filter,
+            max_cross_detector,
+            idtmod_slots: idtmod_slots.into_iter().collect(),
+        }
+    }
+
+    fn allocate(&self, context: &mut VmContext, model: &CompiledModel) -> Result<(), VmError> {
+        #[inline]
+        fn required_slot_count(label: &str, max_idx: usize) -> Result<usize, VmError> {
+            max_idx.checked_add(1).ok_or_else(|| {
+                VmError::NativeJit(format!(
+                    "native JIT {label} runtime state slot index {max_idx} cannot be represented; no interpreter fallback"
+                ))
+            })
+        }
+
+        for &slot in &self.idtmod_slots {
+            context.idtmod_origins.entry(slot).or_default();
+        }
+        if let Some(max_idx) = self.max_state {
+            context.allocate_states(required_slot_count("state-value", max_idx)?);
+        }
+        if let Some(max_idx) = self.max_delay_buffer {
+            context.allocate_delay_buffers(required_slot_count("delay-buffer", max_idx)?);
+        }
+        if let Some(max_idx) = self.max_transition_filter {
+            context.allocate_transition_filters(required_slot_count("transition-filter", max_idx)?);
+        }
+        for (slot, &tolerance) in model.transition_tolerances.iter().enumerate() {
+            let filter = context.transition_filters.get_mut(slot).ok_or_else(|| {
+                VmError::InvalidRuntimeOperation(format!(
+                    "missing transition filter {slot} for time_tol"
+                ))
+            })?;
+            if tolerance.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+                return Err(VmError::InvalidRuntimeOperation(format!(
+                    "invalid transition time_tol at slot {slot}"
+                )));
+            }
+            filter.set_time_tolerance(tolerance);
+        }
+        if let Some(max_idx) = self.max_slew_filter {
+            context.allocate_slew_filters(required_slot_count("slew-filter", max_idx)?);
+        }
+        if let Some(max_idx) = self.max_cross_detector {
+            context.allocate_cross_detectors(required_slot_count("cross-detector", max_idx)?);
+        }
+
+        Ok(())
+    }
+}
+
 /// Collision-resistant identity of every ordered runtime slot/table that a
 /// compiled native or browser image addresses by numeric index.
 ///
@@ -74,7 +260,7 @@ use smol_str::SmolStr;
 /// [`CompiledModel`].  Their exact order is therefore part of the executable
 /// ABI and must participate in cross-allocation cache reuse.
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CompiledModelLayoutIdentity(pub(crate) blake3::Hash);
 
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
@@ -3712,11 +3898,18 @@ impl VerilogADevice {
         context.lookup_tables = model.lookup_tables.clone().into();
         context.laplace_filters = model.laplace_filters.clone();
         context.zi_filters = model.zi_filters.clone();
-        Self::preallocate_vm_runtime_state(&mut context, &model)?;
+        facts
+            .runtime_layout(&model)
+            .allocate(&mut context, &model)?;
 
         #[cfg(feature = "native")]
         let native_model = match canonical_artifact {
-            Some(artifact) => Self::try_native_compile_with_canonical_ir(&model, artifact, control),
+            Some(artifact) => Self::try_native_compile_with_canonical_ir(
+                &model,
+                artifact,
+                facts.native_layout(&model),
+                control,
+            ),
             #[cfg(feature = "native-bytecode-contract-tests")]
             None => Self::try_native_compile(&model, control),
             #[cfg(not(feature = "native-bytecode-contract-tests"))]
@@ -3896,170 +4089,6 @@ impl VerilogADevice {
         Ok(())
     }
 
-    /// Preallocate interpreter runtime state vectors from bytecode instruction IDs.
-    ///
-    /// This avoids repeated dynamic growth during simulation hot paths and ensures
-    /// stateful operators have stable dedicated slots.
-    fn preallocate_vm_runtime_state(
-        context: &mut VmContext,
-        model: &CompiledModel,
-    ) -> Result<(), VmError> {
-        #[inline]
-        fn update_max(max_slot: &mut Option<usize>, idx: usize) {
-            *max_slot = Some(max_slot.map_or(idx, |prev| prev.max(idx)));
-        }
-
-        #[inline]
-        fn required_slot_count(label: &str, max_idx: usize) -> Result<usize, VmError> {
-            max_idx.checked_add(1).ok_or_else(|| {
-                VmError::NativeJit(format!(
-                    "native JIT {label} runtime state slot index {max_idx} cannot be represented; no interpreter fallback"
-                ))
-            })
-        }
-
-        let mut max_state = None;
-        let mut max_delay_buffer = None;
-        let mut max_transition_filter = None;
-        let mut max_slew_filter = None;
-        let mut max_cross_detector = None;
-
-        let mut scan_program = |program: &crate::codegen::BytecodeProgram| {
-            for instruction in &program.instructions {
-                if let Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) =
-                    instruction
-                {
-                    context.idtmod_origins.entry(*slot).or_default();
-                }
-                match instruction {
-                    Instruction::DdtState(idx)
-                    | Instruction::IdtState(idx)
-                    | Instruction::IdtModState(idx)
-                    | Instruction::DdtDerivativeState(idx)
-                    | Instruction::IdtDerivativeState(idx)
-                    | Instruction::IdtModDerivativeState(idx)
-                    | Instruction::LimitState(idx)
-                    | Instruction::NamedLimiterPrevious(idx)
-                    | Instruction::NamedLimiterStore(idx) => update_max(&mut max_state, *idx),
-                    Instruction::AbsDelayState(idx)
-                    | Instruction::AbsDelayStateMax(idx)
-                    | Instruction::AbsDelayStateMixedDerivative(idx)
-                    | Instruction::AbsDelayStateDerivative(idx)
-                    | Instruction::AbsDelayStateMixedDerivativeMax(idx)
-                    | Instruction::AbsDelayStateDerivativeMax(idx) => {
-                        update_max(&mut max_delay_buffer, *idx)
-                    }
-                    Instruction::TransitionState(idx)
-                    | Instruction::TransitionStateDerivative(idx) => {
-                        update_max(&mut max_transition_filter, *idx)
-                    }
-                    Instruction::SlewState(idx) | Instruction::SlewStateDerivative(idx) => {
-                        update_max(&mut max_slew_filter, *idx)
-                    }
-                    Instruction::CrossState(idx)
-                    | Instruction::AboveState(idx)
-                    | Instruction::LastCrossingState(idx) => {
-                        update_max(&mut max_cross_detector, *idx)
-                    }
-                    _ => {}
-                }
-            }
-        };
-
-        fn scan_steps(
-            steps: &[crate::codegen::AssignmentStep],
-            scan_program: &mut impl FnMut(&crate::codegen::BytecodeProgram),
-        ) {
-            for step in steps {
-                match step {
-                    crate::codegen::AssignmentStep::Initialization { body, .. } => {
-                        scan_steps(body, scan_program)
-                    }
-                    crate::codegen::AssignmentStep::Task(task) => {
-                        task.expressions().for_each(&mut *scan_program)
-                    }
-                    crate::codegen::AssignmentStep::Assign(assignment) => {
-                        scan_program(&assignment.program);
-                    }
-                    crate::codegen::AssignmentStep::AssignIndexed { index, value, .. } => {
-                        scan_program(index);
-                        scan_program(value);
-                    }
-                    crate::codegen::AssignmentStep::Loop { condition, body } => {
-                        scan_program(condition);
-                        scan_steps(body, scan_program);
-                    }
-                }
-            }
-        }
-
-        for parameter in &model.parameters {
-            if let Some(program) = &parameter.default_program {
-                scan_program(program);
-            }
-        }
-
-        scan_steps(&model.assignment_steps, &mut scan_program);
-        scan_steps(&model.noise_assignment_steps, &mut scan_program);
-
-        for stamp in &model.stamp_programs {
-            if let Some(condition) = &stamp.static_condition {
-                scan_program(condition);
-            }
-            scan_program(&stamp.value_program);
-            if let Some(program) = &stamp.limiter_correction {
-                scan_program(program);
-            }
-            for jac in &stamp.jacobian_programs {
-                scan_program(&jac.program);
-            }
-            for jac in &stamp.reactive_jacobians {
-                scan_program(&jac.program);
-            }
-        }
-
-        for source in &model.noise_sources {
-            scan_program(&source.psd_program);
-            if let Some(program) = &source.exponent_program {
-                scan_program(program);
-            }
-            for injection in &source.injections {
-                scan_program(&injection.gain_program);
-            }
-        }
-
-        if let Some(max_idx) = max_state {
-            context.allocate_states(required_slot_count("state-value", max_idx)?);
-        }
-        if let Some(max_idx) = max_delay_buffer {
-            context.allocate_delay_buffers(required_slot_count("delay-buffer", max_idx)?);
-        }
-        if let Some(max_idx) = max_transition_filter {
-            context.allocate_transition_filters(required_slot_count("transition-filter", max_idx)?);
-        }
-        for (slot, &tolerance) in model.transition_tolerances.iter().enumerate() {
-            let filter = context.transition_filters.get_mut(slot).ok_or_else(|| {
-                VmError::InvalidRuntimeOperation(format!(
-                    "missing transition filter {slot} for time_tol"
-                ))
-            })?;
-            if tolerance.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
-                return Err(VmError::InvalidRuntimeOperation(format!(
-                    "invalid transition time_tol at slot {slot}"
-                )));
-            }
-            filter.set_time_tolerance(tolerance);
-        }
-        if let Some(max_idx) = max_slew_filter {
-            context.allocate_slew_filters(required_slot_count("slew-filter", max_idx)?);
-        }
-        if let Some(max_idx) = max_cross_detector {
-            context.allocate_cross_detectors(required_slot_count("cross-detector", max_idx)?);
-        }
-
-        Ok(())
-    }
-
     /// Native construction requires the authoritative canonical artifact.
     #[cfg(all(feature = "native", not(feature = "native-bytecode-contract-tests")))]
     fn missing_canonical_ir_native_error() -> VmError {
@@ -4115,6 +4144,7 @@ impl VerilogADevice {
     fn try_native_compile_with_canonical_ir(
         model: &std::sync::Arc<CompiledModel>,
         artifact: &CanonicalIrArtifact,
+        layout: CompiledModelLayoutIdentity,
         control: &dyn crate::PipelineControl,
     ) -> Result<std::sync::Arc<NativeModel>, VmError> {
         let cache_key = NativeCompileCacheKey::CanonicalMir {
@@ -4122,7 +4152,7 @@ impl VerilogADevice {
             mir_digest: artifact.mir_digest.clone(),
             source_digest: model.source_digest.clone(),
             module: model.name.clone(),
-            layout: compiled_model_layout_identity(model).0,
+            layout: layout.0,
         };
         Self::try_native_compile_cached(model, cache_key, control, |model, key| {
             crate::native::evaluation_image(model, artifact, key)
@@ -14688,6 +14718,53 @@ endmodule
         );
     }
 
+    #[test]
+    fn shared_slot_layout_keeps_parameters_and_history_per_instance() {
+        let source = r#"
+`include "disciplines.vams"
+module shared_states(p, n);
+    inout p, n;
+    electrical p, n;
+    parameter real scale = 1;
+    analog I(p,n) <+ scale * ddt(V(p,n));
+endmodule
+"#;
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        let model = Arc::new(report.model);
+        let artifact = VerifiedArtifact::verify(report.canonical_ir).unwrap();
+        let make = |scale| {
+            VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+                "X",
+                Arc::clone(&model),
+                Some(&artifact),
+                &[1, 0],
+                &[("scale", scale)],
+                Default::default(),
+                &crate::NoPipelineControl,
+            )
+            .unwrap()
+        };
+        let mut first = make(2.0);
+        assert!(!first.context.state_values.is_empty());
+        let initial = first.context.state_values.clone();
+        first.context.state_values[0] = 42.0;
+        let second = make(3.0);
+        assert!(std::ptr::eq(
+            first.facts.runtime_layout(&model),
+            second.facts.runtime_layout(&model)
+        ));
+        assert_eq!(second.context.state_values, initial);
+        assert_eq!(first.context.state_values[0], 42.0);
+        assert_ne!(first.context.parameters, second.context.parameters);
+        #[cfg(feature = "native")]
+        assert_eq!(
+            second.facts.native_layout(&model),
+            super::compiled_model_layout_identity(&model)
+        );
+    }
+
     /// A parameter specialization is another model, with a layout of its own.
     /// Its instances answer from facts found in it, not from those of the
     /// model it was made from.
@@ -15027,7 +15104,8 @@ endmodule
         context.lookup_tables = model.lookup_tables.clone().into();
         context.laplace_filters = model.laplace_filters.clone();
         context.zi_filters = model.zi_filters.clone();
-        VerilogADevice::preallocate_vm_runtime_state(&mut context, &model)
+        RuntimeStateLayout::of(&model)
+            .allocate(&mut context, &model)
             .expect("native test model runtime state preallocates");
 
         // Exactly what `try_new` would decide here: this helper builds a
@@ -15818,10 +15896,24 @@ endmodule
             injections: Vec::new(),
         });
 
+        model.stamp_programs[0].value_program.instructions.extend([
+            Instruction::IdtModState(4),
+            Instruction::IdtModDerivativeState(4),
+            Instruction::IdtModState(1),
+        ]);
+        let layout = RuntimeStateLayout::of(&model);
+        assert_eq!(layout.idtmod_slots.as_ref(), &[1, 4]);
         let mut context = VmContext::with_internal_nodes(model.num_terminals, model.internal_nodes);
-        VerilogADevice::preallocate_vm_runtime_state(&mut context, &model)
+        layout
+            .allocate(&mut context, &model)
             .expect("stateful test model runtime state preallocates");
 
+        assert_eq!(context.idtmod_origins.len(), 2);
+        context.idtmod_origins.clear();
+        let mut another = VmContext::with_internal_nodes(model.num_terminals, model.internal_nodes);
+        layout.allocate(&mut another, &model).unwrap();
+        assert_eq!(another.idtmod_origins.len(), 2);
+        assert!(context.idtmod_origins.is_empty());
         assert_eq!(context.state_values.len(), 9);
         assert_eq!(context.state_values_prev.len(), 9);
         assert_eq!(context.state_initialized.len(), 9);
@@ -15849,7 +15941,8 @@ endmodule
             .push(Instruction::TransitionState(usize::MAX));
 
         let mut context = VmContext::with_internal_nodes(model.num_terminals, model.internal_nodes);
-        let err = VerilogADevice::preallocate_vm_runtime_state(&mut context, &model)
+        let err = RuntimeStateLayout::of(&model)
+            .allocate(&mut context, &model)
             .expect_err("overflowing runtime state slot must hard-fail");
 
         assert_native_hard_fail(err, "transition-filter runtime state slot");

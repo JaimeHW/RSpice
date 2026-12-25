@@ -25,6 +25,9 @@ pub(super) struct ModelFacts {
     pub(super) bound_step_slot: Option<usize>,
     /// The variable `$discontinuity` writes.
     pub(super) discontinuity_slot: Option<usize>,
+    runtime_layout: OnceLock<super::RuntimeStateLayout>,
+    #[cfg(feature = "native")]
+    native_layout: OnceLock<super::CompiledModelLayoutIdentity>,
     /// The first variable of each name.
     variable_slots: OnceLock<HashMap<SmolStr, usize>>,
     equation_live_variables: OnceLock<Box<[bool]>>,
@@ -46,6 +49,9 @@ impl ModelFacts {
             has_initialization: model.has_initialization(),
             bound_step_slot: slot("$bound_step"),
             discontinuity_slot: slot("$discontinuity"),
+            runtime_layout: OnceLock::new(),
+            #[cfg(feature = "native")]
+            native_layout: OnceLock::new(),
             variable_slots: OnceLock::new(),
             equation_live_variables: OnceLock::new(),
             named_limiter_slots: OnceLock::new(),
@@ -60,6 +66,23 @@ impl ModelFacts {
             )))]
             noise_gain_live_variables: OnceLock::new(),
         })
+    }
+
+    /// Only the same live model and verified artifact share these facts.
+    /// Leave the scans behind the constructor's validation checks.
+    pub(super) fn runtime_layout(&self, model: &CompiledModel) -> &super::RuntimeStateLayout {
+        self.runtime_layout
+            .get_or_init(|| super::RuntimeStateLayout::of(model))
+    }
+
+    #[cfg(feature = "native")]
+    pub(super) fn native_layout(
+        &self,
+        model: &CompiledModel,
+    ) -> super::CompiledModelLayoutIdentity {
+        *self
+            .native_layout
+            .get_or_init(|| super::compiled_model_layout_identity(model))
     }
 
     /// The slot of the variable called `name`.

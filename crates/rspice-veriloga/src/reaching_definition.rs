@@ -35,7 +35,7 @@
 //!
 //! * A snapshot is an ordinary [`VarDef`], so the VM, the three JITs and the
 //!   fused stamp kernels consume one bytecode with no per-backend case, and
-//!   `NativeRequiredStorage`/`preallocate_vm_runtime_state` size it by counting
+//!   `NativeRequiredStorage`/`RuntimeStateLayout` size it by counting
 //!   variables exactly as they already do.
 //! * The splice happens *before* `build_shadow_assignments`, so forward-mode AD
 //!   differentiates the copy like any other assignment and the snapshot's
