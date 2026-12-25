@@ -29,7 +29,6 @@ use crate::jit::value_cache::{native_op_hash, native_ops_are_codegen_identical};
 use crate::jit::{JitError, JitResult};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 
 mod register_scan;
@@ -43,26 +42,6 @@ use register_scan::{
 
 const MODEL: &str = "native-ssa";
 
-/// Hash a value through its `Debug` rendering.
-///
-/// Used for the few key components that are exhaustively enumerated but not
-/// `Hash` — effect sets, value types, terminators. Their `Debug` output is
-/// derived and therefore total: two values render the same string exactly when
-/// they are equal.
-fn hash_debug<H: Hasher>(value: &impl Debug, hasher: &mut H) {
-    use std::fmt::Write as _;
-
-    struct HashWriter<'a, H: Hasher>(&'a mut H);
-
-    impl<H: Hasher> std::fmt::Write for HashWriter<'_, H> {
-        fn write_str(&mut self, value: &str) -> std::fmt::Result {
-            self.0.write(value.as_bytes());
-            Ok(())
-        }
-    }
-
-    write!(&mut HashWriter(hasher), "{value:?};").expect("hash writer cannot fail");
-}
 pub(crate) const INLINE_DYNAMIC_LOWER_ABS_LIMIT: i64 = 1_i64 << 51;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,7 +62,7 @@ impl ValueId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ValueType {
     F64,
 }
@@ -125,7 +104,7 @@ impl BlockParameter {
 }
 
 /// One control-flow edge and the arguments it binds to its target's parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Edge {
     target: BlockId,
     arguments: Box<[ValueId]>,
@@ -150,7 +129,7 @@ impl Edge {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Terminator {
     Return(ValueId),
     Jump(Edge),
@@ -217,7 +196,7 @@ impl Terminator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Effects(u16);
 
 impl Effects {
@@ -1036,13 +1015,13 @@ impl Program {
             block.id.hash(hasher);
             for parameter in &self.block_parameters[block.parameter_start..block.parameter_end] {
                 parameter.value.hash(hasher);
-                hash_debug(&parameter.value_type, hasher);
+                parameter.value_type.hash(hasher);
             }
-            hash_debug(&block.terminator, hasher);
+            block.terminator.hash(hasher);
             for instruction in &self.instructions[block.instruction_start..block.instruction_end] {
                 instruction.result.hash(hasher);
-                hash_debug(&instruction.value_type, hasher);
-                hash_debug(&instruction.effects, hasher);
+                instruction.value_type.hash(hasher);
+                instruction.effects.hash(hasher);
                 native_op_hash(
                     instruction.op,
                     instruction.operands.iter().map(|operand| operand.index()),
