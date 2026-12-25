@@ -21,11 +21,39 @@ impl VoltageSources {
 /// resolves a 100 kHz source every 0.247 us, independent of TSTEP.
 const SINE_CHORD_TOLERANCE: Value = 3e-3;
 
+/// One decaying term. A double exponential may have two onsets at a
+/// single breakpoint. Both curvatures matter, even when their values
+/// cancel at that clock and again at the other end of a proposed step.
+struct Decay {
+    start: Value,
+    tau: Value,
+}
+
+impl Decay {
+    #[inline]
+    fn limit(&self, time: Value, maximum: Value) -> Value {
+        let elapsed = time - self.start;
+        if elapsed < 0.0 || elapsed >= 38.0 * self.tau {
+            // The breakpoint owns the approach. After 38 time constants
+            // less than half a binary64 epsilon of the original span remains.
+            return maximum;
+        }
+        // For a step h in units of tau the chord error is bounded by
+        // exp(-x) h²/8 at age x. Grow h from 0.04 along a quadratic below
+        // 0.04 exp(x/2). This bounds the error by 0.0002 of the span
+        // without evaluating an exponential or spending tiny steps on a tail.
+        let age = elapsed / self.tau;
+        let step = self.tau * (0.04 + age * (0.02 + 0.002 * age));
+        maximum.min(step.max(time.next_up() - time))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SourceStepLimits {
     /// The bound from tones that are present throughout the run.
     continuous: Option<Value>,
     delayed: Vec<(Value, Value)>,
+    decays: Vec<Decay>,
 }
 
 impl SourceStepLimits {
@@ -70,6 +98,21 @@ impl SourceStepLimits {
                     self.tone(tone.amplitude, tone.frequency, source.delay);
                 }
             }
+            SourceSpec::Exp {
+                v1,
+                v2,
+                td1,
+                tau1,
+                td2,
+                tau2,
+            } if v1 != v2 => {
+                let (rise, rise_tau, fall, fall_tau) =
+                    VoltageSources::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
+                if rise != fall || rise_tau != fall_tau {
+                    self.decay(rise, rise_tau);
+                    self.decay(fall, fall_tau);
+                }
+            }
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,
@@ -90,6 +133,14 @@ impl SourceStepLimits {
         }
     }
 
+    fn decay(&mut self, start: Value, tau: Value) {
+        // An ideal edge needs its breakpoint alone. Infinite fields mean
+        // that the source never makes that transition.
+        if start.is_finite() && tau.is_finite() && tau > 0.0 {
+            self.decays.push(Decay { start, tau });
+        }
+    }
+
     fn tone(&mut self, amplitude: Value, frequency: Value, delay: Value) {
         if amplitude == 0.0 || !frequency.is_finite() || frequency <= 0.0 {
             return;
@@ -105,13 +156,16 @@ impl SourceStepLimits {
     #[inline]
     pub(crate) fn limit(&self, time: Value, maximum: Value) -> Value {
         let start = self.continuous.map_or(maximum, |bound| maximum.min(bound));
-        self.delayed.iter().fold(start, |bound, &(delay, step)| {
+        let bound = self.delayed.iter().fold(start, |bound, &(delay, step)| {
             if time >= delay {
                 bound.min(step)
             } else {
                 bound
             }
-        })
+        });
+        self.decays
+            .iter()
+            .fold(bound, |bound, decay| decay.limit(time, bound))
     }
 }
 
@@ -119,6 +173,70 @@ impl SourceStepLimits {
 mod tests {
     use super::*;
     use crate::config::SpiceDialect;
+
+    #[test]
+    fn exponential_limits_start_at_each_resolved_edge_and_expire_locally() {
+        let context = |dialect| {
+            Some(VoltageSources::stateless_preview_context(
+                0.1,
+                100.0,
+                crate::netlist::SourceRules::from(dialect),
+            ))
+        };
+        let spec = SourceSpec::Exp {
+            v1: 1.0,
+            v2: -1.0,
+            td1: 1.0,
+            tau1: 0.0,
+            td2: 10.0,
+            tau2: 0.01,
+        };
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            let mut limits = SourceStepLimits::default();
+            limits.include(&spec, context(dialect));
+            assert_eq!(limits.limit(0.0, 1.0), 1.0);
+            let expected = if dialect == SpiceDialect::Ngspice {
+                0.004
+            } else {
+                1.0
+            };
+            assert_eq!(limits.limit(1.0, 1.0), expected);
+            assert_eq!(limits.limit(10.0, 1.0), 0.0004);
+            assert_eq!(limits.limit(11.0, 1.0), 1.0);
+            assert_eq!(limits.limit(10.0, 1.0), 0.0004);
+        }
+    }
+
+    #[test]
+    fn coincident_exponential_edges_keep_both_rates_and_preserve_pulse_area() {
+        let mut limits = SourceStepLimits::default();
+        let spec = SourceSpec::Exp {
+            v1: 0.0,
+            v2: 1.0,
+            td1: 3.0,
+            tau1: 0.001,
+            td2: 3.0,
+            tau2: 1.0,
+        };
+        limits.include(&spec, None);
+        let mut t = 3.0;
+        let mut area = 0.0;
+        let mut count = 0;
+        let value = |t| VoltageSources::evaluate_source_at_time_with_context(&spec, t, None);
+        while t < 41.0 {
+            let step = limits.limit(t, 1e3);
+            area += 0.5 * (value(t) + value(t + step)) * step;
+            t += step;
+            count += 1;
+            assert!(count < 400);
+        }
+        assert!((area - 0.999).abs() < 0.001, "area {area}");
+        assert_eq!(limits.limit(t, 1e3), 1e3);
+    }
 
     #[test]
     fn source_limits_follow_wrapped_current_and_voltage_on_retries() {
