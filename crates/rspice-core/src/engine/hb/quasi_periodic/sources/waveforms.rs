@@ -1,14 +1,6 @@
 //! Continuous Fourier pulse/PWL coefficients and independent modulation phases.
 use super::*;
 
-fn angle(tuple: &[i32], phases: &[Value]) -> Value {
-    tuple
-        .iter()
-        .zip(phases)
-        .map(|(k, phase)| *k as Value * phase)
-        .sum()
-}
-
 impl Projector<'_> {
     pub(super) fn pulse(&mut self, spec: &SourceSpec) -> Result<Vec<Complex64>, SimulationError> {
         let SourceSpec::Pulse { v1, v2, period, .. } = spec else {
@@ -207,23 +199,55 @@ impl Projector<'_> {
         }
         let carrier = self.tuple(fc)?;
         let modulation = self.tuple(fm)?;
-        let mut samples = Vec::with_capacity(self.grid.sample_count());
-        for index in 0..self.grid.sample_count() {
-            if index.is_multiple_of(64) {
-                check_abort(self.abort)?;
+        // Project the continuous source, never its values on the retained
+        // lattice. Unretained FM bands otherwise fold back onto the carrier.
+        use std::f64::consts::FRAC_PI_2;
+        let mut spectrum = self.constant(offset)?;
+        let mut tuple = carrier.clone();
+        let mut add = |n: i32, level: Value, phase: Value| -> Result<bool, SimulationError> {
+            for ((k, c), m) in tuple.iter_mut().zip(&carrier).zip(&modulation) {
+                let Ok(value) = i32::try_from(i64::from(*c) + i64::from(n) * i64::from(*m)) else {
+                    return Ok(false);
+                };
+                *k = value;
             }
-            let phases = self.grid.phases(index).unwrap();
-            let ac = angle(&carrier, &phases) + phase_c;
-            let am = angle(&modulation, &phases) + phase_m;
-            let value = if let Some(mdi) = modulation_index {
-                offset + amplitude * (ac + mdi * am.sin()).sin()
-            } else {
-                offset + (envelope_offset + amplitude * am.sin()) * ac.sin()
-            };
-            samples.push(Complex64::new(value, 0.0));
+            if self.grid.index_of(&tuple).is_none() {
+                return Ok(false);
+            }
+            self.add_cosine(&mut spectrum, &tuple, level, phase)?;
+            Ok(true)
+        };
+        if let Some(index) = modulation_index {
+            // Jacobi-Anger expansion. Compute J_n once for each conjugate
+            // pair of modulation orders. Each ray leaves the box only once.
+            add(0, amplitude * libm::jn(0, index), phase_c - FRAC_PI_2)?;
+            for n in 1..=i32::MAX {
+                if n % 64 == 0 {
+                    check_abort(self.abort)?;
+                }
+                let weight = libm::jn(n, index);
+                if weight == 0.0 && f64::from(n) > index.abs() {
+                    break;
+                }
+                let level = amplitude * weight;
+                let phase = f64::from(n) * phase_m;
+                let pos = add(n, level, phase_c + phase - FRAC_PI_2)?;
+                let neg = add(
+                    -n,
+                    if n % 2 == 0 { level } else { -level },
+                    phase_c - phase - FRAC_PI_2,
+                )?;
+                if !pos && !neg {
+                    break;
+                }
+            }
+        } else {
+            // sin(m) sin(c) = (cos(c-m) - cos(c+m))/2. Coincident
+            // clocks can map the difference term onto DC.
+            add(0, envelope_offset, phase_c - FRAC_PI_2)?;
+            add(-1, amplitude * 0.5, phase_c - phase_m)?;
+            add(1, -amplitude * 0.5, phase_c + phase_m)?;
         }
-        self.transform
-            .to_spectrum_with_abort(&samples, self.abort)
-            .map_err(numerical_error)
+        Ok(spectrum)
     }
 }

@@ -2,13 +2,11 @@
 mod waveforms;
 
 use super::*;
-use crate::analysis::quasi_periodic::QuasiPeriodicTransform;
 use crate::config::SpiceDialect;
 use std::collections::BTreeMap;
 
 pub(super) struct Projector<'a> {
     grid: Arc<QuasiPeriodicGrid>,
-    transform: QuasiPeriodicTransform,
     dialect: SpiceDialect,
     abort: &'a dyn AbortSignal,
 }
@@ -284,8 +282,6 @@ pub(super) fn build_with_excluded_sources(
         + Engine::hb_device_auxiliary_count(circuit);
     let mut result = vec![vec![Complex64::ZERO; grid.len()]; unknowns];
     let mut projector = Projector {
-        transform: QuasiPeriodicTransform::new_with_abort(grid.clone(), abort)
-            .map_err(numerical_error)?,
         grid,
         dialect: engine.config.spice_dialect,
         abort,
@@ -366,6 +362,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fm_carrier_and_adjacent_bands_agree_with_independent_phase_quadrature() {
+        use std::f64::consts::{SQRT_2, TAU};
+        for (tones, swapped, order) in [
+            (vec![20.0, SQRT_2], false, 1),
+            (vec![SQRT_2, 20.0], true, 4),
+        ] {
+            let grid = Arc::new(
+                QuasiPeriodicGrid::new_with_abort(
+                    QuasiPeriodicGridConfig::new(tones, vec![order, order]),
+                    &crate::ResourceLimits::default(),
+                    &NoAbort,
+                )
+                .unwrap(),
+            );
+            let mut projector = Projector {
+                grid: grid.clone(),
+                dialect: SpiceDialect::Ngspice,
+                abort: &NoAbort,
+            };
+            let spectrum = projector
+                .modulated(&SourceSpec::Sffm {
+                    offset: 0.0,
+                    amplitude: 1.0,
+                    carrier_freq: 20.0,
+                    signal_freq: SQRT_2,
+                    delay: 0.003,
+                    phase_carrier: 30.0,
+                    phase_modulation: -13.0,
+                    modulation_index: 8.0,
+                })
+                .unwrap();
+            for n in -1..=1 {
+                let tuple = if swapped { [n, 1] } else { [1, n] };
+                let expected = (0..256)
+                    .map(|i| {
+                        let m = TAU * (i as f64 / 256.0);
+                        let phase = 30_f64.to_radians() - TAU * 20.0 * 0.003
+                            + 8.0 * (m - 13_f64.to_radians() - TAU * SQRT_2 * 0.003).sin();
+                        Complex64::from_polar(0.5 / 256.0, phase - TAU / 4.0 - n as f64 * m)
+                    })
+                    .sum::<Complex64>();
+                assert!((spectrum[grid.index_of(&tuple).unwrap()] - expected).norm() < 2e-14);
+            }
+        }
+    }
+
+    #[test]
     fn qpss_source_projection_preserves_representable_subnormal_coefficients() {
         let grid = Arc::new(
             QuasiPeriodicGrid::new_with_abort(
@@ -376,7 +419,6 @@ mod tests {
             .unwrap(),
         );
         let mut projector = Projector {
-            transform: QuasiPeriodicTransform::new_with_abort(grid.clone(), &NoAbort).unwrap(),
             grid: grid.clone(),
             dialect: SpiceDialect::BestAvailable,
             abort: &NoAbort,
