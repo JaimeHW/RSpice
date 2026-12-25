@@ -3637,7 +3637,12 @@ impl<'a> CfgLowerer<'a> {
         match (pos, neg) {
             (Some(pos), Some(neg)) => self.binary(CfgBinaryOp::Sub, pos, neg),
             (Some(pos), None) => pos,
-            (None, Some(neg)) => self.unary(CfgUnaryOp::Neg, neg),
+            (None, Some(neg)) => {
+                // A grounded branch measures +0 - V. Unary negation would
+                // flip +0 to -0, changing atan2 and phase decisions.
+                let ground = self.real_constant(0.0);
+                self.binary(CfgBinaryOp::Sub, ground, neg)
+            }
             (None, None) => self.real_constant(0.0),
         }
     }

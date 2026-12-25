@@ -2487,11 +2487,6 @@ impl FunctionCompiler {
         match (pos, neg) {
             (VoltageNode::Ground, VoltageNode::Ground) => self.emit_literal(result, 0.0),
             (pos, VoltageNode::Ground) => self.emit_node_voltage_load(result, pos),
-            (VoltageNode::Ground, neg) => {
-                self.emit_node_voltage_load(result, neg)?;
-                self.encoder.fneg_d(result, result);
-                Ok(())
-            }
             (pos, neg) => {
                 self.emit_node_voltage_load(result, pos)?;
                 let right = prepared.temporary()?;

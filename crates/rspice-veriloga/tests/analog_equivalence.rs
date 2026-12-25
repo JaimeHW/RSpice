@@ -210,3 +210,57 @@ fn invalid_range_arithmetic_identifies_the_source_parameter() {
         4.0,
     );
 }
+
+#[test]
+fn reversed_ground_is_subtraction_even_for_signed_zero() {
+    for expr in ["V(g,q)", "V(0,q)", "V(reverse)", "0.0-V(q)", "-V(q)"] {
+        let source = format!(
+            "module probe(p,q); inout p,q; electrical p,q,g; ground g; branch(g,q) reverse; analog I(p)<+V(p)*(atan2({expr},-1.0)>0 ? 1e-3 : 2e-3); endmodule"
+        );
+        let f = DeviceFixture::compile(&source);
+        for q in [0.0, -0.0, -0.01, 0.01] {
+            let expected = if (if expr == "-V(q)" { -q } else { 0.0_f64 - q }).atan2(-1.0) > 0.0 {
+                0.001
+            } else {
+                0.002
+            };
+            let mut d = f.device("X", &[1, 2]);
+            let v = [1.0, q];
+            d.update_voltages(&v);
+            let current = d.try_evaluate().unwrap()[0];
+            let (mut gp, mut rhs) = (0.0, 0.0);
+            d.try_stamp(
+                &v,
+                |r, c, v| {
+                    if (r, c) == (0, 0) {
+                        gp += v;
+                    }
+                },
+                |r, v| {
+                    if r == 0 {
+                        rhs += v;
+                    }
+                },
+            )
+            .unwrap();
+            let vs = (0.001 + rhs) / gp;
+            let mut ac = f.device("Y", &[1, 2]);
+            ac.set_analysis_type(1);
+            let (mut g_ac, mut im_ac) = (0.0, 0.0);
+            ac.try_stamp_small_signal_complex(&v, 1000.0, |r, c, real, im| {
+                if (r, c) == (0, 0) {
+                    g_ac += real;
+                    im_ac += im;
+                }
+            })
+            .unwrap();
+            assert_eq!(d.is_using_native(), cfg!(feature = "native"));
+            assert_eq!(
+                (current, gp, g_ac, im_ac),
+                (expected, expected, expected, 0.0),
+                "{expr} q={q:?}"
+            );
+            assert_eq!(vs, 0.001 / expected);
+        }
+    }
+}
