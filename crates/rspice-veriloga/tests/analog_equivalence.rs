@@ -49,3 +49,42 @@ fn separate_integer_and_real_bounds_have_different_trip_counts() {
     check_loop("3.0/2", 2.0);
     check_loop("(1 ? 3 : 3)/2", 1.0);
 }
+
+#[test]
+fn conditional_type_survives_unrolling_and_range_folding() {
+    gain(
+        "parameter real alt=3; integer i; real y;",
+        "y=0; for(i=0;i<(1 ? 3 : alt)/2;i=i+1) y=y+1; I(p,n)<+y*V(p,n);",
+        2.0,
+    );
+    for bound in [
+        "(1 ? 3 : 3.0)/2",
+        "(0 ? 3.0 : 3)/2",
+        "(0 ? 3.0 : 1 ? 3 : 2)/2",
+        "(1 ? 3 : (1.0/0.0))/2",
+    ] {
+        check_loop(bound, 2.0);
+        gain("", &format!("I(p,n)<+({bound})*V(p,n);"), 1.5);
+        let valid = fixture(
+            &format!("parameter real k=2 from ({bound}:inf);"),
+            "I(p,n)<+k*V(p,n);",
+        );
+        let mut device = valid.device("valid", &[1, 0]);
+        assert!(device.try_set_parameter("k", 1.25).is_err(), "{bound}");
+        for declaration in [
+            format!("parameter real k=1.25 from ({bound}:inf);"),
+            format!("parameter real k=1.5 exclude {bound};"),
+        ] {
+            let invalid = fixture(&declaration, "I(p,n)<+k*V(p,n);");
+            assert!(
+                invalid.try_device("invalid", &[1, 0]).is_err(),
+                "{declaration}"
+            );
+        }
+    }
+    gain(
+        "parameter integer sel=1; integer i; real y;",
+        "y=0; for(i=0;i<(sel ? 3 : 3.0)/2;i=i+1) y=y+1; I(p,n)<+y*V(p,n);",
+        2.0,
+    );
+}

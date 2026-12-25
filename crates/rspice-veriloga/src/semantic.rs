@@ -11241,11 +11241,18 @@ impl SemanticAnalyzer {
     }
 
     fn infer_type(&self, expr: &Expression) -> CompileResult<ValueType> {
+        Self::infer_type_with(expr, |leaf| self.infer_non_operator_type(leaf))
+    }
+
+    fn infer_type_with(
+        expr: &Expression,
+        leaf_type: impl Fn(&Expression) -> CompileResult<ValueType>,
+    ) -> CompileResult<ValueType> {
         if !matches!(
             expr,
             Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
         ) {
-            return self.infer_non_operator_type(expr);
+            return leaf_type(expr);
         }
         let mut pending = vec![(expr, false)];
         let mut types = Vec::new();
@@ -11335,7 +11342,7 @@ impl SemanticAnalyzer {
                     let then_type: ValueType = types.pop().expect("then branch type was inferred");
                     then_type.common_type(else_type)
                 }
-                expression => self.infer_non_operator_type(expression)?,
+                expression => leaf_type(expression)?,
             };
             types.push(value_type);
         }
@@ -11515,7 +11522,7 @@ impl SemanticAnalyzer {
     }
 
     fn eval_const_value(&self, expr: &Expression) -> Option<ConstantValue> {
-        Self::eval_const_value_with(expr, &self.param_consts)
+        Self::eval_const_typed(expr, &self.param_consts, Some(self))
     }
 
     /// Whether an expression is fixed for the duration of an analysis.
@@ -11585,7 +11592,7 @@ impl SemanticAnalyzer {
     }
 
     fn eval_const_invariant_value(&self, expr: &Expression) -> Option<ConstantValue> {
-        Self::eval_const_value_with(expr, &self.invariant_consts)
+        Self::eval_const_typed(expr, &self.invariant_consts, Some(self))
     }
 
     pub(crate) fn exact_const_i64(value: f64) -> Option<i64> {
@@ -11703,7 +11710,15 @@ impl SemanticAnalyzer {
         expr: &Expression,
         env: &HashMap<SmolStr, ConstantValue>,
     ) -> Option<ConstantValue> {
-        let eval = |e: &Expression| Self::eval_const_value_with(e, env);
+        Self::eval_const_typed(expr, env, None)
+    }
+
+    fn eval_const_typed(
+        expr: &Expression,
+        env: &HashMap<SmolStr, ConstantValue>,
+        analyzer: Option<&Self>,
+    ) -> Option<ConstantValue> {
+        let eval = |e: &Expression| Self::eval_const_typed(e, env, analyzer);
         match expr {
             Expression::Number(number) => Some(
                 Self::integer_literal_value(number)
@@ -11836,17 +11851,52 @@ impl SemanticAnalyzer {
                 })
             }
             Expression::Conditional(c) => {
-                // A right-nested chain is followed in a loop.
+                // Only execute the chosen value, but both arms determine its
+                // type. In particular a following division must see a real
+                // numerator even when the chosen literal was integral.
                 let mut conditional = c;
-                loop {
+                let value = loop {
                     if eval(&conditional.condition)?.is_truthy() {
-                        break eval(&conditional.then_expr);
+                        break eval(&conditional.then_expr)?;
                     }
                     match &*conditional.else_expr {
                         Expression::Conditional(next) => conditional = next,
-                        tail => break eval(tail),
+                        tail => break eval(tail)?,
                     }
+                };
+                if matches!(value, ConstantValue::Real(_)) {
+                    return Some(value);
                 }
+                let ty = Self::infer_type_with(expr, |leaf| {
+                    // An override can change a parameter's value but never
+                    // its declared type, even in a skipped arm.
+                    if let Some(analyzer) = analyzer {
+                        return analyzer.infer_non_operator_type(leaf);
+                    }
+                    Ok(match leaf {
+                        Expression::Number(n) if Self::integer_literal_value(n).is_some() => {
+                            ValueType::Integer
+                        }
+                        Expression::Identifier(id) if id.name != "inf" => match env.get(&id.name) {
+                            Some(ConstantValue::Integer(_)) => ValueType::Integer,
+                            Some(ConstantValue::Real(_)) => ValueType::Real,
+                            None => ValueType::Unknown,
+                        },
+                        Expression::SystemFunction(f)
+                            if matches!(f.name.as_str(), "$rtoi" | "$clog2") =>
+                        {
+                            ValueType::Integer
+                        }
+                        Expression::Call(call) if call.name == "analysis" => ValueType::Integer,
+                        _ => ValueType::Real,
+                    })
+                })
+                .ok()?;
+                Some(if ty == ValueType::Real {
+                    ConstantValue::Real(value.as_f64())
+                } else {
+                    value
+                })
             }
             Expression::Call(call) => {
                 let args: Option<Vec<ConstantValue>> = call.args.iter().map(eval).collect();
