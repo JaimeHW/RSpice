@@ -2882,6 +2882,16 @@ impl VmContext {
         self.event_deferral & EVENT_DEFERRED != 0
     }
 
+    pub(crate) fn previewing_explicit_events(&self) -> bool {
+        self.event_pass == EventPass::ActivePreview
+    }
+
+    /// Zero-duration rounds borrow the accepted inputs. Only the ordinary
+    /// evaluation's final candidate may later replace the accepted state.
+    pub(crate) fn restore_event_inputs(&mut self, inputs: Vec<f64>) {
+        self.accepted_event_variables = inputs;
+    }
+
     pub(crate) fn preview_explicit_events(&mut self, active: bool) {
         self.event_pass = if active {
             EventPass::ActivePreview

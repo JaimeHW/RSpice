@@ -73,6 +73,30 @@ fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
 }
 
 #[test]
+fn explicit_returns_capture_startup_inputs_once_at_zero_time() {
+    let startup = include_str!("fixtures/startup.va");
+    for (label, text, initial, expected) in [
+        ("startup-edge", startup.to_owned(), 0.5, 0.5),
+        ("startup-held", startup.replace("d<=1;", ""), 0.5, 0.5),
+        (
+            "startup-blocking",
+            startup.replace("d<=1;", "d=1;"),
+            1.0,
+            1.0,
+        ),
+        ("startup-shifted", startup.replace("#0 ", "#1 "), 0.0, 0.5),
+        (
+            "startup-two",
+            include_str!("fixtures/two.va").replace("#1 ", "#0 "),
+            6.0,
+            6.0,
+        ),
+    ] {
+        event_divider(label, &text, initial, expected);
+    }
+}
+
+#[test]
 fn explicit_returns_wake_subscribers_before_inactive_and_nba() {
     let feedback = include_str!("fixtures/feedback.va");
     let two = include_str!("fixtures/two.va");
