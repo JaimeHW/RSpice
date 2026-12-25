@@ -2071,6 +2071,38 @@ mod tests {
     }
 
     #[test]
+    fn fallback_noise_refuses_live_derivatives() {
+        let options = crate::rust_backend::RustTranspileOptions::default();
+        for noise in [
+            r#"white_noise(ddx(V(p)*V(p),V(p)), "power")"#,
+            r#"flicker_noise(1.0, ddx(V(p)*V(p),V(p)), "exponent")"#,
+        ] {
+            let source = format!(
+                "module derivative_noise(p); inout p; electrical p; analog I(p) <+ {noise}; endmodule"
+            );
+            let artifact = crate::VerilogACompiler::default()
+                .compile_canonical_ir(&source)
+                .unwrap();
+            crate::rust_backend::canonical::generate_device(&artifact, &options)
+                .expect("public generation must use the differentiated CFG");
+            let error = super::generate_noise_file(
+                &artifact,
+                &options,
+                &std::collections::HashMap::new(),
+                super::PeriodicSites::none(),
+                &crate::metrics::NoPipelineControl,
+            )
+            .expect_err("primal-only HIR replay cannot evaluate a live derivative");
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires the differentiated CFG"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn fallback_noise_seeds_event_state_for_both_replay_schedules() {
         let artifact = crate::VerilogACompiler::default()
             .compile_canonical_ir(

@@ -214,9 +214,12 @@ impl ExprEmitter<'_> {
             HirExprKind::Call { name, args } if is_analysis_name(name.as_str()) => {
                 self.lower_analysis_value(args.as_slice(), &base)?
             }
-            HirExprKind::Call { name, args } if is_ddx_name(name.as_str()) => {
-                let (expr, probe) = self.ddx_operands(args.as_slice())?;
-                self.lower_ddx_value(expr, probe, &base)?
+            HirExprKind::Call { name, .. } if is_ddx_name(name.as_str()) => {
+                // This fallback replays primal HIR only. A live readback needs
+                // the differentiated CFG, including the definitions at this site.
+                return Err(
+                    self.unsupported("ddx in a noise operand requires the differentiated CFG")
+                );
             }
             HirExprKind::Call { name, args } if name.eq_ignore_ascii_case("slew") => {
                 match args.as_slice() {
@@ -908,82 +911,6 @@ impl ExprEmitter<'_> {
                 "idt expects one or two operands, found {}",
                 args.len()
             ))),
-        }
-    }
-
-    fn lower_ddx_value(
-        &mut self,
-        expr: ExprId,
-        probe: ExprId,
-        base: &str,
-    ) -> Result<String, RustBackendError> {
-        self.lower(expr)?;
-        let projection = self.ddx_projection(probe)?;
-        Ok(self.emit_value(base, projection))
-    }
-
-    /// The value of a `ddx` inside a noise expression.
-    ///
-    /// This emitter carries no derivative lanes, so every lane the projection
-    /// could select is zero and the result is a constant. The probe is still
-    /// resolved and validated — an unknown branch or a current probe is an
-    /// error here exactly as it was when the lanes were real — and the text
-    /// returned is what projecting over a zero vector used to produce.
-    fn ddx_projection(&self, probe: ExprId) -> Result<String, RustBackendError> {
-        let expression = self
-            .artifact
-            .mir
-            .expressions
-            .get(usize::from(probe))
-            .ok_or_else(|| self.internal(format!("ddx probe {probe} is outside MIR arena")))?;
-        let (pos, neg) = match &expression.kind {
-            HirExprKind::BranchAccess {
-                kind: access,
-                pos,
-                neg,
-                ..
-            } if *access == AccessKind::Potential => (
-                self.node_index(pos.as_str())?,
-                neg.as_deref()
-                    .map(|node| self.node_index(node))
-                    .transpose()?
-                    .flatten(),
-            ),
-            HirExprKind::NamedBranchAccess {
-                kind: access, name, ..
-            } if *access == AccessKind::Potential => {
-                let branch = self
-                    .artifact
-                    .mir
-                    .branches
-                    .iter()
-                    .find(|branch| branch.name.as_str() == name)
-                    .ok_or_else(|| {
-                        self.unsupported(format!("unknown named ddx probe branch '{name}'"))
-                    })?;
-                (
-                    branch.pos_node.map(usize::from),
-                    branch.neg_node.map(usize::from),
-                )
-            }
-            other => {
-                return Err(self.unsupported(format!(
-                    "ddx probe must be a voltage access, found {other:?}"
-                )));
-            }
-        };
-        let _ = pos;
-        if neg.is_some() {
-            Ok("(0.5 * (0.0 - 0.0))".to_string())
-        } else {
-            Ok("0.0".to_string())
-        }
-    }
-
-    fn ddx_operands(&self, args: &[ExprId]) -> Result<(ExprId, ExprId), RustBackendError> {
-        match args {
-            [expr, probe] => Ok((*expr, *probe)),
-            _ => Err(self.unsupported(format!("ddx expects two operands, found {}", args.len()))),
         }
     }
 
