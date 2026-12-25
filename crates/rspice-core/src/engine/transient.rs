@@ -2395,6 +2395,43 @@ impl TransientCapturePlan {
     }
 }
 
+/// Source dialect determines what a waveform means. Timestep policy
+/// determines which devices may limit a step of the adaptive integrator.
+enum DeviceStepLimits {
+    Native(crate::circuit::SourceStepLimits),
+    Xyce,
+    None,
+}
+
+impl DeviceStepLimits {
+    fn new(engine: &Engine, circuit: &crate::circuit::CircuitData) -> Self {
+        // Explicit USEDEVICEMAX selects Xyce VSRC ceilings even under
+        // a different controller. A false value disables every source cap.
+        let policy = match engine.config.transient_use_device_max_timestep {
+            Some(false) => return Self::None,
+            Some(true) => TimestepPolicy::Xyce,
+            None => engine.config.resolved_transient_numerical_policy().timestep,
+        };
+        match policy {
+            TimestepPolicy::Native => Self::Native(crate::circuit::SourceStepLimits::new(circuit)),
+            TimestepPolicy::Xyce => Self::Xyce,
+            TimestepPolicy::Ngspice => Self::None,
+        }
+    }
+
+    #[inline]
+    fn limit(&self, circuit: &crate::circuit::CircuitData, time: Value, maximum: Value) -> Value {
+        match self {
+            Self::Native(limits) => limits.limit(time, maximum),
+            Self::Xyce => circuit
+                .voltage_sources
+                .xyce_max_timestep_at(TimestepPolicy::Xyce, time)
+                .map_or(maximum, |device| maximum.min(device)),
+            Self::None => maximum,
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn uses_xyce_damped_transient_solver(
         config: &super::SimulationConfig,
@@ -2407,42 +2444,6 @@ impl Engine {
             // correction-form Newton for its ill-conditioned Schur system.
             && !circuit.has_xyce_core_shared_level2()
             && !circuit.has_xyce_core_shared_level1_ill_conditioned()
-    }
-
-    /// The step ceiling the sources ask for. Read the native way, every sine
-    /// source's waveform is resolved whatever TSTEP says, as QSPICE resolves
-    /// it. Xyce 7.10 enables `TIMEINT USEDEVICEMAX` by default and asks each
-    /// VSRC waveform for its current ceiling. ngspice asks for none.
-    #[inline]
-    fn transient_device_max_timestep(
-        &self,
-        circuit: &crate::circuit::CircuitData,
-        time: Value,
-        global_max_step: Value,
-    ) -> Value {
-        // Explicit USEDEVICEMAX requests Xyce VSRC ceilings on the selected
-        // controller. A false value disables source-provided caps.
-        let policy = match self.config.transient_use_device_max_timestep {
-            Some(false) => return global_max_step,
-            Some(true) => TimestepPolicy::Xyce,
-            None => self.config.resolved_transient_numerical_policy().timestep,
-        };
-        if policy == TimestepPolicy::Native {
-            return [
-                circuit.voltage_sources.waveform_max_timestep_at(time),
-                circuit.current_sources.waveform_max_timestep_at(time),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(global_max_step, Value::min);
-        }
-
-        circuit
-            .voltage_sources
-            .xyce_max_timestep_at(policy, time)
-            .map_or(global_max_step, |device_max| {
-                global_max_step.min(device_max)
-            })
     }
 
     /// Whether a grid point is far enough above the run's start to be a target
@@ -6633,8 +6634,10 @@ impl Engine {
                 tstop,
             )
         };
+        let device_steps = DeviceStepLimits::new(self, &circuit);
         let startup_raw_max_dt = if numerical.timestep == TimestepPolicy::Xyce {
-            self.transient_device_max_timestep(&circuit, resume_time, hinted_max_step)
+            device_steps
+                .limit(&circuit, resume_time, hinted_max_step)
                 .min(startup_span_ceiling.unwrap_or(Value::INFINITY))
         } else {
             configured_initial_step
@@ -9302,6 +9305,7 @@ impl Engine {
                 let taken = quiet.take(
                     self,
                     QuietState {
+                        device_steps: &device_steps,
                         circuit: &mut circuit,
                         matrix: &mut matrix,
                         load,
@@ -9528,7 +9532,8 @@ impl Engine {
             if locked_grid.is_none() {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
                 timestep.set_max_dt(
-                    self.transient_device_max_timestep(&circuit, t, hinted_max_step)
+                    device_steps
+                        .limit(&circuit, t, hinted_max_step)
                         .min(span_ceiling.unwrap_or(Value::INFINITY)),
                 );
             }
@@ -14942,8 +14947,8 @@ impl Engine {
             };
             if first_accepted_transient_step {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
-                let accepted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let accepted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(accepted_max_step);
                 let next_dt = if xyce_iteration_error_control {
@@ -14961,8 +14966,8 @@ impl Engine {
                 timestep.force_step(next_dt);
             } else {
                 let span_ceiling = xyce_breakpoint_span_ceiling.ceiling();
-                let accepted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let accepted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(accepted_max_step);
                 if xyce_iteration_error_control {
@@ -15053,8 +15058,8 @@ impl Engine {
                 };
                 let span_ceiling =
                     xyce_breakpoint_span_ceiling.anchor(t, breakpoints.next_after(t), tstop);
-                let restarted_max_step = self
-                    .transient_device_max_timestep(&circuit, t, hinted_max_step)
+                let restarted_max_step = device_steps
+                    .limit(&circuit, t, hinted_max_step)
                     .min(span_ceiling.unwrap_or(Value::INFINITY));
                 timestep.set_max_dt(restarted_max_step);
                 // Xyce's completeStep leaves the step that landed on the stop
@@ -20256,7 +20261,7 @@ D1 D 0 DMOD
                 assert_eq!(engine.config.resolved_transient_numerical_policy(), policy);
                 assert_eq!(engine.transient_newton_iteration_budget(false), 7);
                 assert_eq!(
-                    engine.transient_device_max_timestep(&circuit, 0., 1.),
+                    DeviceStepLimits::new(&engine, &circuit).limit(&circuit, 0., 1.),
                     maximum
                 );
             }

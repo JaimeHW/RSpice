@@ -723,20 +723,16 @@ impl Engine {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
                 }
                 // A SIN limited to NCYCLES bends where its last cycle ends.
-                let frequency = if frequency.is_nan() && tstop > 0.0 {
-                    1.0 / tstop
-                } else {
-                    *frequency
-                };
-                if let Some(cycles) = cycles.filter(|cycles| *cycles > 0.0)
-                    && frequency.is_finite()
-                    && frequency > 0.0
+                let frequency = crate::circuit::VoltageSources::resolve_sin_frequency_with_dialect(
+                    *frequency,
+                    defaults.tstep,
+                    defaults.tstop,
+                    rules,
+                );
+                if let Some(duration) =
+                    crate::circuit::VoltageSources::sin_burst_duration(*cycles, frequency)
                 {
-                    Self::add_source_clock_if_in_range(
-                        breakpoints,
-                        *delay + cycles / frequency,
-                        tstop,
-                    );
+                    Self::add_source_clock_if_in_range(breakpoints, *delay + duration, tstop);
                 }
             }
             // The tones start together at the delay, where a SIN does.
