@@ -207,3 +207,48 @@ fn resistor_copies_include_series_and_parallel_parasitics() {
         }
     }
 }
+
+#[test]
+fn scalar_ac_short_preserves_bias_and_noise_with_or_without_a_reader() {
+    use rspice_core::{NoAbort, constants::K_BOLTZMANN};
+    for reader in ["", "B1 probe 0 V={1000*I(R1)}"] {
+        for ac in [0., 1e-3] {
+            let deck = Netlist::parse(&format!(
+                "AC short\nV1 a 0 1 AC 1\nR1 a b 1k AC={ac}\nR2 b 0 1k NOISY=0\n{reader}\n.end\n"
+            ))
+            .unwrap();
+            let engine = Engine::default();
+            close(
+                engine
+                    .run_dc_op(&deck)
+                    .unwrap()
+                    .try_voltage_named("b")
+                    .unwrap(),
+                0.5,
+            );
+            let gain = 1000. / (1000. + ac);
+            for point in engine.run_ac(&deck, &[1., 1000.]).unwrap() {
+                let i = point.node_names.iter().position(|n| n == "B").unwrap();
+                close(point.voltages[i].re, gain);
+                close(point.voltages[i].im, 0.);
+            }
+            for point in engine
+                .run_noise_named_with_input_source_and_abort(
+                    &deck,
+                    "b",
+                    None,
+                    "V1",
+                    &[1., 1000.],
+                    300.15,
+                    &NoAbort,
+                )
+                .unwrap()
+            {
+                close(
+                    point.output_noise_density,
+                    4. * K_BOLTZMANN * 300.15 * ac * gain * gain,
+                );
+            }
+        }
+    }
+}

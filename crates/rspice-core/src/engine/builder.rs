@@ -8373,6 +8373,10 @@ impl Engine {
                     if thermal_state.is_none()
                         && resistance.is_finite()
                         && (resistance.abs() <= zero_resistance_tol
+                            // AC can short an ordinary DC resistance. A
+                            // branch keeps both values without taking the
+                            // reciprocal of zero or a subnormal resistance.
+                            || small_signal_resistance.abs() < f64::MIN_POSITIVE
                             || (!resistors_read_as_currents.is_empty()
                                 && resistors_read_as_currents
                                     .contains(&element.name.to_ascii_uppercase())))
