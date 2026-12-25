@@ -162,3 +162,24 @@ fn trapezoidal_dispersion_converges_quadratically_with_the_step_ceiling() {
     assert!((3.8..4.2).contains(&(coarse.phase / fine.phase)));
     assert!(coarse.energy < 0.001 && fine.energy < 0.001);
 }
+
+#[test]
+fn native_lc_motion_stays_in_phase_across_time_scales() {
+    for (periods, scale, loss) in [
+        (1, 1.0, 0.0),
+        (10, 1e-3, 0.0),
+        (10, 1e3, 0.0),
+        (10, 1.0, 0.002),
+        (100, 1.0, 0.0),
+    ] {
+        let errors = run(periods, scale, loss, "", None);
+        assert!(errors.phase <= 0.10, "{errors:?}");
+        assert!(errors.amplitude <= 0.001, "{errors:?}");
+        assert!(errors.energy <= 0.001, "{errors:?}");
+        assert!(errors.endpoint <= 0.01, "{errors:?}");
+    }
+    let precision = run(100, 1.0, 0.0, ".options reltol=1e-6 trtol=1", None);
+    assert!(precision.phase <= 0.05, "{precision:?}");
+    assert!(precision.energy <= 0.001, "{precision:?}");
+    assert!(precision.endpoint <= 0.002, "{precision:?}");
+}

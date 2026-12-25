@@ -1192,6 +1192,7 @@ use companion_stamps::{BreakpointLanding, LandingClock, TwoTerminalStampSlots};
 mod charge_event;
 mod charge_stamper;
 mod periodic_endpoint;
+mod phase_step;
 pub(in crate::engine) use charge_stamper::StaticMatrixChargeStamper;
 mod damped_status;
 pub(in crate::engine) mod device_noise;
@@ -12370,6 +12371,7 @@ impl Engine {
                 } else {
                     None
                 };
+            let previous_span = mosfet_history.accepted_dt_prev;
             let interpolation_relative = storage_interpolation_relative.filter(|_| {
                 effective_companion_method == IntegrationMethod::Trapezoidal
                     && !first_accepted_transient_step
@@ -15159,6 +15161,27 @@ impl Engine {
                 && !growth_ceiling_of_an_event_cut(limit)
             {
                 Self::hold_next_step_to(&mut timestep, limit);
+            }
+            // Only the smooth native trapezoidal path has an interpolation
+            // budget and a phase estimate. Use the same independent charge
+            // and flux histories as its two truncation walks. A coupling,
+            // nonlinear core, locked mesh or discontinuity stays under its
+            // own controller. No rejected trial reaches this proposal.
+            if interpolation_relative.is_some()
+                && is_strictly_linear_transient
+                && step_trap_order == 2
+                && capacitor_truncation_limit.is_some()
+                && inductor_truncation_limit.is_some()
+                && !restarts_step
+                && let Some(width) = phase_step::limit(
+                    &circuit,
+                    previous_span,
+                    dt,
+                    transient_lte_abstol,
+                    self.current_abstol(),
+                )
+            {
+                Self::hold_next_step_to(&mut timestep, width);
             }
             // Verilog-A `$bound_step(0)` requests the solver's smallest
             // supported step. Invalid negative/non-finite requests fail in
