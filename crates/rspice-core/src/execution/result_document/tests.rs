@@ -2549,7 +2549,7 @@ fn envelope_runner_composes_the_two_authenticated_halves() {
 fn version_28_keeps_its_original_provenance_without_conversion_evidence() {
     let mut document = document_for(AnalysisResultKind::Pac);
     let ResultPayload::Pac(p) = &mut document.payload else {
-        unreachable!()
+        panic!("expected a PAC document")
     };
     p.conversion_solve = None;
     document.schema_version = 28;
