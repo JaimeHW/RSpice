@@ -89,7 +89,7 @@ pub(crate) fn small_signal_spectra_builds() -> usize {
     SMALL_SIGNAL_SPECTRA_BUILDS.with(std::cell::Cell::get)
 }
 
-#[inline]
+#[cfg(test)]
 /// The highest harmonic at which any of `spectra` holds a coefficient above
 /// `reltol` times the largest magnitude in its own row, pumped or `fixed`.
 ///
@@ -101,6 +101,17 @@ fn spectral_reach(
     spectra: &[PeriodicSpectrum],
     fixed: &[(usize, usize, Value)],
     reltol: Value,
+) -> usize {
+    visit_conversion_steps(spectra, fixed, reltol, |_, _, _| {})
+}
+
+/// The forward system can move a signal in a *column* into another
+/// sideband of a row. The transpose moves a row signal into a column.
+fn visit_conversion_steps(
+    spectra: &[PeriodicSpectrum],
+    fixed: &[(usize, usize, Value)],
+    reltol: Value,
+    mut visit: impl FnMut(usize, usize, usize),
 ) -> usize {
     let mut scale = BTreeMap::<usize, Value>::new();
     for &(row, _, value) in fixed {
@@ -115,11 +126,15 @@ fn spectral_reach(
     }
     spectra
         .iter()
-        .filter_map(|(row, _, spectrum)| {
+        .filter_map(|(row, column, spectrum)| {
             let floor = reltol * scale.get(row).copied().unwrap_or(0.0);
-            spectrum
+            let reach = spectrum
                 .iter()
-                .rposition(|coefficient| coefficient.norm() > floor)
+                .rposition(|coefficient| coefficient.norm() > floor)?;
+            if reach > 0 {
+                visit(*row, *column, reach);
+            }
+            Some(reach)
         })
         .max()
         .unwrap_or(0)
@@ -1847,6 +1862,33 @@ impl HbSolver {
         state: &HbSolverState,
         reltol: Value,
     ) -> Result<usize, HbError> {
+        self.visit_conversion_steps(state, reltol, |_, _, _| {})
+    }
+
+    /// Maximum outgoing step for each unknown that can couple across the
+    /// edge of a solve. Static entries cannot send a signal out of a band.
+    pub(crate) fn conversion_edges(
+        &mut self,
+        state: &HbSolverState,
+        reltol: Value,
+        transpose: bool,
+    ) -> Result<Vec<(usize, usize)>, HbError> {
+        let mut edges = BTreeMap::<usize, usize>::new();
+        self.visit_conversion_steps(state, reltol, |row, column, step| {
+            let reach = edges
+                .entry(if transpose { row } else { column })
+                .or_default();
+            *reach = (*reach).max(step);
+        })?;
+        Ok(edges.into_iter().collect())
+    }
+
+    fn visit_conversion_steps(
+        &mut self,
+        state: &HbSolverState,
+        reltol: Value,
+        mut visit: impl FnMut(usize, usize, usize),
+    ) -> Result<usize, HbError> {
         if !self.has_nonlinear_devices() {
             return Ok(0);
         }
@@ -1858,13 +1900,9 @@ impl HbSolver {
             .chain(&self.exact_mna_static_entries)
             .copied()
             .collect::<Vec<_>>();
-        Ok(
-            spectral_reach(conductance, &static_conductance, reltol).max(spectral_reach(
-                capacitance,
-                &self.c_matrix,
-                reltol,
-            )),
-        )
+        let g = visit_conversion_steps(conductance, &static_conductance, reltol, &mut visit);
+        let c = visit_conversion_steps(capacitance, &self.c_matrix, reltol, visit);
+        Ok(g.max(c))
     }
 
     /// Solve the sideband-coupled small-signal system at one offset frequency.
