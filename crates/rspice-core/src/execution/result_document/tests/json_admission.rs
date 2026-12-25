@@ -74,6 +74,20 @@ fn every_family_admission_matches_its_exact_retained_value_budget() {
 }
 
 #[test]
+fn sparse_margin_samples_are_charged_before_decoding_or_validation() {
+    for kind in [AnalysisResultKind::Stability, AnalysisResultKind::Pstb] {
+        let document = document_for(kind);
+        let mut wire: serde_json::Value =
+            serde_json::from_str(&document.to_json().unwrap()).unwrap();
+        wire["payload"]["marginRefinement"] = serde_json::json!([
+            {"frequency": 10.0, "real": 1.0, "imag": -0.5},
+            {"frequency": 20.0, "real": 0.5, "imag": -0.25},
+        ]);
+        admitted(&wire.to_string(), document.total_value_count() + 6);
+    }
+}
+
+#[test]
 fn optional_payload_data_and_missing_complex_samples_are_charged() {
     let mut documents = [
         document_for(AnalysisResultKind::MonteCarlo),

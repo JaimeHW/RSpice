@@ -82,6 +82,7 @@ fn family(kind: AnalysisResultKind) -> Rule {
             4,
             &[
                 ("nyquist", Items(3)),
+                ("marginRefinement", Items(3)),
                 (
                     "circuitPoles",
                     Object(0, &[("spectrum", Object(1, &[("poles", Items(2))]))]),
